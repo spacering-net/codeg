@@ -1481,20 +1481,19 @@ export const ConversationTabView = memo(function ConversationTabView({
   // conversation with no row yet: with no history there is nothing to fork.
   const handleBtw = useCallback(
     async (question: string): Promise<boolean> => {
-      if (
-        conn.connectionId === null ||
-        dbConversationId === null ||
-        folderId === 0
-      ) {
-        return false
-      }
+      if (conn.connectionId === null || dbConversationId === null) return false
+      const parentRow = useAppWorkspaceStore
+        .getState()
+        .conversations.find((c) => c.id === dbConversationId)
+      const targetFolderId = parentRow?.folder_id ?? folderId
+      if (targetFolderId === 0) return false
       try {
         const created = await acpBtwCreate(
           conn.connectionId,
           dbConversationId,
           question
         )
-        openTab(folderId, created.conversationId, selectedAgent)
+        openTab(targetFolderId, created.conversationId, selectedAgent)
         return true
       } catch (e) {
         toast.error(
