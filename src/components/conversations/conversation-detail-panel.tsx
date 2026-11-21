@@ -111,6 +111,7 @@ import {
   useExtensionWorkspaceActionsWidth,
 } from "@/components/extensions/mounts/workspace-actions"
 import {
+  acpBtwCreate,
   acpFork,
   acpStopAsyncTask,
   createChatConversation,
@@ -137,7 +138,10 @@ import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { InstanceId } from "@/lib/extensions/types.gen"
 import { useExtensionsStore } from "@/stores/extensions-store"
-import { toErrorMessage } from "@/lib/app-error"
+import { toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { notify } from "@/lib/notify"
 import {
@@ -481,6 +485,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const folderId = ownFolderId ?? 0
   const {
     bindConversationTab,
+    openTab,
     setChatDraftWorkingDir,
     setTabRuntimeConversationId,
     pinTab,
@@ -1465,6 +1470,51 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
     }
   }, [effectiveConversationId, groupId, setPendingCleanup, tabId])
+
+  // ---- `/btw` side questions (docs/btw-side-question-design.md) ----
+  const tBtwErrors = useTranslations("errors")
+  // `/btw <question>` from the composer (message-input.tsx intercept): the
+  // copy fork rides THIS conversation's connection, the answer streams on the
+  // child's own, and the tab opens on the answer. There is no busy special
+  // case — a question DURING an answer is the situation `/btw` exists for and
+  // the backend forks mid-turn by design. False (kept in the composer) for a
+  // conversation with no row yet: with no history there is nothing to fork.
+  const handleBtw = useCallback(
+    async (question: string): Promise<boolean> => {
+      if (
+        conn.connectionId === null ||
+        dbConversationId === null ||
+        folderId === 0
+      ) {
+        return false
+      }
+      try {
+        const created = await acpBtwCreate(
+          conn.connectionId,
+          dbConversationId,
+          question
+        )
+        openTab(folderId, created.conversationId, selectedAgent)
+        return true
+      } catch (e) {
+        toast.error(
+          toLocalizedErrorMessage(
+            e,
+            tBtwErrors as unknown as AppErrorTranslator
+          )
+        )
+        return false
+      }
+    },
+    [
+      conn.connectionId,
+      dbConversationId,
+      folderId,
+      openTab,
+      selectedAgent,
+      tBtwErrors,
+    ]
+  )
 
   const handleSend = useCallback(
     (
@@ -3305,6 +3355,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       showActiveFlow={showActiveFlow}
       queue={msgQueue}
       onEnqueue={handleComposerEnqueue}
+      onBtw={handleBtw}
       onQueueReorder={mqReorder}
       onQueueEdit={handleQueueEdit}
       onQueueDelete={mqRemove}

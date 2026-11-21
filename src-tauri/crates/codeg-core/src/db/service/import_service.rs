@@ -656,6 +656,7 @@ async fn import_one(
         selector_state: Set(None),
         turn_ended_at: Set(None),
         read_through_at: Set(None),
+        btw_promoted: Set(false),
     };
     conv.insert(conn).await?;
     Ok(ImportOutcome::Imported)
@@ -1140,6 +1141,7 @@ mod tests {
             selector_state: Set(None),
             turn_ended_at: Set(None),
             read_through_at: Set(None),
+            btw_promoted: Set(false),
         }
         .insert(&db.conn)
         .await
@@ -1441,6 +1443,7 @@ mod tests {
             selector_state: Set(None),
             turn_ended_at: Set(None),
             read_through_at: Set(None),
+            btw_promoted: Set(false),
         }
         .insert(&db.conn)
         .await

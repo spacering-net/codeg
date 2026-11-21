@@ -1147,6 +1147,7 @@ export type ConversationKind =
   | "personal"
   | "ask"
   | "check"
+  | "btw"
 
 // ─── The phone UI's inbox (`get_inbox_summary`, `inbox://changed`) ─────
 
@@ -5957,6 +5958,19 @@ export interface AvailableCommandInfo {
   /** The skill's `SKILL.md`, when the agent sent its path. A skill bundled
    *  with the agent CLI has none. */
   skill_path?: string | null
+  /** A codeg-synthesized command rather than an agent-advertised one (`/btw`
+   *  today): the composer intercepts these instead of forwarding them. An
+   *  agent that natively advertises the same name lacks this flag and keeps
+   *  its forwarding behavior. Mirrors Rust `AvailableCommandInfo::client`. */
+  client?: boolean
+}
+
+/** The `/btw` command's result (mirror of Rust `BtwCreateResult`): the side
+ *  question's new row and its connection, so the UI can open the tab and
+ *  watch the answer stream immediately. */
+export interface BtwCreateResult {
+  conversationId: number
+  connectionId: string
 }
 
 /**

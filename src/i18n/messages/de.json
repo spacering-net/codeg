@@ -2593,7 +2593,8 @@
       "markCompleted": "Als abgeschlossen markieren",
       "reopen": "Erneut öffnen",
       "expandSubsessions": "Unterkonversationen einblenden",
-      "collapseSubsessions": "Unterkonversationen ausblenden"
+      "collapseSubsessions": "Unterkonversationen ausblenden",
+      "promoteBtw": "In Chats übernehmen"
     },
     "moveConversation": {
       "menuLabel": "Verschieben nach",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "Assistenten",
         "mentionManageAssistants": "Assistenten verwalten…",
         "promptSuggestionHint": "Leertaste zum Übernehmen",
-        "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden"
+        "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden",
+        "btwDescription": "Nebenfrage in einer Kopie dieser Unterhaltung stellen"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
@@ -15267,5 +15269,10 @@
     "editOrder": "Reihenfolge bearbeiten",
     "done": "Fertig",
     "chooseAgent": "Wähle einen Agenten, um seine Details zu sehen."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "Dieser Agent unterstützt keine Nebenfragen (Session-Fork und Resume erforderlich)."
+    }
   }
 }

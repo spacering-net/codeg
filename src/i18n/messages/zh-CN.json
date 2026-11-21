@@ -2593,7 +2593,8 @@
       "markCompleted": "标记为已完成",
       "reopen": "重新打开",
       "expandSubsessions": "展开子会话",
-      "collapseSubsessions": "折叠子会话"
+      "collapseSubsessions": "折叠子会话",
+      "promoteBtw": "转存为普通会话"
     },
     "moveConversation": {
       "menuLabel": "移动到",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
         "promptSuggestionHint": "空格填入",
-        "writeWhileOffline": "可以先写，连上后再发"
+        "writeWhileOffline": "可以先写，连上后再发",
+        "btwDescription": "在本会话的副本里提一个侧问"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -15267,5 +15269,10 @@
     "editOrder": "编辑顺序",
     "done": "完成",
     "chooseAgent": "选择一个智能体查看详情。"
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "该智能体不支持侧问（需要会话分叉与恢复能力）。"
+    }
   }
 }

@@ -2593,7 +2593,8 @@
       "markCompleted": "Marquer comme terminé",
       "reopen": "Rouvrir",
       "expandSubsessions": "Développer les sous-conversations",
-      "collapseSubsessions": "Réduire les sous-conversations"
+      "collapseSubsessions": "Réduire les sous-conversations",
+      "promoteBtw": "Convertir en conversation"
     },
     "moveConversation": {
       "menuLabel": "Déplacer vers",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Gérer les assistants…",
         "promptSuggestionHint": "Espace pour utiliser",
-        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté"
+        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté",
+        "btwDescription": "Poser une question annexe dans une copie de cette conversation"
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",
@@ -15267,5 +15269,10 @@
     "editOrder": "Modifier l’ordre",
     "done": "Terminé",
     "chooseAgent": "Choisissez un agent pour voir ses détails."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "Cet agent ne prend pas en charge les questions annexes (fourche de session et reprise requises)."
+    }
   }
 }

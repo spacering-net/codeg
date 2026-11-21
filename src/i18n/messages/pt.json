@@ -2593,7 +2593,8 @@
       "markCompleted": "Marcar como concluída",
       "reopen": "Reabrir",
       "expandSubsessions": "Expandir subconversas",
-      "collapseSubsessions": "Recolher subconversas"
+      "collapseSubsessions": "Recolher subconversas",
+      "promoteBtw": "Promover a conversa"
     },
     "moveConversation": {
       "menuLabel": "Mover para",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "Assistentes",
         "mentionManageAssistants": "Gerenciar assistentes…",
         "promptSuggestionHint": "Espaço para usar",
-        "writeWhileOffline": "Escreva agora e envie ao conectar"
+        "writeWhileOffline": "Escreva agora e envie ao conectar",
+        "btwDescription": "Fazer uma pergunta paralela em uma cópia desta conversa"
       },
       "messageQueue": {
         "addToQueue": "Adicionar à fila",
@@ -15267,5 +15269,10 @@
     "editOrder": "Editar ordem",
     "done": "Concluído",
     "chooseAgent": "Escolha um agente para ver os detalhes."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "Este agente não suporta perguntas paralelas (é preciso bifurcação e retomada de sessão)."
+    }
   }
 }

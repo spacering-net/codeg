@@ -27,7 +27,7 @@ pub enum ConversationStatus {
 /// in that conversation's Session Details; `check` is the personal agent's
 /// check of a message (or a sentence of one) of a conversation — "is this
 /// right?" — nested and listed the same way under the conversation the
-/// message is in. Invariant: `kind ∈ {Delegate, Ask, Check}` ⟺
+/// message is in. Invariant: `kind ∈ {Delegate, Ask, Check, Btw}` ⟺
 /// `parent_id IS NOT NULL`, and only a `Delegate` row carries the
 /// delegation columns (`parent_tool_use_id`, `delegation_call_id`,
 /// `assistant_*`). Written once at insert — a check's row is nested under the
@@ -56,6 +56,8 @@ pub enum ConversationKind {
     Ask,
     #[sea_orm(string_value = "check")]
     Check,
+    #[sea_orm(string_value = "btw")]
+    Btw,
 }
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -136,6 +138,14 @@ pub struct Model {
     /// mark_read`). Unread ⟺ `turn_ended_at` is set and this is unset or
     /// behind it.
     pub read_through_at: Option<i64>,
+
+    /// Set once when a `/btw` side-question fork is promoted to a normal
+    /// conversation. The row's next user prompt then carries the btw-promotion
+    /// frame once (see `acp::agent_mentions::render_btw_promotion_frame`), so
+    /// the model learns the side-question constraints are lifted; the flag
+    /// clears the moment that prompt reaches the agent. See
+    /// `m20261121_000001_conversation_btw_promoted`.
+    pub btw_promoted: bool,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

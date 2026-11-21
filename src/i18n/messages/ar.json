@@ -2593,7 +2593,8 @@
       "markCompleted": "وضع علامة كمكتمل",
       "reopen": "إعادة فتح",
       "expandSubsessions": "توسيع المحادثات الفرعية",
-      "collapseSubsessions": "طي المحادثات الفرعية"
+      "collapseSubsessions": "طي المحادثات الفرعية",
+      "promoteBtw": "ترقية إلى محادثة"
     },
     "moveConversation": {
       "menuLabel": "نقل إلى",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "المساعدون",
         "mentionManageAssistants": "إدارة المساعدين…",
         "promptSuggestionHint": "المسافة للاستخدام",
-        "writeWhileOffline": "اكتب الآن وأرسل بعد الاتصال"
+        "writeWhileOffline": "اكتب الآن وأرسل بعد الاتصال",
+        "btwDescription": "اطرح سؤالاً جانبياً في نسخة من هذه المحادثة"
       },
       "messageQueue": {
         "addToQueue": "إضافة للقائمة",
@@ -15267,5 +15269,10 @@
     "editOrder": "تعديل الترتيب",
     "done": "تم",
     "chooseAgent": "اختر وكيلًا لعرض تفاصيله."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "هذا الوكيل لا يدعم الأسئلة الجانبية (يتطلب تفريع الجلسة واستئنافها)."
+    }
   }
 }

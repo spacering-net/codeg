@@ -2593,7 +2593,8 @@
       "markCompleted": "Mark as completed",
       "reopen": "Reopen",
       "expandSubsessions": "Expand sub-conversations",
-      "collapseSubsessions": "Collapse sub-conversations"
+      "collapseSubsessions": "Collapse sub-conversations",
+      "promoteBtw": "Promote to chat"
     },
     "moveConversation": {
       "menuLabel": "Move to",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Manage assistants…",
         "promptSuggestionHint": "Space to use",
-        "writeWhileOffline": "Write now, send once connected"
+        "writeWhileOffline": "Write now, send once connected",
+        "btwDescription": "Ask a side question in a copy of this conversation"
       },
       "messageQueue": {
         "addToQueue": "Queue message",
@@ -15267,5 +15269,10 @@
     "editOrder": "Edit order",
     "done": "Done",
     "chooseAgent": "Choose an agent to see its details."
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "This agent does not support side questions (session fork and resume are required)."
+    }
   }
 }

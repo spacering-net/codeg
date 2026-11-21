@@ -2593,7 +2593,8 @@
       "markCompleted": "標記為已完成",
       "reopen": "重新開啟",
       "expandSubsessions": "展開子會話",
-      "collapseSubsessions": "摺疊子會話"
+      "collapseSubsessions": "摺疊子會話",
+      "promoteBtw": "轉存為一般會話"
     },
     "moveConversation": {
       "menuLabel": "移動到",
@@ -3807,7 +3808,8 @@
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
         "promptSuggestionHint": "空白鍵填入",
-        "writeWhileOffline": "可以先寫，連上後再傳送"
+        "writeWhileOffline": "可以先寫，連上後再傳送",
+        "btwDescription": "在本會話的副本裡提一個側問"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",
@@ -15267,5 +15269,10 @@
     "editOrder": "編輯順序",
     "done": "完成",
     "chooseAgent": "選擇一個智能體查看詳情。"
+  },
+  "errors": {
+    "btw": {
+      "unsupportedAgent": "該智能體不支持側問（需要會話分叉與還原能力）。"
+    }
   }
 }
