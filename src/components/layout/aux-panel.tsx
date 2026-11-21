@@ -7,18 +7,6 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import {
-  CircleDot,
-  Folder,
-  FolderPen,
-  GitCommit,
-  GitPullRequestArrow,
-  ListTodo,
-  Puzzle,
-  ReceiptText,
-  Zap,
-  type LucideIcon,
-} from "lucide-react"
 import { useTranslations } from "next-intl"
 import {
   useAuxPanelContext,
@@ -26,7 +14,6 @@ import {
   type AuxTabKey,
 } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
-import { useActiveProjectFolderId } from "@/hooks/use-active-project-folder"
 import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -41,7 +28,6 @@ import {
   visibleAuxTabOrder,
   type AuxTabOrder,
 } from "@/lib/aux-panel-tab-order"
-import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
@@ -51,13 +37,13 @@ import {
   useExtensionAuxTabs,
   type ExtensionAuxTab,
 } from "@/components/extensions/aux-tabs"
-import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import { ExtensionPanelHost } from "@/components/extensions/panel-host"
 import {
   ExtensionPanelShownProvider,
   useExtensionWindowPlace,
 } from "@/components/extensions/panel-context"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
+import { useAuxTabMetadata } from "./aux-panel-tab-meta"
 import { ChromeReserve } from "./chrome-reserve"
 import { Island } from "./island"
 import { IslandTab, IslandTabStrip } from "./island-tab"
@@ -83,35 +69,6 @@ const LAZY_TABS: AuxPanelTab[] = [
  *  extension tab (its panel may hold a live iframe). */
 function isLazyTab(tab: AuxTabKey): boolean {
   return isExtensionAuxTab(tab) || LAZY_TABS.includes(tab)
-}
-
-// Icon for every aux tab. The desktop rail and the mobile tab row both map the
-// stored order (see `aux-panel-tab-order.ts`) over these, so the two surfaces
-// can never drift.
-// The work tabs wear the left sidebar's own glyphs for the same pages
-// (automations, to-dos) and the repository panel's state glyphs for an open
-// issue and an open pull request.
-const TAB_ICONS: Record<AuxPanelTab, LucideIcon> = {
-  session_details: ReceiptText,
-  file_tree: Folder,
-  changes: FolderPen,
-  git_log: GitCommit,
-  automations: Zap,
-  tasks: ListTodo,
-  issues: CircleDot,
-  pull_requests: GitPullRequestArrow,
-}
-// The three folder-content tabs share one label namespace (Folder.auxPanel.tabs);
-// session details resolves from its own (Folder.sessionDetails.menuLabel), and
-// the work tabs are named exactly as the pages they mirror. The value type is
-// the literal key union so next-intl's typed `t()` accepts it.
-const FOLDER_TAB_LABEL_KEY: Record<
-  "file_tree" | "changes" | "git_log",
-  "files" | "changes" | "commits"
-> = {
-  file_tree: "files",
-  changes: "changes",
-  git_log: "commits",
 }
 
 /** How many built-in tabs there are: a longer list holds extension tabs. */
@@ -204,12 +161,7 @@ export function AuxPanel({
   renderHeader,
   onTabPicked,
 }: AuxPanelProps = {}) {
-  const t = useTranslations("Folder.auxPanel.tabs")
-  const tDetails = useTranslations("Folder.sessionDetails")
   const tAux = useTranslations("Folder.auxPanel")
-  const tAutomations = useTranslations("Automations")
-  const tTasks = useTranslations("Tasks")
-  const tForge = useTranslations("Forge")
   const { isOpen, activeTab, setActiveTab, setOpen } = useAuxPanelContext()
   const { activeFolderId, activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
@@ -247,14 +199,6 @@ export function AuxPanel({
 
   const { showFolderTabs, showChatTabs, filesDisabled, effectiveTab } =
     resolveAuxTabView(activeTab, viewFolderId, isChatMode, extensionTabSet)
-  // GitLab calls them merge requests, GitHub and Gitea pull requests: the tab
-  // is named for the forge the project's remote is on, as the repository
-  // panel's own switcher is. Looked up only while the tab is on the rail.
-  const projectFolderId = useActiveProjectFolderId()
-  const forgeProvider = useFolderForgeProvider(
-    isOpen && showFolderTabs ? projectFolderId : null
-  )
-
   // Ensure the shown tab is mounted (covers both user clicks and programmatic changes)
   if (isOpen && isLazyTab(effectiveTab) && !mountedTabs.has(effectiveTab)) {
     setMountedTabs((prev) => new Set(prev).add(effectiveTab))
@@ -305,59 +249,9 @@ export function AuxPanel({
     extensionActionsWidth
   )
 
-  const tabLabel = useCallback(
-    (tab: AuxTabKey) => {
-      if (!isAuxPanelTab(tab)) return extensionTabByKey.get(tab)?.label ?? ""
-      switch (tab) {
-        case "session_details":
-          return tDetails("menuLabel")
-        case "automations":
-          return tAutomations("title")
-        case "tasks":
-          return tTasks("title")
-        case "issues":
-          return tForge("tabIssues")
-        case "pull_requests":
-          return tForge(
-            forgeProvider === "gitlab" || forgeProvider === "cnb"
-              ? "tabMrs"
-              : "tabPrs"
-          )
-        default:
-          return t(FOLDER_TAB_LABEL_KEY[tab])
-      }
-    },
-    [
-      t,
-      tDetails,
-      tAutomations,
-      tTasks,
-      tForge,
-      forgeProvider,
-      extensionTabByKey,
-    ]
-  )
-
-  // The built-in tabs' glyphs, or the image / lucide name an extension's
-  // panel declares.
-  const tabIcon = useCallback(
-    (tab: AuxTabKey, className: string): ReactNode => {
-      if (isAuxPanelTab(tab)) {
-        const Icon = TAB_ICONS[tab]
-        return <Icon className={className} />
-      }
-      const extensionTab = extensionTabByKey.get(tab)
-      if (!extensionTab) return <Puzzle className={className} />
-      return (
-        <ExtensionIcon
-          icon={extensionTab.icon}
-          extension={extensionTab.extension}
-          fallback={Puzzle}
-          className={className}
-        />
-      )
-    },
-    [extensionTabByKey]
+  const { tabLabel, tabIcon } = useAuxTabMetadata(
+    isOpen && showFolderTabs,
+    extensionTabByKey
   )
 
   // Extension tabs show only while their extension contributes them; one

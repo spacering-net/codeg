@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils"
 // what matters — the Tabs context, roving focus, and the trigger ids each
 // panel's `aria-labelledby` points at.
 /** A tab of the rail: an icon button, tinted while selected. */
-const AUX_RAIL_TRIGGER_CLASS = cn(
+export const AUX_RAIL_TRIGGER_CLASS = cn(
   "flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors",
   "hover:bg-foreground/[0.06] hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring/50",
