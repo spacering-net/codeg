@@ -2769,14 +2769,14 @@ export function MessageListView({
             openInDrawer={checksOpenInDrawer}
           >
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
-              <KnownInvocationsProvider value={knownInvocations}>
-                <PluginTimelineTransformProvider
-                  conversationId={pluginConversationId}
-                  enabled={isActive}
-                >
+              <PluginTimelineTransformProvider
+                conversationId={pluginConversationId}
+                enabled={isActive}
+              >
+                <KnownInvocationsProvider value={knownInvocations}>
                   {thread}
-                </PluginTimelineTransformProvider>
-              </KnownInvocationsProvider>
+                </KnownInvocationsProvider>
+              </PluginTimelineTransformProvider>
             </RunningBackgroundAgentsProvider>
           </MessageChecksProvider>
         </DelegationStatusIndexProvider>
