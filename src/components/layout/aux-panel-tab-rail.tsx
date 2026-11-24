@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
 } from "react"
@@ -36,7 +37,7 @@ import { cn } from "@/lib/utils"
 // what matters — the Tabs context, roving focus, and the trigger ids each
 // panel's `aria-labelledby` points at.
 /** A tab of the rail: an icon button, tinted while selected. */
-export const AUX_RAIL_TRIGGER_CLASS = cn(
+const AUX_RAIL_TRIGGER_CLASS = cn(
   "flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors",
   "hover:bg-foreground/[0.06] hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring/50",
@@ -49,6 +50,24 @@ export const AUX_RAIL_TRIGGER_CLASS = cn(
   "disabled:cursor-not-allowed disabled:bg-transparent disabled:text-muted-foreground disabled:opacity-40",
   "[&_svg]:pointer-events-none [&_svg]:shrink-0"
 )
+
+export function AuxPanelTabButton({
+  label,
+  title = label,
+  className,
+  ...props
+}: ComponentProps<"button"> & { label: string }) {
+  return (
+    <button
+      {...props}
+      type="button"
+      title={title}
+      aria-label={label}
+      data-slot="aux-panel-tab-button"
+      className={cn(AUX_RAIL_TRIGGER_CLASS, className)}
+    />
+  )
+}
 
 /** The rail itself, down the end edge of the panel's island — the two show
  *  and hide together, so they are one island, the start border dividing them.
@@ -341,17 +360,17 @@ function AuxTabRailItem({
       {/* The press that starts a drag also selects the tab (Radix activates
           on mousedown), the way a browser tab is selected by grabbing it. */}
       <TabsPrimitive.Trigger
+        asChild
         ref={triggerRef}
         value={tab}
-        title={disabledReason ?? label}
-        aria-label={label}
         disabled={disabledReason != null}
         aria-keyshortcuts={MOVE_KEYS}
         onKeyDown={onKeyDown}
         {...reselect.triggerProps}
-        className={AUX_RAIL_TRIGGER_CLASS}
       >
-        {icon}
+        <AuxPanelTabButton label={label} title={disabledReason ?? label}>
+          {icon}
+        </AuxPanelTabButton>
       </TabsPrimitive.Trigger>
     </Reorder.Item>
   )

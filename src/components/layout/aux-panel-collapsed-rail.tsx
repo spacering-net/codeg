@@ -8,7 +8,7 @@ import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useExtensionAuxTabs } from "@/components/extensions/aux-tabs"
 import { useAuxTabOrder, visibleAuxTabOrder } from "@/lib/aux-panel-tab-order"
 import { useAuxTabMetadata } from "./aux-panel-tab-meta"
-import { AUX_RAIL_TRIGGER_CLASS } from "./aux-panel-tab-rail"
+import { AuxPanelTabButton } from "./aux-panel-tab-rail"
 import { Island } from "./island"
 
 export function AuxPanelCollapsedRail() {
@@ -44,21 +44,15 @@ export function AuxPanelCollapsedRail() {
           data-aux-collapsed-rail
           className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto py-1"
         >
-          {tabs.map((tab) => {
-            const label = tabLabel(tab)
-            return (
-              <button
-                key={tab}
-                type="button"
-                title={label}
-                aria-label={label}
-                onClick={() => openTab(tab)}
-                className={AUX_RAIL_TRIGGER_CLASS}
-              >
-                {tabIcon(tab, "size-4")}
-              </button>
-            )
-          })}
+          {tabs.map((tab) => (
+            <AuxPanelTabButton
+              key={tab}
+              label={tabLabel(tab)}
+              onClick={() => openTab(tab)}
+            >
+              {tabIcon(tab, "size-4")}
+            </AuxPanelTabButton>
+          ))}
         </div>
       </Island>
     </aside>
