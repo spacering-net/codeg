@@ -108,6 +108,7 @@ pub use codeg_personal_agent::commands::personal_agent;
 pub use codeg_core::commands::notification;
 pub mod pet;
 pub mod project_boot;
+pub use codeg_core::commands::project_knowledge;
 pub mod question;
 pub mod quick_messages;
 /// Relay access: relays, pairing, paired devices (both runtimes; every

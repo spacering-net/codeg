@@ -15,6 +15,7 @@ test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-sc
 
 [dependencies]
 codeg-base = { workspace = true }
+tempfile = { workspace = true }
 codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
@@ -69,7 +70,6 @@ libc = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }
 codeg-mcp = { workspace = true }
-tempfile = { workspace = true }
 temp-env = { workspace = true }
 codeg-base = { workspace = true, features = ["test-utils"] }
 codeg-protocol = { workspace = true, features = ["test-utils"] }

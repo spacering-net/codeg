@@ -14,6 +14,7 @@ import {
   GitCommit,
   GitPullRequestArrow,
   ListTodo,
+  NotebookPen,
   Puzzle,
   ReceiptText,
   Zap,
@@ -26,6 +27,7 @@ import {
   type AuxTabKey,
 } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useTabStore } from "@/contexts/tab-context"
 import { useActiveProjectFolderId } from "@/hooks/use-active-project-folder"
 import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
@@ -68,6 +70,7 @@ import { GitLogTab } from "./aux-panel-git-log-tab"
 import { AutomationsAuxTab } from "./aux-panel-automations-tab"
 import { TasksAuxTab } from "./aux-panel-tasks-tab"
 import { ForgeAuxTab } from "./aux-panel-forge-tab"
+import { ProjectKnowledgeTab } from "./aux-panel-project-knowledge-tab"
 
 const LAZY_TABS: AuxPanelTab[] = [
   "file_tree",
@@ -77,6 +80,7 @@ const LAZY_TABS: AuxPanelTab[] = [
   "tasks",
   "issues",
   "pull_requests",
+  "project_knowledge",
 ]
 
 /** Mounted on first view and kept: the built-in work tabs, and every
@@ -100,6 +104,7 @@ const TAB_ICONS: Record<AuxPanelTab, LucideIcon> = {
   tasks: ListTodo,
   issues: CircleDot,
   pull_requests: GitPullRequestArrow,
+  project_knowledge: NotebookPen,
 }
 // The three folder-content tabs share one label namespace (Folder.auxPanel.tabs);
 // session details resolves from its own (Folder.sessionDetails.menuLabel), and
@@ -210,6 +215,7 @@ export function AuxPanel({
   const tAutomations = useTranslations("Automations")
   const tTasks = useTranslations("Tasks")
   const tForge = useTranslations("Forge")
+  const tKnowledge = useTranslations("ProjectKnowledge")
   const { isOpen, activeTab, setActiveTab, setOpen } = useAuxPanelContext()
   const { activeFolderId, activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
@@ -251,6 +257,15 @@ export function AuxPanel({
   // is named for the forge the project's remote is on, as the repository
   // panel's own switcher is. Looked up only while the tab is on the rail.
   const projectFolderId = useActiveProjectFolderId()
+  const sessionTabId = useTabStore(
+    (state) =>
+      state.tabs.find(
+        (tab) =>
+          tab.id === state.activeTabId &&
+          tab.kind === "conversation" &&
+          tab.folderId === activeFolderId
+      )?.id
+  )
   const forgeProvider = useFolderForgeProvider(
     isOpen && showFolderTabs ? projectFolderId : null
   )
@@ -315,6 +330,8 @@ export function AuxPanel({
           return tAutomations("title")
         case "tasks":
           return tTasks("title")
+        case "project_knowledge":
+          return tKnowledge("title")
         case "issues":
           return tForge("tabIssues")
         case "pull_requests":
@@ -333,6 +350,7 @@ export function AuxPanel({
       tAutomations,
       tTasks,
       tForge,
+      tKnowledge,
       forgeProvider,
       extensionTabByKey,
     ]
@@ -441,6 +459,18 @@ export function AuxPanel({
       >
         {mountedTabs.has("issues") ? (
           <ForgeAuxTab auxTab="issues" forgeTab="issues" />
+        ) : null}
+      </TabsContent>
+      <TabsContent
+        value="project_knowledge"
+        forceMount
+        className="mt-0 flex-1 min-h-0 overflow-hidden"
+      >
+        {mountedTabs.has("project_knowledge") && projectFolderId != null ? (
+          <ProjectKnowledgeTab
+            projectKey={String(projectFolderId)}
+            sessionTabId={sessionTabId}
+          />
         ) : null}
       </TabsContent>
       <TabsContent

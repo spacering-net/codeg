@@ -61,6 +61,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::acp::chat_authoring::{NewAutomationSpec, NewWorkTaskSpec};
@@ -479,6 +480,51 @@ pub struct BrokerComputerActRequest {
     pub delivery: Option<crate::computer::types::ActDelivery>,
 }
 
+/// One kind of shared project knowledge: a free-form note or a Markdown plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeKind {
+    Note,
+    Plan,
+}
+
+impl KnowledgeKind {
+    pub fn location(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Note => ("notes", "txt"),
+            Self::Plan => ("plans", "md"),
+        }
+    }
+}
+
+/// The project knowledge's wire shape. Kept in the protocol package like the
+/// other broker payloads so the companion can deserialize what the parent
+/// will answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeRequest {
+    List {
+        kind: KnowledgeKind,
+        query: Option<String>,
+        offset: Option<usize>,
+    },
+    Read {
+        kind: KnowledgeKind,
+        id: Uuid,
+    },
+    Save {
+        kind: KnowledgeKind,
+        id: Option<Uuid>,
+        body: String,
+        expected: Option<String>,
+    },
+    Delete {
+        kind: KnowledgeKind,
+        id: Uuid,
+        expected: Option<String>,
+    },
+}
+
 /// Tagged top-level message dispatched by the listener. Adding new variants
 /// is the wire-stable way to grow the broker protocol without touching the
 /// frame layer.
@@ -495,6 +541,10 @@ pub enum BrokerMessage {
     CommitFeedback(BrokerCommitFeedbackRequest),
     Ask(BrokerAskRequest),
     SessionInfo(BrokerSessionRequest),
+    ProjectKnowledge {
+        token: String,
+        request: KnowledgeRequest,
+    },
     TaskProgress(BrokerTaskProgressRequest),
     TaskComplete(BrokerTaskCompleteRequest),
     ResultSchema(BrokerResultSchemaRequest),
@@ -746,7 +796,10 @@ const LIVENESS_CHECKS: LivenessChecks = LivenessChecks {
 /// out, say — leaves the connection queued in the socket's backlog: `connect`
 /// succeeds, and without this every tool call hung until the agent's own MCP
 /// timeout (30 minutes for Claude Code).
-async fn message_round_trip(socket_path: &str, msg: &BrokerMessage) -> io::Result<BrokerResponse> {
+pub async fn message_round_trip(
+    socket_path: &str,
+    msg: &BrokerMessage,
+) -> io::Result<BrokerResponse> {
     round_trip_checking_liveness(socket_path, msg, LIVENESS_CHECKS).await
 }
 

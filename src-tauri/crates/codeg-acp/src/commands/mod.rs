@@ -12,6 +12,7 @@ pub mod mcp_engine;
 pub mod model_provider;
 pub use codeg_core::commands::officecli;
 pub mod opencode_credentials;
+pub use codeg_core::commands::project_knowledge;
 #[cfg(feature = "tauri-runtime")]
 pub use codeg_core::commands::notification;
 pub use codeg_core::commands::system_settings_store;

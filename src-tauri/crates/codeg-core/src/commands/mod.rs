@@ -8,6 +8,7 @@ pub mod logging;
 pub mod officecli;
 #[cfg(feature = "tauri-runtime")]
 pub mod notification;
+pub mod project_knowledge;
 pub mod system_settings_store;
 pub mod token_usage;
 pub mod worktree_convergence;
