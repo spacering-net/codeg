@@ -198,7 +198,7 @@
   },
   {
     "name": "get_session_info",
-    "description": "Look up a codeg session the user referenced, e.g. `[Fix auth](codeg://session/214)`: title, agent, status, folder, branch, model, message count, token usage, and optionally its recent messages. Such a mention points you at that session — call this whenever what happened there matters (one call per session). Read-only; a session that is gone returns found: false.",
+    "description": "Read a referenced Codeg session (codeg://session/<id>): metadata, optional recent turns, and up to 200 direct children. A missing session returns found: false.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -213,6 +213,43 @@
           "type": "integer",
           "minimum": 0,
           "description": "Recent turns to include. Default 20; 0 for metadata only; max 200."
+        }
+      }
+    }
+  },
+  {
+    "name": "read_session_history",
+    "description": "Read older transcript turns. Search with query and continue with the returned oldest_id.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 20
+        },
+        "before": {
+          "type": "string",
+          "description": "Exclusive cursor: the previous page's oldest_id."
+        },
+        "query": {
+          "type": "string"
+        },
+        "include_tools": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 16000,
+          "description": "Serialized history budget, capped at 16000. Metadata may exceed a very small budget."
         }
       }
     }

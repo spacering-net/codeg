@@ -97,6 +97,10 @@ pub struct SessionInfo {
     pub stats: Option<SessionStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages: Option<SessionMessages>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<SessionChild>,
+    #[serde(default)]
+    pub children_truncated: bool,
     /// Human-readable note for a not-found result, or a partial one (e.g. the
     /// transcript parse timed out so `messages` is absent). `None` on a clean
     /// full result.
@@ -120,6 +124,59 @@ impl SessionInfo {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHistoryTool {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHistoryItem {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<SessionHistoryTool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionHistory {
+    pub found: bool,
+    pub session_id: i32,
+    pub items: Vec<SessionHistoryItem>,
+    pub oldest_id: Option<String>,
+    pub has_more: bool,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl SessionHistory {
+    pub fn not_found(session_id: i32) -> Self {
+        Self {
+            session_id,
+            note: SessionInfo::not_found(session_id).note,
+            ..Default::default()
+        }
+    }
+}
+
+/// Durable delegation links, recoverable after the parent's context compacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionChild {
+    pub session_id: i32,
+    pub task_id: Option<String>,
+    /// Persisted conversation status; detailed broker reports are obtained with
+    /// get_delegation_status, which has its own task ownership check.
+    pub status: String,
+}
+
 /// Listener-facing access to resolve a session by its codeg conversation id. The
 /// production impl (`crate::commands::session_info::DbSessionInfoLookup`) reads
 /// the DB + parses the on-disk transcript; tests use an in-memory stub. Mirrors
@@ -132,6 +189,14 @@ pub trait SessionInfoAccess: Send + Sync {
     /// most recent compacted turns (capped at [`MAX_SESSION_MESSAGES`]). A
     /// missing / deleted id yields [`SessionInfo::not_found`].
     async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo;
+
+    async fn read_history(
+        &self,
+        session_id: i32,
+        _options: SessionHistoryOptions,
+    ) -> SessionHistory {
+        SessionHistory::not_found(session_id)
+    }
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and
