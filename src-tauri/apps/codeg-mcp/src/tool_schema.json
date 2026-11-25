@@ -198,7 +198,7 @@
   },
   {
     "name": "get_session_info",
-    "description": "Read a referenced Codeg session (codeg://session/<id>): metadata, optional recent turns, and up to 200 direct children. A missing session returns found: false.",
+    "description": "Look up a referenced Codeg session when its history matters: title, agent, status, folder, branch, model, message count, token usage and optional recent turns. A missing session returns found: false.",
     "inputSchema": {
       "type": "object",
       "required": [
