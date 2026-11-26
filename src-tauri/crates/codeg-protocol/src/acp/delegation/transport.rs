@@ -515,6 +515,7 @@ pub enum KnowledgeRequest {
     Save {
         kind: KnowledgeKind,
         id: Option<Uuid>,
+        title: Option<String>,
         body: String,
         expected: Option<String>,
     },
