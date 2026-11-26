@@ -219,7 +219,7 @@
   },
   {
     "name": "read_session_history",
-    "description": "Read older transcript turns. Search with query and continue with the returned oldest_id.",
+    "description": "Recover IDs, agreements or results after resuming or context compaction. Search a distinctive phrase or ID with query and page back with oldest_id only as needed.",
     "inputSchema": {
       "type": "object",
       "required": [
