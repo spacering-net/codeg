@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
 use crate::acp::turn_end_hold;
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{
     AcpEvent, ConnectionStatus, EventEnvelope, PromptCapabilitiesInfo, PromptInputBlock,
 };
@@ -2782,7 +2783,11 @@ impl TaskEngine {
             };
             match event {
                 Ok(env) if env.connection_id == conn_id => match &env.payload {
-                    AcpEvent::TurnComplete { stop_reason, .. } => {
+                    AcpEvent::TurnComplete {
+                        origin: TurnCompletionOrigin::Prompt,
+                        stop_reason,
+                        ..
+                    } => {
                         self.mark_compaction_turn(conn_id, env.seq).await;
                         return match stop_reason.as_str() {
                             "cancelled" | "canceled" => CompactOutcome::new("canceled", None),
@@ -3165,7 +3170,20 @@ impl TaskEngine {
             } => {
                 self.clear_turn_agent_error(&env.connection_id).await;
             }
-            AcpEvent::TurnComplete { stop_reason, .. } => {
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::AgentInitiated,
+                stop_reason,
+                ..
+            } => {
+                // Only an already-held generation owns autonomous work; it
+                // may settle on a genuine detached end, not a prompt takeover.
+                self.on_held_turn_complete(&env.connection_id, stop_reason).await;
+            }
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::Prompt,
+                stop_reason,
+                ..
+            } => {
                 // A pre-prompt compaction's completion is the LAUNCH's signal,
                 // never the round's — see `compaction_turns` for why the index
                 // alone cannot tell them apart from in here.
@@ -16258,6 +16276,7 @@ mod tests {
         engine.bus.send(std::sync::Arc::new(env(
             PARENT_CONN,
             AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -18605,6 +18624,7 @@ mod tests {
                 seq: 1,
                 connection_id: COMPACT_CONN.to_string(),
                 payload: AcpEvent::TurnComplete {
+                    origin: Default::default(),
                     session_id: "sess".to_string(),
                     stop_reason: stop_reason.to_string(),
                     agent_type: AgentType::ClaudeCode.to_string(),
@@ -18747,6 +18767,7 @@ mod tests {
             seq,
             connection_id: conn_id.to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "sess".to_string(),
                 stop_reason: stop_reason.to_string(),
                 agent_type: AgentType::ClaudeCode.to_string(),
@@ -18804,6 +18825,37 @@ mod tests {
             status_of(&f.engine, f.task_id).await,
             WorkTaskStatus::Review
         );
+    }
+
+    #[tokio::test]
+    async fn a_detached_turn_end_does_not_settle_the_work_task_prompt() {
+        let f = compact_fixture(None).await;
+        assert!(work_task_service::mark_running(
+            &f.engine.db.conn,
+            f.task_id,
+            f.run_seq,
+            f.conversation_id,
+            COMPACT_CONN,
+        )
+        .await
+        .expect("mark_running"));
+        f.engine
+            .index
+            .lock()
+            .await
+            .insert(COMPACT_CONN.into(), (f.task_id, f.run_seq));
+
+        let mut old_end = turn_complete_envelope(COMPACT_CONN, 1, "cancelled");
+        if let AcpEvent::TurnComplete { origin, .. } = &mut old_end.payload {
+            *origin = TurnCompletionOrigin::AgentInitiatedSuperseded;
+        }
+        f.engine.on_event(&old_end).await;
+        assert_eq!(status_of(&f.engine, f.task_id).await, WorkTaskStatus::Running);
+
+        f.engine
+            .on_event(&turn_complete_envelope(COMPACT_CONN, 2, "end_turn"))
+            .await;
+        assert_eq!(status_of(&f.engine, f.task_id).await, WorkTaskStatus::Review);
     }
 
     /// The fence covers everything up to its watermark — the wait can end

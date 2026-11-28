@@ -58,6 +58,7 @@ use crate::acp::stderr_tail::{summarize_parser_error, StderrTail, TailScope};
 use crate::acp::terminal_runtime::{
     TerminalRuntime, TerminalRuntimeError, TerminalShellRuntimeConfig,
 };
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{
     AcpEvent, AsyncTaskDelta, AsyncTaskUsage, AvailableCommandInfo, ConnectionStatus,
     GrokModelCatalog, GrokModelSpec, KiroReasoning, ModelReasoningEffortsInfo,
@@ -15727,6 +15728,7 @@ async fn run_conversation_loop(
                             {
                                 emit_agent_initiated_turn_end(
                                     &st, &h, perms, agent_type, &agent_turn_session_id, stop_reason,
+                                    TurnCompletionOrigin::AgentInitiated,
                                 ).await;
                             }
                             _ => {}
@@ -15760,6 +15762,7 @@ async fn run_conversation_loop(
                                 agent_type,
                                 &agent_turn_session_id,
                                 completed.stop_reason,
+                                TurnCompletionOrigin::AgentInitiated,
                                 &mut cb_state,
                             )
                             .await;
@@ -15920,9 +15923,8 @@ async fn run_conversation_loop(
                 // automation does not). Grok queues this prompt behind its
                 // turn, so end the one on screen first — kept as a turn of its
                 // own rather than folded into this one's opening. Its stop
-                // reason is `cancelled` because it is the one reason no
-                // consumer acts on: `end_turn` would have the lifecycle mark
-                // the conversation for review while this prompt runs. Whatever
+                // reason is `cancelled`, but its origin distinguishes it
+                // from a cancellation of the newly admitted prompt. Whatever
                 // that turn is still asking the user goes with it — otherwise
                 // Grok stays parked on a card no one can see, and this prompt
                 // waits behind it for good.
@@ -15933,6 +15935,7 @@ async fn run_conversation_loop(
                     agent_type,
                     &agent_turn_session_id,
                     "cancelled",
+                    TurnCompletionOrigin::AgentInitiatedSuperseded,
                     &mut cb_state,
                 )
                 .await
@@ -15953,6 +15956,7 @@ async fn run_conversation_loop(
                         agent_type,
                         &agent_turn_session_id,
                         "cancelled",
+                        TurnCompletionOrigin::AgentInitiatedSuperseded,
                     )
                     .await;
                     cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
@@ -16059,6 +16063,7 @@ async fn run_conversation_loop(
                             state,
                             emitter,
                             AcpEvent::TurnComplete {
+                                origin: Default::default(),
                                 session_id: sid.0.to_string(),
                                 stop_reason: "rejected".into(),
                                 agent_type: agent_type.to_string(),
@@ -16522,6 +16527,7 @@ async fn run_conversation_loop(
                                         state,
                                         emitter,
                                         AcpEvent::TurnComplete {
+                                            origin: Default::default(),
                                             session_id: sid.0.to_string(),
                                             stop_reason: reason_str.into(),
                                             agent_type: agent_type.to_string(),
@@ -16686,6 +16692,7 @@ async fn run_conversation_loop(
                                 state,
                                 emitter,
                                 AcpEvent::TurnComplete {
+                                    origin: Default::default(),
                                     session_id: sid.0.to_string(),
                                     stop_reason: reason_str.into(),
                                     agent_type: agent_type.to_string(),
@@ -17020,6 +17027,7 @@ async fn run_conversation_loop(
                                         emitter,
                                         agent_type,
                                         AcpEvent::TurnComplete {
+                                            origin: Default::default(),
                                             session_id: sid.0.to_string(),
                                             stop_reason: "cancelled".into(),
                                             agent_type: agent_type.to_string(),
@@ -17320,6 +17328,7 @@ async fn run_conversation_loop(
                     agent_type,
                     &agent_turn_session_id,
                     "cancelled",
+                    TurnCompletionOrigin::AgentInitiated,
                     &mut cb_state,
                 )
                 .await;
@@ -17334,6 +17343,7 @@ async fn run_conversation_loop(
                         agent_type,
                         &agent_turn_session_id,
                         "cancelled",
+                        TurnCompletionOrigin::AgentInitiated,
                     )
                     .await;
                 }
@@ -26440,6 +26450,7 @@ async fn close_grok_agent_turn(
     agent_type: AgentType,
     session_id: &str,
     stop_reason: &str,
+    origin: TurnCompletionOrigin,
     cb_state: &mut CodeBuddyLiveState,
 ) -> bool {
     let Some(prompt_id) = cb_state.grok_agent_turn.take() else {
@@ -26449,7 +26460,10 @@ async fn close_grok_agent_turn(
     if let Some(error) = turn_failure_error_event(stop_reason, agent_type, None) {
         emit_with_state(state, emitter, error).await;
     }
-    emit_agent_initiated_turn_end(state, emitter, perms, agent_type, session_id, stop_reason).await;
+    emit_agent_initiated_turn_end(
+        state, emitter, perms, agent_type, session_id, stop_reason, origin,
+    )
+    .await;
     true
 }
 
@@ -26460,12 +26474,14 @@ async fn emit_agent_initiated_turn_end(
     agent_type: AgentType,
     session_id: &str,
     stop_reason: &str,
+    origin: TurnCompletionOrigin,
 ) {
     drain_permissions_then_emit(
         perms,
         state,
         emitter,
         AcpEvent::TurnComplete {
+            origin,
             session_id: session_id.to_string(),
             stop_reason: stop_reason.to_string(),
             agent_type: agent_type.to_string(),
@@ -29187,6 +29203,7 @@ mod tests {
             &EventEmitter::Noop,
             agent_type,
             AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s1".to_string(),
                 stop_reason: "cancelled".to_string(),
                 agent_type: agent_type.to_string(),
@@ -29697,6 +29714,7 @@ mod tests {
             });
             s.clear_context_restart_pending = true;
             s.apply_event(&AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s1".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: AgentType::ClaudeCode.to_string(),
@@ -30012,6 +30030,7 @@ mod tests {
             BTreeSet::from(["call_9".to_string(), "call_10".to_string()])
         );
         guard.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "s1".to_string(),
             stop_reason: "end_turn".to_string(),
             agent_type: "minimax_code".to_string(),
@@ -50715,6 +50734,14 @@ mod tests {
         codex.until_barrier().await;
 
         let completes = turn_completes(&codex.seen);
+        assert!(matches!(
+            codex.seen[detached_end],
+            AcpEvent::TurnComplete { origin: TurnCompletionOrigin::AgentInitiatedSuperseded, .. }
+        ));
+        assert!(matches!(
+            codex.seen[completes[1].0],
+            AcpEvent::TurnComplete { origin: TurnCompletionOrigin::Prompt, .. }
+        ));
         assert_eq!(
             completes,
             vec![
