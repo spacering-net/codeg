@@ -4610,6 +4610,7 @@ impl ConnectionManager {
             text,
             None,
             Some(message_delivery),
+            None,
         )
         .await
         .map(|(_, outcome)| outcome)
