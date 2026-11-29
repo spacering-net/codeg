@@ -1103,8 +1103,6 @@ impl ConnectionManager {
         // re-entrant: nothing reachable from here calls `spawn_agent` again.
         let _restore_guard = self.external_restore_lock.read().await;
 
-        crate::acp::connection::validate_working_dir_exists(working_dir.as_deref())?;
-
         // Connection dedup: when resuming an agent session (session_id is
         // Some), look for a live AgentConnection that already represents
         // the same external session in the same working_dir for the same
