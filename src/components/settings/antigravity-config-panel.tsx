@@ -48,8 +48,27 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { endpointUrl } from "@/lib/provider-binding"
-import type { AcpAgentInfo, ModelProviderInfo } from "@/lib/types"
+import {
+  AntigravityModelLevelsEditor,
+  antigravityRowFor,
+  antigravityRowsList,
+  antigravityRowsReplaceList,
+  parseAntigravityBindingModel,
+  serializeAntigravityBindingModel,
+  type AntigravityModelLevels,
+} from "@/components/settings/antigravity-model-levels"
+import { useProviderModels } from "@/hooks/use-provider-models"
+import {
+  effectiveProtocol,
+  endpointUrl,
+  modelsProtocolOf,
+  sharedProtocols,
+} from "@/lib/provider-binding"
+import type {
+  AcpAgentInfo,
+  ModelProviderInfo,
+  ProviderProtocol,
+} from "@/lib/types"
 
 /**
  * codeg 侧记录所选认证方式的开关。`agy acp` 不会读取它，启动路径用它决定：
@@ -75,17 +94,48 @@ const AGY_SANDBOX_ENV = "AGY_SANDBOX"
 /** codeg-side knob: "1" launches `agy acp --disable-telemetry`. */
 const AGY_DISABLE_TELEMETRY_ENV = "AGY_DISABLE_TELEMETRY"
 /** The model gateway `agy acp` sends every model call to once it is set —
- * the model list and each turn, in Gemini's `generateContent` format, with
- * `AGY_LLM_GATEWAY_API_KEY` as a Bearer token. Written for a bound model
- * provider; the launch then keeps every Google credential away from the CLI
+ * the model list and each turn, with `AGY_LLM_GATEWAY_API_KEY` as a Bearer
+ * token, in the format the launch names from the binding
+ * (`AGY_LLM_GATEWAY_WIRE_PROTOCOL`). Written for a bound model provider; the
+ * launch then keeps every Google credential away from the CLI
  * (`antigravity_gateway_bound`). */
 const AGY_LLM_GATEWAY_URL_ENV = "AGY_LLM_GATEWAY_URL"
 const AGY_LLM_GATEWAY_API_KEY_ENV = "AGY_LLM_GATEWAY_API_KEY"
 /** The CLI's default model. The raw editor's, carried on a binding as its
  * model so a bind does not clear it. */
 const AGY_ACP_DEFAULT_MODEL_ENV = "AGY_ACP_DEFAULT_MODEL"
-/** The format `agy acp` talks a bound provider in. */
-const ANTIGRAVITY_PROVIDER_PROTOCOL = "gemini" as const
+
+/** The level rows a panel opens with: the binding's, else the provider's
+ *  stored models with the levels Antigravity's catalog knows for them. */
+interface LevelRows {
+  /** The provider the rows are for; `undefined` asks for them afresh. */
+  providerId: number | null | undefined
+  rows: AntigravityModelLevels[]
+  /** A list the user has (or once had) — stored, then even emptied — rather
+   *  than the provider's models filled in for them. */
+  owned: boolean
+}
+
+/** The rows for `provider`: the stored ones when it is the bound provider,
+ *  else its models with the levels Antigravity's catalog knows. Another
+ *  provider's rows would replace this one's model list with models it may
+ *  not serve. */
+function levelRowsFor(
+  agent: Pick<AcpAgentInfo, "model_provider_id" | "model_provider_model">,
+  provider: ModelProviderInfo | null
+): LevelRows {
+  const stored =
+    provider && provider.id === agent.model_provider_id
+      ? parseAntigravityBindingModel(agent.model_provider_model).models
+      : undefined
+  return {
+    providerId: provider?.id ?? null,
+    rows:
+      stored ??
+      (provider?.models ?? []).map((model) => antigravityRowFor(model.id)),
+    owned: stored !== undefined,
+  }
+}
 
 /** Every key this panel owns, so the settings page can fold the whole set into
  * the raw env draft (see `persistEnv`'s `draftEnvPatch`). */
@@ -159,7 +209,7 @@ function knobOn(env: Record<string, string>, key: string): boolean {
   return value === "1" || value === "true"
 }
 
-/** A bound model provider's Gemini endpoint and key. */
+/** A bound model provider's endpoint and key. */
 export interface AntigravityGateway {
   url: string
   apiKey: string
@@ -705,7 +755,7 @@ function SignOut({ disabled }: { disabled: boolean }) {
  * 认证方式、过滤/透传对应的环境变量（`GEMINI_API_KEY` / `GOOGLE_*`），并驱动
  * `agy acp --login` 与 ACP `logout`。
  *
- * 模型来源也可以改成一个模型供应商的 Gemini 接口：`agy acp` 会把模型列表与每个
+ * 模型来源也可以改成一个模型供应商的 OpenAI Chat 或 Gemini 接口：`agy acp` 会把模型列表与每个
  * 回合都发到 `AGY_LLM_GATEWAY_URL`，此时 Google 认证设置原样保留、但不生效。
  *
  * 模型与会话模式不放在此处：`agy acp` 通过标准 ACP `configOptions` 上报，
@@ -720,7 +770,7 @@ export function AntigravityConfigPanel({
 }: {
   agent: AcpAgentInfo
   saving: boolean
-  /** The model providers serving a Gemini endpoint. */
+  /** The model providers serving an OpenAI Chat or Gemini endpoint. */
   providers: readonly ModelProviderInfo[]
   onSaveEnv: (
     env: Record<string, string>,
@@ -730,9 +780,10 @@ export function AntigravityConfigPanel({
   onSaved: () => void
 }) {
   const t = useTranslations("AcpAgentSettings")
+  const tProviders = useTranslations("ModelProviderSettings")
 
   // Where the models come from: Google (sign-in or a Google key), or a model
-  // provider's Gemini endpoint.
+  // provider's endpoint.
   const [source, setSource] = useState<"google" | "model_provider">(() =>
     agent.model_provider_id != null ? "model_provider" : "google"
   )
@@ -742,10 +793,45 @@ export function AntigravityConfigPanel({
   const provider =
     providers.find((p) => p.id === providerId) ??
     (source === "model_provider" ? (providers[0] ?? null) : null)
-  const providerUrl = provider
-    ? (endpointUrl(provider, ANTIGRAVITY_PROVIDER_PROTOCOL) ?? "")
-    : ""
+  // The format: the stored one while the provider serves it, else OpenAI
+  // Chat Completions before Gemini (`provider-binding.ts`).
+  const [protocolChoice, setProtocolChoice] = useState<ProviderProtocol | null>(
+    () => agent.model_provider_protocol ?? null
+  )
+  const { protocol, protocols, providerUrl } = useMemo(() => {
+    const protocol = effectiveProtocol("antigravity", provider, protocolChoice)
+    return {
+      protocol,
+      protocols: provider ? sharedProtocols("antigravity", provider) : [],
+      providerUrl:
+        provider && protocol ? (endpointUrl(provider, protocol) ?? "") : "",
+    }
+  }, [provider, protocolChoice])
   const bound = source === "model_provider"
+  const providerModelsInput = useMemo(
+    () =>
+      bound && provider && protocol && providerUrl
+        ? {
+            protocol: modelsProtocolOf(protocol),
+            baseUrl: providerUrl,
+            providerId: provider.id,
+            keyHeader: "bearer" as const,
+          }
+        : null,
+    [bound, protocol, provider, providerUrl]
+  )
+  // Edits are kept per provider: the rows follow the provider shown, and
+  // are worked out afresh whenever that changes (a pick, an import that made
+  // the bound one unusable, a list that arrived late).
+  const [levelEdits, setLevelEdits] = useState<LevelRows>(() =>
+    levelRowsFor(agent, provider)
+  )
+  const shownLevels =
+    levelEdits.providerId === (provider?.id ?? null)
+      ? levelEdits
+      : levelRowsFor(agent, provider)
+  const levelRows = shownLevels.rows
+  const levelsOwned = shownLevels.owned
 
   const [method, setMethod] = useState<AntigravityAuthMethod>(() =>
     inferAntigravityMethod(agent.env)
@@ -801,8 +887,15 @@ export function AntigravityConfigPanel({
       gcpProject: agent.env[GOOGLE_CLOUD_PROJECT_ENV] ?? "",
       gcpLocation: agent.env[GOOGLE_CLOUD_LOCATION_ENV] ?? "",
       providerId: agent.model_provider_id ?? null,
+      protocol: agent.model_provider_protocol ?? null,
+      bindingModel: agent.model_provider_model ?? null,
     }),
-    [agent.env, agent.model_provider_id]
+    [
+      agent.env,
+      agent.model_provider_id,
+      agent.model_provider_protocol,
+      agent.model_provider_model,
+    ]
   )
   const seeded = useRef(persisted)
   const dirty = useRef(false)
@@ -817,7 +910,9 @@ export function AntigravityConfigPanel({
       previous.googleApiKey !== persisted.googleApiKey ||
       previous.gcpProject !== persisted.gcpProject ||
       previous.gcpLocation !== persisted.gcpLocation ||
-      previous.providerId !== persisted.providerId
+      previous.providerId !== persisted.providerId ||
+      previous.protocol !== persisted.protocol ||
+      previous.bindingModel !== persisted.bindingModel
     if (!changed) return
     seeded.current = persisted
     if (dirty.current) return
@@ -831,6 +926,8 @@ export function AntigravityConfigPanel({
     setGcpLocation(persisted.gcpLocation)
     setSource(persisted.providerId != null ? "model_provider" : "google")
     setProviderId(persisted.providerId)
+    setProtocolChoice(persisted.protocol)
+    setLevelEdits({ providerId: undefined, rows: [], owned: false })
   }, [persisted])
 
   const values: AntigravityFormValues = {
@@ -857,24 +954,37 @@ export function AntigravityConfigPanel({
       : antigravityIncompleteReason({ ...persisted, method })
 
   const save = useCallback(async () => {
-    if (bound && !provider) return
+    if (bound && (!provider || !protocol)) return
     setSavingForm(true)
     const submitted = valuesRef.current
     try {
-      if (bound && provider) {
-        await onSaveEnv(
-          buildAntigravityEnv(agent.env, submitted, {
-            url: providerUrl,
-            apiKey: provider.api_key,
+      if (bound && provider && protocol) {
+        const env = buildAntigravityEnv(agent.env, submitted, {
+          url: providerUrl,
+          apiKey: provider.api_key,
+        })
+        // The default model is the bound provider's. Moving to another one
+        // drops a default the list these rows make does not include: the
+        // launch would lead that list with it, opening sessions on a model
+        // the new provider may not serve. (With no level declared there is
+        // no such list; the gateway's own applies.)
+        const defaultModel = env[AGY_ACP_DEFAULT_MODEL_ENV]?.trim() || undefined
+        if (
+          defaultModel &&
+          provider.id !== agent.model_provider_id &&
+          antigravityRowsReplaceList(levelRows) &&
+          !antigravityRowsList(levelRows, defaultModel)
+        ) {
+          delete env[AGY_ACP_DEFAULT_MODEL_ENV]
+        }
+        await onSaveEnv(env, agent.enabled, {
+          modelProviderId: provider.id,
+          modelProviderProtocol: protocol,
+          modelProviderModel: serializeAntigravityBindingModel({
+            default: env[AGY_ACP_DEFAULT_MODEL_ENV]?.trim() || undefined,
+            models: levelsOwned || levelRows.length > 0 ? levelRows : undefined,
           }),
-          agent.enabled,
-          {
-            modelProviderId: provider.id,
-            modelProviderProtocol: ANTIGRAVITY_PROVIDER_PROTOCOL,
-            modelProviderModel:
-              agent.env[AGY_ACP_DEFAULT_MODEL_ENV]?.trim() || null,
-          }
-        )
+        })
       } else {
         // Unbinding drops the provider's gateway; with nothing bound, a
         // gateway the raw editor holds is the user's and stays.
@@ -909,12 +1019,18 @@ export function AntigravityConfigPanel({
     agent.env,
     agent.model_provider_id,
     bound,
+    levelRows,
+    levelsOwned,
     onSaveEnv,
     onSaved,
+    protocol,
     provider,
     providerUrl,
     t,
   ])
+
+  // The bound provider's models, asked the way `agy acp` sends its key.
+  const providerModels = useProviderModels(providerModelsInput)
 
   const busy = saving || savingForm
   const markDirty = () => {
@@ -999,6 +1115,38 @@ export function AntigravityConfigPanel({
                 {t("noModelProviderAvailable")}
               </p>
             )}
+            {provider && protocols.length > 1 ? (
+              <div className="space-y-1 pt-1">
+                <label
+                  className="text-2xs text-muted-foreground"
+                  htmlFor="antigravity-provider-protocol"
+                >
+                  {tProviders("protocol")}
+                </label>
+                <Select
+                  disabled={busy}
+                  onValueChange={(value) => {
+                    markDirty()
+                    setProtocolChoice(value as ProviderProtocol)
+                  }}
+                  value={protocol ?? ""}
+                >
+                  <SelectTrigger
+                    className="h-7 text-xs"
+                    id="antigravity-provider-protocol"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="start">
+                    {protocols.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {tProviders(`protocols.${p}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
             {provider ? (
               <p className="truncate font-mono text-2xs text-muted-foreground">
                 {providerUrl}
@@ -1007,6 +1155,11 @@ export function AntigravityConfigPanel({
             <p className="text-2xs text-muted-foreground">
               {t("antigravity.providerHint")}
             </p>
+            {protocol === "gemini" ? (
+              <p className="text-2xs text-amber-600 dark:text-amber-400">
+                {t("antigravity.geminiFormatHint")}
+              </p>
+            ) : null}
           </div>
         ) : (
           <>
@@ -1215,6 +1368,27 @@ export function AntigravityConfigPanel({
         ) : null}
       </AgentPanelCard>
 
+      {bound && provider ? (
+        <AgentPanelCard
+          description={t("antigravity.levels.description")}
+          title={t("antigravity.levels.title")}
+        >
+          <AntigravityModelLevelsEditor
+            disabled={busy}
+            onChange={(rows) => {
+              markDirty()
+              setLevelEdits({
+                providerId: provider.id,
+                rows,
+                owned: true,
+              })
+            }}
+            rows={levelRows}
+            state={providerModels}
+          />
+        </AgentPanelCard>
+      ) : null}
+
       {/* 权限模式（Turbo 开关）：映射为 `agy acp --dangerously-skip-permissions` */}
       <AgentPanelCard
         icon={ShieldCheck}
@@ -1299,7 +1473,7 @@ export function AntigravityConfigPanel({
       <AgentPanelSaveBar>
         <Button
           className="h-7 gap-1.5 px-2.5 text-xs"
-          disabled={busy || (bound && !provider)}
+          disabled={busy || (bound && (!provider || !protocol))}
           onClick={() => void save()}
           size="sm"
           type="button"

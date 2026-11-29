@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "مصدر النماذج",
       "sourceGoogle": "تسجيل الدخول عبر Google أو مفتاح Google API",
-      "providerHint": "ترسل الجلسات قائمة النماذج وكل دورة إلى نقطة Gemini الخاصة بهذا المزوّد، مع مفتاحه كرمز Bearer. تُحفظ إعدادات مصادقة Google وتعود للعمل عند الرجوع إليها.",
+      "providerHint": "ترسل الجلسات قائمة النماذج وكل دورة إلى نقطة هذا المزوّد، مع مفتاحه كرمز Bearer. تُحفظ إعدادات مصادقة Google وتعود للعمل عند الرجوع إليها.",
+      "geminiFormatHint": "في صيغة Gemini يرسل Antigravity كائن labels بأسلوب Vertex ومفتاحه كرمز Bearer، وترفض ذلك معظم البوابات المتوافقة مع Gemini. استخدم OpenAI Chat Completions ما لم تكن البوابة مصممة لـ Antigravity.",
+      "levels": {
+        "title": "مستويات الاستدلال",
+        "description": "لا يقدّم Antigravity مستوى استدلال إلا للنماذج المدرجة كمتغيرات حسب المستوى، بينما تُدرج البوابات معرّفات بلا مستوى. حدّد المستويات التي يدعمها كل نموذج: بمجرد أن يكون لأي نموذج مستوى، تستخدم الجلسات هذه القائمة بدل قائمة البوابة.",
+        "models": "النماذج",
+        "empty": "لا توجد نماذج بعد. اجلب نماذج المزوّد أو أضف نموذجًا.",
+        "defaultLevel": "الافتراضي",
+        "defaultLevelOf": "مستوى الاستدلال الافتراضي لـ {id}",
+        "unverified": "قد يرسل Antigravity هذا النموذج بصيغة \"{id}-high\" بدل {id} مع المستوى، وقد ترفضه البوابة.",
+        "names": {
+          "low": "منخفض",
+          "medium": "متوسط",
+          "high": "مرتفع",
+          "xhigh": "مرتفع جدًا",
+          "max": "أقصى"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

@@ -20,8 +20,11 @@ const BINDING_PROTOCOLS: Partial<
   // codeg's `[model_providers.codeg]` is always `wire_api = "responses"`.
   codex: ["openai_responses"],
   gemini: ["gemini"],
-  // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` once it is set.
-  antigravity: ["gemini"],
+  // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` once it is set,
+  // in the format `AGY_LLM_GATEWAY_WIRE_PROTOCOL` names. Chat Completions
+  // first: its Gemini format carries a Vertex-style `labels` object most
+  // Gemini-compatible gateways reject.
+  antigravity: ["openai_chat", "gemini"],
   // deepseek-acp's official route speaks DeepSeek's Anthropic-compatible
   // Messages API at `DEEPSEEK_BASE_URL`.
   deepseek: ["anthropic_messages"],

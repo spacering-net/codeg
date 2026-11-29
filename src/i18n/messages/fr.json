@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "Source des modèles",
       "sourceGoogle": "Connexion Google ou clé API Google",
-      "providerHint": "Les sessions envoient la liste des modèles et chaque tour au point de terminaison Gemini de ce fournisseur, avec sa clé comme jeton Bearer. Les réglages d'authentification Google sont conservés et s'appliquent à nouveau si vous revenez en arrière.",
+      "providerHint": "Les sessions envoient la liste des modèles et chaque tour au point de terminaison de ce fournisseur, avec sa clé comme jeton Bearer. Les réglages d'authentification Google sont conservés et s'appliquent à nouveau si vous revenez en arrière.",
+      "geminiFormatHint": "Au format Gemini, Antigravity envoie un objet « labels » de style Vertex et sa clé comme jeton Bearer ; la plupart des passerelles compatibles Gemini le refusent. Utilisez OpenAI Chat Completions sauf si la passerelle est conçue pour Antigravity.",
+      "levels": {
+        "title": "Niveaux de raisonnement",
+        "description": "Antigravity ne propose un niveau de raisonnement que pour les modèles listés en variantes par niveau, alors que les passerelles listent des identifiants sans niveau. Cochez les niveaux de chaque modèle : dès qu'un modèle en a un, les sessions utilisent cette liste à la place de celle de la passerelle.",
+        "models": "Modèles",
+        "empty": "Aucun modèle pour l'instant. Récupérez les modèles du fournisseur ou ajoutez-en un.",
+        "defaultLevel": "Par défaut",
+        "defaultLevelOf": "Niveau de raisonnement par défaut de {id}",
+        "unverified": "Antigravity peut envoyer ce modèle comme « {id}-high » plutôt que {id} avec le niveau, ce que la passerelle peut refuser.",
+        "names": {
+          "low": "Bas",
+          "medium": "Moyen",
+          "high": "Élevé",
+          "xhigh": "Extra",
+          "max": "Maximum"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

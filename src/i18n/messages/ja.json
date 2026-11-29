@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "モデルの取得元",
       "sourceGoogle": "Google ログインまたは Google API キー",
-      "providerHint": "セッションのモデル一覧と各ターンは、このプロバイダーの Gemini エンドポイントに送られ、キーは Bearer トークンとして渡されます。Google 認証の設定は保持され、戻すと再び有効になります。",
+      "providerHint": "セッションのモデル一覧と各ターンは、このプロバイダーのエンドポイントに送られ、キーは Bearer トークンとして渡されます。Google 認証の設定は保持され、戻すと再び有効になります。",
+      "geminiFormatHint": "Gemini 形式では Antigravity がリクエストに Vertex 形式の labels を含め、キーを Bearer トークンで送ります。多くの Gemini 互換ゲートウェイはこれを拒否します。ゲートウェイが Antigravity 向けでない限り OpenAI Chat Completions を使ってください。",
+      "levels": {
+        "title": "推論レベル",
+        "description": "Antigravity は、レベル別のバリアントとして一覧にあるモデルにだけ推論レベルを提供しますが、ゲートウェイはレベルなしの ID を返します。各モデルが対応するレベルを選んでください。どれか 1 つでもレベルがあれば、セッションはゲートウェイの一覧の代わりにこの一覧を使います。",
+        "models": "モデル",
+        "empty": "まだモデルがありません。プロバイダーのモデルを取得するか、追加してください。",
+        "defaultLevel": "既定",
+        "defaultLevelOf": "{id} の既定の推論レベル",
+        "unverified": "Antigravity はこのモデルを {id} とレベルではなく「{id}-high」として送る可能性があり、ゲートウェイが受け付けないことがあります。",
+        "names": {
+          "low": "低",
+          "medium": "中",
+          "high": "高",
+          "xhigh": "特高",
+          "max": "最大"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

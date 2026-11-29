@@ -317,6 +317,7 @@ describe("AntigravityConfigPanel", () => {
   type PanelOverrides = {
     env?: Record<string, string>
     modelProviderId?: number | null
+    modelProviderModel?: string | null
     providers?: ModelProviderInfo[]
     onSaveEnv?: Mock
     onSaved?: Mock
@@ -330,17 +331,24 @@ describe("AntigravityConfigPanel", () => {
       config_json: null,
       config_file_path: "/home/u/.gemini/antigravity-cli/settings.json",
       model_provider_id: overrides?.modelProviderId ?? null,
+      model_provider_model: overrides?.modelProviderModel ?? null,
     } as unknown as AcpAgentInfo
   }
 
-  function providerOf(id: number, name: string): ModelProviderInfo {
+  function providerOf(
+    id: number,
+    name: string,
+    modelIds: string[] = []
+  ): ModelProviderInfo {
     return {
       id,
       name,
       api_key: `sk-${id}`,
       endpoints: [
         { protocol: "gemini", baseUrl: `https://gw${id}.example/gemini` },
+        { protocol: "openai_chat", baseUrl: `https://gw${id}.example/v1` },
       ],
+      models: modelIds.map((modelId) => ({ id: modelId })),
     } as unknown as ModelProviderInfo
   }
 
@@ -553,7 +561,7 @@ describe("AntigravityConfigPanel", () => {
       expect(screen.getByLabelText(m.sourceLabel)).toBeInTheDocument()
     })
 
-    it("binds the provider's Gemini endpoint and keeps the Google settings", async () => {
+    it("binds the provider's OpenAI Chat endpoint and keeps the Google settings", async () => {
       const onSaveEnv = vi.fn().mockResolvedValue(0)
       renderPanel({
         env: {
@@ -566,8 +574,9 @@ describe("AntigravityConfigPanel", () => {
         onSaveEnv,
       })
       // Bound: the Google method and its credential are out of the way.
-      expect(screen.getByText("https://gw2.example/gemini")).toBeInTheDocument()
+      expect(screen.getByText("https://gw2.example/v1")).toBeInTheDocument()
       expect(screen.getByText(m.providerHint)).toBeInTheDocument()
+      expect(screen.queryByText(m.geminiFormatHint)).not.toBeInTheDocument()
       expect(screen.queryByLabelText(m.methodLabel)).not.toBeInTheDocument()
       expect(screen.queryByText(m.missingGeminiApiKey)).not.toBeInTheDocument()
 
@@ -581,16 +590,258 @@ describe("AntigravityConfigPanel", () => {
           AGY_DANGEROUSLY_SKIP_PERMISSIONS: "0",
           AGY_SANDBOX: "0",
           AGY_DISABLE_TELEMETRY: "0",
-          AGY_LLM_GATEWAY_URL: "https://gw2.example/gemini",
+          AGY_LLM_GATEWAY_URL: "https://gw2.example/v1",
           AGY_LLM_GATEWAY_API_KEY: "sk-2",
         },
         true,
         {
           modelProviderId: 2,
-          modelProviderProtocol: "gemini",
-          modelProviderModel: "gemini-3.8-flash",
+          modelProviderProtocol: "openai_chat",
+          modelProviderModel: '{"default":"gemini-3.8-flash"}',
         }
       )
+    })
+
+    it("binds the Gemini endpoint when it is picked, with a warning", async () => {
+      const onSaveEnv = vi.fn().mockResolvedValue(0)
+      renderPanel({ modelProviderId: 1, providers, onSaveEnv })
+      const user = userEvent.setup()
+      await user.click(
+        screen.getByLabelText(enMessages.ModelProviderSettings.protocol)
+      )
+      await user.click(
+        await screen.findByRole("option", {
+          name: enMessages.ModelProviderSettings.protocols.gemini,
+        })
+      )
+      expect(screen.getByText("https://gw1.example/gemini")).toBeInTheDocument()
+      expect(screen.getByText(m.geminiFormatHint)).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole("button", { name: m.save }))
+      await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+      const [env, , binding] = onSaveEnv.mock.calls[0]
+      expect(env.AGY_LLM_GATEWAY_URL).toBe("https://gw1.example/gemini")
+      expect(binding).toMatchObject({
+        modelProviderId: 1,
+        modelProviderProtocol: "gemini",
+      })
+    })
+
+    it("declares reasoning levels per model, filling in the ones it knows", async () => {
+      const onSaveEnv = vi.fn().mockResolvedValue(0)
+      renderPanel({
+        modelProviderId: 3,
+        providers: [
+          providerOf(3, "Gateway Three", [
+            "gemini-4-hydrogen",
+            "gemini-3.1-pro-preview",
+          ]),
+        ],
+        onSaveEnv,
+      })
+      expect(screen.getByText(m.levels.title)).toBeInTheDocument()
+      // Antigravity's own catalog gives hydrogen four levels; the other model
+      // starts with none.
+      const pressed = screen
+        .getAllByRole("button", { pressed: true })
+        .map((b) => b.textContent)
+      expect(pressed).toEqual(["Low", "Medium", "High", "Extra"])
+      expect(
+        screen.queryByText(m.levels.unverified.split("{id}")[0], {
+          exact: false,
+        })
+      ).not.toBeInTheDocument()
+
+      // A level on a model agy is not known to split warns.
+      const maxButtons = screen.getAllByRole("button", { name: "Max" })
+      fireEvent.click(maxButtons[1])
+      expect(
+        screen.getByText(
+          m.levels.unverified.split("{id}").join("gemini-3.1-pro-preview")
+        )
+      ).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole("button", { name: m.save }))
+      await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+      expect(JSON.parse(onSaveEnv.mock.calls[0][2].modelProviderModel)).toEqual(
+        {
+          models: [
+            {
+              id: "gemini-4-hydrogen",
+              levels: ["low", "medium", "high", "xhigh"],
+              defaultLevel: "high",
+            },
+            {
+              id: "gemini-3.1-pro-preview",
+              levels: ["max"],
+              defaultLevel: "max",
+            },
+          ],
+        }
+      )
+    })
+
+    it("keeps an emptied list rather than filling it again", async () => {
+      const onSaveEnv = vi.fn().mockResolvedValue(0)
+      renderPanel({
+        modelProviderId: 3,
+        modelProviderModel:
+          '{"models":[{"id":"gemini-4-hydrogen","levels":["high"],"defaultLevel":"high"}]}',
+        providers: [providerOf(3, "Gateway Three", ["gemini-4-hydrogen"])],
+        onSaveEnv,
+      })
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: enMessages.ProviderModels.list.remove.replace(
+            "{id}",
+            "gemini-4-hydrogen"
+          ),
+        })
+      )
+      expect(screen.getByText(m.levels.empty)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: m.save }))
+      await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+      expect(onSaveEnv.mock.calls[0][2].modelProviderModel).toBe(
+        '{"models":[]}'
+      )
+    })
+
+    it("takes the rows from the provider picked, not the one before", async () => {
+      renderPanel({
+        modelProviderId: 3,
+        providers: [
+          providerOf(3, "Gateway Three", ["gemini-4-hydrogen"]),
+          providerOf(4, "Gateway Four", ["gemini-3.8-flash"]),
+        ],
+      })
+      expect(screen.getByText("gemini-4-hydrogen")).toBeInTheDocument()
+      const user = userEvent.setup()
+      await user.click(
+        screen.getByLabelText(enMessages.AcpAgentSettings.selectModelProvider)
+      )
+      await user.click(
+        await screen.findByRole("option", { name: "Gateway Four" })
+      )
+      expect(screen.getByText("gemini-3.8-flash")).toBeInTheDocument()
+      expect(screen.queryByText("gemini-4-hydrogen")).not.toBeInTheDocument()
+    })
+
+    it("does not carry the bound provider's rows to the one it falls back to", async () => {
+      const onSaveEnv = vi.fn().mockResolvedValue(0)
+      // Bound to provider 7, which (after an import, say) no longer serves a
+      // format Antigravity talks, so the panel shows provider 3 instead.
+      renderPanel({
+        env: { AGY_ACP_DEFAULT_MODEL: "only-on-seven" },
+        modelProviderId: 7,
+        modelProviderModel:
+          '{"default":"only-on-seven","models":[{"id":"only-on-seven","levels":["high"],"defaultLevel":"high"}]}',
+        providers: [providerOf(3, "Gateway Three", ["gemini-3.8-flash"])],
+        onSaveEnv,
+      })
+      expect(screen.queryByText("only-on-seven")).not.toBeInTheDocument()
+      expect(screen.getByText("gemini-3.8-flash")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: m.save }))
+      await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+      // Nor its default model, which would lead the new provider's list.
+      expect(onSaveEnv.mock.calls[0][0]).not.toHaveProperty(
+        "AGY_ACP_DEFAULT_MODEL"
+      )
+      expect(JSON.parse(onSaveEnv.mock.calls[0][2].modelProviderModel)).toEqual(
+        {
+          models: [
+            {
+              id: "gemini-3.8-flash",
+              levels: ["low", "medium", "high"],
+              defaultLevel: "high",
+            },
+          ],
+        }
+      )
+    })
+
+    it("keeps a default the new provider's list holds, even as a level variant", async () => {
+      // Provider 3's catalog fills gemini-3.8-flash with low/medium/high, so
+      // the list holds gemini-3.8-flash-low; and a provider whose rows have no
+      // level makes no list at all, so any default stands.
+      for (const [modelIds, defaultModel] of [
+        [["gemini-3.8-flash"], "gemini-3.8-flash-low"],
+        [["plain-model"], "only-on-seven"],
+      ] as const) {
+        const onSaveEnv = vi.fn().mockResolvedValue(0)
+        const view = renderPanel({
+          env: { AGY_ACP_DEFAULT_MODEL: defaultModel },
+          modelProviderId: 7,
+          providers: [providerOf(3, "Gateway Three", [...modelIds])],
+          onSaveEnv,
+        })
+        fireEvent.click(screen.getByRole("button", { name: m.save }))
+        await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+        expect(onSaveEnv.mock.calls[0][0].AGY_ACP_DEFAULT_MODEL).toBe(
+          defaultModel
+        )
+        view.unmount()
+      }
+    })
+
+    it("keeps a default model on the same provider even without a row", async () => {
+      const onSaveEnv = vi.fn().mockResolvedValue(0)
+      renderPanel({
+        env: { AGY_ACP_DEFAULT_MODEL: "gemini-3.8-flash" },
+        modelProviderId: 3,
+        modelProviderModel:
+          '{"models":[{"id":"gemini-4-hydrogen","levels":["high"],"defaultLevel":"high"}]}',
+        providers: [providerOf(3, "Gateway Three")],
+        onSaveEnv,
+      })
+      fireEvent.click(screen.getByRole("button", { name: m.save }))
+      await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+      expect(onSaveEnv.mock.calls[0][0].AGY_ACP_DEFAULT_MODEL).toBe(
+        "gemini-3.8-flash"
+      )
+      expect(
+        JSON.parse(onSaveEnv.mock.calls[0][2].modelProviderModel).default
+      ).toBe("gemini-3.8-flash")
+    })
+
+    it("shows the stored rows once the provider list arrives", async () => {
+      const onSaveEnv = vi.fn().mockResolvedValue(0)
+      const agent = {
+        ...agentOf(),
+        model_provider_id: 3,
+        model_provider_model:
+          '{"models":[{"id":"kept","levels":["low"],"defaultLevel":"low"}]}',
+      } as AcpAgentInfo
+      const tree = (providers: ModelProviderInfo[]) => (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <AntigravityConfigPanel
+            agent={agent}
+            saving={false}
+            providers={providers}
+            onSaveEnv={onSaveEnv}
+            onSaved={vi.fn()}
+          />
+        </NextIntlClientProvider>
+      )
+      const view = render(tree([]))
+      view.rerender(tree([providerOf(3, "Gateway Three", ["other"])]))
+      expect(screen.getByText("kept")).toBeInTheDocument()
+      expect(screen.queryByText("other")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: m.save }))
+      await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+      expect(onSaveEnv.mock.calls[0][2].modelProviderModel).toBe(
+        '{"models":[{"id":"kept","levels":["low"],"defaultLevel":"low"}]}'
+      )
+    })
+
+    it("keeps the stored levels over the provider's models", () => {
+      renderPanel({
+        modelProviderId: 3,
+        modelProviderModel:
+          '{"models":[{"id":"only-this","levels":["low"],"defaultLevel":"low"}]}',
+        providers: [providerOf(3, "Gateway Three", ["gemini-4-hydrogen"])],
+      })
+      expect(screen.getByText("only-this")).toBeInTheDocument()
+      expect(screen.queryByText("gemini-4-hydrogen")).not.toBeInTheDocument()
     })
 
     it("unbinds and drops the gateway when Google is picked again", async () => {

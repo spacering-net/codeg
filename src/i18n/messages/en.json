@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "Model source",
       "sourceGoogle": "Google sign-in or Google API key",
-      "providerHint": "Sessions send the model list and every turn to this provider's Gemini endpoint, with its key as a Bearer token. The Google authentication settings are kept and apply again when you switch back.",
+      "providerHint": "Sessions send the model list and every turn to this provider's endpoint, with its key as a Bearer token. The Google authentication settings are kept and apply again when you switch back.",
+      "geminiFormatHint": "In the Gemini format Antigravity sends a Vertex-style \"labels\" object and its key as a Bearer token; most Gemini-compatible gateways reject that. Use OpenAI Chat Completions unless the gateway is built for Antigravity.",
+      "levels": {
+        "title": "Reasoning levels",
+        "description": "Antigravity offers a reasoning level only for models listed as level variants, and gateways list bare model ids. Tick the levels each model takes: once any model has one, sessions use this list in place of the gateway's.",
+        "models": "Models",
+        "empty": "No models yet. Fetch the provider's models or add one.",
+        "defaultLevel": "Default",
+        "defaultLevelOf": "Default reasoning level for {id}",
+        "unverified": "Antigravity may send this model as \"{id}-high\" rather than as {id} with the level, which the gateway may reject.",
+        "names": {
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High",
+          "xhigh": "Extra",
+          "max": "Max"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

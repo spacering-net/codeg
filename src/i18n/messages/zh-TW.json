@@ -1129,7 +1129,24 @@
       "methodLabel": "認證方式",
       "sourceLabel": "模型來源",
       "sourceGoogle": "Google 登入或 Google API key",
-      "providerHint": "工作階段的模型清單與每個回合都會送到這個供應商的 Gemini 端點，key 以 Bearer 權杖傳送。Google 認證設定會保留，切回來時重新生效。",
+      "providerHint": "工作階段的模型清單與每個回合都會送到這個供應商的端點，key 以 Bearer 權杖傳送。Google 認證設定會保留，切回來時重新生效。",
+      "geminiFormatHint": "Gemini 格式下 Antigravity 會在請求裡帶 Vertex 風格的 labels 欄位、key 以 Bearer 權杖傳送，多數 Gemini 相容閘道會拒絕。除非閘道是為 Antigravity 做的，否則請用 OpenAI Chat Completions。",
+      "levels": {
+        "title": "推理等級",
+        "description": "Antigravity 只對以等級變體列出的模型提供推理等級，而閘道列出的都是不帶等級的模型 id。為每個模型勾選它支援的等級：只要有一個模型勾了等級，工作階段就用這裡的清單取代閘道回傳的清單。",
+        "models": "模型",
+        "empty": "還沒有模型。取得供應商的模型，或手動新增。",
+        "defaultLevel": "預設",
+        "defaultLevelOf": "{id} 的預設推理等級",
+        "unverified": "Antigravity 可能把這個模型送成「{id}-high」這樣帶等級的 id，而不是 {id} 加等級，閘道可能不認。",
+        "names": {
+          "low": "低",
+          "medium": "中",
+          "high": "高",
+          "xhigh": "超高",
+          "max": "最高"
+        }
+      },
       "methods": {
         "oauth-personal": "使用 Google 帳號登入",
         "oauth-business": "Gemini Enterprise",

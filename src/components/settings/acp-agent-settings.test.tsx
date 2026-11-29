@@ -181,6 +181,7 @@ describe("bindingModelOf — the agent's own model value for its provider", () =
       typeof bindingModelOf
     >[1]["codexModelList"],
     envText: "",
+    antigravityBindingModel: null as string | null,
   }
 
   it("carries a Claude binding's slots and picker rows", () => {
@@ -219,15 +220,28 @@ describe("bindingModelOf — the agent's own model value for its provider", () =
       })
     ).toBe("deepseek-v4")
     expect(bindingModelOf("deepseek", { ...draft, model: "stale" })).toBeNull()
-    // Antigravity's too: a deleted AGY_ACP_DEFAULT_MODEL line is cleared,
-    // not restored from the draft's stale model.
+    // Antigravity's: the stored levels, with the raw editor's default model —
+    // a deleted AGY_ACP_DEFAULT_MODEL line is cleared, not restored from the
+    // draft's stale model.
+    const levels =
+      '{"default":"old","models":[{"id":"m","levels":["high"],"defaultLevel":"high"}]}'
     expect(
       bindingModelOf("antigravity", {
         ...draft,
         model: "stale",
         envText: "AGY_ACP_DEFAULT_MODEL=gemini-3.8-flash",
+        antigravityBindingModel: levels,
       })
-    ).toBe("gemini-3.8-flash")
+    ).toBe(
+      '{"default":"gemini-3.8-flash","models":[{"id":"m","levels":["high"],"defaultLevel":"high"}]}'
+    )
+    expect(
+      bindingModelOf("antigravity", {
+        ...draft,
+        model: "stale",
+        antigravityBindingModel: levels,
+      })
+    ).toBe('{"models":[{"id":"m","levels":["high"],"defaultLevel":"high"}]}')
     expect(
       bindingModelOf("antigravity", { ...draft, model: "stale" })
     ).toBeNull()

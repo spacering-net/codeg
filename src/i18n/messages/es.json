@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "Origen de los modelos",
       "sourceGoogle": "Inicio de sesión de Google o clave de API de Google",
-      "providerHint": "Las sesiones envían la lista de modelos y cada turno al endpoint Gemini de este proveedor, con su clave como token Bearer. La configuración de autenticación de Google se conserva y vuelve a aplicarse al cambiar de nuevo.",
+      "providerHint": "Las sesiones envían la lista de modelos y cada turno al endpoint de este proveedor, con su clave como token Bearer. La configuración de autenticación de Google se conserva y vuelve a aplicarse al cambiar de nuevo.",
+      "geminiFormatHint": "En formato Gemini, Antigravity envía un objeto \"labels\" al estilo de Vertex y su clave como token Bearer; la mayoría de las pasarelas compatibles con Gemini lo rechazan. Usa OpenAI Chat Completions salvo que la pasarela esté hecha para Antigravity.",
+      "levels": {
+        "title": "Niveles de razonamiento",
+        "description": "Antigravity solo ofrece un nivel de razonamiento para los modelos listados como variantes por nivel, y las pasarelas listan los ID sin nivel. Marca los niveles que admite cada modelo: en cuanto un modelo tenga alguno, las sesiones usan esta lista en lugar de la de la pasarela.",
+        "models": "Modelos",
+        "empty": "Aún no hay modelos. Obtén los modelos del proveedor o añade uno.",
+        "defaultLevel": "Predeterminado",
+        "defaultLevelOf": "Nivel de razonamiento predeterminado de {id}",
+        "unverified": "Antigravity puede enviar este modelo como \"{id}-high\" en lugar de {id} con el nivel, y la pasarela podría rechazarlo.",
+        "names": {
+          "low": "Bajo",
+          "medium": "Medio",
+          "high": "Alto",
+          "xhigh": "Extra",
+          "max": "Máximo"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

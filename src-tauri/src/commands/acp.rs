@@ -11533,6 +11533,20 @@ pub(crate) async fn apply_model_provider_env(
         // would otherwise send to this provider's endpoint.
         runtime_env.insert(key_key.to_string(), String::new());
     }
+    if agent_type == AgentType::Antigravity {
+        use crate::acp::antigravity_gateway as gateway;
+        // The format is the binding's, whatever the raw env says.
+        runtime_env.insert(
+            gateway::GATEWAY_WIRE_PROTOCOL_ENV.to_string(),
+            gateway::wire_protocol(binding.protocol).to_string(),
+        );
+        // Declared reasoning levels: the whole list, as level variants. With
+        // none declared the gateway's own list (or one the raw env names)
+        // stands.
+        if let Some(models) = gateway::gateway_models(&gateway::parse(binding.model.as_deref())) {
+            runtime_env.insert(gateway::GATEWAY_MODELS_ENV.to_string(), models);
+        }
+    }
 }
 
 /// The `/model` picker ids codeg adds to a Claude launch
@@ -11657,11 +11671,16 @@ pub(crate) fn parse_provider_model(
             );
         }
         // `agy acp` reads its default model from AGY_ACP_DEFAULT_MODEL, the
-        // same key `agent_env_keys` names; OPENAI_MODEL reaches nothing.
+        // same key `agent_env_keys` names; OPENAI_MODEL reaches nothing. The
+        // binding's value also declares reasoning levels
+        // (`acp::antigravity_gateway`), which reach the launch instead.
         AgentType::Antigravity => {
             out.insert(
                 "AGY_ACP_DEFAULT_MODEL".to_string(),
-                trimmed_raw.map(str::to_string),
+                crate::acp::antigravity_gateway::parse(trimmed_raw)
+                    .default
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty()),
             );
         }
         AgentType::Codex => {
@@ -25127,11 +25146,12 @@ model = "gpt"
         );
     }
 
-    /// Antigravity binds a provider's Gemini endpoint: the launch points
-    /// `agy acp`'s model gateway at it, and the binding's model is the CLI's
-    /// default model.
+    /// Antigravity binds a provider's OpenAI Chat endpoint first, its Gemini
+    /// one when asked: the launch points `agy acp`'s model gateway at it in
+    /// that format, the binding's default model is the CLI's, and declared
+    /// reasoning levels become the gateway's model list.
     #[tokio::test]
-    async fn antigravity_binds_a_gemini_endpoint_as_its_model_gateway() {
+    async fn antigravity_binds_a_provider_as_its_model_gateway() {
         use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let gw = crate::db::service::model_provider_service::create(
@@ -25141,12 +25161,16 @@ model = "gpt"
                 api_key: "sk-gw".into(),
                 endpoints: vec![
                     ProviderEndpoint {
+                        protocol: ProviderProtocol::Gemini,
+                        base_url: "https://gw/gemini".into(),
+                    },
+                    ProviderEndpoint {
                         protocol: ProviderProtocol::OpenaiChat,
                         base_url: "https://gw/v1".into(),
                     },
                     ProviderEndpoint {
-                        protocol: ProviderProtocol::Gemini,
-                        base_url: "https://gw/gemini".into(),
+                        protocol: ProviderProtocol::OpenaiResponses,
+                        base_url: "https://gw/responses".into(),
                     },
                 ],
                 ..Default::default()
@@ -25154,41 +25178,71 @@ model = "gpt"
         )
         .await
         .unwrap();
-        let err = acp_update_agent_env_core(
-            AgentType::Antigravity,
-            true,
-            BTreeMap::new(),
-            Some(ProviderBindingRequest {
-                provider_id: gw.id,
-                protocol: Some(ProviderProtocol::OpenaiChat),
-                model: None,
-            }),
-            &db,
-            &EventEmitter::Noop,
-        )
-        .await
-        .expect_err("antigravity talks only Gemini");
-        assert!(err.to_string().contains("cannot talk"), "{err}");
+        let bind = |protocol: Option<ProviderProtocol>, model: &str| {
+            let db = &db;
+            let model = model.to_string();
+            async move {
+                acp_update_agent_env_core(
+                    AgentType::Antigravity,
+                    true,
+                    BTreeMap::from([("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string())]),
+                    Some(ProviderBindingRequest {
+                        provider_id: gw.id,
+                        protocol,
+                        model: Some(model),
+                    }),
+                    db,
+                    &EventEmitter::Noop,
+                )
+                .await
+            }
+        };
+        let launch_of = |setting: crate::db::entities::agent_setting::Model| {
+            let db = &db;
+            async move {
+                let mut launch: BTreeMap<String, String> =
+                    serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+                apply_model_provider_env(
+                    AgentType::Antigravity,
+                    Some(&setting),
+                    &mut launch,
+                    &db.conn,
+                )
+                .await;
+                launch
+            }
+        };
+        let stored = || async {
+            agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
+                .await
+                .unwrap()
+                .unwrap()
+        };
 
-        acp_update_agent_env_core(
-            AgentType::Antigravity,
-            true,
-            BTreeMap::from([("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string())]),
-            Some(ProviderBindingRequest {
-                provider_id: gw.id,
-                protocol: None,
-                model: Some(" gemini-3.8-flash ".to_string()),
-            }),
-            &db,
-            &EventEmitter::Noop,
+        let err = bind(Some(ProviderProtocol::OpenaiResponses), "")
+            .await
+            .expect_err("antigravity does not talk Responses");
+        assert!(err.to_string().contains("cannot talk"), "{err}");
+        let err = bind(None, r#"{"models":[{"id":"a","levels":["minimal"]}]}"#)
+            .await
+            .expect_err("agy groups no such level");
+        assert!(err.to_string().contains("reasoning level"), "{err}");
+
+        // OpenAI Chat when none is named, with the declared levels.
+        bind(
+            None,
+            r#"{"default":"gemini-3.8-flash","models":[
+                {"id":"gemini-4-hydrogen","levels":["low","high"],"defaultLevel":"high"},
+                {"id":"gemini-3.8-flash"}
+            ]}"#,
         )
         .await
         .unwrap();
-        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(setting.model_provider_protocol.as_deref(), Some("gemini"));
+        let setting = stored().await;
+        assert_eq!(
+            setting.model_provider_protocol.as_deref(),
+            Some("openai_chat")
+        );
         let env: BTreeMap<String, String> =
             serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
         assert_eq!(
@@ -25196,25 +25250,47 @@ model = "gpt"
             Some("gemini-3.8-flash")
         );
         assert!(!env.contains_key("OPENAI_MODEL"), "{env:?}");
+        let launch = launch_of(setting).await;
+        for (key, value) in [
+            ("AGY_LLM_GATEWAY_URL", "https://gw/v1"),
+            ("AGY_LLM_GATEWAY_API_KEY", "sk-gw"),
+            ("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai"),
+            (
+                "AGY_LLM_GATEWAY_MODELS",
+                "gemini-3.8-flash,gemini-4-hydrogen-high,gemini-4-hydrogen-low",
+            ),
+        ] {
+            assert_eq!(launch.get(key).map(String::as_str), Some(value), "{key}");
+        }
+        // The Google key slot is the panel's, never the provider's.
+        assert!(!launch.contains_key("GEMINI_API_KEY"), "{launch:?}");
 
-        let mut launch = env.clone();
-        apply_model_provider_env(
-            AgentType::Antigravity,
-            Some(&setting),
-            &mut launch,
-            &db.conn,
-        )
-        .await;
+        // The Gemini endpoint when asked; no level declared leaves the
+        // gateway's list alone, and the binding's format beats the raw env's.
+        bind(Some(ProviderProtocol::Gemini), "gemini-4-hydrogen")
+            .await
+            .unwrap();
+        let mut setting = stored().await;
+        let mut env: BTreeMap<String, String> =
+            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+        env.insert("AGY_LLM_GATEWAY_WIRE_PROTOCOL".into(), "openai".into());
+        setting.env_json = Some(serde_json::to_string(&env).unwrap());
+        let launch = launch_of(setting).await;
         assert_eq!(
             launch.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
             Some("https://gw/gemini")
         );
         assert_eq!(
-            launch.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
-            Some("sk-gw")
+            launch
+                .get("AGY_LLM_GATEWAY_WIRE_PROTOCOL")
+                .map(String::as_str),
+            Some("genai")
         );
-        // The Google key slot is the panel's, never the provider's.
-        assert!(!launch.contains_key("GEMINI_API_KEY"), "{launch:?}");
+        assert!(!launch.contains_key("AGY_LLM_GATEWAY_MODELS"), "{launch:?}");
+        assert_eq!(
+            launch.get("AGY_ACP_DEFAULT_MODEL").map(String::as_str),
+            Some("gemini-4-hydrogen")
+        );
 
         // A moved endpoint reaches the saved env the same way.
         crate::commands::model_provider::update_model_provider_core(
@@ -25231,12 +25307,8 @@ model = "gpt"
         )
         .await
         .unwrap();
-        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
-            .await
-            .unwrap()
-            .unwrap();
         let env: BTreeMap<String, String> =
-            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+            serde_json::from_str(stored().await.env_json.as_deref().unwrap()).unwrap();
         assert_eq!(
             env.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
             Some("https://gw2/gemini")
@@ -25267,10 +25339,7 @@ model = "gpt"
         )
         .await
         .unwrap();
-        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
-            .await
-            .unwrap()
-            .unwrap();
+        let setting = stored().await;
         let env: BTreeMap<String, String> =
             serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
         assert_eq!(
@@ -25279,14 +25348,7 @@ model = "gpt"
         );
         assert!(!env.contains_key("AGY_LLM_GATEWAY_API_KEY"), "{env:?}");
         // The launch strips an inherited key rather than letting it through.
-        let mut launch = env.clone();
-        apply_model_provider_env(
-            AgentType::Antigravity,
-            Some(&setting),
-            &mut launch,
-            &db.conn,
-        )
-        .await;
+        let launch = launch_of(setting).await;
         assert_eq!(
             launch.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
             Some("")

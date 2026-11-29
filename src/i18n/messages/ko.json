@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "모델 출처",
       "sourceGoogle": "Google 로그인 또는 Google API 키",
-      "providerHint": "세션의 모델 목록과 모든 턴이 이 공급자의 Gemini 엔드포인트로 전송되며, 키는 Bearer 토큰으로 전달됩니다. Google 인증 설정은 유지되며 다시 전환하면 적용됩니다.",
+      "providerHint": "세션의 모델 목록과 모든 턴이 이 공급자의 엔드포인트로 전송되며, 키는 Bearer 토큰으로 전달됩니다. Google 인증 설정은 유지되며 다시 전환하면 적용됩니다.",
+      "geminiFormatHint": "Gemini 형식에서 Antigravity는 요청에 Vertex 스타일 labels 객체를 넣고 키를 Bearer 토큰으로 보냅니다. 대부분의 Gemini 호환 게이트웨이는 이를 거부합니다. 게이트웨이가 Antigravity용이 아니라면 OpenAI Chat Completions를 사용하세요.",
+      "levels": {
+        "title": "추론 수준",
+        "description": "Antigravity는 수준별 변형으로 나열된 모델에만 추론 수준을 제공하지만, 게이트웨이는 수준 없는 모델 ID를 나열합니다. 모델마다 지원하는 수준을 선택하세요. 한 모델이라도 수준이 있으면 세션은 게이트웨이 목록 대신 이 목록을 사용합니다.",
+        "models": "모델",
+        "empty": "아직 모델이 없습니다. 공급자의 모델을 가져오거나 추가하세요.",
+        "defaultLevel": "기본",
+        "defaultLevelOf": "{id}의 기본 추론 수준",
+        "unverified": "Antigravity가 이 모델을 {id}와 수준이 아니라 \"{id}-high\"으로 보낼 수 있으며, 게이트웨이가 거부할 수 있습니다.",
+        "names": {
+          "low": "낮음",
+          "medium": "보통",
+          "high": "높음",
+          "xhigh": "매우 높음",
+          "max": "최대"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

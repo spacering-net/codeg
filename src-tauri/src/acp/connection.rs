@@ -509,11 +509,22 @@ fn antigravity_handshake_auth_method_for_env(
     antigravity_oauth_switch_auth_method(runtime_env, cached.as_deref())
 }
 
-/// The model gateway `agy acp` sends every model call to once it is set: the
-/// `/v1beta/models` list and each `streamGenerateContent`, with
-/// `AGY_LLM_GATEWAY_API_KEY` as a Bearer token. A bound model provider is
-/// written here (`commands::acp::agent_env_keys`).
+/// The model gateway `agy acp` sends every model call to once it is set — the
+/// model list and each turn, in the format `AGY_LLM_GATEWAY_WIRE_PROTOCOL`
+/// names (`genai`: `/v1beta/models` + `streamGenerateContent`; `openai`:
+/// `/v1/models` + `/v1/chat/completions`), with `AGY_LLM_GATEWAY_API_KEY` as a
+/// Bearer token. A bound model provider is written here
+/// (`commands::acp::agent_env_keys`, `commands::acp::apply_model_provider_env`).
 const ANTIGRAVITY_GATEWAY_URL_ENV: &str = "AGY_LLM_GATEWAY_URL";
+
+/// The gateway variables a launch without a gateway strips when it only
+/// inherited them ([`apply_antigravity_env_policy`]).
+const ANTIGRAVITY_GATEWAY_ENV_VARS: &[&str] = &[
+    ANTIGRAVITY_GATEWAY_URL_ENV,
+    "AGY_LLM_GATEWAY_API_KEY",
+    crate::acp::antigravity_gateway::GATEWAY_WIRE_PROTOCOL_ENV,
+    crate::acp::antigravity_gateway::GATEWAY_MODELS_ENV,
+];
 
 /// Whether this launch points `agy acp` at a model gateway — a bound model
 /// provider, or the URL set in the agent's env by hand.
@@ -629,7 +640,8 @@ fn antigravity_oauth_switch_auth_method(
 /// went through the panel keeps working.
 ///
 /// A gateway launch ([`antigravity_gateway_bound`]) is the exception to both:
-/// all four are cleared whatever the method, legacy rows included.
+/// all four are cleared whatever the method, legacy rows included. Any other
+/// launch strips the gateway variables it only inherited, legacy rows too.
 fn apply_antigravity_env_policy(
     merged: &mut Vec<(String, String)>,
     runtime_env: &BTreeMap<String, String>,
@@ -650,6 +662,16 @@ fn apply_antigravity_env_policy(
             merged.push(((*key).to_string(), String::new()));
         }
         return;
+    }
+    // No gateway on this launch: one the codeg process itself inherited (a
+    // dev shell, a container) must not quietly put the session on it — the
+    // URL alone moves every model call, and away from the Google sign-in the
+    // panel shows. A gateway variable the row sets stays the user's.
+    for key in ANTIGRAVITY_GATEWAY_ENV_VARS {
+        if !runtime_env.contains_key(*key) {
+            merged.retain(|(k, _)| k != key);
+            merged.push(((*key).to_string(), String::new()));
+        }
     }
 
     let Some(method) = runtime_env
@@ -34393,14 +34415,48 @@ mod tests {
         for runtime in [BTreeMap::new(), antigravity_runtime("not-a-method")] {
             let mut env = vec![("GEMINI_API_KEY".to_string(), "operator".to_string())];
             apply_antigravity_env_policy(&mut env, &runtime);
-            assert_eq!(
-                env,
-                vec![
-                    ("GEMINI_API_KEY".to_string(), "operator".to_string()),
-                    ("GEMINI_HOME".to_string(), String::new()),
-                ]
+            let mut expected = vec![
+                ("GEMINI_API_KEY".to_string(), "operator".to_string()),
+                ("GEMINI_HOME".to_string(), String::new()),
+            ];
+            // An inherited gateway is stripped all the same.
+            expected.extend(
+                ANTIGRAVITY_GATEWAY_ENV_VARS
+                    .iter()
+                    .map(|k| (k.to_string(), String::new())),
             );
+            assert_eq!(env, expected);
         }
+    }
+
+    /// With no gateway on the launch, a gateway the codeg process only
+    /// inherited is stripped; one the row sets is the user's and stays.
+    #[test]
+    fn antigravity_launch_without_a_gateway_strips_an_inherited_one() {
+        let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        apply_antigravity_env_policy(&mut env, &antigravity_runtime("oauth-personal"));
+        for key in ANTIGRAVITY_GATEWAY_ENV_VARS {
+            let values: Vec<_> = env
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(values, vec![""], "{key}");
+        }
+
+        let mut runtime = antigravity_runtime("oauth-personal");
+        runtime.insert("AGY_LLM_GATEWAY_MODELS".into(), "a-low,a-high".into());
+        let mut env = vec![(
+            "AGY_LLM_GATEWAY_MODELS".to_string(),
+            "a-low,a-high".to_string(),
+        )];
+        apply_antigravity_env_policy(&mut env, &runtime);
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "AGY_LLM_GATEWAY_MODELS" && v == "a-low,a-high"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == ANTIGRAVITY_GATEWAY_URL_ENV && v.is_empty()));
     }
 
     #[test]

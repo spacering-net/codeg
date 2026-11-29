@@ -55,7 +55,7 @@ describe("provider binding table", () => {
       "deepseek",
     ])
     expect(agentsTalking("gemini")).toEqual(["gemini", "antigravity"])
-    expect(agentsTalking("openai_chat")).toEqual([])
+    expect(agentsTalking("openai_chat")).toEqual(["antigravity"])
   })
 
   it("matches providers to an agent by the formats they serve", () => {

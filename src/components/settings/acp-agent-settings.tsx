@@ -217,6 +217,7 @@ import {
   ANTIGRAVITY_GATEWAY_ENV_KEYS,
   AntigravityConfigPanel,
 } from "./antigravity-config-panel"
+import { withAntigravityDefaultModel } from "./antigravity-model-levels"
 import { KiroConfigPanel } from "./kiro-config-panel"
 import {
   TRAE_HOST_ENV,
@@ -278,6 +279,9 @@ interface AgentDraft {
    *  binding's model value, apart from the unbound panel's
    *  `claudePickerModels`. */
   providerPickerModels: string[]
+  /** Antigravity's binding model value as stored: the gateway's models and
+   *  their reasoning levels, kept by a save that does not edit them. */
+  antigravityBindingModel: string | null
   geminiAuthMode: GeminiAuthMode
   geminiApiKey: string
   googleApiKey: string
@@ -3822,6 +3826,7 @@ export function bindingModelOf(
     | "providerPickerModels"
     | "codexModelList"
     | "envText"
+    | "antigravityBindingModel"
   >
 ): string | null {
   if (agentType === "claude_code") {
@@ -3848,6 +3853,15 @@ export function bindingModelOf(
       (fallback ? JSON.stringify({ customs: [], default: fallback }) : null)
     )
   }
+  // Antigravity's levels as stored, with the raw editor's default model —
+  // a line deleted there is cleared, not restored from a stale field.
+  if (agentType === "antigravity") {
+    const defaultModel = parseEnvText(draft.envText).AGY_ACP_DEFAULT_MODEL
+    return withAntigravityDefaultModel(
+      draft.antigravityBindingModel,
+      defaultModel?.trim() || null
+    )
+  }
   // A single model id, as the env the save sends names it: the raw editor
   // can change it without the structured field knowing. DeepSeek's and
   // Antigravity's launch model is the raw editor's alone: a line deleted
@@ -3857,7 +3871,7 @@ export function bindingModelOf(
   const env = parseEnvText(draft.envText)
   const modelKey = importantEnvKeysByAgent(agentType).model[0]
   if (modelKey && modelKey in env) return env[modelKey].trim() || null
-  if (agentType === "deepseek" || agentType === "antigravity") return null
+  if (agentType === "deepseek") return null
   return draft.model.trim() || null
 }
 
@@ -4322,6 +4336,10 @@ function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
           : "official_subscription",
     modelProviderId: agent.model_provider_id ?? null,
     modelProviderProtocol: agent.model_provider_protocol ?? null,
+    antigravityBindingModel:
+      agent.agent_type === "antigravity"
+        ? (agent.model_provider_model ?? null)
+        : null,
     providerPickerModels:
       agent.agent_type === "claude_code" && agent.model_provider_id != null
         ? (parseClaudeProviderModel(agent.model_provider_model ?? null)
@@ -5773,7 +5791,11 @@ export function AcpAgentSettings() {
       /** The keys a STRUCTURED panel owns, when the env came from one rather
        * than from `draft.envText`. `undefined` for a key deletes it. See the
        * draft sync below. */
-      draftEnvPatch?: Record<string, string | undefined>
+      draftEnvPatch?: Record<string, string | undefined>,
+      /** Keys the save dropped that the raw editor owns: each leaves the
+       *  draft only while it still holds this value when the save lands —
+       *  an edit made since is the user's. */
+      draftEnvDropIfUnchanged?: Record<string, string>
     ) => {
       const parsedEnv = parseEnvText(envText)
       setSavingEnv((prev) => ({ ...prev, [agentType]: true }))
@@ -5816,7 +5838,16 @@ export function AcpAgentSettings() {
           setDrafts((prev) => {
             const current = prev[agentType]
             if (!current) return prev
-            const envText = patchEnvText(current.envText, draftEnvPatch)
+            const patch = { ...draftEnvPatch }
+            if (draftEnvDropIfUnchanged) {
+              const draftEnv = parseEnvText(current.envText)
+              for (const [key, value] of Object.entries(
+                draftEnvDropIfUnchanged
+              )) {
+                if (draftEnv[key] === value) patch[key] = undefined
+              }
+            }
+            const envText = patchEnvText(current.envText, patch)
             const mergedEnv = parseEnvText(envText)
             return {
               ...prev,
@@ -5825,6 +5856,16 @@ export function AcpAgentSettings() {
                 enabled,
                 envText,
                 modelProviderId,
+                // The format too: the enable switch and the raw Save send the
+                // draft's, and an agent that talks two would otherwise go
+                // back to the one the draft was built with.
+                modelProviderProtocol: binding?.modelProviderProtocol ?? null,
+                ...(agentType === "antigravity"
+                  ? {
+                      antigravityBindingModel:
+                        binding?.modelProviderModel ?? null,
+                    }
+                  : {}),
                 // The structured mirrors read the same keys, so they have to
                 // move with the text or the two views disagree.
                 apiBaseUrl: findEnvValue(mergedEnv, keys.apiBaseUrl),
@@ -12475,7 +12516,18 @@ base_url = "https://api.openai.com/v1"`}
                               ? ANTIGRAVITY_GATEWAY_ENV_KEYS
                               : []),
                           ].map((key) => [key, env[key]])
-                        )
+                        ),
+                        // A save moving to another provider may drop the
+                        // default model (the old provider's): the draft loses
+                        // that line only while it still holds the stored
+                        // value, checked when the save lands.
+                        env.AGY_ACP_DEFAULT_MODEL === undefined &&
+                          selectedAgent.env.AGY_ACP_DEFAULT_MODEL !== undefined
+                          ? {
+                              AGY_ACP_DEFAULT_MODEL:
+                                selectedAgent.env.AGY_ACP_DEFAULT_MODEL,
+                            }
+                          : undefined
                       )
                     }
                     onSaved={refreshAgents}

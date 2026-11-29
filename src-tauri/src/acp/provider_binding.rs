@@ -22,10 +22,13 @@ pub(crate) fn binding_protocols(agent: AgentType) -> &'static [ProviderProtocol]
         // codeg's `[model_providers.codeg]` is always `wire_api = "responses"`.
         AgentType::Codex => &[OpenaiResponses],
         AgentType::Gemini => &[Gemini],
-        // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` (Gemini
-        // `generateContent`, key as a Bearer token) once that is set — see
-        // `acp::connection::antigravity_gateway_bound`.
-        AgentType::Antigravity => &[Gemini],
+        // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` once that
+        // is set (key as a Bearer token) — see
+        // `acp::connection::antigravity_gateway_bound` — in the format
+        // `AGY_LLM_GATEWAY_WIRE_PROTOCOL` names. Chat Completions first: its
+        // Gemini format carries a Vertex-style `labels` object that most
+        // Gemini-compatible gateways reject (`acp::antigravity_gateway`).
+        AgentType::Antigravity => &[OpenaiChat, Gemini],
         // deepseek-acp's official route speaks DeepSeek's Anthropic-compatible
         // Messages API at `DEEPSEEK_BASE_URL`.
         AgentType::DeepSeek => &[AnthropicMessages],
@@ -78,8 +81,14 @@ impl ResolvedBinding {
         setting: &agent_setting::Model,
         provider: &model_provider::Model,
     ) -> Option<Self> {
-        let protocol =
-            stored_protocol(agent, setting).or_else(|| default_protocol(agent, provider))?;
+        // The stored format while the provider still serves it, else the
+        // agent's first one it does — as the panel shows it
+        // (`provider-binding.ts` `effectiveProtocol`). A provider that lost
+        // the stored endpoint (an import, say) would otherwise resolve to no
+        // binding, leaving the launch on the old URL and key in the env.
+        let protocol = stored_protocol(agent, setting)
+            .filter(|p| endpoint_url(provider, *p).is_some())
+            .or_else(|| default_protocol(agent, provider))?;
         let base_url = endpoint_url(provider, protocol)?;
         Some(Self {
             protocol,
@@ -188,6 +197,18 @@ mod tests {
                 ResolvedBinding::of(AgentType::ClaudeCode, &setting(stored, None), &gw).unwrap();
             assert_eq!(bound.base_url, "https://gw/anthropic", "{stored:?}");
         }
+
+        // A stored format the provider no longer serves gives way to one it
+        // does, for an agent that talks both.
+        let openai_only = provider(r#"[{"protocol":"openai_chat","baseUrl":"https://gw/v1"}]"#);
+        let bound = ResolvedBinding::of(
+            AgentType::Antigravity,
+            &setting(Some("gemini"), None),
+            &openai_only,
+        )
+        .unwrap();
+        assert_eq!(bound.protocol, ProviderProtocol::OpenaiChat);
+        assert_eq!(bound.base_url, "https://gw/v1");
 
         // A provider that serves no format the agent talks resolves to nothing.
         let chat_only = provider(r#"[{"protocol":"openai_chat","baseUrl":"https://gw/v1"}]"#);

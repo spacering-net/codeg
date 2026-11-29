@@ -1129,7 +1129,24 @@
       "methodLabel": "Authentication method",
       "sourceLabel": "Modellquelle",
       "sourceGoogle": "Google-Anmeldung oder Google-API-Schlüssel",
-      "providerHint": "Sitzungen senden die Modellliste und jeden Turn an den Gemini-Endpunkt dieses Anbieters, mit seinem Schlüssel als Bearer-Token. Die Google-Authentifizierung bleibt gespeichert und gilt wieder, wenn du zurückwechselst.",
+      "providerHint": "Sitzungen senden die Modellliste und jeden Turn an den Endpunkt dieses Anbieters, mit seinem Schlüssel als Bearer-Token. Die Google-Authentifizierung bleibt gespeichert und gilt wieder, wenn du zurückwechselst.",
+      "geminiFormatHint": "Im Gemini-Format sendet Antigravity ein \"labels\"-Objekt im Vertex-Stil und den Schlüssel als Bearer-Token; die meisten Gemini-kompatiblen Gateways lehnen das ab. Nutze OpenAI Chat Completions, sofern das Gateway nicht für Antigravity gebaut ist.",
+      "levels": {
+        "title": "Reasoning-Stufen",
+        "description": "Antigravity bietet eine Reasoning-Stufe nur für Modelle an, die als Stufenvarianten gelistet sind, Gateways listen aber IDs ohne Stufe. Wähle die Stufen jedes Modells: Sobald ein Modell eine hat, nutzen Sitzungen diese Liste statt der des Gateways.",
+        "models": "Modelle",
+        "empty": "Noch keine Modelle. Rufe die Modelle des Anbieters ab oder füge eines hinzu.",
+        "defaultLevel": "Standard",
+        "defaultLevelOf": "Standard-Reasoning-Stufe für {id}",
+        "unverified": "Antigravity sendet dieses Modell womöglich als \"{id}-high\" statt als {id} mit Stufe, was das Gateway ablehnen kann.",
+        "names": {
+          "low": "Niedrig",
+          "medium": "Mittel",
+          "high": "Hoch",
+          "xhigh": "Extra",
+          "max": "Maximal"
+        }
+      },
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

@@ -184,13 +184,18 @@ pub(crate) fn validate_model(agent_type: &str, model: Option<&str>) -> Result<()
     // A Claude provider's model JSON may carry its `/model` picker ids.
     let max_len = match agent_type {
         "codex" => 262_144,
-        "claude_code" => 65_536,
+        // Claude's carries its `/model` picker ids, Antigravity's the
+        // gateway's models with their reasoning levels.
+        "claude_code" | "antigravity" => 65_536,
         _ => 4096,
     };
     if raw.len() > max_len {
         return Err(AppCommandError::invalid_input(format!(
             "Model must be {max_len} characters or less"
         )));
+    }
+    if agent_type == "antigravity" {
+        crate::acp::antigravity_gateway::validate(raw).map_err(AppCommandError::invalid_input)?;
     }
     // ClaudeCode requires a JSON object; other agents accept a plain string.
     if agent_type == "claude_code" {
