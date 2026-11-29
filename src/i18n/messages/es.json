@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "La CLI de Antigravity gestiona el inicio de sesión. codeg ejecuta `agy acp` directamente; esta opción solo decide cómo se autentica: los métodos de Google reutilizan el inicio de sesión en caché de la CLI (usa el acceso sin navegador de abajo si esta máquina no tiene navegador), y los métodos con clave de API leen la credencial ingresada aquí. El modelo y el modo de sesión no están aquí: Antigravity los reporta mediante ACP y los selectores del editor los gestionan por sesión.",
       "methodLabel": "Authentication method",
+      "sourceLabel": "Origen de los modelos",
+      "sourceGoogle": "Inicio de sesión de Google o clave de API de Google",
+      "providerHint": "Las sesiones envían la lista de modelos y cada turno al endpoint Gemini de este proveedor, con su clave como token Bearer. La configuración de autenticación de Google se conserva y vuelve a aplicarse al cambiar de nuevo.",
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

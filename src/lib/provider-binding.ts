@@ -20,6 +20,8 @@ const BINDING_PROTOCOLS: Partial<
   // codeg's `[model_providers.codeg]` is always `wire_api = "responses"`.
   codex: ["openai_responses"],
   gemini: ["gemini"],
+  // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` once it is set.
+  antigravity: ["gemini"],
   // deepseek-acp's official route speaks DeepSeek's Anthropic-compatible
   // Messages API at `DEEPSEEK_BASE_URL`.
   deepseek: ["anthropic_messages"],

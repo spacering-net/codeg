@@ -41,7 +41,9 @@ describe("provider binding table", () => {
   // `only_agents_that_talk_a_provider_format_take_one` pins the same set.
   it("lets exactly the agents that talk a provider format take one", () => {
     expect(
-      ["claude_code", "codex", "gemini", "deepseek"].every(acceptsProvider)
+      ["claude_code", "codex", "gemini", "antigravity", "deepseek"].every(
+        acceptsProvider
+      )
     ).toBe(true)
     expect(
       ["open_code", "minimax_code", "cursor", "cline", "custom:x"].some(
@@ -52,6 +54,7 @@ describe("provider binding table", () => {
       "claude_code",
       "deepseek",
     ])
+    expect(agentsTalking("gemini")).toEqual(["gemini", "antigravity"])
     expect(agentsTalking("openai_chat")).toEqual([])
   })
 

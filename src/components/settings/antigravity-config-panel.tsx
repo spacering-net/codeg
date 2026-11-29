@@ -36,6 +36,7 @@ import {
   acpAntigravitySignOut,
   type AntigravityLoginOutcome,
   type AntigravityLoginStart,
+  type ProviderBindingArgs,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { copyTextToClipboard } from "@/lib/utils"
@@ -47,7 +48,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import type { AcpAgentInfo } from "@/lib/types"
+import { endpointUrl } from "@/lib/provider-binding"
+import type { AcpAgentInfo, ModelProviderInfo } from "@/lib/types"
 
 /**
  * codeg 侧记录所选认证方式的开关。`agy acp` 不会读取它，启动路径用它决定：
@@ -72,6 +74,18 @@ const AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV = "AGY_DANGEROUSLY_SKIP_PERMISSIONS"
 const AGY_SANDBOX_ENV = "AGY_SANDBOX"
 /** codeg-side knob: "1" launches `agy acp --disable-telemetry`. */
 const AGY_DISABLE_TELEMETRY_ENV = "AGY_DISABLE_TELEMETRY"
+/** The model gateway `agy acp` sends every model call to once it is set —
+ * the model list and each turn, in Gemini's `generateContent` format, with
+ * `AGY_LLM_GATEWAY_API_KEY` as a Bearer token. Written for a bound model
+ * provider; the launch then keeps every Google credential away from the CLI
+ * (`antigravity_gateway_bound`). */
+const AGY_LLM_GATEWAY_URL_ENV = "AGY_LLM_GATEWAY_URL"
+const AGY_LLM_GATEWAY_API_KEY_ENV = "AGY_LLM_GATEWAY_API_KEY"
+/** The CLI's default model. The raw editor's, carried on a binding as its
+ * model so a bind does not clear it. */
+const AGY_ACP_DEFAULT_MODEL_ENV = "AGY_ACP_DEFAULT_MODEL"
+/** The format `agy acp` talks a bound provider in. */
+const ANTIGRAVITY_PROVIDER_PROTOCOL = "gemini" as const
 
 /** Every key this panel owns, so the settings page can fold the whole set into
  * the raw env draft (see `persistEnv`'s `draftEnvPatch`). */
@@ -84,6 +98,14 @@ export const ANTIGRAVITY_ENV_KEYS = [
   AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV,
   AGY_SANDBOX_ENV,
   AGY_DISABLE_TELEMETRY_ENV,
+] as const
+
+/** The gateway keys, which this panel owns only on a save that binds or
+ * unbinds a provider: with nothing bound they are the raw editor's, so the
+ * settings page folds them into its draft only then. */
+export const ANTIGRAVITY_GATEWAY_ENV_KEYS = [
+  AGY_LLM_GATEWAY_URL_ENV,
+  AGY_LLM_GATEWAY_API_KEY_ENV,
 ] as const
 
 /**
@@ -137,6 +159,12 @@ function knobOn(env: Record<string, string>, key: string): boolean {
   return value === "1" || value === "true"
 }
 
+/** A bound model provider's Gemini endpoint and key. */
+export interface AntigravityGateway {
+  url: string
+  apiKey: string
+}
+
 export interface AntigravityFormValues {
   method: AntigravityAuthMethod
   permissionMode: AntigravityPermissionMode
@@ -163,11 +191,21 @@ export interface AntigravityFormValues {
  * `agent-platform` and `oauth-business`, which both read them from the
  * environment.
  *
+ * `gateway` is what happens to the two `AGY_LLM_GATEWAY_*` keys: a bound model
+ * provider's endpoint and key are written to them; `"clear"` deletes both —
+ * unbinding, since the URL alone is what puts a launch on the gateway; and
+ * `"keep"` leaves them as the raw editor has them (a gateway set there by
+ * hand, with no provider bound). A bound save leaves the Google method and
+ * its credentials exactly as stored — not even the method a legacy row only
+ * infers is written — so switching back finds them as they were; a gateway
+ * launch keeps them away from the CLI meanwhile.
+ *
  * Unrelated keys are preserved untouched.
  */
 export function buildAntigravityEnv(
   prevEnv: Record<string, string>,
-  values: AntigravityFormValues
+  values: AntigravityFormValues,
+  gateway: AntigravityGateway | "clear" | "keep" = "keep"
 ): Record<string, string> {
   const env: Record<string, string> = { ...prevEnv }
   const set = (key: string, value: string) => {
@@ -179,38 +217,49 @@ export function buildAntigravityEnv(
     }
   }
 
-  env[AGY_AUTH_METHOD_ENV] = values.method
   // 与 Kiro 的 `KIRO_TRUST_ALL_TOOLS` / Cursor 的 `CURSOR_FORCE` 保持一致：
   // 两种状态都显式写入（"1" / "0"），确保原始 env 草稿同步准确。
   env[AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV] =
     values.permissionMode === "turbo" ? "1" : "0"
   env[AGY_SANDBOX_ENV] = values.sandbox ? "1" : "0"
   env[AGY_DISABLE_TELEMETRY_ENV] = values.disableTelemetry ? "1" : "0"
-  for (const key of [
-    GEMINI_API_KEY_ENV,
-    GOOGLE_API_KEY_ENV,
-    GOOGLE_CLOUD_PROJECT_ENV,
-    GOOGLE_CLOUD_LOCATION_ENV,
-  ]) {
-    delete env[key]
-  }
+  if (typeof gateway !== "object") {
+    env[AGY_AUTH_METHOD_ENV] = values.method
+    for (const key of [
+      GEMINI_API_KEY_ENV,
+      GOOGLE_API_KEY_ENV,
+      GOOGLE_CLOUD_PROJECT_ENV,
+      GOOGLE_CLOUD_LOCATION_ENV,
+    ]) {
+      delete env[key]
+    }
 
-  if (values.method === "gemini-api-key") {
-    set(GEMINI_API_KEY_ENV, values.geminiApiKey)
-  }
-  if (values.method === "agent-platform") {
-    set(GOOGLE_API_KEY_ENV, values.googleApiKey)
-    // The API key suppresses project/location server-side, so writing all
-    // three would silently ignore two of them. Keep the row matching what the
-    // server will actually use.
-    if (!values.googleApiKey.trim()) {
+    if (values.method === "gemini-api-key") {
+      set(GEMINI_API_KEY_ENV, values.geminiApiKey)
+    }
+    if (values.method === "agent-platform") {
+      set(GOOGLE_API_KEY_ENV, values.googleApiKey)
+      // The API key suppresses project/location server-side, so writing all
+      // three would silently ignore two of them. Keep the row matching what the
+      // server will actually use.
+      if (!values.googleApiKey.trim()) {
+        set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
+        set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
+      }
+    }
+    if (values.method === "oauth-business") {
       set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
       set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
     }
   }
-  if (values.method === "oauth-business") {
-    set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
-    set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
+
+  if (gateway !== "keep") {
+    delete env[AGY_LLM_GATEWAY_URL_ENV]
+    delete env[AGY_LLM_GATEWAY_API_KEY_ENV]
+  }
+  if (typeof gateway === "object") {
+    set(AGY_LLM_GATEWAY_URL_ENV, gateway.url)
+    set(AGY_LLM_GATEWAY_API_KEY_ENV, gateway.apiKey)
   }
 
   return env
@@ -656,21 +705,47 @@ function SignOut({ disabled }: { disabled: boolean }) {
  * 认证方式、过滤/透传对应的环境变量（`GEMINI_API_KEY` / `GOOGLE_*`），并驱动
  * `agy acp --login` 与 ACP `logout`。
  *
+ * 模型来源也可以改成一个模型供应商的 Gemini 接口：`agy acp` 会把模型列表与每个
+ * 回合都发到 `AGY_LLM_GATEWAY_URL`，此时 Google 认证设置原样保留、但不生效。
+ *
  * 模型与会话模式不放在此处：`agy acp` 通过标准 ACP `configOptions` 上报，
  * 由输入框选择器按会话独立管理。
  */
 export function AntigravityConfigPanel({
   agent,
   saving,
+  providers,
   onSaveEnv,
   onSaved,
 }: {
   agent: AcpAgentInfo
   saving: boolean
-  onSaveEnv: (env: Record<string, string>, enabled: boolean) => Promise<unknown>
+  /** The model providers serving a Gemini endpoint. */
+  providers: readonly ModelProviderInfo[]
+  onSaveEnv: (
+    env: Record<string, string>,
+    enabled: boolean,
+    binding: ProviderBindingArgs | null
+  ) => Promise<unknown>
   onSaved: () => void
 }) {
   const t = useTranslations("AcpAgentSettings")
+
+  // Where the models come from: Google (sign-in or a Google key), or a model
+  // provider's Gemini endpoint.
+  const [source, setSource] = useState<"google" | "model_provider">(() =>
+    agent.model_provider_id != null ? "model_provider" : "google"
+  )
+  const [providerId, setProviderId] = useState<number | null>(
+    () => agent.model_provider_id ?? null
+  )
+  const provider =
+    providers.find((p) => p.id === providerId) ??
+    (source === "model_provider" ? (providers[0] ?? null) : null)
+  const providerUrl = provider
+    ? (endpointUrl(provider, ANTIGRAVITY_PROVIDER_PROTOCOL) ?? "")
+    : ""
+  const bound = source === "model_provider"
 
   const [method, setMethod] = useState<AntigravityAuthMethod>(() =>
     inferAntigravityMethod(agent.env)
@@ -725,8 +800,9 @@ export function AntigravityConfigPanel({
       googleApiKey: agent.env[GOOGLE_API_KEY_ENV] ?? "",
       gcpProject: agent.env[GOOGLE_CLOUD_PROJECT_ENV] ?? "",
       gcpLocation: agent.env[GOOGLE_CLOUD_LOCATION_ENV] ?? "",
+      providerId: agent.model_provider_id ?? null,
     }),
-    [agent.env]
+    [agent.env, agent.model_provider_id]
   )
   const seeded = useRef(persisted)
   const dirty = useRef(false)
@@ -740,7 +816,8 @@ export function AntigravityConfigPanel({
       previous.geminiApiKey !== persisted.geminiApiKey ||
       previous.googleApiKey !== persisted.googleApiKey ||
       previous.gcpProject !== persisted.gcpProject ||
-      previous.gcpLocation !== persisted.gcpLocation
+      previous.gcpLocation !== persisted.gcpLocation ||
+      previous.providerId !== persisted.providerId
     if (!changed) return
     seeded.current = persisted
     if (dirty.current) return
@@ -752,6 +829,8 @@ export function AntigravityConfigPanel({
     setGoogleApiKey(persisted.googleApiKey)
     setGcpProject(persisted.gcpProject)
     setGcpLocation(persisted.gcpLocation)
+    setSource(persisted.providerId != null ? "model_provider" : "google")
+    setProviderId(persisted.providerId)
   }, [persisted])
 
   const values: AntigravityFormValues = {
@@ -778,10 +857,37 @@ export function AntigravityConfigPanel({
       : antigravityIncompleteReason({ ...persisted, method })
 
   const save = useCallback(async () => {
+    if (bound && !provider) return
     setSavingForm(true)
     const submitted = valuesRef.current
     try {
-      await onSaveEnv(buildAntigravityEnv(agent.env, submitted), agent.enabled)
+      if (bound && provider) {
+        await onSaveEnv(
+          buildAntigravityEnv(agent.env, submitted, {
+            url: providerUrl,
+            apiKey: provider.api_key,
+          }),
+          agent.enabled,
+          {
+            modelProviderId: provider.id,
+            modelProviderProtocol: ANTIGRAVITY_PROVIDER_PROTOCOL,
+            modelProviderModel:
+              agent.env[AGY_ACP_DEFAULT_MODEL_ENV]?.trim() || null,
+          }
+        )
+      } else {
+        // Unbinding drops the provider's gateway; with nothing bound, a
+        // gateway the raw editor holds is the user's and stays.
+        await onSaveEnv(
+          buildAntigravityEnv(
+            agent.env,
+            submitted,
+            agent.model_provider_id != null ? "clear" : "keep"
+          ),
+          agent.enabled,
+          null
+        )
+      }
       // Only the exact values that just landed stop counting as an unsaved
       // edit: the form stays editable while the request is in flight, so
       // anything changed since is NEWER than what was stored.
@@ -798,7 +904,17 @@ export function AntigravityConfigPanel({
     } finally {
       if (mountedRef.current) setSavingForm(false)
     }
-  }, [agent.enabled, agent.env, onSaveEnv, onSaved, t])
+  }, [
+    agent.enabled,
+    agent.env,
+    agent.model_provider_id,
+    bound,
+    onSaveEnv,
+    onSaved,
+    provider,
+    providerUrl,
+    t,
+  ])
 
   const busy = saving || savingForm
   const markDirty = () => {
@@ -811,169 +927,259 @@ export function AntigravityConfigPanel({
       description={t("antigravity.configDescription")}
     >
       <AgentPanelCard>
-        <div className="space-y-1">
-          <label
-            className="text-2xs text-muted-foreground"
-            htmlFor="antigravity-auth-method"
-          >
-            {t("antigravity.methodLabel")}
-          </label>
-          <Select
-            onValueChange={(value) => {
-              if (!isAuthMethod(value)) return
-              markDirty()
-              setMethod(value)
-            }}
-            value={method}
-          >
-            <SelectTrigger className="h-7 text-xs" id="antigravity-auth-method">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AUTH_METHODS.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {t(`antigravity.methods.${value}`)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p className="text-2xs text-muted-foreground">
-            {t(`antigravity.methodHints.${method}`)}
-          </p>
-        </div>
-
-        {method === "gemini-api-key" ? (
+        {/* Offered once there is a provider to pick (or one is bound). */}
+        {providers.length > 0 || agent.model_provider_id != null ? (
           <div className="space-y-1">
             <label
               className="text-2xs text-muted-foreground"
-              htmlFor="antigravity-gemini-key"
+              htmlFor="antigravity-model-source"
             >
-              {t("antigravity.geminiApiKeyLabel")}
+              {t("antigravity.sourceLabel")}
             </label>
-            <div className="flex items-center gap-1.5">
-              <Input
-                className="h-7 flex-1 text-xs"
-                id="antigravity-gemini-key"
-                onChange={(e) => {
-                  markDirty()
-                  setGeminiApiKey(e.target.value)
-                }}
-                placeholder="AIza..."
-                type={showKey ? "text" : "password"}
-                value={geminiApiKey}
-              />
-              <Button
-                className="h-7 w-7 shrink-0"
-                onClick={() => setShowKey((v) => !v)}
-                size="icon"
-                title={
-                  showKey ? t("actions.hideApiKey") : t("actions.showApiKey")
-                }
-                type="button"
-                variant="ghost"
+            <Select
+              disabled={busy}
+              onValueChange={(value) => {
+                if (value !== "google" && value !== "model_provider") return
+                markDirty()
+                setSource(value)
+              }}
+              value={source}
+            >
+              <SelectTrigger
+                className="h-7 text-xs"
+                id="antigravity-model-source"
               >
-                {showKey ? (
-                  <EyeOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            </div>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value="google">
+                  {t("antigravity.sourceGoogle")}
+                </SelectItem>
+                <SelectItem value="model_provider">
+                  {t("authModeModelProvider")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         ) : null}
 
-        {method === "agent-platform" ? (
+        {bound ? (
           <div className="space-y-1">
             <label
               className="text-2xs text-muted-foreground"
-              htmlFor="antigravity-google-key"
+              htmlFor="antigravity-model-provider"
             >
-              {t("antigravity.googleApiKeyLabel")}
+              {t("selectModelProvider")}
             </label>
-            <div className="flex items-center gap-1.5">
-              <Input
-                className="h-7 flex-1 text-xs"
-                id="antigravity-google-key"
-                onChange={(e) => {
+            {providers.length > 0 ? (
+              <Select
+                disabled={busy}
+                onValueChange={(value) => {
                   markDirty()
-                  setGoogleApiKey(e.target.value)
+                  setProviderId(Number(value))
                 }}
-                placeholder="AIza..."
-                type={showKey ? "text" : "password"}
-                value={googleApiKey}
-              />
-              <Button
-                className="h-7 w-7 shrink-0"
-                onClick={() => setShowKey((v) => !v)}
-                size="icon"
-                title={
-                  showKey ? t("actions.hideApiKey") : t("actions.showApiKey")
-                }
-                type="button"
-                variant="ghost"
+                value={provider ? String(provider.id) : ""}
               >
-                {showKey ? (
-                  <EyeOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            </div>
+                <SelectTrigger
+                  className="h-7 text-xs"
+                  id="antigravity-model-provider"
+                >
+                  <SelectValue placeholder={t("selectModelProvider")} />
+                </SelectTrigger>
+                <SelectContent align="start">
+                  {providers.map((p) => (
+                    <SelectItem key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <p className="text-2xs text-muted-foreground">
+                {t("noModelProviderAvailable")}
+              </p>
+            )}
+            {provider ? (
+              <p className="truncate font-mono text-2xs text-muted-foreground">
+                {providerUrl}
+              </p>
+            ) : null}
             <p className="text-2xs text-muted-foreground">
-              {t("antigravity.googleApiKeyHint")}
+              {t("antigravity.providerHint")}
             </p>
           </div>
-        ) : null}
-
-        {method === "oauth-business" ||
-        (method === "agent-platform" && !googleApiKey.trim()) ? (
-          <div className="grid grid-cols-2 gap-2">
+        ) : (
+          <>
             <div className="space-y-1">
               <label
                 className="text-2xs text-muted-foreground"
-                htmlFor="antigravity-gcp-project"
+                htmlFor="antigravity-auth-method"
               >
-                {t("antigravity.gcpProjectLabel")}
+                {t("antigravity.methodLabel")}
               </label>
-              <Input
-                className="h-7 text-xs"
-                id="antigravity-gcp-project"
-                onChange={(e) => {
+              <Select
+                onValueChange={(value) => {
+                  if (!isAuthMethod(value)) return
                   markDirty()
-                  setGcpProject(e.target.value)
+                  setMethod(value)
                 }}
-                placeholder="my-project"
-                value={gcpProject}
-              />
-            </div>
-            <div className="space-y-1">
-              <label
-                className="text-2xs text-muted-foreground"
-                htmlFor="antigravity-gcp-location"
+                value={method}
               >
-                {t("antigravity.gcpLocationLabel")}
-              </label>
-              <Input
-                className="h-7 text-xs"
-                id="antigravity-gcp-location"
-                onChange={(e) => {
-                  markDirty()
-                  setGcpLocation(e.target.value)
-                }}
-                placeholder="global"
-                value={gcpLocation}
-              />
+                <SelectTrigger
+                  className="h-7 text-xs"
+                  id="antigravity-auth-method"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AUTH_METHODS.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {t(`antigravity.methods.${value}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-2xs text-muted-foreground">
+                {t(`antigravity.methodHints.${method}`)}
+              </p>
             </div>
-          </div>
-        ) : null}
 
-        {incomplete ? (
-          <p className="text-2xs text-amber-600 dark:text-amber-400">
-            {t(`antigravity.${incomplete}`)}
-          </p>
-        ) : null}
+            {method === "gemini-api-key" ? (
+              <div className="space-y-1">
+                <label
+                  className="text-2xs text-muted-foreground"
+                  htmlFor="antigravity-gemini-key"
+                >
+                  {t("antigravity.geminiApiKeyLabel")}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    className="h-7 flex-1 text-xs"
+                    id="antigravity-gemini-key"
+                    onChange={(e) => {
+                      markDirty()
+                      setGeminiApiKey(e.target.value)
+                    }}
+                    placeholder="AIza..."
+                    type={showKey ? "text" : "password"}
+                    value={geminiApiKey}
+                  />
+                  <Button
+                    className="h-7 w-7 shrink-0"
+                    onClick={() => setShowKey((v) => !v)}
+                    size="icon"
+                    title={
+                      showKey
+                        ? t("actions.hideApiKey")
+                        : t("actions.showApiKey")
+                    }
+                    type="button"
+                    variant="ghost"
+                  >
+                    {showKey ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
-        {/* Only for personal Google sign-in: `agy acp --login`, which this
+            {method === "agent-platform" ? (
+              <div className="space-y-1">
+                <label
+                  className="text-2xs text-muted-foreground"
+                  htmlFor="antigravity-google-key"
+                >
+                  {t("antigravity.googleApiKeyLabel")}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    className="h-7 flex-1 text-xs"
+                    id="antigravity-google-key"
+                    onChange={(e) => {
+                      markDirty()
+                      setGoogleApiKey(e.target.value)
+                    }}
+                    placeholder="AIza..."
+                    type={showKey ? "text" : "password"}
+                    value={googleApiKey}
+                  />
+                  <Button
+                    className="h-7 w-7 shrink-0"
+                    onClick={() => setShowKey((v) => !v)}
+                    size="icon"
+                    title={
+                      showKey
+                        ? t("actions.hideApiKey")
+                        : t("actions.showApiKey")
+                    }
+                    type="button"
+                    variant="ghost"
+                  >
+                    {showKey ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </div>
+                <p className="text-2xs text-muted-foreground">
+                  {t("antigravity.googleApiKeyHint")}
+                </p>
+              </div>
+            ) : null}
+
+            {method === "oauth-business" ||
+            (method === "agent-platform" && !googleApiKey.trim()) ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label
+                    className="text-2xs text-muted-foreground"
+                    htmlFor="antigravity-gcp-project"
+                  >
+                    {t("antigravity.gcpProjectLabel")}
+                  </label>
+                  <Input
+                    className="h-7 text-xs"
+                    id="antigravity-gcp-project"
+                    onChange={(e) => {
+                      markDirty()
+                      setGcpProject(e.target.value)
+                    }}
+                    placeholder="my-project"
+                    value={gcpProject}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    className="text-2xs text-muted-foreground"
+                    htmlFor="antigravity-gcp-location"
+                  >
+                    {t("antigravity.gcpLocationLabel")}
+                  </label>
+                  <Input
+                    className="h-7 text-xs"
+                    id="antigravity-gcp-location"
+                    onChange={(e) => {
+                      markDirty()
+                      setGcpLocation(e.target.value)
+                    }}
+                    placeholder="global"
+                    value={gcpLocation}
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {incomplete ? (
+              <p className="text-2xs text-amber-600 dark:text-amber-400">
+                {t(`antigravity.${incomplete}`)}
+              </p>
+            ) : null}
+
+            {/* Only for personal Google sign-in: `agy acp --login`, which this
             drives, signs a personal account in and nothing else, so for Gemini
             Enterprise it would report a success that leaves the Enterprise
             method unauthenticated (the CLI signs Enterprise in at session
@@ -981,19 +1187,21 @@ export function AntigravityConfigPanel({
             while the stored row is not saved yet: the section explains the
             headless problem, which is exactly what a user who cannot complete
             the flow needs to read. */}
-        {method === "oauth-personal" ? (
-          <HeadlessSignIn
-            disabled={busy || persistedIncomplete !== null}
-            method={method}
-            needsSave={persistedIncomplete !== null && incomplete === null}
-          />
-        ) : null}
+            {method === "oauth-personal" ? (
+              <HeadlessSignIn
+                disabled={busy || persistedIncomplete !== null}
+                method={method}
+                needsSave={persistedIncomplete !== null && incomplete === null}
+              />
+            ) : null}
 
-        {/* Not gated on `persistedIncomplete`, unlike the sign-in beside it:
+            {/* Not gated on `persistedIncomplete`, unlike the sign-in beside it:
             discarding a credential needs no project, no location and no key,
             and a user whose stored row is half-filled is exactly the one who
             may need to get out of the account it belongs to. */}
-        {usesBrowserSignIn(method) ? <SignOut disabled={busy} /> : null}
+            {usesBrowserSignIn(method) ? <SignOut disabled={busy} /> : null}
+          </>
+        )}
 
         {agent.config_file_path ? (
           <div className="space-y-1">
@@ -1091,7 +1299,7 @@ export function AntigravityConfigPanel({
       <AgentPanelSaveBar>
         <Button
           className="h-7 gap-1.5 px-2.5 text-xs"
-          disabled={busy}
+          disabled={busy || (bound && !provider)}
           onClick={() => void save()}
           size="sm"
           type="button"

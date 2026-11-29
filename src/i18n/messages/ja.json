@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "サインインは Antigravity CLI 自身が管理します。codeg は `agy acp` を直接起動し、この設定は認証方式の選択のみを行います。Google アカウント方式は CLI にキャッシュされたログインを再利用し（このマシンにブラウザがない場合は下のブラウザなしサインインを使用してください）、API キー方式はここに入力した認証情報を読み込みます。モデルとセッションモードは ACP 経由で通知されるため、入力欄のセレクターでセッションごとに管理されます。",
       "methodLabel": "Authentication method",
+      "sourceLabel": "モデルの取得元",
+      "sourceGoogle": "Google ログインまたは Google API キー",
+      "providerHint": "セッションのモデル一覧と各ターンは、このプロバイダーの Gemini エンドポイントに送られ、キーは Bearer トークンとして渡されます。Google 認証の設定は保持され、戻すと再び有効になります。",
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

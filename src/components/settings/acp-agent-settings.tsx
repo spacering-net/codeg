@@ -214,6 +214,7 @@ import {
 import { OpencodePluginsModal } from "./opencode-plugins-modal"
 import {
   ANTIGRAVITY_ENV_KEYS,
+  ANTIGRAVITY_GATEWAY_ENV_KEYS,
   AntigravityConfigPanel,
 } from "./antigravity-config-panel"
 import { KiroConfigPanel } from "./kiro-config-panel"
@@ -1067,6 +1068,16 @@ export function importantEnvKeysByAgent(
       apiBaseUrl: ["DEEPSEEK_BASE_URL"],
       apiKey: ["DEEPSEEK_API_KEY"],
       model: ["DEEPSEEK_ACP_MODEL"],
+    }
+  }
+  if (agentType === "antigravity") {
+    // A bound model provider's gateway and key, and the CLI's default model.
+    // The Google credentials are the Antigravity panel's, per auth method.
+    // Mirrors the backend `agent_env_keys(Antigravity)`.
+    return {
+      apiBaseUrl: ["AGY_LLM_GATEWAY_URL"],
+      apiKey: ["AGY_LLM_GATEWAY_API_KEY"],
+      model: ["AGY_ACP_DEFAULT_MODEL"],
     }
   }
   if (agentType === "qoder") {
@@ -3838,14 +3849,15 @@ export function bindingModelOf(
     )
   }
   // A single model id, as the env the save sends names it: the raw editor
-  // can change it without the structured field knowing. DeepSeek's launch
-  // model is the raw editor's alone.
+  // can change it without the structured field knowing. DeepSeek's and
+  // Antigravity's launch model is the raw editor's alone: a line deleted
+  // there is cleared, not restored from the draft's stale field.
   // Only the agent's own key (the first): the backend writes the binding to
   // it, while a generic alias such as `MODEL` is not this binding's.
   const env = parseEnvText(draft.envText)
   const modelKey = importantEnvKeysByAgent(agentType).model[0]
   if (modelKey && modelKey in env) return env[modelKey].trim() || null
-  if (agentType === "deepseek") return null
+  if (agentType === "deepseek" || agentType === "antigravity") return null
   return draft.model.trim() || null
 }
 
@@ -12436,12 +12448,13 @@ base_url = "https://api.openai.com/v1"`}
                   <AntigravityConfigPanel
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
-                    onSaveEnv={(env, enabled) =>
+                    providers={selectedModelProviders}
+                    onSaveEnv={(env, enabled, binding) =>
                       persistEnv(
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        savedBindingOf(selectedAgent),
+                        binding,
                         // The keys this panel owns, folded into the raw
                         // editor's draft. That draft is persisted WHOLESALE by
                         // the enable switch and the generic env Save button, so
@@ -12450,8 +12463,18 @@ base_url = "https://api.openai.com/v1"`}
                         // method does not use that credential) deletes the
                         // line, which is exactly what switching methods asks
                         // for.
+                        // The gateway keys only when this save binds or
+                        // unbinds: otherwise they are the raw editor's, and
+                        // folding the stored ones in would erase a gateway
+                        // being typed there.
                         Object.fromEntries(
-                          ANTIGRAVITY_ENV_KEYS.map((key) => [key, env[key]])
+                          [
+                            ...ANTIGRAVITY_ENV_KEYS,
+                            ...(binding != null ||
+                            selectedAgent.model_provider_id != null
+                              ? ANTIGRAVITY_GATEWAY_ENV_KEYS
+                              : []),
+                          ].map((key) => [key, env[key]])
                         )
                       )
                     }

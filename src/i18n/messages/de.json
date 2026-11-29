@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "Die Antigravity-CLI verwaltet die Anmeldung selbst. codeg startet `agy acp` direkt; diese Auswahl bestimmt nur die Authentifizierungsmethode: Die Google-Methoden nutzen die zwischengespeicherte Anmeldung der CLI wieder (nutze die browserfreie Anmeldung unten, wenn auf diesem Rechner kein Browser vorhanden ist), und die API-Key-Methoden lesen die hier eingetragenen Zugangsdaten. Modell und Sitzungsmodus sind nicht hier: Antigravity meldet sie über ACP, sodass die eigenen Auswahlfelder des Editors sie pro Sitzung verwalten.",
       "methodLabel": "Authentication method",
+      "sourceLabel": "Modellquelle",
+      "sourceGoogle": "Google-Anmeldung oder Google-API-Schlüssel",
+      "providerHint": "Sitzungen senden die Modellliste und jeden Turn an den Gemini-Endpunkt dieses Anbieters, mit seinem Schlüssel als Bearer-Token. Die Google-Authentifizierung bleibt gespeichert und gilt wieder, wenn du zurückwechselst.",
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

@@ -496,12 +496,58 @@ fn antigravity_non_interactive_auth_method_for_env(
 fn antigravity_handshake_auth_method_for_env(
     runtime_env: &BTreeMap<String, String>,
 ) -> Option<&'static str> {
+    if antigravity_gateway_bound(runtime_env) {
+        let cached = resolve_antigravity_launch_gemini_home(runtime_env)
+            .and_then(|home| read_antigravity_cached_auth_method(&home));
+        return antigravity_gateway_auth_method(cached.as_deref());
+    }
     if let Some(method) = antigravity_non_interactive_auth_method_for_env(runtime_env) {
         return Some(method);
     }
     let cached = resolve_antigravity_launch_gemini_home(runtime_env)
         .and_then(|home| read_antigravity_cached_auth_method(&home));
     antigravity_oauth_switch_auth_method(runtime_env, cached.as_deref())
+}
+
+/// The model gateway `agy acp` sends every model call to once it is set: the
+/// `/v1beta/models` list and each `streamGenerateContent`, with
+/// `AGY_LLM_GATEWAY_API_KEY` as a Bearer token. A bound model provider is
+/// written here (`commands::acp::agent_env_keys`).
+const ANTIGRAVITY_GATEWAY_URL_ENV: &str = "AGY_LLM_GATEWAY_URL";
+
+/// Whether this launch points `agy acp` at a model gateway — a bound model
+/// provider, or the URL set in the agent's env by hand.
+///
+/// What the CLI does with one (verified against 1.5.20, isolated home, a local
+/// Gemini-format gateway):
+///
+///   * with no cached auth method, or a cached Google sign-in, every call goes
+///     to the gateway — signed in to Google or not at all, and without the
+///     `AGY_ACP_ENABLE_GATEWAY_AUTH` gate the standalone 1.4 server needed;
+///   * with `gemini-api-key` cached and a `GEMINI_API_KEY` in the env, only the
+///     model list does: the turn goes to Google with that key;
+///   * with `gemini-api-key` cached and no key, `session/new` is refused
+///     (`-32000 Authentication required`);
+///   * `authenticate oauth-personal` answers at once, with no Google
+///     credential stored and no browser, and records `oauth-personal`.
+///
+/// So such a launch carries none of the Google credentials
+/// ([`apply_antigravity_env_policy`]) and switches the cached method back to
+/// Google sign-in when it is anything else ([`antigravity_gateway_auth_method`]).
+fn antigravity_gateway_bound(runtime_env: &BTreeMap<String, String>) -> bool {
+    runtime_env
+        .get(ANTIGRAVITY_GATEWAY_URL_ENV)
+        .is_some_and(|url| !url.trim().is_empty())
+}
+
+/// The `authenticate` a gateway launch sends: `oauth-personal` when the CLI's
+/// cached method is another one — which would send the turn to Google, or
+/// refuse the session — and nothing when it already is, or none is cached.
+fn antigravity_gateway_auth_method(cached: Option<&str>) -> Option<&'static str> {
+    match cached.map(str::trim) {
+        None | Some("") | Some("oauth-personal") => None,
+        Some(_) => Some("oauth-personal"),
+    }
 }
 
 /// `methodId` from the CLI's `antigravity-cli/cache/acp-auth-state.json`
@@ -581,6 +627,9 @@ fn antigravity_oauth_switch_auth_method(
 /// Legacy rows with no recorded method — and any unrecognized value — are left
 /// completely untouched, so an operator-provisioned container env that never
 /// went through the panel keeps working.
+///
+/// A gateway launch ([`antigravity_gateway_bound`]) is the exception to both:
+/// all four are cleared whatever the method, legacy rows included.
 fn apply_antigravity_env_policy(
     merged: &mut Vec<(String, String)>,
     runtime_env: &BTreeMap<String, String>,
@@ -591,6 +640,17 @@ fn apply_antigravity_env_policy(
     // `--gemini-dir`（`antigravity_gemini_dir_arg`）传递。
     merged.retain(|(key, _)| key != "GEMINI_HOME");
     merged.push(("GEMINI_HOME".to_string(), String::new()));
+
+    // A gateway launch talks to the gateway alone: a Google credential next to
+    // it would send the turn to Google instead (see
+    // [`antigravity_gateway_bound`]), whatever method the panel recorded.
+    if antigravity_gateway_bound(runtime_env) {
+        for key in ANTIGRAVITY_CREDENTIAL_ENV_VARS {
+            merged.retain(|(k, _)| k != key);
+            merged.push(((*key).to_string(), String::new()));
+        }
+        return;
+    }
 
     let Some(method) = runtime_env
         .get(ANTIGRAVITY_AUTH_METHOD_ENV)
@@ -34160,6 +34220,125 @@ mod tests {
             antigravity_handshake_auth_method_for_env(&runtime),
             Some("oauth-personal")
         );
+    }
+
+    /// A gateway launch carries no Google credential, whatever the panel
+    /// recorded: next to `GEMINI_API_KEY` the CLI sends the turn to Google.
+    #[test]
+    fn antigravity_gateway_launch_clears_every_google_credential() {
+        for method in [
+            Some("gemini-api-key"),
+            Some("agent-platform"),
+            Some("oauth-business"),
+            None,
+        ] {
+            let mut runtime = method.map(antigravity_runtime).unwrap_or_default();
+            runtime.insert(
+                ANTIGRAVITY_GATEWAY_URL_ENV.into(),
+                "https://gw/gemini".into(),
+            );
+            runtime.insert("AGY_LLM_GATEWAY_API_KEY".into(), "sk-gw".into());
+            let mut env: Vec<(String, String)> = runtime
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .chain(
+                    ANTIGRAVITY_CREDENTIAL_ENV_VARS
+                        .iter()
+                        .map(|k| (k.to_string(), "set".into())),
+                )
+                .collect();
+            apply_antigravity_env_policy(&mut env, &runtime);
+            for key in ANTIGRAVITY_CREDENTIAL_ENV_VARS {
+                let values: Vec<_> = env
+                    .iter()
+                    .filter(|(k, _)| k == key)
+                    .map(|(_, v)| v.as_str())
+                    .collect();
+                assert_eq!(values, vec![""], "{key} for {method:?}");
+            }
+            for (key, value) in [
+                (ANTIGRAVITY_GATEWAY_URL_ENV, "https://gw/gemini"),
+                ("AGY_LLM_GATEWAY_API_KEY", "sk-gw"),
+            ] {
+                assert!(env.iter().any(|(k, v)| k == key && v == value), "{key}");
+            }
+        }
+
+        // A blank URL is no gateway: the method's own rules apply.
+        let mut runtime = antigravity_runtime("gemini-api-key");
+        runtime.insert(ANTIGRAVITY_GATEWAY_URL_ENV.into(), "  ".into());
+        let mut env = vec![("GEMINI_API_KEY".to_string(), "real-key".to_string())];
+        apply_antigravity_env_policy(&mut env, &runtime);
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "GEMINI_API_KEY" && v == "real-key"));
+    }
+
+    /// A gateway launch signs nothing in, except to move the CLI's cached
+    /// method off one that would send the turn to Google or refuse the
+    /// session — and never with the method the panel recorded.
+    #[test]
+    fn antigravity_gateway_launch_authenticates_only_to_leave_another_cached_method() {
+        for cached in [
+            None,
+            Some(""),
+            Some("oauth-personal"),
+            Some(" oauth-personal "),
+        ] {
+            assert_eq!(antigravity_gateway_auth_method(cached), None, "{cached:?}");
+        }
+        for cached in [
+            "gemini-api-key",
+            "agent-platform",
+            "vertex-ai",
+            "oauth-business",
+        ] {
+            assert_eq!(
+                antigravity_gateway_auth_method(Some(cached)),
+                Some("oauth-personal"),
+                "{cached}"
+            );
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("antigravity-cli").join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let state = cache.join("acp-auth-state.json");
+        for (method, cached, expected) in [
+            // The API-key method would otherwise always authenticate itself.
+            ("gemini-api-key", r#"{"methodId":"oauth-personal"}"#, None),
+            (
+                "gemini-api-key",
+                r#"{"methodId":"gemini-api-key"}"#,
+                Some("oauth-personal"),
+            ),
+            // Gemini Enterprise would otherwise always authenticate itself.
+            ("oauth-business", r#"{"methodId":"oauth-personal"}"#, None),
+            (
+                "agent-platform",
+                r#"{"methodId":"agent-platform"}"#,
+                Some("oauth-personal"),
+            ),
+        ] {
+            std::fs::write(&state, cached).unwrap();
+            let mut runtime = antigravity_runtime(method);
+            runtime.insert(
+                "GEMINI_HOME".into(),
+                root.path().to_string_lossy().into_owned(),
+            );
+            runtime.insert("GEMINI_API_KEY".into(), "AIza".into());
+            runtime.insert("GOOGLE_CLOUD_PROJECT".into(), "p".into());
+            runtime.insert("GOOGLE_CLOUD_LOCATION".into(), "global".into());
+            runtime.insert(
+                ANTIGRAVITY_GATEWAY_URL_ENV.into(),
+                "https://gw/gemini".into(),
+            );
+            assert_eq!(
+                antigravity_handshake_auth_method_for_env(&runtime),
+                expected,
+                "{method} with {cached}"
+            );
+        }
     }
 
     /// A var the method READS but the panel did not store must still be cleared.

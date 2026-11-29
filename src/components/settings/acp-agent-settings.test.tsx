@@ -219,6 +219,18 @@ describe("bindingModelOf — the agent's own model value for its provider", () =
       })
     ).toBe("deepseek-v4")
     expect(bindingModelOf("deepseek", { ...draft, model: "stale" })).toBeNull()
+    // Antigravity's too: a deleted AGY_ACP_DEFAULT_MODEL line is cleared,
+    // not restored from the draft's stale model.
+    expect(
+      bindingModelOf("antigravity", {
+        ...draft,
+        model: "stale",
+        envText: "AGY_ACP_DEFAULT_MODEL=gemini-3.8-flash",
+      })
+    ).toBe("gemini-3.8-flash")
+    expect(
+      bindingModelOf("antigravity", { ...draft, model: "stale" })
+    ).toBeNull()
     expect(bindingModelOf("gemini", { ...draft, model: "gemini-3-pro" })).toBe(
       "gemini-3-pro"
     )

@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "La CLI Antigravity gère elle-même la connexion. codeg lance directement `agy acp` ; ce choix détermine uniquement le mode d’authentification : les méthodes Google réutilisent la connexion en cache de la CLI (utilisez la connexion sans navigateur ci-dessous lorsqu’il n’y a pas de navigateur sur cette machine), et les méthodes par clé API lisent les identifiants saisis ici. Le modèle et le mode de session ne sont pas ici : Antigravity les signale via ACP et les sélecteurs de l’éditeur les gèrent par session.",
       "methodLabel": "Authentication method",
+      "sourceLabel": "Source des modèles",
+      "sourceGoogle": "Connexion Google ou clé API Google",
+      "providerHint": "Les sessions envoient la liste des modèles et chaque tour au point de terminaison Gemini de ce fournisseur, avec sa clé comme jeton Bearer. Les réglages d'authentification Google sont conservés et s'appliquent à nouveau si vous revenez en arrière.",
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

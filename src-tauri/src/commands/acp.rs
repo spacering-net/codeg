@@ -11287,21 +11287,20 @@ fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static str, &'stati
             "QODER_PERSONAL_ACCESS_TOKEN",
             "QODER_MODEL",
         ),
-        // Antigravity's credential depends on the auth method the settings
-        // panel picked, and the panel writes the right one directly; the slot
-        // named here is the Gemini Developer API key, which is what
-        // `auth.type = "gemini-api-key"` reads (the server says so in its own
-        // `auth_required` message). `AGY_ACP_DEFAULT_MODEL` is real — it is
-        // the env the server's `get_default_model_id` consults before falling
-        // back to `gemini-3.8-flash-high` (for an Agent Platform session
-        // `gemini-4-argon-high` from 1.4.1, `gemini-4-carbon-medium` from
-        // 1.5.0). There is NO endpoint override, so
-        // the base-url slot stays an inert `AGY_BASE_URL` placeholder for the
-        // same reason `CURSOR_MODEL`/`QODER_BASE_URL` above are: it keeps the
-        // generic cascade off the `OPENAI_*` keys.
+        // The url and key slots are a bound model provider's: `agy acp` sends
+        // every model call — the `/v1beta/models` list and `streamGenerateContent`
+        // — to `AGY_LLM_GATEWAY_URL` with `AGY_LLM_GATEWAY_API_KEY` as a Bearer
+        // token once the URL is set, ahead of a Google sign-in and with none at
+        // all (verified against 1.5.20; `acp::connection::antigravity_gateway_bound`
+        // keeps the Google credentials away from such a launch). The Google
+        // credentials themselves are the panel's, written per auth method.
+        // `AGY_ACP_DEFAULT_MODEL` is the env the server's `get_default_model_id`
+        // consults before falling back to `gemini-3.8-flash-high` (for an
+        // Agent Platform session `gemini-4-argon-high` from 1.4.1,
+        // `gemini-4-carbon-medium` from 1.5.0).
         AgentType::Antigravity => (
-            "AGY_BASE_URL",
-            "GEMINI_API_KEY",
+            "AGY_LLM_GATEWAY_URL",
+            "AGY_LLM_GATEWAY_API_KEY",
             "AGY_ACP_DEFAULT_MODEL",
         ),
         // `CLINE_API_KEY` is not just a convenience: it is one of only two ways
@@ -11528,6 +11527,11 @@ pub(crate) async fn apply_model_provider_env(
     }
     if !binding.api_key.trim().is_empty() {
         runtime_env.insert(key_key.to_string(), binding.api_key.clone());
+    } else if agent_type == AgentType::Antigravity {
+        // A keyless provider: the empty value strips a gateway key the codeg
+        // process itself inherited (`acp::agent_process`), which `agy acp`
+        // would otherwise send to this provider's endpoint.
+        runtime_env.insert(key_key.to_string(), String::new());
     }
 }
 
@@ -11605,6 +11609,7 @@ const CLAUDE_MODEL_KEY_MAP: &[(&str, &str)] = &[
 ///   value.
 /// - Gemini: returns `GEMINI_MODEL`.
 /// - DeepSeek: returns `DEEPSEEK_ACP_MODEL`.
+/// - Antigravity: returns `AGY_ACP_DEFAULT_MODEL`.
 /// - Codex: returns `OPENAI_MODEL` so the provider can override env_json (the
 ///   root `model` in `config.toml` is handled separately by
 ///   `provider_codex_model_action`).
@@ -11648,6 +11653,14 @@ pub(crate) fn parse_provider_model(
         AgentType::DeepSeek => {
             out.insert(
                 "DEEPSEEK_ACP_MODEL".to_string(),
+                trimmed_raw.map(str::to_string),
+            );
+        }
+        // `agy acp` reads its default model from AGY_ACP_DEFAULT_MODEL, the
+        // same key `agent_env_keys` names; OPENAI_MODEL reaches nothing.
+        AgentType::Antigravity => {
+            out.insert(
+                "AGY_ACP_DEFAULT_MODEL".to_string(),
                 trimmed_raw.map(str::to_string),
             );
         }
@@ -11797,15 +11810,10 @@ fn cascade_update_agent_config(
             // no credentials for the cascade to reconcile.
         }
         AgentType::Antigravity => {
-            // Antigravity only ever talks to Google's own endpoints (CCPA for
-            // the consumer path, BAIC for Gemini Enterprise, the Gemini
-            // Developer API for a raw key), none of which accepts a custom
-            // base URL — so it stays off the model-provider credential
-            // cascade. Its credentials come from the auth method the settings
-            // panel recorded, which the launch path projects into the process
-            // env (see `apply_antigravity_env_policy`) and, where needed, into
-            // a handshake `authenticate`, so there is nothing here to
-            // reconcile either.
+            // A bound provider reaches `agy acp` through the launch env alone
+            // (`AGY_LLM_GATEWAY_URL` / `AGY_LLM_GATEWAY_API_KEY`, which the
+            // caller has already written to `env_json`); codeg writes no
+            // Antigravity config file, so there is nothing more to reconcile.
         }
         AgentType::Kiro => {
             // Kiro signs in to its own service (`kiro-cli login`, or
@@ -11892,7 +11900,12 @@ pub(crate) async fn cascade_update_model_provider(
         if !binding.base_url.trim().is_empty() {
             env_map.insert(url_key.to_string(), binding.base_url.clone());
         }
-        if !binding.api_key.trim().is_empty() {
+        // The provider's key is the binding's: one it no longer has must not
+        // survive here, or the launch sends the old key to the (possibly new)
+        // endpoint.
+        if binding.api_key.trim().is_empty() {
+            env_map.remove(key_key);
+        } else {
             env_map.insert(key_key.to_string(), binding.api_key.clone());
         }
 
@@ -25111,6 +25124,172 @@ model = "gpt"
                 .contains("OPENAI_MODEL"),
             "{:?}",
             setting.env_json
+        );
+    }
+
+    /// Antigravity binds a provider's Gemini endpoint: the launch points
+    /// `agy acp`'s model gateway at it, and the binding's model is the CLI's
+    /// default model.
+    #[tokio::test]
+    async fn antigravity_binds_a_gemini_endpoint_as_its_model_gateway() {
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let gw = crate::db::service::model_provider_service::create(
+            &db.conn,
+            crate::db::service::model_provider_service::ProviderFields {
+                name: "GW".into(),
+                api_key: "sk-gw".into(),
+                endpoints: vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiChat,
+                        base_url: "https://gw/v1".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::Gemini,
+                        base_url: "https://gw/gemini".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let err = acp_update_agent_env_core(
+            AgentType::Antigravity,
+            true,
+            BTreeMap::new(),
+            Some(ProviderBindingRequest {
+                provider_id: gw.id,
+                protocol: Some(ProviderProtocol::OpenaiChat),
+                model: None,
+            }),
+            &db,
+            &EventEmitter::Noop,
+        )
+        .await
+        .expect_err("antigravity talks only Gemini");
+        assert!(err.to_string().contains("cannot talk"), "{err}");
+
+        acp_update_agent_env_core(
+            AgentType::Antigravity,
+            true,
+            BTreeMap::from([("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string())]),
+            Some(ProviderBindingRequest {
+                provider_id: gw.id,
+                protocol: None,
+                model: Some(" gemini-3.8-flash ".to_string()),
+            }),
+            &db,
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(setting.model_provider_protocol.as_deref(), Some("gemini"));
+        let env: BTreeMap<String, String> =
+            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            env.get("AGY_ACP_DEFAULT_MODEL").map(String::as_str),
+            Some("gemini-3.8-flash")
+        );
+        assert!(!env.contains_key("OPENAI_MODEL"), "{env:?}");
+
+        let mut launch = env.clone();
+        apply_model_provider_env(
+            AgentType::Antigravity,
+            Some(&setting),
+            &mut launch,
+            &db.conn,
+        )
+        .await;
+        assert_eq!(
+            launch.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
+            Some("https://gw/gemini")
+        );
+        assert_eq!(
+            launch.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
+            Some("sk-gw")
+        );
+        // The Google key slot is the panel's, never the provider's.
+        assert!(!launch.contains_key("GEMINI_API_KEY"), "{launch:?}");
+
+        // A moved endpoint reaches the saved env the same way.
+        crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                endpoints: Some(vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::Gemini,
+                    base_url: "https://gw2/gemini".into(),
+                }]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
+            .await
+            .unwrap()
+            .unwrap();
+        let env: BTreeMap<String, String> =
+            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            env.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
+            Some("https://gw2/gemini")
+        );
+        assert_eq!(
+            env.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
+            Some("sk-gw")
+        );
+        assert_eq!(
+            env.get("AGY_AUTH_METHOD").map(String::as_str),
+            Some("gemini-api-key")
+        );
+
+        // Moving the endpoint and clearing the key in one edit: the old key
+        // must not follow the binding to the new endpoint.
+        crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                api_key: Some(String::new()),
+                endpoints: Some(vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::Gemini,
+                    base_url: "https://gw3/gemini".into(),
+                }]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
+            .await
+            .unwrap()
+            .unwrap();
+        let env: BTreeMap<String, String> =
+            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            env.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
+            Some("https://gw3/gemini")
+        );
+        assert!(!env.contains_key("AGY_LLM_GATEWAY_API_KEY"), "{env:?}");
+        // The launch strips an inherited key rather than letting it through.
+        let mut launch = env.clone();
+        apply_model_provider_env(
+            AgentType::Antigravity,
+            Some(&setting),
+            &mut launch,
+            &db.conn,
+        )
+        .await;
+        assert_eq!(
+            launch.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
+            Some("")
         );
     }
 

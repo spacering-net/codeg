@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "Antigravity CLI manages the sign-in. codeg launches `agy acp` directly; this choice only decides how it authenticates: the Google methods reuse the CLI's cached login (use the browser-free sign-in below when the machine has no browser), and the API-key methods read the credential entered here. Model and session mode are not here: Antigravity reports them over ACP, so the composer's own selectors own them per session.",
       "methodLabel": "Authentication method",
+      "sourceLabel": "Model source",
+      "sourceGoogle": "Google sign-in or Google API key",
+      "providerHint": "Sessions send the model list and every turn to this provider's Gemini endpoint, with its key as a Bearer token. The Google authentication settings are kept and apply again when you switch back.",
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",

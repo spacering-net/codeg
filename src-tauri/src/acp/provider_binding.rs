@@ -22,6 +22,10 @@ pub(crate) fn binding_protocols(agent: AgentType) -> &'static [ProviderProtocol]
         // codeg's `[model_providers.codeg]` is always `wire_api = "responses"`.
         AgentType::Codex => &[OpenaiResponses],
         AgentType::Gemini => &[Gemini],
+        // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` (Gemini
+        // `generateContent`, key as a Bearer token) once that is set — see
+        // `acp::connection::antigravity_gateway_bound`.
+        AgentType::Antigravity => &[Gemini],
         // deepseek-acp's official route speaks DeepSeek's Anthropic-compatible
         // Messages API at `DEEPSEEK_BASE_URL`.
         AgentType::DeepSeek => &[AnthropicMessages],
@@ -115,7 +119,11 @@ mod tests {
         for agent in crate::models::agent::BUILTIN_AGENT_TYPES {
             let expected = matches!(
                 agent,
-                AgentType::ClaudeCode | AgentType::Codex | AgentType::Gemini | AgentType::DeepSeek
+                AgentType::ClaudeCode
+                    | AgentType::Codex
+                    | AgentType::Gemini
+                    | AgentType::Antigravity
+                    | AgentType::DeepSeek
             );
             assert_eq!(accepts_provider(*agent), expected, "{agent:?}");
         }

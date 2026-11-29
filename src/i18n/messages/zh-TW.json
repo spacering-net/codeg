@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "Antigravity 的登入由 Antigravity CLI 自行管理。codeg 會直接啟動 `agy acp`，這裡只決定它使用哪種方式認證：Google 帳號沿用 CLI 已快取的登入（本機沒有瀏覽器時請使用下方的免瀏覽器登入），API Key 方式則讀取下方填寫的憑證。模型與工作階段模式不在這裡：Antigravity 會透過 ACP 回報它們，由輸入框的選擇器按工作階段管理。",
       "methodLabel": "認證方式",
+      "sourceLabel": "模型來源",
+      "sourceGoogle": "Google 登入或 Google API key",
+      "providerHint": "工作階段的模型清單與每個回合都會送到這個供應商的 Gemini 端點，key 以 Bearer 權杖傳送。Google 認證設定會保留，切回來時重新生效。",
       "methods": {
         "oauth-personal": "使用 Google 帳號登入",
         "oauth-business": "Gemini Enterprise",

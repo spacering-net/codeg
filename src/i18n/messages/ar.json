@@ -1127,6 +1127,9 @@
     "antigravity": {
       "configDescription": "يدير Antigravity CLI تسجيل الدخول بنفسه. يشغّل codeg الأمر `agy acp` مباشرة؛ يحدّد هذا الخيار طريقة المصادقة فقط: تعيد طرق Google استخدام تسجيل الدخول المخزّن مؤقتًا في CLI (استخدم تسجيل الدخول دون متصفح أدناه عند عدم توفر متصفح على هذا الجهاز)، وتقرأ طرق مفتاح API بيانات الاعتماد المُدخلة هنا. النموذج ووضع الجلسة ليسا هنا: يبلّغ Antigravity عنهما عبر ACP، وتتولى محددات المحرر إدارتهما لكل جلسة.",
       "methodLabel": "Authentication method",
+      "sourceLabel": "مصدر النماذج",
+      "sourceGoogle": "تسجيل الدخول عبر Google أو مفتاح Google API",
+      "providerHint": "ترسل الجلسات قائمة النماذج وكل دورة إلى نقطة Gemini الخاصة بهذا المزوّد، مع مفتاحه كرمز Bearer. تُحفظ إعدادات مصادقة Google وتعود للعمل عند الرجوع إليها.",
       "methods": {
         "oauth-personal": "Sign in with Google",
         "oauth-business": "Gemini Enterprise",
