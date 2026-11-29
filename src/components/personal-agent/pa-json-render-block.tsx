@@ -67,6 +67,7 @@ import {
   defineRegistry,
   useActions,
   useRepeatScope,
+  useStateValue,
   type BaseComponentProps,
   type ComponentRegistry,
 } from "@json-render/react"
@@ -122,6 +123,7 @@ import {
   elementIdOf,
   itemizeOpeners,
   itemizeRepeats,
+  PA_FOLD_ITEM,
   PA_ITEM_CARD,
   PA_LINE,
   parseElementId,
@@ -138,8 +140,10 @@ import { BotAvatar } from "./bot-avatar"
 import { ExchangeSheet } from "./exchange-sheet"
 import { useMatterError } from "./matter-text"
 import { usePaCardScope } from "./pa-card-scope"
+import { PanelMoreRow } from "./panel-section"
 import {
   LIST_ROW,
+  LIST_SHOWN,
   ROW_ACTIONS,
   ROW_BODY,
   ROW_MAIN,
@@ -308,6 +312,12 @@ const InItemCard = createContext(false)
 const SoleOpener = createContext(false)
 /** Whose face leads the row (`PaItemCard`'s lead), when an assistant's. */
 const RowBot = createContext<unknown>(null)
+
+/** The card's lists the owner unfolded, by their state path. */
+const ListFolds = createContext<{
+  open: ReadonlySet<string>
+  setOpen: (path: string, open: boolean) => void
+} | null>(null)
 
 /** A card drawn only (`PaCardScope.readOnly`): its buttons and links look
  *  as they would, off, and do nothing — a plain one (an `href`, no codeg
@@ -527,6 +537,57 @@ function PaText(ctx: BaseComponentProps<ShadcnProps<"Text">>) {
   return <RowLines head={lines.head} text={lines.text} />
 }
 
+/** One of a repeated list's items (`fold`): its first few shown, the rest
+ *  behind "Show all" under the last of them — and "Show less" under the
+ *  last once they all are. By its place in the list's state array, as the
+ *  repeat has it (a list whose items are picked by state is not folded:
+ *  `itemizeRepeats`). `ruled`: a hairline over the way, as between rows. */
+function useRepeatFold(
+  fold: boolean,
+  ruled: boolean
+): { hidden: boolean; toggle: React.ReactNode } {
+  const repeat = useRepeatScope()
+  const folds = useContext(ListFolds)
+  const path = fold && repeat ? repeat.basePath.replace(/\/\d+$/, "") : ""
+  const list = useStateValue<unknown>(path)
+  const total = path && Array.isArray(list) ? list.length : 0
+  const t = useTranslations("PersonalAgent.card")
+  const folding = folds != null && repeat != null && total > LIST_SHOWN
+  const open = folding && folds.open.has(path)
+  if (folding && !open && repeat.index >= LIST_SHOWN) {
+    return { hidden: true, toggle: null }
+  }
+  const toggle =
+    folding &&
+    (open ? repeat.index === total - 1 : repeat.index === LIST_SHOWN - 1) ? (
+      <div
+        className={cn("flex", ruled ? "border-t border-border/60 pt-1.5" : "")}
+      >
+        <PanelMoreRow
+          aria-expanded={open}
+          onClick={() => folds.setOpen(path, !open)}
+          data-pa-card-list-toggle={open ? "collapse" : "expand"}
+        >
+          {open ? t("listLess") : t("listMore", { count: total - LIST_SHOWN })}
+        </PanelMoreRow>
+      </div>
+    ) : null
+  return { hidden: false, toggle }
+}
+
+/** A repeated list's item that only reads (`PA_FOLD_ITEM`): drawn as its
+ *  children are — in the list's own layout — its first few shown. */
+const PaFoldItem: ComponentRegistry[string] = ({ children }) => {
+  const { hidden, toggle } = useRepeatFold(true, false)
+  if (hidden) return null
+  return (
+    <>
+      {children}
+      {toggle}
+    </>
+  )
+}
+
 /** One item of a list as a row of its own (`itemizeRepeats`, `LIST_ROW`) —
  *  or a line and the button that opens its thing (`itemizeOpeners`):
  *  whom or what it opens first, what to read — its lone line as its subject
@@ -543,22 +604,29 @@ const PaItemCard: ComponentRegistry[string] = ({ element, children }) => {
     else body.push(child)
   }
   const lead = props?.lead
+  const { hidden, toggle } = useRepeatFold(props?.fold === true, true)
+  if (hidden) return null
   return (
-    <div data-pa-card-item className={LIST_ROW}>
-      {lead ? <ItemLead target={lead.target} id={lead.id} /> : null}
-      <div className={ROW_MAIN}>
-        <div className={ROW_BODY}>{body}</div>
-        {actions.length > 0 ? (
-          <InItemCard.Provider value>
-            <SoleOpener.Provider value={props?.sole === true}>
-              <RowBot.Provider value={lead?.target === "bot" ? lead.id : null}>
-                <div className={ROW_ACTIONS}>{actions}</div>
-              </RowBot.Provider>
-            </SoleOpener.Provider>
-          </InItemCard.Provider>
-        ) : null}
+    <>
+      <div data-pa-card-item className={LIST_ROW}>
+        {lead ? <ItemLead target={lead.target} id={lead.id} /> : null}
+        <div className={ROW_MAIN}>
+          <div className={ROW_BODY}>{body}</div>
+          {actions.length > 0 ? (
+            <InItemCard.Provider value>
+              <SoleOpener.Provider value={props?.sole === true}>
+                <RowBot.Provider
+                  value={lead?.target === "bot" ? lead.id : null}
+                >
+                  <div className={ROW_ACTIONS}>{actions}</div>
+                </RowBot.Provider>
+              </SoleOpener.Provider>
+            </InItemCard.Provider>
+          ) : null}
+        </div>
       </div>
-    </div>
+      {toggle}
+    </>
   )
 }
 
@@ -573,6 +641,7 @@ const registry: ComponentRegistry = {
     },
   }).registry,
   [PA_ITEM_CARD]: PaItemCard,
+  [PA_FOLD_ITEM]: PaFoldItem,
 }
 
 /** json-render's own confirmation (an action bound with `confirm`), drawn
@@ -1064,6 +1133,22 @@ function PaCard({
     []
   )
 
+  // The lists unfolded on this card.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set())
+  const listFolds = useMemo(
+    () => ({
+      open: unfolded,
+      setOpen: (path: string, open: boolean) =>
+        setUnfolded((was) => {
+          const next = new Set(was)
+          if (open) next.add(path)
+          else next.delete(path)
+          return next
+        }),
+    }),
+    [unfolded]
+  )
+
   const linkModal: LinkSafetyModalProps | null = linkUrl
     ? {
         url: linkUrl,
@@ -1081,16 +1166,22 @@ function PaCard({
       data-pa-card
     >
       <RuntimeContext.Provider value={runtime}>
-        <StateProvider initialState={spec.state ?? {}}>
-          <VisibilityProvider>
-            <ValidationProvider>
-              <ActionProvider handlers={handlers}>
-                <Renderer spec={spec} registry={registry} loading={streaming} />
-                <LibraryConfirmation />
-              </ActionProvider>
-            </ValidationProvider>
-          </VisibilityProvider>
-        </StateProvider>
+        <ListFolds.Provider value={listFolds}>
+          <StateProvider initialState={spec.state ?? {}}>
+            <VisibilityProvider>
+              <ValidationProvider>
+                <ActionProvider handlers={handlers}>
+                  <Renderer
+                    spec={spec}
+                    registry={registry}
+                    loading={streaming}
+                  />
+                  <LibraryConfirmation />
+                </ActionProvider>
+              </ValidationProvider>
+            </VisibilityProvider>
+          </StateProvider>
+        </ListFolds.Provider>
       </RuntimeContext.Provider>
       {stripped ? (
         <p

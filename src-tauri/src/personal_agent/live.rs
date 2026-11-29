@@ -201,6 +201,12 @@ impl LiveHub {
 /// What the database says of an assistant.
 pub(super) struct DbFacts {
     pub(super) needs: Vec<NeedsYou>,
+    /// The cards among them the owner ignored as they stand
+    /// ([`super::activity_dismiss::card_mark`]): waiting on nobody — not in
+    /// `needs`, nor in the face or the roster — but still what stands for
+    /// their thing on the activity (a pull request ready to merge, a task
+    /// in review), where they are hidden in its place.
+    pub(super) ignored_needs: Vec<NeedsYou>,
     unread: u32,
     has_open_items: bool,
     pub(super) hand: Vec<HandWork>,
@@ -243,16 +249,17 @@ fn payload_of(raw: &str) -> serde_json::Value {
 /// [`needs_of`] for a test: what waits on the owner from the cards alone.
 #[cfg(test)]
 pub(crate) async fn needs_for_test(db: &AppDatabase, bot: i32) -> Vec<NeedsYou> {
-    needs_of(db, bot, &[], &HashMap::new()).await
+    needs_of(db, bot, &[], &HashMap::new()).await.0
 }
 
-/// The cards and the work waiting on the owner, oldest first.
+/// The cards and the work waiting on the owner, oldest first; and apart,
+/// the cards among them the owner ignored as they stand.
 async fn needs_of(
     db: &AppDatabase,
     bot: i32,
     hand: &[HandWork],
     hand_since: &HashMap<i32, DateTime<Utc>>,
-) -> Vec<NeedsYou> {
+) -> (Vec<NeedsYou>, Vec<NeedsYou>) {
     let mut needs = Vec::new();
     for r in svc::pending_prompt_rows(&db.conn, bot)
         .await
@@ -277,11 +284,20 @@ async fn needs_of(
             watch_id: None,
             phase: None,
             has_message: false,
+            notice_updated_at: None,
         });
     }
     let open = svc::notices_in_state(&db.conn, bot, NoticeState::Open)
         .await
         .or_failed();
+    // A card the owner ignored as it stands waits on nobody
+    // ([`super::activity_dismiss::card_mark`]): kept apart.
+    let ignored = if open.is_empty() {
+        Default::default()
+    } else {
+        super::activity_dismiss::load(&db.conn).await
+    };
+    let mut ignored_needs = Vec::new();
     let cards: Vec<_> = open
         .into_iter()
         .filter_map(|n| {
@@ -369,7 +385,7 @@ async fn needs_of(
         let has_message = payload["message"]
             .as_str()
             .is_some_and(|m| !m.trim().is_empty());
-        needs.push(NeedsYou {
+        let need = NeedsYou {
             kind: kind.into(),
             text,
             since: n.created_at,
@@ -382,7 +398,13 @@ async fn needs_of(
             watch_id,
             phase,
             has_message,
-        });
+            notice_updated_at: Some(n.updated_at),
+        };
+        if ignored.contains(&super::activity_dismiss::card_mark(n.id, n.updated_at)) {
+            ignored_needs.push(need);
+        } else {
+            needs.push(need);
+        }
     }
     // An executor's question or plan approval is the owner's once it is
     // forwarded to them; one the assistant is answering is not (7.3.1).
@@ -419,6 +441,7 @@ async fn needs_of(
             watch_id: None,
             phase: None,
             has_message: false,
+            notice_updated_at: None,
         });
     }
     for w in hand
@@ -441,10 +464,12 @@ async fn needs_of(
             watch_id: None,
             phase: None,
             has_message: false,
+            notice_updated_at: None,
         });
     }
     needs.sort_by_key(|n| n.since);
-    needs
+    ignored_needs.sort_by_key(|n| n.since);
+    (needs, ignored_needs)
 }
 
 /// What the database says of assistant `row`.
@@ -508,7 +533,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
         })
         .collect();
     hand.reverse();
-    let needs = needs_of(db, bot, &hand, &hand_since).await;
+    let (needs, ignored_needs) = needs_of(db, bot, &hand, &hand_since).await;
     let unread = svc::count_unseen(&db.conn, bot).await.or_failed() as u32;
     let has_open_items = svc::has_open_matters(&db.conn, bot).await.or_failed();
     let mut awaiting = Vec::new();
@@ -554,6 +579,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
         .is_empty();
     DbFacts {
         needs,
+        ignored_needs,
         unread,
         has_open_items,
         hand,

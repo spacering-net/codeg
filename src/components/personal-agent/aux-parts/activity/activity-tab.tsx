@@ -12,7 +12,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { Inbox, Plus } from "lucide-react"
+import {
+  BellRing,
+  CalendarClock,
+  CircleCheck,
+  CirclePlay,
+  Eye,
+  Inbox,
+  Plus,
+  type LucideIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { useTaskDialogs } from "@/components/tasks/use-task-dialogs"
@@ -69,6 +78,16 @@ const GROUP_TONE: Record<ActivityGroup, PanelTone> = {
   watching: "primary",
   next: "muted",
   done: "green",
+}
+
+/** Each group's marker on its bar. */
+const GROUP_ICON: Record<ActivityGroup, LucideIcon> = {
+  needs: BellRing,
+  running: CirclePlay,
+  watch: Eye,
+  watching: CirclePlay,
+  next: CalendarClock,
+  done: CircleCheck,
 }
 
 export function ActivityTab({
@@ -421,6 +440,7 @@ export function ActivityList({
             key={g}
             fold={ACTIVITY_FOLD[g]}
             tone={GROUP_TONE[g]}
+            icon={GROUP_ICON[g]}
             label={t(`groups.${g}`)}
             // Suggestions alone: no count on the head.
             count={rows.length > 0 ? rows.length : null}

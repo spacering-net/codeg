@@ -241,14 +241,19 @@ export function PanelGroup({
   const section = useContext(SectionTitleContext)
   const name = (
     <>
-      {Icon ? (
-        <Icon aria-hidden className="size-3.5 shrink-0" />
-      ) : (
-        <span
-          aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", TONE[tone].dot)}
-        />
-      )}
+      {/* Its marker in a column its rows' leads' width, a gap as theirs
+          after it — on the same inset as the rows under it, its name
+          starting where their titles do. */}
+      <span
+        aria-hidden
+        className="me-0.5 flex w-6 shrink-0 items-center justify-center"
+      >
+        {Icon ? (
+          <Icon className="size-3.5" />
+        ) : (
+          <span className={cn("size-1.5 rounded-full", TONE[tone].dot)} />
+        )}
+      </span>
       {/* The part it is in first, then its own name. */}
       {section != null ? (
         <>
@@ -412,17 +417,20 @@ export function PanelList({
   )
 }
 
-/** Under a list, the way to show the rest of it: its words and a chevron,
- *  quiet until hovered. */
+/** Under a list, the way to show the rest of it: its words and a chevron
+ *  that turns as it opens (`aria-expanded`), quiet until hovered. */
 export function PanelMoreRow({ children, ...props }: ComponentProps<"button">) {
   return (
     <button
       type="button"
-      className="-mx-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="group/more -mx-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       {...props}
     >
       {children}
-      <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+      <ChevronDown
+        className="size-3.5 shrink-0 transition-transform group-aria-expanded/more:rotate-180"
+        aria-hidden
+      />
     </button>
   )
 }
@@ -440,7 +448,7 @@ export function PanelFootRow({
     <button
       type="button"
       className={cn(
-        "group/foot flex h-9 w-full min-w-0 shrink-0 items-center gap-1 px-4 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+        "group/foot flex h-9 w-full min-w-0 shrink-0 items-center gap-1 px-3 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
         // At the card's foot, its ring follows the card's corners.
         "last:rounded-b-[max(0px,calc(var(--radius-2xl)-1px))]",
         className
@@ -671,9 +679,13 @@ function StackItem({
           ? // Flat on its card, a hairline under each but the last.
             "rounded-none border-x-0 border-t-0 border-b-border/50 bg-transparent last:border-b-0"
           : "ws-msg-card rounded-2xl border-border/70 bg-card",
+        // Flat on its card, on its bar's inset and a little closer
+        // round its parts than a card of its own.
         card
-          ? "flex-col items-stretch gap-3 p-4"
-          : cn("items-center px-4 py-3", !flush && JOINED_ROW),
+          ? cn("flex-col items-stretch", flush ? "gap-2.5 p-3" : "gap-3 p-4")
+          : flush
+            ? "items-center px-3 py-2.5"
+            : cn("items-center px-4 py-3", JOINED_ROW),
         onOpen && "has-[[data-pa-item-open]:hover]:bg-muted/40",
         className
       )}
@@ -682,7 +694,8 @@ function StackItem({
       <div
         className={cn(
           "flex w-full min-w-0",
-          card ? "items-start gap-2.5" : "items-center gap-3"
+          card || flush ? "gap-2.5" : "gap-3",
+          card ? "items-start" : "items-center"
         )}
       >
         {media ? (
@@ -763,7 +776,12 @@ function StackItem({
         </div>
       ) : null}
       {details ? (
-        <div className="relative z-10 min-w-0 border-t border-border/50 pt-3">
+        <div
+          className={cn(
+            "relative z-10 min-w-0 border-t border-border/50",
+            flush ? "pt-2.5" : "pt-3"
+          )}
+        >
           {details}
         </div>
       ) : null}

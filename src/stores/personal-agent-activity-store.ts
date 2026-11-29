@@ -319,6 +319,21 @@ export function useActivityRead(
   return active && read != null ? read : null
 }
 
+/** Whether the card on timeline row `rowId` can be ignored as it stands —
+ *  `"open"` — or was (`"ignored"`), as the last read of `bot`'s activity
+ *  says; `"unsupported"` before one is read, or from a codeg that cannot.
+ *  Without holding a read of its own (the page's list holds one). */
+export function useCardIgnore(
+  bot: number | null,
+  rowId: number
+): "open" | "ignored" | "unsupported" {
+  return usePersonalAgentActivity((s) => {
+    const view = s.reads[botKey(bot)]?.view
+    if (!view?.capabilities?.includes("card_ignore")) return "unsupported"
+    return view.ignored_cards?.includes(rowId) ? "ignored" : "open"
+  })
+}
+
 /** Tests: forget every holder and what was read. */
 export function __resetActivityForTests(): void {
   end()

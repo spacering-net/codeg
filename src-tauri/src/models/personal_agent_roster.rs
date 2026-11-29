@@ -130,6 +130,10 @@ pub struct NeedsYou {
     /// ... an acceptance's: it says what sending the work back would.
     #[serde(skip)]
     pub has_message: bool,
+    /// ... a card's notice as it stands: what an Ignore pressed on it
+    /// answers to (refused once it moved on).
+    #[serde(skip)]
+    pub notice_updated_at: Option<DateTime<Utc>>,
 }
 
 /// One step, as the page says it in a short line (8.4). The same shape says

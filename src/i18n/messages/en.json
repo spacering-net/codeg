@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "Load earlier",
+      "loadingOlder": "Loading earlier messages…",
       "empty": "Say hello, or ask it to take something on.",
       "newMessages": "New messages",
       "openTask": "Open on the board",
@@ -12015,7 +12016,9 @@
         "title": "Drop this matter?",
         "description": "\"{summary}\" leaves your open matters.",
         "confirm": "Drop"
-      }
+      },
+      "listMore": "Show all ({count} more)",
+      "listLess": "Show less"
     },
     "due": {
       "tomorrow": "Tomorrow {time}",
@@ -12898,7 +12901,6 @@
         "loose": "Loose ends",
         "yesterday": "Your yesterday"
       },
-      "more": "…and {count} more",
       "bot": {
         "done": "finished {count} ({titles})",
         "idle": "finished nothing",

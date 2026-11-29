@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "Frühere laden",
+      "loadingOlder": "Frühere Nachrichten werden geladen…",
       "empty": "Sag Hallo oder gib ihm eine Aufgabe.",
       "newMessages": "Neue Nachrichten",
       "openTask": "Im Board öffnen",
@@ -12015,7 +12016,9 @@
         "title": "Diese Sache verwerfen?",
         "description": "„{summary}“ verschwindet aus deinen offenen Sachen.",
         "confirm": "Verwerfen"
-      }
+      },
+      "listMore": "Alle anzeigen ({count} weitere)",
+      "listLess": "Weniger anzeigen"
     },
     "due": {
       "tomorrow": "Morgen {time}",
@@ -12898,7 +12901,6 @@
         "loose": "Offene Enden",
         "yesterday": "Dein Gestern"
       },
-      "more": "…und {count} weitere",
       "bot": {
         "done": "{count} erledigt ({titles})",
         "idle": "nichts erledigt",

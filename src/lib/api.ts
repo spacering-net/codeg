@@ -2811,6 +2811,28 @@ export async function personalAgentActivityDismiss(
   return getTransport().call("personal_agent_activity_dismiss", { mark })
 }
 
+/** [Ignore] on a card waiting on the owner — in the conversation, or its
+ *  activity row: the card as it stands waits on nobody until it moves on
+ *  (out of the face, the roster and the activity), still answerable. */
+export async function personalAgentNoticeIgnore(
+  noticeId: number,
+  /** What it answers to, as the owner saw it — refused when the card has
+   *  moved on since, so what it is now is never hidden by mistake: where it
+   *  stood (`phase`), its notice as the row read it (`updatedAt`); and the
+   *  row's own mark kept with the card's in one write (`rowMark`), for a
+   *  row that waits on more than the card. */
+  expect: {
+    phase?: string | null
+    updatedAt?: string | null
+    rowMark?: string | null
+  }
+): Promise<void> {
+  return getTransport().call("personal_agent_notice_ignore", {
+    noticeId,
+    expect,
+  })
+}
+
 /** An assistant's routines, with their latest runs (6.9). */
 export async function personalAgentRoutines(
   bot?: number | null

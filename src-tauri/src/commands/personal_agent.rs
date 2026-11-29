@@ -988,6 +988,7 @@ async fn activity_in(
             )
         })
         .collect();
+    let dismissed = crate::personal_agent::activity_dismiss::load(&db.conn).await;
     let mut view = merge(Inputs {
         bot,
         primary,
@@ -1001,10 +1002,12 @@ async fn activity_in(
         facts,
         live_work,
         routines,
-        dismissed: crate::personal_agent::activity_dismiss::load(&db.conn).await,
+        dismissed: dismissed.clone(),
         as_of: now,
     });
     view.dispatches = dispatch_infos(db, rows).await?;
+    view.ignored_cards =
+        crate::personal_agent::activity_dismiss::ignored_card_rows(&db.conn, &dismissed).await;
     Ok(view)
 }
 
@@ -1585,6 +1588,87 @@ pub async fn personal_agent_activity_dismiss_core(
     crate::personal_agent::activity_dismiss::dismiss(&db.conn, mark)
         .await
         .map_err(AppCommandError::from)
+}
+
+/// [Ignore] on a card waiting on the owner — on the card in the
+/// conversation, or on the activity row that stands for it: the card as it
+/// stands ([`crate::personal_agent::activity_dismiss::card_mark`]) waits on
+/// nobody until it moves on — out of the assistant's face and the roster,
+/// the activity and its counts — and can still be answered where it is.
+///
+/// `expect` is the card as the owner saw it, so an Ignore pressed on what it
+/// was never hides what it is now: `phase`, where it stood (its payload's
+/// `phase`, else its `state`); `updated_at`, its notice as the row read it —
+/// refused when either moved since (a merge approved elsewhere whose outcome
+/// cannot be told, a card reopened). `row_mark`:
+/// the row's own mark as well ([`crate::personal_agent::activity_view::dismiss_mark`]),
+/// for a row that waits on more than the card (its pull request unread):
+/// kept with the card's in one write, both or neither.
+pub async fn personal_agent_notice_ignore_core(
+    db: &AppDatabase,
+    notice_id: i32,
+    expect: NoticeIgnoreExpect,
+) -> Result<(), AppCommandError> {
+    let NoticeIgnoreExpect {
+        phase: expect_phase,
+        updated_at: expect_updated_at,
+        row_mark,
+    } = expect;
+    use crate::db::entities::personal_agent_notice::{self as notice, NoticeState};
+    let card = notice::Entity::find_by_id(notice_id)
+        .one(&db.conn)
+        .await
+        .map_err(|e| AppCommandError::database_error(e.to_string()))?
+        .ok_or_else(|| AppCommandError::not_found("no such card"))?;
+    if card.state != NoticeState::Open {
+        return Err(AppCommandError::invalid_input(
+            "this card no longer waits on you",
+        ));
+    }
+    if let Some(expected) = expect_phase {
+        let payload: serde_json::Value = serde_json::from_str(&card.payload).unwrap_or_default();
+        let phase = payload["phase"].as_str().or(payload["state"].as_str());
+        if phase != Some(expected.as_str()) {
+            return Err(AppCommandError::invalid_input(
+                "this card changed since you saw it; look at it again",
+            ));
+        }
+    }
+    if expect_updated_at
+        .is_some_and(|at| at.timestamp_millis() != card.updated_at.timestamp_millis())
+    {
+        return Err(AppCommandError::invalid_input(
+            "this card changed since you saw it; look at it again",
+        ));
+    }
+    let mark = crate::personal_agent::activity_dismiss::card_mark(card.id, card.updated_at);
+    let row_mark = row_mark.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    let mut marks = vec![mark.as_str()];
+    marks.extend(row_mark.as_deref());
+    crate::personal_agent::activity_dismiss::dismiss_all(&db.conn, &marks)
+        .await
+        .map_err(AppCommandError::from)?;
+    // What its assistant's face and the roster say: without it now.
+    if let (Some(bot), Some(host)) = (card.bot_id, crate::personal_agent::host::host()) {
+        host.touch(bot);
+    }
+    Ok(())
+}
+
+/// What an Ignore on a card answers to, as the owner saw it (all optional:
+/// a field left out is not checked).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeIgnoreExpect {
+    /// Where the card stood: its payload's `phase`, else its `state`.
+    #[serde(default)]
+    pub phase: Option<String>,
+    /// Its notice's `updated_at`, as the activity row read it.
+    #[serde(default)]
+    pub updated_at: Option<chrono::DateTime<Utc>>,
+    /// The row's own mark, kept with the card's.
+    #[serde(default)]
+    pub row_mark: Option<String>,
 }
 
 /// "Stop everything": all the assistant has going.
@@ -2225,6 +2309,16 @@ pub async fn personal_agent_activity_dismiss(
     mark: String,
 ) -> Result<(), AppCommandError> {
     personal_agent_activity_dismiss_core(&db, mark).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_notice_ignore(
+    db: State<'_, AppDatabase>,
+    notice_id: i32,
+    expect: Option<NoticeIgnoreExpect>,
+) -> Result<(), AppCommandError> {
+    personal_agent_notice_ignore_core(&db, notice_id, expect.unwrap_or_default()).await
 }
 
 #[cfg(feature = "tauri-runtime")]

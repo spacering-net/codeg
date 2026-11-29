@@ -477,7 +477,7 @@ export function RuleCard({ item }: { item: NoticeItem }) {
 
 /** How many of a run of one rule's cards drawn as one show before
  *  [Show all]. */
-export const RULE_GROUP_PREVIEW = 5
+export const RULE_GROUP_PREVIEW = 3
 
 /**
  * A run of one rule's cards raised together (`ruleOfRow` in

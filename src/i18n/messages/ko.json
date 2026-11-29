@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "이전 기록 불러오기",
+      "loadingOlder": "이전 기록을 불러오는 중…",
       "empty": "인사를 건네거나 맡길 일을 알려 주세요.",
       "newMessages": "여기부터 새 메시지",
       "openTask": "보드에서 열기",
@@ -12015,7 +12016,9 @@
         "title": "이 일을 그만둘까요?",
         "description": "\"{summary}\"이(가) 진행 중인 일에서 빠집니다.",
         "confirm": "그만두기"
-      }
+      },
+      "listMore": "모두 보기 ({count}개 더)",
+      "listLess": "접기"
     },
     "due": {
       "tomorrow": "내일 {time}",
@@ -12898,7 +12901,6 @@
         "loose": "마무리 안 된 일",
         "yesterday": "어제의 나"
       },
-      "more": "…외 {count}건",
       "bot": {
         "done": "{count}건 완료({titles})",
         "idle": "완료한 일 없음",

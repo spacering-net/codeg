@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "Charger les précédents",
+      "loadingOlder": "Chargement des messages précédents…",
       "empty": "Dites bonjour, ou confiez-lui quelque chose.",
       "newMessages": "Nouveaux messages",
       "openTask": "Ouvrir dans le tableau",
@@ -12015,7 +12016,9 @@
         "title": "Abandonner ce sujet ?",
         "description": "« {summary} » quitte vos sujets en cours.",
         "confirm": "Abandonner"
-      }
+      },
+      "listMore": "Tout afficher ({count} de plus)",
+      "listLess": "Afficher moins"
     },
     "due": {
       "tomorrow": "Demain {time}",
@@ -12898,7 +12901,6 @@
         "loose": "Choses en suspens",
         "yesterday": "Votre journée d'hier"
       },
-      "more": "…et {count} de plus",
       "bot": {
         "done": "{count} terminé(s) ({titles})",
         "idle": "rien terminé",

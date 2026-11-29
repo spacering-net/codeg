@@ -6,6 +6,7 @@ import {
   elementIdOf,
   itemizeOpeners,
   itemizeRepeats,
+  PA_FOLD_ITEM,
   PA_ITEM_CARD,
   PA_LINE,
   parseElementId,
@@ -261,7 +262,7 @@ describe("itemizeRepeats", () => {
     })
     expect(out.elements["list~item"]).toEqual({
       type: PA_ITEM_CARD,
-      props: { actions: ["go"], lead: null, sole: false },
+      props: { actions: ["go"], lead: null, sole: false, fold: true },
       children: ["line", "go"],
     })
     // The button as it was: its key, and the container it was written in.
@@ -298,6 +299,7 @@ describe("itemizeRepeats", () => {
       actions: ["row"],
       lead: null,
       sole: false,
+      fold: true,
     })
     expect(out.elements["list~item"]).toEqual(text("the spec's own"))
   })
@@ -326,14 +328,40 @@ describe("itemizeRepeats", () => {
     expect(out.elements["list~item"].type).toBe(PA_ITEM_CARD)
   })
 
-  it("leaves a list that only reads, one that only acts, and one still arriving", () => {
+  it("leaves a list that only reads as written, wrapped to fold; one that only acts, and one still arriving, as they are", () => {
     const reads = spec({
       main: { type: "Stack", props: {}, children: ["list"] },
       list: list(["line", "more"]),
       line: text("x"),
       more: text("y"),
     })
-    expect(itemizeRepeats(reads)).toBe(reads)
+    const folded = itemizeRepeats(reads)
+    expect(folded.elements.list).toMatchObject({
+      repeat: { statePath: "/needs", key: "key" },
+      props: {},
+      children: ["list~fold"],
+    })
+    expect(folded.elements["list~fold"]).toEqual({
+      type: PA_FOLD_ITEM,
+      props: {},
+      children: ["line", "more"],
+    })
+    expect(folded.elements.line).toEqual(reads.elements.line)
+    expect(itemizeRepeats(folded)).toBe(folded)
+    // One whose items are picked by state: as written, nothing folded.
+    const picked = spec({
+      main: { type: "Stack", props: {}, children: ["list"] },
+      list: { ...list(["line"]), visible: { $item: "open" } },
+      line: text("x"),
+    })
+    expect(itemizeRepeats(picked)).toBe(picked)
+    // Nor one of fields: what is typed into one would go as it folds.
+    const fields = spec({
+      main: { type: "Stack", props: {}, children: ["list"] },
+      list: list(["field"]),
+      field: { type: "Input", props: { label: "Name" }, children: [] },
+    })
+    expect(itemizeRepeats(fields)).toBe(fields)
     const acts = spec({
       main: { type: "Stack", props: {}, children: ["list"] },
       list: list(["a", "b"]),
@@ -386,6 +414,7 @@ describe("itemizeRepeats", () => {
       actions: ["ask", "open"],
       lead: { target: { $item: "target" }, id: { $item: "id" } },
       sole: false,
+      fold: true,
     })
     expect(out.elements.list.props).toEqual({
       gap: "md",
@@ -439,6 +468,7 @@ describe("itemizeRepeats", () => {
           actions: ["open"],
           lead: { target: { $item: "target" }, id: { $item: "id" } },
           sole: true,
+          fold: true,
         },
         children: ["line", "open"],
       })
@@ -553,6 +583,26 @@ describe("itemizeRepeats", () => {
     )
     expect(kept.elements.list.children).toEqual(["list~item"])
     expect(kept.elements.list.props).toEqual({ className: bound })
+    // One whose items are picked by state: rows, but not folded — which
+    // of them show is not their place in the list.
+    const picked = itemizeRepeats(
+      spec({
+        list: { ...list(["line", "go"]), visible: { $item: "open" } },
+        line: text("x"),
+        go: press("Go"),
+      })
+    )
+    expect(picked.elements["list~item"].props).toMatchObject({ fold: false })
+    // Nor one whose items hold a field beside their button.
+    const typed = itemizeRepeats(
+      spec({
+        list: list(["line", "field", "go"]),
+        line: text("x"),
+        field: { type: "Input", props: { label: "Note" }, children: [] },
+        go: press("Send"),
+      })
+    )
+    expect(typed.elements["list~item"].props).toMatchObject({ fold: false })
   })
 })
 
@@ -715,6 +765,7 @@ describe("itemizeOpeners", () => {
       actions: ["maybe", "go"],
       lead: { target: "session", id: 7 },
       sole: false,
+      fold: true,
     })
   })
 

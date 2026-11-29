@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "Cargar anteriores",
+      "loadingOlder": "Cargando mensajes anteriores…",
       "empty": "Salúdalo o pídele que se encargue de algo.",
       "newMessages": "Mensajes nuevos",
       "openTask": "Abrir en el tablero",
@@ -12015,7 +12016,9 @@
         "title": "¿Descartar este asunto?",
         "description": "«{summary}» saldrá de tus asuntos abiertos.",
         "confirm": "Descartar"
-      }
+      },
+      "listMore": "Mostrar todo ({count} más)",
+      "listLess": "Mostrar menos"
     },
     "due": {
       "tomorrow": "Mañana {time}",
@@ -12898,7 +12901,6 @@
         "loose": "Cabos sueltos",
         "yesterday": "Tu día de ayer"
       },
-      "more": "…y {count} más",
       "bot": {
         "done": "terminó {count} ({titles})",
         "idle": "no terminó nada",

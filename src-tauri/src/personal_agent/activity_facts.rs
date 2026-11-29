@@ -123,10 +123,13 @@ pub async fn read(
             facts.inputs.insert(item.id, s);
         }
     }
+    // The cards the owner ignored too: they still stand for their thing
+    // (a pull request, a task delivered to one), which is read with them.
     let rows = || {
         today
             .needs
             .iter()
+            .chain(&today.ignored_needs)
             .chain(&today.watching)
             .chain(&today.schedule)
     };

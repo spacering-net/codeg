@@ -3041,6 +3041,7 @@ mod tests {
             watch_id: None,
             phase: None,
             has_message: false,
+            notice_updated_at: None,
         }
     }
 

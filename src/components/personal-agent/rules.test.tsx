@@ -574,50 +574,50 @@ describe("a run of one rule's cards raised together", () => {
     expect(screen.getByText(/since/)).toBeTruthy()
   })
 
-  it("five: one card with all of them, nothing to show more of", () => {
-    const { container } = drawRun(reviews(5))
+  it("three: one card with all of them, nothing to show more of", () => {
+    const { container } = drawRun(reviews(3))
     const cards = container.querySelectorAll("[data-pa-rule-card]")
     expect(cards).toHaveLength(1)
-    expect(cards[0].getAttribute("data-pa-rule-group")).toBe("5")
+    expect(cards[0].getAttribute("data-pa-rule-group")).toBe("3")
     expect(
       container.querySelector("[data-pa-rule-group-count]")?.textContent
-    ).toContain("5 cards")
-    expect(names(container)).toEqual([1, 2, 3, 4, 5].map((i) => `Task ${i}`))
+    ).toContain("3 cards")
+    expect(names(container)).toEqual([1, 2, 3].map((i) => `Task ${i}`))
     expect(toggle(container)).toBeNull()
     expect(container.querySelector("[data-pa-rule-group-rest]")).toBeNull()
     // Each still says since when, and keeps its own steps.
-    expect(container.querySelectorAll("[data-pa-rule-since]")).toHaveLength(5)
+    expect(container.querySelectorAll("[data-pa-rule-since]")).toHaveLength(3)
     expect(
       container.querySelectorAll('[data-pa-rule-act="check"]')
-    ).toHaveLength(5)
+    ).toHaveLength(3)
     // "Don't suggest these" is the rule's: once.
     expect(container.querySelectorAll("[data-pa-mute-kind]")).toHaveLength(1)
   })
 
-  it("six: the first five, and one more behind [Show all]", () => {
-    const { container } = drawRun(reviews(6))
-    expect(names(container)).toHaveLength(5)
+  it("four: the first three, and one more behind [Show all]", () => {
+    const { container } = drawRun(reviews(4))
+    expect(names(container)).toHaveLength(3)
     expect(toggle(container)?.textContent).toBe("Show all")
     expect(
       container.querySelector("[data-pa-rule-group-rest]")?.textContent
     ).toBe("1 more")
     fireEvent.click(toggle(container)!)
-    expect(names(container)).toHaveLength(6)
+    expect(names(container)).toHaveLength(4)
     expect(toggle(container)?.textContent).toBe("Show less")
     expect(container.querySelector("[data-pa-rule-group-rest]")).toBeNull()
   })
 
-  it("forty-one: five shown, thirty-six more; open and fold back", () => {
+  it("forty-one: three shown, thirty-eight more; open and fold back", () => {
     const { container } = drawRun(reviews(41), { zh: true })
     expect(container.querySelectorAll("[data-pa-rule-card]")).toHaveLength(1)
-    expect(names(container)).toEqual([1, 2, 3, 4, 5].map((i) => `Task ${i}`))
+    expect(names(container)).toEqual([1, 2, 3].map((i) => `Task ${i}`))
     expect(
       container.querySelector("[data-pa-rule-group-count]")?.textContent
     ).toContain("41 条")
     expect(toggle(container)?.textContent).toBe("展开全部")
     expect(
       container.querySelector("[data-pa-rule-group-rest]")?.textContent
-    ).toBe("还有 36 条")
+    ).toBe("还有 38 条")
     fireEvent.click(toggle(container)!)
     expect(names(container)).toHaveLength(41)
     expect(names(container)[40]).toBe("Task 41")
@@ -626,10 +626,10 @@ describe("a run of one rule's cards raised together", () => {
     // Each but the first keeps its own row id: a jump lands on it.
     expect(container.querySelector('[data-row-id="240"]')).not.toBeNull()
     fireEvent.click(toggle(container)!)
-    expect(names(container)).toHaveLength(5)
+    expect(names(container)).toHaveLength(3)
     expect(
       container.querySelector("[data-pa-rule-group-rest]")?.textContent
-    ).toBe("还有 36 条")
+    ).toBe("还有 38 条")
   })
 
   it("each one's steps act on its own card", async () => {
@@ -647,11 +647,11 @@ describe("a run of one rule's cards raised together", () => {
       )
     )
     fireEvent.click(
-      entries[4].querySelector('[data-pa-rule-act="dismiss"]') as HTMLElement
+      entries[1].querySelector('[data-pa-rule-act="dismiss"]') as HTMLElement
     )
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(
-        504,
+        501,
         "dismiss",
         7,
         undefined
@@ -678,32 +678,44 @@ describe("a run of one rule's cards raised together", () => {
               : {}
       )
     )
-    const entries = [...container.querySelectorAll("[data-pa-rule-entry]")]
-    expect(entries.map((e) => e.getAttribute("data-pa-rule-entry"))).toEqual([
+    const entries = () => [
+      ...container.querySelectorAll("[data-pa-rule-entry]"),
+    ]
+    expect(entries().map((e) => e.getAttribute("data-pa-rule-entry"))).toEqual([
       "dismissed",
       "checking",
       "open",
-      "dismissed",
-      "open",
     ])
-    expect(entries[0].textContent).toContain("Dismissed. Not again for a week.")
-    expect(entries[0].querySelector("[data-pa-rule-act]")).toBeNull()
-    expect(entries[1].querySelector("[data-pa-rule-note]")).not.toBeNull()
-    expect(entries[3].textContent).toContain(
-      "Dismissed, and this kind turned off."
+    expect(entries()[0].textContent).toContain(
+      "Dismissed. Not again for a week."
     )
+    expect(entries()[0].querySelector("[data-pa-rule-act]")).toBeNull()
+    expect(entries()[1].querySelector("[data-pa-rule-note]")).not.toBeNull()
     expect(
-      entries[2].querySelector('[data-pa-rule-act="check"]')
+      entries()[2].querySelector('[data-pa-rule-act="check"]')
     ).not.toBeNull()
-    // The mute from one of them: said once, with the way back. Others are
-    // still open — the rule may be on again — so it can still be muted,
-    // as each of them on its own could.
+    // The mute from one of them — folded away — said once, with the way
+    // back. Others are still open — the rule may be on again — so it can
+    // still be muted, as each of them on its own could.
     expect(container.querySelectorAll("[data-pa-muted]")).toHaveLength(1)
     expect(container.querySelectorAll("[data-pa-mute-kind]")).toHaveLength(1)
     // Still more to show.
     expect(
       container.querySelector("[data-pa-rule-group-rest]")?.textContent
-    ).toBe("2 more")
+    ).toBe("4 more")
+    fireEvent.click(toggle(container)!)
+    expect(entries().map((e) => e.getAttribute("data-pa-rule-entry"))).toEqual([
+      "dismissed",
+      "checking",
+      "open",
+      "dismissed",
+      "open",
+      "open",
+      "open",
+    ])
+    expect(entries()[3].textContent).toContain(
+      "Dismissed, and this kind turned off."
+    )
   })
 
   it("none of them open: nothing to mute", () => {
@@ -719,13 +731,13 @@ describe("a run of one rule's cards raised together", () => {
   it("a jump to one folded away unfolds the card; one shown leaves it", () => {
     const { container, jumpTo } = drawRun(reviews(8))
     jumpTo(201)
-    expect(names(container)).toHaveLength(5)
+    expect(names(container)).toHaveLength(3)
     jumpTo(206)
     expect(names(container)).toHaveLength(8)
     expect(container.querySelector('[data-row-id="206"]')).not.toBeNull()
     // Folded back by the owner, it stays so till the next such jump.
     fireEvent.click(toggle(container)!)
-    expect(names(container)).toHaveLength(5)
+    expect(names(container)).toHaveLength(3)
     jumpTo(207)
     expect(names(container)).toHaveLength(8)
   })

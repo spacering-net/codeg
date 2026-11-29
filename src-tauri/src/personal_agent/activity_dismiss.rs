@@ -37,12 +37,46 @@ pub async fn load<C: ConnectionTrait>(conn: &C) -> HashSet<String> {
     parse(raw).into_keys().collect()
 }
 
+/// A card the owner ignored where it is (its own [Ignore], or the activity
+/// row that stands for it): the card as it stands — any change to it shows
+/// it again. An ignored card waits on nobody: not in what the assistant's
+/// face and the roster say, nor in the activity, while it stands so.
+pub fn card_mark(notice_id: i32, updated_at: DateTime<Utc>) -> String {
+    format!("notice:{notice_id}@{}", updated_at.timestamp_millis())
+}
+
+/// The timeline rows of the open cards ignored as they stand.
+pub async fn ignored_card_rows<C: ConnectionTrait>(conn: &C, marks: &HashSet<String>) -> Vec<i32> {
+    use crate::db::entities::personal_agent_notice::{self as notice, NoticeState};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    if !marks.iter().any(|m| m.starts_with("notice:")) {
+        return Vec::new();
+    }
+    let open = notice::Entity::find()
+        .filter(notice::Column::State.eq(NoticeState::Open))
+        .all(conn)
+        .await
+        .unwrap_or_default();
+    open.into_iter()
+        .filter(|n| marks.contains(&card_mark(n.id, n.updated_at)))
+        .filter_map(|n| n.timeline_id)
+        .collect()
+}
+
 /// Ignore `mark` from now on, with every mark ignored before.
 pub async fn dismiss(conn: &DatabaseConnection, mark: &str) -> Result<(), DbError> {
+    dismiss_all(conn, &[mark]).await
+}
+
+/// Ignore every one of `marks` from now on, in one write: all or none.
+pub async fn dismiss_all(conn: &DatabaseConnection, marks: &[&str]) -> Result<(), DbError> {
     let _guard = WRITE.lock().await;
-    let mut marks = parse(app_metadata_service::get_value(conn, KEY).await?);
-    marks.insert(mark.to_string(), Utc::now());
-    let value = serde_json::to_string(&marks).unwrap_or_default();
+    let mut kept = parse(app_metadata_service::get_value(conn, KEY).await?);
+    let now = Utc::now();
+    for mark in marks {
+        kept.insert(mark.to_string(), now);
+    }
+    let value = serde_json::to_string(&kept).unwrap_or_default();
     app_metadata_service::upsert_value(conn, KEY, &value).await
 }
 

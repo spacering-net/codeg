@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "載入更早的記錄",
+      "loadingOlder": "正在載入更早的紀錄…",
       "empty": "打個招呼，或者交給它一件事。",
       "newMessages": "以下是新訊息",
       "openTask": "在看板中開啟",
@@ -12015,7 +12016,9 @@
         "title": "放棄這件事？",
         "description": "「{summary}」會從事項中移除。",
         "confirm": "放棄"
-      }
+      },
+      "listMore": "展開全部（還有 {count} 則）",
+      "listLess": "收起"
     },
     "due": {
       "tomorrow": "明天 {time}",
@@ -12898,7 +12901,6 @@
         "loose": "沒收尾的事",
         "yesterday": "昨天的你"
       },
-      "more": "……還有 {count} 件",
       "bot": {
         "done": "做完 {count} 件（{titles}）",
         "idle": "沒有做完的",

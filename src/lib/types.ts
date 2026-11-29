@@ -3544,6 +3544,8 @@ export interface RowNotice {
   phase?: string
   /** An acceptance's: it says what sending the work back would. */
   has_message?: boolean
+  /** Its notice as it stands: what an Ignore on the row answers to. */
+  updated_at?: string
 }
 
 export interface RowPr {
@@ -3595,6 +3597,9 @@ export interface PersonalAgentActivity {
   brief: TodayBrief | null
   /** Acceptance cards on the timeline nothing can be done on any more. */
   stale_acceptance: number[]
+  /** Open cards on the timeline the owner ignored as they stand: waiting
+   *  on nobody. Left out by an older codeg. */
+  ignored_cards?: number[]
   dispatches: DispatchInfo[]
   day_start: string
   day_end: string

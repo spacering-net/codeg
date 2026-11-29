@@ -13280,6 +13280,38 @@ async fn one_row_in_today_stands_for_a_piece_of_work_under_acceptance() {
     assert_eq!(mine[0].kind, "acceptance");
     assert!(view.stale_acceptance.is_empty());
     assert!(!view.watching.iter().any(|x| x.task_id == Some(w.task.id)), "{:#?}", view.watching);
+
+    // Ignored as it stands, with the board's own review showing too: it
+    // waits on nobody, and what it stood for does not come back as a row
+    // of its own — the board's review row neither — nor is it watched.
+    set_pref(&engine, "auto_accept", json!("off")).await;
+    let n = svc::get_notice(conn, rounds_of(&engine, w.d.id).await[0].notice_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let p: serde_json::Value = serde_json::from_str(&n.payload).unwrap();
+    let phase = p["phase"].as_str().or(p["state"].as_str()).map(str::to_string);
+    assert!(today().await.needs.iter().any(|x| x.task_id == Some(w.task.id)));
+    crate::commands::personal_agent::personal_agent_notice_ignore_core(
+        &engine.db,
+        n.id,
+        crate::commands::personal_agent::NoticeIgnoreExpect {
+            phase,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let view = today().await;
+    assert!(!view.needs.iter().any(|x| x.task_id == Some(w.task.id)), "{:#?}", view.needs);
+    assert!(!view.watching.iter().any(|x| x.task_id == Some(w.task.id)), "{:#?}", view.watching);
+    assert!(
+        view.ignored_needs
+            .iter()
+            .any(|x| x.kind == "acceptance" && x.task_id == Some(w.task.id)),
+        "{:#?}",
+        view.ignored_needs
+    );
 }
 
 /// A reminder in Today stands as its card from this firing does (C1): open,
@@ -19817,6 +19849,96 @@ async fn a_plan_hands_each_step_out_once_the_steps_it_waits_for_are_done_and_end
         crate::db::entities::personal_agent_notice::NoticeState::Acted
     );
     assert_eq!(data["plan"]["done"], 3);
+}
+
+/// [Ignore] on a card that waits on the owner: it waits on nobody while it
+/// stands so — not in what the face and the roster read — and is listed as
+/// ignored for the page; moved on (its payload written again), it waits
+/// again. Answerable all along: still open.
+#[tokio::test]
+async fn an_ignored_card_waits_on_nobody_until_it_moves_on() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    primary
+        .apply_settings(&[change("prefs.plans", json!("ask"))])
+        .await
+        .unwrap();
+    let out = call(
+        &primary,
+        "plan_create",
+        json!({ "title": "Two things", "steps": [
+            { "title": "One", "to": w, "prompt": "Do one." },
+            { "title": "Two", "to": w, "prompt": "Do two." }
+        ] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let id = out.data["plan"]["id"].as_i64().unwrap() as i32;
+    let (n, _) = plan_card(&primary, id).await;
+    let payload: serde_json::Value = serde_json::from_str(&n.payload).unwrap();
+    let bot = primary.bot().await;
+    let waits = |needs: &[crate::models::personal_agent_roster::NeedsYou]| {
+        needs.iter().any(|x| x.notice_id == Some(n.id))
+    };
+    assert!(waits(&super::live::needs_for_test(&primary.db, bot).await));
+
+    // Pressed on where it stood before: refused, nothing ignored.
+    let expect = |phase: Option<String>| crate::commands::personal_agent::NoticeIgnoreExpect {
+        phase,
+        ..Default::default()
+    };
+    assert!(crate::commands::personal_agent::personal_agent_notice_ignore_core(
+        &primary.db,
+        n.id,
+        expect(Some("stuck".into()))
+    )
+    .await
+    .is_err());
+    // Read before it was written again: refused too.
+    assert!(crate::commands::personal_agent::personal_agent_notice_ignore_core(
+        &primary.db,
+        n.id,
+        crate::commands::personal_agent::NoticeIgnoreExpect {
+            updated_at: Some(n.updated_at - chrono::Duration::seconds(1)),
+            ..Default::default()
+        }
+    )
+    .await
+    .is_err());
+    assert!(waits(&super::live::needs_for_test(&primary.db, bot).await));
+    let phase = payload["phase"]
+        .as_str()
+        .or(payload["state"].as_str())
+        .map(str::to_string);
+    crate::commands::personal_agent::personal_agent_notice_ignore_core(&primary.db, n.id, expect(phase))
+        .await
+        .unwrap();
+    assert!(!waits(&super::live::needs_for_test(&primary.db, bot).await));
+    let marks = super::activity_dismiss::load(&primary.db.conn).await;
+    assert_eq!(
+        super::activity_dismiss::ignored_card_rows(&primary.db.conn, &marks).await,
+        vec![n.timeline_id.unwrap()]
+    );
+    assert_eq!(
+        svc::get_notice(&primary.db.conn, n.id).await.unwrap().unwrap().state,
+        crate::db::entities::personal_agent_notice::NoticeState::Open
+    );
+
+    // Moved on: it waits again, and is no longer listed as ignored.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    svc::set_notice_payload(&primary.db.conn, n.id, &payload)
+        .await
+        .unwrap();
+    assert!(waits(&super::live::needs_for_test(&primary.db, bot).await));
+    assert!(
+        super::activity_dismiss::ignored_card_rows(&primary.db.conn, &marks)
+            .await
+            .is_empty()
+    );
+
+    // Answered where it is all along: started, it waits on nobody anyway.
+    primary.act_on_notice(n.id, "start").await.unwrap();
+    assert!(!waits(&super::live::needs_for_test(&primary.db, bot).await));
 }
 
 #[tokio::test]

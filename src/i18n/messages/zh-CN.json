@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "加载更早的记录",
+      "loadingOlder": "正在加载更早的记录…",
       "empty": "打个招呼，或者交给它一件事。",
       "newMessages": "以下是新消息",
       "openTask": "在看板中打开",
@@ -12015,7 +12016,9 @@
         "title": "放弃这件事？",
         "description": "「{summary}」会从事项里移除。",
         "confirm": "放弃"
-      }
+      },
+      "listMore": "展开全部（还有 {count} 条）",
+      "listLess": "收起"
     },
     "due": {
       "tomorrow": "明天 {time}",
@@ -12898,7 +12901,6 @@
         "loose": "没收尾的事",
         "yesterday": "昨天的你"
       },
-      "more": "……还有 {count} 件",
       "bot": {
         "done": "做完 {count} 件（{titles}）",
         "idle": "没有做完的",

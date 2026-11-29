@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "以前の記録を読み込む",
+      "loadingOlder": "以前の記録を読み込み中…",
       "empty": "あいさつするか、何か任せてみましょう。",
       "newMessages": "ここから新着メッセージ",
       "openTask": "ボードで開く",
@@ -12015,7 +12016,9 @@
         "title": "この件を取りやめますか？",
         "description": "「{summary}」は案件から外れます。",
         "confirm": "取りやめる"
-      }
+      },
+      "listMore": "すべて表示（ほか {count} 件）",
+      "listLess": "折りたたむ"
     },
     "due": {
       "tomorrow": "明日 {time}",
@@ -12898,7 +12901,6 @@
         "loose": "やりかけのこと",
         "yesterday": "昨日のあなた"
       },
-      "more": "…ほか {count} 件",
       "bot": {
         "done": "{count} 件完了（{titles}）",
         "idle": "完了なし",

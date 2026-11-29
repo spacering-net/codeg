@@ -6,7 +6,10 @@
  * item it named once (repository, account, number). What was done and where
  * (the comment's full text, a merge's head, its checks and what vouches for
  * the version), with its link; or why not. When the owner asked to approve
- * such actions first: [Approve] [Decline]. When codeg cannot tell whether it
+ * such actions first: [Approve] [Decline], and at the end [Ignore] — the
+ * card left as it is, answerable later, but waiting on nobody until it
+ * moves on (the face, the roster and the activity let it go). When codeg
+ * cannot tell whether it
  * went through: [Look] [Do it again] [Let it be] — doing it again looks on
  * the forge first, so one that went through is not done twice.
  */
@@ -19,6 +22,7 @@ import {
   CircleDashed,
   CircleHelp,
   CircleX,
+  EyeOff,
   GitCommitHorizontal,
   GitMerge,
   MessageSquareText,
@@ -30,7 +34,11 @@ import {
 import { Button } from "@/components/ui/button"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useBotId } from "@/contexts/personal-agent-context"
-import { personalAgentNoticeAct, type NoticeAction } from "@/lib/api"
+import {
+  personalAgentNoticeAct,
+  personalAgentNoticeIgnore,
+  type NoticeAction,
+} from "@/lib/api"
 import { openUrl } from "@/lib/platform"
 import type {
   ForgeAction,
@@ -40,6 +48,10 @@ import type {
   ForgeRefusalCode,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import {
+  refreshActivity,
+  useCardIgnore,
+} from "@/stores/personal-agent-activity-store"
 
 import { CollapsedText } from "./event-card"
 import type { MessageItem } from "./message-items"
@@ -133,14 +145,18 @@ function shortSha(sha: string): string {
 export function ForgeCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.forge")
   const tn = useTranslations("PersonalAgent.notice")
+  const tf = useTranslations("PersonalAgent.feed")
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const row = item.row
   const data = (row.data ?? {}) as Partial<ForgeCardData> &
     Record<string, unknown>
   const noticeId = Number(row.ref_id)
-  const [busy, setBusy] = useState<NoticeAction | null>(null)
+  const [busy, setBusy] = useState<NoticeAction | "ignore" | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  // Ignored as it stands: nothing to ignore again (nor from a codeg that
+  // cannot).
+  const ignorable = useCardIgnore(botId, row.id) === "open"
 
   const action = oneOf(ACTIONS, data.action) ?? "comment"
   const state = oneOf(STATES, data.state) ?? "open"
@@ -175,6 +191,20 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
     setFailed(null)
     try {
       await personalAgentNoticeAct(noticeId, a, botId)
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const ignore = async () => {
+    if (!Number.isFinite(noticeId) || busy) return
+    setBusy("ignore")
+    setFailed(null)
+    try {
+      // As it shows it: waiting for approval.
+      await personalAgentNoticeIgnore(noticeId, { phase: "approve" })
+      refreshActivity()
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e))
     } finally {
@@ -385,6 +415,25 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
                 </Button>
                 {why === "suggest" ? (
                   <MuteKindButton noticeId={noticeId} disabled={disabled} />
+                ) : !readOnly && ignorable ? (
+                  // Not now, and not a no: at the end, apart from the call
+                  // on it.
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="ms-auto -me-1 text-muted-foreground hover:text-foreground"
+                    disabled={disabled}
+                    onClick={() => void ignore()}
+                    title={tf("ignoreHint")}
+                    aria-label={tf("ignore")}
+                    data-pa-forge-act="ignore"
+                  >
+                    {busy === "ignore" ? (
+                      <SyncedSpinner small className="size-3.5" />
+                    ) : (
+                      <EyeOff aria-hidden />
+                    )}
+                  </Button>
                 ) : null}
               </>
             ) : null}

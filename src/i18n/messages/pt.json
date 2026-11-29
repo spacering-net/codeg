@@ -10250,6 +10250,7 @@
     },
     "timeline": {
       "loadOlder": "Carregar anteriores",
+      "loadingOlder": "Carregando mensagens anteriores…",
       "empty": "Diga olá ou peça para ele cuidar de algo.",
       "newMessages": "Novas mensagens",
       "openTask": "Abrir no quadro",
@@ -12015,7 +12016,9 @@
         "title": "Descartar este assunto?",
         "description": "“{summary}” sai dos seus assuntos em aberto.",
         "confirm": "Descartar"
-      }
+      },
+      "listMore": "Mostrar tudo (mais {count})",
+      "listLess": "Mostrar menos"
     },
     "due": {
       "tomorrow": "Amanhã {time}",
@@ -12898,7 +12901,6 @@
         "loose": "Pontas soltas",
         "yesterday": "Seu dia de ontem"
       },
-      "more": "…e mais {count}",
       "bot": {
         "done": "terminou {count} ({titles})",
         "idle": "não terminou nada",

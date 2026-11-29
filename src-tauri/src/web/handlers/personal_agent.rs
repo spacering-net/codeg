@@ -574,6 +574,28 @@ pub async fn personal_agent_activity_dismiss(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NoticeIgnoreParams {
+    pub notice_id: i32,
+    /// What it answers to, as the owner saw it.
+    #[serde(default)]
+    pub expect: Option<pa::NoticeIgnoreExpect>,
+}
+
+pub async fn personal_agent_notice_ignore(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<NoticeIgnoreParams>,
+) -> Result<Json<()>, AppCommandError> {
+    pa::personal_agent_notice_ignore_core(
+        &state.db,
+        params.notice_id,
+        params.expect.unwrap_or_default(),
+    )
+    .await?;
+    Ok(Json(()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotificationPrefsSyncParams {
     pub enabled: bool,
     pub hide_body: bool,

@@ -84,6 +84,12 @@ pub struct TodayView {
     /// keeps to what it always listed.
     #[serde(skip)]
     pub gone_prs: Vec<TodayRow>,
+    /// The cards waiting on the owner they ignored as they stand: kept out
+    /// of `needs` — no brief lists them, nothing counts them — once what
+    /// they stand for was left out for them. The activity's alone, which
+    /// hides them in their place.
+    #[serde(skip)]
+    pub ignored_needs: Vec<TodayRow>,
 }
 
 /// One row: what it is, whose it is, and what opens it.
@@ -188,6 +194,11 @@ pub struct TodayRow {
     /// A card: its notice, as the panel answers it.
     #[serde(skip)]
     pub card: Option<CardFacts>,
+    /// A card the owner ignored as it stands: it waits on nobody, but still
+    /// stands for its thing (a pull request to merge, a task in review) —
+    /// in "today" till the end, then apart (`ignored_needs`).
+    #[serde(skip)]
+    pub ignored: bool,
     /// A board task's own work: what stops it.
     #[serde(skip)]
     pub work_dispatch_id: Option<i32>,
@@ -215,6 +226,8 @@ pub struct CardFacts {
     pub phase: Option<String>,
     /// An acceptance's: it says what sending the work back would.
     pub has_message: bool,
+    /// Its notice as it stands: what an Ignore on its row answers to.
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -257,6 +270,7 @@ impl TodayRow {
             direction: None,
             watch_id: None,
             card: None,
+            ignored: false,
             work_dispatch_id: None,
             run_started_at: None,
             run_seq: None,
@@ -1043,6 +1057,13 @@ async fn represent(
         .into_iter()
         .filter_map(|n| Some((n.timeline_id?, n)))
         .collect();
+    // One the owner ignored as it stands, raised after the needs were read:
+    // ignored on its row too.
+    let ignored = if cards.is_empty() {
+        Default::default()
+    } else {
+        super::activity_dismiss::load(&db.conn).await
+    };
     let int = |v: &Value| v.as_i64().and_then(|n| i32::try_from(n).ok());
     let works: Vec<i32> = cards
         .values()
@@ -1079,6 +1100,7 @@ async fn represent(
         row.bot_id = Some(bot);
         row.row_id = Some(card.id);
         row.state = Some("acceptance".into());
+        row.ignored = ignored.contains(&super::activity_dismiss::card_mark(n.id, n.updated_at));
         // What its row answers it by (the panel's alone), as a card read
         // with the rest has it.
         let payload = payload_of(&n.payload);
@@ -1092,6 +1114,7 @@ async fn represent(
             has_message: payload["message"]
                 .as_str()
                 .is_some_and(|m| !m.trim().is_empty()),
+            updated_at: Some(n.updated_at),
         });
         needs.push(row);
     }
@@ -1236,7 +1259,8 @@ pub async fn today_from(
     for bot in &bots {
         let facts = db_facts(db, bot).await;
         // A request shown where its work began is the asker's: listed there.
-        for n in facts.needs.iter().filter(|n| !n.mirror) {
+        let ignored: HashSet<i32> = facts.ignored_needs.iter().filter_map(|n| n.notice_id).collect();
+        for n in facts.needs.iter().chain(&facts.ignored_needs).filter(|n| !n.mirror) {
             let Some(kind) = need_kind(n) else {
                 continue;
             };
@@ -1255,11 +1279,13 @@ pub async fn today_from(
             row.row_id = n.row_id;
             row.state = Some(n.kind.clone());
             row.watch_id = n.watch_id;
+            row.ignored = n.notice_id.is_some_and(|id| ignored.contains(&id));
             row.card = n.notice_id.map(|notice_id| CardFacts {
                 notice_id,
                 kind: n.kind.clone(),
                 phase: n.phase.clone(),
                 has_message: n.has_message,
+                updated_at: n.notice_updated_at,
             });
             if let Some(d) = n.dispatch_id {
                 asking.insert(d);
@@ -2210,6 +2236,12 @@ pub async fn today_from(
             .await
             .or_failed()
     };
+    // What the owner ignored stood for its thing up to here: apart now.
+    let (ignored, needs): (Vec<_>, Vec<_>) = std::mem::take(&mut view.needs)
+        .into_iter()
+        .partition(|r| r.ignored);
+    view.needs = needs;
+    view.ignored_needs = ignored;
     (view, dispatches)
 }
 
@@ -2231,6 +2263,7 @@ mod tests {
             kind: "confirm".into(),
             phase: Some("approve".into()),
             has_message: true,
+            updated_at: Some(Utc::now()),
         });
         row.run_seq = Some(6);
         row.task_updated_at = Some(Utc::now());

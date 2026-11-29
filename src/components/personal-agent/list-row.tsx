@@ -11,6 +11,10 @@ import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
+/** A list's items shown before "Show all": an assistant's list on its
+ *  card, and what needs the owner on codeg's own brief. */
+export const LIST_SHOWN = 3
+
 /** A row's own classes: on every row the line over it, on the last the one
  *  under it too — one row alone is set off above and below. */
 export const LIST_ROW =

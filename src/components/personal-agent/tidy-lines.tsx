@@ -43,10 +43,13 @@ export function tidyRowsOf(v: unknown): TodayRow[] {
 export function TidyLines({
   rows,
   framed = false,
+  more = null,
 }: {
   rows: TodayRow[]
   /** A card of their own (under an assistant's brief), not a part of one. */
   framed?: boolean
+  /** Under them: the way to the rest, when only the first few show. */
+  more?: React.ReactNode
 }) {
   const t = useTranslations("PersonalAgent.tidy")
   if (rows.length === 0) return null
@@ -84,6 +87,7 @@ export function TidyLines({
           <TidyLine key={r.key} row={r} />
         ))}
       </div>
+      {more}
     </section>
   )
 }

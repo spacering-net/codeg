@@ -33,7 +33,7 @@ const STANDS_FOR_NOTHING: [&str; 7] = [
 
 /// What the new list can do, for a page to tell (11): which groups it has,
 /// and — from later steps — which actions.
-const CAPABILITIES: [&str; 7] = [
+const CAPABILITIES: [&str; 8] = [
     "groups_v2",
     // The row's own actions (6.5).
     "work_retry",
@@ -44,6 +44,9 @@ const CAPABILITIES: [&str; 7] = [
     "ask_inline",
     // A watched pull request read or not, waiting long (6.6).
     "watch_health",
+    // A card waiting on the owner ignored as it stands, the card itself
+    // (`personal_agent_notice_ignore`): its face and the roster let it go.
+    "card_ignore",
 ];
 
 /// The card the latest firing of a matter raised, as it stands (C1).
@@ -281,6 +284,10 @@ pub struct RowNotice {
     pub phase: Option<String>,
     /// An acceptance's: it says what sending the work back would.
     pub has_message: bool,
+    /// Its notice as it stands: an Ignore pressed on the row answers to it,
+    /// refused once the card moved on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 /// A watched pull request a row is of.
@@ -535,6 +542,10 @@ pub struct ActivityView {
     pub brief: Option<super::brief::TodayBrief>,
     /// Acceptance cards on the timeline nothing can be done on any more.
     pub stale_acceptance: Vec<i32>,
+    /// Open cards on the timeline the owner ignored as they stand
+    /// ([`super::activity_dismiss::card_mark`]): waiting on nobody. Filled
+    /// by the command.
+    pub ignored_cards: Vec<i32>,
     /// The handed-out work its rows point at. Filled by the command.
     pub dispatches: Vec<DispatchInfo>,
     pub day_start: DateTime<Utc>,
@@ -579,6 +590,7 @@ fn today_row(row: TodayRow, facts: &Facts) -> ActivityRow {
         kind: c.kind.clone(),
         phase: c.phase.clone(),
         has_message: c.has_message,
+        updated_at: c.updated_at,
     });
     let watch = watch_of(&row).and_then(|w| facts.watches.get(&w));
     out.pr = watch.map(|w| w.pr.clone());
@@ -1149,6 +1161,11 @@ pub fn merge(inp: Inputs) -> ActivityView {
             .collect()
     };
     let mut needs = take(today.needs);
+    // A card the owner ignored as it stands still stands for its thing (a
+    // task in review, a pull request to merge): placed with the rest, so
+    // that thing does not come back as a row of its own — and left out at
+    // the end.
+    needs.extend(take(today.ignored_needs));
     // What is moving: placed once its matters are in it (6.3).
     let mut moving = take(today.watching);
     let mut next = take(today.schedule);
@@ -1445,7 +1462,14 @@ pub fn merge(inp: Inputs) -> ActivityView {
     for row in needs.iter_mut().chain(suggestions.iter_mut()) {
         row.dismiss = Some(dismiss_mark(row));
     }
-    let kept = |r: &ActivityRow| r.dismiss.as_ref().is_none_or(|m| !dismissed.contains(m));
+    // A card ignored as it stands is out — but one whose pull request can
+    // no longer be read waits on something else now, as a row's own mark
+    // has it (`why_mark`): back.
+    let kept = |r: &ActivityRow| {
+        r.dismiss.as_ref().is_none_or(|m| !dismissed.contains(m))
+            && !(r.today.as_ref().is_some_and(|t| t.ignored)
+                && !matches!(r.why, Some(RowWhy::ReadFailed { .. })))
+    };
     needs.retain(kept);
     suggestions.retain(kept);
 
@@ -1508,6 +1532,7 @@ pub fn merge(inp: Inputs) -> ActivityView {
         groups,
         brief: today.brief,
         stale_acceptance: today.stale_acceptance,
+        ignored_cards: Vec::new(),
         dispatches: Vec::new(),
         day_start: today.day_start,
         day_end: today.day_end,

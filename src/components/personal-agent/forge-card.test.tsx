@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { TimelineRow } from "@/lib/types"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 const api = vi.hoisted(() => ({
@@ -25,6 +26,8 @@ const api = vi.hoisted(() => ({
   readWorkspaceFileBase64: vi.fn(),
   readFileBase64: vi.fn(),
   personalAgentNoticeAct: vi.fn(),
+  personalAgentNoticeIgnore: vi.fn(),
+  personalAgentActivity: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
 const platform = vi.hoisted(() => ({ openUrl: vi.fn() }))
@@ -131,6 +134,16 @@ function draw(r: TimelineRow, { readOnly = false, zh = false } = {}) {
 
 beforeEach(() => {
   api.personalAgentNoticeAct.mockReset().mockResolvedValue({})
+  api.personalAgentNoticeIgnore.mockReset().mockResolvedValue(undefined)
+  usePersonalAgentActivity.setState({
+    reads: {
+      "7": {
+        bot: 7,
+        at: 1,
+        view: { capabilities: ["card_ignore"], ignored_cards: [] } as never,
+      },
+    },
+  })
   platform.openUrl.mockReset().mockResolvedValue(undefined)
   usePersonalAgentUi.setState({
     settings: null,
@@ -180,6 +193,37 @@ describe("a forge card", () => {
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(21, "dismiss", 7)
     )
+  })
+
+  it("lets an approval be ignored, at the end of its buttons, once", async () => {
+    const r = forge({ state: "open", why: "confirm" })
+    draw(r)
+    const ignore = screen.getByRole("button", { name: "Ignore" })
+    // Apart from the call on it: the last of the card's buttons.
+    expect(ignore.closest("[data-pa-sheet-actions]")?.lastElementChild).toBe(
+      ignore
+    )
+    fireEvent.click(ignore)
+    await waitFor(() =>
+      expect(api.personalAgentNoticeIgnore).toHaveBeenCalledWith(21, { phase: "approve" })
+    )
+    expect(api.personalAgentNoticeAct).not.toHaveBeenCalled()
+    cleanup()
+    // Ignored as it stands, as the activity says: still answerable,
+    // nothing to ignore again.
+    const read = (view: object) =>
+      usePersonalAgentActivity.setState({
+        reads: { "7": { bot: 7, at: 1, view: view as never } },
+      })
+    read({ capabilities: ["card_ignore"], ignored_cards: [r.id] })
+    draw(r)
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
+    cleanup()
+    // A codeg that cannot ignore a card: no button.
+    read({ capabilities: [], ignored_cards: undefined })
+    draw(r)
+    expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
   })
 
   it("does not ask anything of a suggestion it only shows", () => {
