@@ -94,6 +94,7 @@ import { isPrimaryPointerCoarse } from "@/hooks/use-is-coarse-pointer"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import {
   clearMessageInputDraftV2,
+  flushMessageInputDrafts,
   loadMessageInputDraftV2,
   saveMessageInputDraftV2,
   setLiveComposerContent,
@@ -606,6 +607,22 @@ export function MessageInput({
       }
     }
   }, [])
+
+  // A tab unmounted by the keep-alive limit never sees `pagehide`, so the
+  // debounced draft has to be flushed here: otherwise the last ~300 ms of
+  // typing disappears with the panel. The ref keeps the latest flushDraftSave
+  // without re-running this effect every time it is rebuilt.
+  const flushDraftSaveRef = useRef(flushDraftSave)
+  useEffect(() => {
+    flushDraftSaveRef.current = flushDraftSave
+  }, [flushDraftSave])
+  useEffect(
+    () => () => {
+      flushDraftSaveRef.current()
+      flushMessageInputDrafts()
+    },
+    []
+  )
 
   // One-time hydration once the editor is ready: a queue-edit payload, else a v2
   // draft document (or a legacy v1 Markdown draft migrated forward). Guarded so

@@ -93,6 +93,15 @@ function cancelScheduledDraftPersistence(): void {
   idlePersistHandle = null
 }
 
+/** Write every queued draft right now. The idle callback below only runs while
+ *  the document stays alive, so a composer unmounted for its own reasons (a
+ *  background tab dropped by the keep-alive limit) must flush on unmount or the
+ *  last ~300ms of typing dies with it. */
+export function flushMessageInputDrafts(): void {
+  cancelScheduledDraftPersistence()
+  flushPendingDraftPersistence()
+}
+
 function ensurePersistenceListeners(): void {
   if (typeof window === "undefined") return
   if (persistenceListenersBound) return
