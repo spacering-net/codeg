@@ -383,11 +383,14 @@ export function itemizeRepeats(spec: Spec): Spec {
     const onlyReads =
       items.length > 0 &&
       items.every(
-        (k) => typeof k === "string" && holdsAction(source, k, new Set([key])) === false
+        (k) =>
+          typeof k === "string" &&
+          holdsAction(source, k, new Set([key])) === false
       )
     if (onlyReads) {
       if (el.visible != null) continue
-      if (items.length === 1 && source[items[0]]?.type === PA_FOLD_ITEM) continue
+      if (items.length === 1 && source[items[0]]?.type === PA_FOLD_ITEM)
+        continue
       elements ??= { ...source }
       let wrap = `${key}~fold`
       while (wrap in elements) wrap += "~"

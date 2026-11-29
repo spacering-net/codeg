@@ -205,7 +205,9 @@ describe("a forge card", () => {
     )
     fireEvent.click(ignore)
     await waitFor(() =>
-      expect(api.personalAgentNoticeIgnore).toHaveBeenCalledWith(21, { phase: "approve" })
+      expect(api.personalAgentNoticeIgnore).toHaveBeenCalledWith(21, {
+        phase: "approve",
+      })
     )
     expect(api.personalAgentNoticeAct).not.toHaveBeenCalled()
     cleanup()
