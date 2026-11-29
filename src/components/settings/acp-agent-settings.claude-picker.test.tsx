@@ -221,29 +221,44 @@ describe("AcpAgentSettings — a Claude gateway's models", () => {
     ).toBeNull()
   })
 
-  it("shows a bound provider's rows without editing or storing them", async () => {
+  it("keeps a bound agent's rows on its binding, apart from the panel's", async () => {
     const bound: ModelProviderInfo = {
       id: 7,
       name: "Relay",
-      api_url: "https://relay.test",
       api_key: "relay-key",
       api_key_masked: "",
-      agent_type: "claude_code",
-      model: JSON.stringify({ main: "glm-5.2", pickerModels: ["glm-5.2"] }),
+      endpoints: [
+        { protocol: "anthropic_messages", baseUrl: "https://relay.test" },
+      ],
+      models: [],
+      preset_id: null,
+      bound_agents: [],
       created_at: "",
       updated_at: "",
     }
     vi.mocked(listModelProviders).mockResolvedValue([bound])
     const user = userEvent.setup()
     await openPanel(
-      claudeAgent({ model_provider_id: 7, claude_model_picker: ["mine"] })
+      claudeAgent({
+        model_provider_id: 7,
+        model_provider_protocol: "anthropic_messages",
+        model_provider_model: JSON.stringify({
+          main: "glm-5.2",
+          pickerModels: ["glm-5.2"],
+        }),
+        claude_model_picker: ["mine"],
+      })
     )
-    await waitFor(() =>
-      expect(screen.getByText("Set in the bound model provider.")).toBeVisible()
-    )
+    await waitFor(() => expect(screen.getByText("glm-5.2")).toBeVisible())
     expect(screen.queryByText("mine")).toBeNull()
-    expect(screen.queryByRole("button", { name: "Choose models…" })).toBeNull()
     await save(user)
+    // The panel's own rows are not touched; the bound ones travel with the
+    // binding.
     expect(acpUpdateClaudeModelPicker).not.toHaveBeenCalled()
+    const [, envPatch] = vi.mocked(acpUpdateAgentEnv).mock.calls[0]
+    expect(envPatch.binding?.modelProviderId).toBe(7)
+    expect(
+      JSON.parse(envPatch.binding?.modelProviderModel ?? "{}").pickerModels
+    ).toEqual(["glm-5.2"])
   })
 })

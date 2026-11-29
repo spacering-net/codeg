@@ -3316,7 +3316,7 @@ async fn the_agents_own_record_proves_a_send_and_codegs_own_copy_does_not() {
         crate::db::service::agent_setting_service::AgentSettingsUpdate {
             enabled: true,
             env_json: Some(json!({ "CLAUDE_CONFIG_DIR": claude }).to_string()),
-            model_provider_id: None,
+            binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
         },
     )
     .await

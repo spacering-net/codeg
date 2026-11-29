@@ -2044,6 +2044,10 @@ pub struct AcpAgentInfo {
     /// for `AgentType::ClaudeCode`.
     pub claude_model_picker: Option<Vec<String>>,
     pub model_provider_id: Option<i32>,
+    /// The format the bound provider is talked to in.
+    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
+    /// The agent's own model value for the bound provider, in its format.
+    pub model_provider_model: Option<String>,
     /// Display icon for a custom ACP agent — normally an inlined
     /// `data:image/…;base64,…` URL (see
     /// `crate::acp::custom_registry::CustomAgentDef::icon_url`). Always `None`

@@ -6076,7 +6076,10 @@ async fn clear_kimi_model_env(db: &AppDatabase) -> Result<(), AcpError> {
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
     let enabled = setting.as_ref().map(|m| m.enabled).unwrap_or(true);
-    let model_provider_id = setting.as_ref().and_then(|m| m.model_provider_id);
+    let binding = setting
+        .as_ref()
+        .map(agent_setting_service::ProviderBindingColumns::of)
+        .unwrap_or_default();
     let mut env: BTreeMap<String, String> = setting
         .and_then(|m| m.env_json)
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -6095,7 +6098,7 @@ async fn clear_kimi_model_env(db: &AppDatabase) -> Result<(), AcpError> {
         agent_setting_service::AgentSettingsUpdate {
             enabled,
             env_json: Some(env_json),
-            model_provider_id,
+            binding,
         },
     )
     .await
@@ -11504,40 +11507,27 @@ pub(crate) fn build_runtime_env_from_setting(
     merged
 }
 
-/// Agents that keep their own provider configuration and take no codeg model
-/// provider: MiniMax Code (its own login and providers), and OpenCode, whose
-/// providers live in its config and credential store and whose `openai`
-/// integration would otherwise pick up the bound provider's key from the
-/// `OPENAI_*` env the generic binding writes. Binding one is refused, and a
-/// binding stored earlier is ignored at launch.
-fn keeps_own_providers(agent_type: AgentType) -> bool {
-    matches!(agent_type, AgentType::MiniMaxCode | AgentType::OpenCode)
-}
-
-/// Resolve model provider credentials into runtime env vars if `model_provider_id` is set.
+/// Resolve the bound model provider's endpoint and key into runtime env vars.
+/// Only an agent that takes a codeg model provider gets them
+/// ([`crate::acp::provider_binding`]): MiniMax Code and OpenCode keep their own
+/// providers (OpenCode's `openai` integration would otherwise pick up the key
+/// from the `OPENAI_*` env), and a binding stored for one is ignored here.
 pub(crate) async fn apply_model_provider_env(
     agent_type: AgentType,
     setting: Option<&crate::db::entities::agent_setting::Model>,
     runtime_env: &mut BTreeMap<String, String>,
     conn: &sea_orm::DatabaseConnection,
 ) {
-    if keeps_own_providers(agent_type) {
+    let Some(binding) = crate::acp::provider_binding::resolve(conn, agent_type, setting).await
+    else {
         return;
-    }
-    let provider_id = match setting.and_then(|s| s.model_provider_id) {
-        Some(id) => id,
-        None => return,
-    };
-    let provider = match model_provider_service::get_by_id(conn, provider_id).await {
-        Ok(Some(p)) => p,
-        _ => return,
     };
     let (url_key, key_key, _) = agent_env_keys(agent_type);
-    if !provider.api_url.trim().is_empty() {
-        runtime_env.insert(url_key.to_string(), provider.api_url.clone());
+    if !binding.base_url.trim().is_empty() {
+        runtime_env.insert(url_key.to_string(), binding.base_url.clone());
     }
-    if !provider.api_key.trim().is_empty() {
-        runtime_env.insert(key_key.to_string(), provider.api_key.clone());
+    if !binding.api_key.trim().is_empty() {
+        runtime_env.insert(key_key.to_string(), binding.api_key.clone());
     }
 }
 
@@ -11561,9 +11551,11 @@ async fn apply_claude_model_picker_env(
         return;
     }
     let ids = match setting.and_then(|s| s.model_provider_id) {
-        Some(id) => match model_provider_service::get_by_id(conn, id).await {
-            Ok(Some(provider)) => picker::provider_ids(provider.model.as_deref()),
-            _ => Vec::new(),
+        Some(_) => match crate::acp::provider_binding::resolve(conn, AgentType::ClaudeCode, setting)
+            .await
+        {
+            Some(binding) => picker::provider_ids(binding.model.as_deref()),
+            None => Vec::new(),
         },
         None => crate::db::service::app_metadata_service::get_value(conn, picker::METADATA_KEY)
             .await
@@ -11712,7 +11704,7 @@ fn cascade_update_agent_config(
     api_key: &str,
     model_env: &BTreeMap<String, Option<String>>,
 ) -> Result<(), AcpError> {
-    if keeps_own_providers(agent_type) {
+    if !crate::acp::provider_binding::accepts_provider(agent_type) {
         return Ok(());
     }
     let (url_key, key_key, _) = agent_env_keys(agent_type);
@@ -11760,7 +11752,7 @@ fn cascade_update_agent_config(
             // (`codex_catalog::commit_user_change`).
         }
         AgentType::OpenCode => {
-            // Unreachable: OpenCode keeps its own providers (`keeps_own_providers`).
+            // Unreachable: OpenCode keeps its own providers (`provider_binding`).
         }
         AgentType::Cline => {}
         AgentType::CodeBuddy => {
@@ -11848,19 +11840,27 @@ fn cascade_update_agent_config(
     Ok(())
 }
 
-/// Cascade model provider changes (credentials + model) to all dependent agent settings
-/// and config files.
+/// Push a provider's current endpoints and key to every agent bound to it: the
+/// agent's `env_json` and its own config files, each through the format it is
+/// bound in. The agent's model value lives on its binding and is re-applied as
+/// it is. `old` is the row before the edit: an agent whose URL and key come out
+/// the same is left alone, so an edit to one format never reaches (or fails
+/// on) the agents bound through another.
 pub(crate) async fn cascade_update_model_provider(
     db: &AppDatabase,
-    provider_id: i32,
-    new_api_url: &str,
-    new_api_key: &str,
-    new_model: Option<&str>,
+    old: &crate::db::entities::model_provider::Model,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    let provider_id = old.id;
     let dependents = agent_setting_service::find_by_model_provider_id(&db.conn, provider_id)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
+    let Some(provider) = model_provider_service::get_by_id(&db.conn, provider_id)
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?
+    else {
+        return Ok(());
+    };
 
     let mut codex_error = None;
     for setting in &dependents {
@@ -11868,8 +11868,16 @@ pub(crate) async fn cascade_update_model_provider(
             Ok(at) => at,
             Err(_) => continue,
         };
-
-        if keeps_own_providers(agent_type) {
+        let Some(binding) =
+            crate::acp::provider_binding::ResolvedBinding::of(agent_type, setting, &provider)
+        else {
+            continue;
+        };
+        let before = crate::acp::provider_binding::ResolvedBinding::of(agent_type, setting, old);
+        if before
+            .as_ref()
+            .is_some_and(|b| b.base_url == binding.base_url && b.api_key == binding.api_key)
+        {
             continue;
         }
 
@@ -11881,14 +11889,14 @@ pub(crate) async fn cascade_update_model_provider(
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
 
-        if !new_api_url.trim().is_empty() {
-            env_map.insert(url_key.to_string(), new_api_url.to_string());
+        if !binding.base_url.trim().is_empty() {
+            env_map.insert(url_key.to_string(), binding.base_url.clone());
         }
-        if !new_api_key.trim().is_empty() {
-            env_map.insert(key_key.to_string(), new_api_key.to_string());
+        if !binding.api_key.trim().is_empty() {
+            env_map.insert(key_key.to_string(), binding.api_key.clone());
         }
 
-        let model_env = parse_provider_model(agent_type, new_model);
+        let model_env = parse_provider_model(agent_type, binding.model.as_deref());
         for (k, v) in &model_env {
             match v {
                 Some(value) => {
@@ -11903,16 +11911,16 @@ pub(crate) async fn cascade_update_model_provider(
         let patch = agent_setting_service::AgentSettingsUpdate {
             enabled: setting.enabled,
             env_json: serialize_env_map(&env_map)?,
-            model_provider_id: setting.model_provider_id,
+            binding: agent_setting_service::ProviderBindingColumns::of(setting),
         };
         agent_setting_service::update(&db.conn, agent_type, patch)
             .await
             .map_err(|e| AcpError::protocol(e.to_string()))?;
 
         // 2. Update on-disk config files. Codex's go through the commit
-        // coordinator, which reads the provider's new row (and fetches its
-        // list when that is the source); its failure is reported, after the
-        // other agents are done.
+        // coordinator, which reads the binding and the provider's new row (and
+        // fetches its list when that is the source); its failure is reported,
+        // after the other agents are done.
         if agent_type == AgentType::Codex {
             let change = crate::commands::codex_catalog::CodexUserChange::reapply(
                 crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
@@ -11921,7 +11929,7 @@ pub(crate) async fn cascade_update_model_provider(
                 codex_error = Some(e);
             }
         } else if let Err(e) =
-            cascade_update_agent_config(agent_type, new_api_url, new_api_key, &model_env)
+            cascade_update_agent_config(agent_type, &binding.base_url, &binding.api_key, &model_env)
         {
             tracing::warn!(
                 "[ModelProvider] cascade_update_agent_config({agent_type}) failed: {e}, skipping config update"
@@ -12185,13 +12193,13 @@ pub(crate) async fn acp_update_agent_env_and_refresh(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
-    model_provider_id: Option<i32>,
+    binding: Option<ProviderBindingRequest>,
     db: &AppDatabase,
     manager: &ConnectionManager,
     data_dir: &Path,
     emitter: &EventEmitter,
 ) -> Result<usize, AcpError> {
-    acp_update_agent_env_core(agent_type, enabled, env, model_provider_id, db, emitter).await?;
+    acp_update_agent_env_core(agent_type, enabled, env, binding, db, emitter).await?;
     Ok(refresh_config_staleness(manager, db, data_dir, &[agent_type], ConfigStaleKind::AgentConfig).await)
 }
 
@@ -13468,6 +13476,12 @@ pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgen
             cursor_settings,
             claude_model_picker,
             model_provider_id: setting.and_then(|m| m.model_provider_id),
+            model_provider_protocol: setting.and_then(|m| {
+                m.model_provider_protocol
+                    .as_deref()
+                    .and_then(crate::models::model_provider::ProviderProtocol::parse)
+            }),
+            model_provider_model: setting.and_then(|m| m.model_provider_model.clone()),
             icon_url: agent_type
                 .custom_id()
                 .and_then(custom_registry::icon_for)
@@ -13649,14 +13663,44 @@ pub async fn acp_update_agent_preferences(
     .await
 }
 
+/// What a settings save asks to bind: the provider, the format to talk to it
+/// in (the agent's first one the provider serves, when omitted), and the
+/// agent's own model value for it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderBindingRequest {
+    pub provider_id: i32,
+    #[serde(default)]
+    pub protocol: Option<crate::models::model_provider::ProviderProtocol>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl ProviderBindingRequest {
+    /// The request the flat command arguments make.
+    pub fn from_args(
+        provider_id: Option<i32>,
+        protocol: Option<crate::models::model_provider::ProviderProtocol>,
+        model: Option<String>,
+    ) -> Option<Self> {
+        provider_id.map(|provider_id| Self {
+            provider_id,
+            protocol,
+            model,
+        })
+    }
+}
+
 pub(crate) async fn acp_update_agent_env_core(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
-    model_provider_id: Option<i32>,
+    binding: Option<ProviderBindingRequest>,
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    use crate::acp::provider_binding;
+
     let default = agent_setting_service::AgentDefaultInput {
         agent_type,
         registry_id: registry::registry_id_for(agent_type).to_string(),
@@ -13667,9 +13711,9 @@ pub(crate) async fn acp_update_agent_env_core(
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
 
-    // If a provider is selected, the provider's model field is authoritative:
-    // each relevant env key is set when the provider has a value and cleared
-    // (removed) when empty. Codex's own files follow the binding below.
+    // If a provider is bound, the binding's model value is authoritative: each
+    // relevant env key is set when it has a value and cleared (removed) when
+    // empty. Codex's own files follow the binding below.
     let mut merged_env = env;
     // When a Claude provider is bound, capture the inputs to also rewrite the
     // on-disk config.env below. Claude's model fields live in config.env, which
@@ -13679,13 +13723,12 @@ pub(crate) async fn acp_update_agent_env_core(
     // launch. Binding must therefore be authoritative on disk too, matching the
     // provider-edit cascade.
     let mut claude_local_cascade: Option<(String, String, BTreeMap<String, Option<String>>)> = None;
-    if let Some(pid) = model_provider_id {
-        // MiniMax Code keeps its own login and providers, and launches with
-        // nothing but its explicit env (see `build_runtime_env_from_setting`).
-        // A bound provider's model would reach it anyway, as the OPENAI_MODEL
-        // that `parse_provider_model` falls back to. OpenCode keeps its
-        // providers in its own config and credential store.
-        if keeps_own_providers(agent_type) {
+    let mut columns = agent_setting_service::ProviderBindingColumns::none();
+    if let Some(request) = binding {
+        let pid = request.provider_id;
+        // An agent that only talks to its own service, or keeps its providers
+        // in its own configuration (MiniMax Code, OpenCode), takes none.
+        if !provider_binding::accepts_provider(agent_type) {
             return Err(AcpError::protocol(format!(
                 "{agent_type} uses its own provider configuration; model provider {pid} cannot be bound to it"
             )));
@@ -13695,25 +13738,35 @@ pub(crate) async fn acp_update_agent_env_core(
             .map_err(|e| AcpError::protocol(e.to_string()))?
             .ok_or_else(|| AcpError::protocol(format!("model provider not found: {pid}")))?;
 
-        // Reject cross-type binding: provider.model is formatted for its declared
-        // agent_type (Claude = JSON, Codex/Gemini/others = plain string). Binding
-        // a mismatched provider would parse the model under the wrong format and
-        // silently write invalid env / config.toml entries.
-        let provider_agent_type: AgentType =
-            serde_json::from_value(serde_json::Value::String(provider.agent_type.clone()))
-                .map_err(|_| {
-                    AcpError::protocol(format!(
-                        "model provider {pid} has invalid agent_type: {}",
-                        provider.agent_type
-                    ))
-                })?;
-        if provider_agent_type != agent_type {
+        // The format must be one this agent talks and the provider serves;
+        // the model value is in this agent's own format.
+        let protocol = match request.protocol {
+            Some(protocol) => protocol,
+            None => provider_binding::default_protocol(agent_type, &provider).ok_or_else(|| {
+                AcpError::protocol(format!(
+                    "model provider {pid} serves no API format {agent_type} can use"
+                ))
+            })?,
+        };
+        if !provider_binding::binding_protocols(agent_type).contains(&protocol) {
             return Err(AcpError::protocol(format!(
-                "model provider {pid} is for {provider_agent_type}, cannot be bound to {agent_type}"
+                "{agent_type} cannot talk {protocol} to model provider {pid}"
             )));
         }
+        let Some(base_url) = crate::models::model_provider::endpoint_url(&provider, protocol)
+        else {
+            return Err(AcpError::protocol(format!(
+                "model provider {pid} has no {protocol} endpoint"
+            )));
+        };
+        let model = request
+            .model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        crate::commands::model_provider::validate_model(&agent_type.as_wire(), model.as_deref())
+            .map_err(|e| AcpError::protocol(e.message))?;
 
-        let model_env = parse_provider_model(agent_type, provider.model.as_deref());
+        let model_env = parse_provider_model(agent_type, model.as_deref());
         for (k, v) in &model_env {
             match v {
                 Some(value) => {
@@ -13728,14 +13781,20 @@ pub(crate) async fn acp_update_agent_env_core(
         // below; Gemini's analogous config.env gap is pre-existing and out of
         // scope here. Only Claude needs the local-config cascade on bind.
         if agent_type == AgentType::ClaudeCode {
-            claude_local_cascade = Some((provider.api_url.clone(), provider.api_key.clone(), model_env));
+            claude_local_cascade = Some((base_url, provider.api_key.clone(), model_env));
         }
+        columns = agent_setting_service::ProviderBindingColumns {
+            provider_id: Some(pid),
+            protocol: Some(protocol.as_str().to_string()),
+            model,
+        };
     }
+    let bound = columns.provider_id.is_some();
 
     let patch = agent_setting_service::AgentSettingsUpdate {
         enabled,
         env_json: serialize_env_map(&merged_env)?,
-        model_provider_id,
+        binding: columns,
     };
     agent_setting_service::update(&db.conn, agent_type, patch)
         .await
@@ -13755,7 +13814,7 @@ pub(crate) async fn acp_update_agent_env_core(
     // Codex bound to a provider: its endpoint, key and model list reach
     // codex's files, the list fetched from the provider when it is the
     // source. Unbinding leaves them to the panel save that follows.
-    if agent_type == AgentType::Codex && model_provider_id.is_some() {
+    if agent_type == AgentType::Codex && bound {
         let change = crate::commands::codex_catalog::CodexUserChange::reapply(
             crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
         );
@@ -13770,11 +13829,14 @@ pub(crate) async fn acp_update_agent_env_core(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn acp_update_agent_env(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
     model_provider_id: Option<i32>,
+    model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
+    model_provider_model: Option<String>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
     app: tauri::AppHandle,
@@ -13789,7 +13851,11 @@ pub async fn acp_update_agent_env(
         agent_type,
         enabled,
         env,
-        model_provider_id,
+        ProviderBindingRequest::from_args(
+            model_provider_id,
+            model_provider_protocol,
+            model_provider_model,
+        ),
         &db,
         &manager,
         &app_data_dir,
@@ -21411,7 +21477,7 @@ wire_api = "chat"
         use crate::acp::claude_model_picker::{decode, LAUNCH_KEY};
         use crate::db::entities::agent_setting;
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let setting = |provider: Option<i32>| agent_setting::Model {
+        let setting = |provider: Option<(i32, &str)>| agent_setting::Model {
             id: 1,
             agent_type: "claude_code".to_string(),
             registry_id: "claude-code".to_string(),
@@ -21419,7 +21485,9 @@ wire_api = "chat"
             sort_order: 0,
             installed_version: None,
             env_json: None,
-            model_provider_id: provider,
+            model_provider_id: provider.map(|(id, _)| id),
+            model_provider_protocol: provider.map(|_| "anthropic_messages".to_string()),
+            model_provider_model: provider.map(|(_, model)| model.to_string()),
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
@@ -21449,34 +21517,35 @@ wire_api = "chat"
             Some(vec!["glm-5.2".to_string(), "kimi-k3".to_string()])
         );
 
-        let provider = model_provider_service::create(
+        let provider = model_provider_service::create_single(
             &db.conn,
-            "Relay".to_string(),
-            "https://relay.example".to_string(),
-            "sk".to_string(),
-            "claude_code".to_string(),
-            Some(r#"{"main":"qwen-4","pickerModels":["qwen-4"]}"#.to_string()),
+            "Relay",
+            crate::models::model_provider::ProviderProtocol::AnthropicMessages,
+            "https://relay.example",
+            "sk",
         )
-        .await
-        .unwrap();
+        .await;
         let mut env = gateway();
-        apply_claude_model_picker_env(Some(&setting(Some(provider.id))), &mut env, &db.conn).await;
+        apply_claude_model_picker_env(
+            Some(&setting(Some((
+                provider.id,
+                r#"{"main":"qwen-4","pickerModels":["qwen-4"]}"#,
+            )))),
+            &mut env,
+            &db.conn,
+        )
+        .await;
         assert_eq!(picked(&env), Some(vec!["qwen-4".to_string()]));
 
-        // A bound provider without picker ids adds none, the panel's included.
-        let bare = model_provider_service::create(
-            &db.conn,
-            "Bare".to_string(),
-            "https://relay.example".to_string(),
-            "sk".to_string(),
-            "claude_code".to_string(),
-            Some(r#"{"main":"qwen-4"}"#.to_string()),
-        )
-        .await
-        .unwrap();
+        // A binding without picker ids adds none, the panel's included.
         let mut env = gateway();
         env.insert(LAUNCH_KEY.to_string(), "[\"slipped\"]".to_string());
-        apply_claude_model_picker_env(Some(&setting(Some(bare.id))), &mut env, &db.conn).await;
+        apply_claude_model_picker_env(
+            Some(&setting(Some((provider.id, r#"{"main":"qwen-4"}"#)))),
+            &mut env,
+            &db.conn,
+        )
+        .await;
         assert_eq!(picked(&env), None);
 
         // Against Anthropic's own API (no gateway), none are added.
@@ -25006,21 +25075,23 @@ model = "gpt"
     #[tokio::test]
     async fn minimax_code_refuses_a_model_provider_binding() {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let provider = crate::db::service::model_provider_service::create(
+        let provider = crate::db::service::model_provider_service::create_single(
             &db.conn,
-            "p".to_string(),
-            "https://example.test/v1".to_string(),
-            "k".to_string(),
-            "minimax_code".to_string(),
-            Some("unexpected-model".to_string()),
+            "p",
+            crate::models::model_provider::ProviderProtocol::OpenaiChat,
+            "https://example.test/v1",
+            "k",
         )
-        .await
-        .unwrap();
+        .await;
         let err = acp_update_agent_env_core(
             AgentType::MiniMaxCode,
             true,
             BTreeMap::new(),
-            Some(provider.id),
+            Some(ProviderBindingRequest {
+                provider_id: provider.id,
+                protocol: None,
+                model: Some("unexpected-model".to_string()),
+            }),
             &db,
             &EventEmitter::Noop,
         )
@@ -25043,6 +25114,176 @@ model = "gpt"
         );
     }
 
+    /// A binding talks a format both sides have: the agent talks it and the
+    /// provider serves it. The agent's own model value is stored on the
+    /// binding and reaches its env; the provider's URL and key reach the
+    /// launch env for that format.
+    #[tokio::test]
+    async fn a_binding_talks_a_format_the_agent_and_the_provider_share() {
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let gw = crate::db::service::model_provider_service::create(
+            &db.conn,
+            crate::db::service::model_provider_service::ProviderFields {
+                name: "GW".into(),
+                api_key: "sk-gw".into(),
+                endpoints: vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiChat,
+                        base_url: "https://gw/v1".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::AnthropicMessages,
+                        base_url: "https://gw/anthropic".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let bind = |agent: AgentType, protocol: Option<ProviderProtocol>| {
+            let db = &db;
+            async move {
+                acp_update_agent_env_core(
+                    agent,
+                    true,
+                    BTreeMap::new(),
+                    Some(ProviderBindingRequest {
+                        provider_id: gw.id,
+                        protocol,
+                        model: Some(" deepseek-v4 ".to_string()),
+                    }),
+                    db,
+                    &EventEmitter::Noop,
+                )
+                .await
+            }
+        };
+
+        // Gemini talks only Gemini, which this provider does not serve.
+        let err = bind(AgentType::Gemini, None).await.expect_err("no shared format");
+        assert!(err.to_string().contains("serves no API format"), "{err}");
+        let err = bind(AgentType::DeepSeek, Some(ProviderProtocol::OpenaiChat))
+            .await
+            .expect_err("deepseek does not talk chat");
+        assert!(err.to_string().contains("cannot talk"), "{err}");
+
+        // DeepSeek talks Anthropic Messages, picked when none is named.
+        bind(AgentType::DeepSeek, None).await.unwrap();
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::DeepSeek)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(setting.model_provider_id, Some(gw.id));
+        assert_eq!(
+            setting.model_provider_protocol.as_deref(),
+            Some("anthropic_messages")
+        );
+        assert_eq!(setting.model_provider_model.as_deref(), Some("deepseek-v4"));
+        let env: BTreeMap<String, String> =
+            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+        assert_eq!(env.get("DEEPSEEK_ACP_MODEL").map(String::as_str), Some("deepseek-v4"));
+
+        let mut launch = BTreeMap::new();
+        apply_model_provider_env(AgentType::DeepSeek, Some(&setting), &mut launch, &db.conn).await;
+        assert_eq!(
+            launch.get("DEEPSEEK_BASE_URL").map(String::as_str),
+            Some("https://gw/anthropic")
+        );
+        assert_eq!(launch.get("DEEPSEEK_API_KEY").map(String::as_str), Some("sk-gw"));
+
+        // The endpoint a binding talks cannot be removed from the provider.
+        let err = crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                endpoints: Some(vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::OpenaiChat,
+                    base_url: "https://gw/v1".into(),
+                }]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .expect_err("the bound endpoint stays");
+        assert!(
+            err.message.starts_with("PROVIDER_ENDPOINT_IN_USE:"),
+            "{}",
+            err.message
+        );
+
+        // Moving the endpoint reaches the binding's saved env too.
+        crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                endpoints: Some(vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::AnthropicMessages,
+                    base_url: "https://gw2/anthropic".into(),
+                }]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::DeepSeek)
+            .await
+            .unwrap()
+            .unwrap();
+        let env: BTreeMap<String, String> =
+            serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            env.get("DEEPSEEK_BASE_URL").map(String::as_str),
+            Some("https://gw2/anthropic")
+        );
+        assert_eq!(env.get("DEEPSEEK_ACP_MODEL").map(String::as_str), Some("deepseek-v4"));
+
+        // An edit to another format leaves an agent bound through this one
+        // alone: its saved env is not rewritten.
+        agent_setting_service::update(
+            &db.conn,
+            AgentType::DeepSeek,
+            agent_setting_service::AgentSettingsUpdate {
+                enabled: true,
+                env_json: Some(r#"{"DEEPSEEK_BASE_URL":"untouched"}"#.to_string()),
+                binding: agent_setting_service::ProviderBindingColumns::of(&setting),
+            },
+        )
+        .await
+        .unwrap();
+        crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                endpoints: Some(vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::AnthropicMessages,
+                        base_url: "https://gw2/anthropic".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiChat,
+                        base_url: "https://gw2/v1".into(),
+                    },
+                ]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::DeepSeek)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            setting.env_json.as_deref(),
+            Some(r#"{"DEEPSEEK_BASE_URL":"untouched"}"#)
+        );
+    }
+
     #[test]
     fn an_explicit_cline_provider_env_row_still_wins() {
         let now = chrono::Utc::now();
@@ -25055,6 +25296,8 @@ model = "gpt"
             installed_version: None,
             env_json: Some(serde_json::json!({ "CLINE_PROVIDER": "cline-pass" }).to_string()),
             model_provider_id: None,
+            model_provider_protocol: None,
+            model_provider_model: None,
             created_at: now,
             updated_at: now,
         };

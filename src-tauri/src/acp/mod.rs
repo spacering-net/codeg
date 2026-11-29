@@ -48,6 +48,7 @@ pub mod plan_approval;
 pub mod preflight;
 pub mod prompt_hydration;
 pub mod prompt_receipt;
+pub(crate) mod provider_binding;
 pub mod provider_models;
 pub mod question;
 pub(crate) mod qoder;

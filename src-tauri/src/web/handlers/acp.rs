@@ -782,6 +782,10 @@ pub struct AcpUpdateAgentEnvParams {
     pub enabled: bool,
     pub env: BTreeMap<String, String>,
     pub model_provider_id: Option<i32>,
+    #[serde(default)]
+    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
+    #[serde(default)]
+    pub model_provider_model: Option<String>,
 }
 
 pub async fn acp_update_agent_env(
@@ -794,7 +798,11 @@ pub async fn acp_update_agent_env(
         params.agent_type,
         params.enabled,
         params.env,
-        params.model_provider_id,
+        acp_commands::ProviderBindingRequest::from_args(
+            params.model_provider_id,
+            params.model_provider_protocol,
+            params.model_provider_model,
+        ),
         db,
         &state.connection_manager,
         &state.data_dir,
