@@ -3,12 +3,14 @@
 /** The activity's rows (C1, C3): one for each thing — "today"'s row of it,
  *  the matter it stands for, or a routine — in one shape: who or what it is,
  *  its title, one line of where it stands and when, at most one box (why it
- *  failed, why it waits on the owner), the buttons that settle it, and a ›
- *  at its end that unfolds the rest of it in place. */
+ *  failed, why it waits on the owner), the buttons that settle it. Pressed,
+ *  a row with more to it unfolds the rest in place; what it opens (its
+ *  session, its task, its card) is the button at its head's end. */
 
 import { useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
+  ArrowUpRight,
   Bell,
   Ear,
   Forward,
@@ -19,14 +21,17 @@ import {
 } from "lucide-react"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { Button } from "@/components/ui/button"
+import type { TaskActionHandlers } from "@/components/tasks/task-actions"
 import type {
   ActivityRow,
   DispatchInfo,
   ItemInfo,
   ItemKind,
   TodayRow,
+  WorkTask,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { markReturn } from "@/stores/personal-agent-return-store"
 import { useRoster } from "@/stores/personal-agent-roster-store"
 import {
   usePersonalAgentUi,
@@ -46,9 +51,21 @@ import {
 import { useActivityTranslate } from "../../activity-text"
 import { repeatText } from "../../due-text"
 import { AnsweredForYou } from "../../event-card"
-import { LadderChip, TaskStopButton, TaskStrip } from "../../task-strip"
+import {
+  LadderChip,
+  TaskStrip,
+  WorkStopButton,
+  workStoppable,
+} from "../../task-strip"
 import { useTodayRowProps, type Opener } from "../../today-section"
-import { peerName, useWaited, useWhen } from "../../matter-text"
+import {
+  messageWords,
+  peerName,
+  useWaited,
+  useWaitedFor,
+  useWhen,
+  useWhenInSentence,
+} from "../../matter-text"
 import {
   hasItemActions,
   MatterActions,
@@ -56,6 +73,10 @@ import {
   useRowBotName,
   useUndoMatter,
 } from "./matter-actions"
+import { useActSettle } from "./act-settle"
+import { useRowActs } from "./row-acts"
+import { DismissButton } from "./row-dismiss"
+import { RowStopButton, WhyChip } from "./row-why"
 
 /** A piece of work's glyph leading a row, in px at 100% zoom: as a kind's
  *  icon tile. */
@@ -70,37 +91,16 @@ const KIND_ICON: Record<Exclude<ItemKind, "dispatch">, LucideIcon> = {
   when_mentioned: Ear,
 }
 
-/** codeg's own words for the matters of a message between assistants
- *  (`messages.rs`): its sender's, and its receiver's. */
-const WAITING_ANSWER = /^Waiting for (.+?)'s answer: ([\s\S]*)$/
-const WROTE_TO_YOU = /^(.+?) wrote to you: ([\s\S]*)$/
-
-/** A message's matter written by codeg, in the page's language: what it
- *  says with its sender or receiver named; `null` for words of anyone
- *  else's (an assistant's own summary), shown as written. */
-export function messageMatterWords(
-  summary: string
-): { key: "waitingAnswer" | "wroteToYou"; name: string; text: string } | null {
-  const waiting = WAITING_ANSWER.exec(summary)
-  if (waiting)
-    return { key: "waitingAnswer", name: waiting[1]!, text: waiting[2]! }
-  const wrote = WROTE_TO_YOU.exec(summary)
-  if (wrote) return { key: "wroteToYou", name: wrote[1]!, text: wrote[2]! }
-  return null
-}
-
-/** A matter's title: its summary — codeg's words for a message's matter in
- *  the page's language. */
+/** A matter's title: its summary — a message's, what was written (from
+ *  its line), with who wrote it when it was written to this assistant. */
 function useMatterTitle(): (item: ItemInfo) => string {
   const t = useTranslations("PersonalAgent.items")
   return (item) => {
-    const words =
-      item.kind === "message" ? messageMatterWords(item.summary) : null
+    const words = item.kind === "message" ? messageWords(item) : null
+    if (!words) return item.summary
     // Who it waits on is said on its line: the title is what was written.
-    if (words?.key === "waitingAnswer") return words.text
-    return words
-      ? t(words.key, { name: words.name, text: words.text })
-      : item.summary
+    if (!words.toMe) return words.text
+    return t("wroteToYou", { name: peerName(item), text: words.text })
   }
 }
 
@@ -113,7 +113,19 @@ export interface RowScope {
   opener: Opener
   /** The board task's detail sheet. */
   openTask: ((id: number) => void) | null
+  /** The board's cancel for task `id` (its dialog): [Stop] on a task no
+   *  assistant handed out — of run `runSeq`, the one the row read. */
+  cancelTask: ((id: number, runSeq?: number | null) => void) | null
   dispatches: DispatchInfo[]
+  /** The five groups (`v2`), or an older codeg's four (`legacy`, 11). */
+  mode: "v2" | "legacy"
+  /** What the codeg's list can do (`work_retry`, `pr_merge`, ...). */
+  can: (capability: string) => boolean
+  /** The board's tasks, and what lands one (merge, deliver). */
+  tasks: WorkTask[]
+  taskHandlers: ((task: WorkTask) => TaskActionHandlers) | null
+  /** Whose list it is (`listOf`): what a row acted on leaves (7.4). */
+  list: string
 }
 
 /** A card in an assistant's conversation, shown: the page switched to it,
@@ -123,6 +135,9 @@ function useJumpTo(inDrawer: boolean): (bot: number, rowId: number) => void {
   return (bot, rowId) => {
     const primary = entries?.find((e) => e.id === bot)?.kind === "primary"
     const ui = usePersonalAgentUi.getState()
+    // The drawer closes for it: the way back is offered (7.6), to the
+    // activity it was in.
+    if (inDrawer) markReturn(ui.viewBot)
     ui.setViewBot(primary ? null : bot)
     ui.showConversation()
     ui.setPendingJump({ bot, row: rowId })
@@ -222,7 +237,7 @@ function useDetails({
     links.push(
       <Button
         key="reminder"
-        size="sm"
+        size="xs"
         variant="outline"
         onClick={() => jumpTo(bot, card)}
         data-pa-row-link="reminder"
@@ -238,7 +253,7 @@ function useDetails({
       links.push(
         <Button
           key="check"
-          size="sm"
+          size="xs"
           variant="outline"
           onClick={() => openWork(target)}
           data-pa-row-link="check"
@@ -254,7 +269,7 @@ function useDetails({
     links.push(
       <Button
         key="task"
-        size="sm"
+        size="xs"
         variant="outline"
         onClick={() => open(id)}
         data-pa-row-link="task"
@@ -295,13 +310,7 @@ export function ActivityRowView({
   const onOpenChange = (o: boolean) => setOpen(row.thing, o)
   if (row.routine) {
     return (
-      <RoutineRow
-        r={row.routine}
-        readOnly={scope.readOnly}
-        open={open}
-        onOpenChange={onOpenChange}
-        flash={flash}
-      />
+      <RoutineRow r={row.routine} readOnly={scope.readOnly} flash={flash} />
     )
   }
   return (
@@ -338,9 +347,19 @@ function ThingRow({
     dispatchId != null
       ? (scope.dispatches.find((d) => d.id === dispatchId) ?? null)
       : null
-  const details = useDetails({ row, today, item, dispatch, scope })
-  // Only when it has any: a card with no buttons has no row of them.
-  const actions =
+  const own = useDetails({ row, today, item, dispatch, scope })
+  const folded = useFolded(row, scope)
+  const details =
+    own != null || folded.details != null ? (
+      <div className="flex min-w-0 flex-col gap-3">
+        {own}
+        {folded.details}
+      </div>
+    ) : null
+  // Its own buttons first (6.5), then its matter's — only when it has
+  // any: a card with no buttons has no row of them.
+  const acts = useRowActs(row, scope, dispatch, group)
+  const matterActs =
     item && !scope.readOnly && hasItemActions(item, dispatch) ? (
       <MatterActions
         row={row}
@@ -349,19 +368,42 @@ function ThingRow({
         dispatch={dispatch}
         now={scope.now}
         inDrawer={scope.inDrawer}
+        mode={scope.mode}
+        list={scope.list}
       />
+    ) : null
+  const actions =
+    acts != null || matterActs != null ? (
+      <>
+        {acts}
+        {matterActs}
+      </>
     ) : undefined
+  // A row with more to it unfolds where it is pressed; what it opens — its
+  // session, its task — is the button at its head's end (`finish`).
+  const tf = useTranslations("PersonalAgent.feed")
+  const toggle = details ? () => onOpenChange(!open) : null
+  const toggleLabel = open ? tf("fold") : tf("unfold")
   const unfold = details ? (
     <UnfoldButton open={open} onOpenChange={onOpenChange} />
   ) : null
+  // What waits on the owner can be let go of here, as it stands (its
+  // [Ignore]); nothing else is.
+  const dismiss =
+    group === "needs" ? (
+      <DismissButton row={row} scope={scope} group={group} />
+    ) : null
   const props = {
     open: open && details != null,
     details,
     unfold,
     flash,
     dispatch,
+    dismiss,
+    toggle,
+    toggleLabel,
   }
-  const shell = { ...props, row, scope, actions }
+  const shell = { ...props, row, scope, actions, notes: folded.notes }
   if (today?.kind === "matter_closed")
     return <MatterClosedShell {...shell} today={today} />
   if (today) return <TodayRowShell {...shell} today={today} group={group} />
@@ -383,34 +425,102 @@ function finish(
     unfold,
     flash,
     dispatch,
+    scope,
+    notes,
+    dismiss,
+    toggle,
+    toggleLabel,
   }: {
     row: ActivityRow
     open: boolean
     details: ReactNode
+    /** The › that unfolds it: at its head's end when it opens nothing. */
     unfold: ReactNode
+    /** Unfolds or folds it: what pressing it does, when it has more to it. */
+    toggle: (() => void) | null
+    toggleLabel: string
     flash: boolean
     dispatch: DispatchInfo | null
+    scope: RowScope
+    notes: ReactNode[]
+    dismiss: ReactNode
   }
 ): PanelItemProps {
   const buttons = props.actions != null
+  // The five groups (5.2): only a row under way is stopped, by what it
+  // says stops it — its work, the board's task, its assistant's turn —
+  // after its other buttons, never also on its strip; nothing else has
+  // [Stop] (a task queued to merge is not to be canceled from here).
+  const v2 = scope.mode === "v2"
+  const rowStop = v2 && row.stop != null
+  // [Stop] for any work while it moves — a chat or a session too: after the
+  // row's other buttons; on a task's strip when it has none; on its own
+  // otherwise.
+  const stoppable = !v2 && workStoppable(dispatch, scope.readOnly)
   const strip = dispatch?.task ? (
-    <TaskStrip d={dispatch} compact bot={row.bot_id} stop={!buttons} />
+    <TaskStrip
+      d={dispatch}
+      compact
+      bot={row.bot_id}
+      stop={!buttons && !v2}
+      from="activity"
+    />
   ) : null
-  const actions =
-    buttons && dispatch?.task ? (
-      <>
-        {props.actions}
-        <TaskStopButton d={dispatch} bot={row.bot_id} className="ms-auto" />
-      </>
-    ) : (
-      props.actions
-    )
+  const stop = rowStop ? (
+    <RowStopButton
+      row={row}
+      dispatches={scope.dispatches}
+      readOnly={scope.readOnly}
+      cancelTask={scope.cancelTask}
+      className="ms-auto"
+    />
+  ) : dispatch && stoppable ? (
+    <WorkStopButton
+      d={dispatch}
+      bot={row.bot_id}
+      from="activity"
+      className="ms-auto"
+    />
+  ) : null
+  const actions = buttons ? (
+    <>
+      {props.actions}
+      {stop}
+    </>
+  ) : strip && !v2 ? (
+    props.actions
+  ) : (
+    (stop ?? props.actions)
+  )
+  // Why it is where it is (5.2): its chip, over what its row says of
+  // itself.
+  const chip =
+    scope.mode === "v2" && row.why ? <WhyChip why={row.why} /> : props.chip
+  // More to it: pressed, it unfolds in place, and what it opens — its
+  // session, its task, its card — is the button at its head's end. Nothing
+  // more: pressed, it opens that, as before.
+  const opens = props.onOpen ?? null
+  const head: Partial<PanelItemProps> = toggle
+    ? {
+        onOpen: toggle,
+        expanded: open,
+        openLabel: toggleLabel,
+        unfold: opens ? (
+          <OpenThingButton onOpen={opens} label={props.openLabel} />
+        ) : (
+          (unfold ?? undefined)
+        ),
+      }
+    : { unfold: unfold ?? undefined }
   return {
     ...props,
+    ...head,
+    chip,
     actions,
-    unfold: unfold ?? undefined,
+    notes: notes.length > 0 ? [...(props.notes ?? []), ...notes] : props.notes,
     details: open ? details : undefined,
     extra: strip ?? undefined,
+    dismiss: dismiss ?? undefined,
     className: cn(
       "scroll-mt-12 transition-colors",
       flash && "bg-primary/10",
@@ -429,6 +539,91 @@ interface ShellProps {
   unfold: ReactNode
   flash: boolean
   dispatch: DispatchInfo | null
+  notes: ReactNode[]
+  dismiss: ReactNode
+  toggle: (() => void) | null
+  toggleLabel: string
+}
+
+/** What a row that unfolds where it is pressed opens — its session, its
+ *  task, its card — at its head's end, where its › was. */
+function OpenThingButton({
+  onOpen,
+  label,
+}: {
+  onOpen: () => void
+  label?: string
+}) {
+  const t = useTranslations("PersonalAgent.today")
+  const name = label ?? t("open")
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      className="text-muted-foreground hover:text-foreground"
+      title={name}
+      aria-label={name}
+      onClick={onOpen}
+      data-pa-row-open
+    >
+      <ArrowUpRight aria-hidden className="size-4 rtl:-scale-x-100" />
+    </Button>
+  )
+}
+
+/** The rows of its chain a row stands for (`folded`): a message its sender
+ *  waits on an answer to while the receiver does this work for it — said
+ *  on a line of the work's row ("糯米在等研发工程师回复 · 已等 3 小时"),
+ *  what was written and the message's own buttons where the row unfolds:
+ *  [Not needed] there takes the message back, not the work. */
+function useFolded(
+  row: ActivityRow,
+  scope: RowScope
+): { notes: ReactNode[]; details: ReactNode } {
+  const matterLine = useMatterLine()
+  const matterTitle = useMatterTitle()
+  const subs = (row.folded ?? []).filter(
+    (r): r is ActivityRow & { item: ItemInfo } => r.item != null
+  )
+  if (subs.length === 0) return { notes: [], details: null }
+  const notes = subs.map((sub) => (
+    <span
+      key={sub.key}
+      className="flex min-w-0 items-center gap-1.5"
+      data-pa-row-folded-line={sub.key}
+    >
+      <MessagesSquare aria-hidden className="size-3.5 shrink-0 opacity-70" />
+      <span className="min-w-0 truncate">
+        {matterLine(sub, sub.item, scope.now).meta}
+      </span>
+    </span>
+  ))
+  const details = subs.map((sub) => (
+    <div
+      key={sub.key}
+      className="flex min-w-0 flex-col gap-2 text-xs leading-5 text-muted-foreground"
+      data-pa-row-folded={sub.key}
+    >
+      <p className="line-clamp-4 border-s-2 border-border ps-2 break-words whitespace-pre-line">
+        {matterTitle(sub.item)}
+      </p>
+      {!scope.readOnly && hasItemActions(sub.item, null) ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <MatterActions
+            row={sub}
+            item={sub.item}
+            group={scope.mode === "v2" ? "watch" : "watching"}
+            dispatch={null}
+            now={scope.now}
+            inDrawer={scope.inDrawer}
+            mode={scope.mode}
+            list={scope.list}
+          />
+        </div>
+      ) : null}
+    </div>
+  ))
+  return { notes, details }
 }
 
 /** "Today"'s row of it, the matter's buttons and due line on it — opening,
@@ -497,10 +692,14 @@ function useMatterLine(): (
   const locale = useLocale()
   const nameOf = useRowBotName()
   const waited = useWaited()
+  const waitedFor = useWaitedFor()
   const when = useWhen()
+  const whenIn = useWhenInSentence()
   return (row, item, now) => {
     const name = nameOf(row.bot_id)
     const wait = waited(item.created_at, now)
+    // For "waiting {wait}": a length of time, never "just now".
+    const waitFor = waitedFor(item.created_at, now)
     const plain = (meta: string) => ({ meta, callout: null })
     if (item.kind === "when_mentioned" && item.mention) {
       const m = item.mention
@@ -532,7 +731,7 @@ function useMatterLine(): (
         }
     }
     if (item.due_at && timeAhead(item, now)) {
-      const at = when(item.due_at)
+      const at = whenIn(item.due_at)
       if (item.repeat) {
         const rule = repeatText(tw, item.repeat, now, locale)
         return plain(t("repeats", { name, rule, when: at }))
@@ -555,14 +754,14 @@ function useMatterLine(): (
     if (item.waits_for === "time" && !item.due_at) return plain(t("setAside"))
     switch (item.waits_for) {
       case "agent":
-        return plain(t("following", { name, wait }))
+        return plain(t("following", { name, wait: waitFor }))
       case "external":
         return plain(t("external", { name, wait }))
       default:
         return plain(
           item.kind === "question"
-            ? t("asks", { name, wait })
-            : t("needsYou", { name, wait })
+            ? t("asks", { name, wait: waitFor })
+            : t("needsYou", { name, wait: waitFor })
         )
     }
   }
@@ -653,6 +852,12 @@ function MatterClosedShell({ today, ...p }: ShellProps & { today: TodayRow }) {
   const undoMatter = useUndoMatter()
   const jumpTo = useJumpTo(p.scope.inDrawer)
   const [acting, setActing] = useState(false)
+  // Taken back, [Undo] stays off until the row is read again without that
+  // undo (or goes: the matter is open again).
+  const settle = useActSettle(
+    `today:${today.key}`,
+    String(today.matter_undo ?? "")
+  )
   const bot = today.bot_id
   const name = nameOf(bot)
   const peer = today.peer?.name?.trim() || t("meta.someone")
@@ -662,8 +867,15 @@ function MatterClosedShell({ today, ...p }: ShellProps & { today: TodayRow }) {
   })
   const by = today.closed_by
   const how = today.closed_how
+  const kind = (today.state ?? "reminder") as ItemKind
   const key = ((): string => {
+    // Given up because its work was stopped.
+    if (how === "stopped") return by === "agent" ? "agentStopped" : "stopped"
+    // Work that failed, dropped by the owner: given up on.
+    if (kind === "dispatch" && by === "owner" && how === "dropped")
+      return "givenUp"
     if (by === "owner") {
+      if (how === "skipped") return "skippedLast"
       if (how === "withdrawn") return "withdrawn"
       if (how === "stopped_waiting") return "stoppedWaiting"
       if (how === "dropped") return "dropped"
@@ -687,22 +899,27 @@ function MatterClosedShell({ today, ...p }: ShellProps & { today: TodayRow }) {
         return "ended"
     }
   })()
-  const kind = (today.state ?? "reminder") as ItemKind
   const title =
     kind === "message"
-      ? (messageMatterWords(today.title)?.text ?? today.title)
+      ? (messageWords(today)?.text ?? today.title)
       : today.title
   const undo = today.matter_undo
   const itemId = today.item_id
+  // Taking back a skip says so, as the toast's [Undo] does.
+  const undoneWords = how === "skipped" ? t("toast.undoneSkip") : undefined
   const action =
     !p.scope.readOnly && undo != null && itemId != null ? (
       <Button
-        size="sm"
+        size="xs"
         variant="outline"
-        disabled={acting}
+        disabled={acting || settle.waiting}
         onClick={() => {
           setActing(true)
-          void undoMatter(bot, itemId, undo).finally(() => setActing(false))
+          void undoMatter(bot, itemId, undo, undoneWords)
+            .then((done) => {
+              if (done) settle.waitFor({ differs: String(undo) })
+            })
+            .finally(() => setActing(false))
         }}
         data-pa-today-act="matter-undo"
       >

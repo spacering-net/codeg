@@ -24,6 +24,9 @@
 
 pub mod acceptance;
 pub mod activity;
+pub mod activity_acts;
+pub mod activity_dismiss;
+pub mod activity_facts;
 pub mod activity_view;
 pub mod asks;
 pub mod awake;
@@ -32,6 +35,7 @@ pub mod ladder;
 pub mod overview;
 pub mod retry;
 pub mod spec_text;
+pub mod stop;
 pub mod bots;
 pub mod card_acts;
 pub mod cards;

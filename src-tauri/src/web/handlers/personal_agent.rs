@@ -276,6 +276,107 @@ pub async fn personal_agent_cancel(
     Ok(Json(()))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelTurnParams {
+    #[serde(default)]
+    pub bot_id: Option<i32>,
+    pub batch_id: i32,
+}
+
+pub async fn personal_agent_cancel_turn(
+    Json(params): Json<CancelTurnParams>,
+) -> Result<Json<bool>, AppCommandError> {
+    Ok(Json(
+        pa::personal_agent_cancel_turn_core(params.bot_id, params.batch_id).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkRetryParams {
+    #[serde(default)]
+    pub bot_id: Option<i32>,
+    #[serde(default)]
+    pub dispatch_id: Option<i32>,
+    #[serde(default)]
+    pub task_id: Option<i32>,
+    pub expect_updated_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub expect_task_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn personal_agent_work_retry(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<WorkRetryParams>,
+) -> Result<Json<serde_json::Value>, AppCommandError> {
+    Ok(Json(
+        pa::personal_agent_work_retry_core(
+            &state.db,
+            params.bot_id,
+            params.dispatch_id,
+            params.task_id,
+            params.expect_updated_at,
+            params.expect_task_updated_at,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchHandParams {
+    #[serde(default)]
+    pub bot_id: Option<i32>,
+    pub dispatch_id: i32,
+    pub expect_updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn personal_agent_dispatch_hand(
+    Json(params): Json<DispatchHandParams>,
+) -> Result<Json<()>, AppCommandError> {
+    pa::personal_agent_dispatch_hand_core(
+        params.bot_id,
+        params.dispatch_id,
+        params.expect_updated_at,
+    )
+    .await?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrMergeParams {
+    #[serde(default)]
+    pub bot_id: Option<i32>,
+    pub watch_id: i32,
+    pub head_sha: String,
+}
+
+pub async fn personal_agent_pr_merge(
+    Json(params): Json<PrMergeParams>,
+) -> Result<Json<serde_json::Value>, AppCommandError> {
+    Ok(Json(
+        pa::personal_agent_pr_merge_core(params.bot_id, params.watch_id, params.head_sha).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageNudgeParams {
+    #[serde(default)]
+    pub bot_id: Option<i32>,
+    pub item_id: i32,
+}
+
+pub async fn personal_agent_message_nudge(
+    Json(params): Json<MessageNudgeParams>,
+) -> Result<Json<bool>, AppCommandError> {
+    Ok(Json(
+        pa::personal_agent_message_nudge_core(params.bot_id, params.item_id).await?,
+    ))
+}
+
 pub async fn personal_agent_bots(
     Extension(state): Extension<Arc<AppState>>,
 ) -> Result<Json<Vec<crate::models::personal_agent_roster::RosterEntry>>, AppCommandError> {
@@ -318,6 +419,9 @@ pub struct ItemActParams {
     /// `panel` (the default) or `card`.
     #[serde(default)]
     pub from: Option<String>,
+    /// The matter's `updated_at` as the button read it.
+    #[serde(default)]
+    pub expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub async fn personal_agent_item_act(
@@ -332,6 +436,7 @@ pub async fn personal_agent_item_act(
             params.act,
             params.until,
             params.from,
+            params.expect_updated_at,
         )
         .await?,
     ))
@@ -455,6 +560,19 @@ pub async fn personal_agent_activity(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ActivityDismissParams {
+    pub mark: String,
+}
+
+pub async fn personal_agent_activity_dismiss(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ActivityDismissParams>,
+) -> Result<Json<()>, AppCommandError> {
+    pa::personal_agent_activity_dismiss_core(&state.db, params.mark).await?;
+    Ok(Json(()))
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationPrefsSyncParams {
     pub enabled: bool,
@@ -493,13 +611,28 @@ pub struct DispatchStopParams {
     #[serde(default)]
     pub bot_id: Option<i32>,
     pub dispatch_id: i32,
+    /// What the card read: the dispatch's version, its task's run and
+    /// version.
+    #[serde(default)]
+    pub expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub expect_run_seq: Option<i32>,
+    #[serde(default)]
+    pub expect_task_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub async fn personal_agent_dispatch_stop(
     Json(params): Json<DispatchStopParams>,
-) -> Result<Json<bool>, AppCommandError> {
+) -> Result<Json<crate::personal_agent::stop::StopReply>, AppCommandError> {
     Ok(Json(
-        pa::personal_agent_dispatch_stop_core(params.bot_id, params.dispatch_id).await?,
+        pa::personal_agent_dispatch_stop_core(
+            params.bot_id,
+            params.dispatch_id,
+            params.expect_updated_at,
+            params.expect_run_seq,
+            params.expect_task_updated_at,
+        )
+        .await?,
     ))
 }
 
@@ -868,6 +1001,10 @@ pub struct NoticeActParams {
     /// handed to the assistant).
     #[serde(default)]
     pub text: Option<String>,
+    /// A reminder card's answer from a matter's row: the matter's
+    /// `updated_at` as the row read it.
+    #[serde(default)]
+    pub expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub async fn personal_agent_notice_act(
@@ -879,6 +1016,7 @@ pub async fn personal_agent_notice_act(
             params.notice_id,
             params.action,
             params.text,
+            params.expect_updated_at,
         )
         .await?,
     ))

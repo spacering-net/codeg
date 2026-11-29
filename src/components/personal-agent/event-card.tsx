@@ -15,11 +15,13 @@
  * which round it checked and what it found, with its evidence as the text.
  */
 
+import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDown, ChevronUp, MoreHorizontal, Repeat } from "lucide-react"
 
 import { JsonRenderScope } from "@/components/ai-elements/json-render-pre"
 import { MessageResponse } from "@/components/ai-elements/message"
+import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
 import { Button } from "@/components/ui/button"
@@ -62,8 +64,11 @@ import {
   LadderChip,
   TaskActions,
   TaskStrip,
+  useStoppedWords,
+  useWorkStoppable,
+  WorkStopButton,
 } from "./task-strip"
-import { WorkRow } from "./work-card"
+import { StateIcon, WorkRow } from "./work-card"
 
 type EventItem = Extract<MessageItem, { kind: "event" }>
 
@@ -71,6 +76,15 @@ type EventItem = Extract<MessageItem, { kind: "event" }>
  *  task), by what brought the news: worded in the owner's language. Any
  *  other note is an agent's own error, shown as it came. */
 const OWN_NOTES = new Set(["boot", "lost", "gone"])
+
+/** A result's text was written by work that ran in a folder of its own,
+ *  not the assistant's working directory: only the images it names by an
+ *  absolute path are found. */
+export function ElsewhereImages({ children }: { children: ReactNode }) {
+  return (
+    <MarkdownImageProvider rootPath={null}>{children}</MarkdownImageProvider>
+  )
+}
 
 /** The result, as the message's text, cut at six of its lines until asked
  *  for all. A proposal card shows its prompt the same way. */
@@ -98,14 +112,16 @@ export function CollapsedText({
         )}
       >
         <JsonRenderScope>
-          {/* The result is cut at a length, not at a block: close what the
-              cut left open (a fence, a list) as a stream would. */}
-          <MessageResponse
-            parseIncompleteMarkdown
-            className={cn("text-sm", BUBBLE_MARKDOWN)}
-          >
-            {text}
-          </MessageResponse>
+          <ElsewhereImages>
+            {/* The result is cut at a length, not at a block: close what the
+                cut left open (a fence, a list) as a stream would. */}
+            <MessageResponse
+              parseIncompleteMarkdown
+              className={cn("text-sm", BUBBLE_MARKDOWN)}
+            >
+              {text}
+            </MessageResponse>
+          </ElsewhereImages>
         </JsonRenderScope>
       </div>
       {isOverflowing ? (
@@ -216,10 +232,20 @@ function weeklyDraft(info: DispatchInfo): RoutineDraft {
 
 /** The news's buttons, its card's last band: the task card's, then its
  *  own — none of it when there is no button to show. */
-function EventActions({ strip }: { strip: DispatchInfo }) {
+function EventActions({
+  strip,
+  live,
+}: {
+  strip: DispatchInfo | null
+  /** The work as it is now, on its latest news: [Stop] while it moves. */
+  live: DispatchInfo | null
+}) {
+  const stoppable = useWorkStoppable(live)
+  if (!(strip && hasTaskActions(strip)) && !stoppable) return null
   return (
     <SheetActions data-pa-event-actions>
-      <TaskActions d={strip} />
+      {strip ? <TaskActions d={strip} /> : null}
+      {live && stoppable ? <WorkStopButton d={live} /> : null}
     </SheetActions>
   )
 }
@@ -274,12 +300,14 @@ function WholeText({ text }: { text: string }) {
   return (
     <div data-pa-result className={cn("break-words", MARKDOWN_LIST_ROOM)}>
       <JsonRenderScope>
-        <MessageResponse
-          parseIncompleteMarkdown
-          className={cn("text-sm", BUBBLE_MARKDOWN)}
-        >
-          {text}
-        </MessageResponse>
+        <ElsewhereImages>
+          <MessageResponse
+            parseIncompleteMarkdown
+            className={cn("text-sm", BUBBLE_MARKDOWN)}
+          >
+            {text}
+          </MessageResponse>
+        </ElsewhereImages>
       </JsonRenderScope>
     </div>
   )
@@ -298,6 +326,7 @@ function ResultText({
   text,
   covered,
   whole = false,
+  unfolded = false,
 }: {
   rowId: number
   gist: string | null
@@ -306,10 +335,30 @@ function ResultText({
   text: string | null
   covered: boolean
   whole?: boolean
+  /** A card folded to a line, opened (D8): its whole text shows, and the
+   *  way back is the card's own. */
+  unfolded?: boolean
 }) {
   const t = useTranslations("PersonalAgent.event")
   const asked = usePersonalAgentUi((s) => s.openResults[rowId] === true)
   const setOpen = usePersonalAgentUi((s) => s.setResultOpen)
+  if (unfolded) {
+    if (!note && !(text ?? gist)) return null
+    return (
+      <SheetPart className="flex flex-col gap-1.5" data-pa-result-text>
+        {note ? (
+          <p className="text-xs break-words text-muted-foreground">{note}</p>
+        ) : null}
+        {text ? (
+          <WholeText text={text} />
+        ) : gist ? (
+          <p className="text-sm leading-5 break-words text-foreground">
+            {gist}
+          </p>
+        ) : null}
+      </SheetPart>
+    )
+  }
   const leads = whole && !covered
   const open = asked || leads
   const folded = covered && !open
@@ -360,7 +409,7 @@ function ResultText({
 export function EventCard({ item }: { item: EventItem }) {
   const t = useTranslations("PersonalAgent")
   const { dispatchById, botId } = usePersonalAgent()
-  const { readOnly, jumpTo } = usePageScope()
+  const { readOnly, jumpTo, agentName } = usePageScope()
   const otherAssistant = useOtherAssistant()
   const openWork = useOpenWork()
   const meta = useWorkMeta()
@@ -377,10 +426,13 @@ export function EventCard({ item }: { item: EventItem }) {
   const excerpt = str(data, "excerpt")
   const cause = str(data, "cause")
   const rawNote = str(data, "note")
+  const stoppedWords = useStoppedWords()
   const note =
-    rawNote && cause && OWN_NOTES.has(cause)
-      ? t(`event.note.${cause}` as "event.note.boot")
-      : rawNote
+    cause === "stopped"
+      ? stoppedWords(str(data, "stopped_by"), str(data, "reason"), agentName)
+      : rawNote && cause && OWN_NOTES.has(cause)
+        ? t(`event.note.${cause}` as "event.note.boot")
+        : rawNote
   const title = info?.title ?? str(data, "title") ?? row.body
   const retry = useRetryLine()(data?.auto_retry)
   // Taken over by new work (B1): who, and a way to it.
@@ -417,11 +469,77 @@ export function EventCard({ item }: { item: EventItem }) {
       : null
   // Its acceptance, folded into it as its head (A4).
   const acceptance = item.acceptance
-  // The pill of its work, which the reply that handed it out and reported
-  // this news no longer draws: what done looks like, said here.
-  const doneWhen = item.pill
-    ? (info?.done_when ?? str(item.pill.data, "done_when"))
+  // The pills of its work that made way for it (P6.3 5): what done looks
+  // like, as the work's own pill said it (not a follow-up's).
+  const origin = item.pills.find((p) => p.data?.followup !== true) ?? null
+  const doneWhen = origin
+    ? (info?.done_when ?? str(origin.data, "done_when"))
     : null
+  // Folded to a line (D8): news a reply reported, of work in a chat or a
+  // session — not a board task's, a check's, a work's head with its
+  // acceptance, nor an automatic retry that failed since (why is said on
+  // it alone); and every stop. Opened, the whole card; closed, the line.
+  const autoRetry = data?.auto_retry
+  const retryFailed =
+    autoRetry != null &&
+    typeof autoRetry === "object" &&
+    (autoRetry as { state?: unknown }).state === "failed"
+  const stopped = cause === "stopped"
+  const foldable =
+    checkFor == null &&
+    acceptance == null &&
+    (stopped || (item.covered && mode !== "task" && !retryFailed))
+  const unfolded = usePersonalAgentUi((s) => s.openResults[row.id] === true)
+  const setUnfolded = usePersonalAgentUi((s) => s.setResultOpen)
+  const folded = foldable && !unfolded
+  const actions = {
+    rowId: row.id,
+    text:
+      [str(data, "title"), excerpt].filter(Boolean).join("\n\n") || row.body,
+    at: row.created_at,
+  }
+  if (folded) {
+    return (
+      <MessageRow
+        rowId={row.id}
+        side="start"
+        gap={item.gap}
+        tail={item.tail}
+        roomy
+        actions={actions}
+        aside={unread ? <UnreadMark /> : null}
+      >
+        <CardMessage data-pa-event-card data-pa-event-line>
+          <div className="flex min-w-0 items-center gap-1 px-3 py-1.5">
+            <button
+              type="button"
+              aria-expanded={false}
+              data-pa-event-unfold
+              onClick={() => setUnfolded(row.id, true)}
+              className="flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <StateIcon state={state} />
+              <span className="min-w-0 truncate font-medium text-foreground">
+                {title}
+              </span>
+              <span className="min-w-0 shrink-[2] truncate text-xs text-muted-foreground">
+                {stopped && note
+                  ? note
+                  : state
+                    ? t(`state.${state}` as "state.completed")
+                    : null}
+              </span>
+              <ChevronDown
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+            </button>
+            {weekly ? <WorkMenu info={weekly} botId={botId} /> : null}
+          </div>
+        </CardMessage>
+      </MessageRow>
+    )
+  }
   const facts =
     !!doneWhen?.trim() ||
     strip != null ||
@@ -437,13 +555,7 @@ export function EventCard({ item }: { item: EventItem }) {
       gap={item.gap}
       tail={item.tail}
       roomy
-      actions={{
-        rowId: row.id,
-        text:
-          [str(data, "title"), excerpt].filter(Boolean).join("\n\n") ||
-          row.body,
-        at: row.created_at,
-      }}
+      actions={actions}
       aside={unread ? <UnreadMark /> : null}
     >
       {/* The work and its news one card, no bubble round it: the work its
@@ -467,7 +579,27 @@ export function EventCard({ item }: { item: EventItem }) {
           ]
             .filter(Boolean)
             .join(" · ")}
-          menu={weekly ? <WorkMenu info={weekly} botId={botId} /> : null}
+          menu={
+            weekly || foldable ? (
+              <>
+                {weekly ? <WorkMenu info={weekly} botId={botId} /> : null}
+                {foldable ? (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    aria-label={t("event.fold")}
+                    title={t("event.fold")}
+                    aria-expanded
+                    data-pa-event-fold
+                    onClick={() => setUnfolded(row.id, false)}
+                  >
+                    <ChevronUp aria-hidden className="size-4" />
+                  </Button>
+                ) : null}
+              </>
+            ) : null
+          }
           source={
             row.reply_to != null && !item.quotesPrevious
               ? {
@@ -549,11 +681,14 @@ export function EventCard({ item }: { item: EventItem }) {
           // the work its earlier card said, and the owner merged it.
           covered={item.covered || newsLadder === "merged"}
           whole={checkFor != null}
+          unfolded={foldable}
         />
-        {/* The task card's buttons. */}
-        {strip && hasTaskActions(strip, readOnly) ? (
-          <EventActions strip={strip} />
-        ) : null}
+        {/* The task card's buttons, and [Stop] for the work while it moves
+            — on its latest news only. */}
+        <EventActions
+          strip={strip}
+          live={item.latest ? (info ?? null) : null}
+        />
       </CardMessage>
     </MessageRow>
   )

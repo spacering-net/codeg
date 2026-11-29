@@ -661,8 +661,14 @@ fn teardown_blocker(
     // Claude Code's Remote Control runs in the agent CLI: the user handed the
     // session to claude.ai/code or a phone, and disconnecting would end it
     // there. It stays until they turn it off or close the connection
-    // themselves.
-    if state.remote_control.is_some() {
+    // themselves. Not Remote Control that started with the session on its
+    // own (`RemoteControlInfo::at_startup`): nobody handed that one over, and
+    // with the setting on every Claude session would stay up for good.
+    if state
+        .remote_control
+        .as_ref()
+        .is_some_and(|remote_control| !remote_control.at_startup)
+    {
         return Some(ConnectionBusy::RemoteControl);
     }
     // A codeg delegation still running. It outlives the turn that started it,
@@ -806,6 +812,34 @@ impl ConnectionManager {
 
     fn delegation_snapshot(&self) -> Option<crate::acp::connection::DelegationInjection> {
         self.delegation_injection.get().cloned()
+    }
+
+    /// [`Self::cancel`] for an explicit stop of the work a connection does:
+    /// stops its turn AND every delegated child it runs, the connection itself
+    /// staying up. A plain turn cancel leaves the children running (they are
+    /// background work — see `DelegationBroker::detach_parent_turn`); a
+    /// disconnect cascades by itself.
+    ///
+    /// Queues [`ConnectionCommand::StopWork`], whose handler in the connection
+    /// loop cascades when it runs — reaching a child the stopped turn started
+    /// while the stop waited in the queue — and cancels the children running
+    /// now right away as well (a loop held up on the agent may not read the
+    /// stop for a while).
+    ///
+    /// The right-away sweep goes BEFORE the stop is queued: once queued, the
+    /// loop can handle it, finish the turn and take the next prompt while
+    /// `send_cancel` still awaits the row update — a sweep after it, keyed by
+    /// the connection alone, would then stop that next turn's children.
+    pub async fn cancel_with_delegated_children(
+        &self,
+        db: &DatabaseConnection,
+        conn_id: &str,
+    ) -> Result<(), AcpError> {
+        if let Some(injection) = self.delegation_injection.get() {
+            injection.broker.cancel_children_of_parent(conn_id).await;
+        }
+        self.send_cancel(db, conn_id, ConnectionCommand::StopWork)
+            .await
     }
 
     /// Returns the shared terminal-shell setting consumed by ACP terminal
@@ -2827,6 +2861,19 @@ impl ConnectionManager {
     }
 
     pub async fn cancel(&self, db: &DatabaseConnection, conn_id: &str) -> Result<(), AcpError> {
+        self.send_cancel(db, conn_id, ConnectionCommand::Cancel)
+            .await
+    }
+
+    /// Queue `command` — [`ConnectionCommand::Cancel`] or
+    /// [`ConnectionCommand::StopWork`] — and settle the row the way a cancel
+    /// does.
+    async fn send_cancel(
+        &self,
+        db: &DatabaseConnection,
+        conn_id: &str,
+        command: ConnectionCommand,
+    ) -> Result<(), AcpError> {
         let (cmd_tx, state_arc, emitter) = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -2839,7 +2886,7 @@ impl ConnectionManager {
             )
         };
         cmd_tx
-            .send(ConnectionCommand::Cancel)
+            .send(command)
             .await
             .map_err(|_| AcpError::ProcessExited)?;
 
@@ -4402,6 +4449,23 @@ impl ConnectionManager {
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
     ) -> Result<FeedbackItem, AcpError> {
+        self.submit_feedback_for_turn(conn_id, text, blocks, None).await
+    }
+
+    /// [`Self::submit_feedback`] aimed at one turn: `expect_turns_completed`
+    /// is `SessionState.turns_completed` as the caller saw it while that
+    /// turn ran. Should another turn be running by the time the note goes
+    /// out — the one aimed at ended and the next began — it is answered
+    /// [`AcpError::NoActiveTurn`], the caller's reroute, at admission and
+    /// again where the connection takes the steer. Native channel only: the
+    /// pull path's note waits for whatever turn pulls it.
+    pub async fn submit_feedback_for_turn(
+        &self,
+        conn_id: &str,
+        text: String,
+        blocks: Option<Vec<PromptInputBlock>>,
+        expect_turns_completed: Option<u64>,
+    ) -> Result<FeedbackItem, AcpError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(AcpError::InvalidFeedback("empty note".into()));
@@ -4441,9 +4505,18 @@ impl ConnectionManager {
         }
 
         if native {
-            return Self::submit_feedback_native(conn_id, state, cmd_tx, emitter, text, blocks, None)
-                .await
-                .map(|(item, _)| item);
+            return Self::submit_feedback_native(
+                conn_id,
+                state,
+                cmd_tx,
+                emitter,
+                text,
+                blocks,
+                None,
+                expect_turns_completed,
+            )
+            .await
+            .map(|(item, _)| item);
         }
 
         // The pull tool delivers plain text (`PendingFeedback`), so a draft
@@ -4550,6 +4623,7 @@ impl ConnectionManager {
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
         message_delivery: Option<super::session_messages::SessionMessageDelivery>,
+        expect_turns_completed: Option<u64>,
     ) -> Result<(FeedbackItem, SteerOutcome), AcpError> {
         // Cheap pre-flight, NOT the authoritative check (that's the loop's
         // idle arm replying `NoActiveTurn`): skip the round-trip when no turn
@@ -4568,6 +4642,10 @@ impl ConnectionManager {
             if s.pending_permission.is_some()
                 && crate::acp::registry::steering_waits_out_open_permission(s.agent_type)
             {
+                return Err(AcpError::NoActiveTurn);
+            }
+            // Not the turn the caller aimed at: it ended meanwhile.
+            if expect_turns_completed.is_some_and(|e| e != s.turns_completed) {
                 return Err(AcpError::NoActiveTurn);
             }
             s.turns_completed
@@ -4661,6 +4739,7 @@ impl ConnectionManager {
                     .send(ConnectionCommand::Steer {
                         blocks: wire_blocks,
                         message_delivery,
+                        expect_turns_completed,
                         reply: reply_tx,
                     })
                     .await
@@ -10087,6 +10166,7 @@ mod tests {
                 .apply_event(&crate::acp::types::AcpEvent::RemoteControl {
                     remote_control: Some(crate::acp::types::RemoteControlInfo {
                         session_url: Some("https://claude.ai/code/session_01".into()),
+                        at_startup: false,
                     }),
                 });
         }
@@ -10113,6 +10193,39 @@ mod tests {
         backdate_last_activity(&mgr, "remote", 600).await;
         let n = mgr.sweep_idle(Duration::from_secs(300)).await;
         assert_eq!(n, 1, "Remote Control off no longer exempts the sweep");
+    }
+
+    /// Remote Control that started with the session on its own
+    /// (claude-agent-acp 0.113.0, `remoteControlAtStartup` or a rollout) was
+    /// not handed over by the user, so it does not keep the connection up.
+    #[tokio::test]
+    async fn sweep_idle_reaps_remote_control_started_with_the_session() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(
+            &mgr,
+            "startup",
+            AgentType::ClaudeCode,
+            None,
+            EventEmitter::Noop,
+        )
+        .await;
+        {
+            let state = mgr.get_state("startup").await.unwrap();
+            let mut state = state.write().await;
+            state.apply_event(&crate::acp::types::AcpEvent::RemoteControl {
+                remote_control: Some(crate::acp::types::RemoteControlInfo {
+                    session_url: Some("https://claude.ai/code/session_01".into()),
+                    at_startup: true,
+                }),
+            });
+            assert!(
+                teardown_blocker(&state, chrono::Utc::now(), |_| false).is_none(),
+                "nor does it block a move"
+            );
+        }
+        backdate_last_activity(&mgr, "startup", 600).await;
+        let n = mgr.sweep_idle(Duration::from_secs(300)).await;
+        assert_eq!(n, 1, "Remote Control started with the session is swept");
     }
 
     /// An async delegation outlives the turn that started it, so its parent
@@ -11754,6 +11867,42 @@ mod tests {
                 _ => panic!("expected a Steer command"),
             }
         })
+    }
+
+    /// A steer aimed at a turn that is over by the time it is admitted —
+    /// the next is running — is refused before anything goes to the loop,
+    /// and carries the turn it is aimed at to the loop when admitted.
+    #[tokio::test]
+    async fn a_steer_for_a_turn_that_ended_is_refused_at_admission() {
+        let mgr = ConnectionManager::new();
+        let mut rx = mgr
+            .insert_test_connection_live("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        mark_native_steering_ready(&mgr, "c1").await;
+        mgr.get_state("c1").await.unwrap().write().await.turns_completed = 4;
+        let err = mgr
+            .submit_feedback_for_turn("c1", "for the turn before".into(), None, Some(3))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AcpError::NoActiveTurn));
+        assert!(rx.try_recv().is_err(), "nothing went to the loop");
+        let taken = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(ConnectionCommand::Steer {
+                    expect_turns_completed,
+                    reply,
+                    ..
+                }) => {
+                    let _ = reply.send(Ok(SteerOutcome::Injected));
+                    expect_turns_completed
+                }
+                _ => panic!("expected a Steer command"),
+            }
+        });
+        mgr.submit_feedback_for_turn("c1", "for this turn".into(), None, Some(4))
+            .await
+            .unwrap();
+        assert_eq!(taken.await.unwrap(), Some(4), "the loop checks it again");
     }
 
     /// [`answer_steer`] for a test that submits more than once: answers `n`

@@ -78,12 +78,13 @@ import {
 } from "@/components/ui/dialog"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useChatMotion, useReducedMotion } from "@/hooks/use-chat-motion"
+import { readGroups, waitingKeys } from "@/lib/activity-groups"
 import { toErrorMessage } from "@/lib/app-error"
 import type { TimelineRow } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useActivity } from "@/stores/personal-agent-activity-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
-import { EventCard } from "./event-card"
+import { ElsewhereImages, EventCard } from "./event-card"
 import { ExchangeRow } from "./exchange-row"
 import { MirrorCard } from "./mirror-card"
 import { NoticeCard } from "./notice-card"
@@ -98,10 +99,16 @@ import {
   type ListRow as ItemRow,
   type MessageItem,
 } from "./message-items"
-import { MessageEnterContext, useEnterClass } from "./message-row"
+import {
+  JumpRowContext,
+  MessageEnterContext,
+  useEnterClass,
+} from "./message-row"
 import { OwnerBubble } from "./owner-bubble"
+import { PaReplyScope } from "./pa-card-scope"
 import { useQuoteAuthor, useQuotedRow } from "./quote-bar"
 import { ReplyBubble, SaidBubble } from "./reply-bubble"
+import { conclusionOf, turnTexts } from "./turn-texts"
 import {
   afterScroll,
   farFromBottom,
@@ -289,6 +296,10 @@ function TimeLine({ at }: { at: string }) {
 function rowIdOf(item: MessageItem): number | null {
   if (item.kind === "time") return null
   if (item.kind === "reply") return item.anchor.id
+  // A run of rule cards stands at its newest: one more that joins it came
+  // in.
+  if (item.kind === "notice" && item.rules)
+    return item.rules[item.rules.length - 1].id
   return item.row.id
 }
 
@@ -599,20 +610,69 @@ function PreviewBody({ rowId }: { rowId: number }) {
         <p className="text-sm text-muted-foreground">{t("unavailable")}</p>
       ) : (
         <ScrollArea className="max-h-[60vh] text-sm">
-          <JsonRenderScope>
-            <MessageResponse
-              className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}
-            >
-              {row.kind === "result"
-                ? [str(row.data, "title"), str(row.data, "excerpt") ?? row.body]
-                    .filter(Boolean)
-                    .join("\n\n")
-                : row.body || t("noText")}
-            </MessageResponse>
-          </JsonRenderScope>
+          {row.kind === "reply" ? (
+            <PreviewTurn row={row} />
+          ) : (
+            <JsonRenderScope>
+              {row.kind === "result" ? (
+                <ElsewhereImages>
+                  <MessageResponse
+                    className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}
+                  >
+                    {[
+                      str(row.data, "title"),
+                      str(row.data, "excerpt") ?? row.body,
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n")}
+                  </MessageResponse>
+                </ElsewhereImages>
+              ) : (
+                <MessageResponse
+                  className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}
+                >
+                  {row.body || t("noText")}
+                </MessageResponse>
+              )}
+            </JsonRenderScope>
+          )}
         </ScrollArea>
       )}
     </>
+  )
+}
+
+/** A reply far back, whole: every run its turn said (as the list draws
+ *  them, `turnTexts` — a row from before runs were kept, its body alone:
+ *  its lines are not read here), what it said on the way drawn only. */
+function PreviewTurn({ row }: { row: TimelineRow }) {
+  const t = useTranslations("PersonalAgent.quote")
+  const texts = turnTexts(row, undefined, [])
+  const conclusion = conclusionOf(row)
+  if (texts.length === 0) {
+    return <p className="text-muted-foreground">{t("noText")}</p>
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {texts.map((run) => {
+        const text = (
+          <MessageResponse className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}>
+            {run.text}
+          </MessageResponse>
+        )
+        return (
+          <div key={run.n} data-pa-run={run.n}>
+            {run.n === conclusion ? (
+              <JsonRenderScope>{text}</JsonRenderScope>
+            ) : (
+              <PaReplyScope row={row} running={false} readOnly>
+                {text}
+              </PaReplyScope>
+            )}
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -700,12 +760,37 @@ export function MessageList({
   const t = useTranslations("PersonalAgent.timeline")
   const tp = useTranslations("PersonalAgent.pills")
   const scope = usePageScope()
-  const { botId, rows, hasOlder, loadOlder, loadSince, snapshot } =
-    usePersonalAgent()
+  const {
+    botId,
+    rows,
+    hasOlder,
+    loadOlder,
+    loadSince,
+    snapshot,
+    dispatchById,
+  } = usePersonalAgent()
   const reduced = useReducedMotion()
   // A glide down when the chat view moves (as a conversation's does).
   const motion = useChatMotion()
-  const items = useMemo(() => buildMessageItems(rows), [rows])
+  // The work queued or running now: its newest pill stays (P6.3 5) — the
+  // items built again only when that set changes, not on every read.
+  const liveKey = useMemo(
+    () =>
+      [...dispatchById.values()]
+        .filter((d) => d.state === "queued" || d.state === "running")
+        .map((d) => d.id)
+        .sort((a, b) => a - b)
+        .join(","),
+    [dispatchById]
+  )
+  const liveWork = useMemo(
+    () => new Set(liveKey ? liveKey.split(",").map(Number) : []),
+    [liveKey]
+  )
+  const items = useMemo(
+    () => buildMessageItems(rows, liveWork),
+    [rows, liveWork]
+  )
   const rowsById = scope.rowsById
 
   // The OverlayScrollbars viewport: it initializes a few frames after
@@ -1038,6 +1123,9 @@ export function MessageList({
   const enters = (item: MessageItem) => {
     const id = rowIdOf(item)
     return (
+      // A part of a turn was there already, in its reply's bubble, when
+      // the line that cut it off came: it does not rise.
+      item.kind !== "said" &&
       enterFrom != null &&
       enterFrom.bot === botId &&
       !enterFrom.keys.has(item.key) &&
@@ -1083,8 +1171,10 @@ export function MessageList({
   // "today"'s, from the same read as the list — and opens the activity at
   // the first of it (10.7, C6); elsewhere, or with none, the cards here,
   // scrolled to.
+  // What waits on the owner, no suggestion counted (R5).
+  const groupsRead = activity ? readGroups(activity) : null
   const pill = attentionPill(
-    botId == null ? (activity?.pill.count ?? 0) : 0,
+    botId == null ? (groupsRead?.pill.count ?? 0) : 0,
     waits.length
   )
   const showWaiting = usePersonalAgentUi((s) => s.showWaiting)
@@ -1092,7 +1182,7 @@ export function MessageList({
   const conversation = botId == null ? "primary" : String(botId)
   const pillKeys = attentionKeys(
     pill,
-    (activity?.needs ?? []).map((r) => r.key),
+    activity ? waitingKeys(activity) : [],
     waits
   )
   const dismissed = usePersonalAgentUi(
@@ -1280,6 +1370,9 @@ export function MessageList({
   // ── jumps ───────────────────────────────────────────────────────────────
   // A jump asked for before the list is drawn: made once it is.
   const queuedJump = useRef<number | null>(null)
+  // The row the latest jump went to, for a card that draws it folded away
+  // to unfold (`JumpRowContext`).
+  const [jumpRow, setJumpRow] = useState<{ id: number } | null>(null)
   const scrollToRow = useCallback(
     (id: number): boolean => {
       // Held, but not drawn while only the newest rows are: once the rest
@@ -1318,6 +1411,7 @@ export function MessageList({
         until: Infinity,
       }
       jumpHold.current = held
+      setJumpRow({ id })
       let frames = 0
       const look = () => {
         if (jumpHold.current !== held) return
@@ -1407,7 +1501,7 @@ export function MessageList({
           className="top-2"
           onClick={() => {
             if (pill?.today) {
-              showWaiting(activity?.pill.first ?? null)
+              showWaiting(groupsRead?.pill.first ?? null)
               return
             }
             const first = waits[0]
@@ -1533,21 +1627,23 @@ export function MessageList({
               </div>
             ) : null}
             {scrollReady && drawn.length > 0 ? (
-              <Virtualizer
-                // Each assistant's list measured afresh.
-                key={String(botId)}
-                ref={listRef}
-                as={ListContainer}
-                scrollRef={scrollRef}
-                bufferSize={BUFFER_PX}
-                startMargin={olderHeight}
-                shift={shift}
-                keepMounted={keepMounted}
-                onScroll={updateKept}
-                data={drawn}
-              >
-                {renderRow}
-              </Virtualizer>
+              <JumpRowContext.Provider value={jumpRow}>
+                <Virtualizer
+                  // Each assistant's list measured afresh.
+                  key={String(botId)}
+                  ref={listRef}
+                  as={ListContainer}
+                  scrollRef={scrollRef}
+                  bufferSize={BUFFER_PX}
+                  startMargin={olderHeight}
+                  shift={shift}
+                  keepMounted={keepMounted}
+                  onScroll={updateKept}
+                  data={drawn}
+                >
+                  {renderRow}
+                </Virtualizer>
+              </JumpRowContext.Provider>
             ) : null}
             {items.length === 0 ? (
               <p className="py-16 text-center text-sm text-muted-foreground">

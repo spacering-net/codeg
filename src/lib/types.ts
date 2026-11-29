@@ -2171,10 +2171,20 @@ export type ReplyStep =
       awaiting?: boolean
     }
 
-/** The reply in flight, as a snapshot carries it. */
+/** One text run of a reply's turn: its step's ordinal, and what it says. */
+export interface ReplyText {
+  n: number
+  text: string
+}
+
+/** The reply in flight, as a snapshot carries it: the step it is on, every
+ *  text run so far (the one being written last), and the version of that
+ *  copy — a later copy of the same reply has a greater one. */
 export interface LiveReply {
   row_id: number
   current: ReplyStep | null
+  texts: ReplyText[]
+  ver: number
 }
 
 export interface SegmentInfo {
@@ -2318,6 +2328,9 @@ export interface DispatchInfo {
   check_round?: number | null
   /** The routine whose run handed it out (6.9). */
   routine_id?: number | null
+  /** Stopped: who stopped it, and the assistant's reason. */
+  stopped_by?: StoppedBy
+  stop_reason?: string
 }
 
 /** Where a round of acceptance stands (7.5). */
@@ -2733,6 +2746,9 @@ export interface PrFacts {
 export interface TaskFacts {
   task_id: number
   status: WorkTaskStatus
+  /** Its run and version, as a card's [Stop] read them. */
+  run_seq: number
+  updated_at: string
   /** The project it belongs to. */
   folder_id: number
   branch: string | null
@@ -2827,6 +2843,33 @@ export interface ItemInfo {
   answer_state?: "linked" | "interrupted" | null
   /** A message's: the assistant it waits on. */
   peer?: ItemPeer | null
+  /** A message's: what was written, from its line (not codeg's summary of
+   *  it), and which way it went. Absent for an older read: show `summary`. */
+  written?: string
+  direction?: "in" | "out"
+}
+
+/** Who stopped a piece of work: the owner on its card or in the
+ *  conversation, in its own session, on the board; or its assistant. */
+export type StoppedBy =
+  | "owner"
+  | "owner_in_session"
+  | "owner_on_board"
+  | "agent"
+
+/** What a [Stop] came to. */
+export interface StopReply {
+  outcome:
+    | "stopped"
+    | "already_stopped"
+    | "past_stopping"
+    | "board_refused"
+    | "changed"
+  by?: StoppedBy
+  reason?: string
+  state?: DispatchState
+  /** The dispatch as the stop wrote it. */
+  updated_at?: string
 }
 
 /** Who settled a matter. */
@@ -2835,6 +2878,8 @@ export type ItemClosedBy = "owner" | "agent" | "codeg"
 /** How a matter was settled. */
 export type ItemClosedHow =
   | "done"
+  | "skipped"
+  | "stopped"
   | "dropped"
   | "withdrawn"
   | "stopped_waiting"
@@ -3033,6 +3078,11 @@ export interface PersonalAgentPrefs {
   outsider_comments: "auto" | "ask"
   /** Rounds codeg starts by itself to fix one pull request; 0 is never. */
   ci_rounds: number
+  /** Hours a watched pull request's checks may run with no result before
+   *  it is the owner's (1–48, 6.6). */
+  pr_checks_wait_hours: number
+  /** Days it may wait for its review before it is (1–14). */
+  pr_review_wait_days: number
   /** The owner's time zone: `system` (follow the system's) or an IANA
    *  name (1.12). */
   time_zone: string
@@ -3281,6 +3331,9 @@ export type TodayRowKind =
   | "pr_ready"
   | "pr"
   | "pr_merged"
+  // One codeg gave up reading today (not found, read after read): the
+  // activity's done today alone (6.6).
+  | "pr_gone"
   // A routine (6.9): one that runs later today, a run under way, a report.
   | "routine"
   | "routine_run"
@@ -3341,6 +3394,10 @@ export interface TodayRow {
   /** ... what takes the owner's act on the panel back
    *  (`personalAgentItemUndo`), while it still can be. */
   matter_undo?: number | null
+  /** ... a message's: what was written, from its line, and which way it
+   *  went. */
+  written?: string
+  direction?: "in" | "out"
 }
 
 /** "Today": every assistant's, in four groups. */
@@ -3378,10 +3435,155 @@ export interface ActivityRow {
   card_row_id: number | null
   /** Its reminder card while it is open: what [Hand to ...] answers. */
   card_notice_id?: number | null
+  /** ... handed to its assistant: what [Hand it again] answers. */
+  hand_notice_id?: number
+  /** Rows of the same chain it stands for: a message its sender waits on
+   *  an answer to while the receiver does this work for it. */
+  folded?: ActivityRow[]
+  /** Why it is in its group: what it waits on (5.2). */
+  why?: RowWhy
+  /** Under way: what [Stop] stops (every row under way has one). */
+  stop?: RowStop
+  /** The card it is, as its buttons answer it. */
+  notice?: RowNotice
+  /** The watched pull request it is of. */
+  pr?: RowPr
+  /** The routine run that handed out its work. */
+  run?: RunRef
+  /** A board task's row: the task as it read it — what an act on it from
+   *  the row holds to. */
+  task?: RowTask
+  /** What it asks the owner, answered on the row (7.5). */
+  ask?: RowAsk
+  /** A row waiting on the owner: what [Ignore] sends back — the row as it
+   *  stands. Ignored, it is out of every list until it moves on. */
+  dismiss?: string
+}
+
+/** Whose commands answer a row's ask: the assistant's own request
+ *  (`personalAgent*`), a session's (`acp*` on its connection), an
+ *  executor's forwarded to the owner (`personalAgentAskAnswer`). */
+export type AskVia = "assistant" | "session" | "ask"
+
+/** What a row waiting on the owner asks, as it is answered there (7.5). */
+export type RowAsk =
+  | {
+      kind: "permission"
+      via: AskVia
+      connection_id?: string
+      request_id: string
+      tool_call: unknown
+      options: PermissionOptionInfo[]
+      queued?: number
+    }
+  | {
+      kind: "question"
+      via: AskVia
+      connection_id?: string
+      ask_id?: number
+      question_id: string
+      questions: QuestionSpec[] | null
+    }
+  | {
+      kind: "plan"
+      via: AskVia
+      connection_id?: string
+      ask_id?: number
+      approval_id: string
+      plan: string
+    }
+  | {
+      kind: "choice"
+      notice_id: number
+      options: { key: string; label: string }[]
+    }
+
+/** A board task as a row read it. */
+export interface RowTask {
+  id: number
+  run_seq: number
+  updated_at: string
+  /** The assistant's work it is of; null, the owner's own. */
+  dispatch_id: number | null
+}
+
+/** Why a row is in its group, for its chip (5.2). */
+export type RowWhy =
+  | { kind: "no_reply"; peer: number }
+  | { kind: "unfinished" }
+  | { kind: "nobody_fixing"; cause: "checks" | "conflict" }
+  | { kind: "fix_pending" }
+  | { kind: "fixing" }
+  | { kind: "platform_blocked" }
+  | { kind: "merge_queued" }
+  | { kind: "merging" }
+  | { kind: "check_preparing" }
+  | { kind: "check_settling" }
+  | { kind: "queued"; bot: number }
+  | { kind: "redelivering"; bot: number }
+  | { kind: "in_turn"; bot: number }
+  | { kind: "looking"; bot: number }
+  | { kind: "no_trigger" }
+  | { kind: "failed" }
+  /** A watched pull request codeg cannot read (6.6): `auth`, `no_account`,
+   *  `config`, `network`, `api`, `timeout`. */
+  | { kind: "read_failed"; error: string }
+  | { kind: "checks_slow"; hours: number }
+  | { kind: "review_pending" }
+  | { kind: "review_slow"; days: number }
+
+/** What [Stop] on a row under way stops. */
+export type RowStop =
+  | { kind: "dispatch"; id: number }
+  | { kind: "task"; id: number; run_seq?: number | null }
+  | { kind: "turn"; bot: number; batch: number }
+
+export interface RowNotice {
+  id: number
+  kind: string
+  phase?: string
+  /** An acceptance's: it says what sending the work back would. */
+  has_message?: boolean
+}
+
+export interface RowPr {
+  watch_id: number
+  number: number
+  provider: string
+  url?: string
+  head_sha?: string
+  is_mr: boolean
+}
+
+export interface RunRef {
+  run_id: number
+  routine_id: number
+  title: string
+}
+
+/** The activity's five groups (5.1), by whose turn it is. */
+export interface ActivityGroups {
+  /** The owner's: nobody else moves it on. */
+  needs: ActivityRow[]
+  /** The assistants' suggestions: one line, not counted. */
+  suggestions: ActivityRow[]
+  /** An agent's, at it now: each with what stops it. */
+  running: ActivityRow[]
+  /** Something outside's: codeg goes on with it on its own. */
+  watch: ActivityRow[]
+  next: ActivityRow[]
+  done: ActivityRow[]
+  /** `needs` counted: no suggestion among it. */
+  waiting: number
+  pill: { count: number; first: string | null }
 }
 
 /** The activity tab's one list (C1). */
 export interface PersonalAgentActivity {
+  /** The five groups; an older codeg sends the four below alone. */
+  groups?: ActivityGroups
+  /** What this codeg's list can do (`groups_v2`, ...). */
+  capabilities?: string[]
   needs: ActivityRow[]
   watching: ActivityRow[]
   next: ActivityRow[]
@@ -4165,7 +4367,14 @@ export interface PersonalAgentStats {
  *  it is about (0: the primary, before it is set up). */
 export type PersonalAgentChange = { bot_id?: number } & (
   | { kind: "timeline"; rows: TimelineRow[] }
-  | { kind: "reply"; row_id: number; current: ReplyStep | null }
+  | {
+      kind: "reply"
+      row_id: number
+      current: ReplyStep | null
+      /** Every text run so far, whole (not what changed). */
+      texts: ReplyText[]
+      ver: number
+    }
   | { kind: "status" }
   | { kind: "agent" }
   | { kind: "dispatch"; id: number }
@@ -5449,6 +5658,12 @@ export interface RemoteControlInfo {
   /** The remote session's claude.ai/code URL; `null` when Claude Code turned
    *  Remote Control on without returning one. */
   session_url: string | null
+  /** Remote Control started with the session on its own
+   *  (`remoteControlAtStartup`, or a rollout the user may never have chosen;
+   *  claude-agent-acp 0.113.0) rather than by the user's `/remote-control`.
+   *  Nobody handed the session over, so it does not keep the connection from
+   *  the idle teardown (`isConnectionBusy`). Absent when false. */
+  at_startup?: boolean
 }
 
 export interface SessionUsageUpdateInfo {
@@ -7900,30 +8115,6 @@ export interface PreflightResult {
 }
 
 // ─── OpenCode Plugins ───
-
-// ─── Leaked temp reclamation ───
-
-/** One reclaimable artifact left by an agent launch from before temp isolation. */
-export interface LeakedTempEntry {
-  path: string
-  bytes: number
-  age_hours: number
-  is_dir: boolean
-}
-
-export interface LeakedTempScan {
-  root: string
-  entries: LeakedTempEntry[]
-  total_bytes: number
-  /** Matched the leak shape but is still in use, or too recent to touch. */
-  skipped: number
-}
-
-export interface LeakedTempReclaim {
-  removed: number
-  freed_bytes: number
-  failed: string[]
-}
 
 /**
  * What an OpenCode plugin entry names: an npm or git package (OpenCode

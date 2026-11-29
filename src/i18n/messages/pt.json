@@ -257,12 +257,6 @@
         "appliedToast": "Papel de parede aplicado",
         "credit": "Imagens de wallhaven.cc · apenas SFW"
       }
-    },
-    "paAccent": {
-      "title": "Cor de destaque dos assistentes",
-      "description": "A cor das bordas e dos botões dos cartões na conversa de um assistente; os seus balões têm sempre a cor do assistente.",
-      "default": "Padrão",
-      "bot": "Seguir a cor do assistente"
     }
   },
   "SystemSettings": {
@@ -1143,7 +1137,7 @@
       "saveRawConfig": "Salvar arquivo"
     },
     "antigravity": {
-      "configDescription": "Sem um método de autenticação (salvo em auth.type), as sessões falham com \"Authentication required\". Modelo e modo são escolhidos no campo de mensagem.",
+      "configDescription": "A CLI do Antigravity gerencia o login por conta própria. O codeg inicia `agy acp` diretamente; esta escolha define apenas como ele se autentica: os métodos do Google reutilizam o login em cache da CLI (use o login sem navegador abaixo quando não houver navegador nesta máquina), e os métodos de chave de API leem a credencial informada aqui. Modelo e modo de sessão não ficam aqui: o Antigravity os informa via ACP, então os seletores do compositor gerenciam ambos por sessão.",
       "methodLabel": "Authentication method",
       "methods": {
         "oauth-personal": "Sign in with Google",
@@ -1152,8 +1146,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Sua conta Google, qualquer plano (inclusive o gratuito). A primeira sessão abre um navegador — sem navegador? Use o login sem navegador abaixo.",
-        "oauth-business": "Conta Gemini Enterprise; exige um projeto e uma localização do GCP. A primeira sessão abre um navegador — sem navegador? Use o login sem navegador abaixo.",
+        "oauth-personal": "Sua conta do Google, em qualquer plano do Antigravity, incluindo o gratuito. A CLI do Antigravity armazena o login em cache e o reutiliza no agy acp. Sem navegador nesta máquina? Use o login sem navegador abaixo.",
+        "oauth-business": "Sua conta do Gemini Enterprise. Precisa de um projeto e localização do GCP. A CLI do Antigravity faz login quando uma sessão começa, em um navegador na máquina onde o codeg roda; o login sem navegador só aceita contas pessoais do Google.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Use uma chave de API, ou projeto e localização com as credenciais padrão do aplicativo. Execute gcloud auth application-default login se necessário."
       },
@@ -1165,25 +1159,32 @@
       "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
       "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
       "missingEnterpriseConfig": "Gemini Enterprise needs both a project and a location.",
-      "settingsFileHint": "Saved to auth.type in this file. Any other keys you put there are preserved.",
-      "syncSkipped": "Your choice was saved, but codeg could not write it to the ACP server's settings.json, so Antigravity will keep authenticating the way that file says. Set auth.type in it yourself, or move it aside and save again.",
+      "settingsFileHint": "Arquivo de configurações próprio da Antigravity CLI (referência somente leitura — o codeg não sobrescreve este arquivo).",
       "save": "Save",
+      "permissionsTitle": "Permissões",
+      "permissionModeLabel": "Modo de permissão",
+      "permissionModeDefault": "Seguir modo da sessão (padrão)",
+      "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
+      "permissionModeDefaultHint": "Inicia `agy acp` normalmente para que o seletor de modo de sessão (default, accept-edits, auto, plan) e suas regras de permissão controlem as aprovações.",
+      "permissionModeTurboHint": "Inicia `agy acp --dangerously-skip-permissions`: aprova automaticamente todas as solicitações de permissão de ferramentas sem perguntar (regras deny explícitas e a lista de bloqueio do sistema continuam válidas). Vale para novas sessões.",
+      "sandboxLabel": "Sandbox do terminal",
+      "sandboxHint": "Inicia `agy acp --sandbox`: os comandos de terminal do agente são executados com as restrições de sandbox da CLI. Vale para novas sessões.",
+      "telemetryTitle": "Desativar telemetria",
+      "telemetryHint": "Inicia `agy acp --disable-telemetry`, para que a CLI não envie telemetria de uso. Vale para novas sessões.",
       "headless": {
         "title": "Entrar sem navegador nesta máquina",
-        "description": "Sem navegador onde o agente roda (ex.: um servidor)? A primeira sessão esperaria 5 min e falharia. Abra o link em qualquer dispositivo e cole de volta o endereço aonde você chegar.",
+        "description": "A Antigravity CLI imprime um link de login do Google e aguarda o código de autorização. Isso funciona sem navegador nesta máquina: abra o link em qualquer dispositivo, aprove o acesso e cole aqui o código de autorização (ou o endereço completo aonde você chegar).",
         "start": "Obter link de login",
         "saveFirst": "Salve primeiro — o login usa as configurações salvas, não o que foi digitado acima.",
         "step1": "1. Abra este link e entre na sua conta Google.",
-        "step2": "2. O navegador para em {redirectUri} sem conectar — é esperado. Cole aqui esse endereço inteiro.",
+        "step2": "2. Abra o link acima e aprove o acesso. Você chegará em {redirectUri}; cole o código de autorização (ou esse endereço completo) aqui.",
         "copyLink": "Copiar link",
         "openLink": "Abrir em nova aba",
         "complete": "Concluir login",
         "cancel": "Cancelar",
         "signedIn": "Conectado. Novas sessões usarão esta conta.",
-        "alreadySignedIn": "O Antigravity já tinha um token válido, então entrou sem precisar de link.",
         "failed": "O login não foi concluído.",
-        "startFailed": "Não foi possível iniciar o login",
-        "credentialHint": "Token em cache aqui. Copie este arquivo para outra máquina sem desktop para conectá-la."
+        "startFailed": "Não foi possível iniciar o login"
       },
       "signOut": {
         "title": "Entrou com a conta errada?",
@@ -1191,21 +1192,7 @@
         "action": "Sair",
         "done": "Sessão encerrada. Entre novamente para escolher outra conta.",
         "failed": "Não foi possível sair"
-      },
-      "tempReclaimTitle": "Espaço temporário remanescente",
-      "tempReclaimHint": "Procura diretórios temporários que este agente deixou em versões anteriores do codeg. Nada é excluído até você confirmar, e o que estiver em uso é ignorado.",
-      "tempReclaimScan": "Verificar",
-      "tempReclaimDelete": "Excluir resíduos",
-      "tempReclaimNone": "Nada a recuperar.",
-      "tempReclaimFound": "{count} item(ns) remanescente(s), {size} recuperável(is).",
-      "tempReclaimSkipped": "{count} ignorado(s) (ainda em uso ou muito recente).",
-      "tempReclaimed": "Recuperado(s) {size} de {count} item(ns).",
-      "tempReclaimSelectAll": "Selecionar tudo",
-      "tempReclaimAgeHours": "{hours} h",
-      "tempReclaimConfirmTitle": "Excluir {count} item(ns)?",
-      "tempReclaimConfirmBody": "Isto exclui permanentemente {size}. A pasta temporária do sistema é compartilhada com outros aplicativos, então confira cada caminho antes de confirmar; o que ainda estiver em uso é ignorado.",
-      "tempReclaimConfirmAction": "Excluir",
-      "tempReclaimCancel": "Cancelar"
+      }
     },
     "kiro": {
       "configManagement": "Configuração",
@@ -1755,7 +1742,6 @@
       "qoderSaved": "Configuração do Qoder salva",
       "saveQoderConfigFailed": "Falha ao salvar a configuração do Qoder",
       "antigravitySaved": "Antigravity config saved",
-      "antigravitySyncSkipped": "Saved, but Antigravity's settings.json was left alone",
       "saveAntigravityConfigFailed": "Failed to save Antigravity config",
       "kiroSaved": "Configuração do Kiro salva",
       "saveKiroFailed": "Falha ao salvar a configuração do Kiro",
@@ -2301,6 +2287,12 @@
       "statusRunningBadge": "Executando",
       "runningCountBadge": "{count, plural, one {# sessão em execução} other {# sessões em execução}}",
       "statusCancelledBadge": "Cancelado",
+      "awaitingCountBadge": "{count, plural, one {# sessão espera por você} other {# sessões esperam por você}}",
+      "statusAwaiting": {
+        "permission": "Espera sua permissão",
+        "question": "Espera sua resposta",
+        "plan": "Espera sua aprovação"
+      },
       "originalWorkingDir": "Diretório de trabalho original",
       "cliBadge": "Iniciada pela linha de comando",
       "conversationCountUnit": "{count, plural, one {# conversa} other {# conversas}}",
@@ -3899,6 +3891,7 @@
         "errorUnsupportedLinkProtocol": "Este protocolo de link não é compatível."
       },
       "fileActions": {
+        "openWithDefaultApp": "Abrir com o aplicativo padrão",
         "openInFinder": "Abrir no Finder",
         "openInExplorer": "Abrir no Explorer",
         "openInFileManager": "Abrir no gerenciador de arquivos",
@@ -10286,7 +10279,34 @@
     },
     "work": {
       "taskNotStarted": "Esta tarefa ainda não começou. A conversa dela aparece aqui assim que começar.",
-      "taskGone": "Não foi possível encontrar esta tarefa — ela pode ter sido excluída."
+      "taskGone": "Não foi possível encontrar esta tarefa — ela pode ter sido excluída.",
+      "retry": "Tentar de novo",
+      "handTo": "Passar para {name}",
+      "viewSession": "Ver sessão",
+      "merge": "Mesclar",
+      "mergeTo": "Mesclar em {base}",
+      "createPr": "Criar PR",
+      "pushBack": "Devolver ao PR",
+      "mergePr": "Mesclar PR",
+      "mergeMr": "Mesclar MR",
+      "openPr": "Abrir PR",
+      "openMr": "Abrir MR",
+      "nudge": "Perguntar de novo",
+      "rehand": "Deixar {name} fazer de novo",
+      "toast": {
+        "retried": "Recomeçou",
+        "handed": "Passado para {name}",
+        "merging": "Mesclando…",
+        "merged": "Mesclado",
+        "mergeAsked": "Aguardando sua aprovação no cartão",
+        "mergeChanged": "Mudou desde que você olhou: lido de novo",
+        "ranAgain": "Esta tarefa rodou de novo desde que você olhou: veja novamente",
+        "nudged": "{name} foi perguntado de novo",
+        "nudgedAlready": "{name} foi perguntado agora há pouco",
+        "rehanded": "Passado de novo para {name}",
+        "done": "Feito"
+      },
+      "reconnect": "Reconectar a conta"
     },
     "composer": {
       "placeholder": "Mensagem para {name}…",
@@ -10295,7 +10315,8 @@
       "ariaLabel": "Mensagem para o seu agente pessoal",
       "send": "Enviar",
       "queue": "Pôr na fila",
-      "waitForUpload": "Aguarde o envio da imagem terminar."
+      "waitForUpload": "Aguarde o envio da imagem terminar.",
+      "draftWhileSending": "Enviando — coloque na caixa quando terminar."
     },
     "aux": {
       "rename": "Clique para renomear",
@@ -10369,7 +10390,7 @@
       "waitingAnswer": "Aguardando a resposta de {name}: {text}",
       "wroteToYou": "{name} escreveu: {text}",
       "kind": {
-        "dispatch": "atribuição",
+        "dispatch": "trabalho encarregado",
         "reminder": "lembrete",
         "followup": "acompanhamento",
         "question": "pergunta",
@@ -10550,7 +10571,7 @@
           "standard": "Padrão",
           "ask_more": "Perguntar mais vezes",
           "custom": "Personalizado",
-          "standardHint": "Tudo roda sozinho e avisa você em um cartão.",
+          "standardHint": "Quase tudo roda sozinho e avisa você em um cartão; mesclar PRs, fechar issues, comentar numa forja e corrigir verificações com falha ou conflitos de um PR acompanhado perguntam a você primeiro.",
           "ask_moreHint": "Continuações e novas tentativas, a nova tentativa de trabalho interrompido por um reinício, mensagens para outros assistentes, mudanças que você pede na conversa e delegações que alteram código chegam primeiro como cartão; as perguntas e aprovações de plano das sessões vêm para você.",
           "customHint": "Alguns dos itens abaixo estão do seu jeito.",
           "confirmTitle": "Mudar para “{level}”?",
@@ -11070,6 +11091,14 @@
           "auto": "Na hora, com desfazer no cartão",
           "draft": "Mostrar antes (cartão em rascunho, aplicado quando eu disser)",
           "off": "Não"
+        },
+        "pr_checks_wait_hours": {
+          "title": "Horas de espera das verificações",
+          "hint": "Um PR acompanhado cujas verificações estejam há esse tempo sem resultado vai para Aguardando você. De 1 a 48."
+        },
+        "pr_review_wait_days": {
+          "title": "Dias de espera da revisão",
+          "hint": "Um PR acompanhado esperando a revisão há esses dias vai para Aguardando você. De 1 a 14."
         }
       },
       "workdir": {
@@ -11300,6 +11329,7 @@
         "dispatch": "Encarregando um trabalho",
         "dispatch_followup": "Dando continuidade a um trabalho",
         "dispatch_wait": "Aguardando o resultado do trabalho",
+        "dispatch_stop": "Parando um trabalho",
         "items": "Atualizando os assuntos em aberto",
         "timeline_read": "Relendo a conversa",
         "project_list": "Consultando os projetos"
@@ -11336,6 +11366,7 @@
       "errorMidway": "A resposta teve um erro: {error}",
       "interrupted": "Esta resposta não terminou: {reason}",
       "truncated": "A resposta atingiu o limite de tamanho e foi cortada",
+      "nothingNew": "Nada de novo desta vez. Quando rodar no horário e não encontrar nada, não vai te avisar.",
       "preempted": "Parou para dar lugar à sua mensagem",
       "resend": "{count, plural, one {Enviar a mensagem de novo} other {Enviar as # mensagens de novo}}",
       "why": {
@@ -11365,6 +11396,7 @@
       "source": "Origem",
       "showText": "Ver original",
       "hideText": "Ocultar original",
+      "fold": "Recolher",
       "makeRoutine": "Tornar uma rotina…",
       "note": {
         "boot": "O codeg reiniciou",
@@ -11524,6 +11556,8 @@
     "exchange": {
       "sentTo": "Mensagem enviada para <peer></peer>",
       "from": "Mensagem de <peer></peer>",
+      "sentToName": "Mensagem enviada para {name}",
+      "fromName": "Mensagem de {name}",
       "exchanged": "{count, plural, one {# mensagem trocada} other {# mensagens trocadas}} com {names}",
       "state": {
         "stopped": "retirada",
@@ -11764,6 +11798,8 @@
       "dispatchSome": "Encarregando um trabalho",
       "followup": "Acompanhando #{id}",
       "followupSome": "Acompanhando",
+      "stop": "Parando #{id}",
+      "stopSome": "Parando um trabalho",
       "message": "Perguntando a {target}",
       "messageSome": "Perguntando a outro assistente",
       "awaitingReply": "Aguardando a resposta de {name}",
@@ -11798,6 +11834,8 @@
       "dispatchSome": "Encarregou um trabalho",
       "followup": "Acompanhou #{id}",
       "followupSome": "Acompanhou",
+      "stop": "Parou #{id}",
+      "stopSome": "Parou um trabalho",
       "message": "Enviou uma mensagem para {target}",
       "messageSome": "Enviou uma mensagem",
       "think": "Pensou bem",
@@ -11881,8 +11919,8 @@
       },
       "workspace": {
         "empty": "Nada em execução agora",
-        "open": "Abrir",
-        "emptyHint": "Enquanto o trabalho delegado corre, a sua sessão aparece aqui em direto.",
+        "viewSession": "Ver sessão",
+        "emptyHint": "Enquanto o trabalho delegado corre, aparece aqui.",
         "whose": "Espaço de trabalho de {name}"
       },
       "notifyOn": "ativado",
@@ -11916,6 +11954,9 @@
       "prOpened": "PR aberto",
       "prNotTracked": "O codeg não está acompanhando",
       "pastStopping": "Não dá mais para parar: terminou ou está sendo mesclada",
+      "alreadyStopped": "Já estava parado — {who}",
+      "changed": "Acabou de mudar — atualizado",
+      "boardRefused": "O quadro não pode cancelar a tarefa agora (está mesclando ou terminou)",
       "prChecks": "Verificações {passed}/{total} aprovadas",
       "prChecksFailed": "{n} falharam",
       "prChecksRunning": "{n} rodando",
@@ -12018,7 +12059,14 @@
       "overdue": "Atrasado · vencia {when}",
       "reminded": "Lembrado · vence {when}",
       "late": "{duration} de atraso",
-      "missed": "{count, plural, one {Perdido # vez} other {Perdido # vezes}}"
+      "missed": "{count, plural, one {Perdido # vez} other {Perdido # vezes}}",
+      "inSentence": {
+        "today": "às {time}",
+        "tomorrow": "amanhã às {time}",
+        "yesterday": "ontem às {time}",
+        "day": "{day} às {time}",
+        "date": "em {date} às {time}"
+      }
     },
     "reminder": {
       "title": "Lembrete",
@@ -12043,12 +12091,17 @@
     },
     "feed": {
       "groups": {
-        "needs": "Esperando por você",
+        "needs": "Sua vez",
+        "running": "Em andamento",
+        "watch": "Acompanhando",
         "watching": "Em andamento",
-        "next": "A seguir",
+        "next": "Rotinas e lembretes",
         "done": "Feito hoje"
       },
       "empty": "Nada para você fazer, e nada em execução.",
+      "suggestions": "{count, plural, one {Mais # sugestão} other {Mais # sugestões}}",
+      "ignore": "Ignorar",
+      "ignoreHint": "Ocultar; volta a aparecer se algo mudar",
       "failed": "Não foi possível ler a atividade agora.",
       "handed": "Entregue a {name}",
       "checking": "Em verificação · rodada {round}",
@@ -12060,7 +12113,57 @@
       "viewReminder": "Ver o lembrete",
       "viewCheck": "Ver a sessão de aceitação",
       "openTask": "Abrir a tarefa",
-      "routineDeleted": "Esta rotina foi excluída."
+      "routineDeleted": "Esta rotina foi excluída.",
+      "why": {
+        "no_reply": "Sem resposta de {name}",
+        "unfinished": "Não concluído",
+        "checks": "Verificações falharam · ninguém corrigindo",
+        "conflict": "Conflito · ninguém corrigindo",
+        "fix_pending": "O codeg vai corrigir",
+        "fixing": "Sendo corrigido",
+        "platform_blocked": "A plataforma ainda não deixa mesclar",
+        "merge_queued": "Na fila para mesclar",
+        "merging": "Mesclando",
+        "check_preparing": "Preparando a verificação",
+        "check_settling": "Concluindo a verificação",
+        "queued": "Na fila de {name}",
+        "in_turn": "{name} está cuidando",
+        "looking": "Esperando {name} assumir",
+        "no_trigger": "Sem próximo horário",
+        "failed": "Falhou",
+        "readFailed": {
+          "auth": "Não dá para ler · entre de novo",
+          "no_account": "Não dá para ler · sem conta para esta forja",
+          "config": "Esta forja não pode ser lida",
+          "network": "Não dá para ler · sem conexão",
+          "api": "Não dá para ler · a forja respondeu com erro",
+          "timeout": "Não dá para ler · a forja não respondeu",
+          "other": "Não dá para ler"
+        },
+        "checks_slow": "Verificações há {hours} h sem resultado",
+        "review_pending": "Aguardando revisão",
+        "review_slow": "{days} d aguardando revisão"
+      },
+      "stop": {
+        "task": "Parar",
+        "turn": "Parar a rodada de {name}"
+      },
+      "ask": {
+        "approvePlan": "Aprovar o plano",
+        "queued": "{count, plural, one {mais # aguardando} other {mais # aguardando}}",
+        "settled": "Já foi respondido — lido de novo",
+        "planAll": "Ver o plano completo",
+        "planLess": "Mostrar menos",
+        "planRevise": "Devolver com uma nota…",
+        "planReviseSend": "Devolver",
+        "planReviseCancel": "Cancelar",
+        "planReviseHint": "O que deve mudar?",
+        "answered": "Resposta enviada"
+      },
+      "back": {
+        "line": "Vindo da atividade · {count, plural, one {mais # espera por você} other {mais # esperam por você}}",
+        "go": "Voltar à atividade"
+      }
     },
     "today": {
       "title": "Hoje",
@@ -12101,7 +12204,8 @@
         "memoryUndone": "Memorizado e depois desfeito",
         "plan_stuck": "Plano travado",
         "routine_paused": "Rotina pausada",
-        "used_up": "Ainda não está certo"
+        "used_up": "Ainda não está certo",
+        "pr_gone": "Parou de acompanhar um PR que não encontra"
       },
       "reason": {
         "failed": "Falhou",
@@ -12792,7 +12896,14 @@
         }
       },
       "undoDetail": "Você desfez {undone} das {made} alterações feitas a seu pedido nas últimas duas semanas.",
-      "idleBotDetail": "Ninguém o acordou em duas semanas."
+      "idleBotDetail": "Ninguém o acordou em duas semanas.",
+      "group": {
+        "count": "{count, plural, one {# cartão} other {# cartões}}",
+        "expand": "Mostrar tudo",
+        "collapse": "Mostrar menos",
+        "more": "{count, plural, one {Mais # não mostrado} other {Mais # não mostrados}}",
+        "mutedEntry": "Dispensado, e este tipo foi desativado."
+      }
     },
     "brief": {
       "title": "Resumo da manhã",
@@ -13060,7 +13171,7 @@
     "matter": {
       "act": {
         "done": "Concluído",
-        "doneThis": "Concluído por agora",
+        "doneThis": "Concluído desta vez",
         "doneEarly": "Concluir antes",
         "skipThis": "Pular desta vez",
         "merged": "Mesclado",
@@ -13074,14 +13185,24 @@
         "answer": "Responder",
         "drop": "Não precisa mais",
         "stop": "Parar de lembrar",
-        "undo": "Desfazer"
+        "undo": "Desfazer",
+        "withdrawMessage": "Retirar mensagem",
+        "stopWaiting": "Parar de esperar resposta",
+        "noReplyNeeded": "Não precisa responder",
+        "noAnswerNeeded": "Não precisa responder",
+        "stopFollowing": "Parar de acompanhar",
+        "cancelReminder": "Cancelar lembrete",
+        "noNeedToDo": "Não precisa fazer",
+        "wontDo": "Não vou fazer",
+        "remove": "Remover",
+        "giveUp": "Desistir deste trabalho"
       },
       "hint": {
         "doneNext": "Concluído desta vez; depois segue igual: {rule}",
         "skipNext": "Pulado desta vez; depois segue igual: {rule}",
         "snoozeNotify": "Você é lembrado de novo nesse horário",
         "snoozeAct": "{name} faz nesse horário",
-        "setTimeNotify": "Você é lembrado nesse horário",
+        "setTimeNotify": "Você é lembrado no horário que escolher",
         "setTimeAct": "{name} faz nesse horário",
         "handOver": "{name} cuida disso",
         "answer": "Responder na conversa com {name}",
@@ -13105,7 +13226,9 @@
         "notWithdrawn": "A mensagem não foi retirada; {name} não espera mais a resposta de {peer}",
         "stopped": "Sem mais lembretes: {title}",
         "handed": "Passado para {name}",
-        "undone": "Desfeito"
+        "undone": "Desfeito",
+        "undoneSkip": "Você desfez o pulo",
+        "notRefreshed": "Não foi possível atualizar — tente de novo daqui a pouco."
       },
       "meta": {
         "reminds": "{name} lembra você · para {when}",
@@ -13116,9 +13239,9 @@
         "asks": "{name} pergunta a você · esperando há {wait}",
         "asked": "{name} pergunta a você",
         "answered": "Você respondeu · esperando {name} ler",
-        "interrupted": "O turno de {name} não terminou e talvez sua resposta não tenha sido lida · responda de novo se precisar",
+        "interrupted": "{name} não terminou e talvez não tenha lido sua resposta · responda de novo se precisar",
         "needsYou": "{name} precisa de você · esperando há {wait}",
-        "following": "{name} está acompanhando · {wait}",
+        "following": "{name} está acompanhando · esperando há {wait}",
         "external": "{name} espera algo externo · {wait}",
         "message": "{name} espera a resposta de {peer} · {wait}",
         "setAside": "Deixado de lado · sem horário",
@@ -13128,11 +13251,15 @@
       },
       "closed": {
         "done": "Você concluiu · {time}",
+        "stopped": "Você parou o trabalho · {time}",
+        "skippedLast": "Você pulou a última vez · {time}",
         "dropped": "Você removeu · {time}",
+        "givenUp": "Você desistiu deste trabalho · {time}",
         "withdrawn": "Você retirou a mensagem para {peer} · {time}",
         "stoppedWaiting": "Você parou de esperar a resposta de {peer} · {time}",
         "agentDone": "{name} concluiu · {time}",
         "agentDropped": "{name} parou de acompanhar · {time}",
+        "agentStopped": "{name} parou o trabalho · {time}",
         "answered": "{name} leu sua resposta · {time}",
         "replied": "{peer} respondeu · {time}",
         "gone": "{peer} foi excluído; não virá resposta · {time}",
@@ -13146,13 +13273,15 @@
       "gone": "Isto não existe mais",
       "settled": "Isto já terminou",
       "changed": "Isto acabou de mudar — dê outra olhada",
-      "workRunning": "Este trabalho ainda está em andamento; para pará-lo use Parar na barra da tarefa",
+      "workRunning": "Este trabalho ainda está em andamento; para pará-lo use Parar no cartão",
       "workNoTime": "Trabalho repassado não pode ser adiado para um horário",
       "messageNoTime": "Isto espera a resposta de {peer} e não pode ser adiado para um horário",
       "mentionNoTime": "Isto aparece quando você menciona, não em um horário",
       "notEarlier": "Isto já está marcado para {when}; adiar só move para mais tarde",
       "hasTime": "Isto já está marcado para {when}",
       "inOtherHands": "Isto está com {bot} e não pode ser adiado para um horário",
+      "waitsOutside": "Isto espera algo de fora e não pode ser adiado para um horário",
+      "skipNotRepeating": "Só um lembrete que se repete pode pular uma vez",
       "badTime": "Esse horário não foi entendido",
       "undoNone": "Isto não pode ser desfeito",
       "undoExpired": "Passaram mais de 10 minutos; não dá mais para desfazer",
@@ -13171,6 +13300,13 @@
       "label": "Resposta: {question}",
       "ended": "Esta pergunta já terminou; não precisa responder",
       "alreadyAnswered": "Esta pergunta já está esperando {name} ler sua resposta"
+    },
+    "stopped": {
+      "owner": "Você parou",
+      "inSession": "Você parou na sessão dele",
+      "onBoard": "Você parou no quadro",
+      "agent": "{name} parou: {reason}",
+      "agentPlain": "{name} parou"
     }
   },
   "MessageCheck": {

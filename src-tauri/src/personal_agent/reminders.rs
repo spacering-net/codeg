@@ -65,6 +65,9 @@ pub const ITEM_NOTE_EVENT: &str = "item_note";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemOp {
     Done,
+    /// A repeating matter's this time passed over: on to its next, by its
+    /// rule; the last time skipped ends it (`skipped`).
+    Skip,
     Drop,
     /// Set aside, to wait with no time.
     Later,
@@ -73,8 +76,9 @@ pub enum ItemOp {
 }
 
 impl ItemOp {
-    /// An act as the page names it: `done`, `drop`, `later`, `snooze` (with
-    /// `until`: `15m`, `1h`, `tomorrow`, a time; without, `later`).
+    /// An act as the page names it: `done`, `skip`, `drop`, `later`,
+    /// `snooze` (with `until`: `15m`, `1h`, `tomorrow`, a time; without,
+    /// `later`).
     pub fn parse(
         act: &str,
         until: Option<&str>,
@@ -84,6 +88,7 @@ impl ItemOp {
     ) -> Result<Self, String> {
         match (act, until.map(str::trim).filter(|u| !u.is_empty())) {
             ("done", _) => Ok(ItemOp::Done),
+            ("skip", _) => Ok(ItemOp::Skip),
             ("drop", _) => Ok(ItemOp::Drop),
             ("later", None) | ("snooze", None) => Ok(ItemOp::Later),
             ("snooze", Some(u)) | ("later", Some(u)) => {
@@ -756,11 +761,28 @@ impl PersonalAgentEngine {
         op: ItemOp,
         source: OpSource,
     ) -> Result<ItemActed, Refusal> {
+        self.item_op_seen(item_id, op, source, None).await
+    }
+
+    /// [`Self::item_op`], from a button that read the matter at `seen` (its
+    /// `updated_at`): refused (`changed`) when it was written since — a
+    /// stale button never acts on the matter as it is now (a repeating
+    /// one's next time skipped too).
+    pub async fn item_op_seen(
+        &self,
+        item_id: i32,
+        op: ItemOp,
+        source: OpSource,
+        seen: Option<DateTime<Utc>>,
+    ) -> Result<ItemActed, Refusal> {
         let bot = self.bot().await;
         let item = svc::get_item_of(&self.db.conn, bot, item_id)
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| Refusal::new(keys::GONE, format!("no matter #{item_id}")))?;
+        if seen.is_some_and(|s| s != item.updated_at) {
+            return Err(Self::changed_since_seen(item_id));
+        }
         let timed = matches!(op, ItemOp::Later | ItemOp::Snooze(_));
         // Handed-out work settles itself as the work ends — except a pull
         // request codeg does not follow yet (8.5): the owner closes that
@@ -816,12 +838,25 @@ impl PersonalAgentEngine {
         let tz = self.owner_tz().await;
         let now = clock::now();
         // Someone else has it: no time to wait for.
-        if timed && matches!(item.waits_for, Some(WaitsFor::Agent | WaitsFor::External)) {
+        if timed && item.waits_for == Some(WaitsFor::External) {
+            return Err(Refusal::new(
+                keys::WAITS_OUTSIDE,
+                "this matter waits on something outside codeg, not for a time",
+            ));
+        }
+        if timed && item.waits_for == Some(WaitsFor::Agent) {
             return Err(Refusal::new(
                 keys::IN_OTHER_HANDS,
                 "this matter is in someone else's hands, not waiting for a time",
             )
             .with("bot", self.bot_name_of(bot).await));
+        }
+        // Only a repeating matter has a "this time" to skip.
+        if op == ItemOp::Skip && item.repeat.is_none() {
+            return Err(Refusal::new(
+                keys::SKIP_NOT_REPEATING,
+                "only a repeating matter can skip a time",
+            ));
         }
         // A time still ahead: putting it off moves it later, never sooner;
         // with no time is not "later" for it.
@@ -879,6 +914,36 @@ impl PersonalAgentEngine {
                     None,
                     format!("The owner marked #{item_id} {name} done."),
                     "done",
+                ),
+            },
+            ItemOp::Skip => match after_done(&item, tz, now) {
+                Some(next) => {
+                    let when = next
+                        .due_at
+                        .map(|t| due::describe(t, tz, now))
+                        .unwrap_or_default();
+                    (
+                        ItemWrite {
+                            waits_for: Some(Some(WaitsFor::Time)),
+                            time: Some(next),
+                            ..Default::default()
+                        },
+                        "done",
+                        None,
+                        format!("The owner skipped #{item_id} {name} this time; it comes up next {when}."),
+                        "skip",
+                    )
+                }
+                None => (
+                    ItemWrite {
+                        status: Some(ItemStatus::Done),
+                        closing: owner("skipped"),
+                        ..Default::default()
+                    },
+                    "done",
+                    None,
+                    format!("The owner skipped the last time of #{item_id} {name}; it is over."),
+                    "skip",
                 ),
             },
             ItemOp::Drop => (
@@ -1002,6 +1067,15 @@ impl PersonalAgentEngine {
             undo: changed.note_id.filter(|_| source == OpSource::Panel),
             withdrawn: changed.withdrawn,
         })
+    }
+
+    /// The refusal of a button that read matter `item_id` before its last
+    /// write.
+    fn changed_since_seen(item_id: i32) -> Refusal {
+        Refusal::new(
+            keys::CHANGED,
+            format!("matter #{item_id} changed since it was shown: look at it again"),
+        )
     }
 
     /// What a matter's open reminder cards close as (`card`'s state).
@@ -1137,6 +1211,7 @@ impl PersonalAgentEngine {
         notice: &notice_entity::Model,
         action: &str,
         text: Option<String>,
+        seen: Option<DateTime<Utc>>,
     ) -> Result<TimelineRow, Refusal> {
         let item_id = serde_json::from_str::<Value>(&notice.payload)
             .ok()
@@ -1152,9 +1227,9 @@ impl PersonalAgentEngine {
                     ItemOp::parse("snooze", action.strip_prefix("snooze:"), tz, now, mornings)
                         .map_err(|e| Refusal::new(keys::BAD_TIME, e))?,
                 ),
-                "hand_over" => None,
+                "hand_over" | "hand_again" => None,
                 _ => return Err(
-                    "`action` must be done, snooze:15m, snooze:1h, snooze:tomorrow or hand_over"
+                    "`action` must be done, snooze:15m, snooze:1h, snooze:tomorrow, hand_over or hand_again"
                         .into(),
                 ),
             };
@@ -1168,20 +1243,107 @@ impl PersonalAgentEngine {
             .await
             .map_err(|e| e.to_string())?
             .ok_or("the card's row is missing")?;
-        let card_state = card
+        let card_data = card
             .data
             .as_deref()
             .and_then(|d| serde_json::from_str::<Value>(d).ok())
-            .and_then(|d| d.get("state").and_then(Value::as_str).map(str::to_string));
-        if notice.state != NoticeState::Open || card_state.as_deref() != Some("open") {
+            .unwrap_or(Value::Null);
+        let card_state = card_data["state"].as_str().map(str::to_string);
+        // [Hand again] (6.5): handed to its assistant already, whose turn on
+        // it is over with the matter still open — asked for by name, so a
+        // card's first [Hand over] pressed late never hands it again.
+        let again = action == "hand_again";
+        // Come due for its assistant to do (`at_due = act`), not handed by
+        // a message: as handed by none.
+        let woke = card_state.as_deref() == Some("woke");
+        if again {
+            if notice.state != NoticeState::Acted
+                || !matches!(card_state.as_deref(), Some("handed" | "woke"))
+            {
+                return Err(Refusal::new(
+                    keys::CHANGED,
+                    "this reminder is not handed to its assistant now: look at it again",
+                ));
+            }
+        } else if notice.state != NoticeState::Open || card_state.as_deref() != Some("open") {
             return Err(Refusal::new(
                 keys::REMINDER_ANSWERED,
                 "this reminder was answered already",
             ));
         }
+        // The message that handed it last — named on the card, or (an older
+        // card) the latest of the owner's quoting it — and, sent again, its
+        // copy.
+        let prev = card_data["hand_row_id"]
+            .as_i64()
+            .and_then(|r| i32::try_from(r).ok());
+        // The message of those that has it now: the one the card names, or
+        // the copy it was sent again as.
+        let mut last_id = None;
+        if again && woke {
+            // Its assistant still on what woke it: queued, or in its turn.
+            let woken = svc::latest_event_for_item(
+                &self.db.conn,
+                self.bot().await,
+                REMINDER_EVENT,
+                item_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if woken.is_some_and(|e| {
+                e.state != crate::db::entities::personal_agent_event::EventState::Done
+            }) {
+                return Err(Refusal::new(
+                    keys::IN_OTHER_HANDS,
+                    "its assistant has it now: wait for it, or stop its turn",
+                ));
+            }
+        } else if again {
+            let last = match prev {
+                Some(id) => svc::get_row(&self.db.conn, id).await.map_err(|e| e.to_string())?,
+                None => svc::latest_owner_reply_to(&self.db.conn, self.bot().await, card_id)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            };
+            if let Some(last) = last {
+                let last = super::activity_facts::sent_again(&self.db, last).await;
+                last_id = Some(last.id);
+                let on_it = match last.status {
+                    Some(crate::db::entities::personal_agent_timeline::OwnerStatus::Queued) => true,
+                    Some(
+                        crate::db::entities::personal_agent_timeline::OwnerStatus::Delivered
+                        | crate::db::entities::personal_agent_timeline::OwnerStatus::Answered,
+                    ) => match last.batch_id {
+                        Some(b) => svc::get_batch(&self.db.conn, b)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .is_some_and(|b| {
+                                b.status
+                                    == crate::db::entities::personal_agent_batch::BatchStatus::Running
+                            }),
+                        None => false,
+                    },
+                    _ => false,
+                };
+                if on_it {
+                    return Err(Refusal::new(
+                        keys::IN_OTHER_HANDS,
+                        "its assistant has it now: wait for it, or stop its turn",
+                    ));
+                }
+            }
+        }
         let item = svc::get_item_of(&self.db.conn, self.bot().await, item_id)
             .await
             .map_err(|e| e.to_string())?;
+        // From a matter's row that read it before its last write: nothing
+        // is done — not even the hand-over, which goes out before the
+        // matter is written.
+        if let (Some(s), Some(i)) = (seen, item.as_ref()) {
+            if s != i.updated_at {
+                return Err(Self::changed_since_seen(item_id));
+            }
+        }
         let settled = match item.as_ref().map(|i| i.status) {
             None => Some("closed"),
             Some(ItemStatus::Done) => Some("done"),
@@ -1197,11 +1359,12 @@ impl PersonalAgentEngine {
             let _ = svc::move_notice(&self.db.conn, notice.id, &[NoticeState::Open], to).await;
             return Ok(self.set_reminder_row(&notice, state, None, None).await?);
         }
+        let item_updated_at = item.as_ref().map(|i| i.updated_at);
         let summary = item.map(|i| i.summary).unwrap_or_default();
         match op {
             Some(op) => {
                 // The matter's change closes its open cards, this one too.
-                if let Err(e) = self.item_op(item_id, op, OpSource::ReminderCard).await {
+                if let Err(e) = self.item_op_seen(item_id, op, OpSource::ReminderCard, seen).await {
                     let _ = self
                         .set_reminder_row(&notice, "open", None, Some(&e))
                         .await;
@@ -1218,40 +1381,56 @@ impl PersonalAgentEngine {
                     .map(|t| t.trim().chars().take(2_000).collect::<String>())
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| format!("Handle this reminder: {summary}"));
-                // The message and the card's "handed" are written together.
-                let data = Self::reminder_data(&card, "handed", None, None);
-                if let Err(e) = self
-                    .queue_owner_message(text, Vec::new(), Some(card_id), super::engine::Origin::Written, None, Some(data))
-                    .await
-                {
-                    let e = Refusal::from(e);
-                    let _ = self
-                        .set_reminder_row(&notice, "open", None, Some(&e))
-                        .await;
-                    return Err(e);
+                // The message, the card's "handed" with the message's id,
+                // the card answered and the matter the assistant's: written
+                // together, all or none (M0-4).
+                let mut data = Self::reminder_data(&card, "handed", None, None);
+                if again {
+                    data["rehands"] = (card_data["rehands"].as_i64().unwrap_or(0) + 1).into();
                 }
-                let _ = svc::move_notice(
-                    &self.db.conn,
-                    notice.id,
-                    &[NoticeState::Open],
-                    NoticeState::Acted,
-                )
-                .await;
-                let _ = svc::update_item(
-                    &self.db.conn,
+                let Some(item_updated_at) = item_updated_at else {
+                    return Err("the card names no matter".into());
+                };
+                let hand = svc::HandOver {
+                    notice_id: notice.id,
                     item_id,
-                    ItemWrite {
-                        waits_for: Some(Some(WaitsFor::Agent)),
-                        ..Default::default()
-                    },
-                )
-                .await;
+                    item_updated_at,
+                };
+                // Handed again: only while the card is still handed by the
+                // message read here.
+                let guard = if again {
+                    svc::CardGuard::HandAgain {
+                        hand,
+                        prev,
+                        last: last_id,
+                    }
+                } else {
+                    svc::CardGuard::HandOver(hand)
+                };
+                let card = match self.queue_owner_hand_over(text, card_id, data, guard).await {
+                    Ok(card) => card,
+                    Err(e) => {
+                        // Answered meanwhile: the card is as that answer
+                        // left it. Its matter changed: open as it was. Any
+                        // other failure says so on the card — while it is
+                        // still open, in one conditional write: one settled
+                        // meanwhile stays settled.
+                        if e.key != Some(keys::REMINDER_ANSWERED) && e.key != Some(keys::CHANGED) {
+                            let data = Self::reminder_data(&card, "open", None, Some(&e));
+                            if let Ok(true) =
+                                svc::write_row_data_if(&self.db.conn, card_id, "open", &data).await
+                            {
+                                if let Ok(Some(r)) = svc::get_row(&self.db.conn, card_id).await {
+                                    self.emit_rows(vec![svc::to_row(r)]);
+                                }
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
                 self.emit_item(item_id);
-                let row = svc::get_row(&self.db.conn, card_id)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .ok_or("the card's row is missing")?;
-                Ok(svc::to_row(row))
+                // As its transaction wrote it: nothing read after can fail it.
+                Ok(card)
             }
         }
     }

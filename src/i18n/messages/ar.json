@@ -257,12 +257,6 @@
         "appliedToast": "تم تطبيق الخلفية",
         "credit": "الصور من wallhaven.cc · محتوى آمن فقط"
       }
-    },
-    "paAccent": {
-      "title": "لون تمييز المساعدين",
-      "description": "لون حواف البطاقات وأزرارها في محادثة المساعد؛ وتأخذ فقاعاتك دائمًا لون المساعد.",
-      "default": "افتراضي",
-      "bot": "اتباع لون المساعد"
     }
   },
   "SystemSettings": {
@@ -1143,7 +1137,7 @@
       "saveRawConfig": "حفظ الملف"
     },
     "antigravity": {
-      "configDescription": "بدون طريقة مصادقة (تُحفظ في auth.type) تفشل الجلسات برسالة \"Authentication required\". يُختار النموذج والوضع من حقل الإدخال.",
+      "configDescription": "يدير Antigravity CLI تسجيل الدخول بنفسه. يشغّل codeg الأمر `agy acp` مباشرة؛ يحدّد هذا الخيار طريقة المصادقة فقط: تعيد طرق Google استخدام تسجيل الدخول المخزّن مؤقتًا في CLI (استخدم تسجيل الدخول دون متصفح أدناه عند عدم توفر متصفح على هذا الجهاز)، وتقرأ طرق مفتاح API بيانات الاعتماد المُدخلة هنا. النموذج ووضع الجلسة ليسا هنا: يبلّغ Antigravity عنهما عبر ACP، وتتولى محددات المحرر إدارتهما لكل جلسة.",
       "methodLabel": "Authentication method",
       "methods": {
         "oauth-personal": "Sign in with Google",
@@ -1152,8 +1146,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "حساب Google الخاص بك، أي خطة بما فيها المجانية. تفتح أول جلسة متصفحًا؛ لا يوجد متصفح؟ استخدم تسجيل الدخول دون متصفح أدناه.",
-        "oauth-business": "حساب Gemini Enterprise؛ يتطلب مشروع GCP وموقعًا. تفتح أول جلسة متصفحًا؛ لا يوجد متصفح؟ استخدم تسجيل الدخول دون متصفح أدناه.",
+        "oauth-personal": "حسابك على Google، على أي خطة Antigravity بما في ذلك الخطة المجانية. يخزّن Antigravity CLI تسجيل الدخول مؤقتًا ويعيد استخدامه لـ agy acp. لا يوجد متصفح على هذا الجهاز؟ استخدم تسجيل الدخول دون متصفح أدناه.",
+        "oauth-business": "حسابك في Gemini Enterprise. يحتاج إلى مشروع وموقع GCP. تسجّل واجهة Antigravity CLI الدخول عند بدء الجلسة، في متصفح على الجهاز الذي يعمل عليه codeg؛ تسجيل الدخول دون متصفح يدعم حسابات Google الشخصية فقط.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "استخدم مفتاح API، أو مشروعًا وموقعًا مع بيانات الاعتماد الافتراضية للتطبيق. شغّل gcloud auth application-default login عند الحاجة."
       },
@@ -1165,25 +1159,32 @@
       "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
       "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
       "missingEnterpriseConfig": "Gemini Enterprise needs both a project and a location.",
-      "settingsFileHint": "Saved to auth.type in this file. Any other keys you put there are preserved.",
-      "syncSkipped": "Your choice was saved, but codeg could not write it to the ACP server's settings.json, so Antigravity will keep authenticating the way that file says. Set auth.type in it yourself, or move it aside and save again.",
+      "settingsFileHint": "ملف الإعدادات الخاص بـ Antigravity CLI (مرجع للقراءة فقط — لا يقوم codeg بالكتابة فوقه).",
       "save": "Save",
+      "permissionsTitle": "الأذونات",
+      "permissionModeLabel": "وضع الأذونات",
+      "permissionModeDefault": "اتباع وضع الجلسة (افتراضي)",
+      "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
+      "permissionModeDefaultHint": "يشغّل `agy acp` بشكل اعتيادي بحيث يتحكم محدد وضع الجلسة (default / accept-edits / auto / plan) وقواعد الأذونات لديك في الموافقات.",
+      "permissionModeTurboHint": "يشغّل `agy acp --dangerously-skip-permissions`: يوافق تلقائيًا على جميع طلبات أذونات الأدوات دون مطالبة (تبقى قواعد deny الصريحة وقائمة الحظر للنظام سارية). يسري على الجلسات الجديدة.",
+      "sandboxLabel": "بيئة معزولة للطرفية",
+      "sandboxHint": "يشغّل `agy acp --sandbox`: تُنفَّذ أوامر الطرفية التي يشغّلها الوكيل ضمن قيود البيئة المعزولة في CLI. يسري على الجلسات الجديدة.",
+      "telemetryTitle": "تعطيل القياس عن بُعد",
+      "telemetryHint": "يشغّل `agy acp --disable-telemetry` فلا ترسل CLI أي بيانات قياس للاستخدام. يسري على الجلسات الجديدة.",
       "headless": {
         "title": "تسجيل الدخول دون متصفح على هذا الجهاز",
-        "description": "لا يوجد متصفح حيث يعمل الوكيل (مثل خادم)؟ ستنتظر أول جلسة 5 دقائق ثم تفشل. بدلاً من ذلك افتح الرابط على أي جهاز والصق العنوان الذي وصلت إليه.",
+        "description": "يطبع Antigravity CLI رابط تسجيل دخول Google وينتظر رمز التفويض. يعمل هذا دون متصفح على هذا الجهاز: افتح الرابط على أي جهاز، وافق على الوصول، ثم الصق رمز التفويض (أو العنوان الكامل الذي وصلت إليه) هنا.",
         "start": "الحصول على رابط تسجيل الدخول",
         "saveFirst": "احفظ أولاً — يستخدم تسجيل الدخول الإعدادات المحفوظة، وليس ما كُتب أعلاه.",
         "step1": "1. افتح هذا الرابط وسجّل الدخول إلى Google.",
-        "step2": "2. سينتهي المتصفح عند {redirectUri} دون اتصال، وهذا متوقّع. الصق العنوان كاملاً هنا.",
+        "step2": "2. افتح الرابط أعلاه ووافق على الوصول. ستنتقل إلى {redirectUri}؛ الصق رمز التفويض (أو ذلك العنوان الكامل) هنا.",
         "copyLink": "نسخ الرابط",
         "openLink": "فتح في علامة تبويب جديدة",
         "complete": "إتمام تسجيل الدخول",
         "cancel": "إلغاء",
         "signedIn": "تم تسجيل الدخول. ستستخدم الجلسات الجديدة هذا الحساب.",
-        "alreadySignedIn": "كان لدى Antigravity رمز صالح بالفعل، فتم تسجيل الدخول دون الحاجة إلى رابط.",
         "failed": "لم يكتمل تسجيل الدخول.",
-        "startFailed": "تعذّر بدء تسجيل الدخول",
-        "credentialHint": "الرمز مخزَّن هنا. انسخ الملف إلى جهاز آخر بلا سطح مكتب لتسجيل دخوله."
+        "startFailed": "تعذّر بدء تسجيل الدخول"
       },
       "signOut": {
         "title": "هل سجّلت الدخول بحساب خاطئ؟",
@@ -1191,21 +1192,7 @@
         "action": "تسجيل الخروج",
         "done": "تم تسجيل الخروج. سجّل الدخول مرة أخرى لاختيار حساب آخر.",
         "failed": "تعذّر تسجيل الخروج"
-      },
-      "tempReclaimTitle": "مساحة مؤقتة متبقية",
-      "tempReclaimHint": "يبحث عن الأدلة المؤقتة التي تركها هذا الوكيل مع إصدارات codeg القديمة. لا يُحذف شيء قبل تأكيدك، ويُتخطّى ما هو قيد الاستخدام.",
-      "tempReclaimScan": "فحص",
-      "tempReclaimDelete": "حذف البقايا",
-      "tempReclaimNone": "لا يوجد ما يمكن استرجاعه.",
-      "tempReclaimFound": "{count} عنصرًا متبقيًا، يمكن استرجاع {size}.",
-      "tempReclaimSkipped": "تم تخطي {count} (لا يزال قيد الاستخدام أو حديث جدًا).",
-      "tempReclaimed": "تم استرجاع {size} من {count} عنصرًا.",
-      "tempReclaimSelectAll": "تحديد الكل",
-      "tempReclaimAgeHours": "{hours} ساعة",
-      "tempReclaimConfirmTitle": "حذف {count} عنصر؟",
-      "tempReclaimConfirmBody": "سيؤدي هذا إلى حذف {size} نهائيًا. مجلد النظام المؤقت مشترك مع تطبيقات أخرى، لذا تحقّق من كل مسار قبل التأكيد؛ وسيتم تخطّي أي عنصر قيد الاستخدام.",
-      "tempReclaimConfirmAction": "حذف",
-      "tempReclaimCancel": "إلغاء"
+      }
     },
     "kiro": {
       "configManagement": "إدارة الإعدادات",
@@ -1755,7 +1742,6 @@
       "qoderSaved": "تم حفظ إعدادات Qoder",
       "saveQoderConfigFailed": "تعذّر حفظ إعدادات Qoder",
       "antigravitySaved": "Antigravity config saved",
-      "antigravitySyncSkipped": "Saved, but Antigravity's settings.json was left alone",
       "saveAntigravityConfigFailed": "Failed to save Antigravity config",
       "kiroSaved": "تم حفظ إعدادات Kiro",
       "saveKiroFailed": "تعذّر حفظ إعدادات Kiro",
@@ -2301,6 +2287,12 @@
       "statusRunningBadge": "قيد التشغيل",
       "runningCountBadge": "{count} جلسة قيد التشغيل",
       "statusCancelledBadge": "ملغى",
+      "awaitingCountBadge": "{count, plural, other {# جلسات تنتظرك}}",
+      "statusAwaiting": {
+        "permission": "بانتظار إذنك",
+        "question": "بانتظار إجابتك",
+        "plan": "بانتظار موافقتك"
+      },
       "originalWorkingDir": "دليل العمل الأصلي",
       "cliBadge": "بدأت من سطر الأوامر",
       "conversationCountUnit": "{count} محادثة",
@@ -3899,6 +3891,7 @@
         "errorUnsupportedLinkProtocol": "بروتوكول الرابط هذا غير مدعوم."
       },
       "fileActions": {
+        "openWithDefaultApp": "فتح بالتطبيق الافتراضي",
         "openInFinder": "فتح في Finder",
         "openInExplorer": "فتح في Explorer",
         "openInFileManager": "فتح في مدير الملفات",
@@ -10286,7 +10279,34 @@
     },
     "work": {
       "taskNotStarted": "لم تبدأ هذه المهمة بعد. ستظهر محادثتها هنا بمجرد أن تبدأ.",
-      "taskGone": "تعذر العثور على هذه المهمة — ربما حُذفت."
+      "taskGone": "تعذر العثور على هذه المهمة — ربما حُذفت.",
+      "retry": "إعادة المحاولة",
+      "handTo": "تسليمه إلى {name}",
+      "viewSession": "عرض الجلسة",
+      "merge": "دمج",
+      "mergeTo": "دمج في {base}",
+      "createPr": "إنشاء PR",
+      "pushBack": "إعادة إلى الـ PR",
+      "mergePr": "دمج الـ PR",
+      "mergeMr": "دمج الـ MR",
+      "openPr": "فتح الـ PR",
+      "openMr": "فتح الـ MR",
+      "nudge": "السؤال مجددًا",
+      "rehand": "دع {name} يتولاه مجددًا",
+      "toast": {
+        "retried": "بدأ من جديد",
+        "handed": "سُلّم إلى {name}",
+        "merging": "جارٍ الدمج…",
+        "merged": "تم الدمج",
+        "mergeAsked": "بانتظار موافقتك على بطاقته",
+        "mergeChanged": "تغيّر منذ نظرت إليه: أُعيدت قراءته",
+        "ranAgain": "أُعيد تشغيل هذه المهمة منذ أن اطّلعت عليها: راجعها مجددًا",
+        "nudged": "سُئل {name} مجددًا",
+        "nudgedAlready": "سُئل {name} قبل لحظات",
+        "rehanded": "سُلّم إلى {name} مجددًا",
+        "done": "تم"
+      },
+      "reconnect": "إعادة ربط الحساب"
     },
     "composer": {
       "placeholder": "راسل {name}…",
@@ -10295,7 +10315,8 @@
       "ariaLabel": "رسالة إلى وكيلك الشخصي",
       "send": "إرسال",
       "queue": "إضافة إلى قائمة الانتظار",
-      "waitForUpload": "انتظر حتى يكتمل رفع الصورة."
+      "waitForUpload": "انتظر حتى يكتمل رفع الصورة.",
+      "draftWhileSending": "جارٍ الإرسال — ضعه في مربع الكتابة بعد انتهائه."
     },
     "aux": {
       "rename": "انقر لإعادة التسمية",
@@ -10369,7 +10390,7 @@
       "waitingAnswer": "بانتظار رد {name}: {text}",
       "wroteToYou": "كتب {name}: {text}",
       "kind": {
-        "dispatch": "إسناد",
+        "dispatch": "عمل مُسند",
         "reminder": "تذكير",
         "followup": "متابعة",
         "question": "سؤال",
@@ -10550,7 +10571,7 @@
           "standard": "قياسي",
           "ask_more": "اسألني أكثر",
           "custom": "مخصّص",
-          "standardHint": "يجري كل شيء تلقائيًا ويُعلمك في بطاقة.",
+          "standardHint": "يجري معظم الأشياء تلقائيًا ويُعلمك في بطاقة؛ أما دمج طلبات الدمج وإغلاق المشكلات والتعليق على المنصة وإصلاح فحوص طلب دمج مراقَب الفاشلة أو تعارضاته فيُسأل عنها أولًا.",
           "ask_moreHint": "المتابعات وإعادة المحاولة، وإعادة محاولة العمل الذي قطعته إعادة تشغيل، والرسائل إلى مساعدين آخرين، والتغييرات التي تطلبها في المحادثة، والإسنادات التي تغيّر الكود، تصلك أولًا في بطاقة؛ وأسئلة الجلسات واعتماد خططها تصلك أنت.",
           "customHint": "بعض البنود أدناه مضبوطة على طريقتك.",
           "confirmTitle": "التبديل إلى «{level}»؟",
@@ -11070,6 +11091,14 @@
           "auto": "يسري فورًا، مع تراجع من البطاقة",
           "draft": "أرني أولًا (بطاقة مسودة، تُطبَّق حين أوافق)",
           "off": "لا"
+        },
+        "pr_checks_wait_hours": {
+          "title": "ساعات انتظار فحوص طلب الدمج",
+          "hint": "طلب الدمج المتابَع الذي تستمر فحوصه هذه المدة بلا نتيجة ينتقل إلى «بانتظارك». من 1 إلى 48."
+        },
+        "pr_review_wait_days": {
+          "title": "أيام انتظار مراجعة طلب الدمج",
+          "hint": "طلب الدمج المتابَع الذي ينتظر مراجعته هذه المدة ينتقل إلى «بانتظارك». من 1 إلى 14."
         }
       },
       "workdir": {
@@ -11300,6 +11329,7 @@
         "dispatch": "يُسند عملًا",
         "dispatch_followup": "يتابع عملًا",
         "dispatch_wait": "ينتظر نتيجة العمل",
+        "dispatch_stop": "يوقف عملًا",
         "items": "يحدّث الأمور المفتوحة",
         "timeline_read": "يراجع المحادثة",
         "project_list": "يراجع المشاريع"
@@ -11336,6 +11366,7 @@
       "errorMidway": "واجه الرد خطأً: {error}",
       "interrupted": "لم يكتمل هذا الرد: {reason}",
       "truncated": "بلغ الرد حدّه الأقصى للطول فقُطع",
+      "nothingNew": "لا جديد هذه المرة. عندما يعمل في موعده ولا يجد شيئًا، لن يزعجك.",
       "preempted": "توقّف لإفساح المجال لرسالتك",
       "resend": "{count, plural, zero {لا شيء لإعادة إرساله} one {إعادة إرسال الرسالة} two {إعادة إرسال الرسالتين} few {إعادة إرسال # رسائل} many {إعادة إرسال # رسالة} other {إعادة إرسال # رسالة}}",
       "why": {
@@ -11365,6 +11396,7 @@
       "source": "المصدر",
       "showText": "عرض النص الأصلي",
       "hideText": "إخفاء النص الأصلي",
+      "fold": "طيّ",
       "makeRoutine": "اجعله روتينًا…",
       "note": {
         "boot": "أُعيد تشغيل codeg",
@@ -11524,6 +11556,8 @@
     "exchange": {
       "sentTo": "أُرسلت رسالة إلى <peer></peer>",
       "from": "رسالة من <peer></peer>",
+      "sentToName": "أُرسلت رسالة إلى {name}",
+      "fromName": "رسالة من {name}",
       "exchanged": "{count, plural, zero {لا رسائل} one {رسالة واحدة} two {رسالتان} few {# رسائل} many {# رسالة} other {# رسالة}} مع {names}",
       "state": {
         "stopped": "سُحبت",
@@ -11764,6 +11798,8 @@
       "dispatchSome": "يُسند عملًا",
       "followup": "يتابع ⁦#{id}⁩",
       "followupSome": "يتابع",
+      "stop": "يوقف #{id}",
+      "stopSome": "يوقف عملًا",
       "message": "يسأل {target}",
       "messageSome": "يسأل مساعدًا آخر",
       "awaitingReply": "ينتظر ردّ {name}",
@@ -11798,6 +11834,8 @@
       "dispatchSome": "أسند عملًا",
       "followup": "تابع ⁦#{id}⁩",
       "followupSome": "تابع",
+      "stop": "أوقف #{id}",
+      "stopSome": "أوقف عملًا",
       "message": "أرسل رسالة إلى {target}",
       "messageSome": "أرسل رسالة",
       "think": "فكّر في الأمر",
@@ -11881,8 +11919,8 @@
       },
       "workspace": {
         "empty": "لا شيء قيد التشغيل الآن",
-        "open": "فتح",
-        "emptyHint": "أثناء تشغيل العمل الذي أوكله، تظهر جلسته هنا مباشرةً.",
+        "viewSession": "عرض الجلسة",
+        "emptyHint": "أثناء تشغيل العمل الذي أوكله، يظهر هنا.",
         "whose": "مساحة عمل {name}"
       },
       "notifyOn": "مُفعّل",
@@ -11916,6 +11954,9 @@
       "prOpened": "تم فتح PR",
       "prNotTracked": "لا يراقبه codeg",
       "pastStopping": "فات أوان الإيقاف: انتهت أو قيد الدمج",
+      "alreadyStopped": "متوقف بالفعل — {who}",
+      "changed": "تغيّر للتو — حدّثناه لك",
+      "boardRefused": "لا يمكن للوحة إلغاء مهمته الآن (قيد الدمج أو انتهت)",
       "prChecks": "نجح {passed} من {total} فحوصات",
       "prChecksFailed": "فشل {n}",
       "prChecksRunning": "{n} قيد التشغيل",
@@ -12018,7 +12059,14 @@
       "overdue": "متأخر · كان يستحق {when}",
       "reminded": "تم التذكير · يستحق {when}",
       "late": "متأخر {duration}",
-      "missed": "{count, plural, one {فات مرة واحدة} two {فات مرتين} few {فات # مرات} many {فات # مرة} other {فات # مرة}}"
+      "missed": "{count, plural, one {فات مرة واحدة} two {فات مرتين} few {فات # مرات} many {فات # مرة} other {فات # مرة}}",
+      "inSentence": {
+        "today": "في الساعة {time}",
+        "tomorrow": "غدًا في الساعة {time}",
+        "yesterday": "أمس في الساعة {time}",
+        "day": "{day} في الساعة {time}",
+        "date": "في {date} في الساعة {time}"
+      }
     },
     "reminder": {
       "title": "تذكير",
@@ -12044,11 +12092,16 @@
     "feed": {
       "groups": {
         "needs": "بانتظارك",
+        "running": "قيد التنفيذ",
+        "watch": "قيد المتابعة",
         "watching": "قيد التنفيذ",
-        "next": "القادم",
+        "next": "الروتينات والتذكيرات",
         "done": "أُنجز اليوم"
       },
       "empty": "لا شيء عليك فعله، ولا شيء قيد التشغيل.",
+      "suggestions": "{count, plural, zero {لا اقتراحات أخرى} one {اقتراح آخر} two {اقتراحان آخران} few {# اقتراحات أخرى} many {# اقتراحًا آخر} other {# اقتراح آخر}}",
+      "ignore": "تجاهل",
+      "ignoreHint": "إخفاؤه؛ يظهر مجددًا إذا تغيّر شيء",
       "failed": "تعذّرت قراءة النشاط الآن.",
       "handed": "سُلِّم إلى {name}",
       "checking": "قيد التحقق · الجولة {round}",
@@ -12060,7 +12113,57 @@
       "viewReminder": "عرض التذكير",
       "viewCheck": "عرض جلسة القبول",
       "openTask": "فتح المهمة",
-      "routineDeleted": "تم حذف هذا الروتين."
+      "routineDeleted": "تم حذف هذا الروتين.",
+      "why": {
+        "no_reply": "لا رد من {name}",
+        "unfinished": "لم يُنجز",
+        "checks": "فشلت الفحوصات · لا أحد يصلح",
+        "conflict": "تعارض · لا أحد يصلح",
+        "fix_pending": "سيصلحه codeg قريبًا",
+        "fixing": "قيد الإصلاح",
+        "platform_blocked": "المنصة لا تسمح بالدمج بعد",
+        "merge_queued": "في طابور الدمج",
+        "merging": "قيد الدمج",
+        "check_preparing": "تجهيز الفحص",
+        "check_settling": "إنهاء الفحص",
+        "queued": "في انتظار دور {name}",
+        "in_turn": "{name} يعمل عليه",
+        "looking": "بانتظار أن يتولاه {name}",
+        "no_trigger": "لم يُحدَّد موعد تالٍ",
+        "failed": "فشل",
+        "readFailed": {
+          "auth": "تتعذّر القراءة · سجّل الدخول مجددًا",
+          "no_account": "تتعذّر القراءة · لا حساب لهذه المنصة",
+          "config": "لا يمكن قراءة هذه المنصة",
+          "network": "تتعذّر القراءة · لا اتصال",
+          "api": "تتعذّر القراءة · ردّت المنصة بخطأ",
+          "timeout": "تتعذّر القراءة · لم تستجب المنصة",
+          "other": "تتعذّر القراءة"
+        },
+        "checks_slow": "الفحوص تعمل منذ {hours} ساعة بلا نتيجة",
+        "review_pending": "بانتظار المراجعة",
+        "review_slow": "بانتظار المراجعة منذ {days} يوم"
+      },
+      "stop": {
+        "task": "إيقاف",
+        "turn": "إيقاف دور {name}"
+      },
+      "ask": {
+        "approvePlan": "اعتماد الخطة",
+        "queued": "{count, plural, zero {لا شيء آخر بانتظارك} one {طلب آخر بانتظارك} two {طلبان آخران بانتظارك} few {# طلبات أخرى بانتظارك} many {# طلبًا آخر بانتظارك} other {# طلب آخر بانتظارك}}",
+        "settled": "تمت الإجابة بالفعل — أُعيدت القراءة",
+        "planAll": "عرض الخطة كاملة",
+        "planLess": "عرض أقل",
+        "planRevise": "إرجاع مع ملاحظة…",
+        "planReviseSend": "إرجاع",
+        "planReviseCancel": "إلغاء",
+        "planReviseHint": "ما الذي يجب تغييره؟",
+        "answered": "أُرسلت الإجابة"
+      },
+      "back": {
+        "line": "من النشاط · {count, plural, zero {لا شيء آخر بانتظارك} one {عنصر آخر بانتظارك} two {عنصران آخران بانتظارك} few {# عناصر أخرى بانتظارك} many {# عنصرًا آخر بانتظارك} other {# عنصر آخر بانتظارك}}",
+        "go": "العودة إلى النشاط"
+      }
     },
     "today": {
       "title": "اليوم",
@@ -12101,7 +12204,8 @@
         "memoryUndone": "تذكّر ثم تراجع",
         "plan_stuck": "خطة متوقفة",
         "routine_paused": "روتين متوقف مؤقتًا",
-        "used_up": "لم يصبح صحيحًا بعد"
+        "used_up": "لم يصبح صحيحًا بعد",
+        "pr_gone": "توقّف عن متابعة طلب دمج لا يجده"
       },
       "reason": {
         "failed": "فشل",
@@ -12792,7 +12896,14 @@
         }
       },
       "undoDetail": "تراجعتَ عن {undone} من {made} تغييرًا نُفّذت بطلبك في الأسبوعين الماضيين.",
-      "idleBotDetail": "لم يُوقظه أحد منذ أسبوعين."
+      "idleBotDetail": "لم يُوقظه أحد منذ أسبوعين.",
+      "group": {
+        "count": "{count, plural, zero {لا بطاقات} one {بطاقة واحدة} two {بطاقتان} few {# بطاقات} many {# بطاقة} other {# بطاقة}}",
+        "expand": "عرض الكل",
+        "collapse": "عرض أقل",
+        "more": "{count, plural, zero {لا شيء آخر} one {واحدة أخرى غير معروضة} two {اثنتان أخريان غير معروضتين} few {# أخرى غير معروضة} many {# أخرى غير معروضة} other {# أخرى غير معروضة}}",
+        "mutedEntry": "تم التجاهل، وأُوقف هذا النوع."
+      }
     },
     "brief": {
       "title": "موجز الصباح",
@@ -13074,14 +13185,24 @@
         "answer": "أجب",
         "drop": "لم يعد مطلوبًا",
         "stop": "أوقف التذكير",
-        "undo": "تراجع"
+        "undo": "تراجع",
+        "withdrawMessage": "سحب الرسالة",
+        "stopWaiting": "التوقف عن انتظار الرد",
+        "noReplyNeeded": "لا حاجة للرد",
+        "noAnswerNeeded": "لا حاجة للإجابة",
+        "stopFollowing": "التوقف عن المتابعة",
+        "cancelReminder": "إلغاء التذكير",
+        "noNeedToDo": "لا داعي لفعله",
+        "wontDo": "لن أفعله",
+        "remove": "إزالة",
+        "giveUp": "التخلي عن هذا العمل"
       },
       "hint": {
         "doneNext": "تم هذه المرة، ويستمر بعدها كالمعتاد: {rule}",
         "skipNext": "تُتخطّى هذه المرة، ويستمر بعدها كالمعتاد: {rule}",
         "snoozeNotify": "ستُذكَّر مجددًا في ذلك الوقت",
         "snoozeAct": "سيتولاه {name} في ذلك الوقت",
-        "setTimeNotify": "ستُذكَّر في ذلك الوقت",
+        "setTimeNotify": "ستُذكَّر في الوقت الذي تختاره",
         "setTimeAct": "سيتولاه {name} في ذلك الوقت",
         "handOver": "يتولى {name} الأمر",
         "answer": "أجب في المحادثة مع {name}",
@@ -13105,7 +13226,9 @@
         "notWithdrawn": "لم تُسحب الرسالة؛ لم يعد {name} ينتظر ردّ {peer}",
         "stopped": "لا مزيد من التذكيرات: {title}",
         "handed": "سُلِّم إلى {name}",
-        "undone": "تم التراجع"
+        "undone": "تم التراجع",
+        "undoneSkip": "تراجعت عن التخطي",
+        "notRefreshed": "تعذّر التحديث — حاول مرة أخرى بعد قليل."
       },
       "meta": {
         "reminds": "{name} يذكّرك · موعده {when}",
@@ -13116,9 +13239,9 @@
         "asks": "{name} يسألك · ينتظر منذ {wait}",
         "asked": "{name} يسألك",
         "answered": "أجبت · بانتظار أن يقرأها {name}",
-        "interrupted": "لم تكتمل جولة {name} وربما لم يقرأ إجابتك · أجب مرة أخرى إن لزم",
+        "interrupted": "لم يُكمل {name} وربما لم يقرأ إجابتك · أجب مرة أخرى إن لزم",
         "needsYou": "{name} يحتاجك · ينتظر منذ {wait}",
-        "following": "{name} يتابع · {wait}",
+        "following": "{name} يتابع · ينتظر منذ {wait}",
         "external": "{name} ينتظر نتيجة خارجية · {wait}",
         "message": "{name} ينتظر ردّ {peer} · {wait}",
         "setAside": "مؤجَّل · بلا وقت",
@@ -13128,11 +13251,15 @@
       },
       "closed": {
         "done": "أنجزته · {time}",
+        "stopped": "أوقفت العمل · {time}",
+        "skippedLast": "تخطيت المرة الأخيرة · {time}",
         "dropped": "أزلته · {time}",
+        "givenUp": "تخلّيت عن هذا العمل · {time}",
         "withdrawn": "سحبت الرسالة المرسلة إلى {peer} · {time}",
         "stoppedWaiting": "توقفت عن انتظار ردّ {peer} · {time}",
         "agentDone": "أنجزه {name} · {time}",
         "agentDropped": "توقف {name} عن متابعته · {time}",
+        "agentStopped": "أوقف {name} العمل · {time}",
         "answered": "قرأ {name} إجابتك · {time}",
         "replied": "ردّ {peer} · {time}",
         "gone": "حُذف {peer}؛ لن يصل ردّ · {time}",
@@ -13146,13 +13273,15 @@
       "gone": "هذا لم يعد موجودًا",
       "settled": "هذا انتهى بالفعل",
       "changed": "تغيّر هذا للتو — ألقِ نظرة أخرى",
-      "workRunning": "هذا العمل ما زال جاريًا؛ لإيقافه استخدم «إيقاف» في شريط المهمة",
+      "workRunning": "هذا العمل ما زال جاريًا؛ لإيقافه استخدم «إيقاف» في بطاقته",
       "workNoTime": "لا يمكن تأجيل العمل المُسلَّم إلى وقت",
       "messageNoTime": "هذا ينتظر ردّ {peer} ولا يمكن تأجيله إلى وقت",
       "mentionNoTime": "هذا يظهر عندما تذكره، لا في وقت محدد",
       "notEarlier": "هذا محدد بالفعل لـ {when}؛ التأجيل يؤخره فقط",
       "hasTime": "هذا محدد بالفعل لـ {when}",
       "inOtherHands": "هذا بيد {bot} ولا يمكن تأجيله إلى وقت",
+      "waitsOutside": "هذا ينتظر شيئًا من الخارج ولا يمكن تأجيله إلى وقت",
+      "skipNotRepeating": "التذكير المتكرر وحده يمكنه تخطي مرة",
       "badTime": "لم يُفهم هذا الوقت",
       "undoNone": "لا يمكن التراجع عن هذا",
       "undoExpired": "مرّت أكثر من 10 دقائق؛ لم يعد التراجع ممكنًا",
@@ -13171,6 +13300,13 @@
       "label": "إجابة: {question}",
       "ended": "انتهى هذا السؤال؛ لا حاجة للإجابة",
       "alreadyAnswered": "هذا السؤال ينتظر بالفعل أن يقرأ {name} إجابتك"
+    },
+    "stopped": {
+      "owner": "أوقفته أنت",
+      "inSession": "أوقفته أنت في جلسته",
+      "onBoard": "أوقفته أنت من اللوحة",
+      "agent": "أوقفه {name}: {reason}",
+      "agentPlain": "أوقفه {name}"
     }
   },
   "MessageCheck": {

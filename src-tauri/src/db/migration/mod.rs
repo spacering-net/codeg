@@ -67,7 +67,8 @@ mod m20261125_000002_personal_agent_item_closure;
 mod m20261125_000002_session_delivery;
 mod m20261125_000003_conversation_context;
 mod m20261125_000004_session_digest;
-
+mod m20261125_000003_personal_agent_indexes;
+mod m20261128_000001_personal_agent_watch_error_kind;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -141,6 +142,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261125_000002_session_delivery::Migration),
             Box::new(m20261125_000003_conversation_context::Migration),
             Box::new(m20261125_000004_session_digest::Migration),
+            Box::new(m20261125_000003_personal_agent_indexes::Migration),
+            Box::new(m20261128_000001_personal_agent_watch_error_kind::Migration),
         ]
     }
 }

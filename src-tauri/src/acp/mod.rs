@@ -65,7 +65,6 @@ pub mod session_title;
 pub mod session_state;
 pub mod session_messages;
 pub mod stderr_tail;
-pub mod temp_reclaim;
 pub mod terminal_runtime;
 pub mod trae;
 pub(crate) mod turn_end_hold;
