@@ -595,58 +595,58 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         <SubsessionAncestorRails depth={depth} />
                         {/* This row's OWN rail, through its agent icon, at the (depth-
                     shifted) rail axis. */}
-                    <span
-                      aria-hidden
-                      className={CONV_RAIL_CLASS}
-                      style={{
-                        ...railSpan(false),
-                        left: "calc(var(--conv-rail-axis, 0.875rem) - 0.5px)",
-                      }}
-                    />
-                    <div
-                      className={cn(
-                        "pointer-events-none absolute top-1/2 z-10 flex items-center justify-center",
-                        // With children, the row hover (or focus) swaps this agent
-                        // icon out for the expand chevron at the same spot — fade it
-                        // so the two cross-fade in place. On touch (no hover) the
-                        // chevron is always shown, so the icon is always hidden.
-                        hasChildren &&
-                          onToggleExpand &&
-                          "transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0"
-                      )}
-                      style={{
-                        left: "var(--conv-rail-axis, 0.875rem)",
-                        width: "0.875rem",
-                        height: "0.875rem",
-                        transform: "translate(-50%, -50%)",
-                      }}
-                      aria-hidden
-                    >
-                      {conversation.assistant_id != null ||
-                      conversation.bot_uid != null ? (
-                        <SubsessionAssistantAvatar
-                          id={conversation.assistant_id ?? null}
-                          botUid={conversation.bot_uid ?? null}
-                          name={conversation.assistant_name ?? ""}
+                        <span
+                          aria-hidden
+                          className={CONV_RAIL_CLASS}
+                          style={{
+                            ...railSpan(false),
+                            left: "calc(var(--conv-rail-axis, 0.875rem) - 0.5px)",
+                          }}
                         />
-                      ) : (
-                        <AgentIcon
-                          agentType={conversation.agent_type}
-                          className="h-[0.75rem] w-[0.75rem]"
-                        />
-                      )}
-                      <ConversationStatusDot
-                        status={status}
-                        attention={awaiting}
-                        size="sm"
-                        className="absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar"
-                        title={
-                          awaiting
-                            ? tSidebar(`statusAwaiting.${awaiting}`)
-                            : undefined
-                        }
-                      />
-                    </div>
+                        <div
+                          className={cn(
+                            "pointer-events-none absolute top-1/2 z-10 flex items-center justify-center",
+                            // With children, the row hover (or focus) swaps this agent
+                            // icon out for the expand chevron at the same spot — fade it
+                            // so the two cross-fade in place. On touch (no hover) the
+                            // chevron is always shown, so the icon is always hidden.
+                            hasChildren &&
+                              onToggleExpand &&
+                              "transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0"
+                          )}
+                          style={{
+                            left: "var(--conv-rail-axis, 0.875rem)",
+                            width: "0.875rem",
+                            height: "0.875rem",
+                            transform: "translate(-50%, -50%)",
+                          }}
+                          aria-hidden
+                        >
+                          {conversation.assistant_id != null ||
+                          conversation.bot_uid != null ? (
+                            <SubsessionAssistantAvatar
+                              id={conversation.assistant_id ?? null}
+                              botUid={conversation.bot_uid ?? null}
+                              name={conversation.assistant_name ?? ""}
+                            />
+                          ) : (
+                            <AgentIcon
+                              agentType={conversation.agent_type}
+                              className="h-[0.75rem] w-[0.75rem]"
+                            />
+                          )}
+                          <ConversationStatusDot
+                            status={status}
+                            attention={awaiting}
+                            size="sm"
+                            className="absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar"
+                            title={
+                              awaiting
+                                ? tSidebar(`statusAwaiting.${awaiting}`)
+                                : undefined
+                            }
+                          />
+                        </div>
 
                         {/* Grows into the free width only as far as its own text
                     (`max-w-max`), so the chips sit right after the title
@@ -669,52 +669,54 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     them): on a narrow sidebar the chips — not the title — give
                     way. A floor on the title would do the same, but would also
                     hold a short title's box open and push the chips off it. */}
-                    <ConversationTagChips
-                      tags={tags}
-                      branch={branch}
-                      max={CARD_TAG_LIMIT}
-                      size="xs"
-                      className="relative -ml-[0.25rem] max-w-[calc(100%-3.875rem)] shrink overflow-hidden"
-                    />
-                    {/* Started by `codeg-cli`: told apart from the window's
+                        <ConversationTagChips
+                          tags={tags}
+                          branch={branch}
+                          max={CARD_TAG_LIMIT}
+                          size="xs"
+                          className="relative -ml-[0.25rem] max-w-[calc(100%-3.875rem)] shrink overflow-hidden"
+                        />
+                        {/* Started by `codeg-cli`: told apart from the window's
                     own, and found again with the Recent filter. An ask or a
                     check conversation is told apart from the sub-agent runs
                     it nests beside. */}
-                    {conversation.source === "cli" ? (
-                      <span
-                        className="ml-auto inline-flex shrink-0 items-center"
-                        title={tSidebar("cliBadge")}
-                      >
-                        <SquareTerminal
-                          className="h-3 w-3 text-muted-foreground/60"
-                          aria-hidden
-                        />
-                        <span className="sr-only">{tSidebar("cliBadge")}</span>
-                      </span>
-                    ) : isAsk ? (
-                      <span
-                        className="ml-auto inline-flex shrink-0 items-center"
-                        title={tAsk("title")}
-                      >
-                        <MessageCircleQuestionMark
-                          className="h-3 w-3 text-muted-foreground/60"
-                          aria-hidden
-                        />
-                        <span className="sr-only">{tAsk("title")}</span>
-                      </span>
-                    ) : isCheck ? (
-                      <span
-                        className="ml-auto inline-flex shrink-0 items-center"
-                        title={tCheck("title")}
-                      >
-                        <ShieldCheck
-                          className="h-3 w-3 text-muted-foreground/60"
-                          aria-hidden
-                        />
-                        <span className="sr-only">{tCheck("title")}</span>
-                      </span>
-                    ) : null}
-                    {/* No mark for a conversation re-parented out of a removed
+                        {conversation.source === "cli" ? (
+                          <span
+                            className="ml-auto inline-flex shrink-0 items-center"
+                            title={tSidebar("cliBadge")}
+                          >
+                            <SquareTerminal
+                              className="h-3 w-3 text-muted-foreground/60"
+                              aria-hidden
+                            />
+                            <span className="sr-only">
+                              {tSidebar("cliBadge")}
+                            </span>
+                          </span>
+                        ) : isAsk ? (
+                          <span
+                            className="ml-auto inline-flex shrink-0 items-center"
+                            title={tAsk("title")}
+                          >
+                            <MessageCircleQuestionMark
+                              className="h-3 w-3 text-muted-foreground/60"
+                              aria-hidden
+                            />
+                            <span className="sr-only">{tAsk("title")}</span>
+                          </span>
+                        ) : isCheck ? (
+                          <span
+                            className="ml-auto inline-flex shrink-0 items-center"
+                            title={tCheck("title")}
+                          >
+                            <ShieldCheck
+                              className="h-3 w-3 text-muted-foreground/60"
+                              aria-hidden
+                            />
+                            <span className="sr-only">{tCheck("title")}</span>
+                          </span>
+                        ) : null}
+                        {/* No mark for a conversation re-parented out of a removed
                     worktree (`origin_cwd`): the row stays quiet about it, and
                     the hover bubble names the original path instead. */}
                       </>
@@ -852,14 +854,17 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                               {tSidebar("statusCancelledBadge")}
                             </span>
                           </span>
-                        ) : relativeTimeClock && relativeTimeAt !== undefined ? (
+                        ) : relativeTimeClock &&
+                          relativeTimeAt !== undefined ? (
                           <SidebarRelativeTime
                             timestamp={relativeTimeAt}
                             clock={relativeTimeClock}
                             className={timeLabelClassName}
                           />
                         ) : timeLabel ? (
-                          <span className={timeLabelClassName}>{timeLabel}</span>
+                          <span className={timeLabelClassName}>
+                            {timeLabel}
+                          </span>
                         ) : null}
                       </span>
                     )}
