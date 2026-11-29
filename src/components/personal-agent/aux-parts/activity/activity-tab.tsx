@@ -455,7 +455,7 @@ export function ActivityList({
                   aria-label={tr("new")}
                   data-pa-routine-new
                 >
-                  <Plus aria-hidden />
+                  <Plus aria-hidden className="size-4" />
                 </Button>
               ) : undefined
             }

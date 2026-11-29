@@ -241,19 +241,16 @@ export function PanelGroup({
   const section = useContext(SectionTitleContext)
   const name = (
     <>
-      {/* Its marker in a column its rows' leads' width, a gap as theirs
-          after it — on the same inset as the rows under it, its name
-          starting where their titles do. */}
-      <span
-        aria-hidden
-        className="me-0.5 flex w-6 shrink-0 items-center justify-center"
-      >
-        {Icon ? (
-          <Icon className="size-3.5" />
-        ) : (
-          <span className={cn("size-1.5 rounded-full", TONE[tone].dot)} />
-        )}
-      </span>
+      {/* Its marker on the card's inset — where the rows under it, their
+          leads and everything else on the card start. */}
+      {Icon ? (
+        <Icon aria-hidden className="size-4 shrink-0" />
+      ) : (
+        <span
+          aria-hidden
+          className={cn("size-1.5 shrink-0 rounded-full", TONE[tone].dot)}
+        />
+      )}
       {/* The part it is in first, then its own name. */}
       {section != null ? (
         <>
@@ -720,7 +717,7 @@ function StackItem({
               </span>
             ) : null}
             {unfold ? (
-              <span className="relative z-10 -my-0.5 -me-1.5 flex shrink-0 items-center">
+              <span className="relative z-10 -my-0.5 -me-1 flex shrink-0 items-center">
                 {unfold}
               </span>
             ) : null}

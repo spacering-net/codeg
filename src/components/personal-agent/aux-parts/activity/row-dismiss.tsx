@@ -79,7 +79,8 @@ export function DismissButton({
           .finally(() => setBusy(false))
       }}
     >
-      <EyeOff aria-hidden />
+      {/* The size of every icon at a row's end: their edges line up. */}
+      <EyeOff aria-hidden className="size-4" />
     </Button>
   )
 }
