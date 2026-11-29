@@ -1575,6 +1575,19 @@ pub async fn update_with(
     active.config = Set(config_str);
     active.updated_at = Set(Utc::now());
     let updated = active.update(&txn).await?;
+    // A bound task's next run may RESUME its session, which holds the work
+    // order as it was when it last ran; the engine's retry prompt reads this
+    // marker to hand the session the edited one.
+    if bound && !work_order_unchanged {
+        record_event(
+            &txn,
+            id,
+            "user_action",
+            "user",
+            Some(serde_json::json!({ "action": "edit", "run_seq": updated.run_seq })),
+        )
+        .await?;
+    }
     txn.commit().await?;
     Ok(to_info(updated))
 }
@@ -2099,8 +2112,17 @@ pub async fn claim_due_scheduled(
 /// the next start, optionally carrying the note the user attached to the
 /// requeue.
 ///
-/// The SESSION is not reused: the conversation link is dropped so the next start
-/// runs the task from the top rather than resuming the run the user canceled.
+/// `continue_session` decides what the next start does with the SESSION, since
+/// `launch_mode_for` reads nothing but the conversation link:
+/// - `true` keeps the link, so the next start resumes the canceled run's
+///   session (`Retry`) with the note on top — a cancel to add something the
+///   run had not been told yet;
+/// - `false` drops it, so the next start runs the task from the top in a new
+///   session — a cancel because the run went the wrong way.
+///
+/// A kept link carries the canceled run's `cancelled` conversation status into
+/// the next generation; `mark_running` resets it, so the reconcile sweep never
+/// reads that leftover as the new run's verdict.
 ///
 /// The note is written in the SAME transaction as the CAS: the moment this
 /// commits the task is schedulable, and an `auto_process` folder's pump can
@@ -2111,12 +2133,14 @@ pub async fn requeue_canceled(
     note: Option<&str>,
     blocks: &[serde_json::Value],
     allow_duplicate_source: bool,
+    continue_session: bool,
 ) -> Result<bool, DbError> {
     let now = Utc::now();
     let txn = conn.begin().await?;
-    // Claim first (write-first), then freeze the conversation the requeue is
-    // about to drop, so reopening it never applies the new-conversation
-    // default (codeg#1179).
+    // Claim first (write-first), then — when the requeue drops the
+    // conversation — freeze it, so reopening it never applies the
+    // new-conversation default (codeg#1179). A kept conversation is still the
+    // task's own and needs no freezing.
     let claimed = work_task::Entity::update_many()
         .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
         .filter(work_task::Column::Id.eq(id))
@@ -2128,10 +2152,12 @@ pub async fn requeue_canceled(
         txn.rollback().await?;
         return Ok(false);
     }
-    if let Some(task) = work_task::Entity::find_by_id(id).one(&txn).await? {
-        freeze_outgoing_task_conversation(&txn, &task, None).await?;
+    if !continue_session {
+        if let Some(task) = work_task::Entity::find_by_id(id).one(&txn).await? {
+            freeze_outgoing_task_conversation(&txn, &task, None).await?;
+        }
     }
-    let res = work_task::Entity::update_many()
+    let mut update = work_task::Entity::update_many()
         .col_expr(
             work_task::Column::Status,
             Expr::value(status_str(WorkTaskStatus::Todo)),
@@ -2144,16 +2170,15 @@ pub async fn requeue_canceled(
             Expr::value(None::<chrono::DateTime<Utc>>),
         )
         .col_expr(work_task::Column::FinishedAt, Expr::value(None::<chrono::DateTime<Utc>>))
-        // Drop the link to the run the user just canceled. `launch_mode_for`
-        // reads exactly this column to decide `Retry` vs `Fresh`, so leaving it
-        // meant the next start silently RESUMED the canceled session instead of
-        // starting the task over, and handed the reconcile sweep a conversation
-        // row whose `cancelled` status belongs to the previous generation. The
-        // worktree is still reused; the old conversation still exists in its
-        // folder. Unlike `retry` (failed -> queued), which deliberately
-        // continues the same session, a requeue puts the task back on the board.
-        .col_expr(work_task::Column::ConversationId, Expr::value(None::<i32>))
-        .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(now));
+    if !continue_session {
+        // Starting over: drop the link to the run the user just canceled.
+        // `launch_mode_for` reads exactly this column to decide `Retry` vs
+        // `Fresh`. The worktree is still reused; the old conversation still
+        // exists in its folder.
+        update = update.col_expr(work_task::Column::ConversationId, Expr::value(None::<i32>));
+    }
+    let res = update
         .filter(work_task::Column::Id.eq(id))
         .filter(work_task::Column::Status.eq(WorkTaskStatus::Canceled))
         .filter(work_task::Column::DeletedAt.is_null())
@@ -2478,6 +2503,22 @@ pub async fn mark_running(
         txn.rollback().await?;
         return Ok(false);
     }
+    // The run's conversation is live from this commit on. A resumed one
+    // (retry, follow-up, a requeue that kept its session) still carries the
+    // status its previous turn ended with until this round's prompt send
+    // flips it, and the reconcile sweep reads that status as THIS
+    // generation's verdict when the connection dies in between — a leftover
+    // `cancelled` would cancel the new run, a leftover `pending_review` would
+    // send it to review. Same transaction, so the sweep can never see the
+    // `running` row beside the old status.
+    crate::db::entities::conversation::Entity::update_many()
+        .col_expr(
+            crate::db::entities::conversation::Column::Status,
+            Expr::value(crate::db::entities::conversation::ConversationStatus::InProgress),
+        )
+        .filter(crate::db::entities::conversation::Column::Id.eq(conversation_id))
+        .exec(&txn)
+        .await?;
     status_changed_event(
         &txn,
         id,
@@ -4766,8 +4807,8 @@ mod tests {
     /// `Retry` over `Fresh`, so the second start resumed the killed session
     /// instead of running the task, on a conversation row still recorded as
     /// `cancelled`, which the reconcile sweep then read as this generation's
-    /// verdict. A requeue puts the task back on the board, so it keeps the
-    /// worktree and drops the session.
+    /// verdict. A requeue that starts over keeps the worktree and drops the
+    /// session (the one that continues is pinned below).
     #[tokio::test]
     async fn a_requeue_drops_the_canceled_run_s_conversation() {
         let db = fresh_in_memory_db().await;
@@ -4789,7 +4830,7 @@ mod tests {
             "cancel keeps the link so the stopped run stays reachable"
         );
 
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false)
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false)
             .await
             .unwrap());
         let row = get_model(&db.conn, t.id).await.unwrap();
@@ -4864,7 +4905,7 @@ mod tests {
             .await
             .unwrap());
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         assert_eq!(
             get_model(&db.conn, t.id).await.unwrap().verdict.as_deref(),
             Some("blocked"),
@@ -4879,7 +4920,7 @@ mod tests {
             .unwrap());
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
         assert!(get_model(&db.conn, t.id).await.unwrap().scheduled_at.is_none());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         assert!(get_model(&db.conn, t.id).await.unwrap().scheduled_at.is_none());
 
         // A due plan claims the task and clears the stale verdict with it.
@@ -4894,7 +4935,7 @@ mod tests {
 
         // The auto-process arm holds the same invariant.
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
             .await
             .unwrap()
@@ -4902,7 +4943,7 @@ mod tests {
         assert!(start_running(&db.conn, t.id, seq, 1, "c2").await.unwrap());
         assert!(set_verdict(&db.conn, t.id, seq, "blocked", None).await.unwrap());
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         assert_eq!(
             auto_claim_next(&db.conn, folder_id, 0).await.unwrap(),
             Some(t.id)
@@ -5027,7 +5068,7 @@ mod tests {
         );
 
         // Requeue resurrects it; the next claim bumps the generation.
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         let seq2 = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
             .await
             .unwrap()
@@ -6451,7 +6492,7 @@ mod tests {
         // …and so does requeueing an archived canceled task.
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
         assert!(set_archived(&db.conn, t.id, true).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         let row = get(&db.conn, t.id).await.unwrap();
         assert_eq!(row.status, WorkTaskStatus::Todo);
         assert!(row.archived_at.is_none());
@@ -7195,7 +7236,7 @@ mod tests {
         assert!(err.to_string().contains("duplicate_active_source"), "{err}");
         assert!(err.to_string().contains(&format!("#{}", single.id)), "{err}");
         set_status(combined.id, WorkTaskStatus::Canceled).await;
-        let err = requeue_canceled(&db.conn, combined.id, None, &[], false)
+        let err = requeue_canceled(&db.conn, combined.id, None, &[], false, false)
             .await
             .expect_err("requeue too");
         assert!(err.to_string().contains("duplicate_active_source"), "{err}");
@@ -7289,7 +7330,7 @@ mod tests {
 
         // Requeue road (canceled → todo): same dance on a fresh terminal task.
         set_status(old.id, WorkTaskStatus::Canceled).await;
-        let err = requeue_canceled(&db.conn, old.id, None, &[], false)
+        let err = requeue_canceled(&db.conn, old.id, None, &[], false, false)
             .await
             .expect_err("requeue must hit the resurrection guard");
         assert!(err.to_string().contains("duplicate_active_source"), "got: {err}");
@@ -7298,7 +7339,7 @@ mod tests {
             WorkTaskStatus::Canceled,
             "the refused requeue must roll back"
         );
-        assert!(requeue_canceled(&db.conn, old.id, None, &[], true).await.unwrap());
+        assert!(requeue_canceled(&db.conn, old.id, None, &[], true, false).await.unwrap());
         assert_eq!(
             get(&db.conn, old.id).await.unwrap().status,
             WorkTaskStatus::Todo
@@ -7369,6 +7410,127 @@ mod tests {
         };
         st.config_values.insert("model".into(), model.into());
         settings_set(&db.conn, folder_id, &st).await.unwrap();
+    }
+
+    /// A requeue that continues the session keeps the link, so the next start
+    /// resumes the canceled run (`Retry`) with the note on top; and that
+    /// run's `mark_running` resets the conversation's leftover `cancelled`, so
+    /// the reconcile sweep cannot read it as the new generation's verdict.
+    #[tokio::test]
+    async fn a_requeue_that_continues_keeps_the_session_and_clears_its_cancel() {
+        use crate::db::entities::conversation::{self, ConversationStatus};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-requeue-continue").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let conv_id =
+            bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, conv_id, "c1")
+            .await
+            .unwrap());
+        assert!(cancel(&db.conn, t.id, None).await.unwrap());
+        crate::db::service::conversation_service::update_status(
+            &db.conn,
+            conv_id,
+            ConversationStatus::Cancelled,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            requeue_canceled(&db.conn, t.id, Some("also cover the CLI"), &[], false, true)
+                .await
+                .unwrap()
+        );
+        let row = get_model(&db.conn, t.id).await.unwrap();
+        assert_eq!(row.status, WorkTaskStatus::Todo);
+        assert_eq!(
+            row.conversation_id,
+            Some(conv_id),
+            "continuing keeps the canceled run's session for the next start"
+        );
+        let conv = conversation::Entity::find_by_id(conv_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            conv.selector_state.is_none(),
+            "a kept conversation is still the task's own — nothing to freeze"
+        );
+        let events = list_events(&db.conn, t.id, 50).await.unwrap();
+        assert!(
+            events.iter().any(|e| e.kind == "user_action"
+                && e.payload.as_ref().and_then(|p| p.get("note")?.as_str())
+                    == Some("also cover the CLI")),
+            "the note still reaches the next run"
+        );
+
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, conv_id, "c2")
+            .await
+            .unwrap());
+        let conv = conversation::Entity::find_by_id(conv_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            conv.status,
+            ConversationStatus::InProgress,
+            "the new generation must not inherit the canceled run's status"
+        );
+    }
+
+    /// A bound task's work-order edit leaves the marker a resumed retry reads
+    /// to re-send the order; a no-op save, or a task with no session to
+    /// resume, leaves none.
+    #[tokio::test]
+    async fn only_a_bound_task_s_work_order_edit_is_marked() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-edit-marker").await;
+        let edits = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                list_events(&conn, id, 100)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|e| {
+                        e.kind == "user_action"
+                            && e.payload.as_ref().and_then(|p| p.get("action")?.as_str())
+                                == Some("edit")
+                    })
+                    .count()
+            }
+        };
+        let mut rewritten = draft(folder_id, "t");
+        rewritten.config["prompt_blocks"] =
+            serde_json::json!([{ "type": "text", "text": "do the other thing" }]);
+
+        let unbound = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        update(&db.conn, unbound.id, rewritten.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            edits(unbound.id).await,
+            0,
+            "a fresh run gets the whole order anyway"
+        );
+
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+        update(&db.conn, t.id, draft(folder_id, "t")).await.unwrap();
+        assert_eq!(edits(t.id).await, 0, "saving it unchanged is not an edit");
+        update(&db.conn, t.id, rewritten).await.unwrap();
+        assert_eq!(edits(t.id).await, 1);
     }
 
     fn cfg_of(info: &WorkTaskInfo) -> WorkTaskConfig {

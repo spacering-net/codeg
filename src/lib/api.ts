@@ -5146,18 +5146,22 @@ export async function workTaskRetry(
 /**
  * canceled → todo (back onto the board; started again explicitly). `note`
  * (optional) reaches the next run's prompt — a cancel usually had a reason.
+ * `continueSession` makes that run resume the canceled session instead of
+ * starting over in a new one.
  */
 export async function workTaskRequeue(
   id: number,
   note?: string | null,
   blocks?: PromptInputBlock[] | null,
-  allowDuplicateSource?: boolean
+  allowDuplicateSource?: boolean,
+  continueSession?: boolean
 ): Promise<void> {
   return getTransport().call("work_task_requeue", {
     id,
     note: note ?? null,
     blocks: stripUploadedTaskBlocks(blocks),
     allowDuplicateSource: allowDuplicateSource ?? false,
+    continueSession: continueSession ?? false,
   })
 }
 

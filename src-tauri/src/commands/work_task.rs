@@ -520,7 +520,8 @@ pub async fn work_task_retry_core(
 
 /// canceled → todo. Pure DB (no engine needed) — the user starts it again
 /// explicitly. A cancel usually had a reason; the optional note carries it into
-/// the next run's prompt.
+/// the next run's prompt. `continue_session` picks whether that run resumes the
+/// canceled session or starts over in a new one (see `requeue_canceled`).
 pub async fn work_task_requeue_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -528,6 +529,7 @@ pub async fn work_task_requeue_core(
     note: Option<String>,
     blocks: Vec<serde_json::Value>,
     allow_duplicate_source: bool,
+    continue_session: bool,
 ) -> Result<(), DbError> {
     if !work_task_service::requeue_canceled(
         &db.conn,
@@ -535,6 +537,7 @@ pub async fn work_task_requeue_core(
         note.as_deref(),
         &blocks,
         allow_duplicate_source,
+        continue_session,
     )
     .await?
     {
@@ -1193,6 +1196,7 @@ pub async fn work_task_requeue(
     note: Option<String>,
     blocks: Option<Vec<serde_json::Value>>,
     allow_duplicate_source: Option<bool>,
+    continue_session: Option<bool>,
 ) -> Result<(), DbError> {
     work_task_requeue_core(
         &EventEmitter::from_app(&app),
@@ -1201,6 +1205,7 @@ pub async fn work_task_requeue(
         note,
         blocks.unwrap_or_default(),
         allow_duplicate_source.unwrap_or(false),
+        continue_session.unwrap_or(false),
     )
     .await
 }

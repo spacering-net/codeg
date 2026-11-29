@@ -106,6 +106,11 @@ pub struct RestartParams {
     /// work item that already has another active task).
     #[serde(default)]
     pub allow_duplicate_source: bool,
+    /// Requeue only: resume the canceled run's session at the next start
+    /// instead of starting over in a new one. Absent → start over (what a
+    /// requeue always did before the choice existed).
+    #[serde(default)]
+    pub continue_session: bool,
 }
 
 /// Plan a to-do task's start. `scheduledAt` is RFC 3339; absent or null clears
@@ -377,6 +382,7 @@ pub async fn work_task_requeue(
         params.note,
         params.blocks,
         params.allow_duplicate_source,
+        params.continue_session,
     )
     .await
         .map_err(AppCommandError::from)?;

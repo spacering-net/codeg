@@ -98,6 +98,10 @@ import {
 } from "./task-message-composer"
 import { TaskTranscriptDialog } from "./task-transcript-dialog"
 import {
+  canContinueSession,
+  TaskRequeueSessionSelect,
+} from "./task-requeue-session-select"
+import {
   taskConversationSettling,
   useOpenTaskConversation,
 } from "./use-open-task-conversation"
@@ -258,6 +262,9 @@ export function TaskDetailSheet({
   /** Set when the resurrection guard refused a restart — see `submitRestart`. */
   const [restartDuplicate, setRestartDuplicate] =
     useState<DuplicateActiveSource | null>(null)
+  /** A requeue's session choice: continue the canceled one (the default) or
+   *  start over. Belongs to one box, like the guard's refusal above. */
+  const [requeueContinue, setRequeueContinue] = useState(true)
   const [intent, setIntent] = useState<FollowUpIntent>(DEFAULT_FOLLOW_UP_INTENT)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteWorktree, setDeleteWorktree] = useState(false)
@@ -441,6 +448,8 @@ export function TaskDetailSheet({
   ) {
     setDupScope({ composerOpen, status: taskStatus })
     setRestartDuplicate(null)
+    // Every box opens on the default, whatever the last one was set to.
+    setRequeueContinue(true)
   }
 
   /// A restart that consumed the note closes the box with it, so the text
@@ -572,6 +581,10 @@ export function TaskDetailSheet({
         : null
   const isRestart =
     !archived && (task.status === "failed" || task.status === "canceled")
+  // A requeue chooses what the next start does with the canceled session —
+  // only when there is one to continue.
+  const offerSessionChoice =
+    isRestart && task.status === "canceled" && canContinueSession(task)
   // A note for a restart (failed / canceled): both stopped for a reason the
   // user usually knows and the agent doesn't. The restart button itself opens
   // the box and the box sends — the same shape as "follow up", instead of a
@@ -844,7 +857,13 @@ export function TaskDetailSheet({
         if (task.status === "failed") {
           await workTaskRetry(task.id, note, blocks, allowDuplicateSource)
         } else {
-          await workTaskRequeue(task.id, note, blocks, allowDuplicateSource)
+          await workTaskRequeue(
+            task.id,
+            note,
+            blocks,
+            allowDuplicateSource,
+            offerSessionChoice && requeueContinue
+          )
         }
         setRestartDuplicate(null)
         return true
@@ -1233,11 +1252,12 @@ export function TaskDetailSheet({
                           })}
                         </p>
                       ) : null}
-                      {/* One footer for every case: the scenario picker on the
-                          left (reviewed tasks only — a restart's purpose is
-                          already fixed by the button that opened this box) and
-                          the send on the right. A restart sends from here too,
-                          so the button above is purely the disclosure. */}
+                      {/* One footer for every case: a picker on the left —
+                          the scenario for a reviewed task, the session choice
+                          for a requeue (a retry's purpose is already fixed by
+                          the button that opened this box) — and the send on
+                          the right. A restart sends from here too, so the
+                          button above is purely the disclosure. */}
                       <div className="flex items-center gap-2">
                         {isReview ? (
                           <Select
@@ -1275,6 +1295,13 @@ export function TaskDetailSheet({
                               ))}
                             </SelectContent>
                           </Select>
+                        ) : offerSessionChoice ? (
+                          <TaskRequeueSessionSelect
+                            value={requeueContinue}
+                            onChange={setRequeueContinue}
+                            disabled={busy}
+                            className="bg-background"
+                          />
                         ) : null}
                         <div className="flex-1" />
                         <Button
