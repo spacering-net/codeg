@@ -119,7 +119,7 @@ describe("ModelProviderDialog", () => {
     await user.click(screen.getByRole("button", { name: "Save" }))
     expect(
       await screen.findByText(
-        "claude_code uses this endpoint. Bind it to another provider before removing it."
+        "After this change claude_code would have no message format it can use on this provider. Bind it to another provider in its settings first."
       )
     ).toBeVisible()
     expect(updateModelProvider).toHaveBeenCalledWith({

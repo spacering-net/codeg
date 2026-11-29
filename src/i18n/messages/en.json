@@ -4906,7 +4906,7 @@
     "models": "Models",
     "modelsHint": "The models this provider serves, offered as suggestions on each agent's settings page.",
     "endpointRequired": "At least one endpoint with a base URL is required.",
-    "endpointInUse": "{agents} uses this endpoint. Bind it to another provider before removing it.",
+    "endpointInUse": "After this change {agents} would have no message format it can use on this provider. Bind it to another provider in its settings first.",
     "filterByProtocol": "Filter by message format",
     "usedBy": "Used by"
   },

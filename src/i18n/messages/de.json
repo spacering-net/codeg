@@ -4886,7 +4886,7 @@
     "models": "Modelle",
     "modelsHint": "Die Modelle dieses Anbieters, als Vorschläge auf der Einstellungsseite jedes Agenten.",
     "endpointRequired": "Mindestens ein Endpunkt mit Basis-URL ist erforderlich.",
-    "endpointInUse": "{agents} nutzt diesen Endpunkt. Verknüpfe zuerst einen anderen Anbieter, bevor du ihn entfernst.",
+    "endpointInUse": "Nach dieser Änderung hätte {agents} bei diesem Anbieter kein nutzbares Nachrichtenformat mehr. Binde es zuerst in seinen Einstellungen an einen anderen Anbieter.",
     "filterByProtocol": "Nach Nachrichtenformat filtern",
     "usedBy": "Verwendet von"
   },

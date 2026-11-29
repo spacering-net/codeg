@@ -11901,9 +11901,17 @@ pub(crate) async fn cascade_update_model_provider(
             continue;
         };
         let before = crate::acp::provider_binding::ResolvedBinding::of(agent_type, setting, old);
-        if before
-            .as_ref()
-            .is_some_and(|b| b.base_url == binding.base_url && b.api_key == binding.api_key)
+        // A format the provider no longer serves gives way to another the
+        // agent talks (`ResolvedBinding::of`); the binding stores the one now
+        // in use, even where its URL and key are the same.
+        let moved_protocol = setting
+            .model_provider_protocol
+            .as_deref()
+            .is_some_and(|stored| stored != binding.protocol.as_str());
+        if !moved_protocol
+            && before
+                .as_ref()
+                .is_some_and(|b| b.base_url == binding.base_url && b.api_key == binding.api_key)
         {
             continue;
         }
@@ -11940,10 +11948,14 @@ pub(crate) async fn cascade_update_model_provider(
             }
         }
 
+        let mut columns = agent_setting_service::ProviderBindingColumns::of(setting);
+        if moved_protocol {
+            columns.protocol = Some(binding.protocol.as_str().to_string());
+        }
         let patch = agent_setting_service::AgentSettingsUpdate {
             enabled: setting.enabled,
             env_json: serialize_env_map(&env_map)?,
-            binding: agent_setting_service::ProviderBindingColumns::of(setting),
+            binding: columns,
         };
         agent_setting_service::update(&db.conn, agent_type, patch)
             .await
@@ -25353,6 +25365,67 @@ model = "gpt"
             launch.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
             Some("")
         );
+
+        // Turning the Gemini endpoint into an OpenAI Chat one at the same URL
+        // leaves Antigravity a format it talks: the edit goes through, and
+        // the binding moves to that format (and its declared levels stay).
+        bind(
+            Some(ProviderProtocol::Gemini),
+            r#"{"models":[{"id":"gemini-4-hydrogen","levels":["high"]}]}"#,
+        )
+        .await
+        .unwrap();
+        crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                endpoints: Some(vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::OpenaiChat,
+                    base_url: "https://gw3/gemini".into(),
+                }]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .expect("antigravity still talks the provider");
+        let setting = stored().await;
+        assert_eq!(
+            setting.model_provider_protocol.as_deref(),
+            Some("openai_chat")
+        );
+        assert_eq!(
+            setting.model_provider_model.as_deref(),
+            Some(r#"{"models":[{"id":"gemini-4-hydrogen","levels":["high"]}]}"#)
+        );
+        let launch = launch_of(setting).await;
+        assert_eq!(
+            launch
+                .get("AGY_LLM_GATEWAY_WIRE_PROTOCOL")
+                .map(String::as_str),
+            Some("openai")
+        );
+        assert_eq!(
+            launch.get("AGY_LLM_GATEWAY_MODELS").map(String::as_str),
+            Some("gemini-4-hydrogen-high")
+        );
+
+        // Leaving it no format it talks is still refused.
+        let err = crate::commands::model_provider::update_model_provider_core(
+            &db,
+            crate::commands::model_provider::ModelProviderUpdateInput {
+                id: gw.id,
+                endpoints: Some(vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::OpenaiResponses,
+                    base_url: "https://gw3/responses".into(),
+                }]),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .expect_err("no format antigravity talks is left");
+        assert_eq!(err.message, "PROVIDER_ENDPOINT_IN_USE:Google Antigravity");
     }
 
     /// A binding talks a format both sides have: the agent talks it and the

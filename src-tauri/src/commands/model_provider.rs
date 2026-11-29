@@ -391,7 +391,10 @@ pub async fn create_model_provider_core(
     provider_info(db, row).await
 }
 
-/// The agents bound to `old` through a format `endpoints` no longer serves.
+/// The agents bound to `old` that `endpoints` would leave with no format they
+/// talk. An agent that talks another one the provider still serves is not
+/// stranded: its binding moves to that format (`ResolvedBinding::of` falls
+/// back to it, and the cascade stores it).
 fn stranded_bindings(
     dependents: &[agent_setting::Model],
     old: &model_provider::Model,
@@ -401,15 +404,18 @@ fn stranded_bindings(
         .iter()
         .filter_map(|setting| {
             let agent: AgentType = serde_json::from_str(&setting.agent_type).ok()?;
-            let binding = provider_binding::ResolvedBinding::of(agent, setting, old)?;
-            (!endpoints.iter().any(|e| e.protocol == binding.protocol)).then(|| agent.to_string())
+            provider_binding::ResolvedBinding::of(agent, setting, old)?;
+            let talks = provider_binding::binding_protocols(agent);
+            (!endpoints.iter().any(|e| talks.contains(&e.protocol))).then(|| agent.to_string())
         })
         .collect()
 }
 
 /// Update a model provider. A changed key or endpoint reaches every agent
-/// bound to it (`acp::cascade_update_model_provider`); an endpoint an agent is
-/// bound through cannot be removed (`PROVIDER_ENDPOINT_IN_USE:<agents>`).
+/// bound to it (`acp::cascade_update_model_provider`), in the format it is
+/// bound in — or, when the provider stops serving that one, another the agent
+/// talks. Leaving an agent no format it talks is refused
+/// (`PROVIDER_ENDPOINT_IN_USE:<agents>`).
 pub async fn update_model_provider_core(
     db: &AppDatabase,
     input: ModelProviderUpdateInput,

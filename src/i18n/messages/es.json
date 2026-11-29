@@ -4886,7 +4886,7 @@
     "models": "Modelos",
     "modelsHint": "Los modelos que ofrece este proveedor, sugeridos en la página de ajustes de cada agente.",
     "endpointRequired": "Se necesita al menos un endpoint con URL base.",
-    "endpointInUse": "{agents} usa este endpoint. Vincúlalo a otro proveedor antes de quitarlo.",
+    "endpointInUse": "Tras este cambio, {agents} no tendría ningún formato de mensaje que pueda usar en este proveedor. Vincúlalo antes a otro proveedor en su configuración.",
     "filterByProtocol": "Filtrar por formato de mensajes",
     "usedBy": "En uso por"
   },

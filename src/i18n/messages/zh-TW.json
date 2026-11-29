@@ -4886,7 +4886,7 @@
     "models": "模型",
     "modelsHint": "此供應商提供的模型，會在各智慧體的設定頁中作為候選。",
     "endpointRequired": "至少需要一個填寫了 Base URL 的端點。",
-    "endpointInUse": "{agents} 正在使用此端點，請先改綁到其他供應商再刪除。",
+    "endpointInUse": "變更後，{agents} 在這個供應商上就沒有能用的訊息格式了。請先在 {agents} 的設定裡改綁到其他供應商。",
     "filterByProtocol": "依訊息格式篩選",
     "usedBy": "使用中"
   },

@@ -4886,7 +4886,7 @@
     "models": "Modèles",
     "modelsHint": "Les modèles proposés par ce fournisseur, suggérés sur la page de réglages de chaque agent.",
     "endpointRequired": "Au moins un point de terminaison avec une URL de base est requis.",
-    "endpointInUse": "{agents} utilise ce point de terminaison. Associez-le à un autre fournisseur avant de le supprimer.",
+    "endpointInUse": "Après cette modification, {agents} n'aurait plus aucun format de message utilisable chez ce fournisseur. Associez-le d'abord à un autre fournisseur dans ses réglages.",
     "filterByProtocol": "Filtrer par format de messages",
     "usedBy": "Utilisé par"
   },
