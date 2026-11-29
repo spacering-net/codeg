@@ -49,6 +49,7 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { imageFilesFromClipboardApi } from "@/lib/clipboard-images"
 import { toErrorMessage } from "@/lib/app-error"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
+import { pinKeepAliveTab, unpinKeepAliveTab } from "@/stores/tab-store"
 import { buildSteerPayload } from "@/lib/prompt-draft"
 import {
   stepComposerHistory,
@@ -493,6 +494,14 @@ export function MessageInput({
     hydrateFromBlocks,
     imagePromptBlocks,
   } = attach
+  // Unmounting mid-upload persists the draft as uploading:true, uri:null with no
+  // recovery path on remount — the image then blocks sending for good. Pin the
+  // tab while an image is still in flight.
+  useEffect(() => {
+    if (!hasUploadingImage || !attachmentTabId) return
+    pinKeepAliveTab(attachmentTabId)
+    return () => unpinKeepAliveTab(attachmentTabId)
+  }, [hasUploadingImage, attachmentTabId])
   const menuShortcuts = useComposerShortcuts({
     editorRef,
     agentType: agentType ?? null,

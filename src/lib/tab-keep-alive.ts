@@ -19,9 +19,17 @@ export interface MountedTabInput {
   activeTabId: string | null
   groupOfTab: (tabId: string) => string
   groupSelection: Record<string, string | undefined>
-  tileByGroup: Record<string, boolean | undefined>
+  /** Whether the group is really tiled right now. Must match the renderer's
+   *  own `canTile`: a group can hold a tiling preference while tiling is
+   *  disabled (mobile, focused island, single-tab group), and then only its
+   *  selected tab is on screen. */
+  canTileGroup: (groupId: string) => boolean
   /** Most recently activated tab ids, newest first. */
   recentTabOrder: readonly string[]
+  /** Tabs with activity that lives only in their mounted view (a running turn,
+   *  a queued message, an in-flight upload, an unsaved message edit). They are
+   *  mounted regardless of the limit — unmounting them loses that state. */
+  pinnedTabIds?: ReadonlySet<string>
   /** How many tabs may stay mounted. On-screen tabs can exceed this. */
   limit: number
 }
@@ -33,20 +41,31 @@ export function selectMountedTabIds(input: MountedTabInput): Set<string> {
     activeTabId,
     groupOfTab,
     groupSelection,
-    tileByGroup,
+    canTileGroup,
     recentTabOrder,
+    pinnedTabIds,
     limit,
   } = input
   const mounted = new Set<string>()
   // Only tabs of the view on screen are candidates — with tabs following a
-  // folder, another folder's tabs live in hidden shells and must stay unmounted.
-  const live = new Set(tabIds.filter((id) => visibleTabIds.has(id)))
+  // folder, another folder's tabs live in hidden shells. A pinned tab is the
+  // exception: its shell is still rendered (just hidden), and unmounting it
+  // loses state a remount cannot restore, so it stays a candidate even off-view.
+  const live = new Set(
+    tabIds.filter((id) => visibleTabIds.has(id) || pinnedTabIds?.has(id))
+  )
+  // Pins are never dropped, and unlike the budget they are not capped.
+  if (pinnedTabIds) {
+    for (const id of pinnedTabIds) {
+      if (live.has(id)) mounted.add(id)
+    }
+  }
   // On-screen: every member of a tiled group, the selected tab of a normal
   // one. The active tab is always included even if a selection write lags.
   if (activeTabId && live.has(activeTabId)) mounted.add(activeTabId)
   for (const id of live) {
     const groupId = groupOfTab(id)
-    if (tileByGroup[groupId] || groupSelection[groupId] === id) {
+    if (canTileGroup(groupId) || groupSelection[groupId] === id) {
       mounted.add(id)
     }
   }

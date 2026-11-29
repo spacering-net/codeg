@@ -49,9 +49,13 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { FolderTabsEmptyState } from "@/components/conversations/folder-tabs-empty-state"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import {
+  getKeepAlivePinSnapshot,
   getRecentTabIdOrder,
   groupOfTab,
+  pinKeepAliveTab,
+  subscribeKeepAlivePins,
   subscribeRecentTabIdOrder,
+  unpinKeepAliveTab,
   useVisibleConversationTabs,
   useVisibleConversationLayout,
   shellGroupOfTab,
@@ -776,6 +780,23 @@ const ConversationTabView = memo(function ConversationTabView({
   useEffect(() => {
     isViewerRef.current = conn.isViewer
   }, [conn.isViewer])
+  // A running turn / a non-empty queue / an in-progress queue edit lives only
+  // in this view. Unmounting it loses that: a message queued mid-turn never
+  // auto-sends, and the turn never settles. Pin the tab while any is true.
+  // A brand-new conversation is covered too — its first send sets
+  // syncState to `awaiting_persist` before creating the row.
+  const keepAliveBusy =
+    connStatus === "prompting" ||
+    runtimeSyncState === "awaiting_persist" ||
+    msgQueue.length > 0 ||
+    mqEditingItemId != null
+  // Depend on the boolean, not the values: re-running cleanup on every queue
+  // append would briefly unpin the tab and let it be evicted between publishes.
+  useEffect(() => {
+    if (!keepAliveBusy) return
+    pinKeepAliveTab(tabId)
+    return () => unpinKeepAliveTab(tabId)
+  }, [tabId, keepAliveBusy])
   // The tab's connection is keyed by a stable tabId, but agent switching is
   // async — and for a not-installed target, connect()'s preflight throws BEFORE
   // it tears down the old connection. So `conn` can still describe the PREVIOUS
@@ -2557,6 +2578,7 @@ const ConversationTabView = memo(function ConversationTabView({
         <MessageListView
           conversationId={effectiveConversationId}
           imageRoot={workingDirForConnection ?? null}
+          keepAlivePinKey={tabId}
           agentType={selectedAgent}
           availableCommands={connectionCommands}
           connStatus={connStatus}
@@ -3067,6 +3089,13 @@ export function ConversationDetailPanel() {
     getRecentTabIdOrder,
     getRecentTabIdOrder
   )
+  // Tabs with in-flight work (running turn, queued message, uploading image,
+  // unsaved message edit) pin themselves; the budget must never evict them.
+  const pinnedTabIds = useSyncExternalStore(
+    subscribeKeepAlivePins,
+    getKeepAlivePinSnapshot,
+    getKeepAlivePinSnapshot
+  )
   const mountedTabIds = useMemo(
     () =>
       selectMountedTabIds({
@@ -3075,8 +3104,21 @@ export function ConversationDetailPanel() {
         activeTabId,
         groupOfTab: (id) => groupOfTab(groupOf, groupLayout, id),
         groupSelection,
-        tileByGroup,
+        // Mirror the renderer's `canTileG`: a group keeps its tiling
+        // preference while showing only one tab (single visible member), so
+        // the preference alone must not pin every member.
+        canTileGroup: (groupId) => {
+          if (!tileByGroup[groupId]) return false
+          let visibleMembers = 0
+          for (const id of visibleTabIds) {
+            if (groupOfTab(groupOf, groupLayout, id) === groupId) {
+              visibleMembers += 1
+            }
+          }
+          return visibleMembers > 1
+        },
         recentTabOrder,
+        pinnedTabIds,
         limit: KEEP_ALIVE_TAB_LIMIT,
       }),
     [
@@ -3088,6 +3130,7 @@ export function ConversationDetailPanel() {
       groupSelection,
       tileByGroup,
       recentTabOrder,
+      pinnedTabIds,
     ]
   )
 
