@@ -524,14 +524,30 @@ async fn spawn_acp(runtime_env: &BTreeMap<String, String>) -> Result<Child, AcpE
         .map_err(|error| AcpError::SpawnFailed(error.to_string()))
 }
 
+/// The CLI to drive for sign-in: the very binary a session would launch.
+///
+/// `agy acp` owns the credential store, so signing in through a DIFFERENT copy
+/// than sessions run writes the credential somewhere they never read — and the
+/// two copies are a real split here: codeg downloads and pins the release
+/// (`antigravity`), while the user's own install (`agy`) may sit on PATH or in
+/// `%LOCALAPPDATA%\agy\bin`. [`crate::commands::acp::resolve_launchable_binary_for`]
+/// applies the launch order (codeg's cache first, the user's install second),
+/// so headless sign-in follows whichever copy a session would actually run.
 fn resolve_cli() -> Result<std::path::PathBuf, AcpError> {
-    crate::commands::acp::resolve_system_agent_binary_for(AgentType::Antigravity, "agy")
-        .ok_or_else(|| {
+    let meta = crate::acp::registry::get_agent_meta(AgentType::Antigravity);
+    let cmd = match meta.distribution {
+        crate::acp::registry::AgentDistribution::Binary { cmd, .. }
+        | crate::acp::registry::AgentDistribution::System { cmd, .. } => cmd,
+        _ => "agy",
+    };
+    crate::commands::acp::resolve_launchable_binary_for(AgentType::Antigravity, cmd).ok_or_else(
+        || {
             AcpError::SdkNotInstalled(
                 "Google Antigravity CLI is not installed. Please install it in Agent Settings."
                     .into(),
             )
-        })
+        },
+    )
 }
 
 fn spawn_reader<R>(stream: R, tx: mpsc::UnboundedSender<String>) -> JoinHandle<()>
@@ -827,6 +843,32 @@ mod tests {
             )
             .as_deref(),
             Some("couldn't log in: invalid code <redacted>")
+        );
+    }
+
+    /// Sign-in must drive the SAME binary a session would.
+    ///
+    /// `agy acp` owns the credential store, so signing in through one copy while
+    /// sessions run another writes the credential where the other never reads.
+    /// The two copies are a real split: codeg's cache holds the release archive's
+    /// `antigravity`, the user's own install is `agy`. The order therefore has
+    /// to be the launch's — cache first, system install second — which is what
+    /// `resolve_launchable_binary_for` provides and what this pins.
+    #[test]
+    fn sign_in_resolves_the_binary_a_launch_would_run() {
+        // The distribution's own command name, not a hard-coded `agy`: the
+        // archive shipped by the pinned release is `antigravity`.
+        let meta = crate::acp::registry::get_agent_meta(AgentType::Antigravity);
+        let crate::acp::registry::AgentDistribution::Binary { cmd, .. } = meta.distribution else {
+            panic!("Antigravity launches a codeg-managed binary now");
+        };
+        assert_eq!(cmd, "antigravity");
+        // And the resolver sign-in uses is the launchable one, cached copy
+        // first — the plain system resolver would miss the managed copy.
+        let source = include_str!("antigravity_login.rs");
+        assert!(
+            source.contains("resolve_launchable_binary_for(AgentType::Antigravity, cmd)"),
+            "sign-in must resolve the launchable binary, not only the system install"
         );
     }
 }

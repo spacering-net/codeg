@@ -242,10 +242,59 @@ pub(crate) fn resolve_system_agent_binary(cmd: &str) -> Option<PathBuf> {
 /// app launched from Finder or the Dock. Ordered last, so a codeg-managed copy
 /// and anything genuinely on PATH still win.
 pub(crate) fn resolve_system_agent_binary_for(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
-    if let Some(path) = resolve_system_agent_binary(cmd) {
+    resolve_system_agent_binary_for_in(agent_type, cmd, &home_dir_or_default())
+}
+
+/// [`resolve_system_agent_binary_for`] with the home directory handed in, so the
+/// installer-directory half is testable without touching the process
+/// environment.
+fn resolve_system_agent_binary_for_in(
+    agent_type: AgentType,
+    cmd: &str,
+    home: &Path,
+) -> Option<PathBuf> {
+    // Google's CLI installer uses agy. The desktop IDE also exposes an
+    // antigravity command, so only the managed cache uses the archive name.
+    let cmd = if agent_type == AgentType::Antigravity {
+        "agy"
+    } else {
+        cmd
+    };
+    resolve_system_agent_binary(cmd)
+        .or_else(|| resolve_system_agent_installer_binary(agent_type, cmd, home))
+}
+
+/// The binary a `Binary` agent's launch would run right now, without
+/// downloading anything: codeg's best cached build first, the user's own
+/// install second — the same order, and the same two candidates,
+/// [`crate::acp::connection`]'s `Binary` launch branch uses.
+///
+/// Exists for callers that spawn an agent OUTSIDE a session but must reach the
+/// very binary a session would ([`crate::acp::antigravity_login`]'s browser-free
+/// `agy acp --login`): resolving only the system install would fail on a
+/// machine whose CLI codeg installed itself, and signing in through one binary
+/// while sessions run another writes the credential somewhere the other never
+/// reads.
+pub(crate) fn resolve_launchable_binary_for(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
+    if let Some(path) = launchable_cached_binary(agent_type, cmd) {
         return Some(path);
     }
-    resolve_system_agent_installer_binary(agent_type, cmd, &home_dir_or_default())
+    resolve_system_agent_binary_for(agent_type, cmd)
+}
+
+/// The cached half of [`resolve_launchable_binary_for`]: `Some` only for a
+/// `Binary` agent that has a usable build in codeg's cache.
+fn launchable_cached_binary(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
+    if !matches!(
+        registry::get_agent_meta(agent_type).distribution,
+        registry::AgentDistribution::Binary { .. }
+    ) {
+        return None;
+    }
+    binary_cache::find_best_cached_binary_for_agent(agent_type, cmd)
+        .ok()
+        .flatten()
+        .map(|(path, _version)| path)
 }
 
 fn resolve_system_agent_installer_binary(
@@ -24949,6 +24998,28 @@ model = "gpt"
         // Ollama has no API key, but the gate only tests the var for emptiness.
         assert_eq!(env.get("CLINE_API_KEY").map(String::as_str), Some("local"));
         assert_eq!(env.get("CLINE_PROVIDER").map(String::as_str), Some("ollama"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_system_fallback_uses_agy_instead_of_the_desktop_launcher() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("AppData/Local/agy/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("antigravity.exe"), "desktop launcher").unwrap();
+
+        let existing_agy = resolve_system_agent_binary("agy");
+        assert_eq!(
+            resolve_system_agent_binary_for_in(AgentType::Antigravity, "antigravity", home.path()),
+            existing_agy
+        );
+
+        let installed_cli = dir.join("agy.exe");
+        std::fs::write(&installed_cli, "CLI").unwrap();
+        assert_eq!(
+            resolve_system_agent_binary_for_in(AgentType::Antigravity, "antigravity", home.path()),
+            existing_agy.or(Some(installed_cli))
+        );
     }
 
     #[test]

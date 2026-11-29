@@ -86,10 +86,15 @@ pub struct PlatformBinary {
     pub platform: &'static str,
     pub url: &'static str,
     /// Expected hex SHA-256 of the downloaded archive, verified before the
-    /// archive is unpacked. `None` for built-ins: their URLs are repository
-    /// constants reviewed with the code. Custom agents download from
-    /// user-supplied URLs, so the ACP registry's `sha256` is carried through
-    /// and enforced whenever it is published.
+    /// archive is unpacked; `None` disables the check for that platform.
+    ///
+    /// Custom agents download from user-supplied URLs, so the ACP registry's
+    /// `sha256` is carried through and enforced whenever it is published. Most
+    /// built-ins leave it `None`: their URLs are repository constants reviewed
+    /// with the code, and several agents publish no digest at all. Antigravity
+    /// carries the release's published digests instead — its archives are large
+    /// third-party downloads whose bytes nothing else in codeg pins, and the
+    /// release page does publish a SHA-256 per asset.
     pub sha256: Option<&'static str>,
 }
 
@@ -186,10 +191,11 @@ impl AcpAgentMeta {
     /// "install 1.2.3" the user asked for would download the SAME bytes and
     /// cache them under the new number. That is worse than refusing —
     /// `installed_version` then reports a build that was never fetched.
-    /// Antigravity was that case until Google renamed its archives after the
-    /// release (see its registry entry); no built-in agent is today, so the
-    /// rule is covered by a synthetic entry in the tests rather than a real
-    /// one.
+    /// Antigravity was that case while Google's ACP-registry archives carried
+    /// an opaque build id; its own releases name the archives after the tag, so
+    /// it pins a templatable URL now. No built-in agent is the untemplatable
+    /// shape today, so the rule is covered by a synthetic entry in the tests
+    /// rather than a real one.
     ///
     /// Judged per-platform, because only the current platform's URL is ever
     /// downloaded and a future agent may template one target but not another.
@@ -211,8 +217,72 @@ impl AcpAgentMeta {
     }
 }
 
-/// Where the Settings page sends a user who has no `agy` yet.
-const ANTIGRAVITY_INSTALL_URL: &str = "https://antigravity.google/download";
+/// The Antigravity CLI release codeg installs and pins.
+///
+/// Google publishes the CLI as one self-contained binary per target under a
+/// plain release tag (`1.5.17`), which is exactly the shape the binary cache
+/// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
+const ANTIGRAVITY_CLI_VERSION: &str = "1.5.17";
+
+/// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
+/// `current_platform()` can name.
+///
+/// Every digest is the one the GitHub release publishes for that asset AND was
+/// recomputed from the downloaded file; the archives hold exactly one entry,
+/// `antigravity` (`antigravity.exe` on Windows) — no wrapper directory, no
+/// helper binaries — so the entry installs through the single-file copy-out
+/// path (`dir_entry: None`).
+///
+/// Linux ships a musl build as well; the glibc one is pinned because codeg's
+/// own Linux targets are glibc (see the repository Dockerfile), and a musl
+/// build will not run on some glibc hosts while the reverse does.
+const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
+    PlatformBinary {
+        platform: "darwin-aarch64",
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("94d4c4755c9edbae3feba8f7d3c7b2764e6b239326efb0477b28407635c9e764"),
+    },
+    PlatformBinary {
+        platform: "darwin-x86_64",
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_mac_x64.tar.gz",
+        sha256: Some("58cc9a6c11256de348193db4928fe7212d14aaa969ff17b8b9fcac2296579afc"),
+    },
+    PlatformBinary {
+        platform: "linux-aarch64",
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("d6d2b88493e6e02854da478b215cd1dd98fd8cf985b6be37829dacadea4ffc07"),
+    },
+    PlatformBinary {
+        platform: "linux-x86_64",
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_linux_x64.tar.gz",
+        sha256: Some("6304b4f592ae97e59231cfb1b365ee29c155750c9a881f0cc8efe5f5281077cf"),
+    },
+    PlatformBinary {
+        platform: "windows-aarch64",
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_windows_arm64.zip",
+        sha256: Some("57c905b4b4cb0e3cbe5ba445b097dfbc415f41c52a903ccdc50c5a55f54a02c3"),
+    },
+    PlatformBinary {
+        platform: "windows-x86_64",
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_windows_x64.zip",
+        sha256: Some("04df1f1c5eb4e60ad6cd26c4419645097b702aefee153e3fa0597f04749ad2c5"),
+    },
+];
+
+/// The CLI's own opt-out from its BACKGROUND auto-updater.
+///
+/// `agy` normally replaces itself during a run: it stages a `<exe dir>/.new`
+/// and swaps it in (measured with `agy update`). A managed copy sits inside
+/// codeg's per-version cache dir, where a self-replacement would leave the
+/// version directory holding bytes that are not the release it is named after —
+/// and `.new` litter that nothing ever reclaims. codeg therefore launches its
+/// copy with this set, so the pinned build stays the pinned build; upgrading is
+/// the Settings page's Install/Upgrade action. (Measured: the explicit
+/// `agy update` subcommand ignores it — that is not what this gates.)
+///
+/// A system install codeg merely falls back to gets the same env: the user's
+/// own `agy` in a terminal still self-updates, so nothing drifts.
+const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 
 /// Where the Settings page sends a user who has no `kiro-cli` yet. The CLI's
 /// own `/docs/cli/installation/` redirects here.
@@ -352,9 +422,8 @@ pub fn from_registry_id(id: &str) -> Option<AgentType> {
 /// The vendor CLI wrapped by a codeg entry that is really a THIRD-PARTY ACP
 /// *adapter*.
 ///
-/// All but three of the built-ins distribute the vendor's own CLI (or, for
-/// Antigravity, the vendor's own ACP server), so a user's existing global
-/// install is found by the launch gate as-is. Claude Code and
+/// All but three of the built-ins distribute the vendor's own CLI, so a user's
+/// existing global install is found by the launch gate as-is. Claude Code and
 /// Codex wrap their CLIs through ACP adapters: neither `claude` nor `codex` speaks ACP, so codeg
 /// installs a separate adapter package (`claude-agent-acp` / `codex-acp`,
 /// maintained by the Agent Client Protocol org) whose command name has nothing
@@ -9625,26 +9694,25 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `agy acp` is the Antigravity CLI's OWN ACP server — the entry
             // point Google documents for Zed/JetBrains/Xcode, and one the CLI
             // has shipped since 1.5.0 (`agy --help` lists `acp`). codeg
-            // launches the user's installed CLI instead of downloading the
-            // standalone `agy_acp_server` archive it used before:
+            // launches that subcommand rather than the standalone
+            // `agy_acp_server` archive it used before:
             //
             //   * one install, one login. The CLI stores its credential in
             //     the system keyring and reuses it for `agy acp`; the
             //     standalone server kept a second credential under
             //     `<GEMINI_HOME>/antigravity-acp/` that had to be signed in
             //     again.
-            //   * the CLI updates itself (`agy update`), so codeg pins
-            //     nothing and the terminal and codeg never drift apart.
             //   * sessions land in `~/.gemini/antigravity-cli/conversations`
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.5.15: `agentInfo = {name:
-            // "Antigravity ACP Server", version: "1.5.15"}`, `loadSession`,
-            // `sessionCapabilities` list/resume/close/additionalDirectories,
-            // image + embeddedContext prompts, MCP http+sse, `auth.logout`,
-            // the same four auth methods as the standalone server, and the
-            // standard `model` / `thought_level` / `mode` configOptions.
+            // Verified handshake against 1.5.17 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.5.17"}`,
+            // `loadSession`, `sessionCapabilities`
+            // list/resume/close/additionalDirectories, image +
+            // embeddedContext prompts, MCP http+sse, `auth.logout`, the same
+            // four auth methods as the standalone server, and the standard
+            // `model` / `thought_level` / `mode` configOptions.
             // `session/new` succeeds without any settings.json when the CLI
             // is signed in; with no credential it fails `-32000
             // Authentication required`, and `agy acp --login` (1.5.0+) is
@@ -9656,18 +9724,33 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // GOOGLE_* by the method chosen in the panel, and the ACP
             // `authenticate` / `logout` requests plus `agy acp --login` are
             // the only supported ways to change the cached Google account.
-            distribution: AgentDistribution::System {
-                cmd: "agy",
-                // `--dangerously-skip-permissions`（Turbo 模式）由设置面板的权限模式开关
-                // `AGY_DANGEROUSLY_SKIP_PERMISSIONS` 控制，在 `build_agent` 中按需附加，
-                // 保持默认启动行为与 CLI 一致，不破坏原生 4 个会话 mode。
+            //
+            // BINARY, WITH THE USER'S OWN INSTALL STILL HONOURED. Google
+            // publishes the CLI as one self-contained executable per target
+            // under a plain release tag, exactly what the binary cache
+            // installs, so codeg downloads and pins it (see
+            // [`ANTIGRAVITY_CLI_VERSION`]) — the Settings page gets a real
+            // Install button and a download progress log, and a fresh machine
+            // needs nothing else. The cache is only the FIRST candidate: the
+            // launch falls back to whatever `agy` the user already installed
+            // (the official `install.ps1` / `install.sh`, `%LOCALAPPDATA%\agy\bin`
+            // on Windows, `~/.local/bin` elsewhere).
+            //
+            // `--dangerously-skip-permissions`（Turbo 模式）仍由设置面板的权限模式开关
+            // `AGY_DANGEROUSLY_SKIP_PERMISSIONS` 控制，在 `build_agent` 中按需附加，
+            // 保持默认启动行为与 CLI 一致，不破坏原生 4 个会话 mode。
+            distribution: AgentDistribution::Binary {
+                version: ANTIGRAVITY_CLI_VERSION,
+                // The file name inside every archive; on Windows
+                // `binary_cache::executable_file_name` makes it `antigravity.exe`.
+                cmd: "antigravity",
                 args: &["acp"],
-                env: &[],
-                install_url: ANTIGRAVITY_INSTALL_URL,
-                // `agy update` is the CLI's own updater (it prints the
-                // installed version and exits 0 when current), so codeg
-                // never pins or downloads a build.
-                update_args: Some(&["update"]),
+                // Stops the copy inside codeg's per-version cache dir from
+                // replacing itself — see [`ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV`].
+                env: &[(ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, "1")],
+                platforms: ANTIGRAVITY_PLATFORMS,
+                // Flat archive: one self-contained executable, copied out.
+                dir_entry: None,
             },
         },
         AgentType::Kiro => AcpAgentMeta {
@@ -10144,32 +10227,94 @@ mod tests {
         }
     }
 
-    // Antigravity is now the CLI's own `agy acp` entry: codeg installs and
-    // pins nothing, probes `agy` on PATH / `~/.local/bin`, and lets the vendor
-    // updater move it.
+    /// Antigravity is a MANAGED binary again: Google publishes the CLI as one
+    /// self-contained executable per target under a plain release tag, which is
+    /// exactly what the binary cache installs, so codeg downloads and pins it.
+    ///
+    /// What must not drift: every platform `current_platform()` can name has an
+    /// archive with a digest; the pinned URL carries the pinned version (that
+    /// is what `supports_custom_version` keys off, and the same substitution
+    /// really does fetch another release); the archive is FLAT, so `dir_entry`
+    /// is `None`; and the launch is `acp` with the auto-update opt-out in env.
     #[test]
-    fn antigravity_launches_the_cli_native_acp_entry() {
+    fn antigravity_pins_one_self_contained_cli_per_platform() {
         let meta = get_agent_meta(AgentType::Antigravity);
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
-        assert_eq!(meta.registry_version(), None);
-        assert!(!meta.supports_custom_version());
+        assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.17");
         match meta.distribution {
-            AgentDistribution::System {
+            AgentDistribution::Binary {
+                version,
                 cmd,
                 args,
                 env,
-                install_url,
-                update_args,
+                platforms,
+                dir_entry,
             } => {
-                assert_eq!(cmd, "agy");
+                assert_eq!(version, ANTIGRAVITY_CLI_VERSION);
+                // The file name INSIDE the archives; Windows gets `.exe`
+                // appended by `binary_cache::executable_file_name`.
+                assert_eq!(cmd, "antigravity");
                 assert_eq!(args, &["acp"]);
-                assert!(env.is_empty());
-                assert!(install_url.starts_with("https://antigravity.google/"));
-                assert_eq!(update_args, Some(&["update"][..]));
+                // The managed copy must not replace itself inside codeg's
+                // per-version cache dir.
+                assert_eq!(env, &[(ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, "1")]);
+                // Flat archive: one executable, copied out — no tree.
+                assert!(
+                    dir_entry.is_none(),
+                    "the release archive holds a single file, so the dir-tree path must not be used"
+                );
+                assert_eq!(platforms.len(), 6);
+                for platform in [
+                    "darwin-aarch64",
+                    "darwin-x86_64",
+                    "linux-aarch64",
+                    "linux-x86_64",
+                    "windows-aarch64",
+                    "windows-x86_64",
+                ] {
+                    let binary = platforms
+                        .iter()
+                        .find(|p| p.platform == platform)
+                        .unwrap_or_else(|| panic!("no archive for {platform}"));
+                    assert!(
+                        binary.url.contains(ANTIGRAVITY_CLI_VERSION),
+                        "{platform} URL does not name the pinned release: {}",
+                        binary.url
+                    );
+                    // Every archive IS digested: these URLs no longer live in
+                    // the repository as reviewable constants only, they are
+                    // fetched from a release page like a custom agent's.
+                    let digest = binary
+                        .sha256
+                        .unwrap_or_else(|| panic!("no digest for {platform}"));
+                    assert_eq!(digest.len(), 64, "{platform}: {digest}");
+                    assert!(
+                        digest.chars().all(|c| c.is_ascii_hexdigit()),
+                        "{platform}: {digest}"
+                    );
+                }
+                // The Linux lane is the glibc build. A musl build is published
+                // too, but it does not run on every glibc host while codeg's
+                // own Linux targets are glibc (see the repository Dockerfile).
+                for platform in ["linux-aarch64", "linux-x86_64"] {
+                    let url = platforms
+                        .iter()
+                        .find(|p| p.platform == platform)
+                        .unwrap()
+                        .url;
+                    assert!(
+                        !url.contains("musl"),
+                        "{platform} must not pin the musl build: {url}"
+                    );
+                }
             }
-            other => panic!("expected system distribution for Antigravity, got {other:?}"),
+            other => panic!("expected binary distribution for Antigravity, got {other:?}"),
         }
+        // The pinned URL carries the version, so Custom install genuinely
+        // selects another release (the tag names the archives).
+        assert!(meta.supports_custom_version());
     }
 
     /// A binary agent whose archives are named after an opaque build id rather
@@ -10179,8 +10324,9 @@ mod tests {
     /// assertion below holds whichever one `current_platform()` resolves to.
     ///
     /// Antigravity was this shape until Google renamed its archives after the
-    /// release; the entry is kept synthetic so the rule stays covered without
-    /// waiting for another agent to ship an untemplatable URL.
+    /// release (it pins them now — see its entry); the entry is kept synthetic
+    /// so the rule stays covered without waiting for another agent to ship an
+    /// untemplatable URL.
     const BUILD_ID_URL_PLATFORMS: &[PlatformBinary] = &[
         PlatformBinary {
             platform: "darwin-aarch64",
@@ -10246,9 +10392,9 @@ mod tests {
         // Cursor is the control: a binary agent whose release path IS its
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
-        // Antigravity is a system agent now: the vendor updates it, codeg pins
-        // nothing to substitute.
-        assert!(!get_agent_meta(AgentType::Antigravity).supports_custom_version());
+        // Antigravity is too, now that Google names its archives after the
+        // release tag (`.../download/1.5.17/agy_cli_windows_x64.zip`).
+        assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());
     }
@@ -10316,16 +10462,14 @@ mod tests {
             }
             other => panic!("expected system distribution for Kiro, got {other:?}"),
         }
-        // Kiro, TRAE CLI, MiniMax Code and Antigravity use the system
-        // distribution; every other built-in has a pinned version codeg
-        // installs itself.
+        // Kiro, TRAE CLI and MiniMax Code use the system distribution; every
+        // other built-in has a pinned version codeg installs itself
+        // (Antigravity included — its CLI ships as a plain executable per
+        // release target).
         for agent_type in builtin_acp_agents() {
             if !matches!(
                 agent_type,
-                AgentType::Kiro
-                    | AgentType::Trae
-                    | AgentType::MiniMaxCode
-                    | AgentType::Antigravity
+                AgentType::Kiro | AgentType::Trae | AgentType::MiniMaxCode
             ) {
                 assert!(
                     get_agent_meta(agent_type).registry_version().is_some(),

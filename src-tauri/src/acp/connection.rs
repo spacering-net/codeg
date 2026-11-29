@@ -344,6 +344,22 @@ pub(crate) fn antigravity_knob_args(runtime_env: &BTreeMap<String, String>) -> V
     args
 }
 
+/// Everything an Antigravity launch appends after `acp`, in one place so a
+/// managed copy and a system install cannot drift apart: the panel's knobs
+/// ([`antigravity_knob_args`]) and the `--gemini-dir` that carries a relocated
+/// tree (see [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`).
+///
+/// Both distribution branches call this. `--gemini-dir` is a flag of the `acp`
+/// subcommand in the release codeg pins (1.5.17), same as the knobs, so the
+/// order it is appended in does not matter to the CLI.
+fn antigravity_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<String, String>) {
+    cmd_args.extend(antigravity_knob_args(runtime_env));
+    if let Some(dir) = antigravity_gemini_dir_arg(runtime_env) {
+        cmd_args.push("--gemini-dir".to_string());
+        cmd_args.push(dir);
+    }
+}
+
 /// Cursor subscription-mode launch policy. When the user picked the official
 /// subscription (browser login), guarantee the launched CLI sees NONE of the
 /// custom-endpoint credentials — not even a stale `CURSOR_API_KEY` /
@@ -676,13 +692,18 @@ fn resolve_antigravity_launch_gemini_home_with_inherited(
 
 /// The environment a real Antigravity launch hands the CLI process.
 ///
-/// Factored out of [`build_agent`]'s `System` branch so the browser-free
-/// sign-in flow ([`crate::acp::antigravity_login`]) spawns `agy acp --login`
+/// Factored out of [`build_agent`] so the browser-free sign-in flow
+/// ([`crate::acp::antigravity_login`]) spawns `agy acp --login`
 /// with the SAME environment. That identity is the point: `GEMINI_HOME`
 /// decides the CLI's tree, and the panel's `AGY_AUTH_METHOD` decides which
 /// credential variables `apply_antigravity_env_policy` lets through — a child
 /// with a different environment could sign in successfully and then be read by
 /// a launch that filters its credential away.
+///
+/// Both distribution shapes contribute their declared `env`: the registry's
+/// `Binary` entry (the managed copy, which also carries the auto-update opt-out
+/// — see `registry::ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV`) and the `System`
+/// shape the entry used to be declared as.
 ///
 /// No scratch directory: the sign-in/sign-out children are short-lived and
 /// `agy` is not a self-extracting onefile (see `acp::scratch_dir`).
@@ -2346,6 +2367,14 @@ async fn build_agent(
                     ));
                 }
             }
+            // Antigravity's panel knobs are codeg-side launch flags, so a
+            // MANAGED copy needs them exactly as much as a system install does
+            // — otherwise the settings panel would do nothing for every user who
+            // installed through codeg. Same arguments, same order, same
+            // default-off semantics as the `System` branch below.
+            if agent_type == AgentType::Antigravity {
+                antigravity_launch_args(&mut cmd_args, runtime_env);
+            }
             let cmd_args_for_log = cmd_args.clone();
             if !cmd_args.is_empty() {
                 server = server.args(cmd_args);
@@ -2361,6 +2390,12 @@ async fn build_agent(
                 apply_cursor_env_policy(&mut merged_env, runtime_env);
             } else if agent_type == AgentType::Grok {
                 apply_grok_env_policy(&mut merged_env, runtime_env);
+            } else if agent_type == AgentType::Antigravity {
+                // Same policy as the system-install fallback: the panel's auth
+                // method decides which credential the CLI may see, and
+                // `GEMINI_HOME` is translated to `--gemini-dir` (the CLI
+                // rejects the variable outright).
+                apply_antigravity_env_policy(&mut merged_env, runtime_env);
             }
             let env_key_list: Vec<&str> = merged_env.iter().map(|(k, _)| k.as_str()).collect();
             if !merged_env.is_empty() {
@@ -2520,11 +2555,7 @@ async fn build_agent(
                 // Panel knobs: Turbo (`--dangerously-skip-permissions`; explicit
                 // deny rules and the system denylist still apply), the terminal
                 // sandbox and telemetry — see `antigravity_knob_args`.
-                cmd_args.extend(antigravity_knob_args(runtime_env));
-                if let Some(dir) = antigravity_gemini_dir_arg(runtime_env) {
-                    cmd_args.push("--gemini-dir".to_string());
-                    cmd_args.push(dir);
-                }
+                antigravity_launch_args(&mut cmd_args, runtime_env);
             }
             let mut server = McpServerStdio::new(meta.name, &binary_str);
             if !cmd_args.is_empty() {
@@ -23984,6 +24015,97 @@ mod kiro_ext_tests {
                 "--sandbox",
                 "--disable-telemetry"
             ]
+        );
+    }
+
+    /// The arguments a launch appends after `acp`, from ONE helper both
+    /// distribution branches call — a managed copy and a system install must
+    /// behave the same, and the settings panel must never be a no-op for the
+    /// users who installed through codeg.
+    #[test]
+    fn antigravity_launch_args_carry_the_panel_knobs_and_the_gemini_dir() {
+        let mut args: Vec<String> = vec!["acp".to_string()];
+        antigravity_launch_args(&mut args, &BTreeMap::new());
+        assert_eq!(args, vec!["acp"], "nothing set: the CLI's own defaults");
+
+        let runtime = BTreeMap::from([
+            (
+                ANTIGRAVITY_SKIP_PERMISSIONS_ENV.to_string(),
+                "1".to_string(),
+            ),
+            (ANTIGRAVITY_SANDBOX_ENV.to_string(), "1".to_string()),
+            (
+                ANTIGRAVITY_DISABLE_TELEMETRY_ENV.to_string(),
+                "1".to_string(),
+            ),
+            ("GEMINI_HOME".to_string(), "/custom/gemini".to_string()),
+        ]);
+        let mut args: Vec<String> = vec!["acp".to_string()];
+        antigravity_launch_args(&mut args, &runtime);
+        assert_eq!(
+            args,
+            vec![
+                "acp",
+                "--dangerously-skip-permissions",
+                "--sandbox",
+                "--disable-telemetry",
+                "--gemini-dir",
+                "/custom/gemini",
+            ]
+        );
+    }
+
+    /// Both launch branches (`Binary` — everything codeg installs itself, and
+    /// `System` — the user's own install) must apply the panel's policy. This is
+    /// a source-level guard because the branches only run inside a spawned
+    /// process: a regression that drops one of the calls would otherwise be
+    /// invisible until someone noticed their Turbo switch doing nothing.
+    #[test]
+    fn antigravity_launch_policy_is_applied_by_both_launch_branches() {
+        let source = include_str!("connection.rs");
+        // The 8-space arms are `build_agent`'s (the shorter indents elsewhere are
+        // the small `env`-plumbing matches), so this pins the launch branches
+        // themselves and nothing else.
+        let binary_branch = source
+            .split_once("\n        AgentDistribution::Binary {\n")
+            .and_then(|(_, rest)| rest.split_once("\n        AgentDistribution::Uvx {\n"))
+            .map(|(branch, _)| branch)
+            .expect("the Binary launch branch is still in build_agent");
+        assert!(
+            binary_branch.contains("apply_antigravity_env_policy(&mut merged_env, runtime_env)"),
+            "a managed Antigravity launch must filter credentials by the panel's auth method"
+        );
+        assert!(
+            binary_branch.contains("antigravity_launch_args(&mut cmd_args, runtime_env)"),
+            "a managed Antigravity launch must carry the panel's knobs and `--gemini-dir`"
+        );
+    }
+
+    /// The env codeg launches (and signs in) with carries the registry's own
+    /// `env` entries on top of the panel's — for Antigravity that is the
+    /// auto-update opt-out, which must reach the MANAGED copy: it sits in
+    /// codeg's per-version cache dir, where a self-replacement would leave the
+    /// version directory holding bytes that are not the release it is named
+    /// after.
+    #[test]
+    fn antigravity_launch_env_carries_the_registry_env() {
+        let env = antigravity_launch_env(&BTreeMap::new());
+        let registry_env: &[(&str, &str)] =
+            match registry::get_agent_meta(AgentType::Antigravity).distribution {
+                AgentDistribution::Binary { env, .. } => env,
+                other => panic!("Antigravity is a managed binary now, got {other:?}"),
+            };
+        for (key, value) in registry_env {
+            assert!(
+                env.iter().any(|(k, v)| k == key && v == value),
+                "{key}={value} must reach the child, got {env:?}"
+            );
+        }
+        // …and it is really in there: the managed copy never updates itself.
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "1"),
+            "the managed copy must not self-update, got {env:?}"
         );
     }
 

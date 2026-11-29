@@ -16,7 +16,12 @@
 //!   from the registry's `version` field, because the two can differ (Cursor's
 //!   field drops the build hash that its URLs, and codeg's pins, carry). A URL
 //!   that no longer fits the pinned template (upstream renamed its archives)
-//!   offers nothing, rather than an install that would 404.
+//!   offers nothing, rather than an install that would 404. That template check
+//!   is also what keeps a binary whose releases are read from the PUBLISHER's
+//!   own GitHub release from inheriting an unrelated, stale ACP-registry URL:
+//!   Antigravity's registry entry still points at the retired standalone
+//!   `agy_acp_server` archives, which share no version slot with the CLI
+//!   codeg installs, so no offer is manufactured from them.
 //! - uvx: nothing, since Custom install does not support it.
 //! - system (the user's own install, e.g. Kiro CLI): nothing, since its own
 //!   updater keeps it current.
@@ -269,7 +274,11 @@ mod tests {
         "https://github.com/anomalyco/opencode/releases/download/v1.18.33/opencode-darwin-arm64.zip";
     const CURSOR_PIN: &str =
         "https://downloads.cursor.com/lab/2026.09.26-dd393fe/darwin/arm64/agent-cli-package.tar.gz";
-    const ANTIGRAVITY_PIN: &str =
+    // The RETIRED standalone Antigravity ACP server, whose archives the ACP
+    // registry still lists. codeg installs Google's own CLI release now (see
+    // the registry entry); kept here as a URL shape the template matcher must
+    // reject against a CLI URL.
+    const STALE_ANTIGRAVITY_REGISTRY_PIN: &str =
         "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.2.1-darwin-arm64.zip";
     // codex-acp's old binary URLs carried the version twice.
     const CODEX_PIN: &str = "https://github.com/zed-industries/codex-acp/releases/download/v0.15.0/codex-acp-0.15.0-aarch64-apple-darwin.tar.gz";
@@ -309,7 +318,7 @@ mod tests {
         );
         assert_eq!(
             version_in_templated_url(
-                ANTIGRAVITY_PIN,
+                STALE_ANTIGRAVITY_REGISTRY_PIN,
                 "1.2.1",
                 "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.3.0-darwin-arm64.zip"
             )
@@ -350,7 +359,7 @@ mod tests {
             "https://github.com/anomalyco/opencode/releases/download/v1.19.0/opencode-linux-x64.zip",
             "",
         ] {
-            let token = version_in_templated_url(ANTIGRAVITY_PIN, "1.2.1", candidate)
+            let token = version_in_templated_url(STALE_ANTIGRAVITY_REGISTRY_PIN, "1.2.1", candidate)
                 .or_else(|| version_in_templated_url(OPENCODE_PIN, "1.18.33", candidate));
             assert_eq!(token, None, "{candidate}");
         }
@@ -450,7 +459,11 @@ mod tests {
         // Renamed archives: the leftover text is not a version.
         let renamed = "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-new-1.3.0-darwin-arm64.zip";
         assert_eq!(
-            binary_offer("1.2.1", ANTIGRAVITY_PIN, &release("1.3.0", renamed)),
+            binary_offer(
+                "1.2.1",
+                STALE_ANTIGRAVITY_REGISTRY_PIN,
+                &release("1.3.0", renamed)
+            ),
             None
         );
         // The URL names a different release than the registry says.
@@ -594,15 +607,48 @@ mod tests {
         assert_eq!(lookup_for(&uvx, Some(CustomAgentSource::Registry)), None);
         // A binary whose URL does not carry its version cannot be templated.
         let opaque = meta(
-            AgentType::Antigravity,
+            AgentType::Custom("opaque-build-agent"),
             binary(
                 "1.2.1",
                 "https://example.invalid/agent_20260818_01_RC01-darwin-arm64.zip",
             ),
         );
-        assert_eq!(lookup_for(&opaque, None), None);
+        assert_eq!(lookup_for(&opaque, Some(CustomAgentSource::Registry)), None);
         // A system-installed agent updates itself; codeg has no pin for it.
         let kiro = registry::get_agent_meta(AgentType::Kiro);
         assert_eq!(lookup_for(&kiro, None), None);
+    }
+
+    /// Antigravity is a pinned binary now, so it reaches the ACP-registry
+    /// lookup —but that registry still lists the RETIRED standalone
+    /// `agy_acp_server` archives (version 1.5.2) under a host codeg's pinned URL
+    /// never mentions. The template check must therefore reject it: an offer
+    /// built from it would name a version that no Antigravity CLI release has
+    /// and install a dead server.
+    #[test]
+    fn antigravity_takes_no_offer_from_the_retired_registry_entry() {
+        let antigravity = registry::get_agent_meta(AgentType::Antigravity);
+        let Some(Lookup::AcpRegistry { pin, pinned_url }) = lookup_for(&antigravity, None) else {
+            panic!("a pinned templatable binary is looked up in the ACP registry");
+        };
+        assert_eq!(pin, "1.5.17");
+        assert!(pinned_url.contains("github.com/google-antigravity/antigravity-cli"));
+        // What the ACP registry actually publishes today.
+        let stale = release(
+            "1.5.2",
+            "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-darwin-arm64.zip",
+        );
+        assert_eq!(binary_offer(pin, pinned_url, &stale), None);
+        // And a release that DID name the CLI, one version on, is offered at
+        // its own version: the substitution really does fetch it. The URL is
+        // built by substituting into THIS platform's pinned URL, so the
+        // assertion holds on every target instead of only the one whose asset
+        // name is spelled out here.
+        let next_url = apply_custom_version_to_url(pinned_url, pin, "1.5.18");
+        assert_ne!(next_url, pinned_url);
+        assert_eq!(
+            binary_offer(pin, pinned_url, &release("1.5.18", &next_url)),
+            offer("1.5.18")
+        );
     }
 }
