@@ -1300,6 +1300,41 @@ function applyGroupInvariants() {
   persistGroupState()
 }
 
+/** Most recently activated tab ids, newest first. Only used to decide which
+ *  background tabs keep their content mounted: a background tab is merely
+ *  `visibility: hidden`, and accumulated nodes slow every switch, so the
+ *  conversation panel keeps the DOM of only the last few. Not persisted —
+ *  starts empty after a reload. */
+const recentTabIdOrder: string[] = []
+const RECENT_TAB_ORDER_LIMIT = 32
+/** The snapshot must keep a stable reference; useSyncExternalStore compares it
+ *  to decide whether anything changed. */
+let recentTabIdOrderSnapshot: readonly string[] = []
+const recentTabIdOrderListeners = new Set<() => void>()
+
+function rememberActiveTab(tabId: string) {
+  if (recentTabIdOrder[0] === tabId) return
+  const i = recentTabIdOrder.indexOf(tabId)
+  if (i >= 0) recentTabIdOrder.splice(i, 1)
+  recentTabIdOrder.unshift(tabId)
+  if (recentTabIdOrder.length > RECENT_TAB_ORDER_LIMIT) {
+    recentTabIdOrder.length = RECENT_TAB_ORDER_LIMIT
+  }
+  recentTabIdOrderSnapshot = [...recentTabIdOrder]
+  for (const listener of recentTabIdOrderListeners) listener()
+}
+
+export function subscribeRecentTabIdOrder(listener: () => void): () => void {
+  recentTabIdOrderListeners.add(listener)
+  return () => {
+    recentTabIdOrderListeners.delete(listener)
+  }
+}
+
+export function getRecentTabIdOrder(): readonly string[] {
+  return recentTabIdOrderSnapshot
+}
+
 /** Focus a tab and realign the per-group selection with it. The shared path
  *  for every activeTabId-only write (rawTabs writes get the same invariant
  *  pass via `recomputeTabs`). */
@@ -1307,6 +1342,7 @@ function focusTab(tabId: string) {
   if (useTabStore.getState().activeTabId !== tabId) {
     useTabStore.setState({ activeTabId: tabId })
   }
+  rememberActiveTab(tabId)
   applyGroupInvariants()
 }
 
@@ -3433,6 +3469,10 @@ export function resetTabStore() {
   recoveryRan = false
   orphanDraftPruneRan = false
   tabsSnapshotLoaded = false
+  // The recent order belongs to this tab set; reset it with the rest.
+  recentTabIdOrder.length = 0
+  recentTabIdOrderSnapshot = []
+  for (const listener of recentTabIdOrderListeners) listener()
   runtime = defaultRuntime()
   lastConversations = useAppWorkspaceStore.getState().conversations
   // Merge (not replace) so the action methods are preserved; only the data
