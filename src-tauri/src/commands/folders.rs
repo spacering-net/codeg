@@ -9336,6 +9336,165 @@ branch refs/heads/main";
             .expect("branch diff");
         assert!(names_itself(&branch), "{branch}");
     }
+
+    #[tokio::test]
+    async fn check_directories_exist_reports_present_and_missing_paths() {
+        let existing = tempfile::tempdir().expect("existing");
+        let missing = existing.path().join("does-not-exist");
+        let existing_str = existing.path().to_string_lossy().into_owned();
+        let missing_str = missing.to_string_lossy().into_owned();
+
+        let map = check_directories_exist_core(vec![
+            existing_str.clone(),
+            missing_str.clone(),
+            "".to_string(),
+        ])
+        .await
+        .expect("check");
+        assert_eq!(map.get(&existing_str), Some(&true));
+        assert_eq!(map.get(&missing_str), Some(&false));
+        assert_eq!(map.get(""), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn relocate_folder_path_core_emits_folder_and_conversation_upserts() {
+        use crate::acp::manager::ConnectionManager;
+        use crate::db::service::conversation_service;
+        use crate::models::agent::AgentType;
+        use crate::web::event_bridge::{
+            EventEmitter, WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT,
+        };
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let old_dir = tempfile::tempdir().expect("old");
+        let new_dir = tempfile::tempdir().expect("new");
+        let old_path = old_dir.path().to_string_lossy().into_owned();
+        let new_path = new_dir.path().to_string_lossy().into_owned();
+
+        let entry = folder_service::add_folder(&db.conn, &old_path)
+            .await
+            .expect("add_folder");
+        let conv = conversation_service::create(&db.conn, entry.id, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("create_conv");
+
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        let mgr = ConnectionManager::new();
+
+        // Missing target fails cleanly with invalid_dir i18n key.
+        let missing_target = new_dir.path().join("nope").to_string_lossy().into_owned();
+        let err = relocate_folder_path_core(&emitter, &db, &mgr, entry.id, missing_target)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.i18n_key.as_deref(),
+            Some(crate::app_error::FOLDER_RELOCATE_I18N_KEY_INVALID_DIR)
+        );
+
+        let updated = relocate_folder_path_core(&emitter, &db, &mgr, entry.id, format!("{new_path}/"))
+            .await
+            .expect("relocate");
+        assert_eq!(updated.path, new_path);
+
+        let mut folder_events = 0;
+        let mut conv_events = 0;
+        while let Ok(evt) = rx.try_recv() {
+            match evt.channel.as_str() {
+                FOLDER_CHANGED_EVENT => folder_events += 1,
+                CONVERSATION_CHANGED_EVENT => conv_events += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(folder_events, 1);
+        assert_eq!(conv_events, 1);
+
+        let fresh_conv = conversation_service::get_by_id(&db.conn, conv.id)
+            .await
+            .expect("conv");
+        assert_eq!(fresh_conv.origin_cwd.as_deref(), Some(old_path.as_str()));
+    }
+
+    #[tokio::test]
+    async fn ensure_chat_folder_dir_core_recovers_missing_dir_and_is_idempotent() {
+        use crate::acp::manager::ConnectionManager;
+        use crate::db::entities::folder::FolderKind;
+        use crate::db::service::conversation_service;
+        use crate::models::agent::AgentType;
+        use crate::web::event_bridge::{
+            EventEmitter, WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT,
+        };
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("data_dir");
+        let created = crate::commands::conversations::create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some("Chat title".to_string()),
+            None,
+        )
+        .await
+        .expect("create chat conversation");
+        let original_path = created.folder.path.clone();
+        assert!(Path::new(&original_path).is_dir());
+
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        let mgr = ConnectionManager::new();
+
+        // Fast path: when scratch dir exists, returns unchanged with zero events.
+        let same = ensure_chat_folder_dir_core(
+            &emitter,
+            &db,
+            &mgr,
+            data_dir.path(),
+            created.folder.id,
+        )
+        .await
+        .expect("idempotent ensure");
+        assert_eq!(same.path, original_path);
+        assert!(rx.try_recv().is_err());
+
+        // Delete the scratch dir on disk, then recover.
+        std::fs::remove_dir_all(&original_path).expect("delete scratch dir");
+        let recovered = ensure_chat_folder_dir_core(
+            &emitter,
+            &db,
+            &mgr,
+            data_dir.path(),
+            created.folder.id,
+        )
+        .await
+        .expect("recover missing chat dir");
+
+        assert_ne!(recovered.path, original_path);
+        assert!(Path::new(&recovered.path).is_dir());
+        assert_eq!(recovered.name, "Chat");
+        assert_eq!(recovered.kind, FolderKind::Chat);
+
+        let mut folder_events = 0;
+        let mut conv_events = 0;
+        while let Ok(evt) = rx.try_recv() {
+            match evt.channel.as_str() {
+                FOLDER_CHANGED_EVENT => folder_events += 1,
+                CONVERSATION_CHANGED_EVENT => conv_events += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(folder_events, 1);
+        assert_eq!(conv_events, 1);
+
+        let fresh_conv = conversation_service::get_by_id(&db.conn, created.conversation_id)
+            .await
+            .expect("conv");
+        assert_eq!(
+            fresh_conv.origin_cwd.as_deref(),
+            Some(original_path.as_str())
+        );
+    }
 }
 
 // Symlink confinement that `read_workspace_file_base64` relies on. Unix-only
@@ -10227,162 +10386,4 @@ mod workspace_confinement_tests {
         );
     }
 
-    #[tokio::test]
-    async fn check_directories_exist_reports_present_and_missing_paths() {
-        let existing = tempfile::tempdir().expect("existing");
-        let missing = existing.path().join("does-not-exist");
-        let existing_str = existing.path().to_string_lossy().into_owned();
-        let missing_str = missing.to_string_lossy().into_owned();
-
-        let map = check_directories_exist_core(vec![
-            existing_str.clone(),
-            missing_str.clone(),
-            "".to_string(),
-        ])
-        .await
-        .expect("check");
-        assert_eq!(map.get(&existing_str), Some(&true));
-        assert_eq!(map.get(&missing_str), Some(&false));
-        assert_eq!(map.get(""), Some(&false));
-    }
-
-    #[tokio::test]
-    async fn relocate_folder_path_core_emits_folder_and_conversation_upserts() {
-        use crate::acp::manager::ConnectionManager;
-        use crate::db::service::conversation_service;
-        use crate::models::agent::AgentType;
-        use crate::web::event_bridge::{
-            EventEmitter, WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT,
-        };
-
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let old_dir = tempfile::tempdir().expect("old");
-        let new_dir = tempfile::tempdir().expect("new");
-        let old_path = old_dir.path().to_string_lossy().into_owned();
-        let new_path = new_dir.path().to_string_lossy().into_owned();
-
-        let entry = folder_service::add_folder(&db.conn, &old_path)
-            .await
-            .expect("add_folder");
-        let conv = conversation_service::create(&db.conn, entry.id, AgentType::ClaudeCode, None, None)
-            .await
-            .expect("create_conv");
-
-        let broadcaster = WebEventBroadcaster::new();
-        let mut rx = broadcaster.subscribe();
-        let emitter = EventEmitter::from_broadcaster(broadcaster);
-        let mgr = ConnectionManager::new();
-
-        // Missing target fails cleanly with invalid_dir i18n key.
-        let missing_target = new_dir.path().join("nope").to_string_lossy().into_owned();
-        let err = relocate_folder_path_core(&emitter, &db, &mgr, entry.id, missing_target)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err.i18n_key.as_deref(),
-            Some(crate::app_error::FOLDER_RELOCATE_I18N_KEY_INVALID_DIR)
-        );
-
-        let updated = relocate_folder_path_core(&emitter, &db, &mgr, entry.id, format!("{new_path}/"))
-            .await
-            .expect("relocate");
-        assert_eq!(updated.path, new_path);
-
-        let mut folder_events = 0;
-        let mut conv_events = 0;
-        while let Ok(evt) = rx.try_recv() {
-            match evt.channel.as_str() {
-                FOLDER_CHANGED_EVENT => folder_events += 1,
-                CONVERSATION_CHANGED_EVENT => conv_events += 1,
-                _ => {}
-            }
-        }
-        assert_eq!(folder_events, 1);
-        assert_eq!(conv_events, 1);
-
-        let fresh_conv = conversation_service::get_by_id(&db.conn, conv.id)
-            .await
-            .expect("conv");
-        assert_eq!(fresh_conv.origin_cwd.as_deref(), Some(old_path.as_str()));
-    }
-
-    #[tokio::test]
-    async fn ensure_chat_folder_dir_core_recovers_missing_dir_and_is_idempotent() {
-        use crate::acp::manager::ConnectionManager;
-        use crate::db::entities::folder::FolderKind;
-        use crate::db::service::conversation_service;
-        use crate::models::agent::AgentType;
-        use crate::web::event_bridge::{
-            EventEmitter, WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT,
-        };
-
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let data_dir = tempfile::tempdir().expect("data_dir");
-        let created = crate::commands::conversations::create_chat_conversation_core(
-            &db.conn,
-            data_dir.path(),
-            AgentType::ClaudeCode,
-            Some("Chat title".to_string()),
-            None,
-        )
-        .await
-        .expect("create chat conversation");
-        let original_path = created.folder.path.clone();
-        assert!(Path::new(&original_path).is_dir());
-
-        let broadcaster = WebEventBroadcaster::new();
-        let mut rx = broadcaster.subscribe();
-        let emitter = EventEmitter::from_broadcaster(broadcaster);
-        let mgr = ConnectionManager::new();
-
-        // Fast path: when scratch dir exists, returns unchanged with zero events.
-        let same = ensure_chat_folder_dir_core(
-            &emitter,
-            &db,
-            &mgr,
-            data_dir.path(),
-            created.folder.id,
-        )
-        .await
-        .expect("idempotent ensure");
-        assert_eq!(same.path, original_path);
-        assert!(rx.try_recv().is_err());
-
-        // Delete the scratch dir on disk, then recover.
-        std::fs::remove_dir_all(&original_path).expect("delete scratch dir");
-        let recovered = ensure_chat_folder_dir_core(
-            &emitter,
-            &db,
-            &mgr,
-            data_dir.path(),
-            created.folder.id,
-        )
-        .await
-        .expect("recover missing chat dir");
-
-        assert_ne!(recovered.path, original_path);
-        assert!(Path::new(&recovered.path).is_dir());
-        assert_eq!(recovered.name, "Chat");
-        assert_eq!(recovered.kind, FolderKind::Chat);
-
-        let mut folder_events = 0;
-        let mut conv_events = 0;
-        while let Ok(evt) = rx.try_recv() {
-            match evt.channel.as_str() {
-                FOLDER_CHANGED_EVENT => folder_events += 1,
-                CONVERSATION_CHANGED_EVENT => conv_events += 1,
-                _ => {}
-            }
-        }
-        assert_eq!(folder_events, 1);
-        assert_eq!(conv_events, 1);
-
-        let fresh_conv = conversation_service::get_by_id(&db.conn, created.conversation_id)
-            .await
-            .expect("conv");
-        assert_eq!(
-            fresh_conv.origin_cwd.as_deref(),
-            Some(original_path.as_str())
-        );
-    }
 }
