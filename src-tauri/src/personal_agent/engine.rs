@@ -521,7 +521,8 @@ pub struct PersonalAgentEngine {
     /// The host running it, and the other assistants (a message wakes its
     /// receiver). Empty for an engine of its own (tests).
     host: std::sync::Weak<super::host::EngineHost>,
-    /// The primary's id once known (0 until then).
+    /// The primary's id once known (0 until then; minus the deleted one's
+    /// after it is deleted, until another is read: `forget_primary`).
     bot_cache: AtomicI32,
     pub(super) db: AppDatabase,
     pub(super) manager: ConnectionManager,
@@ -1014,6 +1015,34 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// The primary was deleted (4.14), its engine shut down meanwhile
+    /// (`shutdown`): what it held of it is let go — the state of its turn
+    /// and session, the conversations it followed, its id — and it runs on
+    /// as before the primary was set up, for one set up next. A turn's
+    /// settlement in flight is done first: it finds no turn after. Until
+    /// one is set up, what is still told of the old one (a write that began
+    /// before) goes out under `-id`, no one's — never under 0, which a page
+    /// takes for the primary's.
+    pub(super) async fn forget_primary(&self, id: i32) {
+        if self.fixed_bot.is_some() {
+            return;
+        }
+        let _settled = self.pump_lock.lock().await;
+        let conn = {
+            let mut st = self.state.lock().await;
+            let conn = st.connection_id.take();
+            let flush_limit = st.flush_limit;
+            *st = EngineState::default();
+            st.flush_limit = flush_limit;
+            conn
+        };
+        if let Some(c) = conn {
+            let _ = self.manager.disconnect(&c).await;
+        }
+        self.bot_cache.store(-id, Ordering::SeqCst);
+        self.retired.store(false, Ordering::SeqCst);
+    }
+
     /// Wait for a turn's settlement in flight (its commit, its cards) and
     /// hold off the next while the guard lives.
     pub(super) async fn settling(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -1130,7 +1159,8 @@ impl PersonalAgentEngine {
     }
 
     /// The id of this engine's assistant as far as it is known without
-    /// asking the database: 0 before the primary is first read.
+    /// asking the database: 0 before the primary is first read, negative
+    /// once it is deleted (`forget_primary`).
     fn bot_now(&self) -> i32 {
         self.fixed_bot
             .unwrap_or_else(|| self.bot_cache.load(Ordering::SeqCst))
@@ -1145,7 +1175,9 @@ impl PersonalAgentEngine {
             PERSONAL_AGENT_CHANGED_EVENT,
             change_payload(bot, &change),
         );
-        self.touch_live(bot);
+        if bot >= 0 {
+            self.touch_live(bot);
+        }
     }
 
     /// The owner settled one of its matters from the page.
@@ -5659,7 +5691,11 @@ impl PersonalAgentEngine {
         let saved = match (self.fixed_bot, existing.as_ref()) {
             (Some(id), _) => svc::save_bot(&self.db.conn, id, write).await,
             (None, Some(row)) => svc::save_bot(&self.db.conn, row.id, write).await,
-            (None, None) => svc::save_primary(&self.db.conn, write).await,
+            // Not while a primary is being deleted (`PRIMARY_LIFE`).
+            (None, None) => {
+                let _life = super::bots::PRIMARY_LIFE.lock().await;
+                svc::save_primary(&self.db.conn, write).await
+            }
         }
         .map_err(|e| e.to_string())?;
         if renamed {

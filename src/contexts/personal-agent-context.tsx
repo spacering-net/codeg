@@ -287,11 +287,14 @@ function usePersonalAgentStore(
   botId: number | null
 ): PersonalAgentContextValue {
   const [snapshot, setSnapshot] = useState<PersonalAgentSnapshot | null>(null)
-  /** The primary's id, once its snapshot says (for the primary's store). */
+  /** The primary's id, as its latest snapshot says (for the primary's
+   *  store) — unknown again once it says there is none: deleted, and one
+   *  set up next has another id (`applySnapshot`). */
   const primaryId = useRef<number | null>(null)
-  useEffect(() => {
-    if (botId == null && snapshot?.agent) primaryId.current = snapshot.agent.id
-  }, [botId, snapshot])
+  /** Bumped when the primary held gives way to none or another: a read of
+   *  the timeline sent before lands on nothing (the old one's rows never
+   *  come back). */
+  const primaryEpoch = useRef(0)
   const [rows, setRows] = useState<TimelineRow[]>([])
   const [hasOlder, setHasOlder] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -354,6 +357,9 @@ function usePersonalAgentStore(
   const changedSince = useRef<string | null>(null)
   /** Where an unfinished read of changed rows goes on from next poll. */
   const changedCursor = useRef<TimelineCursor | null>(null)
+  /** The newest page read again (defined further down), for a snapshot
+   *  that finds another primary than the one held. */
+  const refreshTimelineRef = useRef<() => void>(() => {})
 
   const merge = useCallback((incoming: readonly TimelineRow[]) => {
     if (incoming.length === 0) return
@@ -377,6 +383,29 @@ function usePersonalAgentStore(
     ({ id, snap }: { id: number; snap: PersonalAgentSnapshot | null }) => {
       if (!snap || id < snapShown.current) return
       snapShown.current = id
+      if (botId == null) {
+        const was = primaryId.current
+        const now = snap.agent?.id ?? null
+        primaryId.current = now
+        if (was != null && was !== now) {
+          // The primary was deleted: what was held of it goes with it —
+          // a primary set up next starts on a page of its own.
+          primaryEpoch.current += 1
+          // What a reconnect holds back so far is the old one's too; what
+          // it holds from here on is the new one's.
+          recovering.current.rows = []
+          recovering.current.held.clear()
+          rowsRef.current = []
+          setRows([])
+          setHasOlder(false)
+          setLiveReplies(new Map())
+          setDispatchById(new Map())
+          setQuoted(new Map())
+          changedSince.current = null
+          changedCursor.current = null
+          if (now != null) queueMicrotask(() => refreshTimelineRef.current())
+        }
+      }
       setSnapshot(snap)
       const live = snap.status.live_reply
       if (live) {
@@ -388,7 +417,7 @@ function usePersonalAgentStore(
         })
       }
     },
-    [takeLive]
+    [botId, takeLive]
   )
   const refreshSnapshot = useCallback(async () => {
     applySnapshot(await readSnapshot())
@@ -396,8 +425,10 @@ function usePersonalAgentStore(
 
   /** Read the newest page; `null` when it failed. */
   const readTimeline = useCallback(async () => {
+    const epoch = primaryEpoch.current
     try {
-      return await personalAgentTimeline(null, PAGE_SIZE, null, botId)
+      const page = await personalAgentTimeline(null, PAGE_SIZE, null, botId)
+      return epoch === primaryEpoch.current ? page : null
     } catch {
       // ignore — a later event recovers
       return null
@@ -422,6 +453,9 @@ function usePersonalAgentStore(
   const refreshTimeline = useCallback(async () => {
     applyTimeline(await readTimeline())
   }, [readTimeline, applyTimeline])
+  useEffect(() => {
+    refreshTimelineRef.current = () => void refreshTimeline()
+  }, [refreshTimeline])
 
   const refresh = useCallback(async () => {
     await Promise.all([refreshSnapshot(), refreshTimeline()])
@@ -454,11 +488,14 @@ function usePersonalAgentStore(
     const timer = setTimeout(() => {
       if (gen === r.gen && r.active) release()
     }, RECOVER_HOLD_MS)
+    const epoch = primaryEpoch.current
     const [snap, page] = await Promise.all([readSnapshot(), readTimeline()])
     clearTimeout(timer)
     if (gen !== r.gen) return
     applySnapshot(snap)
-    applyTimeline(page)
+    // The snapshot found the primary gone or another: the page read with
+    // it is the old one's (what waited was let go of then, `applySnapshot`).
+    applyTimeline(epoch === primaryEpoch.current ? page : null)
     if (r.active) release()
   }, [
     readSnapshot,
@@ -472,7 +509,9 @@ function usePersonalAgentStore(
   const loadOlder = useCallback(async () => {
     const oldest = rowsRef.current[0]?.id
     if (oldest == null) return
+    const epoch = primaryEpoch.current
     const page = await personalAgentTimeline(oldest, PAGE_SIZE, null, botId)
+    if (epoch !== primaryEpoch.current) return
     merge(page.rows)
     setHasOlder(page.has_older)
   }, [merge, botId])
@@ -481,8 +520,11 @@ function usePersonalAgentStore(
     async (id: number): Promise<"loaded" | "too_far"> => {
       const oldest = rowsRef.current[0]?.id ?? null
       if (oldest != null && id >= oldest) return "loaded"
+      const epoch = primaryEpoch.current
       const page = await personalAgentTimeline(oldest, undefined, id, botId)
       if (page.too_far) return "too_far"
+      // The primary gave way meanwhile: the row is not on this page now.
+      if (epoch !== primaryEpoch.current) return "too_far"
       merge(page.rows)
       setHasOlder(page.has_older)
       return "loaded"
@@ -719,6 +761,7 @@ function usePersonalAgentStore(
       try {
         const since = changedSince.current
         const cursor = changedCursor.current
+        const epoch = primaryEpoch.current
         await refresh()
         const minId = rowsRef.current[0]?.id ?? null
         if (since != null) {
@@ -734,6 +777,7 @@ function usePersonalAgentStore(
               )
             : await personalAgentTimelineUpdatedSince(since, null, minId, botId)
           const take = (rows: readonly TimelineRow[]) => {
+            if (epoch !== primaryEpoch.current) return
             merge(rows)
             const n = newestStamp(rows)
             if (n && stampKey(n) > stampKey(newest)) newest = n
@@ -751,7 +795,9 @@ function usePersonalAgentStore(
           // Only a read that reached the end moves the mark; one cut short
           // goes on from where it stopped. A failure anywhere moves
           // neither, so the next poll reads the same stretch again.
-          if (page.next) {
+          if (epoch !== primaryEpoch.current) {
+            // Another primary's page now: its own first read sets its mark.
+          } else if (page.next) {
             changedCursor.current = page.next
           } else {
             changedCursor.current = null

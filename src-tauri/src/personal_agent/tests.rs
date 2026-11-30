@@ -6853,8 +6853,64 @@ async fn deleting_a_work_assistant_hands_its_work_on_and_returns_its_messages() 
         .await
         .unwrap();
     assert!(!workdir::workdir_of_bot(tmp.path(), &other.bot).exists());
-    // The primary is never deleted.
-    assert!(engine.delete_bot(primary, &BotDeleteOptions::default(), None).await.is_err());
+    // The primary is not deleted while a work assistant is there.
+    let keeper = engine.create_bot(BotSpec::named("Keeper")).await.unwrap();
+    let impact = engine.bot_impact(primary).await.unwrap();
+    assert!(impact.primary);
+    assert_eq!(
+        impact.workers.iter().map(|w| w.bot_id).collect::<Vec<_>>(),
+        vec![keeper.bot.id]
+    );
+    let err = engine.delete_bot(primary, &BotDeleteOptions::default(), None).await.unwrap_err();
+    assert!(err.contains("Keeper"), "{err}");
+    assert!(svc::get_bot(&engine.db.conn, primary).await.unwrap().is_some());
+}
+
+/// The primary deleted once no work assistant is left (4.14): its running
+/// work stopped, its engine back to before it was set up, its directory
+/// kept unless asked; a primary set up next is a new one, whose news is
+/// never taken for the old one's.
+#[tokio::test]
+async fn deleting_the_primary_once_alone_sets_it_up_afresh() {
+    let (engine, tmp) = ready().await;
+    let old = engine.bot().await;
+    let d = session_dispatch(&engine, DispatchState::Running, "c-primary").await;
+    svc::insert_event(&engine.db.conn, old, "note", "brief:today", None, "x".into(), None, false)
+        .await
+        .unwrap();
+    let impact = engine.bot_impact(old).await.unwrap();
+    assert!(impact.primary && impact.workers.is_empty());
+    assert_eq!(impact.running.len(), 1);
+    engine.delete_bot(old, &BotDeleteOptions::default(), None).await.unwrap();
+    assert!(svc::get_bot(&engine.db.conn, old).await.unwrap().is_none());
+    assert!(svc::primary_bot(&engine.db.conn).await.unwrap().is_none());
+    assert_eq!(engine.bot().await, 0, "the engine forgot it");
+    assert!(!engine.busy().await);
+    assert_ne!(dispatch_state(&engine, d).await.state, DispatchState::Running);
+    // Its directory stays: the next primary takes it up.
+    let dir = tmp.path().join("personal-agent");
+    assert!(workdir::is_workdir(&dir));
+    // Set up again: a new primary, its news its own.
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain(AgentType::ClaudeCode)),
+            locale: Some("en".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let new = engine.bot().await;
+    assert!(new > 0 && new != old);
+    assert!(svc::insert_event(&engine.db.conn, new, "note", "brief:today", None, "y".into(), None, false)
+        .await
+        .unwrap());
+    // Deleted again, asked to take its directory with it.
+    engine
+        .delete_bot(new, &BotDeleteOptions { hand_over: false, delete_workdir: true }, None)
+        .await
+        .unwrap();
+    assert!(!dir.exists());
+    assert!(engine.delete_bot(new, &BotDeleteOptions::default(), None).await.is_err());
 }
 
 /// A working directory is one assistant's: another's, one inside it or

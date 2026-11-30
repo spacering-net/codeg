@@ -64,7 +64,9 @@ pub(crate) async fn stored_event_key(
     let primary = agent::Entity::find_by_id(to)
         .one(conn)
         .await?
-        .is_none_or(|b| b.kind == BotKind::Primary);
+        // A deleted primary's keys are scoped like a worker's
+        // (`scope_events_of_deleted_primary`).
+        .is_none_or(|b| b.kind == BotKind::Primary && b.deleted_at.is_none());
     let key = event_key(message_id);
     Ok(if primary {
         key

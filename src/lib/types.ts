@@ -4202,6 +4202,11 @@ export interface BotMade {
 export interface BotImpact {
   bot_id: number
   name: string
+  /** It is the primary: its running work is stopped (nobody to hand it
+   *  to), and it can be deleted only once `workers` is empty. */
+  primary?: boolean
+  /** The primary's only: the work assistants still there, to delete first. */
+  workers?: { bot_id: number; name: string }[]
   running: {
     dispatch_id: number
     title: string

@@ -220,11 +220,17 @@ pub struct PickedOption {
     pub from: PickedFrom,
 }
 
-/// What deleting a work assistant touches, for the confirmation (4.14).
+/// What deleting an assistant touches, for the confirmation (4.14).
 #[derive(Debug, Clone, Serialize)]
 pub struct BotImpact {
     pub bot_id: i32,
     pub name: String,
+    /// It is the primary: its running work is stopped (there is nobody to
+    /// hand it to), and it can be deleted only once `workers` is empty.
+    pub primary: bool,
+    /// The primary's only: the work assistants still there, which have to
+    /// be deleted first.
+    pub workers: Vec<ImpactBot>,
     /// Work it handed out that is still going.
     pub running: Vec<ImpactWork>,
     /// Messages to it not answered yet: they go back to their senders.
@@ -237,6 +243,12 @@ pub struct BotImpact {
     pub workdir: String,
     /// The owner picked the directory: deleting it is not offered.
     pub workdir_custom: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImpactBot {
+    pub bot_id: i32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

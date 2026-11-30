@@ -547,3 +547,70 @@ describe("deleting a work assistant", () => {
     expect(boxes.every((b) => b.hasAttribute("disabled"))).toBe(true)
   })
 })
+
+describe("deleting the primary assistant", () => {
+  const primary: BotImpact = {
+    bot_id: 1,
+    name: "Aide",
+    primary: true,
+    workers: [],
+    running: [
+      {
+        dispatch_id: 7,
+        title: "Fix the login bug",
+        mode: "session",
+        state: "running",
+      },
+    ],
+    unanswered_messages: 0,
+    plans: [],
+    plan_steps: [],
+    workdir: "/data/personal-agent",
+    workdir_custom: false,
+  }
+
+  it("says to delete the work assistants first while any is there", async () => {
+    api.personalAgentBotImpact.mockResolvedValue({
+      ...primary,
+      workers: [
+        { bot_id: 9, name: "Reviewer" },
+        { bot_id: 10, name: "Coder" },
+      ],
+    })
+    wrap(<BotDeleteDialog botId={1} onOpenChange={() => {}} />)
+    expect(await screen.findByText("Delete Aide?")).toBeTruthy()
+    const note = document.querySelector("[data-pa-delete-workers]")!
+    expect(note.textContent).toContain("2 work assistants are still here")
+    expect(note.textContent).toContain("Reviewer")
+    expect(note.textContent).toContain("Coder")
+    // Nothing else to choose, and nothing to confirm.
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    const confirm = screen.getByRole("button", { name: "Delete" })
+    expect(confirm.hasAttribute("disabled")).toBe(true)
+    fireEvent.click(confirm)
+    expect(api.personalAgentBotDelete).not.toHaveBeenCalled()
+  })
+
+  it("alone, stops its running work rather than handing it over", async () => {
+    api.personalAgentBotImpact.mockResolvedValue(primary)
+    const closed = vi.fn()
+    wrap(<BotDeleteDialog botId={1} onOpenChange={closed} />)
+    expect(await screen.findByText("Delete Aide?")).toBeTruthy()
+    expect(
+      screen.getByText(
+        /1 piece of work it handed out is still running and will be stopped/
+      )
+    ).toBeTruthy()
+    // Nobody to hand it to: no choice offered.
+    expect(screen.queryByRole("radio")).toBeNull()
+    expect(screen.getByText(/a primary set up again picks it up/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    await waitFor(() =>
+      expect(api.personalAgentBotDelete).toHaveBeenCalledWith(1, {
+        hand_over: false,
+        delete_workdir: false,
+      })
+    )
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(false))
+  })
+})

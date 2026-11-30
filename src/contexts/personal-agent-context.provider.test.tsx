@@ -209,6 +209,150 @@ describe("PersonalAgentProvider, whose broadcast it is", () => {
     expect(ctx?.rows.map((r) => r.id)).toEqual([1, 2, 4, 5])
   })
 
+  /** The primary deleted, and another set up: the old one's rows go, and
+   *  the new one's broadcasts are placed by its own id. */
+  it("lets the deleted primary's rows go and follows the one set up next", async () => {
+    const T1 = "2026-11-04T10:00:01Z"
+    const T2 = "2026-11-04T10:00:02Z"
+    api.personalAgentGet.mockResolvedValue({
+      ...snapshot("here"),
+      agent: { id: 7 },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValue(page([row(1, "owner", T1)]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    expect(ctx?.rows.map((r) => r.id)).toEqual([1])
+    // Deleted: the page reads as not set up, nothing of it kept.
+    api.personalAgentGet.mockResolvedValue(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValue(page([]))
+    await act(async () => {
+      bus.handler?.({ bot_id: 0, kind: "agent" })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await flush()
+    })
+    expect(ctx?.snapshot?.agent).toBeNull()
+    expect(ctx?.rows).toEqual([])
+    // Set up again as 8: its broadcast is placed (read again), never
+    // dropped as some other assistant's.
+    api.personalAgentGet.mockResolvedValue({
+      ...snapshot("here"),
+      agent: { id: 8 },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValue(page([row(20, "owner", T2)]))
+    await act(async () => {
+      bus.handler?.({ bot_id: 8, kind: "agent" })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await flush()
+    })
+    expect(ctx?.snapshot?.agent?.id).toBe(8)
+    expect(ctx?.rows.map((r) => r.id)).toEqual([20])
+  })
+
+  it("never takes back the deleted primary's rows from a read sent before", async () => {
+    const T1 = "2026-11-04T10:00:01Z"
+    api.personalAgentGet.mockResolvedValue({
+      ...snapshot("here"),
+      agent: { id: 7 },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValueOnce(page([row(5, "owner", T1)]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    expect(ctx?.rows.map((r) => r.id)).toEqual([5])
+    // An older page asked for, still out when the primary is deleted.
+    let older: ((p: TimelinePage) => void) | null = null
+    api.personalAgentTimeline.mockImplementationOnce(
+      () =>
+        new Promise<TimelinePage>((resolve) => {
+          older = resolve
+        })
+    )
+    let loading: Promise<void> | undefined
+    act(() => {
+      loading = ctx?.loadOlder()
+    })
+    api.personalAgentGet.mockResolvedValue(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValue(page([]))
+    await act(async () => {
+      bus.handler?.({ bot_id: 0, kind: "agent" })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await flush()
+    })
+    expect(ctx?.rows).toEqual([])
+    await act(async () => {
+      older?.(page([row(1, "owner", T1)]))
+      await loading
+      await flush()
+    })
+    expect(ctx?.rows).toEqual([])
+  })
+
+  it("back from a lost connection, never draws the deleted primary's page", async () => {
+    const T1 = "2026-11-04T10:00:01Z"
+    api.personalAgentGet.mockResolvedValue({
+      ...snapshot("here"),
+      agent: { id: 7 },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValue(page([row(5, "owner", T1)]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    expect(ctx?.rows.map((r) => r.id)).toEqual([5])
+    // Reconnected: the page is read before the snapshot says it is gone.
+    api.personalAgentGet.mockResolvedValue(snapshot("here"))
+    await act(async () => {
+      bus.reconnect?.()
+      await flush()
+    })
+    expect(ctx?.snapshot?.agent).toBeNull()
+    expect(ctx?.rows).toEqual([])
+  })
+
+  it("back from a lost connection to a new primary, keeps the new one's reply", async () => {
+    const T1 = "2026-11-04T10:00:01Z"
+    api.personalAgentGet.mockResolvedValue({
+      ...snapshot("here"),
+      agent: { id: 7 },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValue(page([row(5, "owner", T1)]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    // Reconnected to primary 8, set up meanwhile, its reply in flight.
+    const base = snapshot("here")
+    api.personalAgentGet.mockResolvedValue({
+      ...base,
+      agent: { id: 8 },
+      status: {
+        ...base.status,
+        live_reply: { row_id: 30, current: null, texts: [], ver: 1 },
+      },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValue(
+      page([row(30, "reply", T1, { data: { state: "running" } })])
+    )
+    await act(async () => {
+      bus.reconnect?.()
+      await flush()
+    })
+    expect(ctx?.snapshot?.agent?.id).toBe(8)
+    expect(ctx?.rows.map((r) => r.id)).toEqual([30])
+    expect(ctx?.liveReplies.get(30)?.ver).toBe(1)
+  })
+
   it("a worker's store takes only its own and never guesses", async () => {
     const T1 = "2026-11-04T10:00:01Z"
     api.personalAgentGet.mockResolvedValue({

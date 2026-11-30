@@ -31,10 +31,17 @@ use crate::db::service::personal_agent_service::{
 use crate::models::assistant::AssistantAgentConfig;
 use crate::models::personal_agent::{PersonalAgentChange, PersonalAgentSettings, TimelineRow};
 use crate::models::personal_agent_bots::{
-    BotAvatar, BotDeleteOptions, BotImpact, ImpactWork, PickedFrom, PickedOption,
+    BotAvatar, BotDeleteOptions, BotImpact, ImpactBot, ImpactWork, PickedFrom, PickedOption,
 };
 use crate::models::system::AppLocale;
 use crate::models::AgentType;
+
+/// Held while the primary is deleted, while a work assistant is made (its
+/// brain read from the primary, then inserted) and while a primary is first
+/// inserted: a worker made meanwhile never outlives the primary it was
+/// made from, and a primary set up meanwhile never takes over the engine
+/// before the old one's work is stopped.
+pub(super) static PRIMARY_LIFE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Days a declined suggestion to make an assistant of a name stays declined.
 const SUGGEST_MUTE_DAYS: i64 = 7;
@@ -307,6 +314,7 @@ impl PersonalAgentEngine {
     /// role's files, and — when asked — its opening card. Its brain does
     /// not run until it has something to do.
     pub async fn create_bot(&self, spec: BotSpec) -> Result<Made, CreateError> {
+        let _life = PRIMARY_LIFE.lock().await;
         let refused = CreateError::Refused;
         let name = clean_name(&spec.name);
         if name.is_empty() {
@@ -764,13 +772,28 @@ impl PersonalAgentEngine {
 
     // ── deleting one ────────────────────────────────────────────────────────
 
-    /// What deleting work assistant `id` touches (4.14).
+    /// What deleting assistant `id` touches (4.14). The primary's says
+    /// which work assistants are still there: it goes only after them.
     pub async fn bot_impact(&self, id: i32) -> Result<BotImpact, String> {
         let row = svc::get_bot(&self.db.conn, id)
             .await
             .map_err(|e| e.to_string())?
-            .filter(|b| b.kind == BotKind::Worker)
-            .ok_or("only a work assistant can be deleted")?;
+            .ok_or("this assistant was deleted already")?;
+        let primary = row.kind == BotKind::Primary;
+        let workers = if primary {
+            svc::list_bots(&self.db.conn)
+                .await
+                .map_err(|e| e.to_string())?
+                .iter()
+                .filter(|b| b.kind == BotKind::Worker)
+                .map(|b| ImpactBot {
+                    bot_id: b.id,
+                    name: display_name(b),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let running =
             svc::list_dispatches(&self.db.conn, id, super::dispatch::LIVE_STATES, None, 200)
                 .await
@@ -799,6 +822,8 @@ impl PersonalAgentEngine {
         Ok(BotImpact {
             bot_id: id,
             name: display_name(&row),
+            primary,
+            workers,
             running,
             unanswered_messages: unanswered,
             plans,
@@ -823,8 +848,10 @@ impl PersonalAgentEngine {
         let row = svc::get_bot(&self.db.conn, id)
             .await
             .map_err(|e| e.to_string())?
-            .filter(|b| b.kind == BotKind::Worker)
-            .ok_or("only a work assistant can be deleted")?;
+            .ok_or("this assistant was deleted already")?;
+        if row.kind == BotKind::Primary {
+            return self.delete_primary(&row, opts).await;
+        }
         let primary = svc::primary_bot(&self.db.conn)
             .await
             .map_err(|e| e.to_string())?;
@@ -989,6 +1016,131 @@ impl PersonalAgentEngine {
         if let Some(p) = primary.as_ref() {
             self.emit_for(p.id, PersonalAgentChange::Agent);
         }
+        Ok(())
+    }
+
+    /// Delete the primary (4.14) — only once no work assistant is left: a
+    /// worker's brain is a copy of the primary's, and its work is handed to
+    /// the primary when it goes. With nobody to hand anything to, its
+    /// running work is stopped, its pull requests let go, its routines
+    /// deleted and its plans stopped; the messages it has not answered go
+    /// back to their senders. Its engine — the primary's, which runs on —
+    /// forgets it and is as it was before the primary was set up, so one
+    /// set up next starts afresh. Its directory is kept unless asked (a
+    /// primary set up next then takes it up, memory and all).
+    async fn delete_primary(
+        &self,
+        row: &agent_entity::Model,
+        opts: &BotDeleteOptions,
+    ) -> Result<(), String> {
+        if self.fixed_bot_id().is_some() {
+            return Err("the primary is deleted through its own engine".into());
+        }
+        let _life = PRIMARY_LIFE.lock().await;
+        let id = row.id;
+        let workers: Vec<String> = svc::list_bots(&self.db.conn)
+            .await
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter(|b| b.kind == BotKind::Worker)
+            .map(display_name)
+            .collect();
+        if !workers.is_empty() {
+            return Err(format!(
+                "delete the work assistants first: {}",
+                workers.join(", ")
+            ));
+        }
+        // The row first, in one statement that holds only while no work
+        // assistant is there: from here no delivery starts (it reads the
+        // row), and one made meanwhile keeps the primary.
+        if !svc::delete_primary(&self.db.conn, id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Err(match svc::get_bot(&self.db.conn, id).await {
+                Ok(Some(_)) => "delete the work assistants first".into(),
+                _ => "this assistant was deleted already".into(),
+            });
+        }
+        // Its turn in flight stopped and its session ended; no read of its
+        // pull requests or routines starts while it goes.
+        self.shutdown().await;
+        {
+            use crate::db::service::personal_agent_watch_service as wsvc;
+            if let Err(e) = wsvc::end_of_bot(&self.db.conn, id, "stopped").await {
+                tracing::warn!("[personal_agent] watches of #{id} not let go: {e}");
+            }
+        }
+        if let Err(e) =
+            crate::db::service::personal_agent_routine_service::delete_of_bot(&self.db.conn, id).await
+        {
+            tracing::warn!("[personal_agent] routines of #{id} not deleted: {e}");
+        }
+        match svc::list_dispatches(&self.db.conn, id, super::dispatch::LIVE_STATES, None, 500).await {
+            Ok(live) => {
+                for d in &live {
+                    self.stop_dispatch(d).await;
+                }
+            }
+            Err(e) => tracing::warn!("[personal_agent] work of #{id} not stopped: {e}"),
+        }
+        super::plans::retire_plans_of(&self.db, id).await;
+        let name = display_name(row);
+        match msvc::messages_to(
+            &self.db.conn,
+            id,
+            &[MessageState::Queued, MessageState::Delivered],
+        )
+        .await
+        {
+            Ok(unanswered) => {
+                let ids: Vec<i32> = unanswered.iter().map(|m| m.id).collect();
+                let _ = msvc::move_messages(
+                    &self.db.conn,
+                    &ids,
+                    &[MessageState::Queued, MessageState::Delivered],
+                    MessageState::Canceled,
+                )
+                .await;
+                for m in &unanswered {
+                    self.return_to_sender(m, &name).await;
+                }
+            }
+            Err(e) => tracing::warn!("[personal_agent] messages to #{id} not sent back: {e}"),
+        }
+        if let Err(e) = svc::scope_events_of_deleted_primary(&self.db.conn, id).await {
+            tracing::warn!("[personal_agent] events of #{id} not scoped: {e}");
+        }
+        // Its engine let go of it: back to before the primary was set up.
+        self.forget_primary(id).await;
+        let own_default = row.workdir.as_deref().is_none_or(|w| w.trim().is_empty());
+        if opts.delete_workdir && own_default {
+            let _claim = workdir::WORKDIR_CLAIM.lock().await;
+            let dir = workdir::default_workdir_of_bot(&self.data_dir, row);
+            match self.workdir_taken(id, &dir).await {
+                Ok(Some(other)) => tracing::warn!(
+                    "[personal-agent] {} kept: it is {other}'s working directory too",
+                    dir.display()
+                ),
+                Err(e) => tracing::warn!("[personal-agent] {} kept: {e}", dir.display()),
+                Ok(None) => {
+                    if workdir::is_workdir(&dir) {
+                        if let Err(e) = std::fs::remove_dir_all(&dir) {
+                            tracing::warn!(
+                                "[personal-agent] {} was not removed: {e}",
+                                dir.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.emit_for(id, PersonalAgentChange::Agent);
+        self.emit_for(id, PersonalAgentChange::Status);
+        // The page of the primary, which now reads as not set up.
+        self.emit_for(0, PersonalAgentChange::Agent);
+        self.emit_for(0, PersonalAgentChange::Status);
         Ok(())
     }
 

@@ -274,8 +274,8 @@ pub fn new_bot_uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Soft-delete a worker. The primary is never deleted. False when there was
-/// no such worker left.
+/// Soft-delete a worker (the primary goes by [`delete_primary`]). False
+/// when there was no such worker left.
 pub async fn delete_worker(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
     let now = Utc::now();
     let res = agent::Entity::update_many()
@@ -291,6 +291,51 @@ pub async fn delete_worker(conn: &DatabaseConnection, id: i32) -> Result<bool, D
         .exec(conn)
         .await?;
     Ok(res.rows_affected == 1)
+}
+
+/// Soft-delete the primary `id` — only while no work assistant is left
+/// (checked in the same statement, so one made meanwhile keeps it). False
+/// when it was not deleted: gone already, or a work assistant is there.
+/// A new primary can be set up after it: the one-primary index counts
+/// live rows only.
+pub async fn delete_primary(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
+    let now = Utc::now();
+    let res = agent::Entity::update_many()
+        .col_expr(agent::Column::DeletedAt, Expr::value(now))
+        .col_expr(agent::Column::UpdatedAt, Expr::value(now))
+        .col_expr(
+            agent::Column::Revision,
+            Expr::col(agent::Column::Revision).add(1),
+        )
+        .filter(agent::Column::Id.eq(id))
+        .filter(agent::Column::Kind.eq(BotKind::Primary))
+        .filter(agent::Column::DeletedAt.is_null())
+        .filter(Expr::cust(
+            "NOT EXISTS (SELECT 1 FROM \"personal_agent\" AS w \
+             WHERE w.\"kind\" = 'worker' AND w.\"deleted_at\" IS NULL)",
+        ))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected == 1)
+}
+
+/// A deleted primary's events, their keys scoped to it the way a worker's
+/// are (`bot<id>:`): the primary's own keys are unscoped, and a primary set
+/// up after it would otherwise find its news taken for the old one's.
+pub async fn scope_events_of_deleted_primary(
+    conn: &DatabaseConnection,
+    id: i32,
+) -> Result<u64, DbError> {
+    let res = event::Entity::update_many()
+        .col_expr(
+            event::Column::SourceKey,
+            Expr::cust_with_values("? || \"source_key\"", [format!("bot{id}:")]),
+        )
+        .filter(event::Column::BotId.eq(id))
+        .filter(event::Column::SourceKey.not_like(format!("bot{id}:%")))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected)
 }
 
 /// The columns a save writes. `None` leaves a column as it is (an update) —
@@ -2519,7 +2564,9 @@ pub async fn scoped_source_key(
     let primary = agent::Entity::find_by_id(bot)
         .one(conn)
         .await?
-        .is_none_or(|b| b.kind == BotKind::Primary);
+        // A deleted primary's keys are scoped like a worker's
+        // (`scope_events_of_deleted_primary`).
+        .is_none_or(|b| b.kind == BotKind::Primary && b.deleted_at.is_none());
     Ok(if primary {
         key.to_string()
     } else {

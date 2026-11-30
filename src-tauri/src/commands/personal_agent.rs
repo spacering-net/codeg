@@ -2045,7 +2045,9 @@ pub async fn personal_agent_bot_create_core(
         Some(WorkChoice::Config { config }) => WorkSpec::Config(config),
         Some(WorkChoice::SameAsBrain) | None => WorkSpec::SameAsBrain,
     };
-    made_answer(engine.create_bot(spec).await)
+    // On a task of its own: a closed tab never cuts it short with its
+    // insert already queued (`on_own_task`).
+    on_own_task(async move { made_answer(engine.create_bot(spec).await) }).await
 }
 
 /// Copy a work assistant (4.14).
@@ -2055,7 +2057,10 @@ pub async fn personal_agent_bot_copy_core(
     locale: Option<String>,
 ) -> Result<BotMade, AppCommandError> {
     let engine = engine(None).await?;
-    made_answer(engine.copy_bot(bot_id, &name, locale.as_deref()).await)
+    on_own_task(async move {
+        made_answer(engine.copy_bot(bot_id, &name, locale.as_deref()).await)
+    })
+    .await
 }
 
 /// What deleting a work assistant touches, for the confirmation.
@@ -2071,14 +2076,19 @@ pub async fn personal_agent_bot_delete_core(
     options: crate::models::personal_agent_bots::BotDeleteOptions,
 ) -> Result<(), AppCommandError> {
     let primary = engine(None).await?;
-    let worker = match crate::personal_agent::host::host() {
-        Some(h) => h.existing_worker(bot_id).await,
-        None => None,
-    };
-    primary
-        .delete_bot(bot_id, &options, worker)
-        .await
-        .map_err(refused)
+    // On a task of its own: a closed tab never cuts it short between the
+    // row deleted and the rest of the deletion (`on_own_task`).
+    on_own_task(async move {
+        let worker = match crate::personal_agent::host::host() {
+            Some(h) => h.existing_worker(bot_id).await,
+            None => None,
+        };
+        primary
+            .delete_bot(bot_id, &options, worker)
+            .await
+            .map_err(refused)
+    })
+    .await
 }
 
 /// An answer on a choice card: one of its choices (`key`, with

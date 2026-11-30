@@ -1133,16 +1133,17 @@ export function PersonalAgentRoster({
             <OctagonX aria-hidden />
             {tr("menu.stopAll")}
           </ContextMenuItem>
-          {worker ? (
-            <ContextMenuItem
-              disabled={readOnly}
-              variant="destructive"
-              onSelect={() => dialogs.remove(b.id)}
-            >
-              <Trash2 aria-hidden />
-              {tr("menu.delete")}
-            </ContextMenuItem>
-          ) : null}
+          {/* The primary too: its confirmation says to delete the work
+              assistants first while any is there. */}
+          <ContextMenuItem
+            disabled={readOnly}
+            variant="destructive"
+            onSelect={() => dialogs.remove(b.id)}
+            data-pa-roster-delete={b.id}
+          >
+            <Trash2 aria-hidden />
+            {tr("menu.delete")}
+          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
     )
