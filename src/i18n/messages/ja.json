@@ -2269,7 +2269,8 @@
         "updateGroupFailed": "グループの更新に失敗しました: {message}",
         "deleteGroupFailed": "グループの削除に失敗しました: {message}",
         "moveToGroupFailed": "フォルダの移動に失敗しました: {message}",
-        "applyLayoutFailed": "フォルダの並び順の保存に失敗しました: {message}"
+        "applyLayoutFailed": "フォルダの並び順の保存に失敗しました: {message}",
+        "assistantsSectionHidden": "アシスタントセクションは非表示です。「表示オプション → 会話リスト」で再度オンにできます。"
       },
       "statsLabel": "{folders} フォルダ · {convos} 会話",
       "reorderHandle": "ドラッグして並べ替え",
@@ -2279,6 +2280,7 @@
       "listOptions": "会話リスト",
       "showCompleted": "完了した会話を表示",
       "showAssistant": "アシスタントの会話を表示",
+      "showAssistantsSection": "アシスタントセクションを表示",
       "showWorktrees": "ワークツリーブランチを表示",
       "showRecent": "「最近」グループを表示",
       "tabsFollowFolder": "タブをフォルダーに追従",

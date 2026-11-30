@@ -2269,7 +2269,8 @@
         "updateGroupFailed": "Gruppe konnte nicht aktualisiert werden: {message}",
         "deleteGroupFailed": "Gruppe konnte nicht gelöscht werden: {message}",
         "moveToGroupFailed": "Ordner konnte nicht verschoben werden: {message}",
-        "applyLayoutFailed": "Ordnerreihenfolge konnte nicht gespeichert werden: {message}"
+        "applyLayoutFailed": "Ordnerreihenfolge konnte nicht gespeichert werden: {message}",
+        "assistantsSectionHidden": "Der Assistentenbereich ist ausgeblendet. Unter „Anzeigeoptionen → Konversationsliste“ wieder einschalten."
       },
       "statsLabel": "{folders} Ordner · {convos} Konversationen",
       "reorderHandle": "Zum Neuordnen ziehen",
@@ -2279,6 +2280,7 @@
       "listOptions": "Konversationsliste",
       "showCompleted": "Abgeschlossene Konversationen anzeigen",
       "showAssistant": "Assistenten-Konversationen anzeigen",
+      "showAssistantsSection": "Assistentenbereich anzeigen",
       "showWorktrees": "Worktree-Branches anzeigen",
       "showRecent": "Gruppe „Zuletzt“ anzeigen",
       "tabsFollowFolder": "Tabs folgen dem Ordner",

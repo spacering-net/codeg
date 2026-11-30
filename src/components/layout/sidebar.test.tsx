@@ -50,6 +50,7 @@ const spies = vi.hoisted(() => ({
     showWorktrees?: boolean
     showCompleted?: boolean
     showRecent?: boolean
+    showAssistantsSection?: boolean
     sectionOrder?: readonly string[]
     tagFilter?: TagFilter
   } | null,
@@ -82,6 +83,7 @@ vi.mock("@/components/conversations/sidebar-conversation-list", async () => {
       showWorktrees?: boolean
       showCompleted?: boolean
       showRecent?: boolean
+      showAssistantsSection?: boolean
       sectionOrder?: readonly string[]
       tagFilter?: TagFilter
     }) => {
@@ -478,6 +480,53 @@ describe("Sidebar — Show Recent group toggle", () => {
     expect(
       screen.getByRole("menuitemcheckbox", { name: "Show Recent group" })
     ).toBeTruthy()
+  })
+})
+
+describe("Sidebar — Show assistants section toggle", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    spies.listProps = null
+    mockState.activeFolder = { id: 7, path: "/x" }
+  })
+
+  it("defaults the assistants section on and threads it to the conversation list", () => {
+    renderSidebar()
+    expect(spies.listProps?.showAssistantsSection).toBe(true)
+  })
+
+  it("respects an explicitly-stored 'false' from localStorage", () => {
+    localStorage.setItem("workspace:sidebar-show-assistants-section", "false")
+    renderSidebar()
+    expect(spies.listProps?.showAssistantsSection).toBe(false)
+  })
+
+  it("toggling the view-options item off persists the choice and keeps the menu open", async () => {
+    renderSidebar()
+
+    await openViewOptionsGroup("Conversation list")
+    await userEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show assistants section" })
+    )
+
+    expect(
+      localStorage.getItem("workspace:sidebar-show-assistants-section")
+    ).toBe("false")
+    expect(spies.listProps?.showAssistantsSection).toBe(false)
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Show assistants section" })
+    ).toBeTruthy()
+  })
+
+  it("leaves 'Show assistant conversations' untouched", async () => {
+    renderSidebar()
+
+    await openViewOptionsGroup("Conversation list")
+    await userEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show assistants section" })
+    )
+
+    expect(localStorage.getItem("workspace:sidebar-show-assistant")).toBeNull()
   })
 })
 
@@ -931,5 +980,22 @@ describe("Sidebar — Section order control", () => {
       "chats",
     ])
     expect(spies.listProps?.showRecent).toBe(false)
+  })
+
+  it("keeps a hidden Assistants section listed and reorderable", async () => {
+    const user = userEvent.setup()
+    localStorage.setItem("workspace:sidebar-show-assistants-section", "false")
+    renderSidebar()
+    await user.click(screen.getByRole("button", { name: "View options" }))
+
+    expect(
+      screen.getByRole("button", { name: "Assistants — Move down" })
+    ).toBeTruthy()
+    await user.click(
+      screen.getByRole("button", { name: "Assistants — Move down" })
+    )
+    expect(spies.listProps?.sectionOrder).toContain("assistants")
+    expect(spies.listProps?.sectionOrder?.[0]).not.toBe("assistants")
+    expect(spies.listProps?.showAssistantsSection).toBe(false)
   })
 })

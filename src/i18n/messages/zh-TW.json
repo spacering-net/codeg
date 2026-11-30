@@ -2269,7 +2269,8 @@
         "updateGroupFailed": "更新分組失敗：{message}",
         "deleteGroupFailed": "刪除分組失敗：{message}",
         "moveToGroupFailed": "移動資料夾失敗：{message}",
-        "applyLayoutFailed": "儲存資料夾順序失敗：{message}"
+        "applyLayoutFailed": "儲存資料夾順序失敗：{message}",
+        "assistantsSectionHidden": "助手分區已隱藏。可在「顯示選項 → 會話列表」中重新開啟。"
       },
       "statsLabel": "{folders} 個資料夾 · {convos} 個對話",
       "reorderHandle": "拖拽排序",
@@ -2279,6 +2280,7 @@
       "listOptions": "會話列表",
       "showCompleted": "顯示已完成對話",
       "showAssistant": "顯示助手會話",
+      "showAssistantsSection": "顯示助手分區",
       "showWorktrees": "顯示工作樹分支",
       "showRecent": "顯示「最近」分組",
       "tabsFollowFolder": "分頁跟隨資料夾",

@@ -2269,7 +2269,8 @@
         "updateGroupFailed": "فشل تحديث المجموعة: {message}",
         "deleteGroupFailed": "فشل حذف المجموعة: {message}",
         "moveToGroupFailed": "فشل نقل المجلد: {message}",
-        "applyLayoutFailed": "فشل حفظ ترتيب المجلدات: {message}"
+        "applyLayoutFailed": "فشل حفظ ترتيب المجلدات: {message}",
+        "assistantsSectionHidden": "قسم المساعدين مخفي. أعد تفعيله من خيارات العرض ← قائمة المحادثات."
       },
       "statsLabel": "{folders} مجلدات · {convos} محادثة",
       "reorderHandle": "اسحب لإعادة الترتيب",
@@ -2279,6 +2280,7 @@
       "listOptions": "قائمة المحادثات",
       "showCompleted": "عرض المحادثات المكتملة",
       "showAssistant": "عرض محادثات المساعدين",
+      "showAssistantsSection": "عرض قسم المساعدين",
       "showWorktrees": "عرض فروع worktree",
       "showRecent": "عرض مجموعة الأحدث",
       "tabsFollowFolder": "علامات التبويب تتبع المجلد",
