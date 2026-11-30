@@ -266,35 +266,29 @@ fn resolve_system_agent_binary_for_in(
 
 /// The binary a `Binary` agent's launch would run right now, without
 /// downloading anything: codeg's best cached build first, the user's own
-/// install second — the same order, and the same two candidates,
-/// [`crate::acp::connection`]'s `Binary` launch branch uses.
+/// install second — the same order, the same two candidates, and the same
+/// error handling as [`crate::acp::connection`]'s `Binary` launch branch (an
+/// unreadable cache is an error there, so it is one here too, rather than a
+/// silent fall-through to a different binary).
 ///
 /// Exists for callers that spawn an agent OUTSIDE a session but must reach the
 /// very binary a session would ([`crate::acp::antigravity_login`]'s browser-free
 /// `agy acp --login`): resolving only the system install would fail on a
-/// machine whose CLI codeg installed itself, and signing in through one binary
-/// while sessions run another writes the credential somewhere the other never
-/// reads.
-pub(crate) fn resolve_launchable_binary_for(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
-    if let Some(path) = launchable_cached_binary(agent_type, cmd) {
-        return Some(path);
-    }
-    resolve_system_agent_binary_for(agent_type, cmd)
-}
-
-/// The cached half of [`resolve_launchable_binary_for`]: `Some` only for a
-/// `Binary` agent that has a usable build in codeg's cache.
-fn launchable_cached_binary(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
-    if !matches!(
+/// machine whose CLI codeg installed itself, and signing in through a
+/// different build than sessions run is a mismatch nobody can see.
+pub(crate) fn resolve_launchable_binary_for(
+    agent_type: AgentType,
+    cmd: &str,
+) -> Result<Option<PathBuf>, AcpError> {
+    let cached = if matches!(
         registry::get_agent_meta(agent_type).distribution,
         registry::AgentDistribution::Binary { .. }
     ) {
-        return None;
-    }
-    binary_cache::find_best_cached_binary_for_agent(agent_type, cmd)
-        .ok()
-        .flatten()
-        .map(|(path, _version)| path)
+        binary_cache::find_best_cached_binary_for_agent(agent_type, cmd)?.map(|(path, _)| path)
+    } else {
+        None
+    };
+    Ok(cached.or_else(|| resolve_system_agent_binary_for(agent_type, cmd)))
 }
 
 fn resolve_system_agent_installer_binary(
@@ -15249,6 +15243,28 @@ pub async fn acp_prepare_npx_agent(
     .await
 }
 
+/// A binary agent's "installed" version can come from the user's OWN install
+/// (the status/list paths probe it when codeg's cache is empty), so Settings
+/// offers Uninstall for it too. Clearing the cache removes nothing then, and
+/// reporting success would be a lie the next refresh tells on — the user's
+/// copy is detected again. Refuse the way a `System` agent's uninstall does,
+/// naming what is still there, and keep the recorded version.
+fn binary_uninstall_left_user_install(
+    name: &str,
+    had_cached: bool,
+    system: Option<PathBuf>,
+) -> Option<AcpError> {
+    if had_cached {
+        return None;
+    }
+    let system = system?;
+    Some(AcpError::protocol(format!(
+        "{name} is not installed by codeg: the copy it runs is your own install at {}. \
+         Remove it with the tool you installed it with",
+        system.display()
+    )))
+}
+
 pub(crate) async fn acp_uninstall_agent_core(
     agent_type: AgentType,
     task_id: String,
@@ -15267,8 +15283,21 @@ pub(crate) async fn acp_uninstall_agent_core(
 
     let result: Result<(), AcpError> = async {
         match meta.distribution {
-            registry::AgentDistribution::Binary { .. } => {
+            registry::AgentDistribution::Binary { cmd, .. } => {
+                let had_cached = binary_cache::find_best_cached_binary_for_agent(agent_type, cmd)
+                    .ok()
+                    .flatten()
+                    .is_some();
+                // Cleared regardless: an incomplete version directory is
+                // still codeg's to reclaim.
                 binary_cache::clear_agent_cache(agent_type)?;
+                if let Some(err) = binary_uninstall_left_user_install(
+                    meta.name,
+                    had_cached,
+                    resolve_system_agent_binary_for(agent_type, cmd),
+                ) {
+                    return Err(err);
+                }
             }
             registry::AgentDistribution::Npx { package, .. } => {
                 uninstall_npm_global_package(package).await?;
@@ -24998,6 +25027,21 @@ model = "gpt"
         // Ollama has no API key, but the gate only tests the var for emptiness.
         assert_eq!(env.get("CLINE_API_KEY").map(String::as_str), Some("local"));
         assert_eq!(env.get("CLINE_PROVIDER").map(String::as_str), Some("ollama"));
+    }
+
+    #[test]
+    fn binary_uninstall_refuses_only_when_the_user_install_is_all_there_is() {
+        let user = PathBuf::from("/home/u/.local/bin/agy");
+        // codeg had a copy: its removal is the whole uninstall.
+        assert!(binary_uninstall_left_user_install("X", true, Some(user.clone())).is_none());
+        // Nothing anywhere: clearing the (empty) cache is still a success, so a
+        // stale recorded version can be reset.
+        assert!(binary_uninstall_left_user_install("X", false, None).is_none());
+        // Only the user's own install: refuse, naming it.
+        let err = binary_uninstall_left_user_install("X", false, Some(user.clone()))
+            .expect("refused")
+            .to_string();
+        assert!(err.contains(&user.display().to_string()), "{err}");
     }
 
     #[cfg(windows)]

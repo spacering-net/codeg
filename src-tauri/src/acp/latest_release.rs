@@ -631,7 +631,7 @@ mod tests {
         let Some(Lookup::AcpRegistry { pin, pinned_url }) = lookup_for(&antigravity, None) else {
             panic!("a pinned templatable binary is looked up in the ACP registry");
         };
-        assert_eq!(pin, "1.5.17");
+        assert_eq!(pin, "1.5.20");
         assert!(pinned_url.contains("github.com/google-antigravity/antigravity-cli"));
         // What the ACP registry actually publishes today.
         let stale = release(
@@ -644,11 +644,11 @@ mod tests {
         // built by substituting into THIS platform's pinned URL, so the
         // assertion holds on every target instead of only the one whose asset
         // name is spelled out here.
-        let next_url = apply_custom_version_to_url(pinned_url, pin, "1.5.18");
+        let next_url = apply_custom_version_to_url(pinned_url, pin, "1.5.21");
         assert_ne!(next_url, pinned_url);
         assert_eq!(
-            binary_offer(pin, pinned_url, &release("1.5.18", &next_url)),
-            offer("1.5.18")
+            binary_offer(pin, pinned_url, &release("1.5.21", &next_url)),
+            offer("1.5.21")
         );
     }
 }

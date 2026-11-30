@@ -220,9 +220,9 @@ impl AcpAgentMeta {
 /// The Antigravity CLI release codeg installs and pins.
 ///
 /// Google publishes the CLI as one self-contained binary per target under a
-/// plain release tag (`1.5.17`), which is exactly the shape the binary cache
+/// plain release tag (`1.5.20`), which is exactly the shape the binary cache
 /// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
-const ANTIGRAVITY_CLI_VERSION: &str = "1.5.17";
+const ANTIGRAVITY_CLI_VERSION: &str = "1.5.20";
 
 /// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
 /// `current_platform()` can name.
@@ -233,39 +233,41 @@ const ANTIGRAVITY_CLI_VERSION: &str = "1.5.17";
 /// helper binaries — so the entry installs through the single-file copy-out
 /// path (`dir_entry: None`).
 ///
-/// Linux ships a musl build as well; the glibc one is pinned because codeg's
-/// own Linux targets are glibc (see the repository Dockerfile), and a musl
-/// build will not run on some glibc hosts while the reverse does.
+/// Linux ships a statically linked musl build as well. The glibc one is pinned
+/// because it is what Google's own `install.sh` picks on every host that is
+/// not musl-based (it switches to `_musl` only when it finds a musl loader),
+/// and codeg's own Linux builds are glibc too (see the repository Dockerfile),
+/// so a host that runs codeg runs this build.
 const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
     PlatformBinary {
         platform: "darwin-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_mac_arm64.tar.gz",
-        sha256: Some("94d4c4755c9edbae3feba8f7d3c7b2764e6b239326efb0477b28407635c9e764"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("361b26b1425890022e53d38c8ad5744fe769ead87cc1ec81c722f2c8d1ee7d2e"),
     },
     PlatformBinary {
         platform: "darwin-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_mac_x64.tar.gz",
-        sha256: Some("58cc9a6c11256de348193db4928fe7212d14aaa969ff17b8b9fcac2296579afc"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_mac_x64.tar.gz",
+        sha256: Some("57f24d7068cf49f023759a3f930cd9aabc40e973b754d300d2a7191bbec1e13a"),
     },
     PlatformBinary {
         platform: "linux-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_linux_arm64.tar.gz",
-        sha256: Some("d6d2b88493e6e02854da478b215cd1dd98fd8cf985b6be37829dacadea4ffc07"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("561694715657ff8d3e790fd723de0a5e8be624e95f8b839f171cbafdf334ab9b"),
     },
     PlatformBinary {
         platform: "linux-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_linux_x64.tar.gz",
-        sha256: Some("6304b4f592ae97e59231cfb1b365ee29c155750c9a881f0cc8efe5f5281077cf"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_linux_x64.tar.gz",
+        sha256: Some("7a29d559fed896471a846e067023eee84e4bed60654f1dd0c9e00f70671565eb"),
     },
     PlatformBinary {
         platform: "windows-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_windows_arm64.zip",
-        sha256: Some("57c905b4b4cb0e3cbe5ba445b097dfbc415f41c52a903ccdc50c5a55f54a02c3"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_windows_arm64.zip",
+        sha256: Some("d6fb805e5c500588194a5d1a67cada866752168c55ad30eb921ec0362102cae8"),
     },
     PlatformBinary {
         platform: "windows-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.17/agy_cli_windows_x64.zip",
-        sha256: Some("04df1f1c5eb4e60ad6cd26c4419645097b702aefee153e3fa0597f04749ad2c5"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_windows_x64.zip",
+        sha256: Some("a5980b15ee373157734f78b897a37e27e3868af4341a3ef97f247ec6185c9d5f"),
     },
 ];
 
@@ -280,8 +282,13 @@ const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
 /// the Settings page's Install/Upgrade action. (Measured: the explicit
 /// `agy update` subcommand ignores it — that is not what this gates.)
 ///
-/// A system install codeg merely falls back to gets the same env: the user's
-/// own `agy` in a terminal still self-updates, so nothing drifts.
+/// A system install codeg merely falls back to gets the same env, so it is not
+/// swapped mid-session either; the user's own `agy` in a terminal still
+/// self-updates. The managed copy moves only with this pin — the same policy
+/// as Cline (`CLINE_NO_AUTO_UPDATE`) and Grok (`--no-auto-update`): codeg runs
+/// the release it was checked against, and keeping the pin close to upstream
+/// is what keeps a terminal `agy` (which shares the conversation store and
+/// the cached credential) from running far ahead of it.
 const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 
 /// Where the Settings page sends a user who has no `kiro-cli` yet. The CLI's
@@ -9706,8 +9713,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.5.17 (the pin below): `agentInfo =
-            // {name: "Antigravity ACP Server", version: "1.5.17"}`,
+            // Verified handshake against 1.5.20 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.5.20"}`,
             // `loadSession`, `sessionCapabilities`
             // list/resume/close/additionalDirectories, image +
             // embeddedContext prompts, MCP http+sse, `auth.logout`, the same
@@ -10242,7 +10249,7 @@ mod tests {
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
         assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
-        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.17");
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.20");
         match meta.distribution {
             AgentDistribution::Binary {
                 version,
@@ -10393,7 +10400,7 @@ mod tests {
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
         // Antigravity is too, now that Google names its archives after the
-        // release tag (`.../download/1.5.17/agy_cli_windows_x64.zip`).
+        // release tag (`.../download/1.5.20/agy_cli_windows_x64.zip`).
         assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());

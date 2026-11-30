@@ -350,7 +350,7 @@ pub(crate) fn antigravity_knob_args(runtime_env: &BTreeMap<String, String>) -> V
 /// tree (see [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`).
 ///
 /// Both distribution branches call this. `--gemini-dir` is a flag of the `acp`
-/// subcommand in the release codeg pins (1.5.17), same as the knobs, so the
+/// subcommand in the release codeg pins (1.5.20), same as the knobs, so the
 /// order it is appended in does not matter to the CLI.
 fn antigravity_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<String, String>) {
     cmd_args.extend(antigravity_knob_args(runtime_env));
@@ -24055,13 +24055,14 @@ mod kiro_ext_tests {
         );
     }
 
-    /// Both launch branches (`Binary` — everything codeg installs itself, and
-    /// `System` — the user's own install) must apply the panel's policy. This is
-    /// a source-level guard because the branches only run inside a spawned
-    /// process: a regression that drops one of the calls would otherwise be
-    /// invisible until someone noticed their Turbo switch doing nothing.
+    /// The `Binary` launch branch — the one Antigravity takes now, whether it
+    /// runs codeg's copy or falls back to the user's `agy` — must apply the
+    /// panel's policy. This is a source-level guard because the branch only
+    /// runs inside a spawned process: a regression that drops one of the calls
+    /// would otherwise be invisible until someone noticed their Turbo switch
+    /// doing nothing.
     #[test]
-    fn antigravity_launch_policy_is_applied_by_both_launch_branches() {
+    fn antigravity_launch_policy_is_applied_by_the_binary_launch_branch() {
         let source = include_str!("connection.rs");
         // The 8-space arms are `build_agent`'s (the shorter indents elsewhere are
         // the small `env`-plumbing matches), so this pins the launch branches

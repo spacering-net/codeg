@@ -933,7 +933,7 @@ describe("buildVersionCheck", () => {
       registry_id: "antigravity-acp",
       name: "Google Antigravity",
       distribution_type: "binary",
-      registry_version: "1.5.17",
+      registry_version: "1.5.20",
       supports_custom_version: true,
       installed_version: installed,
     })
@@ -948,26 +948,15 @@ describe("buildVersionCheck", () => {
       "custom_install",
     ])
 
-    const current = buildVersionCheck(antigravity("1.5.17"))
+    const current = buildVersionCheck(antigravity("1.5.20"))
     expect(current?.status).toBe("pass")
     expect(current?.message).toContain("Already latest")
     expect(current?.fixes.map((fix) => fix.kind)).toEqual(["uninstall_binary"])
 
-    const behind = buildVersionCheck(antigravity("1.5.16"))
+    const behind = buildVersionCheck(antigravity("1.5.19"))
     expect(behind?.status).toBe("warn")
     expect(behind?.message).toContain("Upgrade available")
     expect(behind?.fixes.some((fix) => fix.kind === "upgrade_binary")).toBe(
-      true
-    )
-  })
-
-  // The system-install fallback is not a separate mode in the UI: a machine
-  // whose own `agy` is what a session would launch still reports a binary
-  // distribution, and the Install/Upgrade actions stay available so the user
-  // can switch to the managed copy at any time.
-  it("keeps the managed actions for a binary agent whose system CLI is found", () => {
-    const check = buildVersionCheck(antigravity("1.5.17"))
-    expect(check?.fixes.some((fix) => fix.kind === "uninstall_binary")).toBe(
       true
     )
   })
