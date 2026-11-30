@@ -2244,6 +2244,14 @@ pub fn web_origin(auth: &ResolvedAuth) -> String {
     if base == "https://api.cnb.cool" {
         return "https://cnb.cool".to_string();
     }
+    // A self-hosted CNB mounts its API at `{origin}/api` (see `api_base_for`).
+    // Without this the push URL fell back to the bare host and lost the port
+    // and mount path the account registered.
+    if auth.provider == ForgeProvider::Cnb {
+        if let Some(origin) = base.strip_suffix("/api") {
+            return origin.to_string();
+        }
+    }
     match ["/api/v3", "/api/v4", "/api/v1"]
         .iter()
         .find_map(|suffix| base.strip_suffix(suffix))
@@ -2530,6 +2538,12 @@ mod tests {
         assert_eq!(web_origin(&auth), "http://gitlab.corp.com:8929");
         auth.api_base = "https://gitea.corp.com/api/v1".into();
         assert_eq!(web_origin(&auth), "https://gitea.corp.com");
+        auth.provider = ForgeProvider::Cnb;
+        auth.api_base = "https://api.cnb.cool".into();
+        assert_eq!(web_origin(&auth), "https://cnb.cool");
+        auth.api_base = "https://forge.example:8443/cnb/api".into();
+        assert_eq!(web_origin(&auth), "https://forge.example:8443/cnb");
+        auth.provider = ForgeProvider::GitHub;
         // A base that is neither shape: fall back to the host we know rather
         // than build a link into whatever that string was.
         auth.api_base = "https://gitlab.com/weird".into();
