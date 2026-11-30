@@ -24063,7 +24063,9 @@ mod kiro_ext_tests {
     /// doing nothing.
     #[test]
     fn antigravity_launch_policy_is_applied_by_the_binary_launch_branch() {
-        let source = include_str!("connection.rs");
+        // A Windows checkout converts this file to CRLF (`core.autocrlf`), so
+        // fold the line endings before matching on `\n`-anchored markers.
+        let source = include_str!("connection.rs").replace("\r\n", "\n");
         // The 8-space arms are `build_agent`'s (the shorter indents elsewhere are
         // the small `env`-plumbing matches), so this pins the launch branches
         // themselves and nothing else.
