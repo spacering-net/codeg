@@ -167,6 +167,26 @@ export function antigravityUpdateStepsEntries(
   }
 }
 
+const antigravityStepsByCall = new WeakMap<object, PlanEntryInfo[] | null>()
+
+/**
+ * `antigravityUpdateStepsEntries` of a live tool call, cached by the call's
+ * info object: a live call's info is replaced, never mutated, when a frame
+ * revises it, so an unchanged call keeps its entries — and the same array —
+ * across the streaming batches that re-read every call in the reply.
+ */
+export function antigravityStepsOfCall(call: {
+  title?: string | null
+  raw_input?: string | null
+}): PlanEntryInfo[] | null {
+  let entries = antigravityStepsByCall.get(call)
+  if (entries === undefined) {
+    entries = antigravityUpdateStepsEntries(call.title, call.raw_input)
+    antigravityStepsByCall.set(call, entries)
+  }
+  return entries
+}
+
 /**
  * Plan-*mode* transition tools — Claude Code's `EnterPlanMode`/`ExitPlanMode`,
  * Cline's `switch_mode`, and codex-acp ≥1.1.8's Plan-mode review gate

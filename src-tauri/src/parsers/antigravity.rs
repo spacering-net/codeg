@@ -915,6 +915,16 @@ impl Step {
         (notification.kind == "task_notification").then_some(notification.message.as_ref()?)
     }
 
+    /// A message delivered to this trajectory that wakes its planner: a native
+    /// task's notification, or a sub-agent's `send_message` — the same
+    /// envelope, read the same way.
+    fn delivered_message(&self) -> Option<&TaskMessage> {
+        self.task_message().or_else(|| {
+            self.agent_message()?;
+            self.system_message.as_ref()?.message.as_ref()
+        })
+    }
+
     fn final_answer(&self) -> bool {
         self.status == STEP_STATUS_DONE
             && self.planner_response.as_ref().is_some_and(|planner| {
@@ -2164,7 +2174,7 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
         // the user came back, and `backfill_turn_durations` would then report
         // the idle gap — possibly hours — as the response's duration.
         let wake = step
-            .task_message()
+            .delivered_message()
             .filter(|msg| msg.priority == 3 && yielded && !msg.id.is_empty());
         // A sub-agent's task, sent by the conversation that launched it: in the
         // child's own transcript that is what the user turn is for.
@@ -2385,9 +2395,9 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
             }
         }
         // A sub-agent launch: the card names the child it created (so it can
-        // open the child's transcript) and reads as what the child reported,
-        // not as the harness's "Created the following subagent: {…}" receipt.
-        // Before the child reports there is nothing worth showing.
+        // open the child's transcript) and reads as the child's lifecycle —
+        // settled with what it reported, or still pending — not as the
+        // harness's "Created the following subagent: {…}" receipt.
         let launch = call
             .and_then(|call| launches.get(call.id.as_str()).map(|child| (call, *child)));
         let output = match launch {
@@ -2408,10 +2418,13 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
                     type_name: Some(child.type_name.trim().to_string())
                         .filter(|name| !name.is_empty()),
                 });
-                reports
+                let report = reports
                     .get(child.conversation_id.as_str())
-                    .map(|bodies| bodies.join("\n\n---\n\n"))
-                    .and_then(non_empty_capped)
+                    .and_then(|bodies| subagent_report(bodies.iter().copied()));
+                Some(subagent_lifecycle_marker(
+                    &child.conversation_id,
+                    report.as_deref(),
+                ))
             }
             None => outcome.output,
         };
@@ -2572,6 +2585,13 @@ fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
 /// Antigravity's native sub-agent launcher.
 pub(crate) const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
+/// The opening of agy's launch receipt (`Created the following subagent:\n{…}`,
+/// once its clock lines are off). The live path gives a launch this as its
+/// output — agy sends none — and the Agent card reads it, like Claude Code's
+/// "Async agent launched successfully", as a sub-agent running in the
+/// background (`isAsyncLaunchAckText`, `src/lib/background-agent.ts`).
+pub(crate) const SUBAGENT_LAUNCH_ACK: &str = "Created the following subagent:";
+
 /// The tool name a sub-agent launch is shown under — the name every Agent card
 /// path (`tool-call-normalization`, the activity timeline, the background-task
 /// lookup) already keys on, as the Grok and OpenCode parsers rename theirs.
@@ -2587,6 +2607,30 @@ pub(crate) const SUBAGENT_META_KEY: &str = "antigravitySubagent";
 /// The `meta` value for [`SUBAGENT_META_KEY`].
 pub(crate) fn subagent_meta(child_id: &str) -> serde_json::Value {
     serde_json::json!({ "childSessionId": child_id })
+}
+
+/// A sub-agent launch's card output: the background-task lifecycle marker the
+/// Agent card reads (`parseBackgroundTaskMarker`, `src/lib/background-agent.ts`)
+/// — settled with the child's report once it has sent one, "launched · result
+/// pending" before. The launch itself settles at once while the child runs on,
+/// so a launch is exactly what the marker describes: an asynchronous sub-agent
+/// with a lifecycle of its own. The live watcher
+/// (`background::Reader`) settles the same card with the same report, so a card
+/// flipped live and one re-read from disk agree.
+pub(crate) fn subagent_lifecycle_marker(child_id: &str, report: Option<&str>) -> String {
+    let payload = serde_json::json!({
+        "task_id": child_id,
+        "status": report.map(|_| "completed"),
+        "summary": serde_json::Value::Null,
+        "result": report,
+    });
+    format!("{}{payload}", crate::parsers::claude::BACKGROUND_TASK_MARKER)
+}
+
+/// What a child reported, as its launch card shows it: every message it sent
+/// the parent, in order, capped like any tool output.
+pub(crate) fn subagent_report<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    non_empty_capped(bodies.into_iter().collect::<Vec<_>>().join("\n\n---\n\n"))
 }
 
 /// `invoke_subagent`'s PascalCase arguments in the keys the Agent card reads:
@@ -5006,7 +5050,31 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(output, (Some("Two files: README.md, main.py".to_string()), false));
+        assert_eq!(
+            output,
+            (
+                Some(subagent_lifecycle_marker(CHILD, Some("Two files: README.md, main.py"))),
+                false
+            )
+        );
+        let marker: serde_json::Value = serde_json::from_str(
+            output
+                .0
+                .as_deref()
+                .unwrap()
+                .strip_prefix(crate::parsers::claude::BACKGROUND_TASK_MARKER)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            marker,
+            serde_json::json!({
+                "task_id": CHILD,
+                "status": "completed",
+                "summary": null,
+                "result": "Two files: README.md, main.py",
+            })
+        );
         // The report reached the card; it is not repeated as text anywhere.
         let texts: Vec<&str> = blocks
             .iter()
@@ -5209,6 +5277,18 @@ mod tests {
             })
             .expect("the launch's card carries the child");
         assert_eq!(meta[SUBAGENT_META_KEY]["childSessionId"], CHILD);
+        // No report yet: launched, its result pending — never "done".
+        let pending = parsed
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult { output_preview, .. } => output_preview.clone(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pending, subagent_lifecycle_marker(CHILD, None));
+        assert!(pending.contains(r#""status":null"#));
     }
 
     #[test]

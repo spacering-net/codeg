@@ -24,6 +24,7 @@ import {
   isAsyncLaunchAckText,
   parseBackgroundTaskMarker,
 } from "@/lib/background-agent"
+import { useRunningBackgroundAgents } from "./running-background-agents-context"
 import { useSessionViewerHost } from "./session-viewer-host-context"
 
 /** Convert AgentToolCall[] to tool-call parts: the sub-agent's own steps, as
@@ -245,17 +246,18 @@ export function useAgentCallModel(
     () => parseGrokSubagentProgress(part.meta),
     [part.meta]
   )
+  const runningBackgroundAgents = useRunningBackgroundAgents()
   // Running in the background: the launch ack still stands for the card, or
   // the card holds the cold parse's pending marker but its child has ticked
-  // since — first-hand word that it still runs, which the transcript alone
-  // can't give.
+  // since, or its producer still counts it as outstanding — first-hand word
+  // that it still runs, which the transcript alone can't give.
   const isLiveBackgroundLaunch =
     (backgroundLifecycle === null &&
       part.state === "output-available" &&
       isAsyncLaunchAckText(part.output)) ||
     (backgroundLifecycle !== null &&
       backgroundLifecycle.status == null &&
-      grokProgress !== null)
+      (grokProgress !== null || runningBackgroundAgents.has(part.toolCallId)))
   const backgroundSettled = backgroundLifecycle?.status != null
   const backgroundFailed =
     backgroundSettled && backgroundLifecycle?.status !== "completed"

@@ -37,10 +37,7 @@ import {
 } from "@/lib/codex-command-action"
 import { COLLAB_AGENT_TOOL_NAME, mergeCollabOp } from "@/lib/collab-tool"
 import { collapseLiveCollabBlocks } from "@/lib/collab-collapse"
-import {
-  antigravityUpdateStepsEntries,
-  kimiTodoWriteEntries,
-} from "@/lib/plan-parse"
+import { antigravityStepsOfCall, kimiTodoWriteEntries } from "@/lib/plan-parse"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   BACKGROUND_TASK_MARKER,
@@ -1203,24 +1200,6 @@ function kimiTodosOf(info: ToolCallInfo): PlanEntryInfo[] | null {
   return entries
 }
 
-/**
- * A call's Antigravity checklist (`antigravityUpdateStepsEntries`), by the
- * call's info, cached for the same reason as `kimiTodosByInfo`.
- */
-const antigravityStepsByInfo = new WeakMap<
-  ToolCallInfo,
-  PlanEntryInfo[] | null
->()
-
-function antigravityStepsOf(info: ToolCallInfo): PlanEntryInfo[] | null {
-  let entries = antigravityStepsByInfo.get(info)
-  if (entries === undefined) {
-    entries = antigravityUpdateStepsEntries(info.title, info.raw_input)
-    antigravityStepsByInfo.set(info, entries)
-  }
-  return entries
-}
-
 export function buildStreamingTurnsFromLiveMessage(
   conversationId: number,
   liveMessage: LiveMessage
@@ -1614,7 +1593,7 @@ export function buildStreamingTurnsFromLiveMessage(
         // ACP `plan` update behind it: the call IS the plan, so it renders as
         // one, in place — each write where it was made, as the history adapter
         // shows the persisted calls.
-        const antigravitySteps = antigravityStepsOf(block.info)
+        const antigravitySteps = antigravityStepsOfCall(block.info)
         if (antigravitySteps) {
           currentBlocks.push({ type: "plan", entries: antigravitySteps })
           break
@@ -2925,8 +2904,24 @@ function reducer(
         current.backgroundTurns.forEach((entry, i) =>
           indexById.set(entry.turn.id, i)
         )
+        // A settlement can land before the reply holding its launch card does
+        // (Google Antigravity: a sub-agent launched in a reply the agent runs
+        // on its own reports while that reply is still being written, and the
+        // reply reaches the overlay only once it ends). It was queued for want
+        // of a card; this reply may hold that card. Applied, not consumed: the
+        // same call may yet promote from the live reply, a still-growing reply
+        // re-arrives under its id without it, and the hard cap below can drop
+        // this copy — each needs the entry still queued (a later settle that
+        // finds the card replaces it; see RESOLVE_BACKGROUND_TASK).
+        let incoming = action.turns
+        for (const settlement of current.pendingBackgroundSettlements) {
+          incoming = applyBackgroundSettlementToTurns(
+            incoming,
+            settlement
+          ).turns
+        }
         const next = current.backgroundTurns.slice()
-        for (const turn of action.turns) {
+        for (const turn of incoming) {
           const entry: BackgroundOverlayEntry = {
             turn,
             watermark: action.watermark,
@@ -2974,9 +2969,19 @@ function reducer(
       const detailRes = detailTurns
         ? applyBackgroundSettlementToTurns(detailTurns, action.settlement)
         : null
+      //  - …or a reply the agent ran on its own, still an overlay turn (Google
+      //    Antigravity: a sub-agent's report wakes the parent, which launches
+      //    another sub-agent whose card is only in that reply).
+      const overlay = applyBackgroundSettlementToTurns(
+        current.backgroundTurns.map((entry) => entry.turn),
+        action.settlement
+      )
 
       const matched =
-        opt.matched || local.matched || (detailRes?.matched ?? false)
+        opt.matched ||
+        local.matched ||
+        (detailRes?.matched ?? false) ||
+        overlay.matched
 
       if (matched) {
         // Found the card — flip it (if not already showing this result) and
@@ -2984,7 +2989,10 @@ function reducer(
         // fire independently: an idempotent re-settle is `matched` but not
         // `changed`, yet may still need to drop a queued entry.
         const changed =
-          opt.changed || local.changed || (detailRes?.changed ?? false)
+          opt.changed ||
+          local.changed ||
+          (detailRes?.changed ?? false) ||
+          overlay.changed
         const withoutDup = current.pendingBackgroundSettlements.filter(
           (p) => p.toolUseId !== action.settlement.toolUseId
         )
@@ -2999,6 +3007,13 @@ function reducer(
             detailRes && detailRes.changed && s.detail
               ? { ...s.detail, turns: detailRes.turns }
               : s.detail,
+          backgroundTurns: overlay.changed
+            ? s.backgroundTurns.map((entry, i) =>
+                overlay.turns[i] === entry.turn
+                  ? entry
+                  : { ...entry, turn: overlay.turns[i] }
+              )
+            : s.backgroundTurns,
           pendingBackgroundSettlements: pendingChanged
             ? withoutDup
             : current.pendingBackgroundSettlements,

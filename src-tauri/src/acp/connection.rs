@@ -22015,6 +22015,40 @@ async fn antigravity_live_stamps(
     (!stamps.is_empty()).then_some(stamps)
 }
 
+/// A live sub-agent launch's output: agy's own launch receipt, which the Agent
+/// card reads as "running in background" (`isAsyncLaunchAckText`) until the
+/// child's report settles it. agy completes a launch at once with no output at
+/// all — a bare success the card would draw as a sub-agent already done.
+///
+/// Only a launch's first completion takes it, and only while the call has no
+/// output yet: the watcher (`parsers::antigravity::background`) writes the
+/// settled lifecycle marker over it — possibly before this frame is read, as
+/// the trajectory poll runs ahead of queued updates — which a completion frame
+/// must leave alone.
+async fn antigravity_launch_ack(
+    state: &Arc<RwLock<SessionState>>,
+    cb_state: &mut CodeBuddyLiveState,
+    tool_call_id: &str,
+    is_launch: bool,
+    completed: bool,
+    raw_output: &mut Option<serde_json::Value>,
+) {
+    if !is_launch || !completed || raw_output.is_some() {
+        return;
+    }
+    let settled = state
+        .read()
+        .await
+        .active_tool_calls
+        .get(tool_call_id)
+        .is_some_and(|call| call.output.is_some());
+    if cb_state.antigravity_acked_launches.insert(tool_call_id.to_string()) && !settled {
+        *raw_output = Some(serde_json::Value::String(
+            crate::parsers::antigravity::SUBAGENT_LAUNCH_ACK.to_string(),
+        ));
+    }
+}
+
 /// A live Antigravity tool result in the form the history parser shows it.
 ///
 /// The harness hands an ACP client the model-facing text: every result opens
@@ -22324,6 +22358,10 @@ struct CodeBuddyLiveState {
     /// Children `antigravity_child_launches` was missing, by when the
     /// parent's trajectory was last read for them (a retry throttle).
     antigravity_launch_misses: HashMap<String, std::time::Instant>,
+    /// Launches whose card already took its launch acknowledgement
+    /// ([`antigravity_launch_ack`]): a repeated completion frame must not
+    /// write it back over the settled output the watcher gave the card since.
+    antigravity_acked_launches: HashSet<String>,
 }
 
 /// What [`kiro_live_tool`] remembers about one live Kiro tool call.
@@ -27311,6 +27349,18 @@ async fn emit_conversation_update(
                     cb_state.title_overrides.insert(tool_call_id.clone(), title);
                 }
                 antigravity_clean_live_output(agent_type, &mut tc.raw_output);
+                antigravity_launch_ack(
+                    state,
+                    cb_state,
+                    &tool_call_id,
+                    is_launch,
+                    matches!(
+                        tc.status,
+                        agent_client_protocol::schema::v1::ToolCallStatus::Completed
+                    ),
+                    &mut tc.raw_output,
+                )
+                .await;
                 let terminal = matches!(
                     tc.status,
                     agent_client_protocol::schema::v1::ToolCallStatus::Completed
@@ -27809,6 +27859,18 @@ async fn emit_conversation_update(
                 let is_launch = cb_state.title_overrides.get(&tool_call_id).map(String::as_str)
                     == Some("agent");
                 antigravity_clean_live_output(agent_type, &mut tcu.fields.raw_output);
+                antigravity_launch_ack(
+                    state,
+                    cb_state,
+                    &tool_call_id,
+                    is_launch,
+                    matches!(
+                        tcu.fields.status,
+                        Some(agent_client_protocol::schema::v1::ToolCallStatus::Completed)
+                    ),
+                    &mut tcu.fields.raw_output,
+                )
+                .await;
                 let terminal = matches!(
                     tcu.fields.status,
                     Some(
@@ -42966,6 +43028,34 @@ mod tests {
                 ["antigravitySubagent"]["childSessionId"],
             CHILD
         );
+        // agy completes the launch with no output; the card is told it runs on.
+        let AcpEvent::ToolCallUpdate { raw_output, .. } = launch_events[1] else {
+            panic!("completion: {:?}", launch_events[1]);
+        };
+        assert_eq!(
+            raw_output.as_deref(),
+            Some(crate::parsers::antigravity::SUBAGENT_LAUNCH_ACK)
+        );
+        // Only once: a repeated completion leaves the card's output alone.
+        let mut again = None;
+        antigravity_launch_ack(&state, &mut cb, LAUNCH, true, true, &mut again).await;
+        assert_eq!(again, None);
+        // Nor does a first completion read after the watcher settled the card.
+        state.write().await.apply_event(&AcpEvent::ToolCallUpdate {
+            tool_call_id: "call_settled".into(),
+            title: None,
+            status: None,
+            content: None,
+            raw_input: None,
+            raw_output: Some("[[codeg-background-task]]{}".into()),
+            raw_output_append: None,
+            locations: None,
+            meta: None,
+            images: None,
+        });
+        let mut first = None;
+        antigravity_launch_ack(&state, &mut cb, "call_settled", true, true, &mut first).await;
+        assert_eq!(first, None);
 
         let child_events = of(&child_call);
         assert_eq!(child_events.len(), 2, "{child_events:#?}");
