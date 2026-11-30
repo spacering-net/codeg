@@ -10302,9 +10302,9 @@ mod tests {
                         "{platform}: {digest}"
                     );
                 }
-                // The Linux lane is the glibc build. A musl build is published
-                // too, but it does not run on every glibc host while codeg's
-                // own Linux targets are glibc (see the repository Dockerfile).
+                // The Linux lane is the glibc build, the one Google's own
+                // `install.sh` picks on every host without a musl loader;
+                // codeg's own Linux builds are glibc too (see the Dockerfile).
                 for platform in ["linux-aarch64", "linux-x86_64"] {
                     let url = platforms
                         .iter()

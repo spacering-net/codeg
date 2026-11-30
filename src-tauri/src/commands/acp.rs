@@ -15284,7 +15284,10 @@ pub(crate) async fn acp_uninstall_agent_core(
     let result: Result<(), AcpError> = async {
         match meta.distribution {
             registry::AgentDistribution::Binary { cmd, .. } => {
-                let had_cached = binary_cache::find_best_cached_binary_for_agent(agent_type, cmd)
+                // The read-only probe, not `find_best_cached_binary_for_agent`:
+                // that one also patches Cursor's bundle, pointless right
+                // before deleting it.
+                let had_cached = binary_cache::detect_installed_version(agent_type, cmd)
                     .ok()
                     .flatten()
                     .is_some();
