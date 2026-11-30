@@ -224,7 +224,10 @@ function inferFromFreeformName(input: string): string | null {
   if (/^websearch(?:\b|[_\s:-])/.test(normalized)) return "websearch"
   if (/\bweb[_\s-]?search\b/.test(normalized)) return "websearch"
   if (/\bgrep\b/.test(normalized)) return "grep"
-  if (/\bagent\b/.test(normalized)) return "agent"
+  // Not where `agent` is a segment of a path or a hyphenated name: a call
+  // titled by the file it touches (Antigravity's `File <path>`) in a
+  // `weiquan-agent` checkout, or `src/agent.ts`, names no sub-agent.
+  if (/(?<![-./\\])\bagent\b(?![-./\\])/.test(normalized)) return "agent"
   if (/\blsp\b/.test(normalized)) return "lsp"
   if (/^todowrite(?:\b|[_\s:-])/.test(normalized)) return "todowrite"
   if (/^taskupdate(?:\b|[_\s:-])/.test(normalized)) return "taskupdate"

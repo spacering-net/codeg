@@ -1012,6 +1012,74 @@ describe("Antigravity MCP dispatch naming", () => {
   })
 })
 
+describe("Antigravity file tools", () => {
+  // agy 1.5.20 titles its file tools `File <path relative to the workspace>`;
+  // the backend keeps that title and rewrites the PascalCase arguments into
+  // the canonical keys (`canonical_file_tool_input`). In a `weiquan-agent`
+  // checkout the freeform title rule used to read every read and edit as
+  // "agent" — a column of "Sub-agent starting…" cards with `{}` (edit_file's
+  // rawOutput) under each.
+  const PATH = "/Users/x/work/weiquan-agent/app/providers/deepseek.py"
+  const TITLE = "File weiquan-agent/app/providers/deepseek.py"
+
+  it("classifies the canonicalized edit, write and read by their input", () => {
+    expect(
+      inferLiveToolName({
+        title: TITLE,
+        kind: "edit",
+        rawInput: JSON.stringify({
+          file_path: PATH,
+          new_string: "new",
+          old_string: "old",
+        }),
+      })
+    ).toBe("edit")
+    expect(
+      inferLiveToolName({
+        title: TITLE,
+        kind: "edit",
+        rawInput: JSON.stringify({ content: "hello\n", file_path: PATH }),
+      })
+    ).toBe("write")
+    expect(
+      inferLiveToolName({
+        title: TITLE,
+        kind: "read",
+        rawInput: JSON.stringify({ file_path: PATH, offset: 1, limit: 40 }),
+      })
+    ).toBe("read")
+  })
+
+  it("never makes a path-titled call a sub-agent", () => {
+    // A frame the backend has nothing to rewrite (no input yet, or a shape
+    // it does not know) is left to the title rules.
+    for (const rawInput of [null, "{}"]) {
+      expect(
+        inferLiveToolName({ title: TITLE, kind: "edit", rawInput })
+      ).not.toBe("agent")
+    }
+  })
+})
+
+describe("the freeform agent title rule", () => {
+  it("does not read a path or hyphenated name with an agent segment", () => {
+    for (const title of [
+      "File weiquan-agent/app/main.py",
+      "Read /repo/agent/index.ts",
+      "src/agent.ts",
+      "C:\\work\\agent\\x.py",
+    ]) {
+      expect(normalizeToolName(title)).not.toBe("agent")
+    }
+  })
+
+  it("still reads a title that names an agent", () => {
+    expect(normalizeToolName("Agent")).toBe("agent")
+    expect(normalizeToolName("Explore agent")).toBe("agent")
+    expect(normalizeToolName("agent: review the diff")).toBe("agent")
+  })
+})
+
 describe("Grok spawn_subagent routes to the Agent card", () => {
   it("aliases the raw spawn_subagent name to agent", () => {
     // The freeform `\bagent\b` matcher can NOT catch it — "subagent" has no
