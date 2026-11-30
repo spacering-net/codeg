@@ -2585,7 +2585,12 @@
       "search": "検索",
       "openSettings": "設定を開く",
       "backToConversations": "会話に戻る",
-      "withShortcut": "{label}（{shortcut}）"
+      "withShortcut": "{label}（{shortcut}）",
+      "openConversations": "開いている会話",
+      "openFiles": "開いているファイル",
+      "noOpenConversations": "開いている会話はありません",
+      "noOpenFiles": "開いているファイルはありません",
+      "closeTab": "タブを閉じる"
     },
     "statusBar": {
       "connection": {

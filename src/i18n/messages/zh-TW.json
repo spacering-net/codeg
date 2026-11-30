@@ -2585,7 +2585,12 @@
       "search": "搜尋",
       "openSettings": "打開設定",
       "backToConversations": "返回會話",
-      "withShortcut": "{label}（{shortcut}）"
+      "withShortcut": "{label}（{shortcut}）",
+      "openConversations": "已開啟的會話",
+      "openFiles": "已開啟的檔案",
+      "noOpenConversations": "沒有已開啟的會話",
+      "noOpenFiles": "沒有已開啟的檔案",
+      "closeTab": "關閉分頁"
     },
     "statusBar": {
       "connection": {

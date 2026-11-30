@@ -2585,7 +2585,12 @@
       "search": "Suchen",
       "openSettings": "Einstellungen öffnen",
       "backToConversations": "Zurück zu Konversationen",
-      "withShortcut": "{label} (Tastenkürzel: {shortcut})"
+      "withShortcut": "{label} (Tastenkürzel: {shortcut})",
+      "openConversations": "Geöffnete Unterhaltungen",
+      "openFiles": "Geöffnete Dateien",
+      "noOpenConversations": "Keine geöffneten Unterhaltungen",
+      "noOpenFiles": "Keine geöffneten Dateien",
+      "closeTab": "Tab schließen"
     },
     "statusBar": {
       "connection": {

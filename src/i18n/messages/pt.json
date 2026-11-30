@@ -2585,7 +2585,12 @@
       "search": "Buscar",
       "openSettings": "Abrir configurações",
       "backToConversations": "Voltar às conversas",
-      "withShortcut": "{label} (atalho: {shortcut})"
+      "withShortcut": "{label} (atalho: {shortcut})",
+      "openConversations": "Conversas abertas",
+      "openFiles": "Arquivos abertos",
+      "noOpenConversations": "Nenhuma conversa aberta",
+      "noOpenFiles": "Nenhum arquivo aberto",
+      "closeTab": "Fechar aba"
     },
     "statusBar": {
       "connection": {
