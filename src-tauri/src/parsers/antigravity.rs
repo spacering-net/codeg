@@ -60,8 +60,8 @@ use prost::Message as _;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::models::{
-    AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
-    TurnUsage,
+    AgentExecutionStats, AgentTimelineEntry, AgentToolCall, AgentType, ContentBlock,
+    ConversationDetail, ConversationSummary, MessageTurn, TurnRole, TurnUsage,
 };
 use crate::parsers::expand_home_prefix;
 use crate::parsers::{
@@ -743,11 +743,33 @@ struct ErrorMessageStep {
 // independent of the human-readable (and possibly truncated) result text.
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct SystemMessage {
+    /// The display form of the message (`Message from <Role> (<type>)` plus its
+    /// body), checked against 1.5.20. Field 1 of the step is the same text as
+    /// one flat `[Message] … content=` line for the model; this keeps the body
+    /// apart from that envelope.
+    #[prost(message, optional, tag = "2")]
+    display: Option<SystemMessageDisplay>,
     #[prost(string, tag = "3")]
     kind: String,
     #[prost(message, optional, tag = "4")]
     message: Option<TaskMessage>,
 }
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct SystemMessageDisplay {
+    #[prost(message, optional, tag = "10")]
+    body: Option<SystemMessageBody>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct SystemMessageBody {
+    #[prost(string, tag = "1")]
+    text: String,
+}
+
+/// `kind` of a message one agent sent another with `send_message` — a
+/// sub-agent's report to its parent, or the parent's task to a sub-agent.
+const AGENT_MESSAGE_KIND: &str = "agent_message";
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct TaskMessage {
@@ -788,8 +810,32 @@ struct GenericResult {
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct GenericRender {
+    /// The card's subject. Several tools write it more than once (a command's
+    /// summary line, then its sandbox badge); protobuf merges repeated
+    /// occurrences of a singular message, which is harmless here because only
+    /// `invoke_subagent` fills field 5.
+    #[prost(message, optional, tag = "9")]
+    subject: Option<GenericRenderSubject>,
     #[prost(message, optional, tag = "10")]
     details: Option<GenericRenderDetails>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct GenericRenderSubject {
+    /// The sub-agent an `invoke_subagent` call created (1.5.20).
+    #[prost(message, optional, tag = "5")]
+    subagent: Option<LaunchedSubagent>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct LaunchedSubagent {
+    /// The child's own conversation id — the name of its trajectory `.db`.
+    #[prost(string, tag = "1")]
+    conversation_id: String,
+    #[prost(string, tag = "2")]
+    role: String,
+    #[prost(string, tag = "3")]
+    type_name: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -869,6 +915,16 @@ impl Step {
         (notification.kind == "task_notification").then_some(notification.message.as_ref()?)
     }
 
+    /// A message delivered to this trajectory that wakes its planner: a native
+    /// task's notification, or a sub-agent's `send_message` — the same
+    /// envelope, read the same way.
+    fn delivered_message(&self) -> Option<&TaskMessage> {
+        self.task_message().or_else(|| {
+            self.agent_message()?;
+            self.system_message.as_ref()?.message.as_ref()
+        })
+    }
+
     fn final_answer(&self) -> bool {
         self.status == STEP_STATUS_DONE
             && self.planner_response.as_ref().is_some_and(|planner| {
@@ -888,6 +944,29 @@ impl Step {
             .as_ref()?
             .command
             .as_ref()
+    }
+
+    /// The sub-agent this step's `invoke_subagent` call created.
+    fn launched_subagent(&self) -> Option<&LaunchedSubagent> {
+        self.generic_result()?
+            .render
+            .as_ref()?
+            .subject
+            .as_ref()?
+            .subagent
+            .as_ref()
+            .filter(|child| crate::parsers::is_safe_subagent_id(&child.conversation_id))
+    }
+
+    /// A `send_message` delivered to this trajectory: `(sender, body)`.
+    fn agent_message(&self) -> Option<(&str, &str)> {
+        let notification = self.system_message.as_ref()?;
+        if notification.kind != AGENT_MESSAGE_KIND {
+            return None;
+        }
+        let sender = notification.message.as_ref()?.sender.as_str();
+        let body = notification.display.as_ref()?.body.as_ref()?.text.as_str();
+        (!sender.is_empty() && !body.trim().is_empty()).then_some((sender, body))
     }
 
     fn exit_code(&self) -> Option<i64> {
@@ -1025,6 +1104,74 @@ fn default_trajectory_dir() -> Option<PathBuf> {
     })
 }
 
+/// Every sub-agent `session_id` has launched so far, as `(invoke_subagent call
+/// id, child conversation id)`, read off its trajectory: the live stream names
+/// neither side of that link on any one frame (see
+/// `acp::connection::antigravity_live_stamps`).
+pub(crate) fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(String, String)> {
+    if !crate::parsers::is_safe_subagent_id(session_id) {
+        return Vec::new();
+    }
+    let fallback = default_trajectory_dir();
+    let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
+    let (steps, _) = open_trajectory(&db_path)
+        .map(|conn| read_steps(&conn, &db_path))
+        .unwrap_or_default();
+    steps
+        .iter()
+        .filter_map(|step| {
+            let call = correlating_call(step)
+                .filter(|call| call.name == INVOKE_SUBAGENT_TOOL_NAME && !call.id.is_empty())?;
+            let child = step.launched_subagent()?;
+            Some((call.id.clone(), child.conversation_id.clone()))
+        })
+        .collect()
+}
+
+/// Write a trajectory that launched `child` with call `call_id`, as agy 1.5.20
+/// records it — for the live path's tests, which cannot build a [`Step`].
+#[cfg(test)]
+pub(crate) fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, child: &str) {
+    let call = ChatToolCall {
+        id: call_id.into(),
+        name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+        arguments_json: String::from("{}"),
+    };
+    let step = Step {
+        status: STEP_STATUS_DONE,
+        metadata: Some(StepMetadata {
+            tool_call: Some(call),
+            ..Default::default()
+        }),
+        generic_tool: Some(GenericTool {
+            result: Some(GenericResult {
+                text: String::from("Created the following subagent"),
+                render: Some(GenericRender {
+                    subject: Some(GenericRenderSubject {
+                        subagent: Some(LaunchedSubagent {
+                            conversation_id: child.into(),
+                            ..Default::default()
+                        }),
+                    }),
+                    details: None,
+                }),
+            }),
+        }),
+        ..Default::default()
+    };
+    let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps (idx, step_payload) VALUES ((SELECT coalesce(max(idx) + 1, 0) FROM steps), ?1)",
+        [step.encode_to_vec()],
+    )
+    .unwrap();
+}
+
 fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathBuf {
     let name = format!("{id}.db");
     let configured = directory.join(&name);
@@ -1111,8 +1258,14 @@ impl AntigravityParser {
         depth: TrajectoryRead,
     ) -> SessionParse {
         let (steps, watermark) = read_trajectory(db_path, depth);
-        let mut parsed = project_steps(&steps);
+        let trajectory_meta = read_trajectory_metadata(db_path);
+        let parent = trajectory_meta
+            .as_ref()
+            .and_then(TrajectoryMetadata::parent)
+            .filter(|parent| parent != conversation_id);
+        let mut parsed = project_steps_in(&steps, parent.as_deref());
         parsed.watermark = watermark;
+        parsed.parent_conversation_id = parent;
         // 优先读与该 `.db` 同目录的 `.meta` sidecar（旧 standalone server 格式），
         // 再读轨迹库自身的 `trajectory_metadata_blob`，然后查
         // `conversation_summaries.db`（新 CLI 格式），最后才回退到旧目录同名
@@ -1125,7 +1278,7 @@ impl AntigravityParser {
             // The CLI's own trajectory records its workspace, so a session
             // restored from a backup (or copied between machines) without the
             // shared `conversation_summaries.db` row still knows its folder.
-            .or_else(|| read_trajectory_cwd(db_path))
+            .or_else(|| trajectory_meta.as_ref().and_then(TrajectoryMetadata::cwd))
             .or_else(|| {
                 if let Some(map) = summary_cwds {
                     map.get(conversation_id).cloned()
@@ -1152,11 +1305,130 @@ impl AntigravityParser {
             message_count: parsed.message_count,
             model: parsed.model.clone(),
             git_branch: None,
-            parent_id: None,
+            // A sub-agent's trajectory sits beside its parent's; naming the
+            // parent keeps it out of the import list (it is reached through
+            // the parent's Agent card instead), as the Grok / Codex children
+            // already are.
+            parent_id: parsed.parent_conversation_id.clone(),
             parent_tool_use_id: None,
             delegation_call_id: None,
         }
     }
+
+    /// Fill each `invoke_subagent` card with the child's own work, read from
+    /// the child's trajectory: the nested tool calls and the arrival-order
+    /// timeline the Agent card renders, as the Grok / Qoder parsers do for
+    /// their sub-agent sessions. The card already names the child (its
+    /// `antigravitySubagent` meta), so opening the full transcript needs none
+    /// of this; this is what makes the card readable without opening it.
+    fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
+        for launch in &parsed.subagent_launches {
+            let Some(db_path) = self.resolve_db(&launch.child_id) else {
+                continue;
+            };
+            let (steps, _) = read_trajectory(&db_path, TrajectoryRead::Summary);
+            let child = project_steps_in(&steps, Some(parent_id));
+            let Some(stats) = subagent_stats(&child.turns, launch) else {
+                continue;
+            };
+            for block in parsed.turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
+                if let ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } = block
+                {
+                    if *id == launch.call_id {
+                        *agent_stats = Some(stats);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Agent card's `agent_stats` for one sub-agent, from the child's projected
+/// turns: every tool call it made (with its result) and its thinking / text /
+/// tool activity in arrival order. `None` when the child did nothing yet.
+fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> Option<AgentExecutionStats> {
+    // Bounds the card, not the child: a long-running sub-agent can make
+    // hundreds of calls, and the full transcript is one click away.
+    const MAX_CHILD_TEXT: usize = 4_000;
+    let results: HashMap<&str, (&Option<String>, bool)> = child_turns
+        .iter()
+        .flat_map(|turn| turn.blocks.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id: Some(id),
+                output_preview,
+                is_error,
+                ..
+            } => Some((id.as_str(), (output_preview, *is_error))),
+            _ => None,
+        })
+        .collect();
+    let mut tool_calls = Vec::new();
+    let mut timeline = Vec::new();
+    for turn in child_turns.iter().filter(|t| matches!(t.role, TurnRole::Assistant)) {
+        for block in &turn.blocks {
+            match block {
+                ContentBlock::Thinking { text } | ContentBlock::Text { text }
+                    if !text.trim().is_empty() =>
+                {
+                    let entry_type = if matches!(block, ContentBlock::Thinking { .. }) {
+                        "thinking"
+                    } else {
+                        "text"
+                    };
+                    timeline.push(AgentTimelineEntry {
+                        entry_type: entry_type.to_string(),
+                        text: Some(truncate_str(text, MAX_CHILD_TEXT)),
+                        child_index: None,
+                    });
+                }
+                ContentBlock::ToolUse {
+                    tool_use_id,
+                    tool_name,
+                    input_preview,
+                    ..
+                } => {
+                    let (output_preview, is_error) = tool_use_id
+                        .as_deref()
+                        .and_then(|id| results.get(id))
+                        .map(|(output, is_error)| {
+                            (
+                                output.as_deref().map(|o| truncate_str(o, MAX_CHILD_TEXT)),
+                                *is_error,
+                            )
+                        })
+                        .unwrap_or((None, false));
+                    timeline.push(AgentTimelineEntry {
+                        entry_type: String::from("tool_call"),
+                        text: None,
+                        child_index: Some(tool_calls.len()),
+                    });
+                    tool_calls.push(AgentToolCall {
+                        tool_name: tool_name.clone(),
+                        input_preview: input_preview.clone(),
+                        output_preview,
+                        is_error,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    if tool_calls.is_empty() && timeline.is_empty() {
+        return None;
+    }
+    Some(AgentExecutionStats {
+        agent_type: launch.type_name.clone(),
+        total_tool_use_count: u32::try_from(tool_calls.len()).ok().filter(|n| *n > 0),
+        tool_calls,
+        timeline,
+        ..Default::default()
+    })
 }
 
 impl Default for AntigravityParser {
@@ -1222,7 +1494,8 @@ impl AgentParser for AntigravityParser {
                 conversation_id.to_string(),
             ));
         };
-        let parsed = self.build(conversation_id, &db_path, None, TrajectoryRead::Full);
+        let mut parsed = self.build(conversation_id, &db_path, None, TrajectoryRead::Full);
+        self.attach_subagent_stats(conversation_id, &mut parsed);
 
         let mut turns = parsed.turns.clone();
         relocate_orphaned_tool_results(&mut turns);
@@ -1581,6 +1854,11 @@ fn read_sidecar_cwd(meta_path: &Path) -> Option<String> {
 struct TrajectoryMetadata {
     #[prost(message, optional, tag = "1")]
     workspaces: Option<TrajectoryWorkspaces>,
+    /// The conversation that launched this one with `invoke_subagent`; empty
+    /// for a conversation the user started (1.5.20: a sub-agent's own
+    /// trajectory sits beside its parent's in `conversations/`).
+    #[prost(string, tag = "5")]
+    parent_conversation_id: String,
     #[prost(string, repeated, tag = "7")]
     workspace_uris: Vec<String>,
 }
@@ -1591,8 +1869,8 @@ struct TrajectoryWorkspaces {
     primary_uri: String,
 }
 
-/// The workspace folder a CLI session ran in, from its own trajectory `.db`.
-fn read_trajectory_cwd(db_path: &Path) -> Option<String> {
+/// A CLI session's own record of itself, from its trajectory `.db`.
+fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
     let conn = open_trajectory(db_path)?;
     let data: Vec<u8> = conn
         .query_row(
@@ -1601,13 +1879,24 @@ fn read_trajectory_cwd(db_path: &Path) -> Option<String> {
             |row| row.get(0),
         )
         .ok()?;
-    let meta = TrajectoryMetadata::decode(data.as_slice()).ok()?;
-    meta.workspace_uris
-        .into_iter()
-        .next()
-        .into_iter()
-        .chain(meta.workspaces.map(|w| w.primary_uri))
-        .find_map(|uri| file_uri_to_path(&uri))
+    TrajectoryMetadata::decode(data.as_slice()).ok()
+}
+
+impl TrajectoryMetadata {
+    /// The workspace folder the session ran in.
+    fn cwd(&self) -> Option<String> {
+        self.workspace_uris
+            .iter()
+            .take(1)
+            .chain(self.workspaces.as_ref().map(|w| &w.primary_uri))
+            .find_map(|uri| file_uri_to_path(uri))
+    }
+
+    /// The conversation that launched this one, when it is a sub-agent's.
+    fn parent(&self) -> Option<String> {
+        let parent = self.parent_conversation_id.trim();
+        crate::parsers::is_safe_subagent_id(parent).then(|| parent.to_string())
+    }
 }
 
 /// 打开 CLI 的 `conversation_summaries.db`（表为 `conversation_summaries`，
@@ -1718,6 +2007,18 @@ struct SessionParse {
     /// Spend no turn carries: `(when, usage)` — steps of a turn that rendered
     /// nothing, and a failing step's own call.
     spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
+    /// The conversation that launched this one, when it is a sub-agent's.
+    parent_conversation_id: Option<String>,
+    /// Every `invoke_subagent` call whose child is known, in launch order.
+    subagent_launches: Vec<SubagentLaunch>,
+}
+
+/// One `invoke_subagent` call and the child conversation it created.
+#[derive(Clone, Debug)]
+struct SubagentLaunch {
+    call_id: String,
+    child_id: String,
+    type_name: Option<String>,
 }
 
 /// Accumulator for the assistant turn currently being built.
@@ -1772,8 +2073,43 @@ fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
 }
 
 fn project_steps(steps: &[Step]) -> SessionParse {
+    project_steps_in(steps, None)
+}
+
+/// Project a trajectory into turns. `parent` is the conversation that launched
+/// this one when it is a sub-agent's: the task that parent sent it (an
+/// `agent_message` from the parent) is then the child's user turn.
+fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
     let mut parsed = SessionParse::default();
     let mut pending = PendingAssistant::default();
+    // Every sub-agent this trajectory launched, by the `invoke_subagent` call
+    // that launched it, and what each reported back. The launch settles at
+    // once (the child runs on asynchronously) and its report arrives later as
+    // an `agent_message` from the child — so the report has to be known when
+    // the launch's result is projected, which is before the loop reaches it.
+    let mut launches: HashMap<&str, &LaunchedSubagent> = HashMap::new();
+    for step in steps {
+        let Some(call) = correlating_call(step).filter(|call| {
+            call.name == INVOKE_SUBAGENT_TOOL_NAME && !call.id.is_empty()
+        }) else {
+            continue;
+        };
+        if let Some(child) = step.launched_subagent() {
+            launches.insert(call.id.as_str(), child);
+        }
+    }
+    let mut reports: HashMap<&str, Vec<&str>> = HashMap::new();
+    if !launches.is_empty() {
+        let children: HashSet<&str> = launches
+            .values()
+            .map(|child| child.conversation_id.as_str())
+            .collect();
+        for (sender, body) in steps.iter().filter_map(Step::agent_message) {
+            if children.contains(sender) {
+                reports.entry(sender).or_default().push(body);
+            }
+        }
+    }
     // Tool-call ids already announced by a `planner_response`, so a tool step
     // that repeats its own `metadata.tool_call` does not render a second card.
     let mut announced: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1838,9 +2174,16 @@ fn project_steps(steps: &[Step]) -> SessionParse {
         // the user came back, and `backfill_turn_durations` would then report
         // the idle gap — possibly hours — as the response's duration.
         let wake = step
-            .task_message()
+            .delivered_message()
             .filter(|msg| msg.priority == 3 && yielded && !msg.id.is_empty());
-        if step.user_input.is_some() || wake.is_some() {
+        // A sub-agent's task, sent by the conversation that launched it: in the
+        // child's own transcript that is what the user turn is for.
+        let parent_task = parent.and_then(|parent| {
+            step.agent_message()
+                .filter(|(sender, _)| *sender == parent)
+                .map(|(_, body)| body)
+        });
+        if step.user_input.is_some() || wake.is_some() || parent_task.is_some() {
             if !pending.is_empty() {
                 let fallback = pending.last_ts.or(ts).unwrap_or_else(Utc::now);
                 let id = background_id
@@ -1854,8 +2197,13 @@ fn project_steps(steps: &[Step]) -> SessionParse {
             background_id = wake.map(|msg| format!("agy-bg-{}", msg.id));
             yielded = false;
         }
-        if let Some(user_input) = step.user_input.as_ref() {
-            let Some(text) = user_input_text(user_input) else {
+        let prompt = match (step.user_input.as_ref(), parent_task) {
+            (Some(user_input), _) => Some(user_input_text(user_input)),
+            (None, Some(task)) => Some(Some(task.to_string())),
+            (None, None) => None,
+        };
+        if let Some(text) = prompt {
+            let Some(text) = text else {
                 continue;
             };
             parsed
@@ -2046,9 +2394,43 @@ fn project_steps(steps: &[Step]) -> SessionParse {
                 pending.blocks.push(tool_use_block(call));
             }
         }
+        // A sub-agent launch: the card names the child it created (so it can
+        // open the child's transcript) and reads as the child's lifecycle —
+        // settled with what it reported, or still pending — not as the
+        // harness's "Created the following subagent: {…}" receipt.
+        let launch = call
+            .and_then(|call| launches.get(call.id.as_str()).map(|child| (call, *child)));
+        let output = match launch {
+            Some((call, child)) => {
+                // The launch's card is normally in this turn; a user prompt or a
+                // wake-up between the announcement and its result leaves it in
+                // an earlier one.
+                if !stamp_subagent_meta(&mut pending.blocks, &call.id, &child.conversation_id) {
+                    for turn in parsed.turns.iter_mut().rev() {
+                        if stamp_subagent_meta(&mut turn.blocks, &call.id, &child.conversation_id) {
+                            break;
+                        }
+                    }
+                }
+                parsed.subagent_launches.push(SubagentLaunch {
+                    call_id: call.id.clone(),
+                    child_id: child.conversation_id.clone(),
+                    type_name: Some(child.type_name.trim().to_string())
+                        .filter(|name| !name.is_empty()),
+                });
+                let report = reports
+                    .get(child.conversation_id.as_str())
+                    .and_then(|bodies| subagent_report(bodies.iter().copied()));
+                Some(subagent_lifecycle_marker(
+                    &child.conversation_id,
+                    report.as_deref(),
+                ))
+            }
+            None => outcome.output,
+        };
         pending.blocks.push(ContentBlock::ToolResult {
             tool_use_id: call.map(|c| c.id.clone()).filter(|id| !id.is_empty()),
-            output_preview: outcome.output,
+            output_preview: output,
             is_error: outcome.is_error,
             agent_stats: None,
             images: Vec::new(),
@@ -2200,13 +2582,189 @@ fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
     Some((display, serde_json::Value::Object(input).to_string()))
 }
 
+/// Antigravity's native sub-agent launcher.
+pub(crate) const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+
+/// The opening of agy's launch receipt (`Created the following subagent:\n{…}`,
+/// once its clock lines are off). The live path gives a launch this as its
+/// output — agy sends none — and the Agent card reads it, like Claude Code's
+/// "Async agent launched successfully", as a sub-agent running in the
+/// background (`isAsyncLaunchAckText`, `src/lib/background-agent.ts`).
+pub(crate) const SUBAGENT_LAUNCH_ACK: &str = "Created the following subagent:";
+
+/// The tool name a sub-agent launch is shown under — the name every Agent card
+/// path (`tool-call-normalization`, the activity timeline, the background-task
+/// lookup) already keys on, as the Grok and OpenCode parsers rename theirs.
+const SUBAGENT_DISPLAY_TOOL_NAME: &str = "Agent";
+
+/// `ToolUse.meta` key naming the child conversation an `invoke_subagent` call
+/// created: `{"antigravitySubagent": {"childSessionId": "<id>"}}`. The Agent
+/// card opens that conversation's transcript from it
+/// (`use-agent-call-model.ts::parseChildSessionId`); the live path stamps the
+/// same key (`acp::connection`).
+pub(crate) const SUBAGENT_META_KEY: &str = "antigravitySubagent";
+
+/// The `meta` value for [`SUBAGENT_META_KEY`].
+pub(crate) fn subagent_meta(child_id: &str) -> serde_json::Value {
+    serde_json::json!({ "childSessionId": child_id })
+}
+
+/// A sub-agent launch's card output: the background-task lifecycle marker the
+/// Agent card reads (`parseBackgroundTaskMarker`, `src/lib/background-agent.ts`)
+/// — settled with the child's report once it has sent one, "launched · result
+/// pending" before. The launch itself settles at once while the child runs on,
+/// so a launch is exactly what the marker describes: an asynchronous sub-agent
+/// with a lifecycle of its own. The live watcher
+/// (`background::Reader`) settles the same card with the same report, so a card
+/// flipped live and one re-read from disk agree.
+pub(crate) fn subagent_lifecycle_marker(child_id: &str, report: Option<&str>) -> String {
+    let payload = serde_json::json!({
+        "task_id": child_id,
+        "status": report.map(|_| "completed"),
+        "summary": serde_json::Value::Null,
+        "result": report,
+    });
+    format!("{}{payload}", crate::parsers::claude::BACKGROUND_TASK_MARKER)
+}
+
+/// What a child reported, as its launch card shows it: every message it sent
+/// the parent, in order, capped like any tool output.
+pub(crate) fn subagent_report<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    non_empty_capped(bodies.into_iter().collect::<Vec<_>>().join("\n\n---\n\n"))
+}
+
+/// `invoke_subagent`'s PascalCase arguments in the keys the Agent card reads:
+/// `TypeName` (the sub-agent definition, e.g. `research`) is its type, `Role`
+/// (a short title the model gives it) its description, `Prompt` its task.
+/// `Model` is kept as the card's model chip. `None` for anything that is not
+/// that shape, so an unrelated tool is never reshaped.
+pub(crate) fn canonical_subagent_input(
+    input: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let object = input.as_object()?;
+    let text = |key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let prompt = text("Prompt");
+    let type_name = text("TypeName");
+    if prompt.is_none() && type_name.is_none() {
+        return None;
+    }
+    let mut canonical = serde_json::Map::new();
+    for (key, value) in [
+        ("description", text("Role")),
+        ("prompt", prompt),
+        ("subagent_type", type_name),
+        ("model", text("Model")),
+    ] {
+        if let Some(value) = value {
+            canonical.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+        }
+    }
+    Some(serde_json::Value::Object(canonical))
+}
+
+/// agy's native file tools in the keys the Read / Write / Edit cards read.
+///
+/// agy (1.5.20) names their arguments in PascalCase — `read_file {Path,
+/// StartLine, EndLine}`, `write_file {Path, Content}`, `edit_file {Path,
+/// Target, Replacement}` — on the wire and in the trajectory alike, so neither
+/// path showed the file, the written content or the diff. Keys this does not
+/// know are kept as they are. `None` for every other tool (and for an input
+/// without a `Path`), which is left untouched.
+pub(crate) fn canonical_file_tool_input(
+    name: &str,
+    input: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let renames: &[(&str, &str)] = match name {
+        "read_file" => &[("Path", "file_path")],
+        "write_file" => &[("Path", "file_path"), ("Content", "content")],
+        "edit_file" => &[
+            ("Path", "file_path"),
+            ("Target", "old_string"),
+            ("Replacement", "new_string"),
+            ("ReplaceAll", "replace_all"),
+        ],
+        _ => return None,
+    };
+    let object = input.as_object()?;
+    object.get("Path")?.as_str()?;
+    let mut canonical = serde_json::Map::new();
+    for (key, value) in object {
+        let key = renames
+            .iter()
+            .find(|(from, _)| from == key)
+            .map_or(key.as_str(), |(_, to)| to);
+        canonical.insert(key.to_string(), value.clone());
+    }
+    // A ranged read in the Read card's terms: `offset` is the first line
+    // (1-based, as `StartLine` is), `limit` how many lines from it.
+    if name == "read_file" {
+        let line = |key: &str| object.get(key).and_then(serde_json::Value::as_u64);
+        if let Some(start) = line("StartLine") {
+            canonical.insert("offset".into(), start.into());
+            if let Some(end) = line("EndLine").filter(|end| *end >= start) {
+                canonical.insert("limit".into(), (end - start + 1).into());
+            }
+        }
+    }
+    Some(serde_json::Value::Object(canonical))
+}
+
+/// Name the child on the launch's `ToolUse`, wherever in `blocks` it is.
+/// `false` when the launch's card is not among them.
+fn stamp_subagent_meta(blocks: &mut [ContentBlock], call_id: &str, child_id: &str) -> bool {
+    for block in blocks.iter_mut().rev() {
+        if let ContentBlock::ToolUse {
+            tool_use_id: Some(id),
+            meta,
+            ..
+        } = block
+        {
+            if id == call_id {
+                let mut object = match meta.take() {
+                    Some(serde_json::Value::Object(object)) => object,
+                    _ => serde_json::Map::new(),
+                };
+                object.insert(SUBAGENT_META_KEY.to_string(), subagent_meta(child_id));
+                *meta = Some(serde_json::Value::Object(object));
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
-    let (name, input) = match unwrap_mcp_dispatch(call) {
-        Some((name, input)) => (name, Some(input)),
-        None => (
+    let raw_input =
+        || (!call.arguments_json.trim().is_empty()).then(|| call.arguments_json.clone());
+    let parsed_input = || serde_json::from_str::<serde_json::Value>(call.arguments_json.trim()).ok();
+    let (name, input) = if call.name == INVOKE_SUBAGENT_TOOL_NAME {
+        // The card is the Agent card whatever the arguments hold — as live,
+        // where the name alone decides — with the raw ones kept when they are
+        // not the shape the card's keys come from.
+        (
+            SUBAGENT_DISPLAY_TOOL_NAME.to_string(),
+            parsed_input()
+                .as_ref()
+                .and_then(canonical_subagent_input)
+                .map(|input| input.to_string())
+                .or_else(raw_input),
+        )
+    } else if let Some((name, input)) = unwrap_mcp_dispatch(call) {
+        (name, Some(input))
+    } else {
+        (
             call.name.clone(),
-            (!call.arguments_json.trim().is_empty()).then(|| call.arguments_json.clone()),
-        ),
+            parsed_input()
+                .and_then(|input| canonical_file_tool_input(&call.name, &input))
+                .map(|input| input.to_string())
+                .or_else(raw_input),
+        )
     };
     ContentBlock::ToolUse {
         tool_use_id: (!call.id.is_empty()).then(|| call.id.clone()),
@@ -2255,11 +2813,13 @@ fn step_outcome(step: &Step) -> Option<StepOutcome> {
 
     if let Some(result) = step.generic_result() {
         let command = step.command_result();
+        // A command's own output is the structured body, kept verbatim; only
+        // the model-facing result text carries the harness's clock lines.
         let text = command
             .map(|run| run.output.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or(&result.text);
-        if !text.is_empty() || command.is_some() {
+            .unwrap_or_else(|| strip_tool_timing_header(&result.text));
+        if !result.text.is_empty() || !text.is_empty() || command.is_some() {
             return Some(StepOutcome {
                 output: non_empty_capped(text.to_owned()),
                 is_error: status_error
@@ -2486,6 +3046,37 @@ fn step_outcome(step: &Step) -> Option<StepOutcome> {
         output: Some(message),
         is_error: true,
     })
+}
+
+/// Drop the clock lines the 1.5 harness opens every tool's model-facing result
+/// with (`Created At: <rfc3339>\nCompleted At: <rfc3339>\n`, the second absent
+/// while the tool still runs). They are for the model's sense of time; on a
+/// card they bury the one line that matters (`OK`, the file, the answer). Only
+/// a leading run of exactly those lines goes — the same words further down are
+/// the tool's own output.
+pub(crate) fn strip_tool_timing_header(text: &str) -> &str {
+    // `2026-11-30T09:58:39+08:00`: only a line whose value reads as that
+    // clock is the harness's — a command can print "Created At: …" itself.
+    let is_clock = |value: &str| {
+        let bytes = value.trim_end().as_bytes();
+        bytes.len() >= 19
+            && bytes[..4].iter().all(u8::is_ascii_digit)
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes[10] == b'T'
+            && bytes[13] == b':'
+    };
+    let mut rest = text;
+    for label in ["Created At: ", "Completed At: "] {
+        if let Some(after) = rest.strip_prefix(label) {
+            let (value, tail) = after.split_once('\n').unwrap_or((after, ""));
+            if !is_clock(value) {
+                break;
+            }
+            rest = tail;
+        }
+    }
+    rest
 }
 
 /// A harness `ToolResponse.response_json` as readable text.
@@ -3836,6 +4427,7 @@ mod tests {
                         primary_uri: uri.clone(),
                     }),
                     workspace_uris: vec![uri.clone()],
+                    ..Default::default()
                 },
             ),
             (
@@ -3843,6 +4435,7 @@ mod tests {
                 TrajectoryMetadata {
                     workspaces: None,
                     workspace_uris: vec![uri.clone(), skills_uri.clone()],
+                    ..Default::default()
                 },
             ),
             (
@@ -3852,6 +4445,7 @@ mod tests {
                         primary_uri: uri.clone(),
                     }),
                     workspace_uris: Vec::new(),
+                    ..Default::default()
                 },
             ),
         ];
@@ -4277,5 +4871,466 @@ mod tests {
             partly["answers"][0]["selected"],
             serde_json::json!(["Frontend"])
         );
+    }
+
+    // -- 1.5.20 sub-agents and checklists (shapes from a real `agy acp` run) --
+
+    const PARENT: &str = "c639982f-303e-48d9-853a-0dadcc585f7a";
+    const CHILD: &str = "bd3cabb7-c298-4ced-ac05-8b72585fd4d4";
+
+    fn agent_message(at: i64, sender: &str, recipient: &str, body: &str) -> Step {
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            system_message: Some(SystemMessage {
+                display: Some(SystemMessageDisplay {
+                    body: Some(SystemMessageBody { text: body.into() }),
+                }),
+                kind: AGENT_MESSAGE_KIND.into(),
+                message: Some(TaskMessage {
+                    id: format!("msg-{at}"),
+                    recipient: recipient.into(),
+                    sender: sender.into(),
+                    priority: 3,
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn generic_step(at: i64, call: &ChatToolCall, text: &str, render: Option<GenericRender>) -> Step {
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                tool_call: Some(call.clone()),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: text.into(),
+                    render,
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn planner(at: i64, response: &str, tool_calls: Vec<ChatToolCall>) -> Step {
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: response.into(),
+                tool_calls,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn write_parent_reference(dir: &Path, session_id: &str, parent: &str) {
+        let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+        conn.execute(
+            "CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+            [],
+        )
+        .unwrap();
+        let meta = TrajectoryMetadata {
+            parent_conversation_id: parent.into(),
+            workspace_uris: vec!["file:///work/proj".into()],
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+            [meta.encode_to_vec()],
+        )
+        .unwrap();
+    }
+
+    fn invoke_call() -> ChatToolCall {
+        ChatToolCall {
+            id: "call_invoke".into(),
+            name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+            arguments_json: r#"{"Model":"flash","Prompt":"List the files","Role":"File Researcher","TypeName":"research"}"#.into(),
+        }
+    }
+
+    fn launched(child: &str) -> GenericRender {
+        GenericRender {
+            subject: Some(GenericRenderSubject {
+                subagent: Some(LaunchedSubagent {
+                    conversation_id: child.into(),
+                    role: "File Researcher".into(),
+                    type_name: "research".into(),
+                }),
+            }),
+            details: None,
+        }
+    }
+
+    /// An `invoke_subagent` call is the Agent card: renamed, its PascalCase
+    /// arguments in the card's keys, the child named on its meta, and its
+    /// result the child's report — not the harness's launch receipt. The
+    /// report's own step renders nothing of its own.
+    #[test]
+    fn a_subagent_launch_is_an_agent_card_reading_the_childs_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        let steps = vec![
+            Step {
+                metadata: Some(StepMetadata {
+                    created_at: ts(1_700_000_000),
+                    ..Default::default()
+                }),
+                user_input: Some(UserInput {
+                    query: "survey the repo".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            planner(1_700_000_001, "", vec![call.clone()]),
+            generic_step(
+                1_700_000_002,
+                &call,
+                "Created At: 2026-11-30T09:58:40+08:00\nCompleted At: 2026-11-30T09:58:43+08:00\nCreated the following subagent:\n{}",
+                Some(launched(CHILD)),
+            ),
+            planner(1_700_000_003, "Waiting for the report.", Vec::new()),
+            agent_message(1_700_000_004, CHILD, PARENT, "Two files: README.md, main.py"),
+            planner(1_700_000_005, "Done.", Vec::new()),
+        ];
+        write_steps(dir.path(), PARENT, &steps);
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        let blocks: Vec<&ContentBlock> = detail.turns.iter().flat_map(|t| &t.blocks).collect();
+        let (name, input, meta) = blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolUse {
+                    tool_name,
+                    input_preview,
+                    meta,
+                    ..
+                } => Some((tool_name, input_preview, meta)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(name, "Agent");
+        let input: serde_json::Value = serde_json::from_str(input.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            input,
+            serde_json::json!({
+                "description": "File Researcher",
+                "prompt": "List the files",
+                "subagent_type": "research",
+                "model": "flash",
+            })
+        );
+        assert_eq!(
+            meta.as_ref().unwrap()[SUBAGENT_META_KEY]["childSessionId"],
+            CHILD
+        );
+        let output = blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    output_preview,
+                    is_error,
+                    ..
+                } if id == "call_invoke" => Some((output_preview.clone(), *is_error)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            output,
+            (
+                Some(subagent_lifecycle_marker(CHILD, Some("Two files: README.md, main.py"))),
+                false
+            )
+        );
+        let marker: serde_json::Value = serde_json::from_str(
+            output
+                .0
+                .as_deref()
+                .unwrap()
+                .strip_prefix(crate::parsers::claude::BACKGROUND_TASK_MARKER)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            marker,
+            serde_json::json!({
+                "task_id": CHILD,
+                "status": "completed",
+                "summary": null,
+                "result": "Two files: README.md, main.py",
+            })
+        );
+        // The report reached the card; it is not repeated as text anywhere.
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["survey the repo", "Waiting for the report.", "Done."]);
+    }
+
+    /// The child's own trajectory: hidden from the listing (it names its
+    /// parent), its task from the parent is its user turn, and its work fills
+    /// the parent's Agent card.
+    #[test]
+    fn a_subagent_trajectory_is_listed_under_its_parent_and_fills_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                Step {
+                    metadata: Some(StepMetadata {
+                        created_at: ts(1_700_000_000),
+                        ..Default::default()
+                    }),
+                    user_input: Some(UserInput {
+                        query: "survey the repo".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                planner(1_700_000_001, "", vec![call.clone()]),
+                generic_step(1_700_000_002, &call, "Created the following subagent", Some(launched(CHILD))),
+            ],
+        );
+        let ls = ChatToolCall {
+            id: "call_ls".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"ls"}"#.into(),
+        };
+        write_steps(
+            dir.path(),
+            CHILD,
+            &[
+                agent_message(1_700_000_003, PARENT, CHILD, "List the files"),
+                planner(1_700_000_004, "Listing.", vec![ls.clone()]),
+                generic_step(
+                    1_700_000_005,
+                    &ls,
+                    "Created At: 2026-11-30T10:00:01+08:00\nCompleted At: 2026-11-30T10:00:02+08:00\nREADME.md",
+                    None,
+                ),
+                planner(1_700_000_006, "Reported.", Vec::new()),
+            ],
+        );
+        write_parent_reference(dir.path(), CHILD, PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let listed = parser.list_conversations().unwrap();
+        let child = listed.iter().find(|c| c.id == CHILD).unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(PARENT));
+        assert_eq!(child.title.as_deref(), Some("List the files"));
+        assert_eq!(listed.iter().find(|c| c.id == PARENT).unwrap().parent_id, None);
+
+        let child_detail = parser.get_conversation(CHILD).unwrap();
+        assert!(matches!(child_detail.turns[0].role, TurnRole::User));
+
+        let detail = parser.get_conversation(PARENT).unwrap();
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } if id == "call_invoke" => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("the child's work fills the card");
+        assert_eq!(stats.agent_type.as_deref(), Some("research"));
+        assert_eq!(stats.tool_calls.len(), 1);
+        assert_eq!(stats.tool_calls[0].tool_name, "run_command");
+        assert_eq!(stats.tool_calls[0].output_preview.as_deref(), Some("README.md"));
+        let shape: Vec<&str> = stats.timeline.iter().map(|e| e.entry_type.as_str()).collect();
+        assert_eq!(shape, ["text", "tool_call", "text"]);
+        // The card opens the child through its meta, which the frontend reads
+        // as Antigravity's; grok's stats key stays empty.
+        assert_eq!(stats.child_session_id, None);
+    }
+
+    /// `update_steps` keeps its own name and arguments — the frontend turns it
+    /// into the plan card — and its receipt loses the harness's clock lines.
+    #[test]
+    fn update_steps_keeps_its_checklist_and_drops_the_clock_lines() {
+        let call = ChatToolCall {
+            id: "call_steps".into(),
+            name: "update_steps".into(),
+            arguments_json: r#"{"steps":[{"status":"in_progress","title":"Investigate"}]}"#.into(),
+        };
+        let parsed = project_steps(&[
+            planner(1, "", vec![call.clone()]),
+            generic_step(
+                2,
+                &call,
+                "Created At: 2026-11-30T09:58:39+08:00\nCompleted At: 2026-11-30T09:58:43+08:00\nOK",
+                None,
+            ),
+        ]);
+        let blocks = &parsed.turns[0].blocks;
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::ToolUse { tool_name, input_preview: Some(input), .. }
+                if tool_name == "update_steps" && input.contains("\"steps\"")
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::ToolResult { output_preview: Some(out), .. } if out == "OK"
+        ));
+    }
+
+    /// agy's file tools name their arguments in PascalCase; the cards read
+    /// Claude's keys.
+    #[test]
+    fn native_file_tools_take_the_cards_keys() {
+        let parsed = project_steps(&[planner(
+            1,
+            "",
+            vec![
+                ChatToolCall {
+                    id: "r".into(),
+                    name: "read_file".into(),
+                    arguments_json: r#"{"Path":"/w/a.ts","StartLine":5,"EndLine":9}"#.into(),
+                },
+                ChatToolCall {
+                    id: "w".into(),
+                    name: "write_file".into(),
+                    arguments_json: r#"{"Path":"/w/n.txt","Content":"hello"}"#.into(),
+                },
+                ChatToolCall {
+                    id: "e".into(),
+                    name: "edit_file".into(),
+                    arguments_json: r#"{"Path":"/w/n.txt","Target":"hello","Replacement":"hi"}"#.into(),
+                },
+            ],
+        )]);
+        let inputs: Vec<serde_json::Value> = parsed.turns[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::ToolUse { input_preview, .. } => {
+                    serde_json::from_str(input_preview.as_deref()?).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                serde_json::json!({"file_path":"/w/a.ts","StartLine":5,"EndLine":9,"offset":5,"limit":5}),
+                serde_json::json!({"file_path":"/w/n.txt","content":"hello"}),
+                serde_json::json!({"file_path":"/w/n.txt","old_string":"hello","new_string":"hi"}),
+            ]
+        );
+        assert_eq!(
+            canonical_file_tool_input("run_command", &serde_json::json!({"Path": "/x"})),
+            None
+        );
+    }
+
+    /// A turn boundary between the launch's announcement and its result still
+    /// names the child on the launch's card.
+    #[test]
+    fn a_launch_settled_in_a_later_turn_still_names_its_child() {
+        let call = invoke_call();
+        let parsed = project_steps(&[
+            planner(1, "", vec![call.clone()]),
+            Step {
+                metadata: Some(StepMetadata {
+                    created_at: ts(2),
+                    ..Default::default()
+                }),
+                user_input: Some(UserInput {
+                    query: "and then?".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            generic_step(3, &call, "Created", Some(launched(CHILD))),
+        ]);
+        let meta = parsed.turns[0]
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolUse { meta, .. } => meta.clone(),
+                _ => None,
+            })
+            .expect("the launch's card carries the child");
+        assert_eq!(meta[SUBAGENT_META_KEY]["childSessionId"], CHILD);
+        // No report yet: launched, its result pending — never "done".
+        let pending = parsed
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult { output_preview, .. } => output_preview.clone(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pending, subagent_lifecycle_marker(CHILD, None));
+        assert!(pending.contains(r#""status":null"#));
+    }
+
+    #[test]
+    fn the_timing_header_strip_takes_only_a_leading_run() {
+        const A: &str = "2026-11-30T09:58:39+08:00";
+        assert_eq!(
+            strip_tool_timing_header(&format!("Created At: {A}\nCompleted At: {A}\nbody")),
+            "body"
+        );
+        assert_eq!(
+            strip_tool_timing_header(&format!("Created At: {A}\nstill running")),
+            "still running"
+        );
+        assert_eq!(strip_tool_timing_header(&format!("Created At: {A}")), "");
+        assert_eq!(
+            strip_tool_timing_header(&format!("body\nCreated At: {A}\n")),
+            format!("body\nCreated At: {A}\n")
+        );
+        assert_eq!(strip_tool_timing_header(&format!("Completed At: {A}\nx")), "x");
+        // A command's own output that happens to start the same way stays.
+        assert_eq!(
+            strip_tool_timing_header("Created At: the dawn of time\nx"),
+            "Created At: the dawn of time\nx"
+        );
+    }
+
+    #[test]
+    fn subagent_launches_pair_each_call_with_the_child_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                planner(1, "", vec![call.clone()]),
+                generic_step(2, &call, "Created", Some(launched(CHILD))),
+            ],
+        );
+        assert_eq!(
+            subagent_launches(dir.path(), PARENT),
+            vec![("call_invoke".to_string(), CHILD.to_string())]
+        );
+        assert!(subagent_launches(dir.path(), "../escape").is_empty());
     }
 }

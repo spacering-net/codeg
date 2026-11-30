@@ -3,7 +3,7 @@
 //! The stdout log can be silent for hours and is not a liveness signal.
 
 use super::*;
-use crate::acp::session_state::{background_keepalive_max_age, SessionState};
+use crate::acp::session_state::{background_keepalive_max_age, LiveContentBlock, SessionState};
 use crate::acp::types::{
     AcpEvent, BackgroundOutstandingTask, BackgroundSettledInfo, BackgroundTaskKind,
     BACKGROUND_TASK_DESCRIPTION_MAX_CHARS,
@@ -18,6 +18,13 @@ use tokio::sync::RwLock;
 struct Row {
     status: i32,
     task: Option<BackgroundOutstandingTask>,
+    /// A sub-agent this session launched (`invoke_subagent`), as the task it
+    /// stays until the child reports: the launch step settles at once while the
+    /// child runs on, so the step's own status says nothing of the child's.
+    launch: Option<BackgroundOutstandingTask>,
+    /// A sub-agent's message to this session: `(sender, body)`. Its first one
+    /// settles the launch.
+    report: Option<(String, String)>,
     failed: bool,
     message: Option<TaskMessage>,
     arrived_while_idle: bool,
@@ -37,7 +44,7 @@ impl Row {
             let call = correlating_call(step);
             Some(BackgroundOutstandingTask {
                 task_id: task.id.clone(),
-                kind: if call.is_some_and(|c| c.name == "invoke_subagent") {
+                kind: if call.is_some_and(|c| c.name == INVOKE_SUBAGENT_TOOL_NAME) {
                     BackgroundTaskKind::Agent
                 } else {
                     BackgroundTaskKind::Shell
@@ -50,14 +57,30 @@ impl Row {
                 started_at_ms: moved.timestamp_millis(),
             })
         });
+        // A child's message is delivered like a task's notification (same
+        // envelope, same priority), so the planner's reply to it is read the
+        // same way: notified, processed, and — arriving while idle — a reply,
+        // split off as the history parser splits it.
+        let message = step
+            .delivered_message()
+            .filter(|m| m.recipient == session)
+            .cloned();
+        let report = step
+            .agent_message()
+            .filter(|_| message.is_some())
+            .map(|(sender, body)| (sender.to_owned(), body.to_owned()));
+        let launch = if task.is_some() {
+            None
+        } else {
+            launched_task(step)
+        };
         Self {
             status: step.status,
             task,
+            launch,
+            report,
             failed: step.exit_code().is_some_and(|code| code != 0),
-            message: step
-                .task_message()
-                .filter(|m| m.recipient == session)
-                .cloned(),
+            message,
             arrived_while_idle: !foreground,
             user: step.user_input.is_some(),
             planner: step.planner_response.is_some(),
@@ -69,6 +92,32 @@ impl Row {
                 || (step.planner_response.is_some() && matches!(step.status, 4..=7 | 12)),
         }
     }
+}
+
+/// The outstanding task a sub-agent launch stands for, keyed by the child's
+/// conversation id — the `sender` of the report that settles it — and pointing
+/// at the launch call, whose card is the sub-agent's.
+fn launched_task(step: &Step) -> Option<BackgroundOutstandingTask> {
+    let call = correlating_call(step)
+        .filter(|call| call.name == INVOKE_SUBAGENT_TOOL_NAME && !call.id.is_empty())?;
+    let child = step.launched_subagent()?;
+    let label = [child.role.trim(), child.type_name.trim()]
+        .into_iter()
+        .find(|label| !label.is_empty())
+        .unwrap_or(child.conversation_id.as_str());
+    let started = step
+        .metadata
+        .as_ref()
+        .and_then(|m| m.created_at.as_ref())
+        .and_then(Timestamp::to_utc)
+        .unwrap_or_else(Utc::now);
+    Some(BackgroundOutstandingTask {
+        task_id: child.conversation_id.clone(),
+        kind: BackgroundTaskKind::Agent,
+        tool_use_id: Some(call.id.clone()),
+        description: Some(truncate_str(label, BACKGROUND_TASK_DESCRIPTION_MAX_CHARS)),
+        started_at_ms: started.timestamp_millis(),
+    })
 }
 
 /// Lightweight interpreted rows. Completed output bytes are read only when
@@ -91,6 +140,13 @@ struct Reader {
     last_tasks: Vec<BackgroundOutstandingTask>,
     last_emit: Instant,
     last_step_change_at: Instant,
+    /// Launches settled by the last report, as `(launch call id, the card's
+    /// settled output)`: [`Watch::refresh`] hands them to a card still in the
+    /// streaming reply, which a `BackgroundActivity` settle cannot reach.
+    settled_launches: Vec<(String, String)>,
+    /// How many reports each settled sub-agent's settlement carried: a later
+    /// one settles its card again, with every report, as history shows it.
+    launch_reports: HashMap<String, usize>,
 }
 
 impl Reader {
@@ -126,6 +182,8 @@ impl Reader {
             last_tasks: Vec::new(),
             last_emit: Instant::now(),
             last_step_change_at: Instant::now(),
+            settled_launches: Vec::new(),
+            launch_reports: HashMap::new(),
         }
     }
 
@@ -211,6 +269,7 @@ impl Reader {
                     row.arrived_while_idle = true;
                 }
                 if row.task.is_some()
+                    || row.launch.is_some()
                     || row.message.is_some()
                     || row.planner
                     || row.user
@@ -275,32 +334,80 @@ impl Reader {
         let max_age = background_keepalive_max_age();
         let lease = max_age.to_std().unwrap_or_default();
         let mut new_settlements = Vec::new();
+        // What each sub-agent has reported, by child.
+        let mut reports: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (sender, body) in self.rows.values().filter_map(|row| row.report.as_ref()) {
+            reports.entry(sender).or_default().push(body);
+        }
+        // A launch the harness also tracks as a native task is that task's.
+        let native_calls: HashSet<&str> = self
+            .rows
+            .values()
+            .filter_map(|row| row.task.as_ref()?.tool_use_id.as_deref())
+            .collect();
         for row in self.rows.values() {
-            let Some(task) = &row.task else { continue };
-            let status = match row.status {
-                STEP_STATUS_DONE if !row.failed => "completed",
-                STEP_STATUS_DONE | STEP_STATUS_ERROR => "failed",
-                4..=6 | 12 => "cancelled",
-                _ => {
-                    // Same bound as the Claude watcher: a command that never
-                    // ends (a dev server, a watch mode) stops counting once it
-                    // is older than the keep-alive, or the heartbeat below
-                    // would pin the connection and any held run forever.
-                    let age_ms = wall_now.timestamp_millis() - task.started_at_ms;
-                    if lease.is_zero() || age_ms < max_age.num_milliseconds() {
-                        tasks.push(task.clone());
-                    }
-                    continue;
+            // A native task ends with its step; a launched sub-agent with its
+            // first report, which is also its result. The reports are joined
+            // only when they settle: this runs on every poll.
+            let (task, status, bodies) = if let Some(task) = &row.task {
+                let status = match row.status {
+                    STEP_STATUS_DONE if !row.failed => Some("completed"),
+                    STEP_STATUS_DONE | STEP_STATUS_ERROR => Some("failed"),
+                    4..=6 | 12 => Some("cancelled"),
+                    _ => None,
+                };
+                (task, status, None)
+            } else if let Some(task) = row.launch.as_ref().filter(|task| {
+                task.tool_use_id
+                    .as_deref()
+                    .is_none_or(|call| !native_calls.contains(call))
+            }) {
+                match reports.get(task.task_id.as_str()) {
+                    Some(bodies) => (task, Some("completed"), Some(bodies)),
+                    None => (task, None, None),
                 }
+            } else {
+                continue;
             };
-            if !self.settled.contains(&task.task_id) {
+            let Some(status) = status else {
+                // Same bound as the Claude watcher: a command that never ends
+                // (a dev server, a watch mode) — or a sub-agent that never
+                // reports — stops counting once it is older than the
+                // keep-alive, or the heartbeat below would pin the connection
+                // and any held run forever.
+                let age_ms = wall_now.timestamp_millis() - task.started_at_ms;
+                if lease.is_zero() || age_ms < max_age.num_milliseconds() {
+                    tasks.push(task.clone());
+                }
+                continue;
+            };
+            let launch = row.task.is_none();
+            let report_count = bodies.map_or(0, Vec::len);
+            let more_reports = launch
+                && self
+                    .launch_reports
+                    .get(&task.task_id)
+                    .is_some_and(|seen| *seen < report_count);
+            if !self.settled.contains(&task.task_id) || more_reports {
                 new_settlements.push(task.task_id.clone());
+                let result = bodies.and_then(|bodies| subagent_report(bodies.iter().copied()));
+                if launch {
+                    self.launch_reports.insert(task.task_id.clone(), report_count);
+                    if let Some(call) = &task.tool_use_id {
+                        self.settled_launches.push((
+                            call.clone(),
+                            subagent_lifecycle_marker(&task.task_id, result.as_deref()),
+                        ));
+                    }
+                }
                 settled.push(BackgroundSettledInfo {
                     task_id: task.task_id.clone(),
                     status: status.into(),
-                    summary: task.description.clone(),
+                    // A sub-agent's card has its title already; the history
+                    // parser's marker carries no summary either.
+                    summary: if launch { None } else { task.description.clone() },
                     tool_use_id: task.tool_use_id.clone(),
-                    result: None,
+                    result,
                     interim: false,
                 });
             }
@@ -361,6 +468,7 @@ impl Reader {
             self.rows.clear();
             self.terminal_seen.clear();
             self.settled.clear();
+            self.launch_reports.clear();
             self.yielded_before_window = yielded;
         }
         if !emit {
@@ -407,16 +515,55 @@ impl Watch {
         let reader = Arc::clone(&self.reader);
         // No connection/state lock across disk I/O. A failed read never
         // publishes an empty set or advances the last confirmed cursor.
-        let Ok(Ok(event)) = tokio::task::spawn_blocking(move || {
-            reader
-                .lock()
-                .expect("antigravity trajectory reader")
-                .refresh(foreground)
+        let Ok(Ok((event, launches))) = tokio::task::spawn_blocking(move || {
+            let mut reader = reader.lock().expect("antigravity trajectory reader");
+            let event = reader.refresh(foreground)?;
+            Ok::<_, rusqlite::Error>((event, std::mem::take(&mut reader.settled_launches)))
         })
         .await
         else {
             return false;
         };
+        // A launch whose card is still in the streaming reply: the settle below
+        // can only reach a card once its turn has ended, so the card takes its
+        // settled output as an update of its own call now.
+        if foreground && !launches.is_empty() {
+            let in_reply: Vec<(String, String)> = {
+                let state = state.read().await;
+                launches
+                    .into_iter()
+                    .filter(|(call, _)| {
+                        state.live_message.as_ref().is_some_and(|message| {
+                            message.content.iter().any(|block| {
+                                matches!(
+                                    block,
+                                    LiveContentBlock::ToolCallRef { tool_call_id } if tool_call_id == call
+                                )
+                            })
+                        })
+                    })
+                    .collect()
+            };
+            for (call, output) in in_reply {
+                emit_with_state(
+                    state,
+                    emitter,
+                    AcpEvent::ToolCallUpdate {
+                        tool_call_id: call,
+                        title: None,
+                        status: None,
+                        content: None,
+                        raw_input: None,
+                        raw_output: Some(output),
+                        raw_output_append: None,
+                        locations: None,
+                        meta: None,
+                        images: None,
+                    },
+                )
+                .await;
+            }
+        }
         if let Some(event) = event {
             emit_with_state(state, emitter, event).await;
         }
@@ -475,6 +622,7 @@ mod tests {
         Step {
             status: STEP_STATUS_DONE,
             system_message: Some(SystemMessage {
+                display: None,
                 kind: "task_notification".into(),
                 message: Some(TaskMessage {
                     id: format!("note-{id}"),
@@ -576,6 +724,130 @@ mod tests {
             matches!(&turns[0].blocks[..], [ContentBlock::Text {text}] if text == "verified the result")
         );
         assert!(reader.refresh(false).unwrap().is_none());
+    }
+
+    /// A sub-agent launch settles at once while the child runs on: it counts
+    /// as background work until the child reports, and the report settles the
+    /// launch's card — with what the history parser shows for it.
+    #[test]
+    fn a_launched_subagent_runs_until_it_reports_then_settles_its_card() {
+        const CHILD: &str = "bd3cabb7-c298-4ced-ac05-8b72585fd4d4";
+        let tmp = tempfile::tempdir().unwrap();
+        let writer = db(&tmp.path().join("session.db"));
+        let mut reader = Reader::new(tmp.path().into(), None, "session".into());
+        let call = ChatToolCall {
+            id: "call_invoke".into(),
+            name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+            arguments_json: r#"{"Prompt":"List the files","Role":"File Researcher","TypeName":"research"}"#.into(),
+        };
+        put(
+            &writer,
+            0,
+            Step {
+                status: STEP_STATUS_DONE,
+                planner_response: Some(PlannerResponse {
+                    tool_calls: vec![call.clone()],
+                    ..Default::default()
+                }),
+                ..Step::default()
+            },
+        );
+        put(
+            &writer,
+            1,
+            Step {
+                status: STEP_STATUS_DONE,
+                metadata: Some(StepMetadata {
+                    tool_call: Some(call),
+                    ..Default::default()
+                }),
+                generic_tool: Some(GenericTool {
+                    result: Some(GenericResult {
+                        text: "Created the following subagent:\n{}".into(),
+                        render: Some(GenericRender {
+                            subject: Some(GenericRenderSubject {
+                                subagent: Some(LaunchedSubagent {
+                                    conversation_id: CHILD.into(),
+                                    role: "File Researcher".into(),
+                                    type_name: "research".into(),
+                                }),
+                            }),
+                            details: None,
+                        }),
+                    }),
+                }),
+                ..Step::default()
+            },
+        );
+        put(&writer, 2, answer("launched"));
+        let Some(AcpEvent::BackgroundActivity {
+            outstanding: 1,
+            outstanding_tasks,
+            settled,
+            ..
+        }) = reader.refresh(true).unwrap()
+        else {
+            panic!("the running child is not counted")
+        };
+        assert!(settled.is_empty());
+        assert_eq!(outstanding_tasks[0].task_id, CHILD);
+        assert_eq!(outstanding_tasks[0].kind, BackgroundTaskKind::Agent);
+        assert_eq!(outstanding_tasks[0].tool_use_id.as_deref(), Some("call_invoke"));
+        assert_eq!(outstanding_tasks[0].description.as_deref(), Some("File Researcher"));
+        assert!(reader.settled_launches.is_empty());
+
+        put(
+            &writer,
+            3,
+            Step {
+                status: STEP_STATUS_DONE,
+                system_message: Some(SystemMessage {
+                    display: Some(SystemMessageDisplay {
+                        body: Some(SystemMessageBody {
+                            text: "Two files".into(),
+                        }),
+                    }),
+                    kind: AGENT_MESSAGE_KIND.into(),
+                    message: Some(TaskMessage {
+                        id: "msg-1".into(),
+                        recipient: "session".into(),
+                        sender: CHILD.into(),
+                        priority: 3,
+                    }),
+                }),
+                ..Step::default()
+            },
+        );
+        let Some(AcpEvent::BackgroundActivity { settled, .. }) = reader.refresh(true).unwrap() else {
+            panic!("the report did not settle the launch")
+        };
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].task_id, CHILD);
+        assert_eq!(settled[0].status, "completed");
+        assert_eq!(settled[0].tool_use_id.as_deref(), Some("call_invoke"));
+        assert_eq!(settled[0].result.as_deref(), Some("Two files"));
+        let marker = subagent_lifecycle_marker(CHILD, Some("Two files"));
+        assert_eq!(
+            reader.settled_launches,
+            [("call_invoke".to_string(), marker.clone())]
+        );
+
+        let detail = AntigravityParser::with_base_dir(tmp.path().into())
+            .get_conversation("session")
+            .unwrap();
+        let output = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    output_preview,
+                    ..
+                } if id == "call_invoke" => output_preview.clone(),
+                _ => None,
+            });
+        assert_eq!(output, Some(marker));
     }
 
     #[tokio::test]
@@ -732,6 +1004,7 @@ mod tests {
         failed.generic_tool = Some(GenericTool {
             result: Some(GenericResult {
                 render: Some(GenericRender {
+                    subject: None,
                     details: Some(GenericRenderDetails {
                         command: Some(CommandResult {
                             exit_code: Some(7),

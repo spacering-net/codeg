@@ -114,7 +114,77 @@ export function isPlanLikeToolName(toolName: string): boolean {
   // `TodoWrite`, conversion to a plan still requires non-empty parsed entries
   // at the call site, so read/clear forms stay normal tool calls.
   if (normalized === "todolist") return true
+  // Google Antigravity's checklist tool, `update_steps` — the bare name both
+  // the history parser and (rewritten from agy's "Run update_steps") the live
+  // path give the call.
+  if (normalized === ANTIGRAVITY_UPDATE_STEPS) return true
   return normalized.includes("plan")
+}
+
+const ANTIGRAVITY_UPDATE_STEPS = "updatesteps"
+
+/**
+ * The checklist a persisted plan-like tool call wrote (`isPlanLikeToolName`
+ * first), for the history adapter and the plan overlay. Google Antigravity's
+ * `update_steps` reads exactly what the live builder reads
+ * (`antigravityUpdateStepsEntries`), so a call converts on reload iff it did
+ * live; every other tool keeps `parseTodosFromJson`.
+ */
+export function planEntriesForToolCall(
+  toolName: string,
+  input: string | null | undefined
+): PlanEntryInfo[] {
+  if (normalizeToolName(toolName) === ANTIGRAVITY_UPDATE_STEPS) {
+    return antigravityUpdateStepsEntries(toolName, input) ?? []
+  }
+  return input ? parseTodosFromJson(input) : []
+}
+
+/**
+ * The checklist of a live Google Antigravity `update_steps` call, or `null`
+ * for any other call.
+ *
+ * agy sends no ACP `plan` update for it — the tool call is the only record of
+ * the checklist — so the live builder turns the call itself into a plan, as
+ * the history adapter does for the persisted call (`isPlanLikeToolName` +
+ * `parseTodosFromJson`). Identity is the call's NAME (the backend rewrites
+ * agy's "Run update_steps" title to the bare name) plus a non-empty `steps`
+ * list: an empty or unparsable one stays an ordinary tool call.
+ */
+export function antigravityUpdateStepsEntries(
+  toolName: string | null | undefined,
+  input: string | null | undefined
+): PlanEntryInfo[] | null {
+  if (!toolName || !input) return null
+  if (normalizeToolName(toolName) !== ANTIGRAVITY_UPDATE_STEPS) return null
+  try {
+    const obj = asRecord(JSON.parse(input))
+    if (!obj || !Array.isArray(obj.steps)) return null
+    const entries = parsePlanEntriesArray(obj.steps)
+    return entries.length > 0 ? entries : null
+  } catch {
+    return null
+  }
+}
+
+const antigravityStepsByCall = new WeakMap<object, PlanEntryInfo[] | null>()
+
+/**
+ * `antigravityUpdateStepsEntries` of a live tool call, cached by the call's
+ * info object: a live call's info is replaced, never mutated, when a frame
+ * revises it, so an unchanged call keeps its entries — and the same array —
+ * across the streaming batches that re-read every call in the reply.
+ */
+export function antigravityStepsOfCall(call: {
+  title?: string | null
+  raw_input?: string | null
+}): PlanEntryInfo[] | null {
+  let entries = antigravityStepsByCall.get(call)
+  if (entries === undefined) {
+    entries = antigravityUpdateStepsEntries(call.title, call.raw_input)
+    antigravityStepsByCall.set(call, entries)
+  }
+  return entries
 }
 
 /**

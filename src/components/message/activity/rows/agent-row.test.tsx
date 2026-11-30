@@ -16,6 +16,7 @@ import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { BACKGROUND_TASK_MARKER } from "@/lib/background-agent"
 import { mockTruncateLayout } from "@/test-layout"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
+import { RunningBackgroundAgentsProvider } from "../../running-background-agents-context"
 
 /**
  * The sub-agent row (Claude Code's Agent/Task, codex's spawned agents, Cursor's
@@ -967,6 +968,78 @@ describe("sub-agent row: the child's own session", () => {
     )
     expect(
       screen.getByRole("button", { name: /Open conversation/ })
+    ).toBeInTheDocument()
+  })
+})
+
+describe("sub-agent row: an Antigravity child conversation", () => {
+  const CHILD = "bd3cabb7-c298-4ced-ac05-8b72585fd4d4"
+  const launch = (output: string) =>
+    agent(
+      JSON.stringify({
+        subagent_type: "research",
+        description: "File Researcher",
+        prompt: "List the files",
+        model: "flash",
+      }),
+      "output-available",
+      {
+        output,
+        meta: { antigravitySubagent: { childSessionId: CHILD } },
+      }
+    )
+  const marker = (status: string | null, result: string | null) =>
+    `${BACKGROUND_TASK_MARKER}${JSON.stringify({
+      task_id: CHILD,
+      status,
+      summary: null,
+      result,
+    })}`
+
+  it("offers it from the launch's meta, live or reloaded", () => {
+    // Both the history parser and the live path name an `invoke_subagent`
+    // child on the launch's meta; its result is the child's report.
+    renderRow(launch(marker("completed", "Two files: README.md, main.py")))
+    expect(
+      screen.getByRole("button", { name: /Open conversation/ })
+    ).toBeInTheDocument()
+    expect(screen.getByText(/File Researcher/)).toBeInTheDocument()
+    expect(row()).toHaveAttribute("data-status", "succeeded")
+    expect(
+      screen.getAllByText("Two files: README.md, main.py").length
+    ).toBeGreaterThan(0)
+  })
+
+  it("runs on after its launch settles, until the child reports", () => {
+    // agy completes the launch at once; the live path hands the card agy's
+    // receipt, which reads as a sub-agent still at work.
+    renderRow(launch("Created the following subagent:"))
+    expect(row()).toHaveAttribute("data-status", "running")
+    expect(
+      within(header()).getByText("Running in background")
+    ).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain("Created the following")
+  })
+
+  it("runs on, reloaded, while the connection still counts the child", () => {
+    const pending = launch(marker(null, null))
+    const { unmount } = renderRow(pending)
+    expect(within(header()).getByText("launched")).toBeInTheDocument()
+    unmount()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <StaticConnectionStoreProvider store={STORE}>
+          <StaticDelegationProvider value={DELEGATION}>
+            <RunningBackgroundAgentsProvider value={new Set(["call-agent"])}>
+              <ContentPartsRenderer parts={[pending]} role="assistant" />
+            </RunningBackgroundAgentsProvider>
+          </StaticDelegationProvider>
+        </StaticConnectionStoreProvider>
+      </NextIntlClientProvider>
+    )
+    expect(row()).toHaveAttribute("data-status", "running")
+    expect(
+      within(header()).getByText("Running in background")
     ).toBeInTheDocument()
   })
 })
