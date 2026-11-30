@@ -4930,10 +4930,11 @@ export function buildVersionCheck(
   // The backend decides, because the condition is a property of the download
   // URL rather than of the distribution kind: a binary agent's custom install
   // substitutes the requested version into the pinned URL, which only yields a
-  // different archive when the pinned version appears in it. Antigravity's URLs
-  // carry a Google build id, so inferring support from
-  // `binary && registry_version` — as this did — offered an install that
-  // downloaded the same bytes and cached them under the number the user typed.
+  // different archive when the pinned version appears in it. Inferring support
+  // from `binary && registry_version` — as this did — offered an install that
+  // downloaded the same bytes and cached them under the number the user typed
+  // for the agents whose archives carried an opaque build id instead of the
+  // release.
   const supportsCustomInstall = agent.supports_custom_version
   const customInstallFix: UiFixAction = {
     label: acpText("actions.customInstall", "Custom install"),

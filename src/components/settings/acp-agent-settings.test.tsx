@@ -1021,6 +1021,46 @@ describe("buildVersionCheck", () => {
     expect(check?.fixes.some((fix) => fix.kind === "upgrade_npx")).toBe(true)
   })
 
+  // Antigravity's CLI ships as one self-contained executable per release
+  // target, so codeg installs it the way it installs OpenCode: the same
+  // Version Status card, with Install / Upgrade / Uninstall, Custom install and
+  // the unreviewed-latest offer. No Antigravity-specific copy is involved, and
+  // none should become necessary — this test is the guard that the managed
+  // install reaches the settings page at all.
+  const antigravity = (installed: string | null) =>
+    makeAgent({
+      agent_type: "antigravity" as AgentType,
+      registry_id: "antigravity-acp",
+      name: "Google Antigravity",
+      distribution_type: "binary",
+      registry_version: "1.5.20",
+      supports_custom_version: true,
+      installed_version: installed,
+    })
+
+  it("offers Antigravity the managed install flow", () => {
+    const missing = buildVersionCheck(antigravity(null))
+    expect(missing?.status).toBe("fail")
+    expect(missing?.message).toContain("Click Install")
+    expect(missing?.fixes.map((fix) => fix.kind)).toEqual(["download_binary"])
+    // Custom install rides along, because the pinned URL carries the version.
+    expect(missing?.footerFixes?.map((fix) => fix.kind)).toEqual([
+      "custom_install",
+    ])
+
+    const current = buildVersionCheck(antigravity("1.5.20"))
+    expect(current?.status).toBe("pass")
+    expect(current?.message).toContain("Already latest")
+    expect(current?.fixes.map((fix) => fix.kind)).toEqual(["uninstall_binary"])
+
+    const behind = buildVersionCheck(antigravity("1.5.19"))
+    expect(behind?.status).toBe("warn")
+    expect(behind?.message).toContain("Upgrade available")
+    expect(behind?.fixes.some((fix) => fix.kind === "upgrade_binary")).toBe(
+      true
+    )
+  })
+
   // codeg refuses OpenCode 1.x at launch, so an installed 1.x is a failure
   // that names the upgrade, not an optional "upgrade available".
   it("fails an installed OpenCode 1.x and offers the upgrade", () => {
