@@ -16,12 +16,14 @@
 //!   from the registry's `version` field, because the two can differ (Cursor's
 //!   field drops the build hash that its URLs, and codeg's pins, carry). A URL
 //!   that no longer fits the pinned template (upstream renamed its archives)
-//!   offers nothing, rather than an install that would 404. That template check
-//!   is also what keeps a binary whose releases are read from the PUBLISHER's
-//!   own GitHub release from inheriting an unrelated, stale ACP-registry URL:
-//!   Antigravity's registry entry still points at the retired standalone
-//!   `agy_acp_server` archives, which share no version slot with the CLI
-//!   codeg installs, so no offer is manufactured from them.
+//!   offers nothing, rather than an install that would 404.
+//! - binary the ACP registry does not track (Antigravity): the publisher's own
+//!   latest GitHub release ([`publisher_github_repo`]). Its assets go through
+//!   the same template match, so the offer exists only when the release
+//!   carries this platform's archive under the pinned name. Antigravity's ACP
+//!   registry entry still points at the retired standalone `agy_acp_server`
+//!   archives, which share no version slot with the CLI codeg installs, so the
+//!   registry could never offer it anything.
 //! - uvx: nothing, since Custom install does not support it.
 //! - system (the user's own install, e.g. Kiro CLI): nothing, since its own
 //!   updater keeps it current.
@@ -29,7 +31,7 @@
 //! An offered version is always one Custom install accepts, and installing it
 //! goes through exactly that path.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::acp::custom_registry::{self, CustomAgentSource};
 use crate::acp::registry::{self, AcpAgentMeta, AgentDistribution};
@@ -58,6 +60,25 @@ enum Lookup {
         pin: &'static str,
         pinned_url: &'static str,
     },
+    GithubRelease {
+        repo: &'static str,
+        pin: &'static str,
+        pinned_url: &'static str,
+    },
+}
+
+/// The GitHub repository whose releases ARE an agent's releases, for a binary
+/// the ACP registry does not track. Read only while the pinned URL is still a
+/// release download from that repository (see [`lookup_for`]).
+///
+/// Antigravity: codeg installs Google's CLI from
+/// `google-antigravity/antigravity-cli` releases, while the ACP registry's
+/// `antigravity-acp` entry still lists the retired standalone server.
+fn publisher_github_repo(agent_type: AgentType) -> Option<&'static str> {
+    match agent_type {
+        AgentType::Antigravity => Some("google-antigravity/antigravity-cli"),
+        _ => None,
+    }
 }
 
 /// The newest release of `agent_type` that is newer than codeg's pin, or
@@ -80,6 +101,13 @@ pub async fn resolve(agent_type: AgentType) -> Result<Option<AgentLatestRelease>
         )
         .await?
         .and_then(|release| binary_offer(pin, pinned_url, &release))),
+        Lookup::GithubRelease {
+            repo,
+            pin,
+            pinned_url,
+        } => Ok(fetch_github_latest(repo)
+            .await?
+            .and_then(|release| github_offer(pin, pinned_url, &release))),
     }
 }
 
@@ -105,13 +133,25 @@ fn lookup_for(meta: &AcpAgentMeta, custom_source: Option<CustomAgentSource>) -> 
             let package_name = package_name_from_spec(package);
             (!package_name.is_empty()).then_some(Lookup::Npm { package_name, pin })
         }
-        AgentDistribution::Binary { platforms, .. } => platforms
-            .iter()
-            .find(|p| p.platform == registry::current_platform())
-            .map(|p| Lookup::AcpRegistry {
-                pin,
-                pinned_url: p.url,
-            }),
+        AgentDistribution::Binary { platforms, .. } => {
+            let pinned_url = platforms
+                .iter()
+                .find(|p| p.platform == registry::current_platform())?
+                .url;
+            // A repository is only trusted while the pin still downloads from
+            // its releases; a pin moved elsewhere falls back to the registry.
+            let github_repo = publisher_github_repo(meta.agent_type).filter(|repo| {
+                pinned_url.starts_with(&format!("https://github.com/{repo}/releases/download/"))
+            });
+            Some(match github_repo {
+                Some(repo) => Lookup::GithubRelease {
+                    repo,
+                    pin,
+                    pinned_url,
+                },
+                None => Lookup::AcpRegistry { pin, pinned_url },
+            })
+        }
         AgentDistribution::Uvx { .. } => None,
         // The user's own install, kept current by its vendor's updater (the
         // Upgrade action); codeg pins no version of it. Already ruled out by
@@ -165,6 +205,85 @@ async fn fetch_npm_latest(package_name: &str) -> Result<Option<String>, AppComma
         .get("latest")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string))
+}
+
+/// The fields of a GitHub release this module reads.
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    browser_download_url: String,
+}
+
+fn github_latest_url(repo: &str) -> String {
+    format!("https://api.github.com/repos/{repo}/releases/latest")
+}
+
+/// `repo`'s latest published release (GitHub's `releases/latest`, which skips
+/// drafts and prereleases), or `None` when it has none.
+async fn fetch_github_latest(repo: &str) -> Result<Option<GithubRelease>, AppCommandError> {
+    let response = remote_registry::registry_http_client()?
+        .get(github_latest_url(repo))
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| {
+            AppCommandError::network(format!("failed to fetch the latest {repo} release: {e}"))
+        })?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        tracing::warn!("[acp] {repo} has no published GitHub release");
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        // Includes the unauthenticated rate limit (403/429); the settings page
+        // only logs a failed lookup.
+        return Err(AppCommandError::network(format!(
+            "failed to fetch the latest {repo} release: HTTP {}",
+            response.status()
+        )));
+    }
+    let text = response.text().await.map_err(|e| {
+        AppCommandError::network(format!("failed to read the latest {repo} release: {e}"))
+    })?;
+    serde_json::from_str(&text).map(Some).map_err(|e| {
+        AppCommandError::configuration_invalid(format!(
+            "failed to parse the latest {repo} release: {e}"
+        ))
+    })
+}
+
+/// The release's version, when it is newer than the pin and one of its assets
+/// is exactly the archive Custom install would download for it — this
+/// platform's archive under the pinned name. Each asset goes through
+/// [`binary_offer`] with the release tag as the published version, so the
+/// rules are the ACP registry's: same template, same version checks.
+fn github_offer(
+    pin: &str,
+    pinned_url: &str,
+    release: &GithubRelease,
+) -> Option<AgentLatestRelease> {
+    if release.draft || release.prerelease {
+        return None;
+    }
+    release.assets.iter().find_map(|asset| {
+        binary_offer(
+            pin,
+            pinned_url,
+            &RegistryBinaryRelease {
+                version: release.tag_name.clone(),
+                archive_url: asset.browser_download_url.clone(),
+            },
+        )
+    })
 }
 
 /// The `latest` dist-tag's version, when it is newer than the pin.
@@ -619,36 +738,127 @@ mod tests {
         assert_eq!(lookup_for(&kiro, None), None);
     }
 
-    /// Antigravity is a pinned binary now, so it reaches the ACP-registry
-    /// lookup —but that registry still lists the RETIRED standalone
-    /// `agy_acp_server` archives (version 1.5.2) under a host codeg's pinned URL
-    /// never mentions. The template check must therefore reject it: an offer
-    /// built from it would name a version that no Antigravity CLI release has
-    /// and install a dead server.
+    /// Antigravity's releases are read from Google's own GitHub repository:
+    /// the ACP registry still lists the RETIRED standalone `agy_acp_server`
+    /// archives (version 1.5.2) under a host codeg's pinned URL never mentions,
+    /// so it could never offer the CLI anything.
     #[test]
-    fn antigravity_takes_no_offer_from_the_retired_registry_entry() {
+    fn antigravity_is_looked_up_in_its_own_github_releases() {
         let antigravity = registry::get_agent_meta(AgentType::Antigravity);
-        let Some(Lookup::AcpRegistry { pin, pinned_url }) = lookup_for(&antigravity, None) else {
-            panic!("a pinned templatable binary is looked up in the ACP registry");
+        let Some(Lookup::GithubRelease {
+            repo,
+            pin,
+            pinned_url,
+        }) = lookup_for(&antigravity, None)
+        else {
+            panic!("Antigravity's pinned release is looked up on GitHub");
         };
+        assert_eq!(repo, "google-antigravity/antigravity-cli");
         assert_eq!(pin, "1.5.20");
-        assert!(pinned_url.contains("github.com/google-antigravity/antigravity-cli"));
-        // What the ACP registry actually publishes today.
+        assert!(pinned_url.starts_with(
+            "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/"
+        ));
+        assert_eq!(
+            github_latest_url(repo),
+            "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/latest"
+        );
+        // What the ACP registry publishes for it today offers nothing.
         let stale = release(
             "1.5.2",
             "https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-darwin-arm64.zip",
         );
         assert_eq!(binary_offer(pin, pinned_url, &stale), None);
-        // And a release that DID name the CLI, one version on, is offered at
-        // its own version: the substitution really does fetch it. The URL is
-        // built by substituting into THIS platform's pinned URL, so the
-        // assertion holds on every target instead of only the one whose asset
-        // name is spelled out here.
-        let next_url = apply_custom_version_to_url(pinned_url, pin, "1.5.21");
-        assert_ne!(next_url, pinned_url);
+    }
+
+    /// A built-in with no publisher repository keeps the ACP-registry lookup;
+    /// so does Antigravity if its pin ever stops downloading from that
+    /// repository.
+    #[test]
+    fn only_a_pin_from_the_publisher_repository_is_looked_up_on_github() {
+        let cursor = registry::get_agent_meta(AgentType::Cursor);
+        assert!(matches!(
+            lookup_for(&cursor, None),
+            Some(Lookup::AcpRegistry { .. })
+        ));
+        let moved = meta(
+            AgentType::Antigravity,
+            binary(
+                "1.5.20",
+                "https://dl.google.com/antigravity/1.5.20/agy_cli_mac_arm64.tar.gz",
+            ),
+        );
+        assert!(matches!(
+            lookup_for(&moved, None),
+            Some(Lookup::AcpRegistry { .. })
+        ));
+    }
+
+    fn github_release(tag: &str, assets: &[&str]) -> GithubRelease {
+        GithubRelease {
+            tag_name: tag.to_string(),
+            draft: false,
+            prerelease: false,
+            assets: assets
+                .iter()
+                .map(|url| GithubAsset {
+                    browser_download_url: url.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_github_release_is_offered_only_with_this_platforms_archive() {
+        let antigravity = registry::get_agent_meta(AgentType::Antigravity);
+        let Some(Lookup::GithubRelease {
+            pin, pinned_url, ..
+        }) = lookup_for(&antigravity, None)
+        else {
+            panic!("Antigravity's pinned release is looked up on GitHub");
+        };
+        // Built from THIS platform's pinned URL, so the test holds on every
+        // target.
+        let next = apply_custom_version_to_url(pinned_url, pin, "1.5.21");
+        let other = "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.21/agy_cli_other_platform.zip";
         assert_eq!(
-            binary_offer(pin, pinned_url, &release("1.5.21", &next_url)),
+            github_offer(pin, pinned_url, &github_release("1.5.21", &[other, &next])),
             offer("1.5.21")
         );
+        // The release lacks this platform's archive: Custom install would 404.
+        assert_eq!(
+            github_offer(pin, pinned_url, &github_release("1.5.21", &[other])),
+            None
+        );
+        // Not newer than the pin.
+        assert_eq!(
+            github_offer(pin, pinned_url, &github_release(pin, &[pinned_url])),
+            None
+        );
+        // A tag that is not the version in the asset's path.
+        assert_eq!(
+            github_offer(pin, pinned_url, &github_release("1.5.22", &[&next])),
+            None
+        );
+        // Drafts and prereleases are never offered.
+        let mut pre = github_release("1.5.21", &[&next]);
+        pre.prerelease = true;
+        assert_eq!(github_offer(pin, pinned_url, &pre), None);
+        let mut draft = github_release("1.5.21", &[&next]);
+        draft.draft = true;
+        assert_eq!(github_offer(pin, pinned_url, &draft), None);
+    }
+
+    /// The fields read from `releases/latest`, in the shape GitHub returns.
+    #[test]
+    fn parses_a_github_release_payload() {
+        let release: GithubRelease = serde_json::from_str(
+            r#"{"tag_name":"1.5.21","name":"1.5.21","draft":false,"prerelease":false,
+                "assets":[{"name":"agy_cli_mac_arm64.tar.gz","browser_download_url":
+                "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.21/agy_cli_mac_arm64.tar.gz"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(release.tag_name, "1.5.21");
+        assert_eq!(release.assets.len(), 1);
+        assert!(!release.prerelease);
     }
 }
