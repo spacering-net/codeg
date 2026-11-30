@@ -971,6 +971,36 @@ describe("sub-agent row: the child's own session", () => {
   })
 })
 
+describe("sub-agent row: an Antigravity child conversation", () => {
+  it("offers it from the launch's meta, live or reloaded", () => {
+    // Both the history parser and the live path name an `invoke_subagent`
+    // child on the launch's meta; its result is the child's report.
+    renderRow(
+      agent(
+        JSON.stringify({
+          subagent_type: "research",
+          description: "File Researcher",
+          prompt: "List the files",
+          model: "flash",
+        }),
+        "output-available",
+        {
+          output: "Two files: README.md, main.py",
+          meta: {
+            antigravitySubagent: {
+              childSessionId: "bd3cabb7-c298-4ced-ac05-8b72585fd4d4",
+            },
+          },
+        }
+      )
+    )
+    expect(
+      screen.getByRole("button", { name: /Open conversation/ })
+    ).toBeInTheDocument()
+    expect(screen.getByText(/File Researcher/)).toBeInTheDocument()
+  })
+})
+
 describe("sub-agent row: background lifecycle", () => {
   const launch = (payload: Record<string, unknown>) =>
     agent(

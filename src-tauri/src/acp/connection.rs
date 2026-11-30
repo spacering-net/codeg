@@ -21822,6 +21822,230 @@ fn fold_antigravity_mcp_raw_input(
     Some(serde_json::Value::Object(folded))
 }
 
+/// The tool an Antigravity native call is, for the live title.
+///
+/// agy (1.5.20) titles every native tool it has no display title for as
+/// `"Run <name>"` (`Run update_steps`, `Run invoke_subagent`, `Run
+/// send_message`, …) and repeats the bare name in a non-standard top-level
+/// `name` field on every frame. The frontend classifies by title, so the
+/// sentence made every one of them a generic "Run …" row, while the history
+/// parser — which reads the bare name out of the trajectory — got the right
+/// card. The bare name restores parity; a sub-agent launch takes the `"agent"`
+/// sentinel instead, which the history parser's `Agent` rename matches.
+///
+/// Titles agy did write for the call (a command line, a file path) are kept:
+/// they are what the card shows.
+fn antigravity_native_tool_title(
+    agent_type: AgentType,
+    name: Option<&str>,
+    title: Option<&str>,
+) -> Option<String> {
+    if agent_type != AgentType::Antigravity {
+        return None;
+    }
+    let title = title.map(str::trim).unwrap_or_default();
+    let name = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            title
+                .strip_prefix("Run ")
+                .filter(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        })?;
+    if name == crate::parsers::antigravity::INVOKE_SUBAGENT_TOOL_NAME {
+        return Some("agent".to_string());
+    }
+    (title.is_empty() || title.strip_prefix("Run ") == Some(name)).then(|| name.to_string())
+}
+
+/// A live Antigravity native tool's input in the keys its card reads, as the
+/// history parser rewrites the same arguments: an `invoke_subagent` launch in
+/// the Agent card's (`parsers::antigravity::canonical_subagent_input`), the
+/// file tools' PascalCase in the Read / Write / Edit cards'
+/// (`parsers::antigravity::canonical_file_tool_input`). `None` for any other
+/// call, which keeps its input.
+fn antigravity_canonical_raw_input(
+    agent_type: AgentType,
+    name: Option<&str>,
+    title: Option<&str>,
+    raw_input: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let raw_input = raw_input?;
+    if antigravity_native_tool_title(agent_type, name, title).as_deref() == Some("agent") {
+        return crate::parsers::antigravity::canonical_subagent_input(raw_input);
+    }
+    if agent_type != AgentType::Antigravity {
+        return None;
+    }
+    crate::parsers::antigravity::canonical_file_tool_input(name?.trim(), raw_input)
+}
+
+/// The sub-agent conversation a live Antigravity tool call ran in.
+///
+/// agy streams a sub-agent's own tool calls on the PARENT session, each id
+/// prefixed with the child conversation's id (`<child uuid>:call_…`), and with
+/// nothing else linking them to the `invoke_subagent` call that started the
+/// child — that launch has long since completed (the child runs on
+/// asynchronously). Rendered as they come they interleave with the parent's
+/// own calls as if the parent had made them.
+fn antigravity_child_conversation(agent_type: AgentType, tool_call_id: &str) -> Option<&str> {
+    if agent_type != AgentType::Antigravity {
+        return None;
+    }
+    let (child, rest) = tool_call_id.split_once(':')?;
+    // A conversation id is a hyphenated UUID (8-4-4-4-12); anything else
+    // before a colon is some other tool's id scheme.
+    let is_uuid = child.len() == 36
+        && child.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    (!rest.is_empty() && is_uuid).then_some(child)
+}
+
+/// Load every sub-agent launch the parent's trajectory has recorded so far
+/// (the launch's result names the child it created) into the connection's
+/// cache: child conversation id → the `invoke_subagent` call id.
+///
+/// `missing_child` is the child the caller could not place. A miss is retried
+/// on a later frame, but for the same child at most once a second: a nested
+/// sub-agent's calls (launched by the child, so recorded in the child's
+/// trajectory rather than this one) would otherwise re-read it on every frame.
+/// A launch's own lookup is not throttled — it has two or three frames in all,
+/// and its completion is the one its result is most likely on disk for.
+async fn antigravity_load_child_launches(
+    state: &Arc<RwLock<SessionState>>,
+    cb_state: &mut CodeBuddyLiveState,
+    missing_child: Option<&str>,
+    terminal: bool,
+) {
+    if let Some(child) = missing_child {
+        let now = std::time::Instant::now();
+        // A call's terminal frame is its last chance to be placed, so it
+        // always looks: skipping it would leave the call on the main timeline
+        // for good.
+        if !terminal
+            && cb_state
+                .antigravity_launch_misses
+                .get(child)
+                .is_some_and(|at| now.duration_since(*at) < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        cb_state.antigravity_launch_misses.insert(child.to_string(), now);
+    }
+    let Some((dir, session)) = ({
+        let state = state.read().await;
+        state
+            .antigravity_sessions_dir
+            .clone()
+            .zip(state.external_id.clone())
+    }) else {
+        return;
+    };
+    let Ok(launches) = tokio::task::spawn_blocking(move || {
+        crate::parsers::antigravity::subagent_launches(&dir, &session)
+    })
+    .await
+    else {
+        return;
+    };
+    for (call, child) in launches {
+        cb_state.antigravity_launch_misses.remove(&child);
+        cb_state.antigravity_child_launches.insert(child, call);
+    }
+}
+
+/// The meta codeg stamps on a live Antigravity frame: the launch a sub-agent's
+/// call belongs to (so the frontend nests it in that Agent card), and — on a
+/// launch — the child it created (so the card can open the child's
+/// transcript). `None` when there is nothing to stamp.
+///
+/// The link is read off the parent's trajectory, and a miss is retried on a
+/// later frame: the launch's result can land on disk a moment after the child
+/// starts working, or after the launch's own completion frame.
+///
+/// A launch is stamped on every frame, child known or not: the key alone tells
+/// the frontend this Agent card takes only the calls that name it, never the
+/// ones that merely arrive while it runs (`conversation-runtime-store.ts`'s
+/// positional fallback). agy runs a launch alongside the rest of its batch, so
+/// the parent's own calls arrive in that window too.
+async fn antigravity_live_stamps(
+    agent_type: AgentType,
+    state: &Arc<RwLock<SessionState>>,
+    cb_state: &mut CodeBuddyLiveState,
+    tool_call_id: &str,
+    is_launch: bool,
+    terminal: bool,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if agent_type != AgentType::Antigravity {
+        return None;
+    }
+    let child_of = |cb_state: &CodeBuddyLiveState| {
+        cb_state
+            .antigravity_child_launches
+            .iter()
+            .find(|(_, call)| call.as_str() == tool_call_id)
+            .map(|(child, _)| child.clone())
+    };
+    let mut stamps = serde_json::Map::new();
+    if let Some(child) = antigravity_child_conversation(agent_type, tool_call_id) {
+        if !cb_state.antigravity_child_launches.contains_key(child) {
+            antigravity_load_child_launches(state, cb_state, Some(child), terminal).await;
+        }
+        if let Some(launch) = cb_state.antigravity_child_launches.get(child) {
+            stamps.insert(
+                PARENT_TOOL_CALL_META_KEY.to_string(),
+                serde_json::Value::String(launch.clone()),
+            );
+        }
+    } else if is_launch {
+        let mut launched = child_of(cb_state);
+        if launched.is_none() {
+            antigravity_load_child_launches(state, cb_state, None, terminal).await;
+            launched = child_of(cb_state);
+        }
+        stamps.insert(
+            crate::parsers::antigravity::SUBAGENT_META_KEY.to_string(),
+            launched
+                .map(|child| crate::parsers::antigravity::subagent_meta(&child))
+                .unwrap_or_else(|| serde_json::json!({})),
+        );
+    }
+    (!stamps.is_empty()).then_some(stamps)
+}
+
+/// A live Antigravity tool result in the form the history parser shows it.
+///
+/// The harness hands an ACP client the model-facing text: every result opens
+/// with clock lines (`parsers::antigravity::strip_tool_timing_header`), and a
+/// command's with `Command exited with code N.\n\nCommand output:\n` before
+/// the output itself — the exit code already rides `rawOutput.exit_code`. The
+/// trajectory keeps the bare output (`CommandResult.output`), which is what a
+/// reload shows; without this the same terminal card read differently live.
+fn antigravity_clean_live_output(agent_type: AgentType, raw_output: &mut Option<serde_json::Value>) {
+    if agent_type != AgentType::Antigravity {
+        return;
+    }
+    let Some(output) = raw_output.as_mut().and_then(|raw| raw.get_mut("output")) else {
+        return;
+    };
+    let Some(text) = output.as_str() else {
+        return;
+    };
+    let mut cleaned = crate::parsers::antigravity::strip_tool_timing_header(text);
+    if let Some(rest) = cleaned.strip_prefix("Command exited with code ") {
+        if let Some((code, body)) = rest.split_once(".\n\nCommand output:\n") {
+            if !code.is_empty() && code.trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) {
+                cleaned = body;
+            }
+        }
+    }
+    if cleaned.len() != text.len() {
+        *output = serde_json::Value::String(cleaned.to_string());
+    }
+}
+
 /// Maintain the set of OPEN CodeBuddy sub-agent tool calls (`open`). `is_agent`
 /// is true once `resolve_rewritten_title` classified this `tool_call_id` as a
 /// native sub-agent (`"agent"`). A non-final status opens the window; a final
@@ -22093,6 +22317,13 @@ struct CodeBuddyLiveState {
     /// is not taken for the session's title (see
     /// [`crate::acp::session_title::PiPromptTitle`]).
     pi_prompt_title: crate::acp::session_title::PiPromptTitle,
+    /// Antigravity: child conversation id → the `invoke_subagent` call that
+    /// launched it, read off the parent's trajectory (see
+    /// [`antigravity_live_stamps`]).
+    antigravity_child_launches: HashMap<String, String>,
+    /// Children `antigravity_child_launches` was missing, by when the
+    /// parent's trajectory was last read for them (a retry throttle).
+    antigravity_launch_misses: HashMap<String, std::time::Instant>,
 }
 
 /// What [`kiro_live_tool`] remembers about one live Kiro tool call.
@@ -27057,6 +27288,39 @@ async fn emit_conversation_update(
             tc.meta = cb_state
                 .air_tool_call_meta
                 .open(agent_type, &tool_call_id, tc.meta.take());
+            // Antigravity: the tool's own name as the title, a sub-agent launch's
+            // input in the Agent card's keys, the result as the history parser
+            // shows it, and a sub-agent's call linked to its launch. No-op for
+            // every other agent.
+            let antigravity_stamps = if agent_type == AgentType::Antigravity {
+                let native = antigravity_native_tool_title(
+                    agent_type,
+                    tc.name.as_deref(),
+                    Some(tc.title.as_str()),
+                );
+                if let Some(input) = antigravity_canonical_raw_input(
+                    agent_type,
+                    tc.name.as_deref(),
+                    Some(tc.title.as_str()),
+                    tc.raw_input.as_ref(),
+                ) {
+                    tc.raw_input = Some(input);
+                }
+                let is_launch = native.as_deref() == Some("agent");
+                if let Some(title) = native {
+                    cb_state.title_overrides.insert(tool_call_id.clone(), title);
+                }
+                antigravity_clean_live_output(agent_type, &mut tc.raw_output);
+                let terminal = matches!(
+                    tc.status,
+                    agent_client_protocol::schema::v1::ToolCallStatus::Completed
+                        | agent_client_protocol::schema::v1::ToolCallStatus::Failed
+                );
+                antigravity_live_stamps(agent_type, state, cb_state, &tool_call_id, is_launch, terminal)
+                    .await
+            } else {
+                None
+            };
             // OpenCode: whose call this is (a sub-agent's belongs in its Agent
             // card, or nowhere — see `opencode_frame_route`), which tool it is
             // (only this opening frame names it), and its input in the keys the
@@ -27387,6 +27651,14 @@ async fn emit_conversation_update(
             };
             let meta = stamp_codex_search_action(agent_type, &tc.kind, hosted_shell, meta);
             let meta = stamp_kiro_tool_name(agent_type, kiro_tool.as_ref(), meta);
+            let meta = match antigravity_stamps {
+                Some(stamps) => {
+                    let mut meta = meta.unwrap_or_default();
+                    meta.extend(stamps);
+                    Some(meta)
+                }
+                None => meta,
+            };
             // Later frames hand the frontend the MERGED `_meta`, which it takes
             // whole — so codeg's own stamps must be part of the record, or the
             // first update carrying any `_meta` would wipe them.
@@ -27514,6 +27786,41 @@ async fn emit_conversation_update(
             tcu.meta = cb_state
                 .air_tool_call_meta
                 .update(agent_type, &tool_call_id, tcu.meta.take());
+            // Symmetric with the `ToolCall` arm — and the arm a launch's child
+            // link arrives on: the launch's completion is the first frame its
+            // result can be on disk for.
+            let antigravity_stamps = if agent_type == AgentType::Antigravity {
+                let native = antigravity_native_tool_title(
+                    agent_type,
+                    tcu.fields.name.as_deref(),
+                    tcu.fields.title.as_deref(),
+                );
+                if let Some(input) = antigravity_canonical_raw_input(
+                    agent_type,
+                    tcu.fields.name.as_deref(),
+                    tcu.fields.title.as_deref(),
+                    tcu.fields.raw_input.as_ref(),
+                ) {
+                    tcu.fields.raw_input = Some(input);
+                }
+                if let Some(title) = native {
+                    cb_state.title_overrides.insert(tool_call_id.clone(), title);
+                }
+                let is_launch = cb_state.title_overrides.get(&tool_call_id).map(String::as_str)
+                    == Some("agent");
+                antigravity_clean_live_output(agent_type, &mut tcu.fields.raw_output);
+                let terminal = matches!(
+                    tcu.fields.status,
+                    Some(
+                        agent_client_protocol::schema::v1::ToolCallStatus::Completed
+                            | agent_client_protocol::schema::v1::ToolCallStatus::Failed
+                    )
+                );
+                antigravity_live_stamps(agent_type, state, cb_state, &tool_call_id, is_launch, terminal)
+                    .await
+            } else {
+                None
+            };
             // Symmetric with the `ToolCall` arm: whose call this is, which tool
             // (remembered from the opening frame — OpenCode's updates name
             // none), and its input in the keys the cards read. The completion
@@ -27933,7 +28240,16 @@ async fn emit_conversation_update(
                 )
                 .await
             } else {
-                frame_meta
+                match antigravity_stamps {
+                    // The frontend replaces a call's `_meta` with what a frame
+                    // carries, so a stamped frame carries the whole of it.
+                    Some(stamps) => {
+                        let mut meta = frame_meta.or_else(|| tcu.meta.clone()).unwrap_or_default();
+                        meta.extend(stamps);
+                        Some(meta)
+                    }
+                    None => frame_meta,
+                }
             }
             .map(serde_json::Value::Object);
             let status = tcu.fields.status.map(|s| format!("{:?}", s).to_lowercase());
@@ -42514,6 +42830,190 @@ mod tests {
     // over stdio by a scripted model (task 443 capture; only the sandbox paths
     // are shortened to `/w`). Each test feeds them, in order, through
     // `emit_conversation_update` on one connection's state.
+
+    /// agy 1.5.20's native tools, as a real `agy acp` run sent them: titled
+    /// "Run <name>" with the bare name beside it, a sub-agent's calls on the
+    /// parent's session under `<child>:` ids, every result opening with the
+    /// harness's clock lines. Live they get what a reload gives them: the
+    /// bare name, the Agent card (input in its keys, the child named once the
+    /// launch is on disk), the child's calls nested in it, clean output.
+    #[tokio::test]
+    async fn antigravity_native_tools_render_as_their_history_twins() {
+        const SESSION: &str = "2ba66639-f43d-4b2e-9729-1c0510243c6d";
+        const CHILD: &str = "d7ec694e-3ab4-4496-865b-a202a88d0eac";
+        const LAUNCH: &str = "call_4151712681099565128";
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-agy".to_string(),
+            AgentType::Antigravity,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        {
+            let mut s = state.write().await;
+            s.external_id = Some(SESSION.to_string());
+            s.antigravity_sessions_dir = Some(dir.path().to_path_buf());
+        }
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+        let steps = serde_json::json!({"steps":[{"status":"in_progress","title":"Investigate files"}]});
+        let invoke = serde_json::json!({"Model":"flash","Prompt":"List the files","Role":"File Researcher","TypeName":"research"});
+        let read = serde_json::json!({"Path":"/tmp/agyprobe/ws/README.md"});
+        let child_call = format!("{CHILD}:call_12757491812022625554");
+        let ls = serde_json::json!({"CommandLine":"ls -la","WaitMsBeforeAsync":5000,"toolSummary":"List files"});
+        let frames = [
+            serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"call_steps","name":"update_steps","args":steps,"status":"in_progress","kind":"other","title":"Run update_steps","rawInput":steps}),
+            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"call_steps","name":"update_steps","args":steps,"status":"completed","kind":"other","title":"Run update_steps","rawInput":steps}),
+            serde_json::json!({"sessionUpdate":"tool_call","toolCallId":LAUNCH,"name":"invoke_subagent","args":invoke,"status":"in_progress","kind":"other","title":"Run invoke_subagent","rawInput":invoke}),
+            serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"call_read","name":"read_file","args":read,"status":"in_progress","kind":"read","title":"File ../../../../tmp/agyprobe/ws/README.md","rawInput":read,"locations":[{"path":"/tmp/agyprobe/ws/README.md"}]}),
+        ];
+        for (round, batch) in [
+            frames.to_vec(),
+            // The launch's result lands on disk before its completion frame.
+            vec![serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":LAUNCH,"name":"invoke_subagent","args":invoke,"status":"completed","kind":"other","title":"Run invoke_subagent","rawInput":invoke})],
+            vec![
+                serde_json::json!({"sessionUpdate":"tool_call","toolCallId":child_call,"name":"run_command","args":ls,"status":"pending","kind":"execute","title":"ls -la","rawInput":ls}),
+                serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":child_call,"name":"run_command","args":ls,"status":"completed","kind":"execute","title":"ls -la","rawInput":ls,
+                    "rawOutput":{"output":"Created At: 2026-11-30T10:50:19+08:00\nCompleted At: 2026-11-30T10:50:20+08:00\nCommand exited with code 0.\n\nCommand output:\nREADME.md\nmain.py\n","exit_code":0}}),
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if round == 1 {
+                crate::parsers::antigravity::write_test_subagent_launch(dir.path(), SESSION, LAUNCH, CHILD);
+            }
+            for frame in batch {
+                let update: SessionUpdate =
+                    serde_json::from_value(frame).expect("agy 1.5.20 wire shape");
+                emit_conversation_update(
+                    &state,
+                    &EventEmitter::Noop,
+                    AgentType::Antigravity,
+                    update,
+                    Some("/w"),
+                    &mut cache,
+                    &mut cb,
+                )
+                .await;
+            }
+        }
+        let events: Vec<AcpEvent> = state
+            .read()
+            .await
+            .recent_events_after(0)
+            .map(|events| events.iter().map(|e| e.payload.clone()).collect())
+            .unwrap_or_default();
+        let of = |id: &str| -> Vec<&AcpEvent> {
+            events
+                .iter()
+                .filter(|e| match e {
+                    AcpEvent::ToolCall { tool_call_id, .. }
+                    | AcpEvent::ToolCallUpdate { tool_call_id, .. } => tool_call_id == id,
+                    _ => false,
+                })
+                .collect()
+        };
+        let title = |e: &AcpEvent| match e {
+            AcpEvent::ToolCall { title, .. } => Some(title.clone()),
+            AcpEvent::ToolCallUpdate { title, .. } => title.clone(),
+            _ => None,
+        };
+
+        let steps_events = of("call_steps");
+        assert_eq!(steps_events.len(), 2, "{steps_events:#?}");
+        for event in &steps_events {
+            assert_eq!(title(event).as_deref(), Some("update_steps"), "{event:?}");
+        }
+
+        // A file tool keeps agy's own title; its input takes the card's keys.
+        let read_events = of("call_read");
+        let AcpEvent::ToolCall {
+            title: read_title,
+            raw_input,
+            ..
+        } = read_events[0]
+        else {
+            panic!("read: {read_events:?}");
+        };
+        assert_eq!(read_title, "File ../../../../tmp/agyprobe/ws/README.md");
+        let input: serde_json::Value = serde_json::from_str(raw_input.as_deref().unwrap()).unwrap();
+        assert_eq!(input, serde_json::json!({"file_path":"/tmp/agyprobe/ws/README.md"}));
+
+        let launch_events = of(LAUNCH);
+        assert_eq!(launch_events.len(), 2, "{launch_events:#?}");
+        for event in &launch_events {
+            assert_eq!(title(event).as_deref(), Some("agent"), "{event:?}");
+        }
+        let AcpEvent::ToolCall { raw_input, .. } = launch_events[0] else {
+            panic!("opening: {:?}", launch_events[0]);
+        };
+        let input: serde_json::Value = serde_json::from_str(raw_input.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            input,
+            serde_json::json!({"description":"File Researcher","prompt":"List the files","subagent_type":"research","model":"flash"})
+        );
+        // Marked from its opening frame (so it takes only the calls that name
+        // it), the child named once the launch is on disk.
+        assert_eq!(
+            event_meta(launch_events[0]).expect("the opening frame marks the launch")
+                ["antigravitySubagent"],
+            serde_json::json!({})
+        );
+        assert_eq!(
+            event_meta(launch_events[1]).expect("the completion names the child")
+                ["antigravitySubagent"]["childSessionId"],
+            CHILD
+        );
+
+        let child_events = of(&child_call);
+        assert_eq!(child_events.len(), 2, "{child_events:#?}");
+        for event in &child_events {
+            assert_eq!(
+                event_meta(event).expect("a child's frame names its launch")["codeg.parentToolCallId"],
+                LAUNCH,
+                "{event:?}"
+            );
+        }
+        let AcpEvent::ToolCallUpdate { raw_output, .. } = child_events[1] else {
+            panic!("completion: {:?}", child_events[1]);
+        };
+        let output: serde_json::Value =
+            serde_json::from_str(raw_output.as_deref().unwrap()).unwrap();
+        assert_eq!(output["output"], "README.md\nmain.py\n");
+        assert_eq!(output["exit_code"], 0);
+    }
+
+    #[test]
+    fn antigravity_native_titles_only_replace_the_run_sentence() {
+        let title = |name: Option<&str>, title: &str| {
+            antigravity_native_tool_title(AgentType::Antigravity, name, Some(title))
+        };
+        assert_eq!(title(Some("update_steps"), "Run update_steps").as_deref(), Some("update_steps"));
+        assert_eq!(title(None, "Run send_message").as_deref(), Some("send_message"));
+        assert_eq!(title(Some("invoke_subagent"), "Run invoke_subagent").as_deref(), Some("agent"));
+        assert_eq!(title(Some("run_command"), "ls -la"), None, "agy's own title stays");
+        assert_eq!(title(None, "Run the tests now"), None, "a sentence is not a name");
+        assert_eq!(
+            antigravity_native_tool_title(AgentType::Gemini, Some("update_steps"), Some("Run update_steps")),
+            None
+        );
+        assert_eq!(
+            antigravity_child_conversation(AgentType::Antigravity, "d7ec694e-3ab4-4496-865b-a202a88d0eac:call_1"),
+            Some("d7ec694e-3ab4-4496-865b-a202a88d0eac")
+        );
+        assert_eq!(antigravity_child_conversation(AgentType::Antigravity, "call_1"), None);
+        assert_eq!(antigravity_child_conversation(AgentType::Antigravity, "a:b"), None);
+        assert_eq!(
+            antigravity_child_conversation(
+                AgentType::Antigravity,
+                "abcdefghijabcdefghijabcdefghijabcdef:call_1"
+            ),
+            None,
+            "a 36-character prefix that is not a UUID"
+        );
+    }
 
     async fn opencode_emit_all(
         frames: &[serde_json::Value],

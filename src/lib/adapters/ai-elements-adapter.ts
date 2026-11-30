@@ -28,7 +28,7 @@ import {
   extractPlanMarkdown,
   isPlanLikeToolName,
   isPlanModeToolName,
-  parseTodosFromJson,
+  planEntriesForToolCall,
   // plan-parse's separator-stripping form, distinct from the underscore-
   // preserving `normalizeToolName` imported above from tool-call-normalization.
   normalizeToolName as normalizePlanToolName,
@@ -2511,7 +2511,7 @@ export function adaptMessageTurn(
       // falls through to the normal tool-call path below.
       const planEntries =
         !isStreaming && isPlanLikeToolName(block.tool_name)
-          ? parseTodosFromJson(block.input_preview ?? "")
+          ? planEntriesForToolCall(block.tool_name, block.input_preview)
           : []
       if (planEntries.length > 0) {
         // Consume the paired tool_result so its "Todos modified" text does not

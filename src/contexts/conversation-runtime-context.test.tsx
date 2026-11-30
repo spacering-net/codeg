@@ -2331,6 +2331,95 @@ describe("buildStreamingTurnsFromLiveMessage — Kimi TodoList suppression", () 
  * folds that title into the input as `description` so the Agent card shows a
  * real title instead of the "starting…" placeholder.
  */
+describe("buildStreamingTurnsFromLiveMessage — Antigravity update_steps", () => {
+  // agy 1.5.20 sends no ACP `plan` for its checklist; the backend renames the
+  // "Run update_steps" title to the bare tool name.
+  function stepsCall(
+    id: string,
+    title: string,
+    steps: Array<{ title: string; status: string }>
+  ): LiveContentBlock {
+    return {
+      type: "tool_call",
+      info: {
+        tool_call_id: id,
+        title,
+        kind: "other",
+        status: "completed",
+        content: null,
+        raw_input: JSON.stringify({ steps }),
+        raw_output_chunks: [],
+        raw_output_total_bytes: 0,
+        locations: null,
+        meta: null,
+        images: [],
+      },
+    }
+  }
+
+  function buildBlocks(content: LiveContentBlock[]): ContentBlock[] {
+    return buildStreamingTurnsFromLiveMessage(1, {
+      id: "lm-agy",
+      role: "assistant",
+      startedAt: 0,
+      content,
+    }).turns.flatMap((t) => t.blocks)
+  }
+
+  it("renders each write as a plan in place of the tool row", () => {
+    const blocks = buildBlocks([
+      stepsCall("s1", "update_steps", [
+        { title: "Investigate", status: "in_progress" },
+        { title: "Summarize", status: "pending" },
+      ]),
+      stepsCall("s2", "update_steps", [
+        { title: "Investigate", status: "done" },
+        { title: "Summarize", status: "done" },
+      ]),
+    ])
+    expect(blocks.map((b) => b.type)).toEqual(["plan", "plan"])
+    const last = blocks[1]
+    if (last.type !== "plan") throw new Error("expected plan")
+    expect(last.entries.map((e) => e.status)).toEqual([
+      "completed",
+      "completed",
+    ])
+  })
+
+  it("keeps the parent's calls made while a launch runs on the main timeline", () => {
+    const launch: LiveContentBlock = {
+      type: "tool_call",
+      info: {
+        tool_call_id: "launch",
+        title: "agent",
+        kind: "other",
+        status: "in_progress",
+        content: null,
+        raw_input: JSON.stringify({ subagent_type: "research", prompt: "p" }),
+        raw_output_chunks: [],
+        raw_output_total_bytes: 0,
+        locations: null,
+        meta: { antigravitySubagent: {} },
+        images: [],
+      },
+    }
+    const blocks = buildBlocks([
+      launch,
+      stepsCall("s1", "update_steps", [{ title: "A", status: "pending" }]),
+    ])
+    // The checklist is not swallowed into the Agent card.
+    expect(blocks.some((b) => b.type === "plan")).toBe(true)
+  })
+
+  it("leaves an unrelated call with a steps argument alone", () => {
+    const blocks = buildBlocks([
+      stepsCall("s1", "Run some_tool", [{ title: "A", status: "pending" }]),
+    ])
+    expect(blocks.some((b) => b.type === "plan")).toBe(false)
+    expect(blocks.some((b) => b.type === "tool_use")).toBe(true)
+  })
+})
+
 describe("buildStreamingTurnsFromLiveMessage — cursor task title folding", () => {
   function cursorTaskCall(
     rawInput: string | null,

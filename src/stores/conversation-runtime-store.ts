@@ -37,7 +37,10 @@ import {
 } from "@/lib/codex-command-action"
 import { COLLAB_AGENT_TOOL_NAME, mergeCollabOp } from "@/lib/collab-tool"
 import { collapseLiveCollabBlocks } from "@/lib/collab-collapse"
-import { kimiTodoWriteEntries } from "@/lib/plan-parse"
+import {
+  antigravityUpdateStepsEntries,
+  kimiTodoWriteEntries,
+} from "@/lib/plan-parse"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   BACKGROUND_TASK_MARKER,
@@ -1200,6 +1203,24 @@ function kimiTodosOf(info: ToolCallInfo): PlanEntryInfo[] | null {
   return entries
 }
 
+/**
+ * A call's Antigravity checklist (`antigravityUpdateStepsEntries`), by the
+ * call's info, cached for the same reason as `kimiTodosByInfo`.
+ */
+const antigravityStepsByInfo = new WeakMap<
+  ToolCallInfo,
+  PlanEntryInfo[] | null
+>()
+
+function antigravityStepsOf(info: ToolCallInfo): PlanEntryInfo[] | null {
+  let entries = antigravityStepsByInfo.get(info)
+  if (entries === undefined) {
+    entries = antigravityUpdateStepsEntries(info.title, info.raw_input)
+    antigravityStepsByInfo.set(info, entries)
+  }
+  return entries
+}
+
 export function buildStreamingTurnsFromLiveMessage(
   conversationId: number,
   liveMessage: LiveMessage
@@ -1282,8 +1303,17 @@ export function buildStreamingTurnsFromLiveMessage(
       if (toolName === "agent") {
         const isFinal =
           block.info.status === "completed" || block.info.status === "failed"
-        // Only capture children while the agent is still running
-        positionalAgentId = isFinal ? null : block.info.tool_call_id
+        // Only capture children while the agent is still running — and never
+        // for a Google Antigravity launch (marked with `antigravitySubagent`
+        // from its first frame): agy runs it alongside the rest of its batch,
+        // so the parent's own calls arrive while it runs, and the child's
+        // calls all name it (`codeg.parentToolCallId`) anyway.
+        const explicitChildrenOnly =
+          !!block.info.meta &&
+          typeof block.info.meta === "object" &&
+          "antigravitySubagent" in block.info.meta
+        positionalAgentId =
+          isFinal || explicitChildrenOnly ? null : block.info.tool_call_id
       } else {
         // Extract the parent tool-call id from ACP meta. Claude Code, CodeBuddy
         // and OpenCode all link a native sub-agent's child tool calls to the
@@ -1577,6 +1607,16 @@ export function buildStreamingTurnsFromLiveMessage(
           if (status === "completed" || status === "failed") {
             currentGroupHasCompletedTool = true
           }
+          break
+        }
+
+        // Google Antigravity's `update_steps` is a checklist write with no
+        // ACP `plan` update behind it: the call IS the plan, so it renders as
+        // one, in place — each write where it was made, as the history adapter
+        // shows the persisted calls.
+        const antigravitySteps = antigravityStepsOf(block.info)
+        if (antigravitySteps) {
+          currentBlocks.push({ type: "plan", entries: antigravitySteps })
           break
         }
 

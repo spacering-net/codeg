@@ -37,7 +37,7 @@ impl Row {
             let call = correlating_call(step);
             Some(BackgroundOutstandingTask {
                 task_id: task.id.clone(),
-                kind: if call.is_some_and(|c| c.name == "invoke_subagent") {
+                kind: if call.is_some_and(|c| c.name == INVOKE_SUBAGENT_TOOL_NAME) {
                     BackgroundTaskKind::Agent
                 } else {
                     BackgroundTaskKind::Shell
@@ -475,6 +475,7 @@ mod tests {
         Step {
             status: STEP_STATUS_DONE,
             system_message: Some(SystemMessage {
+                display: None,
                 kind: "task_notification".into(),
                 message: Some(TaskMessage {
                     id: format!("note-{id}"),
@@ -732,6 +733,7 @@ mod tests {
         failed.generic_tool = Some(GenericTool {
             result: Some(GenericResult {
                 render: Some(GenericRender {
+                    subject: None,
                     details: Some(GenericRenderDetails {
                         command: Some(CommandResult {
                             exit_code: Some(7),
