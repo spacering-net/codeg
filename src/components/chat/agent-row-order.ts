@@ -1,3 +1,4 @@
+import { acpReorderAgents } from "@/lib/api"
 import type { AgentType } from "@/lib/types"
 
 interface OrderedAgent {
@@ -49,4 +50,33 @@ export function mergeRowOrder(
   const nextEnabled = [...moved, ...enabled.filter((t) => !movedSet.has(t))]
   let i = 0
   return all.map((a) => (a.enabled ? nextEnabled[i++] : a.agent_type))
+}
+
+// Every agent row writes the one global order, so saves are queued app-wide,
+// one at a time and in drop order. The backend writes the order row by row, so
+// two saves in flight at once (two drops in quick succession, in this row or in
+// another selector) can interleave into a mix of both, or (over a remote
+// server) land out of order and store the EARLIER drop while the rows show the
+// later one. The queue swallows failures so one failed save can't block the
+// rest; each save still reports its own. Nor can one stalled save: the web
+// transport stops timing a call once its headers arrive, and the desktop
+// `invoke` has no timeout at all, so a save still running
+// `SAVE_QUEUE_STALL_MS` after it STARTED is given up on: the queue moves on,
+// and the save resolves `"stalled"` so its selector stops waiting on it.
+let agentOrderSaveQueue: Promise<unknown> = Promise.resolve()
+export const SAVE_QUEUE_STALL_MS = 15_000
+
+export function enqueueAgentOrderSave(
+  order: AgentType[]
+): Promise<"saved" | "stalled"> {
+  const run = agentOrderSaveQueue.then(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stalled = new Promise<"stalled">((resolve) => {
+      timer = setTimeout(() => resolve("stalled"), SAVE_QUEUE_STALL_MS)
+    })
+    const saved = acpReorderAgents(order).then(() => "saved" as const)
+    return Promise.race([saved, stalled]).finally(() => clearTimeout(timer))
+  })
+  agentOrderSaveQueue = run.catch(() => {})
+  return run
 }

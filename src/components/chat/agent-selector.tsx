@@ -14,7 +14,6 @@ import { Reorder, motion, motionValue, type MotionValue } from "motion/react"
 import { toast } from "sonner"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
-import { acpReorderAgents } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   acquireDragSelectionGuard,
@@ -23,7 +22,10 @@ import {
 import type { AgentType, AcpAgentInfo } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { AgentIcon } from "@/components/agent-icon"
-import { mergeRowOrder } from "@/components/chat/agent-row-order"
+import {
+  enqueueAgentOrderSave,
+  mergeRowOrder,
+} from "@/components/chat/agent-row-order"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import {
   Popover,
@@ -194,6 +196,27 @@ export function AgentSelector({
   const suppressClickRef = useRef(false)
   const guardHeldRef = useRef(false)
   const saveSeqRef = useRef(0)
+  // The row's order when the drag began. A drop that leaves it as it was saves
+  // nothing, even if the registry changed under the drag (Settings, another
+  // window): merging that unchanged row into the NEW registry would write the
+  // old relative order back over it.
+  const dragStartTypesRef = useRef<AgentType[] | null>(null)
+  // Motion's x-axis `Reorder` steps through `values` assuming they run left to
+  // right on screen. When the row runs right to left, the group is handed the
+  // row reversed, and its reorders are reversed back. Read off the row's own
+  // computed `direction`, not the app's: the canvas (React Flow) forces `ltr`
+  // on its subtree even in Arabic. Taken on pointerdown, a discrete event whose
+  // render lands before the first pointermove, so the drag's first swap
+  // already sees the right order.
+  const [isRtl, setIsRtl] = useState(false)
+  const isRtlRef = useRef(false)
+  const readRowDirection = useCallback(() => {
+    const frame = frameRef.current
+    if (!frame) return
+    const rtl = window.getComputedStyle(frame).direction === "rtl"
+    isRtlRef.current = rtl
+    setIsRtl(rtl)
+  }, [])
   const row = dragRow ?? visible
   // No dragging on a touch screen. A finger tap drifts past Motion's 3px drag
   // threshold far more often than a mouse click does, and the drag would then
@@ -230,21 +253,37 @@ export function AgentSelector({
     async (order: AgentType[]) => {
       const seq = ++saveSeqRef.current
       setSavedOrder(order)
+      // A later drop owns `savedOrder` now; leave it to that one.
+      const settle = () => {
+        if (saveSeqRef.current === seq) setSavedOrder(null)
+      }
+      let outcome: "saved" | "stalled" | "failed"
       try {
-        await acpReorderAgents(order)
-        // The backend's `acp-agents-updated` event reloads the list as well.
-        // Awaiting the reload here is what lets `savedOrder` go without a
-        // flash of the old order in between.
-        await refreshAgents()
+        // Queued behind every other save, from any selector (see the queue).
+        outcome = await enqueueAgentOrderSave(order)
       } catch (err) {
+        outcome = "failed"
         console.error("[AgentSelector] reorder agents failed:", err)
         toast.error(tSettings("toasts.saveAgentOrderFailed"), {
           description: toErrorMessage(err),
         })
-      } finally {
-        // A later drop owns `savedOrder` now; leave it to that one.
-        if (saveSeqRef.current === seq) setSavedOrder(null)
       }
+      if (outcome === "saved") {
+        // The backend's `acp-agents-updated` event reloads the list as well.
+        // Awaiting the reload here is what lets `savedOrder` go without a
+        // flash of the old order in between — and while it is pending,
+        // `savedOrder` IS the stored order, so showing it is never wrong.
+        await refreshAgents().catch(() => {})
+        settle()
+        return
+      }
+      // Failed or given up on: `savedOrder` may not be what is stored, so it
+      // goes now rather than after a reload that could itself hang. The
+      // reload still runs: the backend has no transaction and emits nothing
+      // on error, so part of the order may already be written, and the row
+      // has to show what actually is — as Settings → Agents does.
+      settle()
+      void refreshAgents().catch(() => {})
     },
     [refreshAgents, tSettings]
   )
@@ -257,15 +296,17 @@ export function AgentSelector({
         acquireDragSelectionGuard()
       }
       dragRowRef.current = visible
+      dragStartTypesRef.current = visible.map((a) => a.agent_type)
       setDragRow(visible)
       setDraggedType(agentType)
     },
     [visible]
   )
 
-  const handleReorder = useCallback((types: AgentType[]) => {
+  const handleReorder = useCallback((values: AgentType[]) => {
     const current = dragRowRef.current
     if (!current) return
+    const types = isRtlRef.current ? [...values].reverse() : values
     const byType = new Map(current.map((a) => [a.agent_type, a]))
     const next = types.flatMap((type) => {
       const agent = byType.get(type)
@@ -277,7 +318,9 @@ export function AgentSelector({
 
   const handleDragEnd = useCallback(() => {
     const dropped = dragRowRef.current
+    const startTypes = dragStartTypesRef.current
     dragRowRef.current = null
+    dragStartTypesRef.current = null
     setDragRow(null)
     setDraggedType(null)
     releaseGuard()
@@ -286,6 +329,13 @@ export function AgentSelector({
       suppressClickRef.current = false
     }, 0)
     if (!dropped) return
+    if (
+      startTypes &&
+      startTypes.length === dropped.length &&
+      startTypes.every((type, i) => type === dropped[i].agent_type)
+    ) {
+      return
+    }
     const order = mergeRowOrder(
       orderedAgents,
       dropped.map((a) => a.agent_type)
@@ -514,7 +564,11 @@ export function AgentSelector({
         as="div"
         ref={frameRef}
         axis="x"
-        values={row.map((agent) => agent.agent_type)}
+        values={
+          isRtl
+            ? row.map((agent) => agent.agent_type).reverse()
+            : row.map((agent) => agent.agent_type)
+        }
         onReorder={handleReorder}
         className="relative inline-flex max-w-full items-center overflow-hidden rounded-full bg-muted/50 p-0.5 border border-border/50"
       >
@@ -572,6 +626,7 @@ export function AgentSelector({
                 drag={canDrag ? "x" : false}
                 layout="position"
                 style={{ x: pillX(agent.agent_type) }}
+                onPointerDownCapture={canDrag ? readRowDirection : undefined}
                 onDragStart={() => handleDragStart(agent.agent_type)}
                 onDragEnd={handleDragEnd}
                 data-slot="agent-pill"
