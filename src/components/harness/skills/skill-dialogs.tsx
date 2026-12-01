@@ -38,6 +38,7 @@ import { agentSkillFacts } from "@/lib/skills/normalize"
 import type { SkillBackup, StoreSkill } from "@/lib/skills/types"
 import { Code } from "../discover/detail-sections"
 import { McpDialogFrame } from "../mcp/mcp-dialog-frame"
+import { GithubSkillImportDialogView } from "./github-skill-import-dialog"
 import { sharedReaders } from "./agent-view"
 import { FailureNote, FailureText, IssueList, SkillPath } from "./skill-bits"
 import { SkillEditorDialog } from "./skill-editor-dialog"
@@ -824,5 +825,13 @@ export function SkillsDialogs({
       )
     case "backupDelete":
       return <BackupDeleteDialogView key={dialog.id} dialog={dialog} />
+    case "githubImport":
+      return (
+        <GithubSkillImportDialogView
+          key={dialog.id}
+          dialog={dialog}
+          model={model}
+        />
+      )
   }
 }
