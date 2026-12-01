@@ -323,6 +323,26 @@ pub async fn update_status(
     Ok(())
 }
 
+/// Clear a conversation's bound external agent session after rolling back to
+/// before its very first user turn, so the next prompt starts a fresh session
+/// while keeping the same conversation row in the sidebar.
+pub async fn clear_session_for_rollback(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<(), DbError> {
+    let conv = conversation::Entity::find_by_id(conversation_id)
+        .one(conn)
+        .await?
+        .ok_or_else(|| DbError::Migration(format!("Conversation not found: {conversation_id}")))?;
+    let mut active: conversation::ActiveModel = conv.into();
+    active.external_id = Set(None);
+    active.message_count = Set(0);
+    active.status = Set(conversation::ConversationStatus::Completed);
+    active.updated_at = Set(Utc::now());
+    active.update(conn).await?;
+    Ok(())
+}
+
 /// Conditional status transition (CAS): write `new_status` only if the row's
 /// current `status` equals `expected`. Returns `true` when the row was
 /// updated. Used by the lifecycle subscriber on disconnect/error so a

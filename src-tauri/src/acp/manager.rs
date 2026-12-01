@@ -2288,6 +2288,99 @@ impl ConnectionManager {
                 None
             };
 
+        // Capture a pre-turn workspace snapshot (best-effort) right before
+        // sending the prompt so the user can later preview and rollback
+        // workspace file changes to the exact state before this message.
+        if delegation.is_none() {
+            if let Some(cid) = conversation_id_for_status {
+                let target_folder_id = match folder_id {
+                    Some(fid) => Some(fid),
+                    None => conversation_service::get_by_id(&db.conn, cid)
+                        .await
+                        .ok()
+                        .map(|c| c.folder_id),
+                };
+                let ws_path_opt = match launch_dir.as_deref() {
+                    Some(dir) if !dir.as_os_str().is_empty() => Some(dir.to_path_buf()),
+                    _ => match target_folder_id {
+                        Some(fid) => crate::db::service::folder_service::get_folder_by_id(
+                            &db.conn, fid,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|f| PathBuf::from(f.path)),
+                        None => None,
+                    },
+                };
+                if let (Some(fid), Some(ws_path)) = (target_folder_id, ws_path_opt) {
+                    if ws_path.is_dir() {
+                        let turn_index = match crate::commands::conversations::get_folder_conversation_with_text(
+                            &db.conn,
+                            cid,
+                            crate::parsers::codex::CodexText::Display,
+                        )
+                        .await
+                        {
+                            Ok((detail, _)) => detail
+                                .turns
+                                .iter()
+                                .filter(|t| matches!(t.role, crate::models::message::TurnRole::User))
+                                .count() as i32,
+                            Err(_) => {
+                                crate::db::service::workspace_checkpoint_service::list_by_conversation(
+                                    &db.conn, cid,
+                                )
+                                .await
+                                .map(|rows| rows.len() as i32)
+                                .unwrap_or(0)
+                            }
+                        };
+                        match crate::acp::checkpoint::capture_workspace_snapshot(fid, &ws_path).await
+                        {
+                            Ok(tree_hash) => {
+                                let preview = user_prompt_preview
+                                    .as_deref()
+                                    .map(crate::db::service::workspace_checkpoint_service::normalize_preview)
+                                    .unwrap_or_default();
+                                let client_msg_id =
+                                    user_message.as_ref().map(|(id, _)| id.clone());
+                                if let Err(err) =
+                                    crate::db::service::workspace_checkpoint_service::create(
+                                        &db.conn,
+                                        crate::db::service::workspace_checkpoint_service::NewWorkspaceCheckpoint {
+                                            conversation_id: cid,
+                                            folder_id: fid,
+                                            turn_index,
+                                            client_message_id: client_msg_id,
+                                            agent_message_id: None,
+                                            prompt_preview: preview,
+                                            workspace_path: ws_path.to_string_lossy().to_string(),
+                                            tree_hash,
+                                        },
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        conversation_id = cid,
+                                        error = %err,
+                                        "[checkpoint] failed to persist workspace checkpoint row"
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!(
+                                    conversation_id = cid,
+                                    error = %err,
+                                    "[checkpoint] skipped workspace snapshot before prompt"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // We hold `_prompt_guard` here, so call the lock-free inner helper —
         // re-entering `send_prompt` would try to acquire the same mutex and
         // deadlock. The helper reserves channel capacity FIRST and only then
@@ -2735,6 +2828,80 @@ impl ConnectionManager {
             state_arc.write().await.rewind_hold = None;
         }
         outcome
+    }
+
+    /// Standalone `_session/rewind` without sending a replacement prompt.
+    /// Acquires the connection's prompt lock, verifies no turn is in flight,
+    /// performs the rewind, and releases `rewind_hold` immediately afterwards.
+    pub async fn rewind_standalone(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        conversation_id: i32,
+        target: &crate::acp::rewind::RewindTarget,
+    ) -> Result<crate::acp::rewind::RewindOutcome, AcpError> {
+        let prompt_lock = self.clone_prompt_lock(conn_id).await?;
+        let _prompt_guard = prompt_lock.lock_owned().await;
+
+        let state_arc = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .state
+                .clone()
+        };
+
+        if state_arc.read().await.turn_in_flight {
+            return Err(AcpError::TurnInProgress);
+        }
+
+        let token = format!("rollback-{}", uuid::Uuid::new_v4());
+        let outcome = self
+            .rewind_locked(
+                db,
+                conn_id,
+                &state_arc,
+                Some(conversation_id),
+                target,
+                &token,
+            )
+            .await;
+        // Clear the hold immediately: standalone rollback is not followed by an
+        // inline replacement prompt.
+        state_arc.write().await.rewind_hold = None;
+        outcome
+    }
+
+    /// Whether the given live connection advertised native `_session/rewind`.
+    pub async fn connection_supports_rewind(&self, conn_id: &str) -> bool {
+        let state_arc = {
+            let connections = self.connections.lock().await;
+            connections.get(conn_id).map(|c| c.state.clone())
+        };
+        match state_arc {
+            Some(state) => state.read().await.rewind_supported,
+            None => false,
+        }
+    }
+
+    /// True if any live connection associated with `conversation_id` currently
+    /// has a turn in flight.
+    pub async fn conversation_has_turn_in_flight(&self, conversation_id: i32) -> bool {
+        let states: Vec<_> = {
+            let conns = self.connections.lock().await;
+            conns.values().map(|c| c.state.clone()).collect()
+        };
+        for state in states {
+            let s = state.read().await;
+            if (s.conversation_id == Some(conversation_id)
+                || s.selection_conversation_id == Some(conversation_id))
+                && s.turn_in_flight
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub async fn cancel(&self, db: &DatabaseConnection, conn_id: &str) -> Result<(), AcpError> {
@@ -3765,6 +3932,64 @@ impl ConnectionManager {
                 conversation_id,
                 disconnected
             );
+        }
+        disconnected
+    }
+
+    /// Disconnect every live connection bound to `conversation_id` (linked OR
+    /// selected) and wait for their child process trees to exit so on-disk
+    /// session stores (SQLite / JSONL) can be safely truncated by rollback.
+    pub async fn disconnect_conversation_and_wait(&self, conversation_id: i32) -> usize {
+        let candidates: Vec<(
+            String,
+            Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+        )> = {
+            let conns = self.connections.lock().await;
+            conns
+                .iter()
+                .map(|(id, conn)| (id.clone(), conn.state.clone()))
+                .collect()
+        };
+        let mut target_ids = Vec::new();
+        for (id, state) in candidates {
+            let s = state.read().await;
+            if s.conversation_id == Some(conversation_id)
+                || s.selection_conversation_id == Some(conversation_id)
+            {
+                target_ids.push(id);
+            }
+        }
+        if target_ids.is_empty() {
+            return 0;
+        }
+
+        let mut cmd_txs = Vec::with_capacity(target_ids.len());
+        let mut pid_cells = Vec::with_capacity(target_ids.len());
+        {
+            let mut connections = self.connections.lock().await;
+            for id in &target_ids {
+                if let Some(conn) = connections.remove(id) {
+                    crate::agent_turn_files::end_turn(id, false, std::time::SystemTime::now());
+                    self.park_draining(&conn).await;
+                    conn.handshake.cancel();
+                    pid_cells.push(conn.child_pid.clone());
+                    cmd_txs.push(conn.cmd_tx);
+                }
+            }
+        }
+
+        let disconnected = cmd_txs.len();
+        for cmd_tx in &cmd_txs {
+            let _ = cmd_tx.try_send(ConnectionCommand::Disconnect);
+        }
+        if !pid_cells.is_empty() {
+            tokio::time::sleep(DISCONNECT_ALL_GRACE).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                for cell in &pid_cells {
+                    let _ = kill_tree_and_wait(cell);
+                }
+            })
+            .await;
         }
         disconnected
     }

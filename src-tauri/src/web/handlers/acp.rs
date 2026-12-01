@@ -282,6 +282,35 @@ pub async fn acp_preflight(
     Ok(Json(result))
 }
 
+pub async fn conversation_rollback_preview(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<crate::acp::rollback::RollbackPreviewRequest>,
+) -> Result<Json<crate::acp::rollback::RollbackPreviewResponse>, AppCommandError> {
+    let result = crate::acp::rollback::preview_rollback_core(
+        &state.db,
+        &state.connection_manager,
+        params,
+    )
+    .await
+    .map_err(AppCommandError::task_execution_failed)?;
+    Ok(Json(result))
+}
+
+pub async fn conversation_rollback_execute(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<crate::acp::rollback::RollbackExecuteRequest>,
+) -> Result<Json<crate::acp::rollback::RollbackExecuteResponse>, AppCommandError> {
+    let result = crate::acp::rollback::execute_rollback_core(
+        &state.db,
+        &state.emitter,
+        &state.connection_manager,
+        params,
+    )
+    .await
+    .map_err(AppCommandError::task_execution_failed)?;
+    Ok(Json(result))
+}
+
 pub async fn acp_clear_binary_cache(
     Json(params): Json<AgentTypeParams>,
 ) -> Result<Json<()>, AppCommandError> {

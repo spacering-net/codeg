@@ -12980,6 +12980,77 @@ pub async fn acp_fork(
         .await
 }
 
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
+pub async fn conversation_rollback_preview(
+    conversation_id: i32,
+    folder_id: i32,
+    turn_id: String,
+    turn_index: usize,
+    agent_message_id: Option<String>,
+    client_message_id: Option<String>,
+    prompt_text: Option<String>,
+    connection_id: Option<String>,
+    db: State<'_, AppDatabase>,
+    manager: State<'_, ConnectionManager>,
+) -> Result<crate::acp::rollback::RollbackPreviewResponse, crate::app_error::AppCommandError> {
+    crate::acp::rollback::preview_rollback_core(
+        &db,
+        &manager,
+        crate::acp::rollback::RollbackPreviewRequest {
+            conversation_id,
+            folder_id,
+            turn_id,
+            turn_index,
+            agent_message_id,
+            client_message_id,
+            prompt_text: prompt_text.unwrap_or_default(),
+            connection_id,
+        },
+    )
+    .await
+    .map_err(crate::app_error::AppCommandError::task_execution_failed)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
+pub async fn conversation_rollback_execute(
+    conversation_id: i32,
+    folder_id: i32,
+    turn_id: String,
+    turn_index: usize,
+    agent_message_id: Option<String>,
+    client_message_id: Option<String>,
+    prompt_text: Option<String>,
+    connection_id: Option<String>,
+    mode: crate::acp::rollback::RollbackMode,
+    app: tauri::AppHandle,
+    db: State<'_, AppDatabase>,
+    manager: State<'_, ConnectionManager>,
+) -> Result<crate::acp::rollback::RollbackExecuteResponse, crate::app_error::AppCommandError> {
+    let emitter = crate::web::event_bridge::EventEmitter::from_app(&app);
+    crate::acp::rollback::execute_rollback_core(
+        &db,
+        &emitter,
+        &manager,
+        crate::acp::rollback::RollbackExecuteRequest {
+            conversation_id,
+            folder_id,
+            turn_id,
+            turn_index,
+            agent_message_id,
+            client_message_id,
+            prompt_text: prompt_text.unwrap_or_default(),
+            connection_id,
+            mode,
+        },
+    )
+    .await
+    .map_err(crate::app_error::AppCommandError::task_execution_failed)
+}
+
 /// Stop one AIR async task. `Ok(false)` = the adapter declined (unknown,
 /// already terminal, or a stop already in flight) — a real answer, not a
 /// failure.

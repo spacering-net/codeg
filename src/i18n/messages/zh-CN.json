@@ -3969,7 +3969,9 @@
         "jumpToPreviousUserMessage": "跳转到上一条用户消息",
         "showMore": "展开",
         "showLess": "收起",
-        "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认"
+        "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认",
+        "rollbackMessage": "回退到此消息之前",
+        "rollbackMessageBusy": "请等待当前回复结束后再回退"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小时",
@@ -4489,6 +4491,38 @@
       "proposedPlan": {
         "title": "计划提案",
         "planning": "规划中…"
+      },
+      "rollback": {
+        "title": "回退到此消息之前",
+        "description": "将对话上下文和/或工作区文件恢复到发送此消息前的快照状态。",
+        "targetMessage": "目标消息",
+        "loadingPreview": "正在检查快照与工作区变更...",
+        "modeBoth": "同时回退对话 + 工作区",
+        "modeBothDesc": "截断此消息及之后的对话历史，并将工作区文件还原到发送前的状态。",
+        "modeConversation": "仅回退对话",
+        "modeConversationDesc": "仅截断此消息及之后的对话上下文，保留当前工作区文件不动。",
+        "modeWorkspace": "仅回退工作区",
+        "modeWorkspaceDesc": "仅将工作区文件还原到发送前快照，保留完整对话记录。",
+        "affectedFilesTitle": "受影响的工作区文件（{count} 个）",
+        "truncatedHint": "仅展示前 200 个文件",
+        "noWorkspaceChanges": "工作区与该快照完全一致（无文件变更）。",
+        "fileRestore": "恢复",
+        "fileRevert": "还原",
+        "fileDelete": "删除",
+        "refillComposer": "回退后将原消息文本填回输入框（方便修改重发）",
+        "cancel": "取消",
+        "confirm": "确认回退",
+        "rollingBack": "正在回退...",
+        "busy": "请等待当前回复结束后再执行回退。",
+        "successBoth": "已回退对话上下文并还原工作区（变更 {count} 个文件）。",
+        "successConversation": "已回退对话上下文。",
+        "successWorkspace": "已还原工作区文件（变更 {count} 个文件）。",
+        "failed": "回退失败：{error}",
+        "reasonNoCheckpoint": "发送此消息前未记录工作区快照。",
+        "reasonUnsupportedAgent": "该智能体暂不支持回退中途轮次的对话上下文（仍可单独回退工作区，或回退第 1 条消息）。",
+        "reasonConnectionRequired": "请先连接该会话再执行对话回退。",
+        "reasonMissingCursor": "该消息尚未与智能体会话记录完成同步。",
+        "reasonNoSession": "当前对话尚未绑定底层智能体会话。"
       }
     },
     "diffPreview": {
