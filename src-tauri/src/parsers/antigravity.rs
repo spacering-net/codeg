@@ -31,9 +31,10 @@
 //! The CLI keeps no per-session `.meta`; its workspace comes from
 //! `conversation_summaries.workspace_uris` (the same column its own
 //! `session/list` reads). The legacy `.meta` sidecar still supplies `cwd` (and
-//! `mode_id` / `allowed_tool_calls`) for old sessions. Neither carries a title
-//! worth mirroring, so the title comes from the first user prompt like every
-//! other parser.
+//! `mode_id` / `allowed_tool_calls`) for old sessions. The title is the one the
+//! CLI generates and keeps in `conversation_summaries.title` — the same string
+//! it publishes live as `session_info_update.title` — and the first user
+//! prompt only until it has one (`read_summary_title`).
 //!
 //! WHY A HAND-WRITTEN PROTO SUBSET. The real `Step` has ~130 fields, almost all
 //! of them one arm of a `oneof step` over Google-internal `exa.cortex_pb`
@@ -1254,7 +1255,7 @@ impl AntigravityParser {
         &self,
         conversation_id: &str,
         db_path: &Path,
-        summary_cwds: Option<&HashMap<String, String>>,
+        summary_index: Option<&SummaryIndex>,
         depth: TrajectoryRead,
     ) -> SessionParse {
         let (steps, watermark) = read_trajectory(db_path, depth);
@@ -1280,8 +1281,8 @@ impl AntigravityParser {
             // shared `conversation_summaries.db` row still knows its folder.
             .or_else(|| trajectory_meta.as_ref().and_then(TrajectoryMetadata::cwd))
             .or_else(|| {
-                if let Some(map) = summary_cwds {
-                    map.get(conversation_id).cloned()
+                if let Some(index) = summary_index {
+                    index.cwds.get(conversation_id).cloned()
                 } else {
                     read_summary_cwd(&self.summary_db_path(), conversation_id)
                 }
@@ -1290,6 +1291,16 @@ impl AntigravityParser {
                 self.resolve_meta(conversation_id)
                     .and_then(|path| read_sidecar_cwd(&path))
             });
+        // The index the listing loaded is the configured tree's, and the
+        // listing reads no other CLI tree. A single session may have been
+        // resolved from the default tree (`fallback`), whose own summaries
+        // index is the one that names it.
+        parsed.agent_title = if let Some(index) = summary_index {
+            index.titles.get(conversation_id).cloned()
+        } else {
+            summary_db_beside(db_path)
+                .and_then(|summary_db| read_summary_title(&summary_db, conversation_id))
+        };
         parsed
     }
 
@@ -1299,7 +1310,10 @@ impl AntigravityParser {
             agent_type: AgentType::Antigravity,
             folder_name: parsed.cwd.as_deref().map(folder_name_from_path),
             folder_path: parsed.cwd.clone(),
-            title: parsed.first_user_text.clone(),
+            title: parsed
+                .agent_title
+                .clone()
+                .or_else(|| parsed.first_user_text.clone()),
             started_at: parsed.first_ts.unwrap_or_else(Utc::now),
             ended_at: parsed.last_ts,
             message_count: parsed.message_count,
@@ -1443,7 +1457,7 @@ impl AgentParser for AntigravityParser {
         let mut seen = HashSet::new();
         // 一次性读取 `conversation_summaries.db` 的工作区索引，避免列表扫描时
         // 为每个会话反复开关 SQLite 连接（N+1 I/O）。
-        let summary_cwds = load_summary_cwds(&self.summary_db_path());
+        let summary_index = load_summary_index(&self.summary_db_path());
 
         for dir in self.dirs() {
             let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1468,7 +1482,7 @@ impl AgentParser for AntigravityParser {
                 let parsed = self.build(
                     &conversation_id,
                     &path,
-                    Some(&summary_cwds),
+                    Some(&summary_index),
                     TrajectoryRead::Summary,
                 );
                 // A session whose DB is still the pre-created empty file (or
@@ -1925,13 +1939,30 @@ fn try_open_summary_db(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
     Some(conn)
 }
 
-/// 批量加载 `conversation_summaries.db` 中所有会话的首个工作区路径，供
-/// `list_conversations` 复用单次连接。
-fn load_summary_cwds(summary_db: &Path) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+/// What `list_conversations` reads from `conversation_summaries.db` up front,
+/// over one connection, instead of opening it once per session.
+#[derive(Default)]
+struct SummaryIndex {
+    /// Each session's primary workspace folder.
+    cwds: HashMap<String, String>,
+    /// Each session's own title ([`read_summary_title`]).
+    titles: HashMap<String, String>,
+}
+
+/// 批量加载 `conversation_summaries.db` 中所有会话的首个工作区路径和标题，供
+/// `list_conversations` 复用单次连接。两列分开查询：一列读不到不影响另一列。
+fn load_summary_index(summary_db: &Path) -> SummaryIndex {
     let Some(conn) = open_summary_db(summary_db) else {
-        return map;
+        return SummaryIndex::default();
     };
+    SummaryIndex {
+        cwds: load_summary_cwds(&conn),
+        titles: load_summary_titles(&conn),
+    }
+}
+
+fn load_summary_cwds(conn: &Connection) -> HashMap<String, String> {
+    let mut map = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE workspace_uris != ''",
     ) else {
@@ -1966,6 +1997,56 @@ fn read_summary_cwd(summary_db: &Path, conversation_id: &str) -> Option<String> 
     parse_primary_workspace_uri(&raw)
 }
 
+fn load_summary_titles(conn: &Connection) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(mut stmt) =
+        conn.prepare("SELECT conversation_id, title FROM conversation_summaries WHERE title != ''")
+    else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return map;
+    };
+    for (id, raw) in rows.flatten() {
+        if let Some(title) = summary_title(&raw) {
+            map.insert(id, title);
+        }
+    }
+    map
+}
+
+/// The title the CLI gave the session, from `conversation_summaries.title`:
+/// the short name agy generates from the conversation (empty until it has
+/// one). agy publishes the same string live as `session_info_update.title`,
+/// which codeg writes to the row at once, so the history parser has to read
+/// it too: titling the session by its first prompt instead had every detail
+/// fetch write that prompt back over the generated name (issue #1375).
+fn read_summary_title(summary_db: &Path, conversation_id: &str) -> Option<String> {
+    let conn = open_summary_db(summary_db)?;
+    let raw: String = conn
+        .query_row(
+            "SELECT title FROM conversation_summaries WHERE conversation_id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    summary_title(&raw)
+}
+
+/// `<cli>/conversation_summaries.db` beside the `<cli>/conversations/<id>.db`
+/// transcript at `db_path`.
+fn summary_db_beside(db_path: &Path) -> Option<PathBuf> {
+    Some(db_path.parent()?.parent()?.join(SUMMARY_DB_NAME))
+}
+
+/// A stored title as codeg shows it: normalized the way the wire copy is
+/// (`acp::session_title::wire_title`), so the two producers write one string.
+fn summary_title(raw: &str) -> Option<String> {
+    crate::acp::session_title::native_title_from_session_info(Some(raw))
+}
+
 fn parse_primary_workspace_uri(raw: &str) -> Option<String> {
     let uris: Vec<String> = serde_json::from_str(raw).ok()?;
     uris.into_iter().find_map(|uri| file_uri_to_path(&uri))
@@ -1993,8 +2074,11 @@ struct SessionParse {
     watermark: Option<u64>,
     turns: Vec<MessageTurn>,
     cwd: Option<String>,
-    /// First user prompt, already truncated for use as the title.
+    /// First user prompt, already truncated for use as the title when the CLI
+    /// has not named the session ([`Self::agent_title`]).
     first_user_text: Option<String>,
+    /// The CLI's own title for the session (`conversation_summaries.title`).
+    agent_title: Option<String>,
     /// Latest `metadata.model_info` name.
     model: Option<String>,
     /// The latest single step's input side (`input + cache_read`) — the
@@ -4398,6 +4482,132 @@ mod tests {
         assert_eq!(
             detail.summary.folder_path.as_deref(),
             Some(expected_path.as_str())
+        );
+    }
+
+    /// A CLI tree under `root` (`<root>/antigravity-cli`) holding one session
+    /// per `(id, title, first prompt)`, its title stored as agy stores it in
+    /// `conversation_summaries.db` (empty until agy names the session).
+    /// Returns the tree's `conversations/` directory.
+    fn write_titled_cli_sessions(root: &Path, sessions: &[(&str, &str, &str)]) -> PathBuf {
+        let cli_dir = root.join("antigravity-cli");
+        let conv_dir = cli_dir.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+
+        let conn = Connection::open(cli_dir.join(SUMMARY_DB_NAME)).unwrap();
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, \
+             title TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', \
+             workspace_uris TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (id, title, prompt) in sessions {
+            conn.execute(
+                "INSERT INTO conversation_summaries \
+                 (conversation_id, title, preview, workspace_uris) VALUES (?1, ?2, ?3, '[]')",
+                rusqlite::params![id, title, prompt],
+            )
+            .unwrap();
+            let steps = Connection::open(conv_dir.join(format!("{id}.db"))).unwrap();
+            steps
+                .execute(
+                    "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                    [],
+                )
+                .unwrap();
+            let user_step = Step {
+                user_input: Some(UserInput {
+                    query: (*prompt).into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            steps
+                .execute(
+                    "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                    [user_step.encode_to_vec()],
+                )
+                .unwrap();
+        }
+        conv_dir
+    }
+
+    /// agy names a session itself and publishes that name live, which codeg
+    /// writes to the row; the history parser must read the same name, or each
+    /// detail fetch writes the first prompt back over it (issue #1375). A
+    /// session agy has not named yet keeps its first prompt.
+    #[test]
+    fn titles_a_cli_session_by_the_title_agy_generated() {
+        let root = tempfile::tempdir().unwrap();
+        let published = "  多子智能体文件夹快速查看  ";
+        let conv_dir = write_titled_cli_sessions(
+            root.path(),
+            &[
+                ("named", published, "多个子智能体快速看下文件夹"),
+                ("unnamed", "", "hello from agy acp"),
+            ],
+        );
+
+        // The title the live path writes for agy's publish.
+        let live = crate::acp::session_title::wire_title(AgentType::Antigravity, Some(published));
+        assert_eq!(live.as_deref(), Some("多子智能体文件夹快速查看"));
+
+        let parser = AntigravityParser::with_base_dir(conv_dir);
+        let listed = parser.list_conversations().unwrap();
+        let listed_title = |id: &str| {
+            listed
+                .iter()
+                .find(|c| c.id == id)
+                .and_then(|c| c.title.clone())
+        };
+        assert_eq!(listed_title("named"), live);
+        assert_eq!(
+            listed_title("unnamed").as_deref(),
+            Some("hello from agy acp")
+        );
+
+        assert_eq!(
+            parser.get_conversation("named").unwrap().summary.title,
+            live
+        );
+        assert_eq!(
+            parser
+                .get_conversation("unnamed")
+                .unwrap()
+                .summary
+                .title
+                .as_deref(),
+            Some("hello from agy acp")
+        );
+    }
+
+    /// A session opened from the CLI's default tree (`fallback`, when
+    /// `GEMINI_HOME` points elsewhere) is named by THAT tree's summaries
+    /// index, not the configured one's, which does not know it.
+    #[test]
+    fn a_session_read_from_the_default_tree_takes_that_trees_title() {
+        let configured = tempfile::tempdir().unwrap();
+        let default_home = tempfile::tempdir().unwrap();
+        let base_dir = write_titled_cli_sessions(configured.path(), &[]);
+        let fallback = write_titled_cli_sessions(
+            default_home.path(),
+            &[("elsewhere", "Generated Name", "the first prompt")],
+        );
+
+        let parser = AntigravityParser {
+            base_dir,
+            legacy_dir: None,
+            fallback: Some(fallback),
+        };
+        assert_eq!(
+            parser
+                .get_conversation("elsewhere")
+                .unwrap()
+                .summary
+                .title
+                .as_deref(),
+            Some("Generated Name")
         );
     }
 
