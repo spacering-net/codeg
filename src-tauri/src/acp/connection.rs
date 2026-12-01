@@ -8814,19 +8814,71 @@ fn delegate_target_args(disabled_wire_slugs: &[String]) -> (Vec<String>, Vec<Str
     (custom_slugs, disabled_builtins)
 }
 
+/// Common user/system executable directories that GUI apps, systemd units, and
+/// non-login shells frequently omit from `PATH` (e.g. `uv` / `uvx` installed to
+/// `~/.local/bin`, `cargo` binaries in `~/.cargo/bin`, `bunx` in `~/.bun/bin`).
+fn extra_mcp_command_search_dirs() -> Vec<PathBuf> {
+    let mut dirs_to_search = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let candidates = [
+            home.join(".local").join("bin"),
+            home.join(".cargo").join("bin"),
+            home.join(".bun").join("bin"),
+            home.join(".deno").join("bin"),
+            home.join(".volta").join("bin"),
+            home.join(".mise").join("shims"),
+            home.join(".local").join("share").join("mise").join("shims"),
+            home.join(".asdf").join("shims"),
+            home.join(".npm-global").join("bin"),
+            home.join(".codeg").join("npm-global").join("bin"),
+        ];
+        dirs_to_search.extend(candidates.into_iter().filter(|d| d.is_dir()));
+    }
+    #[cfg(unix)]
+    {
+        for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let dir = PathBuf::from(sys_dir);
+            if dir.is_dir() {
+                dirs_to_search.push(dir);
+            }
+        }
+    }
+    dirs_to_search
+}
+
+fn resolve_mcp_command_in_dirs(command: &str, extra_dirs: &[PathBuf]) -> Option<PathBuf> {
+    if extra_dirs.is_empty() {
+        return None;
+    }
+    let joined = std::env::join_paths(extra_dirs).ok()?;
+    which::which_in(command, Some(joined), Path::new(".")).ok()
+}
+
 /// Resolve an MCP server `command` to an absolute path.
 ///
 /// The ACP spec requires `McpServerStdio.command` to be an absolute path.
-/// Users typically configure bare names like `npx` / `node` / `bunx`; if we
-/// forwarded those verbatim, agents would fail to spawn the server. We try
-/// `which` first, fall back to the platform-normalized form (which adds
-/// `.exe`/`.cmd` on Windows), and finally to the raw input as last resort.
+/// Users typically configure bare names like `npx` / `uvx` / `bunx`; if we
+/// forwarded those verbatim, agents would fail to spawn the server — especially
+/// under GUI launches or non-login server processes whose `PATH` omits
+/// `~/.local/bin` or `~/.cargo/bin`. We try `PATH` first, then common user bin
+/// directories (and Codeg's managed `uv` cache for `uv`/`uvx`), then the
+/// platform-normalized form as last resort.
 fn resolve_mcp_command(command: &str) -> PathBuf {
     let path = Path::new(command);
     if path.is_absolute() {
         return path.to_path_buf();
     }
     if let Ok(found) = which::which(command) {
+        return found;
+    }
+    if let Some(found) = resolve_mcp_command_in_dirs(command, &extra_mcp_command_search_dirs()) {
+        return found;
+    }
+    let cached_uv = match command {
+        "uv" | "uvx" => crate::acp::binary_cache::find_cached_uv_tool(command),
+        _ => None,
+    };
+    if let Some(found) = cached_uv {
         return found;
     }
     PathBuf::from(crate::process::normalized_program(command))
@@ -41128,6 +41180,45 @@ mod tests {
             ),
             other => panic!("expected Stdio variant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn resolve_mcp_command_in_dirs_finds_executable_outside_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_name = "codeg_test_mcp_tool";
+        #[cfg(windows)]
+        let file_path = {
+            let p = dir.path().join(format!("{bin_name}.cmd"));
+            std::fs::write(&p, "@echo off\r\n").expect("write dummy cmd");
+            p
+        };
+        #[cfg(not(windows))]
+        let file_path = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.path().join(bin_name);
+            std::fs::write(&p, "#!/bin/sh\n").expect("write dummy script");
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod dummy script");
+            p
+        };
+
+        let resolved = resolve_mcp_command_in_dirs(bin_name, &[dir.path().to_path_buf()])
+            .expect("should resolve executable inside extra dir");
+        assert!(
+            resolved.is_absolute(),
+            "expected absolute path, got {}",
+            resolved.display()
+        );
+        assert_eq!(
+            resolved.canonicalize().expect("canonicalize resolved"),
+            file_path.canonicalize().expect("canonicalize expected")
+        );
+
+        assert!(resolve_mcp_command_in_dirs(bin_name, &[]).is_none());
+        assert!(
+            resolve_mcp_command_in_dirs("codeg_missing_mcp_tool", &[dir.path().to_path_buf()])
+                .is_none()
+        );
     }
 
     #[test]
