@@ -37,3 +37,4 @@ pub use super::work_task_event::Entity as WorkTaskEvent;
 pub use super::work_task_settings::Entity as WorkTaskSettings;
 pub use super::work_task_source_key::Entity as WorkTaskSourceKey;
 pub use super::work_task_template::Entity as WorkTaskTemplate;
+pub use super::workspace_checkpoint::Entity as WorkspaceCheckpoint;

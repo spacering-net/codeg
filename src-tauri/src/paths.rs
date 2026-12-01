@@ -23,6 +23,7 @@ const TURN_TIMINGS_DIR_NAME: &str = "turn-timings";
 const ACP_TRANSCRIPTS_DIR_NAME: &str = "acp-transcripts";
 const BACKGROUNDS_DIR_NAME: &str = "backgrounds";
 const TEXT_GENERATION_DIR_NAME: &str = "text-generation";
+const CHECKPOINTS_DIR_NAME: &str = "checkpoints";
 
 /// `$CODEG_HOME` if set (and non-empty), else `~/.codeg/`.
 ///
@@ -222,6 +223,25 @@ pub fn codeg_text_generation_root() -> PathBuf {
     dirs::home_dir()
         .map(|h| h.join(CODEG_DIR_NAME).join(TEXT_GENERATION_DIR_NAME))
         .unwrap_or_else(|| PathBuf::from(CODEG_DIR_NAME).join(TEXT_GENERATION_DIR_NAME))
+}
+
+/// Root directory for shadow Git repositories that store per-turn workspace
+/// checkpoints for conversation + workspace rollback.
+///
+/// Resolution mirrors [`codeg_text_generation_root`]:
+/// 1. `$CODEG_HOME/checkpoints`
+/// 2. `$CODEG_DATA_DIR/checkpoints`
+/// 3. `~/.codeg/checkpoints`
+pub fn codeg_checkpoints_root() -> PathBuf {
+    if let Some(custom) = std::env::var_os("CODEG_HOME").filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom).join(CHECKPOINTS_DIR_NAME);
+    }
+    if let Some(data) = std::env::var_os("CODEG_DATA_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(data).join(CHECKPOINTS_DIR_NAME);
+    }
+    dirs::home_dir()
+        .map(|h| h.join(CODEG_DIR_NAME).join(CHECKPOINTS_DIR_NAME))
+        .unwrap_or_else(|| PathBuf::from(CODEG_DIR_NAME).join(CHECKPOINTS_DIR_NAME))
 }
 
 /// The data directory the desktop app exports as `CODEG_DATA_DIR` at the top

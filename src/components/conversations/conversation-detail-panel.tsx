@@ -97,13 +97,19 @@ import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
 import {
   acpFork,
   acpStopAsyncTask,
+  conversationRollbackExecute,
   createChatConversation,
   createChatDir,
   createConversation,
   getFolderConversation,
   openSettingsWindow,
   type PromptRewindTarget,
+  type RollbackMode,
 } from "@/lib/api"
+import {
+  RollbackDialog,
+  type RollbackTargetInfo,
+} from "@/components/message/rollback-dialog"
 import { isWindowedDetail } from "@/lib/turn-window"
 import {
   flushRetryDelayMs,
@@ -1847,6 +1853,128 @@ const ConversationTabView = memo(function ConversationTabView({
     ]
   )
 
+  const tRollback = useTranslations("Folder.chat.rollback")
+  const [rollbackTarget, setRollbackTarget] =
+    useState<RollbackTargetInfo | null>(null)
+  const [rollbackExecuting, setRollbackExecuting] = useState(false)
+
+  const handleRollbackUserTurn = useCallback(
+    (target: RollbackTargetInfo) => {
+      if (connStatusRef.current === "prompting") {
+        notify({
+          level: "warning",
+          key: `rollback-busy:${tabId}`,
+          title: tRollback("busy"),
+        })
+        return
+      }
+      setRollbackTarget(target)
+    },
+    [tabId, tRollback]
+  )
+
+  const handleConfirmRollback = useCallback(
+    async ({
+      mode,
+      refillComposer,
+    }: {
+      mode: RollbackMode
+      refillComposer: boolean
+    }) => {
+      const realConvId = dbConvIdRef.current ?? dbConversationId
+      if (!rollbackTarget || realConvId == null || folderId == null) {
+        return
+      }
+      setRollbackExecuting(true)
+      const preSession = useConversationRuntimeStore
+        .getState()
+        .byConversationId.get(effectiveConversationId)
+      const staleLiveTurnIds = (preSession?.localTurns ?? []).map((x) => x.id)
+      try {
+        const res = await conversationRollbackExecute({
+          conversationId: realConvId,
+          folderId,
+          turnId: rollbackTarget.turnId,
+          turnIndex: rollbackTarget.turnIndex,
+          agentMessageId: rollbackTarget.agentMessageId,
+          clientMessageId: rollbackTarget.clientMessageId,
+          promptText: rollbackTarget.promptText,
+          connectionId: conn.connectionId,
+          mode,
+        })
+
+        if (res.conversationRolledBack) {
+          if (res.clearedSession) {
+            sessionIdRef.current = null
+            setExternalId(effectiveConversationId, null)
+          }
+          if (res.needsReconnect) {
+            await acpActions.disconnect(tabId)
+            const nextSessionId = res.clearedSession
+              ? undefined
+              : (sessionIdRef.current ?? externalId ?? undefined)
+            void acpActions.connect(
+              tabId,
+              selectedAgent,
+              workingDirForConnection ?? undefined,
+              nextSessionId,
+              realConvId
+            )
+          }
+          refreshConversations()
+          void refetchDetail(effectiveConversationId, {
+            preserveLive: false,
+            dropLiveTurnIds: staleLiveTurnIds,
+          })
+        }
+
+        if (refillComposer && rollbackTarget.promptText.trim()) {
+          setComposerInject({
+            text: rollbackTarget.promptText,
+            mode: "replace",
+          })
+        }
+
+        setRollbackTarget(null)
+
+        const totalFiles = res.restoredFiles + res.deletedFiles
+        const title =
+          res.conversationRolledBack && res.workspaceRolledBack
+            ? tRollback("successBoth", { count: totalFiles })
+            : res.conversationRolledBack
+              ? tRollback("successConversation")
+              : tRollback("successWorkspace", { count: totalFiles })
+        toast.success(title)
+      } catch (err) {
+        notify({
+          level: "error",
+          key: `rollback-failed:${tabId}`,
+          title: tRollback("failed", {
+            error: toErrorMessage(err),
+          }),
+        })
+      } finally {
+        setRollbackExecuting(false)
+      }
+    },
+    [
+      acpActions,
+      conn.connectionId,
+      dbConversationId,
+      effectiveConversationId,
+      externalId,
+      folderId,
+      refetchDetail,
+      refreshConversations,
+      rollbackTarget,
+      selectedAgent,
+      setExternalId,
+      tRollback,
+      tabId,
+      workingDirForConnection,
+    ]
+  )
+
   /** Stop one AIR async task. Returns the adapter's verdict so the row can
    *  release its button; `false` (the adapter declined) is reported, because
    *  nothing else would tell the user their click did nothing — a successful
@@ -2601,6 +2729,18 @@ const ConversationTabView = memo(function ConversationTabView({
               ? handleEditUserTurn
               : undefined
           }
+          // Note: Do NOT gate on `!conn.isViewer`. In Web mode (and multi-window
+          // desktop), refreshing the page re-attaches to the already-live backend
+          // connection as a co-controlling viewer (`isViewer: true`), which can
+          // still send prompts and roll back. Read-only viewers (`LiveTranscriptView`)
+          // simply omit `onRollbackUserTurn`.
+          onRollbackUserTurn={
+            hasPersistedConversation &&
+            dbConversationId != null &&
+            folderId != null
+              ? handleRollbackUserTurn
+              : undefined
+          }
         />
       </ActivityLiveProvider>
     </GoalControlProvider>
@@ -2964,6 +3104,18 @@ const ConversationTabView = memo(function ConversationTabView({
         submitting={feedback.submitting}
         agentName={getAgentLabel(selectedAgent)}
         channel={feedback.channel}
+      />
+      <RollbackDialog
+        open={rollbackTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRollbackTarget(null)
+        }}
+        conversationId={dbConversationId}
+        folderId={folderId}
+        connectionId={conn.connectionId}
+        target={rollbackTarget}
+        executing={rollbackExecuting}
+        onConfirm={handleConfirmRollback}
       />
       <AgentDiagnosticsDialog
         open={composerDiagnosticsOpen}
