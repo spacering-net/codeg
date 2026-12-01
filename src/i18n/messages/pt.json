@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "Excluir {name}?",
-        "description": "A memória e a conversa dele são excluídas junto. O assistente principal não pode ser excluído.",
+        "description": "A memória e a conversa dele são excluídas junto.",
+        "descriptionPrimary": "A memória e a conversa dele são excluídas junto, e também as configurações compartilhadas pelos assistentes. Na seção de assistentes fica apenas a linha que configura um assistente principal de novo.",
         "running": "{count, plural, one {# trabalho que ele delegou ainda está} other {# trabalhos que ele delegou ainda estão}} em andamento:",
         "handOver": "Passá-los ao assistente principal para acompanhar (recomendado)",
+        "stops": "O trabalho em andamento para com ele: não sobra assistente principal para assumi-lo.",
         "stop": "Pará-los",
         "messages": "{count, plural, one {# mensagem para ele ainda não foi respondida: ela volta para quem a enviou.} other {# mensagens para ele ainda não foram respondidas: elas voltam para quem as enviou.}}",
         "listJoiner": ", ",

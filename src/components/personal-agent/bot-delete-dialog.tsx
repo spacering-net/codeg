@@ -6,6 +6,10 @@
  * stopped), the messages it has not answered (they go back to their
  * senders) and its working directory (kept unless ticked) — its whole
  * path shown, wrapped.
+ *
+ * The primary is the one that goes last, once no other assistant is left:
+ * there is nobody to hand its work to, so it stops with it, and the dialog
+ * says so instead of offering the choice.
  */
 
 import { useEffect, useState } from "react"
@@ -96,7 +100,9 @@ export function BotDeleteDialog({
           <AlertDialogTitle>
             {t("title", { name: impact?.name ?? "" })}
           </AlertDialogTitle>
-          <AlertDialogDescription>{t("description")}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {t(impact?.primary ? "descriptionPrimary" : "description")}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {impact ? (
           // `min-w-0`: the dialog is a grid, whose items would otherwise
@@ -114,20 +120,30 @@ export function BotDeleteDialog({
                     </li>
                   ))}
                 </ul>
-                <RadioGroup
-                  value={handOver ? "hand" : "stop"}
-                  onValueChange={(v) => setHandOver(v === "hand")}
-                  className="gap-1.5"
-                >
-                  <Label className="flex items-center gap-2 font-normal">
-                    <RadioGroupItem value="hand" />
-                    {t("handOver")}
-                  </Label>
-                  <Label className="flex items-center gap-2 font-normal">
-                    <RadioGroupItem value="stop" />
-                    {t("stop")}
-                  </Label>
-                </RadioGroup>
+                {/* The primary has nobody to hand its work to: it stops. */}
+                {impact.primary ? (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-pa-delete-stops
+                  >
+                    {t("stops")}
+                  </p>
+                ) : (
+                  <RadioGroup
+                    value={handOver ? "hand" : "stop"}
+                    onValueChange={(v) => setHandOver(v === "hand")}
+                    className="gap-1.5"
+                  >
+                    <Label className="flex items-center gap-2 font-normal">
+                      <RadioGroupItem value="hand" />
+                      {t("handOver")}
+                    </Label>
+                    <Label className="flex items-center gap-2 font-normal">
+                      <RadioGroupItem value="stop" />
+                      {t("stop")}
+                    </Label>
+                  </RadioGroup>
+                )}
               </div>
             ) : null}
             {impact.unanswered_messages > 0 ? (

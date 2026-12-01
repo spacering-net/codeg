@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "Delete {name}?",
-        "description": "Its memory and conversation go with it. The primary assistant can't be deleted.",
+        "description": "Its memory and conversation go with it.",
+        "descriptionPrimary": "Its memory and conversation go with it, and the settings the assistants share. The assistants section keeps only the row that sets a primary up again.",
         "running": "{count, plural, one {# piece of work it handed out is} other {# pieces of work it handed out are}} still running:",
         "handOver": "Hand them to the primary assistant to follow (recommended)",
+        "stops": "Its running work stops with it: no primary is left to hand it to.",
         "stop": "Stop them",
         "messages": "{count, plural, one {# message to it has} other {# messages to it have}} not been answered: they go back to their senders.",
         "listJoiner": ", ",

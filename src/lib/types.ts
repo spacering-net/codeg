@@ -4198,10 +4198,13 @@ export interface BotMade {
   options_unavailable: { agent_type: AgentType; why: string } | null
 }
 
-/** What deleting a work assistant touches (4.14). */
+/** What deleting an assistant touches (4.14). */
 export interface BotImpact {
   bot_id: number
   name: string
+  /** The primary assistant: it goes only once it is the only one left, and
+   *  its work stops with it — nobody is there to hand it to. */
+  primary: boolean
   running: {
     dispatch_id: number
     title: string

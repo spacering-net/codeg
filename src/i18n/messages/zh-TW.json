@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "刪除 {name}？",
-        "description": "它的記憶和對話會一起刪除。主助手不能刪除。",
+        "description": "它的記憶和對話會一起刪除。",
+        "descriptionPrimary": "它的記憶和對話會一起刪除，助手共用的設定也一起刪除。助手分組裡只留一行「初始化主助手」。",
         "running": "它派出的 {count} 項工作還在執行：",
         "handOver": "交給主助手接著跟進（建議）",
+        "stops": "它派出的活跟著停下：沒有主助手可以接手。",
         "stop": "停下",
         "messages": "發給它的 {count} 則訊息還沒回覆：退回給發訊息的助手。",
         "listJoiner": "、",

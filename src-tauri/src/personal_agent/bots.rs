@@ -764,13 +764,37 @@ impl PersonalAgentEngine {
 
     // ── deleting one ────────────────────────────────────────────────────────
 
-    /// What deleting work assistant `id` touches (4.14).
-    pub async fn bot_impact(&self, id: i32) -> Result<BotImpact, String> {
+    /// The assistant `id` may be deleted: a worker, or the primary while no
+    /// other assistant is left. `Err` says which of the two it is not.
+    async fn deletable(&self, id: i32) -> Result<agent_entity::Model, String> {
         let row = svc::get_bot(&self.db.conn, id)
             .await
             .map_err(|e| e.to_string())?
-            .filter(|b| b.kind == BotKind::Worker)
-            .ok_or("only a work assistant can be deleted")?;
+            .ok_or("this assistant is not here")?;
+        if row.kind == BotKind::Worker {
+            return Ok(row);
+        }
+        // The primary's brain is every worker's, and the account's
+        // preferences live on its row: it goes only once it is alone, which
+        // is also what leaves the owner the empty state they may want.
+        let others = svc::list_bots(&self.db.conn)
+            .await
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter(|b| b.id != id)
+            .count();
+        if others > 0 {
+            return Err(
+                "the primary assistant goes last: delete the other assistants first".into(),
+            );
+        }
+        Ok(row)
+    }
+
+    /// What deleting assistant `id` touches (4.14).
+    pub async fn bot_impact(&self, id: i32) -> Result<BotImpact, String> {
+        let row = self.deletable(id).await?;
+        let primary = row.kind == BotKind::Primary;
         let running =
             svc::list_dispatches(&self.db.conn, id, super::dispatch::LIVE_STATES, None, 200)
                 .await
@@ -799,6 +823,7 @@ impl PersonalAgentEngine {
         Ok(BotImpact {
             bot_id: id,
             name: display_name(&row),
+            primary,
             running,
             unanswered_messages: unanswered,
             plans,
@@ -808,33 +833,40 @@ impl PersonalAgentEngine {
         })
     }
 
-    /// Delete work assistant `id` (4.14): its running work handed to the
-    /// primary to follow (or stopped), the messages it has not answered sent
-    /// back to their senders, its engine stopped; its directory kept unless
-    /// asked. With no primary yet (one converted on upgrade before it was
-    /// set up, which cannot have handed work out) there is nobody to hand
-    /// anything to: it is stopped. `worker` is its engine when one runs.
+    /// Delete assistant `id` (4.14): its running work handed to the primary to
+    /// follow (or stopped), the messages it has not answered sent back to
+    /// their senders, its engine stopped; its directory kept unless asked.
+    /// With no primary yet (one converted on upgrade before it was set up,
+    /// which cannot have handed work out) there is nobody to hand anything
+    /// to: it is stopped. `worker` is its engine when one runs.
+    ///
+    /// The primary goes only once no other assistant is left (`deletable`),
+    /// and it has nobody to hand anything to: its own work stops with it, and
+    /// the engine forgets the row so the next primary starts afresh.
     pub async fn delete_bot(
         &self,
         id: i32,
         opts: &BotDeleteOptions,
         worker: Option<Arc<PersonalAgentEngine>>,
     ) -> Result<(), String> {
-        let row = svc::get_bot(&self.db.conn, id)
-            .await
-            .map_err(|e| e.to_string())?
-            .filter(|b| b.kind == BotKind::Worker)
-            .ok_or("only a work assistant can be deleted")?;
+        let row = self.deletable(id).await?;
+        let going_primary = row.kind == BotKind::Primary;
         let primary = svc::primary_bot(&self.db.conn)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            // A primary on its way out has nobody to hand work to.
+            .filter(|p| p.id != id);
         let hand_to = primary.as_ref().filter(|_| opts.hand_over).map(|p| p.id);
         let name = display_name(&row);
-        // Its engine first: nothing new starts while it goes.
-        if let Some(h) = self.host_ref() {
-            h.retire(id).await;
-        } else if let Some(w) = worker.as_ref() {
-            w.shutdown().await;
+        // Its engine first: nothing new starts while it goes. The primary's
+        // is not retired — whoever is the primary next is served by it — only
+        // told to forget the row, at the end.
+        if !going_primary {
+            if let Some(h) = self.host_ref() {
+                h.retire(id).await;
+            } else if let Some(w) = worker.as_ref() {
+                w.shutdown().await;
+            }
         }
         let live = svc::list_dispatches(&self.db.conn, id, super::dispatch::LIVE_STATES, None, 500)
             .await
@@ -956,11 +988,18 @@ impl PersonalAgentEngine {
             };
             let _claim = workdir::WORKDIR_CLAIM.lock().await;
             let now = svc::get_bot(&self.db.conn, id).await.map_err(|e| e.to_string())?;
-            let deleted = svc::delete_worker(&self.db.conn, id)
-                .await
-                .map_err(|e| e.to_string())?;
+            let deleted = if going_primary {
+                svc::delete_primary(&self.db.conn, id).await
+            } else {
+                svc::delete_worker(&self.db.conn, id).await
+            }
+            .map_err(|e| e.to_string())?;
             if !deleted {
-                return Err("this assistant was deleted already".into());
+                return Err(if going_primary {
+                    "the primary assistant goes last: delete the other assistants first".into()
+                } else {
+                    "this assistant was deleted already".into()
+                });
             }
             let own_default = now
                 .as_ref()
@@ -984,6 +1023,11 @@ impl PersonalAgentEngine {
                     }
                 }
             }
+        }
+        if going_primary {
+            // Nothing is filed under a tombstone: the engine lets the row go,
+            // so whoever the owner sets up next starts a fresh session.
+            self.forget_primary().await;
         }
         self.emit_for(id, PersonalAgentChange::Agent);
         if let Some(p) = primary.as_ref() {

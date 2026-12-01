@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "{name} löschen?",
-        "description": "Sein Gedächtnis und seine Unterhaltung werden mitgelöscht. Der Hauptassistent kann nicht gelöscht werden.",
+        "description": "Sein Gedächtnis und seine Unterhaltung werden mitgelöscht.",
+        "descriptionPrimary": "Sein Gedächtnis und seine Unterhaltung werden mitgelöscht, ebenso die gemeinsam genutzten Einstellungen der Assistenten. Im Assistenten-Bereich bleibt nur die Zeile, die wieder einen Hauptassistenten einrichtet.",
         "running": "{count, plural, one {# von ihm vergebene Aufgabe läuft} other {# von ihm vergebene Aufgaben laufen}} noch:",
         "handOver": "An den Hauptassistenten übergeben, der sie weiterverfolgt (empfohlen)",
+        "stops": "Seine laufende Arbeit stoppt mit ihm: es bleibt kein Hauptassistent, an den sie übergeben werden könnte.",
         "stop": "Anhalten",
         "messages": "{count, plural, one {# Nachricht an ihn ist noch unbeantwortet: Sie geht an den Absender zurück.} other {# Nachrichten an ihn sind noch unbeantwortet: Sie gehen an ihre Absender zurück.}}",
         "listJoiner": ", ",

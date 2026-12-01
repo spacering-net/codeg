@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "删除 {name}？",
-        "description": "它的记忆和对话一起删掉。主助手不能删。",
+        "description": "它的记忆和对话一起删掉。",
+        "descriptionPrimary": "它的记忆和对话一起删掉，助手共用的设置也一起删掉。助手分组里只留一行「初始化主助手」。",
         "running": "它派出的 {count} 件活还在跑：",
         "handOver": "交给主助手接着跟（推荐）",
+        "stops": "它派出的活跟着停下：没有主助手可以接手。",
         "stop": "停下",
         "messages": "发给它的 {count} 条消息还没回：退回给发信的助手。",
         "listJoiner": "、",

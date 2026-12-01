@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "¿Eliminar {name}?",
-        "description": "Su memoria y su conversación se eliminan con él. El asistente principal no se puede eliminar.",
+        "description": "Su memoria y su conversación se eliminan con él.",
+        "descriptionPrimary": "Su memoria y su conversación se eliminan con él, y también los ajustes que comparten los asistentes. En la sección de asistentes solo queda la fila que vuelve a configurar un asistente principal.",
         "running": "{count, plural, one {# trabajo que encargó sigue} other {# trabajos que encargó siguen}} en curso:",
         "handOver": "Pasárselos al asistente principal para que les dé seguimiento (recomendado)",
+        "stops": "El trabajo que tenía en marcha se detiene con él: no queda ningún asistente principal al que pasarlo.",
         "stop": "Detenerlos",
         "messages": "{count, plural, one {# mensaje dirigido a él sigue sin respuesta: vuelve a su remitente.} other {# mensajes dirigidos a él siguen sin respuesta: vuelven a sus remitentes.}}",
         "listJoiner": ", ",

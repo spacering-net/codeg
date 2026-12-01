@@ -999,6 +999,26 @@ impl PersonalAgentEngine {
         st.connection_id.as_deref() == Some(conn_id) || st.dispatch_conns.contains_key(conn_id)
     }
 
+    /// The primary assistant's row was deleted (4.14): forget which row it
+    /// was, and end the session, so nothing is filed under a tombstone and
+    /// the next primary — one the owner sets up again — starts a fresh one.
+    ///
+    /// Not this engine's retirement: the engine goes on serving whoever is
+    /// the primary next.
+    pub(super) async fn forget_primary(&self) {
+        let _ = self.cancel_turn().await;
+        self.bot_cache.store(0, Ordering::SeqCst);
+        let conn = {
+            let mut st = self.state.lock().await;
+            let conn = st.connection_id.take();
+            st.connection_segment = None;
+            conn
+        };
+        if let Some(c) = conn {
+            let _ = self.manager.disconnect(&c).await;
+        }
+    }
+
     /// The engine is retired (its assistant deleted): stop the turn in
     /// flight and end its connection. Its dispatched work is the runtime's
     /// and goes on.

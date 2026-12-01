@@ -11757,9 +11757,11 @@
       },
       "delete": {
         "title": "Supprimer {name} ?",
-        "description": "Sa mémoire et sa conversation sont supprimées avec lui. L'assistant principal ne peut pas être supprimé.",
+        "description": "Sa mémoire et sa conversation sont supprimées avec lui.",
+        "descriptionPrimary": "Sa mémoire et sa conversation sont supprimées avec lui, ainsi que les réglages partagés par les assistants. La section des assistants ne garde que la ligne qui reconfigure un assistant principal.",
         "running": "{count, plural, one {# travail qu'il a confié est} other {# travaux qu'il a confiés sont}} toujours en cours :",
         "handOver": "Les confier à l'assistant principal pour qu'il en assure le suivi (recommandé)",
+        "stops": "Son travail en cours s'arrête avec lui : il ne reste aucun assistant principal à qui le confier.",
         "stop": "Les arrêter",
         "messages": "{count, plural, one {# message qui lui est adressé est resté sans réponse : il retourne à son expéditeur.} other {# messages qui lui sont adressés sont restés sans réponse : ils retournent à leurs expéditeurs.}}",
         "listJoiner": ", ",

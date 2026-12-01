@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -311,6 +312,65 @@ describe("the roster", () => {
       expect(usePersonalAgentUi.getState().viewBot).toBeNull()
     )
   })
+
+  it("offers to delete the primary only once it is the only one left", async () => {
+    const held = () => ({
+      add: vi.fn(),
+      remove: vi.fn(),
+      group: vi.fn(),
+      edit: vi.fn(),
+    })
+    const menuOf = async (id: number) => {
+      const row = await waitFor(() => {
+        const r = document.querySelector<HTMLElement>(
+          `[data-pa-roster-bot="${id}"]`
+        )
+        expect(r).toBeTruthy()
+        return r!
+      })
+      fireEvent.contextMenu(row)
+      return document.querySelector<HTMLElement>(
+        `[data-pa-roster-menu="${id}"]`
+      )
+    }
+
+    // Beside a work assistant: no delete on the primary's menu at all.
+    api.personalAgentBots.mockResolvedValue([
+      bot(1, "primary", "Nova"),
+      bot(9, "worker", "Reviewer"),
+    ])
+    const dialogs = held()
+    const first = wrap(
+      <PersonalAgentRoster
+        variant="sidebar"
+        readOnly={false}
+        dialogs={dialogs}
+      />
+    )
+    const withWorker = await menuOf(1)
+    expect(withWorker).toBeTruthy()
+    expect(within(withWorker!).queryByText("Delete…")).toBeNull()
+    first.unmount()
+
+    // Alone: it can go, and the confirmation is opened for it.
+    reloadRoster()
+    api.personalAgentBots.mockResolvedValue([bot(1, "primary", "Nova")])
+    wrap(
+      <PersonalAgentRoster
+        variant="sidebar"
+        readOnly={false}
+        dialogs={dialogs}
+      />
+    )
+    const alone = await menuOf(1)
+    const del = await waitFor(() => {
+      const item = within(alone!).getByText("Delete…")
+      expect(item).toBeTruthy()
+      return item
+    })
+    fireEvent.click(del)
+    expect(dialogs.remove).toHaveBeenCalledWith(1)
+  })
 })
 
 describe("the roster in the title capsule's popover", () => {
@@ -460,6 +520,7 @@ describe("deleting a work assistant", () => {
   const impact: BotImpact = {
     bot_id: 9,
     name: "Reviewer",
+    primary: false,
     running: [
       {
         dispatch_id: 4,
@@ -545,5 +606,63 @@ describe("deleting a work assistant", () => {
     await screen.findByText("Delete Reviewer?")
     const boxes = screen.getAllByRole("checkbox")
     expect(boxes.every((b) => b.hasAttribute("disabled"))).toBe(true)
+  })
+})
+
+describe("deleting the primary assistant", () => {
+  const impact: BotImpact = {
+    bot_id: 1,
+    name: "Nova",
+    primary: true,
+    running: [
+      {
+        dispatch_id: 4,
+        title: "Review #12",
+        mode: "session",
+        state: "running",
+      },
+    ],
+    unanswered_messages: 0,
+    plans: [],
+    plan_steps: [],
+    workdir: "/data/personal-agent",
+    workdir_custom: false,
+  }
+
+  it("says what goes with it and stops its work: there is no one to hand it to", async () => {
+    api.personalAgentBotImpact.mockResolvedValue(impact)
+    wrap(<BotDeleteDialog botId={1} onOpenChange={() => {}} />)
+    expect(await screen.findByText("Delete Nova?")).toBeTruthy()
+    expect(
+      screen.getByText(
+        /the assistants section keeps only the row that sets a primary up again/i
+      )
+    ).toBeTruthy()
+    expect(document.querySelector("[data-pa-delete-stops]")?.textContent).toBe(
+      "Its running work stops with it: no primary is left to hand it to."
+    )
+    // No hand-over choice: the options would name the one being deleted.
+    expect(screen.queryByRole("radio")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    await waitFor(() =>
+      expect(api.personalAgentBotDelete).toHaveBeenCalledWith(1, {
+        hand_over: true,
+        delete_workdir: false,
+      })
+    )
+  })
+
+  it("takes its working directory with it when asked", async () => {
+    api.personalAgentBotImpact.mockResolvedValue(impact)
+    wrap(<BotDeleteDialog botId={1} onOpenChange={() => {}} />)
+    await screen.findByText("Delete Nova?")
+    fireEvent.click(screen.getByRole("checkbox"))
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    await waitFor(() =>
+      expect(api.personalAgentBotDelete).toHaveBeenCalledWith(1, {
+        hand_over: true,
+        delete_workdir: true,
+      })
+    )
   })
 })

@@ -2065,7 +2065,8 @@ pub async fn personal_agent_bot_impact_core(
     engine(None).await?.bot_impact(bot_id).await.map_err(refused)
 }
 
-/// Delete a work assistant (4.14).
+/// Delete a work assistant, or the primary once it is the only one left
+/// (4.14).
 pub async fn personal_agent_bot_delete_core(
     bot_id: i32,
     options: crate::models::personal_agent_bots::BotDeleteOptions,

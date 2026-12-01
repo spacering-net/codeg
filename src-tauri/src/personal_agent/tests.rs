@@ -6853,8 +6853,59 @@ async fn deleting_a_work_assistant_hands_its_work_on_and_returns_its_messages() 
         .await
         .unwrap();
     assert!(!workdir::workdir_of_bot(tmp.path(), &other.bot).exists());
-    // The primary is never deleted.
-    assert!(engine.delete_bot(primary, &BotDeleteOptions::default(), None).await.is_err());
+    // The primary goes last: refused while an assistant is left beside it.
+    let third = engine.create_bot(BotSpec::named("Writer")).await.unwrap();
+    let refused = engine.delete_bot(primary, &BotDeleteOptions::default(), None).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(svc::primary_bot(&engine.db.conn).await.unwrap().is_some());
+    engine
+        .delete_bot(third.bot.id, &BotDeleteOptions::default(), None)
+        .await
+        .unwrap();
+    // Alone, it goes — and the row it kept is a tombstone, so the owner can
+    // set a primary up again from the empty state.
+    engine
+        .delete_bot(primary, &BotDeleteOptions::default(), None)
+        .await
+        .unwrap();
+    assert!(svc::primary_bot(&engine.db.conn).await.unwrap().is_none());
+    assert!(svc::get_bot_any(&engine.db.conn, primary).await.unwrap().unwrap().deleted_at.is_some());
+}
+
+/// An owner who wants no assistants at all takes the primary away once it is
+/// alone: the roster empties, and the next save sets a new primary up beside
+/// the tombstone — the partial unique index counts only live rows.
+#[tokio::test]
+async fn the_primary_goes_last_and_a_new_one_can_be_set_up_after_it() {
+    let (engine, tmp) = ready().await;
+    let primary = svc::primary_bot(&engine.db.conn).await.unwrap().unwrap();
+    let dir = workdir::workdir_of_bot(tmp.path(), &primary);
+    assert!(workdir::is_workdir(&dir));
+
+    let impact = engine.bot_impact(primary.id).await.unwrap();
+    assert!(impact.primary, "the impact says which one it is");
+    assert!(engine.delete_bot(primary.id, &BotDeleteOptions::default(), None).await.is_ok());
+
+    // Gone from the roster, its row kept as a tombstone.
+    assert!(svc::list_bots(&engine.db.conn).await.unwrap().is_empty());
+    let tomb = svc::get_bot_any(&engine.db.conn, primary.id).await.unwrap().unwrap();
+    assert!(tomb.deleted_at.is_some());
+    // Its directory is kept unless asked.
+    assert!(workdir::is_workdir(&dir));
+    // Nothing is filed under the tombstone: the engine forgot which row it was.
+    assert_eq!(engine.bot().await, 0);
+
+    // The next save inserts a fresh primary.
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain(AgentType::ClaudeCode)),
+            locale: Some("en".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("a new primary");
+    let fresh = svc::primary_bot(&engine.db.conn).await.unwrap().expect("set up again");
+    assert_ne!(fresh.id, primary.id);
 }
 
 /// A working directory is one assistant's: another's, one inside it or

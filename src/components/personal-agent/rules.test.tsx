@@ -211,6 +211,7 @@ describe("the weekly review's questions (2.11)", () => {
     api.personalAgentBotImpact.mockResolvedValue({
       bot_id: 9,
       name: "Docs",
+      primary: false,
       running: [],
       unanswered_messages: 0,
       plans: [],

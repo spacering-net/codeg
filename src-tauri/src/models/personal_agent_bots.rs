@@ -225,6 +225,10 @@ pub struct PickedOption {
 pub struct BotImpact {
     pub bot_id: i32,
     pub name: String,
+    /// The primary assistant: it is asked to be deleted, and goes only once
+    /// no other assistant is left. Its work stops with it — nobody is there
+    /// to hand it to.
+    pub primary: bool,
     /// Work it handed out that is still going.
     pub running: Vec<ImpactWork>,
     /// Messages to it not answered yet: they go back to their senders.

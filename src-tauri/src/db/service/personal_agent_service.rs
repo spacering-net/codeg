@@ -274,8 +274,7 @@ pub fn new_bot_uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Soft-delete a worker. The primary is never deleted. False when there was
-/// no such worker left.
+/// Soft-delete a worker. False when there was no such worker left.
 pub async fn delete_worker(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
     let now = Utc::now();
     let res = agent::Entity::update_many()
@@ -287,6 +286,45 @@ pub async fn delete_worker(conn: &DatabaseConnection, id: i32) -> Result<bool, D
         )
         .filter(agent::Column::Id.eq(id))
         .filter(agent::Column::Kind.eq(BotKind::Worker))
+        .filter(agent::Column::DeletedAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected == 1)
+}
+
+/// Soft-delete the primary assistant, when no live assistant is left beside
+/// it. False when there was no such primary left, or a worker still is.
+///
+/// The one row is otherwise kept for ever (the account's preferences live on
+/// it), so an owner who wants no assistants at all can take it away and be
+/// left with the empty state the first launch has: the roster's one row that
+/// sets a primary up again, and no assistant listed. The partial unique index
+/// `idx_personal_agent_one_primary` counts only undeleted rows, so the next
+/// save inserts a fresh primary beside this tombstone.
+///
+/// Refused while a worker is live: a worker's brain is the primary's, and
+/// `prefs` are the primary's row's — a worker left behind would have neither
+/// a brain to copy nor account settings to read.
+pub async fn delete_primary(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
+    let primary = get_bot(conn, id)
+        .await?
+        .filter(|b| b.kind == BotKind::Primary);
+    if primary.is_none() {
+        return Ok(false);
+    }
+    if !list_bots(conn).await?.iter().all(|b| b.id == id) {
+        return Ok(false);
+    }
+    let now = Utc::now();
+    let res = agent::Entity::update_many()
+        .col_expr(agent::Column::DeletedAt, Expr::value(now))
+        .col_expr(agent::Column::UpdatedAt, Expr::value(now))
+        .col_expr(
+            agent::Column::Revision,
+            Expr::col(agent::Column::Revision).add(1),
+        )
+        .filter(agent::Column::Id.eq(id))
+        .filter(agent::Column::Kind.eq(BotKind::Primary))
         .filter(agent::Column::DeletedAt.is_null())
         .exec(conn)
         .await?;

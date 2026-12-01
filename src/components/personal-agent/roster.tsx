@@ -29,8 +29,11 @@
  *   primary has no brain yet: its line says it can be talked to once the
  *   primary is set up.
  * - A row's context menu: its page, pin, move to a group, hide, mute,
- *   mark unread, notifications, copy, stop everything, delete. (Its name
- *   and face are changed on its page, or on the side panel's head.)
+ *   mark unread, notifications, copy, stop everything, delete. The primary's
+ *   has no pin, group or copy, and its delete comes last: only once it is the
+ *   only assistant left, so an owner who wants none at all is left with the
+ *   one row that sets a primary up again. (Its name and face are changed on
+ *   its page, or on the side panel's head.)
  * - Rows come and go by their height (the motion tokens), not at once.
  * - The popover: the primary's square tile on top, no dragging, no hover
  *   cards, the same filter, and [+ new] at its foot.
@@ -1036,6 +1039,10 @@ export function PersonalAgentRoster({
 
   const menu = (b: RosterEntry, trigger: ReactNode) => {
     const worker = b.kind === "worker"
+    // The primary goes last: an owner who wants no assistants at all may
+    // take it away once nothing else is left beside it (`deletable` in
+    // `bots.rs` refuses it any earlier, and the menu does not offer it).
+    const deletable = worker || list.length === 1
     const r = b.roster
     const notify = r?.notify ?? true
     return (
@@ -1133,7 +1140,7 @@ export function PersonalAgentRoster({
             <OctagonX aria-hidden />
             {tr("menu.stopAll")}
           </ContextMenuItem>
-          {worker ? (
+          {deletable ? (
             <ContextMenuItem
               disabled={readOnly}
               variant="destructive"
