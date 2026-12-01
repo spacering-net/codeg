@@ -732,6 +732,13 @@ struct AntigravityAskQuestions {
     items: Vec<AntigravityAskItem>,
 }
 
+/// The `CHECKPOINT` step (step type 23) a context compaction leaves: agy
+/// 1.5.20 stores one, `DONE`, when `/compact` summarized the conversation (the
+/// summary and the prompts it kept ride in fields this parser does not need).
+/// A failed summarization stores an `error_message` step instead.
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct CheckpointStep {}
+
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct ErrorMessageStep {
     #[prost(message, optional, tag = "3")]
@@ -881,6 +888,8 @@ struct Step {
     error_message: Option<ErrorMessageStep>,
     #[prost(message, optional, tag = "28")]
     run_command: Option<RunCommand>,
+    #[prost(message, optional, tag = "30")]
+    checkpoint: Option<CheckpointStep>,
     #[prost(message, optional, tag = "40")]
     read_url_content: Option<ReadUrlContent>,
     #[prost(message, optional, tag = "42")]
@@ -970,6 +979,11 @@ impl Step {
         (!sender.is_empty() && !body.trim().is_empty()).then_some((sender, body))
     }
 
+    /// Whether this step is a context compaction that went through.
+    fn compacted(&self) -> bool {
+        self.checkpoint.is_some() && self.status == STEP_STATUS_DONE
+    }
+
     fn exit_code(&self) -> Option<i64> {
         self.command_result()
             .and_then(|r| r.exit_code)
@@ -1056,24 +1070,7 @@ pub(crate) fn newest_round_failure(
     session_id: &str,
     since: DateTime<Utc>,
 ) -> Option<(usize, TurnFailure)> {
-    if !crate::parsers::is_safe_subagent_id(session_id) {
-        return None;
-    }
-    let fallback = default_trajectory_dir();
-    // Steps only: the failure needs no model, so skip `gen_metadata`.
-    let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
-    let (steps, _) = open_trajectory(&db_path)
-        .map(|conn| read_steps(&conn, &db_path))
-        .unwrap_or_default();
-    let prompt = steps.iter().rposition(|step| step.user_input.is_some())?;
-    let prompted_at = steps[prompt]
-        .metadata
-        .as_ref()
-        .and_then(|m| m.created_at.as_ref())
-        .and_then(Timestamp::to_utc)?;
-    if prompted_at < since {
-        return None;
-    }
+    let (steps, prompt) = newest_round(sessions_dir, session_id, since)?;
     let mut failure = None;
     for (position, step) in steps.iter().enumerate().skip(prompt + 1) {
         if let Some(found) = step.turn_failure() {
@@ -1086,6 +1083,78 @@ pub(crate) fn newest_round_failure(
         }
     }
     failure
+}
+
+/// The position of the context compaction the turn that just ended made, read
+/// off the trajectory of `session_id` (see [`newest_round_failure`] for
+/// `since`).
+///
+/// agy 1.5.20 runs `/compact` without a word on the ACP channel: the turn
+/// streams one `usage_update` (the summarization call's) and ends `end_turn`.
+/// The trajectory's `CHECKPOINT` step, on disk before the prompt response is
+/// sent, is the only sign it compacted.
+pub(crate) fn newest_round_compaction(
+    sessions_dir: &Path,
+    session_id: &str,
+    since: DateTime<Utc>,
+) -> Option<usize> {
+    let (steps, prompt) = newest_round(sessions_dir, session_id, since)?;
+    steps
+        .iter()
+        .enumerate()
+        .skip(prompt + 1)
+        .rev()
+        .find_map(|(position, step)| step.compacted().then_some(position))
+}
+
+/// The steps of `session_id`'s trajectory and the position of its newest
+/// prompt, provided that prompt was stored at or after `since` — i.e. it is
+/// the turn that just ended, not an earlier one.
+fn newest_round(
+    sessions_dir: &Path,
+    session_id: &str,
+    since: DateTime<Utc>,
+) -> Option<(Vec<Step>, usize)> {
+    if !crate::parsers::is_safe_subagent_id(session_id) {
+        return None;
+    }
+    let fallback = default_trajectory_dir();
+    // Steps only: neither reader needs a model, so skip `gen_metadata`.
+    let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
+    let (steps, _) = open_trajectory(&db_path)
+        .map(|conn| read_steps(&conn, &db_path))
+        .unwrap_or_default();
+    let prompt = steps.iter().rposition(|step| step.user_input.is_some())?;
+    let prompted_at = steps[prompt]
+        .metadata
+        .as_ref()
+        .and_then(|m| m.created_at.as_ref())
+        .and_then(Timestamp::to_utc)?;
+    (prompted_at >= since).then_some((steps, prompt))
+}
+
+/// The shared context-compaction card (`_meta.contextCompaction`, see the
+/// frontend's `lib/context-compaction.ts`) for a `CHECKPOINT` step: agy
+/// records no token counts on it, so it is the bare marker. The `ToolUse` needs
+/// its paired `ToolResult`, or the card reads as still running.
+fn compaction_blocks(tool_use_id: String) -> Vec<ContentBlock> {
+    vec![
+        ContentBlock::ToolUse {
+            tool_use_id: Some(tool_use_id.clone()),
+            tool_name: "context_compaction".to_string(),
+            input_preview: None,
+            status: None,
+            meta: Some(serde_json::json!({ "contextCompaction": { "version": 1 } })),
+        },
+        ContentBlock::ToolResult {
+            tool_use_id: Some(tool_use_id),
+            output_preview: None,
+            is_error: false,
+            agent_stats: None,
+            images: Vec::new(),
+            exit_code: None,
+        },
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -1171,6 +1240,47 @@ pub(crate) fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: 
         [step.encode_to_vec()],
     )
     .unwrap();
+}
+
+/// Write a trajectory whose newest round, prompted at `prompted_at` (Unix
+/// seconds), is a `/compact` that went through — for the live path's tests.
+#[cfg(test)]
+pub(crate) fn write_test_compaction_round(dir: &Path, session_id: &str, prompted_at: i64) {
+    let at = |seconds| {
+        Some(StepMetadata {
+            created_at: Some(Timestamp { seconds, nanos: 0 }),
+            ..Default::default()
+        })
+    };
+    let steps = [
+        Step {
+            metadata: at(prompted_at),
+            user_input: Some(UserInput {
+                query: "/compact".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: at(prompted_at + 1),
+            checkpoint: Some(CheckpointStep {}),
+            ..Default::default()
+        },
+    ];
+    let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+        [],
+    )
+    .unwrap();
+    for step in steps {
+        conn.execute(
+            "INSERT INTO steps (idx, step_payload) VALUES ((SELECT coalesce(max(idx) + 1, 0) FROM steps), ?1)",
+            [step.encode_to_vec()],
+        )
+        .unwrap();
+    }
 }
 
 fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathBuf {
@@ -2434,6 +2544,15 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
                 announced.insert(call.id.clone());
                 pending.blocks.push(tool_use_block(call));
             }
+            continue;
+        }
+
+        // A compaction (`/compact`) closes nothing and says nothing; it is
+        // shown as the shared compaction card, in the turn that made it.
+        if step.compacted() {
+            pending
+                .blocks
+                .extend(compaction_blocks(format!("agy-{idx}-compaction")));
             continue;
         }
 
@@ -4044,6 +4163,137 @@ mod tests {
         );
         assert_eq!(
             newest_round_failure(dir.path(), "s-ok", at(1_700_000_000)),
+            None
+        );
+    }
+
+    /// A `CHECKPOINT` step as agy 1.5.20 stores one for `/compact`.
+    fn checkpoint_step(at: i64, status: i32) -> Step {
+        Step {
+            status,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: 11_000,
+                    output_tokens: 30,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            checkpoint: Some(CheckpointStep {}),
+            ..Default::default()
+        }
+    }
+
+    // `/compact` leaves nothing but its `CHECKPOINT` step; a reopened session
+    // shows it as the shared compaction card in the `/compact` turn, and the
+    // conversation goes on after it.
+    #[test]
+    fn a_compaction_checkpoint_is_the_shared_compaction_card() {
+        let dir = tempfile::tempdir().unwrap();
+        write_steps(
+            dir.path(),
+            "s-compact",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                reply_step(1_700_000_001, "hello"),
+                prompt_step(1_700_000_010, "/compact"),
+                checkpoint_step(1_700_000_011, STEP_STATUS_DONE),
+                prompt_step(1_700_000_020, "after"),
+                reply_step(1_700_000_021, "still here"),
+            ],
+        );
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let detail = parser.get_conversation("s-compact").unwrap();
+        let shape: Vec<String> = detail
+            .turns
+            .iter()
+            .map(|turn| match (&turn.role, turn.blocks.as_slice()) {
+                (TurnRole::User, [ContentBlock::Text { text }]) => format!("user:{text}"),
+                (TurnRole::Assistant, [ContentBlock::Text { text }]) => format!("reply:{text}"),
+                (
+                    TurnRole::Assistant,
+                    [ContentBlock::ToolUse {
+                        tool_use_id: Some(call),
+                        meta: Some(meta),
+                        ..
+                    }, ContentBlock::ToolResult {
+                        tool_use_id: Some(result),
+                        is_error: false,
+                        ..
+                    }],
+                ) if call == result => format!("compaction:{}", meta["contextCompaction"]),
+                other => panic!("unexpected turn {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "user:hi",
+                "reply:hello",
+                "user:/compact",
+                r#"compaction:{"version":1}"#,
+                "user:after",
+                "reply:still here",
+            ]
+        );
+        // The summarization call is billed to the turn that made it.
+        let compaction = &detail.turns[3];
+        assert_eq!(
+            compaction.usage.as_ref().map(|u| u.input_tokens),
+            Some(11_000)
+        );
+    }
+
+    #[test]
+    fn the_newest_round_compaction_is_read_for_the_turn_that_just_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |seconds| Utc.timestamp_opt(seconds, 0).single().unwrap();
+        write_steps(
+            dir.path(),
+            "s-live",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                reply_step(1_700_000_001, "hello"),
+                prompt_step(1_700_000_010, "/compact"),
+                checkpoint_step(1_700_000_011, STEP_STATUS_DONE),
+            ],
+        );
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-live", at(1_700_000_010)),
+            Some(3)
+        );
+        // A prompt stored before the turn began is an EARLIER round's.
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-live", at(1_700_000_011)),
+            None
+        );
+        assert_eq!(newest_round_compaction(dir.path(), "missing", at(0)), None);
+        // A checkpoint that did not finish is no compaction.
+        write_steps(
+            dir.path(),
+            "s-error",
+            &[
+                prompt_step(1_700_000_000, "/compact"),
+                checkpoint_step(1_700_000_001, STEP_STATUS_ERROR),
+            ],
+        );
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-error", at(1_700_000_000)),
+            None
+        );
+        // An earlier round's compaction is not this turn's.
+        write_steps(
+            dir.path(),
+            "s-earlier",
+            &[
+                prompt_step(1_700_000_000, "/compact"),
+                checkpoint_step(1_700_000_001, STEP_STATUS_DONE),
+                prompt_step(1_700_000_010, "hi"),
+            ],
+        );
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-earlier", at(1_700_000_010)),
             None
         );
     }

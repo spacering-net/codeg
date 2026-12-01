@@ -16663,6 +16663,27 @@ async fn run_conversation_loop(
                                 )
                                 .await;
                             }
+                            // Antigravity runs `/compact` without a word on the
+                            // update channel; only its trajectory says the turn
+                            // compacted (see `antigravity_turn_compaction`).
+                            // That card IS the turn's output, so the turn is
+                            // not "empty".
+                            if agent_type == AgentType::Antigravity
+                                && matches!(response.stop_reason, StopReason::EndTurn)
+                                && terminal_failure.is_none()
+                                && !probe.saw_agent_output
+                            {
+                                if let Some(card) = antigravity_turn_compaction(
+                                    state,
+                                    &sid.0,
+                                    turn_started_at_ms,
+                                )
+                                .await
+                                {
+                                    probe.saw_agent_output = true;
+                                    emit_with_state(state, emitter, card).await;
+                                }
+                            }
                             let reason = codebuddy_stop_reason(
                                 agent_type,
                                 response.stop_reason,
@@ -21238,6 +21259,51 @@ async fn antigravity_turn_failure(
         actions: Vec::new(),
         resolved: false,
     })
+}
+
+/// The compaction card for an Antigravity turn that compacted the context.
+///
+/// agy 1.5.20 answers `/compact` with one `usage_update` and `end_turn` —
+/// nothing a user can see — so codeg took the turn for one that "sent only
+/// status updates" and reported it failed, though the conversation WAS
+/// summarized. The `CHECKPOINT` step the compaction stores
+/// (`parsers::antigravity::newest_round_compaction`, on disk before the
+/// response is sent) is shown as the shared compaction card, as a reopened
+/// session shows it.
+async fn antigravity_turn_compaction(
+    state: &Arc<RwLock<SessionState>>,
+    session_id: &str,
+    turn_started_at_ms: u64,
+) -> Option<AcpEvent> {
+    let dir = state.read().await.antigravity_sessions_dir.clone()?;
+    let since = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+        i64::try_from(turn_started_at_ms).ok()?,
+    )?;
+    let session = session_id.to_string();
+    let position = tokio::task::spawn_blocking(move || {
+        crate::parsers::antigravity::newest_round_compaction(&dir, &session, since)
+    })
+    .await
+    .ok()??;
+    Some(antigravity_compaction_card(session_id, position))
+}
+
+/// The compaction card [`antigravity_turn_compaction`] emits for the
+/// `CHECKPOINT` step at `position`: the bare versioned marker, since agy
+/// records no token counts on the step.
+fn antigravity_compaction_card(session_id: &str, position: usize) -> AcpEvent {
+    AcpEvent::ToolCall {
+        tool_call_id: format!("antigravity:{session_id}:{position}:compaction"),
+        title: "Context compaction".to_string(),
+        kind: "other".to_string(),
+        status: "completed".to_string(),
+        content: None,
+        raw_input: None,
+        raw_output: None,
+        locations: None,
+        meta: Some(serde_json::json!({ "contextCompaction": { "version": 1 } })),
+        images: None,
+    }
 }
 
 fn response_session_failure(
@@ -43024,6 +43090,79 @@ mod tests {
     /// harness's clock lines. Live they get what a reload gives them: the
     /// bare name, the Agent card (input in its keys, the child named once the
     /// launch is on disk), the child's calls nested in it, clean output.
+    /// agy 1.5.20 runs `/compact` with one `usage_update` and `end_turn`; the
+    /// trajectory's `CHECKPOINT` step is what turns that from an "only status
+    /// updates" failure into the compaction card (issue #1382).
+    #[tokio::test]
+    async fn an_antigravity_compact_turn_is_a_compaction_card_not_an_empty_turn() {
+        const SESSION: &str = "7f1c2a10-6a9e-4c1b-9d55-0b9e3f4d2c11";
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-agy".to_string(),
+            AgentType::Antigravity,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        state.write().await.antigravity_sessions_dir = Some(dir.path().to_path_buf());
+        let started_at_ms = 1_700_000_000_000;
+        // Nothing on disk yet: no card.
+        assert!(antigravity_turn_compaction(&state, SESSION, started_at_ms)
+            .await
+            .is_none());
+
+        crate::parsers::antigravity::write_test_compaction_round(
+            dir.path(),
+            SESSION,
+            1_700_000_000,
+        );
+        let card = antigravity_turn_compaction(&state, SESSION, started_at_ms)
+            .await
+            .expect("the turn compacted");
+        match &card {
+            AcpEvent::ToolCall {
+                tool_call_id,
+                status,
+                meta,
+                ..
+            } => {
+                assert_eq!(tool_call_id, &format!("antigravity:{SESSION}:1:compaction"));
+                assert_eq!(status, "completed");
+                assert_eq!(
+                    meta.as_ref().map(|m| &m["contextCompaction"]),
+                    Some(&serde_json::json!({ "version": 1 }))
+                );
+            }
+            other => panic!("expected a compaction card, got {other:?}"),
+        }
+        // A turn that began after that round is not the one that compacted.
+        assert!(
+            antigravity_turn_compaction(&state, SESSION, started_at_ms + 1_000)
+                .await
+                .is_none()
+        );
+
+        // The turn the card stands for reads as a clean `end_turn`; the same
+        // turn without it was the reported "only status updates" failure.
+        let mut probe = TurnOutputProbe::new(0);
+        probe.note_update(
+            AgentType::Antigravity,
+            &serde_json::from_value::<SessionUpdate>(serde_json::json!({
+                "sessionUpdate": "usage_update", "used": 11030, "size": 1048576
+            }))
+            .unwrap(),
+        );
+        let stderr = StderrTail::new();
+        let (reason, report) = finish_turn_reason(&probe, "end_turn", &stderr);
+        assert_eq!(reason, "empty");
+        assert_eq!(report.map(|r| r.cause), Some(EmptyTurnCause::MetadataOnly));
+        probe.saw_agent_output = true;
+        assert_eq!(
+            finish_turn_reason(&probe, "end_turn", &stderr).0,
+            "end_turn"
+        );
+    }
+
     #[tokio::test]
     async fn antigravity_native_tools_render_as_their_history_twins() {
         const SESSION: &str = "2ba66639-f43d-4b2e-9729-1c0510243c6d";
