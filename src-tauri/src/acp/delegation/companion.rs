@@ -872,42 +872,35 @@ async fn fetch_assistant_roster(ctx: &CompanionContext) -> Option<Vec<AssistantR
 /// Sentence appended to `delegate_to_agent`'s description (a listener from
 /// before the owner's assistants): how an assistant mention looks, and what
 /// to do with one.
-pub(crate) const ASSISTANT_MENTION_SENTENCE: &str = " A user-defined ASSISTANT is named the \
-same way — `@AssistantName` or `[@AssistantName](codeg://assistant/<number>)` — and that \
-mention is likewise an explicit instruction to delegate to it: pass `assistant_id` set to that \
-number and leave `agent_type` out. An assistant brings its own agent, options and standing \
-instructions.";
+pub(crate) const ASSISTANT_MENTION_SENTENCE: &str = " A user-defined assistant's mention — \
+`@Name` or `[@Name](codeg://assistant/<number>)` — likewise asks you to delegate to it: pass \
+`assistant_id` (the number) and omit `agent_type`.";
 
 /// The same, once the listener takes `bot`: the owner's assistants are named
 /// by uid, an old `codeg://assistant/<number>` link still by its number.
-pub(crate) const BOT_MENTION_SENTENCE: &str = " One of the user's ASSISTANTS is named the \
-same way — `@AssistantName` or `[@AssistantName](codeg://bot/<uid>)` — and that mention is \
-likewise an explicit instruction to delegate to it: pass `bot` set to that uid and leave \
-`agent_type` out (an older `[@Name](codeg://assistant/<number>)` link: pass `assistant_id` set \
-to that number). An assistant brings its own agent, options and standing instructions.";
+pub(crate) const BOT_MENTION_SENTENCE: &str = " A mention of one of the user's assistants — \
+`@Name` or `[@Name](codeg://bot/<uid>)` — likewise asks you to delegate to it: pass `bot` (the \
+uid) and omit `agent_type` (an older `codeg://assistant/<number>` link: pass `assistant_id`).";
 
 /// Prefix put on `agent_type`'s description once `bot` exists.
 pub(crate) const AGENT_TYPE_UNLESS_BOT: &str = "Required unless `bot` (or `assistant_id`) is given. ";
 
 /// `bot`'s description, before the roster sentence.
-pub(crate) const BOT_DESCRIPTION: &str = "Delegate to one of the user's assistants instead of \
-picking an agent yourself. Take the uid from a `codeg://bot/<uid>` link in the user's message \
-(e.g. `codeg://bot/9f2c` means \"9f2c\"). When set, `agent_type` is ignored: the assistant decides \
-which agent runs, with which options and instructions.";
+pub(crate) const BOT_DESCRIPTION: &str = "The uid of one of the user's assistants, from a \
+`codeg://bot/<uid>` link. The assistant brings its own agent, options and instructions; \
+`agent_type` is ignored.";
 
 /// `assistant_id`'s description beside `bot`: for an old link only.
 pub(crate) const LEGACY_ASSISTANT_ID_DESCRIPTION: &str = "Only for an older \
-`codeg://assistant/<number>` link in the user's message (e.g. `codeg://assistant/3` means 3): \
-the assistant it names. Use `bot` for every other assistant.";
+`codeg://assistant/<number>` link: that number. Otherwise use `bot`.";
 
 /// Prefix put on `agent_type`'s description once `assistant_id` exists.
 pub(crate) const AGENT_TYPE_UNLESS_ASSISTANT: &str = "Required unless `assistant_id` is given. ";
 
 /// `assistant_id`'s description, before the roster sentence.
-pub(crate) const ASSISTANT_ID_DESCRIPTION: &str = "Delegate to a user-defined assistant instead \
-of picking an agent yourself. Take the number from a `codeg://assistant/<number>` link in the \
-user's message (e.g. `codeg://assistant/3` means 3). When set, `agent_type` is ignored: the \
-assistant decides which agent runs, with which options and instructions.";
+pub(crate) const ASSISTANT_ID_DESCRIPTION: &str = "The number of a user-defined assistant, from \
+a `codeg://assistant/<number>` link. The assistant brings its own agent, options and \
+instructions; `agent_type` is ignored.";
 
 /// Rewrite `delegate_to_agent` to take `assistant_id`: `task` becomes the only
 /// required field (one of `agent_type` / `assistant_id` is enforced by the
@@ -2203,9 +2196,9 @@ fn offer_for_on_ask(tools: &mut Value) {
                 "for".into(),
                 json!({
                     "type": "string",
-                    "description": "The input of this turn the question is for — its id as the \
-                                    delivery shows it (#58, m12). Needed only when the turn carries \
-                                    inputs from more than one source."
+                    "description": "Only when this turn carries inputs from more than one \
+                                    source: the id of the input the question is for, as the \
+                                    delivery shows it (#58, m12)."
                 }),
             );
         }
@@ -8047,6 +8040,27 @@ mod tests {
         }))
         .unwrap_err()
         .contains("expect[0]"));
+    }
+
+    /// Antigravity (`agy acp` 1.5.20) loads every MCP tool eagerly into one
+    /// budget — a little over 58 KB of tool JSON — and silently drops the
+    /// largest tools once a session goes over it: issue #1363's assistant lost
+    /// `dispatch`, `plan_create`, `routine_create` and twenty more that way.
+    /// Every tool here together has to stay well inside it, with room for what
+    /// `tools/list` adds at runtime (the assistant roster, `submit_result`).
+    /// Over the cap: say less in the descriptions, don't raise it.
+    #[test]
+    fn the_tool_list_fits_antigravitys_eager_budget() {
+        const CAP_BYTES: usize = 56_000;
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let total: usize = tools
+            .iter()
+            .map(|t| serde_json::to_string(t).unwrap().len())
+            .sum();
+        assert!(
+            total <= CAP_BYTES,
+            "the codeg-mcp tool list is {total} bytes, over {CAP_BYTES}"
+        );
     }
 
     /// Every `enum` in the embedded tool schema must hold non-empty strings so

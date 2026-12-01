@@ -1148,8 +1148,28 @@ fn running_report(task_id: &str, task: &RunningTask) -> DelegationTaskReport {
     .with_assistant(task.assistant.as_ref())
 }
 
+/// Appended to the status message of a task that was interrupted rather than
+/// finished. A status read is where the delegating agent learns its work was
+/// cut off; without the pointer it re-delegates from scratch instead of
+/// resuming the child's session with everything it had already done.
+const RESUME_HINT: &str = "Interrupted, not finished: resume_delegation with this task_id \
+continues it in its own session, prior work intact.";
+
+/// `message` with [`RESUME_HINT`] on its own line.
+fn with_resume_hint(message: Option<&str>) -> String {
+    match message.filter(|m| !m.is_empty()) {
+        Some(m) => format!("{m}\n{RESUME_HINT}"),
+        None => RESUME_HINT.to_string(),
+    }
+}
+
 /// Status report from a cached completed result.
 fn completed_report(task_id: &str, c: &CompletedTask) -> DelegationTaskReport {
+    let message = if c.status == TaskStatus::Canceled {
+        Some(with_resume_hint(c.message.as_deref()))
+    } else {
+        c.message.clone()
+    };
     DelegationTaskReport {
         task_id: Some(task_id.to_string()),
         status: c.status,
@@ -1157,7 +1177,7 @@ fn completed_report(task_id: &str, c: &CompletedTask) -> DelegationTaskReport {
         agent_type: Some(c.agent_type),
         text: c.text.clone(),
         error_code: c.error_code.clone(),
-        message: c.message.clone(),
+        message,
         duration_ms: Some(c.duration_ms),
         blocked_on: None,
         assistant_id: None,
@@ -1194,7 +1214,23 @@ fn unknown_report(task_id: &str) -> DelegationTaskReport {
 
 /// Status report recovered from the DB after the in-memory result was evicted.
 /// Carries status only — the full output lives in the child session.
-fn db_report(task_id: &str, rec: &ChildStatusRecord) -> DelegationTaskReport {
+///
+/// `stranded`: the row says running but no connection drives the child — a
+/// crash left it mid-run, so it is reported as the interruption it is.
+fn db_report(task_id: &str, rec: &ChildStatusRecord, stranded: bool) -> DelegationTaskReport {
+    let message = if stranded {
+        with_resume_hint(None)
+    } else {
+        let cached = format!(
+            "Result no longer cached; open child session {} for the full output.",
+            rec.child_conversation_id
+        );
+        if rec.status == TaskStatus::Canceled {
+            with_resume_hint(Some(&cached))
+        } else {
+            cached
+        }
+    };
     DelegationTaskReport {
         task_id: Some(task_id.to_string()),
         status: rec.status,
@@ -1202,10 +1238,7 @@ fn db_report(task_id: &str, rec: &ChildStatusRecord) -> DelegationTaskReport {
         agent_type: Some(rec.agent_type),
         text: None,
         error_code: (rec.status == TaskStatus::Canceled).then(|| "canceled".to_string()),
-        message: Some(format!(
-            "Result no longer cached; open child session {} for the full output.",
-            rec.child_conversation_id
-        )),
+        message: Some(message),
         duration_ms: None,
         blocked_on: None,
         assistant_id: None,
@@ -1294,7 +1327,14 @@ fn report_to_outcome(report: &DelegationTaskReport) -> DelegationOutcome {
                 .error_code
                 .clone()
                 .unwrap_or_else(|| "canceled".to_string()),
-            message: report.message.clone().unwrap_or_default(),
+            // The resume pointer is for the delegating agent, not part of
+            // the outcome this shim stands in for.
+            message: report
+                .message
+                .as_deref()
+                .map(|m| m.strip_suffix(RESUME_HINT).map_or(m, |m| m.trim_end_matches('\n')))
+                .unwrap_or_default()
+                .to_string(),
             child_conversation_id: report.child_conversation_id,
         },
     }
@@ -4097,7 +4137,15 @@ impl DelegationBroker {
             Some(rec)
                 if parent_conversation_id.is_some() && rec.parent_id == parent_conversation_id =>
             {
-                db_report(task_id, &rec)
+                // Not in memory, so not a running delegation of this app run:
+                // a running row nothing drives is what `resume_delegation`
+                // calls a stale crash leftover.
+                let stranded = rec.status == TaskStatus::Running
+                    && !self
+                        .spawner
+                        .has_live_connection_for_conversation(rec.child_conversation_id)
+                        .await;
+                db_report(task_id, &rec, stranded)
             }
             _ => unknown_report(task_id),
         }
@@ -10288,6 +10336,44 @@ mod tests {
         assert!(capped.len() < bare.len() + RESUME_REASON_CAP + 128);
     }
 
+    /// The status of interrupted work points at `resume_delegation` — the
+    /// agent learns of the interruption from that read, nowhere else.
+    #[tokio::test]
+    async fn interrupted_status_points_at_resume() {
+        // Recorded canceled (e.g. the parent's connection went away).
+        let (_mock, _lookup, broker) =
+            resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        let message = report.message.unwrap();
+        assert!(message.starts_with("Result no longer cached"), "{message}");
+        assert!(message.ends_with(RESUME_HINT), "{message}");
+
+        // A running row nothing drives: a crash stranded it.
+        let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Running))).await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+        assert_eq!(report.message.as_deref(), Some(RESUME_HINT));
+        // The same row while the user drives the child in a tab: not stranded.
+        mock.mark_conversation_live(42).await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate)
+            .await;
+        assert!(!report.message.unwrap().contains("resume_delegation"));
+
+        // Finished work is not offered a resume.
+        let (_mock, _lookup, broker) =
+            resume_harness(Some(resume_ctx(TaskStatus::Completed))).await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate)
+            .await;
+        assert!(!report.message.unwrap().contains("resume_delegation"));
+    }
+
     /// A crash-interrupted task (nothing in memory, DB row `cancelled`) resumes:
     /// Running ack under the SAME id, the child re-spawned by loading the
     /// recorded agent session in the recorded working dir, the continuation
@@ -10367,6 +10453,11 @@ mod tests {
             .await;
         assert_eq!(canceled.status, TaskStatus::Canceled);
         assert_eq!(broker.completed_count().await, 1);
+        // Read back from the cache, the canceled task points at the resume.
+        let cached = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert!(cached.message.unwrap().ends_with(RESUME_HINT));
 
         mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2"))).await;
         mock.queue_resume_send(Ok(())).await;
