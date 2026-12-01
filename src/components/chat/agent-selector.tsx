@@ -10,10 +10,20 @@ import {
 } from "react"
 import { useTranslations } from "next-intl"
 import { MoreHorizontal } from "lucide-react"
+import { Reorder, motion, motionValue, type MotionValue } from "motion/react"
+import { toast } from "sonner"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
+import { acpReorderAgents } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
+import {
+  acquireDragSelectionGuard,
+  releaseDragSelectionGuard,
+} from "@/lib/drag-selection-guard"
 import type { AgentType, AcpAgentInfo } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { AgentIcon } from "@/components/agent-icon"
+import { mergeRowOrder } from "@/components/chat/agent-row-order"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import {
   Popover,
@@ -78,10 +88,26 @@ export function AgentSelector({
   align = "start",
 }: AgentSelectorProps) {
   const t = useTranslations("Folder.chat.agentSelector")
-  const { agents: rawAgents } = useAcpAgents()
+  const tSettings = useTranslations("AcpAgentSettings")
+  const { agents: rawAgents, refresh: refreshAgents } = useAcpAgents()
+  // The full order a drop just saved, shown until the reload that carries it
+  // lands. Without it the row would snap back to the old order for the length
+  // of the round trip, then jump forward again.
+  const [savedOrder, setSavedOrder] = useState<AgentType[] | null>(null)
+  const orderedAgents = useMemo<AcpAgentInfo[]>(() => {
+    if (!savedOrder) return rawAgents
+    const rank = new Map(savedOrder.map((type, index) => [type, index]))
+    const last = savedOrder.length
+    // `sort` is stable, so anything the saved order doesn't name (an agent
+    // added meanwhile) keeps its place relative to its peers.
+    return [...rawAgents].sort(
+      (a, b) =>
+        (rank.get(a.agent_type) ?? last) - (rank.get(b.agent_type) ?? last)
+    )
+  }, [rawAgents, savedOrder])
   const agents = useMemo<AcpAgentInfo[]>(
-    () => rawAgents.filter((a) => a.enabled),
-    [rawAgents]
+    () => orderedAgents.filter((a) => a.enabled),
+    [orderedAgents]
   )
   const onSelectRef = useRef(onSelect)
   const onFallbackRef = useRef(onFallback)
@@ -147,6 +173,128 @@ export function AgentSelector({
     }
     return { visible, hidden }
   }, [agents, selected, visibleOtherCount])
+
+  // ── Drag to reorder ──────────────────────────────────────────────────────
+  // While a pill is being dragged, the row is a snapshot of the pills that were
+  // visible when the drag began, permuted live by `Reorder`. It is not just
+  // `visible`, for two reasons:
+  // - Nothing may join or leave the row mid-drag. A `Reorder.Item` unmounted
+  //   during a live drag never ends its gesture, and Motion's module-level
+  //   x-axis drag lock stays latched: every `drag="x"` element in the app, both
+  //   tab strips included, is dead until reload. See
+  //   `motion-drag-end-contract.test.tsx`.
+  // - The agents behind the ⋯ button can't be dragged, so a drag only permutes
+  //   the pills the user can see.
+  const [dragRow, setDragRow] = useState<AcpAgentInfo[] | null>(null)
+  const dragRowRef = useRef<AcpAgentInfo[] | null>(null)
+  const [draggedType, setDraggedType] = useState<AgentType | null>(null)
+  // Motion reports `onDragEnd` on the frame AFTER the release, and by then the
+  // release's own click has already reached the pill. Armed at drag start, so
+  // that click doesn't also select the agent that was just dropped.
+  const suppressClickRef = useRef(false)
+  const guardHeldRef = useRef(false)
+  const saveSeqRef = useRef(0)
+  const row = dragRow ?? visible
+  // No dragging on a touch screen. A finger tap drifts past Motion's 3px drag
+  // threshold far more often than a mouse click does, and the drag would then
+  // swallow the tap. The tab strips handle this with a long press
+  // (`useLongPressDrag`); here the order is still editable in Settings →
+  // Agents, so touch keeps the row a plain picker.
+  const isCoarsePointer = useIsCoarsePointer()
+
+  // One `x` per pill, shared with the droplet: when the selected pill is the
+  // one being dragged, the droplet rides along with it instead of staying at
+  // the pill's layout position. Created on first use and kept for the life of
+  // the selector, so a pill's value never changes identity mid-drag.
+  const [pillXs] = useState(() => new Map<AgentType, MotionValue<number>>())
+  const pillX = useCallback(
+    (agentType: AgentType) => {
+      let x = pillXs.get(agentType)
+      if (!x) {
+        x = motionValue(0)
+        pillXs.set(agentType, x)
+      }
+      return x
+    },
+    [pillXs]
+  )
+
+  const releaseGuard = useCallback(() => {
+    if (!guardHeldRef.current) return
+    guardHeldRef.current = false
+    releaseDragSelectionGuard()
+  }, [])
+  useEffect(() => releaseGuard, [releaseGuard])
+
+  const persistOrder = useCallback(
+    async (order: AgentType[]) => {
+      const seq = ++saveSeqRef.current
+      setSavedOrder(order)
+      try {
+        await acpReorderAgents(order)
+        // The backend's `acp-agents-updated` event reloads the list as well.
+        // Awaiting the reload here is what lets `savedOrder` go without a
+        // flash of the old order in between.
+        await refreshAgents()
+      } catch (err) {
+        console.error("[AgentSelector] reorder agents failed:", err)
+        toast.error(tSettings("toasts.saveAgentOrderFailed"), {
+          description: toErrorMessage(err),
+        })
+      } finally {
+        // A later drop owns `savedOrder` now; leave it to that one.
+        if (saveSeqRef.current === seq) setSavedOrder(null)
+      }
+    },
+    [refreshAgents, tSettings]
+  )
+
+  const handleDragStart = useCallback(
+    (agentType: AgentType) => {
+      suppressClickRef.current = true
+      if (!guardHeldRef.current) {
+        guardHeldRef.current = true
+        acquireDragSelectionGuard()
+      }
+      dragRowRef.current = visible
+      setDragRow(visible)
+      setDraggedType(agentType)
+    },
+    [visible]
+  )
+
+  const handleReorder = useCallback((types: AgentType[]) => {
+    const current = dragRowRef.current
+    if (!current) return
+    const byType = new Map(current.map((a) => [a.agent_type, a]))
+    const next = types.flatMap((type) => {
+      const agent = byType.get(type)
+      return agent ? [agent] : []
+    })
+    dragRowRef.current = next
+    setDragRow(next)
+  }, [])
+
+  const handleDragEnd = useCallback(() => {
+    const dropped = dragRowRef.current
+    dragRowRef.current = null
+    setDragRow(null)
+    setDraggedType(null)
+    releaseGuard()
+    // The release's click has been dispatched by now (see `suppressClickRef`).
+    setTimeout(() => {
+      suppressClickRef.current = false
+    }, 0)
+    if (!dropped) return
+    const order = mergeRowOrder(
+      orderedAgents,
+      dropped.map((a) => a.agent_type)
+    )
+    // `persistOrder` sets `savedOrder` before its first await, so it lands in
+    // the same render as `dragRow` clearing and the row never shows the old
+    // order in between.
+    if (order) void persistOrder(order)
+  }, [orderedAgents, persistOrder, releaseGuard])
 
   // One pass, two answers: how many pills fit, and where the droplet goes.
   // Both read the same boxes, and the fit result changes those boxes, so
@@ -247,9 +395,11 @@ export function AgentSelector({
   }, [agents.length, selected])
 
   // Measure before the first paint so the row is never shown mid-collapse.
+  // Keyed on `row`, not `visible`: a drag permutes the pills without touching
+  // `visible`, and the droplet has to follow the selected pill's new slot.
   useIsomorphicLayoutEffect(() => {
     measure()
-  }, [measure, visible])
+  }, [measure, row])
 
   // Re-measure as the boxes change: buttons resize through the droplet's
   // 300ms transition, and the wrapper resizes when the window, sidebar or
@@ -270,7 +420,7 @@ export function AgentSelector({
       ro.disconnect()
       window.removeEventListener("resize", onResize)
     }
-  }, [measure, visible])
+  }, [measure, row])
 
   useEffect(() => {
     onSelectRef.current = onSelect
@@ -311,6 +461,7 @@ export function AgentSelector({
   }, [agents, defaultAgentType])
 
   const handleSelect = (agentType: AgentType) => {
+    if (suppressClickRef.current) return
     onSelect(agentType)
   }
 
@@ -359,22 +510,36 @@ export function AgentSelector({
         align === "center" && "justify-center"
       )}
     >
-      <div
+      <Reorder.Group
+        as="div"
         ref={frameRef}
+        axis="x"
+        values={row.map((agent) => agent.agent_type)}
+        onReorder={handleReorder}
         className="relative inline-flex max-w-full items-center overflow-hidden rounded-full bg-muted/50 p-0.5 border border-border/50"
       >
-        {/* Sliding droplet indicator */}
-        {indicator && (
-          <div
-            className="absolute top-0.5 bottom-0.5 rounded-full bg-background shadow-sm ring-1 ring-border/50 transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
+        {/* Sliding droplet indicator. Its `x` is the selected pill's drag
+            offset (zero unless that pill is being dragged), and its slide is
+            switched off while that drag is live: the pill's slot changes with
+            every swap, and a 300ms slide to the new slot would trail the pill
+            that is already there. */}
+        {indicator && selected && (
+          <motion.div
+            className={cn(
+              "absolute top-0.5 bottom-0.5 rounded-full bg-background shadow-sm ring-1 ring-border/50",
+              draggedType !== selected &&
+                "transition-[left,width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
+            )}
             style={{
               left: indicator.left,
               width: indicator.width,
+              x: pillX(selected),
             }}
           />
         )}
-        {visible.map((agent) => {
+        {row.map((agent) => {
           const isSelected = selected === agent.agent_type
+          const canDrag = !disabled && agent.available && !isCoarsePointer
           // Enabled + platform-available, but the CLI/SDK isn't installed. Kept
           // clickable (selecting it surfaces a persistent install prompt in the
           // composer) but flagged with a marker + tooltip so it reads as "needs
@@ -392,11 +557,25 @@ export function AgentSelector({
               key={agent.agent_type}
               label={notInstalled || !isSelected ? label : null}
               description={notInstalled ? t("notInstalled") : null}
+              suppressed={draggedType !== null}
               disabled={disabled || !agent.available}
             >
-              <button
+              {/* The pill IS the `Reorder.Item`, with no wrapper element, so
+                  `offsetLeft` stays relative to the frame (its offsetParent)
+                  for `measure` and the droplet. `layout="position"`: a pill's
+                  width only changes through its own CSS transition, so only
+                  the slot changes a swap causes is Motion's to animate. */}
+              <Reorder.Item
+                as="button"
+                value={agent.agent_type}
                 ref={setItemRef(agent.agent_type)}
+                drag={canDrag ? "x" : false}
+                layout="position"
+                style={{ x: pillX(agent.agent_type) }}
+                onDragStart={() => handleDragStart(agent.agent_type)}
+                onDragEnd={handleDragEnd}
                 data-slot="agent-pill"
+                data-agent-type={agent.agent_type}
                 aria-pressed={isSelected}
                 disabled={disabled || !agent.available}
                 onClick={() => handleSelect(agent.agent_type)}
@@ -408,11 +587,23 @@ export function AgentSelector({
                   // `min-w-0 overflow-hidden` the SELECTED agent's name is the
                   // first thing to be crushed to zero — the one label the row
                   // exists to show.
-                  "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full text-xs font-medium transition-all duration-300",
+                  //
+                  // The transition names its properties instead of `all`: an
+                  // `all` would also ease every `transform` Motion writes while
+                  // dragging or sliding a pill, so the pill would trail the
+                  // pointer by 300ms.
+                  //
+                  // No z-index class: `Reorder.Item` writes its own inline
+                  // `zIndex` (1 while the pill is moving, `unset` otherwise),
+                  // and tree order already paints every pill over the droplet
+                  // that precedes them.
+                  "relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full text-xs font-medium transition-[padding,color,opacity] duration-300",
                   isSelected ? "px-3 py-2" : "px-2 py-2",
                   disabled || !agent.available
                     ? "cursor-not-allowed opacity-40"
-                    : "cursor-pointer",
+                    : draggedType === agent.agent_type
+                      ? "cursor-grabbing"
+                      : "cursor-pointer",
                   isSelected
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground/70"
@@ -453,7 +644,7 @@ export function AgentSelector({
                     {label}
                   </span>
                 </span>
-              </button>
+              </Reorder.Item>
             </SelectorTooltip>
           )
         })}
@@ -472,7 +663,10 @@ export function AgentSelector({
                   disabled={disabled}
                   aria-label={t("moreAgents", { count: hidden.length })}
                   className={cn(
-                    "relative z-10 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full px-2 py-2 text-muted-foreground transition-colors",
+                    // No z-index, like the pills: it already paints over the
+                    // droplet by tree order, and a `z-10` would put it over a
+                    // pill being dragged to the end of the row.
+                    "relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full px-2 py-2 text-muted-foreground transition-colors",
                     "hover:text-foreground/70",
                     // Driven off `moreOpen`, NOT `data-[state=open]`: the
                     // wrapping TooltipTrigger's own `data-state` lands on this
@@ -534,7 +728,7 @@ export function AgentSelector({
             </PopoverContent>
           </Popover>
         ) : null}
-      </div>
+      </Reorder.Group>
     </div>
   )
 }

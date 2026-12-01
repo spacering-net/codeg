@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -6,14 +6,28 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: vi.fn(),
 }))
+vi.mock("@/lib/api", () => ({
+  acpReorderAgents: vi.fn(),
+}))
+const pointerKind = vi.hoisted(() => ({ coarse: false }))
+vi.mock("@/hooks/use-is-coarse-pointer", () => ({
+  useIsCoarsePointer: () => pointerKind.coarse,
+}))
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: { error: vi.fn() },
+}))
 
+import { toast } from "sonner"
 import { AgentSelector } from "./agent-selector"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { acpReorderAgents } from "@/lib/api"
 import enMessages from "@/i18n/messages/en.json"
 import { getAgentLabel, setCustomAgentDisplay } from "@/lib/custom-agents"
 import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
 const mockUseAcpAgents = vi.mocked(useAcpAgents)
+const mockReorder = vi.mocked(acpReorderAgents)
 
 function agent(
   agentType: AgentType,
@@ -126,6 +140,10 @@ function pills(container: HTMLElement) {
 
 beforeEach(() => {
   mockUseAcpAgents.mockReset()
+  mockReorder.mockReset()
+  mockReorder.mockResolvedValue(undefined)
+  pointerKind.coarse = false
+  vi.mocked(toast.error).mockReset()
   vi.restoreAllMocks()
 })
 
@@ -428,5 +446,221 @@ describe("AgentSelector", () => {
     fireEvent.click(option)
     expect(onSelect).toHaveBeenCalledWith("custom:claude-code-5")
     setCustomAgentDisplay([])
+  })
+})
+
+/**
+ * Motion's `Reorder` decides a swap from each item's box as it measures it, which
+ * is `getBoundingClientRect` — so, unlike the fit math above, the rect IS the
+ * thing to stub here. Each pill is 38px wide on a 40px pitch, placed by its
+ * current DOM position so a swap moves its box with it.
+ */
+function stubPillRects() {
+  return vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.slot !== "agent-pill" || !this.parentElement) {
+        return new DOMRect(0, 0, 0, 0)
+      }
+      const index = Array.from(
+        this.parentElement.querySelectorAll('[data-slot="agent-pill"]')
+      ).indexOf(this)
+      return new DOMRect(index * 40, 0, 38, 30)
+    })
+}
+
+// jsdom has no `PointerEvent` constructor; Motion reads only the fields a
+// `MouseEvent` carries (see `motion-drag-end-contract.test.tsx`).
+const pointer = (type: string, clientX: number) =>
+  new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY: 5 })
+
+/**
+ * Press a pill, sweep the pointer `distance` px to the right in steps, release,
+ * and deliver the click a real release produces. The steps are spaced out in
+ * time because `Reorder` only swaps on a non-zero velocity.
+ */
+async function dragPill(pill: Element, distance: number) {
+  await act(async () => {
+    pill.dispatchEvent(pointer("pointerdown", 10))
+  })
+  for (let moved = 20; moved <= distance; moved += 20) {
+    await act(async () => {
+      window.dispatchEvent(pointer("pointermove", 10 + moved))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+  }
+  await act(async () => {
+    pill.dispatchEvent(pointer("pointerup", 10 + distance))
+    pill.dispatchEvent(pointer("click", 10 + distance))
+  })
+  // `onDragEnd` arrives on the frame after the release.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+}
+
+function rowOrder(container: HTMLElement) {
+  return pills(container).map((el) => el.getAttribute("data-agent-type"))
+}
+
+describe("AgentSelector drag to reorder", () => {
+  it("saves the whole agent order, disabled agents in their slots", async () => {
+    stubPillRects()
+    const refresh = vi.fn(async () => {})
+    mockUseAcpAgents.mockReturnValue({
+      agents: [
+        agent("claude_code"),
+        agent("gemini", { enabled: false }),
+        agent("codex"),
+        agent("cline"),
+      ],
+      fresh: true,
+      refresh,
+    })
+    const onSelect = vi.fn()
+    const { container } = renderWithIntl(
+      <AgentSelector
+        defaultAgentType="claude_code"
+        onSelect={onSelect}
+        onFallback={vi.fn()}
+      />
+    )
+    expect(rowOrder(container)).toEqual(["claude_code", "codex", "cline"])
+
+    await dragPill(pills(container)[0], 60)
+
+    await waitFor(() => expect(mockReorder).toHaveBeenCalledTimes(1))
+    // The backend writes `sort_order = index` for the types it is given only,
+    // so the disabled agent has to be in the list, in its own slot.
+    expect(mockReorder).toHaveBeenCalledWith([
+      "codex",
+      "gemini",
+      "claude_code",
+      "cline",
+    ])
+    await waitFor(() => expect(refresh).toHaveBeenCalled())
+    // The release's click belongs to the drag, not to a pick.
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it("keeps the dropped order on screen while it is being saved", async () => {
+    stubPillRects()
+    mockReorder.mockReturnValue(new Promise(() => {}))
+    mockUseAcpAgents.mockReturnValue({
+      agents: [agent("claude_code"), agent("codex"), agent("cline")],
+      fresh: true,
+      refresh: async () => {},
+    })
+    const { container } = renderWithIntl(
+      <AgentSelector
+        defaultAgentType="claude_code"
+        onSelect={vi.fn()}
+        onFallback={vi.fn()}
+      />
+    )
+
+    await dragPill(pills(container)[0], 60)
+
+    await waitFor(() => expect(mockReorder).toHaveBeenCalled())
+    expect(rowOrder(container)).toEqual(["codex", "claude_code", "cline"])
+  })
+
+  it("puts the old order back and says so when the save fails", async () => {
+    stubPillRects()
+    mockReorder.mockRejectedValue(new Error("disk full"))
+    mockUseAcpAgents.mockReturnValue({
+      agents: [agent("claude_code"), agent("codex"), agent("cline")],
+      fresh: true,
+      refresh: async () => {},
+    })
+    const { container } = renderWithIntl(
+      <AgentSelector
+        defaultAgentType="claude_code"
+        onSelect={vi.fn()}
+        onFallback={vi.fn()}
+      />
+    )
+    vi.spyOn(console, "error").mockImplementation(() => {})
+
+    await dragPill(pills(container)[0], 60)
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Failed to save Agent order", {
+        description: "disk full",
+      })
+    )
+    expect(rowOrder(container)).toEqual(["claude_code", "codex", "cline"])
+  })
+
+  it("saves nothing when the pill is dropped back in its own slot", async () => {
+    stubPillRects()
+    mockUseAcpAgents.mockReturnValue({
+      agents: [agent("claude_code"), agent("codex"), agent("cline")],
+      fresh: true,
+      refresh: async () => {},
+    })
+    const onSelect = vi.fn()
+    const { container } = renderWithIntl(
+      <AgentSelector
+        defaultAgentType="claude_code"
+        onSelect={onSelect}
+        onFallback={vi.fn()}
+      />
+    )
+
+    // Past Motion's 3px threshold, short of the next pill's centre.
+    await dragPill(pills(container)[1], 20)
+
+    expect(mockReorder).not.toHaveBeenCalled()
+    expect(onSelect).not.toHaveBeenCalled()
+    // A click after the drag has settled is an ordinary pick again.
+    fireEvent.click(pills(container)[1])
+    expect(onSelect).toHaveBeenCalledWith("codex")
+  })
+
+  it("doesn't drag on a touch screen, so a drifting tap still picks", async () => {
+    stubPillRects()
+    pointerKind.coarse = true
+    mockUseAcpAgents.mockReturnValue({
+      agents: [agent("claude_code"), agent("codex"), agent("cline")],
+      fresh: true,
+      refresh: async () => {},
+    })
+    const onSelect = vi.fn()
+    const { container } = renderWithIntl(
+      <AgentSelector
+        defaultAgentType="claude_code"
+        onSelect={onSelect}
+        onFallback={vi.fn()}
+      />
+    )
+
+    await dragPill(pills(container)[1], 60)
+
+    expect(mockReorder).not.toHaveBeenCalled()
+    expect(rowOrder(container)).toEqual(["claude_code", "codex", "cline"])
+    expect(onSelect).toHaveBeenCalledWith("codex")
+  })
+
+  it("doesn't drag while the selector is disabled", async () => {
+    stubPillRects()
+    mockUseAcpAgents.mockReturnValue({
+      agents: [agent("claude_code"), agent("codex"), agent("cline")],
+      fresh: true,
+      refresh: async () => {},
+    })
+    const { container } = renderWithIntl(
+      <AgentSelector
+        defaultAgentType="claude_code"
+        onSelect={vi.fn()}
+        onFallback={vi.fn()}
+        disabled
+      />
+    )
+
+    await dragPill(pills(container)[0], 60)
+
+    expect(mockReorder).not.toHaveBeenCalled()
+    expect(rowOrder(container)).toEqual(["claude_code", "codex", "cline"])
   })
 })
