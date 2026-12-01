@@ -8068,7 +8068,8 @@
       "views": {
         "label": "العرض",
         "servers": "الخوادم",
-        "agents": "الوكلاء"
+        "agents": "الوكلاء",
+        "project": "المشروع"
       },
       "search": {
         "label": "البحث في الخوادم",
@@ -8536,6 +8537,50 @@
       },
       "local": {
         "suggestedChromeNote": "يملأ النموذج بحزمة chrome-devtools-mcp الرسمية من Google — يضم السجل نسخًا مقلّدة بالاسم نفسه، وهذا يثبّت الحزمة الحقيقية. إنها تشغّل متصفح Chrome منفصلًا لا يشرف عليه codeg: ستحصل على بيانات الشبكة والأداء التي لا توفّرها أدوات المتصفح المدمج، ولن تحصل على أي من ضماناتها — لا مشاركة لكل علامة تبويب، ولا شريط نشاط، ولا موافقة على كل مقطع. ينزّل <code>npx</code> الحزمة من npm عند أول تشغيل."
+      },
+      "project": {
+        "scopeLabel": "موقع التثبيت",
+        "scopeGlobal": "عام (إعدادات الوكلاء للمستخدم)",
+        "scopeGlobalHint": "الكتابة في ملف الإعدادات العام لكل وكيل محدد.",
+        "scopeProject": "داخل المشروع (.mcp.json)",
+        "scopeProjectHint": "الحفظ في ملف .mcp.json للمشروع وحقنه تلقائياً في جلسات هذا المجلد.",
+        "projectLabel": "مجلد المشروع الهدف",
+        "selectProject": "اختر مشروع مساحة العمل",
+        "selectProjectPlaceholder": "اختر مشروعاً",
+        "pathPlaceholder": "/path/to/your/project",
+        "browse": "تصفح",
+        "browseTitle": "اختر مجلد المشروع",
+        "targetFile": "ملف الإعدادات:",
+        "overwriteExisting": "استبدال الخادم الموجود بنفس الاسم",
+        "autoInjectHint": "يقوم Codeg تلقائياً بحقن الخوادم المفعّلة من ملف .mcp.json عند بدء الجلسات في Antigravity وGrok وOpenCode وCodex وClaude Code وGemini وغيرها. كما يحافظ التراجع عن مساحة العمل على .mcp.json.",
+        "panelTitle": "خوادم MCP للمشروع",
+        "refresh": "تحديث",
+        "serverCount": "{count, number} خادم",
+        "fileNotCreated": "لم يتم الإنشاء بعد",
+        "parseErrorTitle": "تعذر تحليل .mcp.json",
+        "noProjectSelected": "اختر مجلد مشروع",
+        "noProjectSelectedHint": "اختر مشروعاً أعلاه أو تصفح أي مجلد لعرض وإدارة خوادم .mcp.json الخاصة به.",
+        "loading": "جارٍ تحميل إعدادات MCP للمشروع…",
+        "emptyTitle": "لا توجد خوادم MCP لهذا المشروع بعد",
+        "noMatchTitle": "لا توجد خوادم MCP للمشروع تطابق بحثك",
+        "emptyHint": "الصق إعداداً أو أضف خادماً يدوياً لحفظه في ملف .mcp.json للمشروع.",
+        "disabledBadge": "معطّل",
+        "reservedBadge": "محجوز",
+        "toggleAria": "تبديل {name}",
+        "editAria": "تعديل {name}",
+        "deleteAria": "إزالة {name}",
+        "confirmDelete": "إزالة",
+        "cancelDelete": "إلغاء",
+        "invalidEntry": "هذا الإدخال في {path} ليس تعريف MCP صالحاً.",
+        "removedToast": "تمت إزالة \"{name}\" من .mcp.json للمشروع",
+        "saveToProject": "حفظ في المشروع",
+        "savedToast": "تم حفظ {count, number} من خوادم MCP في .mcp.json للمشروع",
+        "savedSingleToast": "تم حفظ \"{name}\" في .mcp.json للمشروع",
+        "allSkippedError": "موجود بالفعل في .mcp.json ({names}). فعّل \"استبدال الخادم الموجود\" لتحديثه.",
+        "alreadyExistsError": "\"{name}\" موجود بالفعل في .mcp.json. فعّل \"استبدال الخادم الموجود\" لتحديثه.",
+        "projectRequired": "يرجى اختيار مجلد المشروع أولاً.",
+        "editTitle": "تعديل خادم المشروع \"{key}\"",
+        "editDescription": "تحديث تعريف هذا الخادم داخل ملف .mcp.json الخاص بالمشروع."
       }
     },
     "install": {

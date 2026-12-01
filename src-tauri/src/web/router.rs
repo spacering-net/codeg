@@ -1251,6 +1251,19 @@ pub fn build_router_with_srn(
             "/mcp_parse_snippet",
             post(handlers::mcp::mcp_parse_snippet),
         )
+        .route("/mcp_project_list", post(handlers::mcp::mcp_project_list))
+        .route(
+            "/mcp_project_upsert",
+            post(handlers::mcp::mcp_project_upsert),
+        )
+        .route(
+            "/mcp_project_set_enabled",
+            post(handlers::mcp::mcp_project_set_enabled),
+        )
+        .route(
+            "/mcp_project_remove",
+            post(handlers::mcp::mcp_project_remove),
+        )
         // ─── Harness catalog (Discover) and the SpaceRing image proxy ───
         .route("/harness_status", post(handlers::harness::harness_status))
         .route("/harness_config", post(handlers::harness::harness_config))

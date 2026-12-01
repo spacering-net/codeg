@@ -8254,6 +8254,56 @@ fn load_mcp_servers_for_agent_with_env(
     out
 }
 
+fn mcp_server_name(server: &McpServer) -> &str {
+    match server {
+        McpServer::Stdio(s) => s.name.as_str(),
+        McpServer::Http(s) => s.name.as_str(),
+        McpServer::Sse(s) => s.name.as_str(),
+        _ => "",
+    }
+}
+
+/// Merge enabled project-scoped MCP servers from `<working_dir>/.mcp.json`
+/// into `servers`. Project entries override global entries with the same name.
+fn merge_project_mcp_servers(
+    servers: &mut Vec<McpServer>,
+    agent_type: AgentType,
+    env: &crate::parsers::AgentEnv,
+    working_dir: &Path,
+) {
+    let entries = crate::commands::mcp_engine::project::project_servers_for_session(
+        agent_type,
+        env,
+        working_dir,
+    );
+    if entries.is_empty() {
+        return;
+    }
+    let mut added = 0usize;
+    for (name, spec) in entries {
+        match canonical_spec_to_mcp_server(&name, &spec) {
+            Ok(server) => {
+                servers.retain(|existing| mcp_server_name(existing) != name);
+                servers.push(server);
+                added += 1;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "[ACP][{}] skip project MCP server '{name}' (cannot map to ACP schema): {err}",
+                    agent_type
+                );
+            }
+        }
+    }
+    if added > 0 {
+        tracing::info!(
+            "[ACP][{}] merged {added} project MCP server(s) from {}",
+            agent_type,
+            crate::commands::mcp_engine::project::project_mcp_file_path(working_dir).display()
+        );
+    }
+}
+
 /// Context the connection layer needs to inject the built-in `codeg-mcp`
 /// MCP entry. Built once per `run_connection` from the live AppState pieces
 /// (broker config, token registry, UDS path) and passed through.
@@ -9657,7 +9707,11 @@ async fn run_connection(
                     mcp_caps.http,
                     mcp_caps.sse,
                 );
-                load_mcp_servers_for_agent_with_env(agent_type, &mcp_env)
+                let mut servers = load_mcp_servers_for_agent_with_env(agent_type, &mcp_env);
+                if agent_delivers_wire_mcp(agent_type) {
+                    merge_project_mcp_servers(&mut servers, agent_type, &mcp_env, &cwd);
+                }
+                servers
                     .into_iter()
                     .filter(|s| match s {
                         McpServer::Stdio(_) => true,

@@ -8068,7 +8068,8 @@
       "views": {
         "label": "檢視",
         "servers": "服務",
-        "agents": "智能體"
+        "agents": "智能體",
+        "project": "專案級"
       },
       "search": {
         "label": "搜尋服務",
@@ -8536,6 +8537,50 @@
       },
       "local": {
         "suggestedChromeNote": "把表單填成 Google 官方的 chrome-devtools-mcp——registry 裡有同名的仿冒套件，這裡釘死的是真的那個。它驅動的是另一個 Chrome，codeg 管不到：你會拿到內建瀏覽器工具沒有的網路與效能資料，也拿不到它們的那套防護——沒有按分頁分享、沒有活動列、沒有逐段程式碼確認。<code>npx</code> 會在第一次執行時從 npm 下載這個套件。"
+      },
+      "project": {
+        "scopeLabel": "安裝位置",
+        "scopeGlobal": "全域（使用者智能體設定）",
+        "scopeGlobalHint": "寫入所選智能體各自的全域設定檔。",
+        "scopeProject": "專案內部（.mcp.json）",
+        "scopeProjectHint": "儲存至專案根目錄的 .mcp.json，僅對該專案生效並自動注入工作階段。",
+        "projectLabel": "目標專案目錄",
+        "selectProject": "選擇工作區專案",
+        "selectProjectPlaceholder": "選擇一個已開啟的專案",
+        "pathPlaceholder": "/path/to/your/project",
+        "browse": "瀏覽",
+        "browseTitle": "選擇專案目錄",
+        "targetFile": "設定檔：",
+        "overwriteExisting": "覆蓋同名現有服務",
+        "autoInjectHint": "在該專案啟動工作階段時，Codeg 會自動將 .mcp.json 中啟用的服務注入給 Antigravity、Grok、OpenCode、Codex、Claude Code、Gemini 等智能體；工作區回退也不會刪除 .mcp.json。",
+        "panelTitle": "專案級 MCP 服務",
+        "refresh": "重新整理",
+        "serverCount": "{count, number} 個服務",
+        "fileNotCreated": "尚未建立",
+        "parseErrorTitle": "無法解析 .mcp.json",
+        "noProjectSelected": "請先選擇專案目錄",
+        "noProjectSelectedHint": "在上方選擇一個工作區專案或瀏覽任意資料夾，即可檢視並管理該專案內部的 .mcp.json。",
+        "loading": "正在讀取專案 MCP 設定…",
+        "emptyTitle": "此專案尚未設定 MCP 服務",
+        "noMatchTitle": "沒有符合搜尋條件的專案 MCP 服務",
+        "emptyHint": "可貼上設定片段或手動新增，儲存至此專案的 .mcp.json。",
+        "disabledBadge": "已停用",
+        "reservedBadge": "保留名稱",
+        "toggleAria": "切換 {name} 啟用狀態",
+        "editAria": "編輯 {name}",
+        "deleteAria": "移除 {name}",
+        "confirmDelete": "確認移除",
+        "cancelDelete": "取消",
+        "invalidEntry": "{path} 中的此項目不是有效的 MCP 定義。",
+        "removedToast": "已從專案 .mcp.json 移除「{name}」",
+        "saveToProject": "儲存到專案",
+        "savedToast": "已將 {count, number} 個 MCP 服務儲存到專案 .mcp.json",
+        "savedSingleToast": "已將「{name}」儲存到專案 .mcp.json",
+        "allSkippedError": ".mcp.json 中已存在同名服務（{names}），請勾選「覆蓋同名現有服務」後再儲存。",
+        "alreadyExistsError": ".mcp.json 中已存在「{name}」，請勾選「覆蓋同名現有服務」後再儲存。",
+        "projectRequired": "請先選擇目標專案目錄。",
+        "editTitle": "編輯專案服務「{key}」",
+        "editDescription": "更新該專案根目錄 .mcp.json 中的 MCP 服務定義。"
       }
     },
     "install": {

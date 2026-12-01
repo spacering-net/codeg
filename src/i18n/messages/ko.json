@@ -8068,7 +8068,8 @@
       "views": {
         "label": "보기",
         "servers": "서버",
-        "agents": "에이전트"
+        "agents": "에이전트",
+        "project": "프로젝트"
       },
       "search": {
         "label": "서버 검색",
@@ -8536,6 +8537,50 @@
       },
       "local": {
         "suggestedChromeNote": "Google 공식 chrome-devtools-mcp로 양식을 채웁니다. 레지스트리에는 같은 이름의 유사 패키지가 있어 여기서는 진짜를 고정합니다. 이것은 codeg가 관리하지 않는 별도의 Chrome을 조작합니다. 내장 브라우저 도구에 없는 네트워크·성능 정보를 얻는 대신, 그 보호 장치(탭별 공유, 활동 표시줄, 코드별 승인)는 하나도 없습니다. <code>npx</code>는 처음 실행할 때 npm에서 패키지를 내려받습니다."
+      },
+      "project": {
+        "scopeLabel": "설치 위치",
+        "scopeGlobal": "전역 (사용자 에이전트 설정)",
+        "scopeGlobalHint": "선택한 각 에이전트의 전역 설정 파일에 기록합니다.",
+        "scopeProject": "프로젝트 내부 (.mcp.json)",
+        "scopeProjectHint": "프로젝트의 .mcp.json에 저장하고 해당 프로젝트 세션에 자동 주입합니다.",
+        "projectLabel": "대상 프로젝트 폴더",
+        "selectProject": "워크스페이스 프로젝트 선택",
+        "selectProjectPlaceholder": "프로젝트 선택",
+        "pathPlaceholder": "/path/to/your/project",
+        "browse": "찾아보기",
+        "browseTitle": "프로젝트 폴더 선택",
+        "targetFile": "설정 파일:",
+        "overwriteExisting": "동일한 이름의 기존 서버 덮어쓰기",
+        "autoInjectHint": "이 프로젝트에서 세션을 시작할 때 Codeg가 .mcp.json의 활성화된 서버를 Antigravity, Grok, OpenCode, Codex, Claude Code, Gemini 등에 자동 주입합니다. 워크스페이스 롤백 시에도 .mcp.json은 보존됩니다.",
+        "panelTitle": "프로젝트 MCP 서버",
+        "refresh": "새로고침",
+        "serverCount": "서버 {count, number}개",
+        "fileNotCreated": "아직 생성되지 않음",
+        "parseErrorTitle": ".mcp.json을 구문 분석할 수 없습니다",
+        "noProjectSelected": "프로젝트 폴더를 선택하세요",
+        "noProjectSelectedHint": "위에서 워크스페이스 프로젝트를 선택하거나 디렉터리를 찾아 .mcp.json 서버를 관리하세요.",
+        "loading": "프로젝트 MCP 설정 불러오는 중…",
+        "emptyTitle": "프로젝트 MCP 서버가 아직 없습니다",
+        "noMatchTitle": "검색과 일치하는 프로젝트 MCP 서버가 없습니다",
+        "emptyHint": "설정을 붙여넣거나 직접 추가하여 프로젝트의 .mcp.json에 저장하세요.",
+        "disabledBadge": "비활성화됨",
+        "reservedBadge": "예약됨",
+        "toggleAria": "{name} 전환",
+        "editAria": "{name} 편집",
+        "deleteAria": "{name} 제거",
+        "confirmDelete": "제거",
+        "cancelDelete": "취소",
+        "invalidEntry": "{path}의 이 항목은 올바른 MCP 정의가 아닙니다.",
+        "removedToast": "프로젝트 .mcp.json에서 \"{name}\"을(를) 제거했습니다",
+        "saveToProject": "프로젝트에 저장",
+        "savedToast": "MCP 서버 {count, number}개를 프로젝트 .mcp.json에 저장했습니다",
+        "savedSingleToast": "\"{name}\"을(를) 프로젝트 .mcp.json에 저장했습니다",
+        "allSkippedError": ".mcp.json에 이미 존재합니다 ({names}). 교체하려면 \"덮어쓰기\"를 선택하세요.",
+        "alreadyExistsError": "\"{name}\"이(가) .mcp.json에 이미 존재합니다. 교체하려면 덮어쓰기를 선택하세요.",
+        "projectRequired": "먼저 프로젝트 폴더를 선택하세요.",
+        "editTitle": "프로젝트 서버 \"{key}\" 편집",
+        "editDescription": "프로젝트의 .mcp.json 파일에서 이 서버 정의를 업데이트합니다."
       }
     },
     "install": {

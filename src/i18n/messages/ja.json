@@ -8068,7 +8068,8 @@
       "views": {
         "label": "表示",
         "servers": "サーバー",
-        "agents": "エージェント"
+        "agents": "エージェント",
+        "project": "プロジェクト"
       },
       "search": {
         "label": "サーバーを検索",
@@ -8536,6 +8537,50 @@
       },
       "local": {
         "suggestedChromeNote": "Google 公式の chrome-devtools-mcp をフォームに入れます。レジストリには同名の偽物があるため、ここでは本物を指定します。これは codeg の管理外にある別の Chrome を操作します。内蔵ブラウザーのツールにはないネットワークやパフォーマンスの情報が得られる一方、その保護（タブごとの共有、アクティビティ表示、コードごとの承認）はどれもありません。<code>npx</code> は初回実行時に npm からパッケージをダウンロードします。"
+      },
+      "project": {
+        "scopeLabel": "インストール先",
+        "scopeGlobal": "グローバル（ユーザーエージェント設定）",
+        "scopeGlobalHint": "選択した各エージェントのグローバル設定ファイルに書き込みます。",
+        "scopeProject": "プロジェクト内（.mcp.json）",
+        "scopeProjectHint": "プロジェクトの .mcp.json に保存し、そのプロジェクトのセッションへ自動注入します。",
+        "projectLabel": "対象プロジェクトフォルダ",
+        "selectProject": "ワークスペースのプロジェクトを選択",
+        "selectProjectPlaceholder": "プロジェクトを選択",
+        "pathPlaceholder": "/path/to/your/project",
+        "browse": "参照",
+        "browseTitle": "プロジェクトフォルダを選択",
+        "targetFile": "設定ファイル：",
+        "overwriteExisting": "同名の既存サーバーを上書きする",
+        "autoInjectHint": "このプロジェクトでセッションを開始すると、Codeg が .mcp.json の有効なサーバーを Antigravity、Grok、OpenCode、Codex、Claude Code、Gemini などに自動注入します。ロールバック時も .mcp.json は保護されます。",
+        "panelTitle": "プロジェクト MCP サーバー",
+        "refresh": "更新",
+        "serverCount": "{count, number} 件のサーバー",
+        "fileNotCreated": "未作成",
+        "parseErrorTitle": ".mcp.json を解析できません",
+        "noProjectSelected": "プロジェクトフォルダを選択してください",
+        "noProjectSelectedHint": "上のワークスペースから選択するかフォルダを参照して .mcp.json を管理できます。",
+        "loading": "プロジェクト MCP 設定を読み込み中…",
+        "emptyTitle": "プロジェクト MCP サーバーはまだありません",
+        "noMatchTitle": "検索に一致するプロジェクト MCP サーバーがありません",
+        "emptyHint": "設定を貼り付けるか手動で追加して .mcp.json に保存できます。",
+        "disabledBadge": "無効",
+        "reservedBadge": "予約済み",
+        "toggleAria": "{name} の有効/無効を切り替え",
+        "editAria": "{name} を編集",
+        "deleteAria": "{name} を削除",
+        "confirmDelete": "削除",
+        "cancelDelete": "キャンセル",
+        "invalidEntry": "{path} のこのエントリは有効な MCP 定義ではありません。",
+        "removedToast": "プロジェクト .mcp.json から「{name}」を削除しました",
+        "saveToProject": "プロジェクトに保存",
+        "savedToast": "{count, number} 件の MCP サーバーをプロジェクト .mcp.json に保存しました",
+        "savedSingleToast": "「{name}」をプロジェクト .mcp.json に保存しました",
+        "allSkippedError": ".mcp.json に既に存在します（{names}）。置き換えるには「同名の既存サーバーを上書きする」を有効にしてください。",
+        "alreadyExistsError": "「{name}」は .mcp.json に既に存在します。置き換えるには上書きを有効にしてください。",
+        "projectRequired": "先に対象のプロジェクトフォルダを選択してください。",
+        "editTitle": "プロジェクトサーバー「{key}」を編集",
+        "editDescription": "プロジェクトの .mcp.json 内のサーバー定義を更新します。"
       }
     },
     "install": {
