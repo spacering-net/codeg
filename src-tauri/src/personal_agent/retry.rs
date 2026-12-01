@@ -200,6 +200,7 @@ impl PersonalAgentEngine {
                     dispatch_id: d.id,
                     message: RETRY_MESSAGE.into(),
                     intent: None,
+                    sources: Vec::new(),
                 },
                 display,
                 d.title.clone(),

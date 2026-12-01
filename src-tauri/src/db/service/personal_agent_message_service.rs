@@ -116,6 +116,8 @@ pub struct NewMessage {
     /// restart settles the card as the entry stands.
     pub ledger_notice: Option<i32>,
     pub ledger_payload: Option<serde_json::Value>,
+    /// What it hands on: its bundle, written with it.
+    pub bundle: Vec<crate::db::service::personal_agent_handoff_service::NewSource>,
 }
 
 /// What sending a message wrote.
@@ -172,9 +174,21 @@ pub async fn send_message(
         for_input: Set(new.for_input.clone()),
         created_at: Set(now),
         updated_at: Set(now),
+        has_bundle: Set(!new.bundle.is_empty()),
     }
     .insert(&txn)
     .await?;
+    if !new.bundle.is_empty() {
+        crate::db::service::personal_agent_handoff_service::create_bundle(
+            &txn,
+            (
+                crate::db::entities::personal_agent_handoff_source::HolderKind::Message,
+                inserted.id,
+            ),
+            &new.bundle,
+        )
+        .await?;
+    }
     if let Some(slot) = new.ledger.as_ref() {
         let entry = action::ActiveModel {
             id: NotSet,

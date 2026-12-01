@@ -128,6 +128,10 @@ pub struct FollowupCall {
     /// or codeg's own (a row of the activity) is no turn's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking_batch: Option<i32>,
+    /// What rides after the text: the attachments of the owner's words it
+    /// brings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::acp::types::PromptInputBlock>,
 }
 
 /// What a follow-up acts on — for a conversation, written before the claim,
@@ -515,6 +519,10 @@ impl PersonalAgentEngine {
         let Ok(Some(op)) = svc::get_op(&self.db.conn, op_id).await else {
             return;
         };
+        // A follow-up carrying additions to a bundle: the send settles by it.
+        if op.kind == "followup" {
+            self.after_handoff_op(op_id, outcome).await;
+        }
         // A forge action's card follows it its own way (7.4).
         if op.kind == "forge" {
             self.after_forge_op(&op, outcome).await;

@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::dispatch::{cut, DispatchAuth, DispatchRequest, MAX_PROMPT_CHARS, MAX_TITLE_CHARS};
+use crate::db::service::personal_agent_handoff_service::NewSource;
 use super::engine::{enum_str, PersonalAgentEngine};
 use super::messages::{display_name, MessageAuth, ResolvedMessage, Unnamed};
 use super::tools::ToolOutcome;
@@ -627,10 +628,8 @@ fn step_brief(
     s: &step_entity::Model,
 ) -> String {
     let mut out = s.prompt.trim().to_string();
-    if s.target_kind == TargetKind::Bot {
-        if let Some(w) = s.done_when.as_deref().filter(|w| !w.trim().is_empty()) {
-            out.push_str(&format!("\n\nDone when:\n{}", w.trim()));
-        }
+    if let Some(w) = s.done_when.as_deref().filter(|w| !w.trim().is_empty()) {
+        out.push_str(&format!("\n\nDone when:\n{}", w.trim()));
     }
     out.push_str(&format!(
         "\n\n—— Part of a plan ——\nThis is step {} of {} of the plan \"{}\"{}. codeg hands out \
@@ -886,12 +885,9 @@ impl PersonalAgentEngine {
                 let req = DispatchRequest {
                     mode: dmode,
                     title: title.clone(),
-                    prompt: prompt.clone(),
                     project_id,
                     report: deliverable.as_deref() == Some("report"),
-                    on_done: None,
-                    done_when: done_when.clone(),
-                    replaces: None,
+                    ..Default::default()
                 };
                 self.validate_dispatch(&req).await.map_err(at)?;
                 let own = self.agent_row().await;
@@ -2255,6 +2251,22 @@ impl PersonalAgentEngine {
             thread_id: p.thread_id,
             for_input: p.for_input.clone(),
         };
+        // What it hands over: the step as codeg's task contract, with where
+        // it came from, and the owner's words the plan was made for.
+        let author = svc::get_bot_any(&self.db.conn, p.bot_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|b| display_name(&b))
+            .unwrap_or_else(|| format!("assistant #{}", p.bot_id));
+        let mut sources: Vec<NewSource> = self.owner_words_of(&lineage).await.into_iter().collect();
+        sources.push(super::handoff::contract_source(
+            format!("plan:{}/step:{}", p.id, s.seq),
+            format!(
+                "{brief}\n\n(plan #{} step {}, written by {author})",
+                p.id, s.seq
+            ),
+        ));
         let sent: Result<(Option<i32>, Option<i32>), String> = match s.target_kind {
             TargetKind::Own => {
                 let mode = s
@@ -2265,12 +2277,10 @@ impl PersonalAgentEngine {
                 let req = DispatchRequest {
                     mode,
                     title: s.title.clone(),
-                    prompt: brief,
                     project_id: s.project_id,
                     report: s.deliverable.as_deref() == Some("report"),
-                    on_done: None,
-                    done_when: s.done_when.clone(),
-                    replaces: None,
+                    resolved: Some(sources.clone()),
+                    ..Default::default()
                 };
                 match self.validate_dispatch(&req).await {
                     Ok(mut v) => {
@@ -2287,11 +2297,15 @@ impl PersonalAgentEngine {
                     let m = ResolvedMessage {
                         to: b.id,
                         to_name: display_name(&b),
-                        body: cut(&brief, super::messages::MAX_MESSAGE_CHARS),
+                        body: format!(
+                            "Step {} of plan \"{}\" for you; what it asks is in the handoff.",
+                            s.seq, p.title
+                        ),
                         reply_to: None,
                         wants_reply: true,
                         thread: p.thread_id,
                         lineage,
+                        sources: sources.clone(),
                     };
                     self.send_resolved(m, MessageAuth::Op { op_id })
                         .await
@@ -3341,6 +3355,13 @@ mod tests {
             replaces_id: None,
             replaces_run_seq: None,
             replaced_by: None,
+            bundle_version: Some(1),
+            delivered_version: Some(1),
+            sending_version: None,
+            sending_op: None,
+            sending_run_seq: None,
+            send_failed_version: None,
+            notes: None,
         }
     }
 

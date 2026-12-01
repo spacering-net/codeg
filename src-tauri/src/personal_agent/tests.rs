@@ -332,12 +332,12 @@ fn request(mode: DispatchMode, project_id: Option<i32>) -> DispatchRequest {
     DispatchRequest {
         mode,
         title: "Fix the login bug".into(),
-        prompt: "The login form rejects valid passwords.".into(),
+        notes: Some("The login form rejects valid passwords.".into()),
         project_id,
         report: false,
         on_done: Some("remind the owner".into()),
-        done_when: None,
         replaces: None,
+        ..Default::default()
     }
 }
 
@@ -422,7 +422,8 @@ async fn the_owner_writing_in_a_dispatched_conversation_takes_it_over() {
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -569,7 +570,8 @@ async fn session_dispatch(engine: &PersonalAgentEngine, state: DispatchState, co
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -659,7 +661,8 @@ async fn a_put_back_event_lists_what_the_interrupted_turn_dispatched() {
             origin_batch_id: Some(batch.id),
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -2722,7 +2725,8 @@ async fn live_session_dispatch(
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -2957,7 +2961,7 @@ async fn an_event_turn_dispatches_and_follows_up_directly() {
     let made = call(
         &engine,
         "dispatch",
-        json!({ "mode": "chat", "title": "Research X", "prompt": "Find out X." }),
+        json!({ "mode": "chat", "title": "Research X", "notes": "Find out X." }),
     )
     .await;
     assert!(made.ok, "{}", made.text);
@@ -2997,7 +3001,7 @@ async fn the_ledger_hands_a_redelivered_batch_its_dispatch_back() {
     let (engine, _tmp) = configured().await;
     role_assistant(&engine, "Coder", true).await;
     let (_, first_batch) = owner_turn(&engine, "pa-l1").await;
-    let args = json!({ "mode": "chat", "title": "Fix the bug", "prompt": "Do it." });
+    let args = json!({ "mode": "chat", "title": "Fix the bug", "notes": "Do it." });
     let a = call(&engine, "dispatch", args.clone()).await;
     assert!(a.ok, "{}", a.text);
     assert_eq!(a.data["earlier"], json!(false));
@@ -3005,7 +3009,7 @@ async fn the_ledger_hands_a_redelivered_batch_its_dispatch_back() {
     let b = call(
         &engine,
         "dispatch",
-        json!({ "mode": "chat", "title": "fix  the BUG", "prompt": "Worded afresh." }),
+        json!({ "mode": "chat", "title": "fix  the BUG", "notes": "Worded afresh." }),
     )
     .await;
     assert_eq!(b.data["earlier"], json!(true), "{}", b.text);
@@ -3040,7 +3044,7 @@ async fn a_message_resent_twice_still_finds_what_its_first_turn_dispatched() {
     let (engine, _tmp) = configured().await;
     role_assistant(&engine, "Coder", true).await;
     let seg = open_segment(&engine).await;
-    let args = json!({ "mode": "chat", "title": "Fix it", "prompt": "Do it." });
+    let args = json!({ "mode": "chat", "title": "Fix it", "notes": "Do it." });
     // A: dispatches, then is interrupted.
     let (_, a) = owner_turn(&engine, "pa-r").await;
     let first = call(&engine, "dispatch", args.clone()).await;
@@ -3519,7 +3523,8 @@ async fn a_task_follow_up_is_settled_by_the_claim_record() {
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -3619,18 +3624,18 @@ async fn a_proposal_card_runs_exactly_what_it_shows() {
         .validate_dispatch(&DispatchRequest {
             mode: DispatchMode::Chat,
             title: "Research X".into(),
-            prompt: "Find out X.".into(),
+            notes: Some("Find out X.".into()),
             project_id: None,
             report: false,
             on_done: None,
-            done_when: None,
             replaces: None,
+            ..Default::default()
         })
         .await
         .unwrap();
     let card = engine.propose_dispatch(&valid, None, None).await.unwrap();
     let rows = notice_rows(&engine).await;
-    assert_eq!(data_of(&rows[0])["display"]["prompt"], "Find out X.");
+    assert_eq!(data_of(&rows[0])["display"]["handoff"]["notes"], "Find out X.");
     // ㉒ Two windows click at once: one runs it.
     let (a, b) = tokio::join!(engine.act_on_notice(card, "accept"), engine.act_on_notice(card, "accept"));
     assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
@@ -3638,7 +3643,7 @@ async fn a_proposal_card_runs_exactly_what_it_shows() {
     assert_eq!(won.data.as_ref().unwrap()["state"], "acted");
     let made = all_dispatches(&engine).await;
     assert_eq!(made.len(), 1);
-    assert_eq!(made[0].prompt, "Find out X.");
+    assert!(made[0].prompt.contains("Find out X."), "{}", made[0].prompt);
     assert_eq!(won.data.as_ref().unwrap()["result"]["dispatch_id"], json!(made[0].id));
     let entry = op(&engine, &super::ledger::card_op_id(card, 1)).await;
     assert_eq!(entry.state, ActionState::Committed);
@@ -3669,12 +3674,12 @@ async fn a_card_cut_off_mid_run_is_settled_by_its_entry_after_a_restart() {
         .validate_dispatch(&DispatchRequest {
             mode: DispatchMode::Chat,
             title: "T".into(),
-            prompt: "P".into(),
+            notes: Some("P".into()),
             project_id: None,
             report: false,
             on_done: None,
-            done_when: None,
             replaces: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -4029,7 +4034,8 @@ async fn two_workers_keep_their_records_apart() {
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -5020,7 +5026,7 @@ async fn work_a_turn_hands_out_keeps_its_place_and_the_reply_every_run() {
     let made = call(
         &primary,
         "dispatch",
-        json!({ "mode": "chat", "title": "Research X", "prompt": "Find out X." }),
+        json!({ "mode": "chat", "title": "Research X", "notes": "Find out X." }),
     )
     .await;
     assert!(made.ok, "{}", made.text);
@@ -5953,7 +5959,7 @@ async fn dispatches_that_change_code_wait_for_the_owner_when_they_asked() {
     let batch = turn_with(&engine, seg, "c-1", &[owner.id], &[]).await;
     let args = json!({
         "mode": "task", "project_id": project,
-        "title": "Fix the login", "prompt": "The login rejects valid passwords.",
+        "title": "Fix the login", "notes": "The login rejects valid passwords.",
     });
     let out = call_tool(&engine, "dispatch", args.clone()).await;
     assert!(out.ok, "{}", out.text);
@@ -5961,14 +5967,14 @@ async fn dispatches_that_change_code_wait_for_the_owner_when_they_asked() {
     assert!(all_dispatches(&engine).await.is_empty(), "nothing runs before the owner says so");
     let card = last_card(&engine, "proposal").await;
     assert_eq!(data_of(&card)["why"], "confirm");
-    assert_eq!(data_of(&card)["display"]["prompt"], "The login rejects valid passwords.");
+    assert_eq!(data_of(&card)["display"]["handoff"]["notes"], "The login rejects valid passwords.");
     // The same call again in this turn (a re-delivery): the same card.
     let again = call_tool(&engine, "dispatch", args).await;
     assert_eq!(again.data["notice_id"], out.data["notice_id"]);
     assert_eq!(again.data["earlier"], true);
     // A chat touches no project: it goes out at once.
     let chat = call_tool(&engine, "dispatch", json!({
-        "mode": "chat", "title": "Research", "prompt": "Find out X.",
+        "mode": "chat", "title": "Research", "notes": "Find out X.",
     }))
     .await;
     assert!(chat.data["dispatch_id"].is_number(), "{}", chat.text);
@@ -5977,7 +5983,11 @@ async fn dispatches_that_change_code_wait_for_the_owner_when_they_asked() {
     assert_eq!(row.data.as_ref().unwrap()["state"], "acted");
     let made: Vec<_> = all_dispatches(&engine).await.into_iter().filter(|d| d.mode == DispatchMode::Task).collect();
     assert_eq!(made.len(), 1);
-    assert_eq!(made[0].prompt, "The login rejects valid passwords.");
+    assert!(
+        made[0].prompt.contains("The login rejects valid passwords."),
+        "{}",
+        made[0].prompt
+    );
     assert_eq!(made[0].for_input.as_deref(), Some(format!("owner:{}", owner.id).as_str()));
     let told = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
     assert!(told.iter().any(|e| e.summary.contains("The owner confirmed your dispatch")), "{told:?}");
@@ -6015,12 +6025,12 @@ async fn follow_ups_and_messages_wait_for_the_owner_when_they_asked() {
         .dispatch(DispatchRequest {
             mode: DispatchMode::Chat,
             title: "Research".into(),
-            prompt: "Find out X.".into(),
+            notes: Some("Find out X.".into()),
             project_id: None,
             report: false,
             on_done: None,
-            done_when: None,
             replaces: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -6138,7 +6148,7 @@ async fn a_replayed_turn_gets_what_it_got_whatever_the_owner_switched_since() {
     let owner = primary.send_owner_message("tell Dev, and research X".into(), Vec::new(), None).await.unwrap();
     turn_with(&primary, seg, "c-replay", &[owner.id], &[]).await;
     role_assistant(&primary, "Coder", true).await;
-    let research = json!({ "mode": "chat", "title": "Research X", "prompt": "Find out X." });
+    let research = json!({ "mode": "chat", "title": "Research X", "notes": "Find out X." });
     let note = json!({ "to": "Dev", "text": "Take the release notes." });
 
     // Asked first: on cards, which the owner confirms.
@@ -6170,7 +6180,7 @@ async fn a_replayed_turn_gets_what_it_got_whatever_the_owner_switched_since() {
 
     // The other way round: made directly, then the owner asks to confirm —
     // the replay gets the dispatch it made, and no card.
-    let direct = json!({ "mode": "chat", "title": "Research Y", "prompt": "Find out Y." });
+    let direct = json!({ "mode": "chat", "title": "Research Y", "notes": "Find out Y." });
     let made = call_tool(&primary, "dispatch", direct.clone()).await;
     let id = made.data["dispatch_id"].clone();
     assert!(id.is_number(), "{}", made.text);
@@ -7069,7 +7079,7 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
     workdir::write_file(&dir, "MEMORY.md", "# Memory\n\n- [Answer first](memory/answer-first.md) — the answer before the steps\n").unwrap();
     let project = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("repo").to_string_lossy()).await;
     let out = call_tool(&worker, "dispatch", json!({
-        "mode": "task", "project_id": project, "title": "Fix login", "prompt": "The login form rejects valid passwords.",
+        "mode": "task", "project_id": project, "title": "Fix login", "notes": "The login form rejects valid passwords.",
     }))
     .await;
     assert!(out.ok, "{}", out.text);
@@ -7099,7 +7109,8 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -7117,14 +7128,14 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
     // The agent its work runs on turned off: it cannot start work itself,
     // told in words that name no setting; nor can the primary on the same.
     agent_on(&engine, made.work.agent_type, false).await;
-    let out = call_tool(&worker, "dispatch", json!({ "mode": "chat", "title": "t", "prompt": "p" })).await;
+    let out = call_tool(&worker, "dispatch", json!({ "mode": "chat", "title": "t", "notes": "p" })).await;
     assert!(!out.ok && out.text.contains(super::dispatch::NO_WORK_AGENT), "{}", out.text);
     assert!(!out.text.contains("executor config"), "{}", out.text);
-    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "t", "prompt": "p" })).await;
+    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "t", "notes": "p" })).await;
     assert!(!out.ok && out.text.contains(super::dispatch::NO_WORK_AGENT), "{}", out.text);
     // Naming an executor config is no part of a dispatch any more.
     agent_on(&engine, made.work.agent_type, true).await;
-    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "assistant_id": 1, "title": "t", "prompt": "p" })).await;
+    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "assistant_id": 1, "title": "t", "notes": "p" })).await;
     assert!(!out.ok, "{}", out.text);
 }
 
@@ -7784,7 +7795,8 @@ async fn task_dispatch(
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -11022,7 +11034,7 @@ async fn a_failure_reaches_the_owner_only_if_it_is_still_news_after_its_assistan
     assert_eq!(host.reach.take_sent().len(), 1);
     // Taken over meanwhile: not told.
     let second = fail("c-2").await;
-    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Again", "prompt": "p", "replaces": second })).await;
+    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Again", "notes": "p", "replaces": second })).await;
     assert!(out.ok, "{}", out.text);
     host.reach_tick_at(later).await;
     assert!(host.reach.take_sent().is_empty(), "taken over: no news");
@@ -11059,7 +11071,7 @@ async fn a_failure_reaches_the_owner_only_if_it_is_still_news_after_its_assistan
     let fourth = fail("c-4").await;
     host.reach_tick_at(later).await;
     assert_eq!(host.reach.held_counts().1, 1, "waits for the owner");
-    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Fourth again", "prompt": "p", "replaces": fourth })).await;
+    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Fourth again", "notes": "p", "replaces": fourth })).await;
     assert!(out.ok, "{}", out.text);
     host.reach.set_attending(Some(owner_here(None)));
     host.reach_tick_at(later).await;
@@ -11543,7 +11555,7 @@ async fn new_work_that_replaces_failed_work_takes_its_matter_and_its_failure_lea
     assert!(today_now(&engine).await.needs.iter().any(|r| r.dispatch_id == Some(old)));
 
     let (_seg, _batch) = event_turn(&engine, "pa-r").await;
-    let args = json!({ "mode": "chat", "title": "Investigate again", "prompt": "Look another way.", "replaces": old });
+    let args = json!({ "mode": "chat", "title": "Investigate again", "notes": "Look another way.", "replaces": old });
     let out = call_tool(&engine, "dispatch", args.clone()).await;
     assert!(out.ok, "{}", out.text);
     let new = out.data["dispatch_id"].as_i64().unwrap() as i32;
@@ -11572,7 +11584,7 @@ async fn new_work_that_replaces_failed_work_takes_its_matter_and_its_failure_lea
     assert_eq!((again.data["dispatch_id"].as_i64(), again.data["earlier"].as_bool()), (Some(new as i64), Some(true)));
     assert_eq!(all_dispatches(&engine).await.iter().filter(|d| d.replaces_id == Some(old)).count(), 1);
     // Taken over once: a second one is refused, and nothing is made.
-    let twice = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Third try", "prompt": "p", "replaces": old })).await;
+    let twice = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Third try", "notes": "p", "replaces": old })).await;
     assert!(!twice.ok && twice.text.contains(&format!("taken over by #{new}")), "{}", twice.text);
     assert!(!all_dispatches(&engine).await.iter().any(|d| d.title == "Third try"));
     // Nor is it followed up any more.
@@ -11580,7 +11592,7 @@ async fn new_work_that_replaces_failed_work_takes_its_matter_and_its_failure_lea
     assert!(!f.ok && f.text.contains("taken over"), "{}", f.text);
     // Work still going is not taken over.
     let live = session_dispatch(&engine, DispatchState::Running, "c-live").await;
-    let no = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Over it", "prompt": "p", "replaces": live })).await;
+    let no = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Over it", "notes": "p", "replaces": live })).await;
     assert!(!no.ok && no.text.contains("not failed"), "{}", no.text);
     assert!(dispatch_state(&engine, live).await.replaced_by.is_none());
 }
@@ -11601,11 +11613,11 @@ async fn a_dispatch_beside_open_failed_work_is_told_to_close_it_or_take_it_over(
         .await
         .unwrap();
     let (_seg, _batch) = event_turn(&engine, "pa-h").await;
-    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Again", "prompt": "p" })).await;
+    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Again", "notes": "p" })).await;
     assert!(out.ok, "{}", out.text);
     assert!(out.text.contains(&format!("pass `replaces: {old}`")) && out.text.contains("item_update"), "{}", out.text);
     // Taken over, nothing to say.
-    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Over", "prompt": "p", "replaces": old })).await;
+    let out = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Over", "notes": "p", "replaces": old })).await;
     assert!(out.ok && !out.text.contains("still open"), "{}", out.text);
 }
 
@@ -11639,12 +11651,12 @@ async fn a_takeover_and_work_going_on_do_not_undo_each_other() {
     let req = |title: &str| super::dispatch::DispatchRequest {
         mode: DispatchMode::Chat,
         title: title.into(),
-        prompt: "p".into(),
+        notes: Some("p".into()),
         project_id: None,
         report: false,
         on_done: None,
-        done_when: None,
         replaces: Some(old),
+        ..Default::default()
     };
     let e = engine.dispatch(req("Over")).await.unwrap_err();
     assert!(e.contains("follow-up on its way"), "{e}");
@@ -11729,12 +11741,12 @@ async fn two_takeovers_of_the_same_failed_work_claim_it_once() {
             let req = super::dispatch::DispatchRequest {
                 mode: DispatchMode::Chat,
                 title: title.into(),
-                prompt: "p".into(),
+                notes: Some("p".into()),
                 project_id: None,
                 report: false,
                 on_done: None,
-                done_when: None,
                 replaces: Some(old),
+                ..Default::default()
             };
             engine.dispatch(req).await
         }
@@ -11777,12 +11789,12 @@ async fn a_task_run_taken_over_stays_down_until_the_owner_runs_it_again() {
     let req = super::dispatch::DispatchRequest {
         mode: DispatchMode::Task,
         title: "Fix title, fresh".into(),
-        prompt: "p".into(),
+        notes: Some("p".into()),
         project_id: Some(project),
         report: false,
         on_done: None,
-        done_when: None,
         replaces: Some(d.id),
+        ..Default::default()
     };
     let new = engine.dispatch(req).await.expect("taken over");
     assert_eq!((new.replaces_id, new.replaces_run_seq), (Some(d.id), Some(1)));
@@ -11827,12 +11839,12 @@ async fn a_task_run_taken_over_stays_down_until_the_owner_runs_it_again() {
     let req = super::dispatch::DispatchRequest {
         mode: DispatchMode::Task,
         title: "Another".into(),
-        prompt: "p".into(),
+        notes: Some("p".into()),
         project_id: Some(project),
         report: false,
         on_done: None,
-        done_when: None,
         replaces: Some(d.id),
+        ..Default::default()
     };
     let third = engine.dispatch(req).await.expect("run 2 taken over");
     assert_eq!(third.replaces_run_seq, Some(2));
@@ -11858,12 +11870,12 @@ async fn a_run_taken_over_ending_on_the_board_stays_watched_for_a_rerun() {
     let req = super::dispatch::DispatchRequest {
         mode: DispatchMode::Task,
         title: "Fresh".into(),
-        prompt: "p".into(),
+        notes: Some("p".into()),
         project_id: Some(project),
         report: false,
         on_done: None,
-        done_when: None,
         replaces: Some(d.id),
+        ..Default::default()
     };
     engine.dispatch(req).await.expect("taken over");
     let before = svc::pending_events(conn, me).await.unwrap().len();
@@ -11915,7 +11927,8 @@ async fn stuck_work_that_took_a_failure_over_is_settled_and_seen() {
                     origin_batch_id: None,
                     on_done: None,
                     lineage: Default::default(),
-                    done_when: None,
+                    notes: None,
+                    sources: Vec::new(),
                     pr_fix: None,
                     is_check: false,
                 },
@@ -12131,6 +12144,7 @@ async fn done_today_reads_a_results_gist_and_keeps_acceptance_checks_off_it() {
             fingerprint: "f".into(),
             state: VerificationState::Deciding,
             unchecked: false,
+            bundle_version: Some(1),
         },
     )
     .await
@@ -12537,7 +12551,7 @@ struct Work {
 }
 
 async fn work_in_review(engine: &Arc<PersonalAgentEngine>, tmp: &tempfile::TempDir) -> Work {
-    use sea_orm::{ActiveModelTrait, Set};
+    use sea_orm::Set;
     let coder = role_assistant(engine, "Coder", true).await;
     let project = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("app").to_string_lossy()).await;
     let wt = tmp.path().join("app-task");
@@ -12553,9 +12567,22 @@ async fn work_in_review(engine: &Arc<PersonalAgentEngine>, tmp: &tempfile::TempD
     })
     .await;
     let d = task_dispatch(engine, coder, project, task.id, "Fix cold start", DispatchState::Review).await;
-    let mut am: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
-    am.done_when = Set(Some("1. no blank screen on a cold start\n2. the tests pass".into()));
-    let d = am.update(&engine.db.conn).await.unwrap();
+    // What it was handed: the owner's words, as they typed them.
+    crate::db::service::personal_agent_handoff_service::create_bundle(
+        &engine.db.conn,
+        (crate::db::entities::personal_agent_handoff_source::HolderKind::Dispatch, d.id),
+        &[crate::db::service::personal_agent_handoff_service::NewSource {
+            kind: crate::db::entities::personal_agent_handoff_source::SourceKind::Owner,
+            author: "owner".into(),
+            input_ref: "#1".into(),
+            body: "1. no blank screen on a cold start\n2. the tests pass".into(),
+            blocks: None,
+            at: chrono::Utc::now(),
+        }],
+    )
+    .await
+    .unwrap();
+    let d = svc::get_dispatch(&engine.db.conn, d.id).await.unwrap().unwrap();
     for i in 0..3 {
         let busy = svc::create_dispatch(
             &engine.db.conn,
@@ -12570,7 +12597,8 @@ async fn work_in_review(engine: &Arc<PersonalAgentEngine>, tmp: &tempfile::TempD
                 origin_batch_id: None,
                 on_done: None,
                 lineage: Default::default(),
-                done_when: None,
+                notes: None,
+                sources: Vec::new(),
                 pr_fix: None,
                 is_check: false,
             },
@@ -12767,6 +12795,7 @@ async fn an_unlinked_round_is_never_named_with_an_earlier_rounds_check() {
                 fingerprint: old.fingerprint.clone(),
                 state: VerificationState::Checking,
                 unchecked: false,
+                bundle_version: Some(1),
             },
         )
         .await
@@ -12883,7 +12912,10 @@ async fn code_work_is_checked_on_its_assistants_work_agent_and_its_assistant_con
         .unwrap();
     let mine = info.iter().find(|i| i.id == w.d.id).unwrap();
     assert_eq!(mine.ladder, Ladder::Checking);
-    assert_eq!(mine.done_when.as_deref(), Some("1. no blank screen on a cold start\n2. the tests pass"));
+    assert_eq!(
+        mine.handoff.as_ref().unwrap()["owner_excerpt"],
+        "1. no blank screen on a cold start\n2. the tests pass"
+    );
     assert_eq!(mine.acceptance.as_ref().map(|a| a.round), Some(1));
     let theirs = info.iter().find(|i| i.id == check.id).unwrap();
     assert_eq!((theirs.check_for, theirs.check_round), (Some(w.d.id), Some(1)));
@@ -13204,16 +13236,16 @@ async fn acceptance_off_leaves_review_to_the_owner_and_criteria_are_kept() {
     engine.acceptance_tick().await;
     assert!(rounds_of(&engine, w.d.id).await.is_empty());
     assert!(super::acceptance::merge_holds(&engine.db, std::slice::from_ref(&w.task)).await.is_empty());
-    // `done_when` is checked and kept, and the dispatch card shows it.
+    // `notes` are checked and kept, and the dispatch card shows them.
     let mut req = request(DispatchMode::Chat, None);
-    req.done_when = Some("x".repeat(super::dispatch::MAX_DONE_WHEN_CHARS + 1));
-    assert!(engine.validate_dispatch(&req).await.unwrap_err().contains("done_when"));
-    req.done_when = Some("  1. a summary of the options  ".into());
+    req.notes = Some("x".repeat(super::dispatch::MAX_NOTES_CHARS + 1));
+    assert!(engine.validate_dispatch(&req).await.unwrap_err().contains("notes"));
+    req.notes = Some("  1. a summary of the options  ".into());
     let d = engine.dispatch(req).await.unwrap();
-    assert_eq!(d.done_when.as_deref(), Some("1. a summary of the options"));
+    assert_eq!(d.notes.as_deref(), Some("1. a summary of the options"));
     let rows = svc::rows_since(&engine.db.conn, engine.bot().await, chrono::Utc::now() - chrono::Duration::hours(1)).await.unwrap();
     let card = rows.iter().rfind(|r| r.kind == TimelineKind::Dispatch && r.dispatch_id == Some(d.id)).unwrap();
-    assert_eq!(data_of(card)["done_when"], "1. a summary of the options");
+    assert_eq!(data_of(card)["handoff"]["notes"], "1. a summary of the options");
 }
 
 #[tokio::test]
@@ -14098,6 +14130,7 @@ mod against_a_forge {
                     fingerprint: "f".into(),
                     state: VerificationState::Accepted,
                     unchecked: false,
+                    bundle_version: Some(1),
                 },
             )
             .await
@@ -14959,7 +14992,7 @@ mod against_a_forge {
             assert_eq!(fix.origin_dispatch_id, Some(d.id));
             assert!(r1.prompt.contains("The checks of pull request acme/app#7") && r1.prompt.contains("build — http://forge.test/ci/build"), "{}", r1.prompt);
             assert!(r1.prompt.contains("----[forge-data-begin]----"), "the checks are fenced as data");
-            assert!(r1.done_when.is_some());
+            assert!(r1.prompt.contains("Done when:"), "{}", r1.prompt);
             let card = pr_cards(primary_ref).await.pop().unwrap();
             assert_eq!(card["fix"]["state"], "started", "{card}");
             assert_eq!(card["fix"]["dispatch_id"], r1.id);
@@ -15347,8 +15380,26 @@ mod against_a_forge {
         .await;
     }
 
-    #[tokio::test]
-    async fn long_feedback_goes_round_by_round_and_a_comment_on_two_pull_requests_needs_its_watch() {
+    #[test]
+    fn long_feedback_goes_round_by_round_and_a_comment_on_two_pull_requests_needs_its_watch() {
+        // A thread of its own with room: in a debug build the rounds' poll
+        // keeps a slot for every future it starts, more than a test thread's
+        // stack.
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(long_feedback_goes_round_by_round_steps())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn long_feedback_goes_round_by_round_steps() {
         use crate::db::service::personal_agent_watch_service as wsvc;
         let (host, _w, tmp) = hosted().await;
         let primary = host.primary();
@@ -15502,16 +15553,14 @@ mod against_a_forge {
             svc::update_dispatch(&primary_ref.db.conn, d.id, None, DispatchWrite { pr_fix: Some(serde_json::to_string(&fix).ok()), ..Default::default() })
                 .await
                 .unwrap();
-            svc::begin_op(
+            // What it added to the work's bundle is there.
+            crate::db::service::personal_agent_handoff_service::create_bundle(
                 &primary_ref.db.conn,
-                svc::NewOp {
-                    bot_id: primary_ref.bot().await,
-                    slot: svc::LedgerSlot::outside(format!("pa-pr-fix-{}-1", w.id)),
-                    kind: "followup",
-                    payload: json!({}),
-                    target: None,
-                    notice_id: None,
-                },
+                (crate::db::entities::personal_agent_handoff_source::HolderKind::Dispatch, d.id),
+                &[super::super::handoff::contract_source(
+                    format!("pr:{}/pa-pr-fix-{}-1", w.id, w.id),
+                    "Fix the checks.".into(),
+                )],
             )
             .await
             .unwrap();
@@ -16007,7 +16056,7 @@ async fn the_third_request_alike_in_a_month_is_offered_as_a_routine_once() {
         let out = call(
             &engine,
             "dispatch",
-            json!({ "mode": "chat", "title": title, "prompt": "Look at Cargo.lock." }),
+            json!({ "mode": "chat", "title": title, "notes": "Look at Cargo.lock." }),
         )
         .await;
         assert!(out.ok, "{}", out.text);
@@ -16181,7 +16230,8 @@ async fn failed_dispatch(
             origin_batch_id: None,
             on_done: None,
             lineage: Default::default(),
-            done_when: None,
+            notes: None,
+            sources: Vec::new(),
             pr_fix: None,
             is_check: false,
         },
@@ -16368,7 +16418,7 @@ async fn the_assistants_suggestions_go_on_cards_and_stop_when_the_owner_says_so(
     role_assistant(&engine, "Researcher", true).await;
     let args = json!({
         "mode": "chat", "title": "Look at the release notes",
-        "prompt": "Summarize them.", "suggest": true,
+        "notes": "Summarize them.", "suggest": true,
     });
     let out = call(&engine, "dispatch", args.clone()).await;
     assert!(!out.ok && out.text.contains("reason"), "{}", out.text);
@@ -16687,7 +16737,8 @@ async fn failed_work_stays_due_however_long_it_waits_and_never_started_work_star
     let all = all_dispatches(&worker).await;
     assert_eq!(all.len(), before + 1);
     let again = all.iter().find(|d| d.id == data["dispatch_id"].as_i64().unwrap() as i32).unwrap();
-    assert_eq!((again.title.as_str(), again.prompt.as_str()), ("Fix the release script", "Fix the release script"));
+    assert_eq!(again.title.as_str(), "Fix the release script");
+    assert!(again.prompt.contains("Fix the release script"), "{}", again.prompt);
 }
 
 #[tokio::test]
@@ -18636,7 +18687,8 @@ async fn time_machine_steps() {
                 origin_batch_id: None,
                 on_done: None,
                 lineage: Default::default(),
-                done_when: None,
+                notes: None,
+                sources: Vec::new(),
                 pr_fix: None,
                 is_check: false,
             },
@@ -19144,7 +19196,8 @@ async fn profile_steps() {
         origin_batch_id: None,
         on_done: None,
         lineage: Default::default(),
-        done_when: None,
+        notes: None,
+        sources: Vec::new(),
         pr_fix: None,
         is_check: false,
     };
@@ -19830,13 +19883,27 @@ async fn a_plan_hands_each_step_out_once_the_steps_it_waits_for_are_done_and_end
     let m1 = message(&primary, steps[0].message_id.unwrap()).await;
     assert!(m1.wants_reply);
     assert_eq!(m1.to_bot_id, w);
+    // The step goes as codeg's task contract in the bundle the message
+    // hands on.
+    assert!(m1.has_bundle);
+    let handed: String = crate::db::service::personal_agent_handoff_service::bundle_at(
+        &primary.db.conn,
+        (crate::db::entities::personal_agent_handoff_source::HolderKind::Message, m1.id),
+        None,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|s| s.body)
+    .collect::<Vec<_>>()
+    .join("\n");
     for part in [
         "Find the slow paths.",
         "Done when:\nA list of the slow paths.",
         "step 1 of 3 of the plan \"Split the parser\"",
         "reply_to",
     ] {
-        assert!(m1.body.contains(part), "{part} in {}", m1.body);
+        assert!(handed.contains(part), "{part} in {handed}");
     }
     let (n, data) = plan_card(&primary, id).await;
     assert_eq!(
@@ -19859,11 +19926,18 @@ async fn a_plan_hands_each_step_out_once_the_steps_it_waits_for_are_done_and_end
         "step 3 waits for step 2 too"
     );
     let m2 = message(&primary, s2.message_id.unwrap()).await;
-    assert!(
-        m2.body.contains("Slow: the tokenizer and the AST walk."),
-        "{}",
-        m2.body
-    );
+    let handed: String = crate::db::service::personal_agent_handoff_service::bundle_at(
+        &primary.db.conn,
+        (crate::db::entities::personal_agent_handoff_source::HolderKind::Message, m2.id),
+        None,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|s| s.body)
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(handed.contains("Slow: the tokenizer and the AST walk."), "{handed}");
     say(
         &worker,
         json!({ "reply_to": format!("m{}", m2.id), "text": "Written up." }),
@@ -21224,7 +21298,8 @@ async fn work_that_went_well_becomes_a_process_skill_installed_turned_off_change
                     origin_row_id: Some(asked),
                     ..Default::default()
                 },
-                done_when: None,
+                notes: None,
+                sources: Vec::new(),
                 pr_fix: None,
                 is_check: false,
             },
@@ -21458,7 +21533,8 @@ async fn a_chain_is_looked_back_at_by_its_lead_and_the_same_steps_twice_too() {
                         origin_row_id: Some(row),
                         ..Default::default()
                     },
-                    done_when: None,
+                    notes: None,
+                    sources: Vec::new(),
                     pr_fix: None,
                     is_check: false,
                 },
@@ -21939,7 +22015,8 @@ async fn slots_taken(engine: &PersonalAgentEngine, _by: i32) {
                 origin_batch_id: None,
                 on_done: None,
                 lineage: Default::default(),
-                done_when: None,
+                notes: None,
+                sources: Vec::new(),
                 pr_fix: None,
                 is_check: false,
             },
@@ -23367,6 +23444,7 @@ async fn an_assistant_with_no_brain_takes_no_message() {
             reply_to: None,
             wants_reply: None,
             for_input: None,
+            sources: Vec::new(),
         })
         .await
     else {
@@ -25189,4 +25267,135 @@ async fn a_rule_card_of_a_failure_seen_to_from_the_row_expires_when_pressed() {
     let card = svc::get_row(&engine.db.conn, n.timeline_id.unwrap()).await.unwrap().unwrap();
     assert_eq!(data_of(&card)["state"], "expired", "the card says so");
     assert_eq!(svc::queued_owner_rows(&engine.db.conn, bot).await.unwrap().len(), 1, "one message");
+}
+
+// ── the owner's words go to the work as they wrote them ─────────────────────
+
+/// A dispatch for the owner's message hands over their words as they typed
+/// them (with the message they point back to), the assistant's notes marked
+/// as theirs; work that answers to the owner must carry their words.
+#[tokio::test]
+async fn a_dispatch_hands_over_the_owners_words_as_they_wrote_them() {
+    use crate::db::entities::personal_agent_handoff_source::{HolderKind, SourceKind};
+    let (engine, _tmp) = configured().await;
+    role_assistant(&engine, "Coder", true).await;
+    let seg = open_segment(&engine).await;
+    let earlier = engine
+        .send_owner_message("首页加载太慢，截图里那块白屏".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    let owner = engine
+        .send_owner_message("如果可以的话就做一下。".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    turn_with(&engine, seg, "c-h1", &[earlier.id, owner.id], &[]).await;
+    // `sources` left empty: the input it is for goes in by itself.
+    let out = call_tool(
+        &engine,
+        "dispatch",
+        json!({ "mode": "chat", "title": "Speed up the home page", "for": format!("#{}", owner.id),
+                "sources": [], "notes": "Probably the image loader" }),
+    )
+    .await;
+    assert!(out.ok, "the input it is for goes in by itself: {}", out.text);
+    let d = all_dispatches(&engine).await.into_iter().find(|d| d.title == "Speed up the home page").unwrap();
+    let bundle = crate::db::service::personal_agent_handoff_service::bundle_at(
+        &engine.db.conn,
+        (HolderKind::Dispatch, d.id),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(bundle.iter().any(|s| s.kind == SourceKind::Owner && s.body == "如果可以的话就做一下。"));
+    assert!(bundle.iter().any(|s| s.kind == SourceKind::RelayNote && s.body == "Probably the image loader"));
+    assert_eq!(d.notes.as_deref(), Some("Probably the image loader"));
+    assert!(d.prompt.contains("## Owner's words") && d.prompt.contains("如果可以的话就做一下。"), "{}", d.prompt);
+    assert!(d.prompt.contains(&format!("[handoff v1 · #{} · owner", owner.id)), "{}", d.prompt);
+    assert!(d.prompt.contains("## Notes (understanding or suggestions)"), "{}", d.prompt);
+    assert_eq!((d.bundle_version, d.delivered_version), (Some(1), Some(1)));
+
+    // The earlier message it points back to goes along when named.
+    let out = call_tool(
+        &engine,
+        "dispatch",
+        json!({ "mode": "chat", "title": "Speed it up again", "for": format!("#{}", owner.id),
+                "sources": [format!("#{}", earlier.id)] }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let d2 = all_dispatches(&engine).await.into_iter().find(|d| d.title == "Speed it up again").unwrap();
+    assert!(d2.prompt.contains("首页加载太慢") && d2.prompt.contains("如果可以的话就做一下。"), "{}", d2.prompt);
+    let at = |needle: &str| d2.prompt.find(needle).unwrap();
+    assert!(at("首页加载太慢") < at("如果可以的话就做一下。"), "in the order they were written");
+
+    // Not one of its inputs: refused, saying which are.
+    let out = call_tool(
+        &engine,
+        "dispatch",
+        json!({ "mode": "chat", "title": "Nope", "for": format!("#{}", owner.id), "sources": ["#999999"] }),
+    )
+    .await;
+    assert!(!out.ok && out.text.contains("#999999"), "{}", out.text);
+}
+
+/// Accepting what nothing confirmed takes a reason, and the round says so.
+#[tokio::test]
+async fn accepting_unverified_work_takes_a_reason() {
+    let (engine, tmp) = configured().await;
+    let w = work_in_review(&engine, &tmp).await;
+    engine.acceptance_tick().await;
+    let r = rounds_of(&engine, w.d.id).await;
+    assert_eq!(r[0].bundle_version, Some(1), "judged against the version the work has");
+    let check = r[0].check_dispatch_id.unwrap();
+    finish_check(&engine, check, "VERDICT: UNVERIFIED\n- evidence: could not run it").await;
+    let out = call(&engine, "acceptance_decide", json!({ "dispatch_id": w.d.id, "decision": "accept" })).await;
+    assert!(!out.ok && out.text.contains("reason"), "{}", out.text);
+    let out = call(
+        &engine,
+        "acceptance_decide",
+        json!({ "dispatch_id": w.d.id, "decision": "accept", "reason": "The diff is one line and obvious." }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let r = rounds_of(&engine, w.d.id).await;
+    assert!(r[0].accepted_unverified);
+    let card = notice_rows(&engine).await.into_iter().rfind(|n| data_of(n)["notice"] == "acceptance").unwrap();
+    assert_eq!(data_of(&card)["accepted_unverified"], true);
+}
+
+/// The owner's words added after acceptance: the accepted round is stale,
+/// the board's merge holds, and no round opens before the work has them.
+#[tokio::test]
+async fn an_addition_after_acceptance_holds_the_merge_until_it_is_checked_again() {
+    use crate::db::entities::personal_agent_handoff_source::SourceKind;
+    use crate::db::entities::personal_agent_verification::VerificationState;
+    let (engine, tmp) = configured().await;
+    let w = work_in_review(&engine, &tmp).await;
+    engine.acceptance_tick().await;
+    let check = rounds_of(&engine, w.d.id).await[0].check_dispatch_id.unwrap();
+    finish_check(&engine, check, "VERDICT: PASS").await;
+    let out = call(&engine, "acceptance_decide", json!({ "dispatch_id": w.d.id, "decision": "accept" })).await;
+    assert!(out.ok, "{}", out.text);
+    super::acceptance::merge_gate(&engine.db, &w.task, &w.wt.to_string_lossy())
+        .await
+        .expect("accepted: it may land");
+    let more = crate::db::service::personal_agent_handoff_service::NewSource {
+        kind: SourceKind::Owner,
+        author: "owner".into(),
+        input_ref: "#2".into(),
+        body: "Also keep the old splash.".into(),
+        blocks: None,
+        at: chrono::Utc::now(),
+    };
+    let d = dispatch_state(&engine, w.d.id).await;
+    assert_eq!(engine.append_handoff(&d, &[more]).await, Ok(2));
+    assert_eq!(rounds_of(&engine, w.d.id).await[0].state, VerificationState::Stale);
+    assert!(super::acceptance::merge_gate(&engine.db, &w.task, &w.wt.to_string_lossy())
+        .await
+        .is_err());
+    // Not with the work yet: nothing is checked against it.
+    engine.acceptance_tick().await;
+    assert_eq!(rounds_of(&engine, w.d.id).await.len(), 1);
+    let d = dispatch_state(&engine, w.d.id).await;
+    assert_eq!((d.bundle_version, d.delivered_version), (Some(2), Some(1)));
 }

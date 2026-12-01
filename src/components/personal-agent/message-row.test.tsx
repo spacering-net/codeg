@@ -1850,13 +1850,20 @@ describe("no kind of work, no why this executor (R7)", () => {
 })
 
 describe("acceptance on the work handed out (7.5)", () => {
-  it("shows the assistant's acceptance criteria under its pill", () => {
+  it("shows what the work was handed under its pill: the owner's words, the notes, an update on its way", () => {
     pa.dispatchById = new Map([
       [
         5,
         dispatchInfo({
           state: "running",
-          done_when: "1. no blank screen\n2. the tests pass",
+          handoff: {
+            version: 2,
+            delivered_version: 1,
+            owner_excerpt: "首页加载太慢，看看怎么回事",
+            notes: "Probably the image loader",
+            sources: ["#83", "#88"],
+            pending: true,
+          },
         }),
       ],
     ])
@@ -1867,33 +1874,41 @@ describe("acceptance on the work handed out (7.5)", () => {
         ]}
       />
     )
-    const criteria = container.querySelector("[data-pa-done-when]")!
-    expect(criteria.textContent).toContain("Done when")
-    expect(criteria.textContent).toContain("1. no blank screen")
-    expect(criteria.textContent).toContain("2. the tests pass")
+    const words = container.querySelector("[data-pa-owner-words]")!
+    expect(words.textContent).toContain("The owner's words")
+    expect(words.textContent).toContain("首页加载太慢")
+    expect(
+      container.querySelector("[data-pa-handoff-notes]")!.textContent
+    ).toContain("Probably the image loader")
+    expect(
+      container.querySelector("[data-pa-handoff-pending]")!.textContent
+    ).toBe("Requirement updated · on its way")
   })
 
-  it("reads the criteria off the card before the page has the dispatch, and not on a follow-up", () => {
+  it("reads the handoff off the card before the page has the dispatch, and not on a follow-up", () => {
     pa.dispatchById = new Map()
+    const handoff = {
+      version: 1,
+      owner_excerpt: "It builds",
+      notes: null,
+      sources: ["#1"],
+    }
     const { container } = draw(
       <DispatchAttachments
         rows={[
           row(20, "dispatch", {
             body: "Add a test page",
-            data: {
-              agent_type: "codex",
-              state: "queued",
-              done_when: "It builds",
-            },
+            data: { agent_type: "codex", state: "queued", handoff },
           }),
           row(21, "dispatch", {
             body: "Add a test page",
-            data: { followup: true, done_when: "It builds" },
+            data: { followup: true, handoff },
           }),
         ]}
       />
     )
-    expect(container.querySelectorAll("[data-pa-done-when]")).toHaveLength(1)
+    expect(container.querySelectorAll("[data-pa-handoff]")).toHaveLength(1)
+    expect(container.querySelector("[data-pa-handoff-pending]")).toBeNull()
   })
 
   it("says a check is the acceptance check of a round, and names no one, whatever an old card carries", () => {

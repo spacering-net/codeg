@@ -246,7 +246,9 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
               ? t("changedAfterAccept")
               : t("changed")
             : phase === "stale"
-              ? t("stale")
+              ? data.stale_handoff === true
+                ? t("staleHandoff")
+                : t("stale")
               : null
   // A round that ended as it was decided: how it ended says the decision
   // already — whose word it was goes on that line, the assistant's reason
@@ -288,6 +290,16 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
         <SheetPart>
           <p className={SHEET_TITLE}>{title}</p>
           <SheetFields className="mt-2">
+            {data.accepted_unverified === true ? (
+              <p className="col-span-2 flex">
+                <span
+                  data-pa-accepted-unverified
+                  className="inline-flex h-5 items-center rounded-full bg-amber-500/15 px-2 font-medium text-amber-700 dark:text-amber-300"
+                >
+                  {t("acceptedUnverified")}
+                </span>
+              </p>
+            ) : null}
             {unchecked ? (
               <p className="col-span-2 flex">
                 <span
@@ -429,6 +441,16 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
         {phase === "revised" && message ? (
           <SheetPart>
             <p className={SENT_BACK}>{message}</p>
+          </SheetPart>
+        ) : null}
+        {recheck && data.handoff_pending === true ? (
+          <SheetPart>
+            <p
+              className="text-xs break-words text-muted-foreground"
+              data-pa-recheck-pending
+            >
+              {t("recheckPending")}
+            </p>
           </SheetPart>
         ) : null}
         {asked || recheck || canOpen ? (

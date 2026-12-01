@@ -277,12 +277,35 @@ impl PersonalAgentEngine {
                     serde_json::json!({ "dispatch_id": id }),
                 ));
             };
+            // A result no check judges comes with what its work was asked.
+            // Screenshots among it ride only a delivery: then it goes out as
+            // an event; else its text comes with the news here.
+            let handed = match pending.last() {
+                Some(e) => self.unchecked_result_bundle(e).await,
+                None => None,
+            };
+            if handed.as_ref().is_some_and(|b| b.len() > 1) {
+                return Look::Done(ToolOutcome::ok(
+                    format!(
+                        "{}\nIt comes to you as an event after this turn, with what its work was \
+                         asked: judge it against that.",
+                        line.summary.trim()
+                    ),
+                    serde_json::json!({ "dispatch_id": id }),
+                ));
+            }
             if !self.note_waited(batch_id, row).await {
                 return Look::Done(ToolOutcome::refused(
                     "your turn is over; this wait ended with it",
                 ));
             }
-            let block = cards::events_block(std::slice::from_ref(&line)).unwrap_or_default();
+            let mut block = cards::events_block(std::slice::from_ref(&line)).unwrap_or_default();
+            if let Some(crate::acp::types::PromptInputBlock::Text { text }) =
+                handed.and_then(|b| b.into_iter().next())
+            {
+                block.push_str("\n\n");
+                block.push_str(&text);
+            }
             return Look::Done(ToolOutcome::ok(
                 format!(
                     "{block}\n\nThis came in while you were answering. Report it in this reply \

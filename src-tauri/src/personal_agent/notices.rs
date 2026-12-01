@@ -29,6 +29,7 @@ use super::dispatch::{work_of, DispatchAuth, DispatchRequest, FollowupAuth, Vali
 use super::engine::{enum_str, PersonalAgentEngine};
 use super::ledger;
 use super::messages::{MessageAuth, ResolvedMessage};
+use crate::db::service::personal_agent_handoff_service::NewSource;
 use crate::db::entities::personal_agent_dispatch::DispatchMode;
 use crate::db::entities::personal_agent_notice::{
     self as notice_entity, NoticeKind, NoticeLevel, NoticeState,
@@ -62,6 +63,10 @@ pub enum ProposalAction {
         message: String,
         #[serde(default)]
         intent: Option<String>,
+        /// What it adds to the work's bundle, resolved when it was asked
+        /// for: added as it is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<NewSource>,
     },
     /// A message to another assistant, resolved when it was asked for.
     Message { message: ResolvedMessage },
@@ -246,6 +251,7 @@ impl PersonalAgentEngine {
                     dispatch_id,
                     message,
                     intent,
+                    sources: Vec::new(),
                 },
                 display,
                 d.title.clone(),
@@ -259,6 +265,117 @@ impl PersonalAgentEngine {
             notice_id,
             earlier: false,
         }))
+    }
+
+    /// Add `sources` to dispatch `dispatch_id`'s bundle — or, when the owner
+    /// asked to see follow-ups first, put them on a card, resolved as they
+    /// are. What the work gets of it goes to it once it is free.
+    pub async fn add_or_confirm(
+        self: &Arc<Self>,
+        dispatch_id: i32,
+        sources: Vec<NewSource>,
+    ) -> Result<Result<String, Confirming>, String> {
+        use crate::models::personal_agent_prefs::AskFirst;
+        if self.prefs().await.followups != AskFirst::Ask {
+            return self.add_to_dispatch(dispatch_id, &sources).await.map(Ok);
+        }
+        let notice_id = self
+            .addition_card(dispatch_id, sources, None, None, "confirm")
+            .await?;
+        Ok(Err(Confirming {
+            notice_id,
+            earlier: false,
+        }))
+    }
+
+    /// The assistant's suggestion (`suggest`) of an addition to its work's
+    /// bundle: on a card, added only if the owner accepts.
+    pub(super) async fn suggest_addition(
+        &self,
+        dispatch_id: i32,
+        sources: Vec<NewSource>,
+        reason: String,
+    ) -> super::tools::ToolOutcome {
+        let subject = format!("suggest:{}:sources", ledger::followup_key(dispatch_id, None));
+        if let Some(o) = self.declined_lately(&subject).await {
+            return o;
+        }
+        match self
+            .addition_card(dispatch_id, sources, Some(reason), Some(subject), "proposal")
+            .await
+        {
+            Ok(id) => {
+                self.mark_tonight(id).await;
+                suggested(id, "follow-up")
+            }
+            Err(e) => super::tools::ToolOutcome::refused(e),
+        }
+    }
+
+    /// A card holding an addition to dispatch `dispatch_id`'s bundle.
+    async fn addition_card(
+        &self,
+        dispatch_id: i32,
+        sources: Vec<NewSource>,
+        detail: Option<String>,
+        subject: Option<String>,
+        why: &str,
+    ) -> Result<i32, String> {
+        let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+        let work = work_of(&d);
+        let message = sources
+            .iter()
+            .map(|s| s.body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let display = json!({
+            "dispatch_id": d.id,
+            "title": d.title,
+            "agent_type": work.agent_type,
+            "mode": d.mode,
+            "message": message,
+            "sources": sources.iter().map(|s| s.input_ref.clone()).collect::<Vec<_>>(),
+        });
+        let batch = self.current_batch().await;
+        self.raise_proposal(
+            ProposalAction::Followup {
+                dispatch_id,
+                message: String::new(),
+                intent: None,
+                sources,
+            },
+            display,
+            d.title.clone(),
+            batch,
+            detail,
+            subject,
+            why,
+        )
+        .await
+    }
+
+    /// Add `sources` to dispatch `dispatch_id`'s bundle, the assistant's (or
+    /// the owner's) own: a round codeg delivers to a pull request by itself
+    /// is theirs again. The tool's answer.
+    pub(super) async fn add_to_dispatch(
+        self: &Arc<Self>,
+        dispatch_id: i32,
+        sources: &[NewSource],
+    ) -> Result<String, String> {
+        let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+        let version = self.append_handoff(&d, sources).await?;
+        if d.pr_fix.is_some() {
+            super::pr_auto::forget_round(&self.db, &d).await;
+        }
+        Ok(format!(
+            "Added to the handoff (version {version}); it reaches the work as soon as it is free."
+        ))
     }
 
     /// Send a message to another assistant — or, when the owner asked to
@@ -342,7 +459,8 @@ impl PersonalAgentEngine {
             "mode": v.mode,
             "project": project,
             "title": v.title,
-            "prompt": v.prompt,
+            // What it hands over: the owner's words, the notes.
+            "handoff": super::handoff::card_data(&v.sources, v.notes.as_deref(), 1),
             "deliverable": (v.mode == DispatchMode::Task)
                 .then_some(if v.report { "report" } else { "change" }),
         });
@@ -390,6 +508,7 @@ impl PersonalAgentEngine {
                 dispatch_id,
                 message,
                 intent,
+                sources: Vec::new(),
             },
             display,
             d.title.clone(),
@@ -722,8 +841,31 @@ impl PersonalAgentEngine {
             },
             ProposalAction::Followup {
                 dispatch_id,
+                sources,
+                ..
+            } if !sources.is_empty() => {
+                match self.add_to_dispatch(*dispatch_id, sources).await {
+                    Ok(_) => {
+                        let result = json!({ "dispatch_id": dispatch_id });
+                        self.settle_card_state(
+                            notice_id,
+                            &[NoticeState::Acting],
+                            NoticeState::Acted,
+                            "acted",
+                            result.clone(),
+                            None,
+                        )
+                        .await;
+                        Ok(Some(result))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            ProposalAction::Followup {
+                dispatch_id,
                 message,
                 intent,
+                ..
             } => {
                 // The card's own runs only — an uncertain card also names
                 // the step it is about.

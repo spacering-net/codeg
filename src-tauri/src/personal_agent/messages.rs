@@ -37,6 +37,8 @@ use crate::db::entities::personal_agent_message::{self as message_entity, Messag
 use crate::db::entities::personal_agent_notice::{NoticeKind, NoticeLevel, NoticeState};
 use crate::db::entities::personal_agent_thread::ThreadState;
 use crate::db::entities::personal_agent_timeline::TimelineKind;
+use crate::db::entities::personal_agent_handoff_source::{HolderKind, SourceKind};
+use crate::db::service::personal_agent_handoff_service::{self as hsvc, NewSource};
 use crate::db::service::personal_agent_message_service as msvc;
 use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::{
@@ -147,6 +149,25 @@ fn folded(text: &str) -> String {
 pub fn quote_in(quote: &str, typed: &[String]) -> bool {
     let quote = folded(quote);
     !quote.is_empty() && typed.iter().any(|t| folded(t).contains(&quote))
+}
+
+/// Whether two names of an input are the same one: `#58` and `owner:58`,
+/// `m4` and `message:4`, `e7` and `event:7`.
+fn same_input(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        let s = s.trim();
+        if let Some(r) = s.strip_prefix("owner:") {
+            return format!("#{r}");
+        }
+        if let Some(r) = s.strip_prefix("message:") {
+            return format!("m{r}");
+        }
+        if let Some(r) = s.strip_prefix("event:") {
+            return format!("e{r}");
+        }
+        s.to_string()
+    }
+    norm(a) == norm(b)
 }
 
 /// Parse a message reference: `m12`, `12`.
@@ -266,6 +287,9 @@ pub struct MessageCall {
     pub reply_to: Option<String>,
     pub wants_reply: Option<bool>,
     pub for_input: Option<String>,
+    /// The inputs it hands on, as named: the owner's words and what came
+    /// with them, carried as they are. None: a message between assistants.
+    pub sources: Vec<String>,
 }
 
 /// A `bot_message` call made concrete (`resolve_message`): what a card
@@ -282,6 +306,9 @@ pub struct ResolvedMessage {
     pub thread: Option<i32>,
     #[serde(default)]
     pub lineage: svc::Lineage,
+    /// What it hands on, resolved: its bundle. Empty: it hands on none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<NewSource>,
 }
 
 /// How a message is recorded in the ledger.
@@ -498,6 +525,281 @@ impl PersonalAgentEngine {
             }
             _ => Err(unknown()),
         }
+    }
+
+    /// The sources a handoff names (`sources`, the one it is `for` among
+    /// them), resolved to what goes into a bundle, in the order they were
+    /// written: each of this assistant's own — a row of its timeline (an
+    /// owner's message, a reply, a result, an exchange), a message to or
+    /// from it, an event of its. An owner's message counts as their words
+    /// only when they typed it; a message handing on a bundle brings that
+    /// bundle in. Work that answers to the owner (`primary` started at one
+    /// of their messages) must carry some of their words.
+    pub(super) async fn named_inputs(
+        &self,
+        names: &[String],
+        primary: Option<&Input>,
+    ) -> Result<Vec<NewSource>, String> {
+        let mut wanted: Vec<String> = names
+            .iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        if let Some(p) = primary {
+            if !wanted.iter().any(|n| same_input(n, &p.reference) || same_input(n, &p.logical)) {
+                wanted.insert(0, p.reference.clone());
+            }
+        }
+        let mut out: Vec<NewSource> = Vec::new();
+        for name in &wanted {
+            let got = match self.named_sources(name).await {
+                Ok(got) => got,
+                Err(()) => return Err(self.unknown_source(name).await),
+            };
+            for s in got {
+                if !out.iter().any(|o| o.input_ref == s.input_ref) {
+                    out.push(s);
+                }
+            }
+        }
+        out.sort_by_key(|s| s.at);
+        // Work that answers to the owner: the input it is for, or one it
+        // names, goes back to a message they typed.
+        let mut owed = match primary {
+            Some(p) => self.owes_owner(p).await,
+            None => false,
+        };
+        for name in &wanted {
+            if owed {
+                break;
+            }
+            owed = match self.named_input(name).await {
+                Ok(i) => self.owes_owner(&i).await,
+                // A message it sent itself (or its line): its chain too.
+                Err(_) => match self.own_message_named(name).await {
+                    Some(m) => self.owes_owner(&self.message_input(&m).await).await,
+                    None => false,
+                },
+            };
+        }
+        if owed && !out.iter().any(|s| s.kind == SourceKind::Owner) {
+            return Err("this work answers to the owner, and none of their own words are in \
+                        `sources`: name the owner's messages it comes from (the one they \
+                        typed, and any earlier one it refers to). Handed a request without \
+                        them by another assistant: ask it to hand the owner's words on with \
+                        `sources`."
+                .into());
+        }
+        Ok(out)
+    }
+
+    /// A message this assistant sent, named as `mN` or by its line `#N`.
+    async fn own_message_named(&self, name: &str) -> Option<message_entity::Model> {
+        let bot = self.bot().await;
+        let id = if name.starts_with('m') || name.starts_with("message:") {
+            message_ref(name)?
+        } else {
+            let row_id: i32 = name.strip_prefix('#').unwrap_or(name).parse().ok()?;
+            let row = svc::get_row_of(&self.db.conn, bot, row_id).await.ok().flatten()?;
+            if row.kind != TimelineKind::Exchange {
+                return None;
+            }
+            row.ref_id.as_deref().and_then(message_ref)?
+        };
+        msvc::get_message(&self.db.conn, id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|m| m.from_bot_id == bot)
+    }
+
+    /// Whether `input`'s chain started at a message the owner typed.
+    async fn owes_owner(&self, input: &Input) -> bool {
+        let Some(row) = input.origin_row else {
+            return false;
+        };
+        svc::get_row(&self.db.conn, row)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|r| typed_row(&r))
+    }
+
+    /// An unknown source refused, with the inputs this turn carries.
+    async fn unknown_source(&self, name: &str) -> String {
+        let listed = match self.current_batch().await {
+            Some(batch) => {
+                let inputs = self.batch_inputs(batch).await;
+                let refs: Vec<&Input> = inputs.iter().collect();
+                list_inputs(&refs)
+            }
+            None => String::new(),
+        };
+        if listed.is_empty() {
+            format!("`sources`: {name} is not one of your inputs")
+        } else {
+            format!("`sources`: {name} is not one of your inputs; this turn has {listed}")
+        }
+    }
+
+    /// What one named source brings: `Err` when it is not this assistant's.
+    async fn named_sources(&self, name: &str) -> Result<Vec<NewSource>, ()> {
+        let bot = self.bot().await;
+        let author = format!("bot:{bot}");
+        if let Some(rest) = name.strip_prefix("event:").or_else(|| name.strip_prefix('e')) {
+            if let Ok(id) = rest.parse::<i32>() {
+                let e = svc::get_event_of(&self.db.conn, bot, id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or(())?;
+                return self.event_sources(&e).await;
+            }
+        }
+        if name.starts_with('m') || name.starts_with("message:") {
+            let id = message_ref(name).ok_or(())?;
+            let m = msvc::get_message(&self.db.conn, id)
+                .await
+                .ok()
+                .flatten()
+                .filter(|m| m.to_bot_id == bot || m.from_bot_id == bot)
+                .ok_or(())?;
+            return Ok(self.message_sources(&m).await);
+        }
+        let digits = name
+            .strip_prefix("owner:")
+            .or_else(|| name.strip_prefix('#'))
+            .unwrap_or(name);
+        let id: i32 = digits.parse().map_err(|_| ())?;
+        let row = svc::get_row_of(&self.db.conn, bot, id)
+            .await
+            .ok()
+            .flatten()
+            .ok_or(())?;
+        match row.kind {
+            TimelineKind::Owner => {
+                let typed = typed_row(&row);
+                let blocks = row
+                    .data
+                    .as_deref()
+                    .and_then(|d| serde_json::from_str::<Value>(d).ok())
+                    .and_then(|d| d.get("blocks").cloned())
+                    .filter(|b| b.as_array().is_some_and(|a| !a.is_empty()))
+                    .map(|b| b.to_string());
+                Ok(vec![NewSource {
+                    kind: if typed {
+                        SourceKind::Owner
+                    } else {
+                        SourceKind::Assistant
+                    },
+                    author: "owner".into(),
+                    input_ref: format!("#{}", row.id),
+                    body: row.body,
+                    blocks,
+                    at: row.created_at,
+                }])
+            }
+            TimelineKind::Reply | TimelineKind::Result => Ok(vec![NewSource {
+                kind: SourceKind::Assistant,
+                author,
+                input_ref: format!("#{}", row.id),
+                body: row.body,
+                blocks: None,
+                at: row.created_at,
+            }]),
+            TimelineKind::Exchange => {
+                let id = row.ref_id.as_deref().and_then(message_ref).ok_or(())?;
+                let m = msvc::get_message(&self.db.conn, id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|m| m.to_bot_id == bot || m.from_bot_id == bot)
+                    .ok_or(())?;
+                Ok(self.message_sources(&m).await)
+            }
+            _ => Err(()),
+        }
+    }
+
+    /// A message as sources: its text, an assistant's notes, and the bundle
+    /// it hands on, when it does.
+    async fn message_sources(&self, m: &message_entity::Model) -> Vec<NewSource> {
+        let mut out = Vec::new();
+        if m.has_bundle {
+            for s in hsvc::bundle_at(&self.db.conn, (HolderKind::Message, m.id), None)
+                .await
+                .unwrap_or_default()
+            {
+                out.push(NewSource {
+                    kind: s.kind,
+                    author: s.author,
+                    input_ref: s.input_ref,
+                    body: s.body,
+                    blocks: s.blocks,
+                    at: s.created_at,
+                });
+            }
+        }
+        if !m.body.trim().is_empty() {
+            out.push(NewSource {
+                kind: SourceKind::RelayNote,
+                author: format!("bot:{}", m.from_bot_id),
+                input_ref: format!("m{}", m.id),
+                body: m.body.clone(),
+                blocks: None,
+                at: m.created_at,
+            });
+        }
+        out
+    }
+
+    /// An event as sources: a pull request's news is codeg's word on what
+    /// to see to; another event is context.
+    async fn event_sources(&self, e: &event_entity::Model) -> Result<Vec<NewSource>, ()> {
+        if e.kind == msvc::MESSAGE_EVENT {
+            let id = e
+                .payload
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<Value>(p).ok())
+                .and_then(|p| p.get("message_id").and_then(|v| v.as_i64()))
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or(())?;
+            let m = msvc::get_message(&self.db.conn, id)
+                .await
+                .ok()
+                .flatten()
+                .ok_or(())?;
+            return Ok(self.message_sources(&m).await);
+        }
+        // A pull request's news names what the forge reported (check names,
+        // titles): data from outside, in its envelope.
+        if e.kind == "pr" {
+            let body = crate::forge::envelope::forge_untrusted_envelope(
+                "the forge",
+                &crate::forge::envelope::ForgeSnapshot {
+                    title: format!("Pull request news (e{})", e.id),
+                    body: Some(e.summary.clone()),
+                    labels: Vec::new(),
+                    author: Some("codeg's pull request watch".into()),
+                },
+            );
+            return Ok(vec![NewSource {
+                kind: SourceKind::External,
+                author: "codeg".into(),
+                input_ref: format!("e{}", e.id),
+                body: body.trim().to_string(),
+                blocks: None,
+                at: e.created_at,
+            }]);
+        }
+        Ok(vec![NewSource {
+            kind: SourceKind::Assistant,
+            author: "codeg".into(),
+            input_ref: format!("e{}", e.id),
+            body: e.summary.clone(),
+            blocks: None,
+            at: e.created_at,
+        }])
     }
 
     /// The input an action of the turn in flight is for: the one it names,
@@ -742,6 +1044,12 @@ impl PersonalAgentEngine {
             (Some(m), _) => m.thread_id,
             (None, t) => t,
         };
+        // What it hands on, resolved now: a card keeps it so.
+        let sources = if call.sources.is_empty() {
+            Vec::new()
+        } else {
+            self.named_inputs(&call.sources, input.as_ref()).await?
+        };
         Ok(ResolvedMessage {
             to: to.id,
             to_name: display_name(&to),
@@ -750,6 +1058,7 @@ impl PersonalAgentEngine {
             wants_reply,
             thread,
             lineage,
+            sources,
         })
     }
 
@@ -843,6 +1152,7 @@ impl PersonalAgentEngine {
             MessageAuth::Op { op_id } => (Some(LedgerSlot::outside(op_id.clone())), None, None),
         };
         let new = msvc::NewMessage {
+            bundle: m.sources.clone(),
             from: me.id,
             to: to.id,
             body: m.body.clone(),
@@ -1208,9 +1518,32 @@ impl PersonalAgentEngine {
                 reply_to: m.reply_to,
                 wants_reply: m.wants_reply,
                 text: m.body.clone(),
+                handoff: self.message_handoff(m).await.map(|(text, _)| text),
             });
         }
         out
+    }
+
+    /// The bundle message `m` hands on, rendered, and its attachments.
+    pub(super) async fn message_handoff(
+        &self,
+        m: &message_entity::Model,
+    ) -> Option<(String, Vec<crate::acp::types::PromptInputBlock>)> {
+        if !m.has_bundle {
+            return None;
+        }
+        let sources = hsvc::bundle_at(&self.db.conn, (HolderKind::Message, m.id), None)
+            .await
+            .ok()?;
+        if sources.is_empty() {
+            return None;
+        }
+        let names = self.author_names(&sources).await;
+        let header = super::handoff::Header::message(m.id);
+        Some((
+            super::handoff::render(&header, &sources, 1, &names),
+            super::handoff::attachments(&sources, None, 1),
+        ))
     }
 
     /// A delivery took these messages: they are delivered, and both lines

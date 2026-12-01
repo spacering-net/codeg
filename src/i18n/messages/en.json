@@ -11408,7 +11408,11 @@
       "more": "{count, plural, one {# more} other {# more}}",
       "doneWhen": "Done when",
       "check": "Acceptance check",
-      "checkRound": "Acceptance check · round {round}"
+      "checkRound": "Acceptance check · round {round}",
+      "ownerWords": "The owner's words",
+      "notes": "Notes",
+      "handoffPending": "Requirement updated · on its way",
+      "staleResult": "Finished on an earlier version of the requirement"
     },
     "event": {
       "acceptanceEvidence": "Acceptance evidence",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "Round {round}: accepted",
       "historyAsked": "Round {round}: put to you",
       "historyChanged": "Round {round}: accepted, then the worktree changed",
-      "historyOpen": "Round {round}: open"
+      "historyOpen": "Round {round}: open",
+      "acceptedUnverified": "Accepted unverified",
+      "staleHandoff": "No longer applies — the requirement was updated",
+      "recheckPending": "The owner's update is on its way to the work; it is checked again by itself once the work has it."
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "Open routines",
         "confirm": "Routine to confirm",
         "confirmChange": "Routine change to confirm",
-        "setWorkAgent": "Pick the agent for its work"
+        "setWorkAgent": "Pick the agent for its work",
+        "pausedUpgrade": "Paused on upgrade: the assistant's data was cleared. Resume it if it is still wanted."
       },
       "more": "More actions"
     },

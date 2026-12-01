@@ -35,7 +35,13 @@ import type { DispatchInfo, RoutineDraft } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 import { cn } from "@/lib/utils"
 
-import { asVerdict, CheckLabel, DoneWhen, VerdictChip } from "./acceptance-bits"
+import {
+  asHandoff,
+  asVerdict,
+  CheckLabel,
+  HandoffSummary,
+  VerdictChip,
+} from "./acceptance-bits"
 import { AcceptanceFacts } from "./acceptance-fold"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
@@ -472,9 +478,16 @@ export function EventCard({ item }: { item: EventItem }) {
   // The pills of its work that made way for it (P6.3 5): what done looks
   // like, as the work's own pill said it (not a follow-up's).
   const origin = item.pills.find((p) => p.data?.followup !== true) ?? null
-  const doneWhen = origin
-    ? (info?.done_when ?? str(origin.data, "done_when"))
+  const handoff = origin
+    ? (info?.handoff ?? asHandoff(origin.data?.handoff))
     : null
+  // A result made on what the work had then, when the owner has added to
+  // it since.
+  const resultVersion = num(data, "result_version")
+  const staleResult =
+    resultVersion != null &&
+    info?.handoff != null &&
+    info.handoff.version > resultVersion
   // Folded to a line (D8): news a reply reported, of work in a chat or a
   // session — not a board task's, a check's, a work's head with its
   // acceptance, nor an automatic retry that failed since (why is said on
@@ -541,7 +554,8 @@ export function EventCard({ item }: { item: EventItem }) {
     )
   }
   const facts =
-    !!doneWhen?.trim() ||
+    !!handoff ||
+    staleResult ||
     strip != null ||
     answered > 0 ||
     retry != null ||
@@ -620,7 +634,15 @@ export function EventCard({ item }: { item: EventItem }) {
         {/* Where it stands, what it said in passing, what a check found. */}
         {facts ? (
           <SheetPart className="flex flex-col gap-1.5" data-pa-event-facts>
-            {doneWhen ? <DoneWhen text={doneWhen} /> : null}
+            {handoff ? <HandoffSummary handoff={handoff} /> : null}
+            {staleResult ? (
+              <p
+                className="text-xs break-words text-amber-700 dark:text-amber-300"
+                data-pa-stale-result
+              >
+                {t("dispatchCard.staleResult")}
+              </p>
+            ) : null}
             {strip ? (
               <TaskStrip d={strip} chip={newsLadder !== strip.ladder} />
             ) : null}

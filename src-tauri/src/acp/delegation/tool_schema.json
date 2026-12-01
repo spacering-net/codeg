@@ -1335,13 +1335,12 @@
   },
   {
     "name": "dispatch",
-    "description": "Start a work session; returns its id at once, results come as events. task: board task in the project's worktree (code changes); chat: no project; session: the project's checkout (reading, or in-place changes the owner asked for). If it needs the owner's confirmation the answer says so; do not re-dispatch. Work for another assistant goes to bot_message; more work on a branch of yours already running goes to dispatch_followup.",
+    "description": "Start a work session; returns its id at once, results come as events. task: board task in the project's worktree (code changes); chat: no project; session: the project's checkout (reading, or in-place changes the owner asked for). What to do is the owner's own words, handed over through `sources` as they wrote them; you decide only how it runs. If it needs the owner's confirmation the answer says so; do not re-dispatch. Work for another assistant goes to bot_message; more for a dispatch of yours goes to dispatch_followup.",
     "inputSchema": {
       "type": "object",
       "required": [
         "mode",
-        "title",
-        "prompt"
+        "title"
       ],
       "properties": {
         "mode": {
@@ -1356,10 +1355,17 @@
           "type": "string",
           "maxLength": 120
         },
-        "prompt": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The inputs it comes from (#83, m4, e12): every owner message it rests on, including earlier ones the owner's words point back to (with their screenshots). Their words reach the work as they wrote them; `for` is added if missing."
+        },
+        "notes": {
           "type": "string",
-          "maxLength": 20000,
-          "description": "Self-contained; the session cannot see this chat."
+          "maxLength": 2000,
+          "description": "Your understanding or suggestions, marked as yours, never as the owner's words. With no input to answer to (taken up on your own), what you take up."
         },
         "project_id": {
           "type": "integer",
@@ -1377,11 +1383,6 @@
           "type": "string",
           "maxLength": 2000,
           "description": "Note to yourself, returned on completion."
-        },
-        "done_when": {
-          "type": "string",
-          "maxLength": 4000,
-          "description": "Done criteria in the owner's language; tasks are checked against them."
         },
         "replaces": {
           "type": "integer",
@@ -1404,20 +1405,27 @@
   },
   {
     "name": "dispatch_followup",
-    "description": "Continue a dispatch: revise a task in review, retry a failed one, or add a turn to an idle chat/session. Returns at once.",
+    "description": "Continue a dispatch. With `sources`: add the owner's new words (and `message` as your notes) to what the work was handed; they reach it as soon as it is free. Without: revise a task in review, retry a failed one, or add a turn to an idle chat/session. Returns at once.",
     "inputSchema": {
       "type": "object",
       "required": [
-        "dispatch_id",
-        "message"
+        "dispatch_id"
       ],
       "properties": {
         "dispatch_id": {
           "type": "integer"
         },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The owner's inputs to add (#90, m7), as for dispatch."
+        },
         "message": {
           "type": "string",
-          "maxLength": 20000
+          "maxLength": 20000,
+          "description": "Without sources: required, what to do. With sources: your notes on them."
         },
         "intent": {
           "type": "string",
@@ -1573,7 +1581,7 @@
         "reason": {
           "type": "string",
           "maxLength": 4000,
-          "description": "Required if you disagree with the check."
+          "description": "Required if you disagree with the check, and to accept what it could not confirm (unverified, or not checked)."
         },
         "message": {
           "type": "string",
@@ -1803,7 +1811,7 @@
   },
   {
     "name": "bot_message",
-    "description": "Message another assistant from bot_list. Returns at once; replies arrive as <codeg-message>.",
+    "description": "Message another assistant from bot_list. To hand on the owner's request, name its inputs in `sources`: they go along as the owner wrote them, and `text` is only your notes (split the work there when several get it). Returns at once; replies arrive as <codeg-message>.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1817,6 +1825,13 @@
         "text": {
           "type": "string",
           "maxLength": 20000
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The owner's inputs to hand on (#83, m4): every message the request rests on, with their screenshots."
         },
         "reply_to": {
           "type": "string",

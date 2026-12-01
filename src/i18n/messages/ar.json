@@ -11408,7 +11408,11 @@
       "more": "{count} أخرى",
       "doneWhen": "يكتمل عندما",
       "check": "فحص القبول",
-      "checkRound": "فحص القبول · الجولة {round}"
+      "checkRound": "فحص القبول · الجولة {round}",
+      "ownerWords": "كلمات المالك",
+      "notes": "ملاحظات",
+      "handoffPending": "تم تحديث المتطلب · قيد الإرسال",
+      "staleResult": "اكتمل على نسخة سابقة من المتطلب"
     },
     "event": {
       "acceptanceEvidence": "أدلة القبول",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "الجولة {round}: قُبل",
       "historyAsked": "الجولة {round}: عُرض عليك",
       "historyChanged": "الجولة {round}: قُبل ثم تغيّرت شجرة العمل",
-      "historyOpen": "الجولة {round}: مفتوحة"
+      "historyOpen": "الجولة {round}: مفتوحة",
+      "acceptedUnverified": "قُبل دون تحقق",
+      "staleHandoff": "لم يعد ساريًا — تم تحديث المتطلب",
+      "recheckPending": "تحديث المالك في طريقه إلى العمل؛ سيُعاد فحصه تلقائيًا عند وصوله."
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "فتح الروتينات",
         "confirm": "روتين بانتظار التأكيد",
         "confirmChange": "تغيير روتين بانتظار التأكيد",
-        "setWorkAgent": "اختر وكيل عمله"
+        "setWorkAgent": "اختر وكيل عمله",
+        "pausedUpgrade": "أُوقفت مؤقتًا عند الترقية: مُسحت بيانات المساعد. استأنفها إن كانت لا تزال مطلوبة."
       },
       "more": "إجراءات أخرى"
     },

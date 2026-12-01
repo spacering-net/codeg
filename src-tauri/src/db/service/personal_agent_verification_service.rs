@@ -28,6 +28,8 @@ pub struct NewRound {
     pub fingerprint: String,
     pub state: VerificationState,
     pub unchecked: bool,
+    /// The version of its dispatch's bundle it is judged against.
+    pub bundle_version: Option<i32>,
 }
 
 pub async fn create(conn: &DatabaseConnection, new: NewRound) -> Result<round::Model, DbError> {
@@ -62,9 +64,30 @@ pub async fn create_on<C: ConnectionTrait>(conn: &C, new: NewRound) -> Result<ro
         created_at: Set(now),
         updated_at: Set(now),
         decided_at: Set(None),
+        bundle_version: Set(new.bundle_version),
+        accepted_unverified: Set(false),
     }
     .insert(conn)
     .await?)
+}
+
+/// Round `id`, accepted, was accepted with nothing confirming it: marked
+/// so. The round when it was.
+pub async fn mark_accepted_unverified(
+    conn: &DatabaseConnection,
+    id: i32,
+) -> Result<Option<round::Model>, DbError> {
+    let res = round::Entity::update_many()
+        .col_expr(round::Column::AcceptedUnverified, Expr::value(true))
+        .col_expr(round::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(round::Column::Id.eq(id))
+        .filter(round::Column::State.eq(VerificationState::Accepted))
+        .exec(conn)
+        .await?;
+    if res.rows_affected == 0 {
+        return Ok(None);
+    }
+    get(conn, id).await
 }
 
 /// [`get`] on any connection (a transaction).

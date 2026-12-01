@@ -25,7 +25,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{json, Value};
 
@@ -50,7 +49,6 @@ use crate::db::AppDatabase;
 use crate::models::personal_agent::{DispatchWorkSnapshot, PersonalAgentChange};
 use crate::models::personal_agent_overview::Ladder;
 use crate::models::personal_agent_prefs::{AccountView, AskFirst, Prefs};
-use crate::models::WorkTaskPreflight;
 
 /// The event that wakes an assistant to conclude a round.
 pub const ACCEPT_EVENT: &str = "acceptance";
@@ -66,10 +64,6 @@ pub const MERGE_HOLD: &str = "waits for its acceptance to pass";
 const EVIDENCE_CHARS: usize = 4_000;
 /// Longest reason, question or message an assistant gives.
 const WORDS_CHARS: usize = 4_000;
-/// A preflight light that was never written this long after review began
-/// will not be: the check goes ahead without it.
-const PREFLIGHT_GRACE_SECS: i64 = 120;
-
 /// How old a checking round with no check named, and none to be found, is
 /// before it is put to the assistant as not checked (M0-5).
 const UNLINKED_CHECK_MINUTES: i64 = 10;
@@ -366,6 +360,13 @@ pub async fn merge_gate(
     else {
         return Err(format!("this task {MERGE_HOLD}"));
     };
+    // Accepted against the owner's words before they were added to.
+    if round.bundle_version != d.bundle_version {
+        stale_for_update(db, d.id).await;
+        return Err(format!(
+            "this task {MERGE_HOLD}: the requirement was updated after its acceptance"
+        ));
+    }
     let now = crate::work_task::git::worktree_fingerprint(wt_path)
         .await
         .map_err(|e| format!("this task {MERGE_HOLD}: its worktree could not be read ({e})"))?;
@@ -406,6 +407,19 @@ pub async fn delivery_gate(
     else {
         return Ok(None);
     };
+    let current = svc::get_dispatch(&db.conn, id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|d| d.bundle_version);
+    if current.is_some() && round.bundle_version != current {
+        stale_for_update(db, id).await;
+        return Err(
+            "the requirement was updated after its acceptance — let it be checked again, then \
+             deliver"
+                .to_string(),
+        );
+    }
     let now = crate::work_task::git::worktree_fingerprint(wt_path)
         .await
         .map_err(|e| {
@@ -437,6 +451,26 @@ pub async fn delivered(db: &AppDatabase, round_id: i32, head: &str) {
         if let Ok(Some(r)) = vsvc::get(&db.conn, round_id).await {
             if let Some(engine) = engine_of(&host, r.bot_id).await {
                 engine.refresh_acceptance_card(&r).await;
+            }
+        }
+    }
+}
+
+/// The owner's words were added to after a round was opened or accepted:
+/// it is stale, and its card says so.
+pub(super) async fn stale_for_update(db: &AppDatabase, dispatch_id: i32) {
+    let staled =
+        crate::db::service::personal_agent_handoff_service::stale_for_update(&db.conn, dispatch_id)
+            .await
+            .unwrap_or_default();
+    tracing::info!(
+        "pa.handoff: dispatch #{dispatch_id}: {} round(s) stale, the requirement was updated",
+        staled.len()
+    );
+    if let Some(host) = super::host::host() {
+        for r in &staled {
+            if let Some(engine) = engine_of(&host, r.bot_id).await {
+                engine.refresh_acceptance_card(r).await;
             }
         }
     }
@@ -757,6 +791,10 @@ impl PersonalAgentEngine {
         let Some(tid) = d.work_task_id else {
             return Some(false);
         };
+        // The owner's words it is judged against were added to since.
+        if r.bundle_version.is_some() && r.bundle_version != d.bundle_version {
+            return Some(false);
+        }
         match crate::db::service::work_task_service::get_model(&self.db.conn, tid).await {
             Ok(t) => Some(t.status == WorkTaskStatus::Review && t.run_seq == r.run_seq),
             Err(crate::db::error::DbError::NotFound(_)) => Some(false),
@@ -805,7 +843,9 @@ impl PersonalAgentEngine {
         {
             return;
         }
-        if !self.preflight_settled(task).await {
+        // What the owner added is still on its way to the work: it is
+        // checked once the work has it (the run it starts ends in review).
+        if d.bundle_version != d.delivered_version {
             return;
         }
         let Some(wt) = self.worktree_of(task).await else {
@@ -823,7 +863,10 @@ impl PersonalAgentEngine {
         };
         // The very version accepted last: its acceptance stands.
         if let Some(last) = rounds.last() {
-            if last.state == VerificationState::Accepted && last.fingerprint == fp {
+            if last.state == VerificationState::Accepted
+                && last.fingerprint == fp
+                && last.bundle_version == d.bundle_version
+            {
                 let _ = vsvc::write_round(
                     &self.db.conn,
                     last.id,
@@ -854,32 +897,6 @@ impl PersonalAgentEngine {
             .unwrap_or_default()
             .iter()
             .any(|r| r.run_seq == task.run_seq && r.state != VerificationState::Stale)
-    }
-
-    /// Whether the task's preflight has run (or will not): the check waits
-    /// for its light.
-    async fn preflight_settled(&self, task: &work_task::Model) -> bool {
-        let settings = crate::db::service::work_task_service::settings_get_effective(
-            &self.db.conn,
-            task.folder_id,
-        )
-        .await
-        .unwrap_or_default();
-        if !crate::work_task::engine::preflight_configured(&settings) {
-            return true;
-        }
-        match task
-            .preflight
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<WorkTaskPreflight>(s).ok())
-        {
-            Some(p) => p.status != "running",
-            // Never written: a light that will not come once its run would
-            // have begun.
-            None => task
-                .settled_at
-                .is_some_and(|at| (Utc::now() - at).num_seconds() > PREFLIGHT_GRACE_SECS),
-        }
     }
 
     async fn worktree_of(&self, task: &work_task::Model) -> Option<crate::models::FolderDetail> {
@@ -914,6 +931,8 @@ impl PersonalAgentEngine {
                 VerificationState::Deciding
             },
             unchecked: checker.is_none(),
+            // Judged against what the work had of the owner's words.
+            bundle_version: d.delivered_version,
         };
         // The round opens with its check sent out, one step (M0-5).
         let not_sent = match checker {
@@ -994,7 +1013,9 @@ impl PersonalAgentEngine {
         checker: DispatchWorkSnapshot,
     ) -> Result<round_entity::Model, String> {
         use sea_orm::TransactionTrait;
-        let prompt = self.check_prompt(d, task, wt, new.round).await;
+        let prompt = self
+            .check_prompt(d, task, wt, new.round, new.bundle_version.unwrap_or(1))
+            .await;
         let snapshot = DispatchWorkSnapshot {
             dispatcher: Some(self.dispatcher_brief().await),
             ..checker
@@ -1026,7 +1047,8 @@ impl PersonalAgentEngine {
                     thread_id: d.thread_id,
                     for_input: d.for_input.clone(),
                 },
-                done_when: None,
+                notes: None,
+                sources: Vec::new(),
                 pr_fix: None,
                 is_check: true,
             },
@@ -1080,34 +1102,38 @@ impl PersonalAgentEngine {
         task: &work_task::Model,
         wt: &crate::models::FolderDetail,
         round: i32,
+        version: i32,
     ) -> String {
         let mut parts = vec![
             "You are checking a piece of work before it is accepted. This is a READ-ONLY \
              review: do not change, create, delete, stage or commit any file in this worktree, and \
              do not run anything that writes to it (formatters, code generators, `git add`, \
-             `git commit`, `git checkout`, `git stash`…). Running the project's tests and builds is \
-             fine when they only write output git ignores. Any change to the worktree voids this \
-             check."
+             `git commit`, `git checkout`, `git stash`…). Running commands is fine when they only \
+             write output git ignores. Any change to the worktree voids this check."
                 .to_string(),
         ];
-        parts.push(format!(
-            "What the work was asked to do:\n{}",
-            cut(&d.prompt, 6_000)
-        ));
+        let (bundle, _) = self.render_dispatch(d, version).await;
+        parts.push(format!("What the work was handed:\n{bundle}"));
+        if let Some(answers) = self.owner_answers(d.id).await {
+            parts.push(answers);
+        }
         parts.push(
-            match d
-                .done_when
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(w) => format!("Done when:\n{w}"),
-                None => {
-                    "No acceptance criteria were written: judge it against what it was asked to do."
-                        .to_string()
-                }
-            },
+            "Judge it against the owner's words, the owner's answers and the task contract; notes \
+             are understanding or suggestions."
+                .to_string(),
         );
+        if let Some(x) = task
+            .result_summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            parts.push(format!(
+                "The work session's own report (it starts with its understanding of the \
+                 request):\n{}\nSee whether that understanding matches the owner's words, and \
+                 whether the result does what it understood.",
+                cut(&super::spec_text::cards_as_text(x), 3_000)
+            ));
+        }
         // A later round: what the last one sent back, to look at first.
         if round > 1 {
             let sent_back = vsvc::rounds_of(&self.db.conn, d.id)
@@ -1120,29 +1146,24 @@ impl PersonalAgentEngine {
             parts.push(match sent_back {
                 Some(m) => format!(
                     "This is check {} of this work. After the last one it was sent back with:\n{}\n\
-                     See that this was done, and check every criterion again.",
+                     See that this was done, and check every applicable requirement again.",
                     round,
                     cut(&m, 3_000)
                 ),
-                None => format!("This is check {} of this work.", round),
+                None => format!(
+                    "This is check {} of this work: check every applicable requirement again.",
+                    round
+                ),
             });
         }
         parts.push(self.changes_text(task, wt).await);
-        if let Some(p) = preflight_text(task) {
-            parts.push(p);
-        }
+        parts.push("`git status` shows the files never added.".to_string());
         parts.push(
-            "The project's own instructions (AGENTS.md, CLAUDE.md, the README, its CI config) say \
-             how it is built and tested. `git status` shows the files never added."
-                .to_string(),
-        );
-        parts.push(
-            "Go through every criterion; read the changes and run the tests that apply. End your \
-             reply with exactly:\n\nVERDICT: PASS | FAIL | UNVERIFIED\n- evidence: file:line, a \
-             command and its exit code, or a failing test's name — one per line\n\nPASS only when \
-             every criterion holds and you saw it hold; FAIL when one does not; UNVERIFIED when you \
-             could not tell (the tests would not run, say). Write the evidence in the language the \
-             criteria are written in."
+            "Go through every criterion and read the changes. End your reply with exactly:\n\n\
+             VERDICT: PASS | FAIL | UNVERIFIED\n- evidence: file:line, a command and its exit code, \
+             or a failing test's name — one per line\n\nPASS only when every criterion holds and \
+             you saw it hold; FAIL when one does not; UNVERIFIED when you could not tell. Write the \
+             evidence in the language the owner wrote in."
                 .to_string(),
         );
         parts.join("\n\n")
@@ -1600,24 +1621,13 @@ impl PersonalAgentEngine {
                 max.to_string()
             }
         )];
-        if let Some(words) = self.owner_words(&d).await {
-            lines.push(format!(
-                "What the owner said when this work began: \"{}\"",
-                cut(&words, 1_500)
-            ));
+        let (bundle, _) = self
+            .render_dispatch(&d, r.bundle_version.or(d.delivered_version).unwrap_or(1))
+            .await;
+        lines.push(format!("What the work was handed:\n{bundle}"));
+        if let Some(answers) = self.owner_answers(d.id).await {
+            lines.push(answers);
         }
-        lines.push(format!("What you asked of it: {}", cut(&d.prompt, 3_000)));
-        lines.push(
-            match d
-                .done_when
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(w) => format!("Done when:\n{w}"),
-                None => "Done when: not written — judge it against what you asked.".into(),
-            },
-        );
         if let Some(x) = task
             .result_summary
             .as_deref()
@@ -1630,9 +1640,6 @@ impl PersonalAgentEngine {
         }
         if let Some(wt) = self.worktree_of(&task).await {
             lines.push(self.changes_text(&task, &wt).await);
-        }
-        if let Some(p) = preflight_text(&task) {
-            lines.push(p);
         }
         if r.unchecked {
             // Why, when codeg knows: a check it could not send.
@@ -1647,7 +1654,7 @@ impl PersonalAgentEngine {
                 });
             lines.push(format!(
                 "{why}, so no read-only session could be opened for it. Judge it from the \
-                 preflight and the work session's summary; the card will say it was not checked \
+                 changes and the work session's summary; the card will say it was not checked \
                  independently."
             ));
         } else {
@@ -2174,6 +2181,17 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
         if disagrees && reason.is_none() {
             return ToolOutcome::refused("you go against the check's verdict: say why in `reason`");
         }
+        // Accepting what no check could confirm takes a reason too; it is
+        // marked so on its card.
+        let unverified = decision == AcceptDecision::Accept
+            && (round.unchecked
+                || matches!(round.check_verdict, None | Some(CheckVerdict::Unverified)));
+        if unverified && reason.is_none() {
+            return ToolOutcome::refused(
+                "nothing confirmed this work meets the owner's words (the check could not tell, \
+                 or there was none): say in `reason` why you accept it anyway",
+            );
+        }
         let key = format!("acceptance:{}", round.id);
         let batch = self.ledger_batch().await;
         if let Some((_, scope)) = batch.as_ref() {
@@ -2210,6 +2228,11 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
                 return ToolOutcome::refused(e);
             }
         };
+        if unverified {
+            if let Ok(Some(r)) = vsvc::mark_accepted_unverified(&self.db.conn, round.id).await {
+                self.refresh_acceptance_card(&r).await;
+            }
+        }
         let mut text = text;
         if let Some(note) = self.reply_note(&d).await {
             text.push(' ');
@@ -2353,6 +2376,11 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
         let (d, task) = self.round_task(r).await.ok_or("the task is gone")?;
         if task.status != WorkTaskStatus::Review {
             return Err("the task is not in review any more".into());
+        }
+        if d.bundle_version != d.delivered_version {
+            return Err("the owner's update is on its way to the work: it is checked by itself \
+                        once the work has it"
+                .into());
         }
         let _one = self.accept_lock.lock().await;
         let rounds = vsvc::rounds_of(&self.db.conn, d.id)
@@ -2565,6 +2593,14 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
             "merge_commit": r.merge_commit,
             "version_guaranteed": r.version_guaranteed,
             "pr_url": task.as_ref().and_then(|t| super::ladder::pr_of(t).0),
+            // Accepted with nothing confirming it, with the reason above.
+            "accepted_unverified": r.accepted_unverified,
+            // Stale because the owner's words were added to after it.
+            "stale_handoff": r.state == VerificationState::Stale
+                && r.bundle_version.is_some()
+                && r.bundle_version != d.bundle_version,
+            // The owner's update not yet with the work: checked once it is.
+            "handoff_pending": d.bundle_version != d.delivered_version,
         })
     }
 
@@ -2790,26 +2826,6 @@ fn stale_words(r: &round_entity::Model) -> String {
         VerificationState::Checking => "this round is still being checked".into(),
         _ => "this round no longer applies — nothing was done".into(),
     }
-}
-
-/// The task's preflight light, as the check and the assistant read it.
-fn preflight_text(task: &work_task::Model) -> Option<String> {
-    let p: WorkTaskPreflight = serde_json::from_str(task.preflight.as_deref()?).ok()?;
-    Some(match p.status.as_str() {
-        "passed" => format!("Preflight `{}`: passed.", p.command),
-        "failed" => format!(
-            "Preflight `{}`: FAILED{}{}",
-            p.command,
-            p.exit_code
-                .map(|c| format!(" (exit {c})"))
-                .unwrap_or_default(),
-            p.output_tail
-                .as_deref()
-                .map(|t| format!(":\n{}", tail(t, 2_000)))
-                .unwrap_or_default()
-        ),
-        other => format!("Preflight `{}`: {other}.", p.command),
-    })
 }
 
 /// The card's text, for the timeline and `timeline_read`.

@@ -541,6 +541,11 @@ pub struct PersonalAgentEngine {
     pub(super) reminder_lock: Mutex<()>,
     /// Serializes opening, moving and concluding rounds of acceptance (7.5).
     pub(super) accept_lock: Mutex<()>,
+    /// Serializes sending additions to the work's bundles: one pass at a
+    /// time, so an addition is never sent twice at once.
+    pub(super) handoff_lock: Mutex<()>,
+    /// The sends of additions that failed in a row, by dispatch.
+    pub(super) handoff_failures: std::sync::Mutex<std::collections::HashMap<i32, u32>>,
     /// Serializes answering the owner's checks of messages (10.3): the
     /// same message is checked once at a time.
     pub(super) check_lock: Mutex<()>,
@@ -588,6 +593,10 @@ pub struct PersonalAgentEngine {
     /// in flight carrying them (the tests of the check itself turn it off).
     #[cfg(test)]
     pub(crate) quotes_trusted_for_test: AtomicBool,
+    /// Tests: a project's folder is taken as fit for any dispatch without
+    /// looking at it (the tests of the folder check itself turn it off).
+    #[cfg(test)]
+    pub(crate) folders_trusted_for_test: AtomicBool,
     /// This engine, for what a `&self` path hands to a task of its own (a
     /// merge's later look, a dispatch it starts).
     me: std::sync::Weak<PersonalAgentEngine>,
@@ -621,6 +630,8 @@ impl PersonalAgentEngine {
             card_lock: Mutex::new(()),
             reminder_lock: Mutex::new(()),
             accept_lock: Mutex::new(()),
+            handoff_lock: Mutex::new(()),
+            handoff_failures: std::sync::Mutex::new(std::collections::HashMap::new()),
             check_lock: Mutex::new(()),
             watch_lock: Mutex::new(()),
             task_sync_lock: Mutex::new(()),
@@ -640,6 +651,8 @@ impl PersonalAgentEngine {
             reply_push: Mutex::new(ReplyPush::default()),
             #[cfg(test)]
             quotes_trusted_for_test: AtomicBool::new(true),
+            #[cfg(test)]
+            folders_trusted_for_test: AtomicBool::new(true),
         })
     }
 
@@ -963,6 +976,7 @@ impl PersonalAgentEngine {
                     self.liveness_tick().await;
                     self.reconcile_handed_over().await;
                     self.poll_task_dispatches().await;
+                    self.handoff_tick().await;
                     self.acceptance_tick().await;
                 }
                 _ = reconcile.tick() => {
@@ -3685,6 +3699,19 @@ impl PersonalAgentEngine {
                 if let Ok(more) = serde_json::from_value::<Vec<PromptInputBlock>>(extra) {
                     blocks.extend(more);
                 }
+            }
+        }
+        // And those of the owner's words other assistants hand on.
+        for m in &messages {
+            if let Some((_, more)) = self.message_handoff(m).await {
+                blocks.extend(more);
+            }
+        }
+        // A result no check judges comes with what its work was asked, as
+        // of the version it was made on.
+        for e in &events {
+            if let Some(more) = self.unchecked_result_bundle(e).await {
+                blocks.extend(more);
             }
         }
 

@@ -384,7 +384,14 @@ function ActionCard({
       : null
   const openable = target != null && canOpenWork(target)
   const intent = str(display, "intent")
-  const text = str(display, "prompt") ?? str(display, "message")
+  // A dispatch it would make: what it hands over — the owner's words, then
+  // the assistant's notes.
+  const handed = obj(display?.handoff)
+  const handedText =
+    [str(handed, "owner_excerpt"), str(handed, "notes")]
+      .filter((x): x is string => !!x)
+      .join("\n\n") || null
+  const text = str(display, "prompt") ?? str(display, "message") ?? handedText
   // Held for the owner's confirmation by their settings, not suggested.
   const confirm = !uncertain && str(data, "why") === "confirm"
   // Work a restart interrupted, to retry (7.3).

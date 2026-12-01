@@ -11408,7 +11408,11 @@
       "more": "{count} de plus",
       "doneWhen": "Terminé quand",
       "check": "Vérification de validation",
-      "checkRound": "Vérification de validation · tour {round}"
+      "checkRound": "Vérification de validation · tour {round}",
+      "ownerWords": "Les mots du propriétaire",
+      "notes": "Notes",
+      "handoffPending": "Exigence mise à jour · en cours d'envoi",
+      "staleResult": "Terminé sur une version antérieure de l'exigence"
     },
     "event": {
       "acceptanceEvidence": "Éléments de la recette",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "Tour {round} : validé",
       "historyAsked": "Tour {round} : soumis à vous",
       "historyChanged": "Tour {round} : validé, puis l'arbre de travail a changé",
-      "historyOpen": "Tour {round} : en cours"
+      "historyOpen": "Tour {round} : en cours",
+      "acceptedUnverified": "Accepté sans vérification",
+      "staleHandoff": "Ne s'applique plus — l'exigence a été mise à jour",
+      "recheckPending": "La mise à jour du propriétaire est en route vers le travail ; elle sera revérifiée automatiquement à son arrivée."
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "Ouvrir les routines",
         "confirm": "Routine à confirmer",
         "confirmChange": "Changement de routine à confirmer",
-        "setWorkAgent": "Choisir l'agent pour son travail"
+        "setWorkAgent": "Choisir l'agent pour son travail",
+        "pausedUpgrade": "En pause lors de la mise à jour : les données de l'assistant ont été effacées. Reprenez-la si elle est toujours utile."
       },
       "more": "Plus d'actions"
     },

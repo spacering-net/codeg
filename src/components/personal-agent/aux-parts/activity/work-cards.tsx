@@ -48,6 +48,7 @@ import {
   useWorkMeta,
   workTargetOf,
 } from "../../shared"
+import { HandoffSummary } from "../../acceptance-bits"
 import { useActivityTranslate } from "../../activity-text"
 import { repeatText } from "../../due-text"
 import { AnsweredForYou } from "../../event-card"
@@ -180,17 +181,8 @@ function useDetails({
         <WorkAgentFact agentType={dispatch.work.agent_type} />
       </p>
     )
-    if (dispatch.done_when?.trim()) {
-      lines.push(
-        <div key="done-when" data-pa-done-when>
-          <p className="font-medium text-foreground/80">
-            {t("dispatchCard.doneWhen")}
-          </p>
-          <p className="break-words whitespace-pre-line">
-            {dispatch.done_when.trim()}
-          </p>
-        </div>
-      )
+    if (dispatch.handoff) {
+      lines.push(<HandoffSummary key="handoff" handoff={dispatch.handoff} />)
     }
     if (dispatch.answered_for_you > 0) {
       lines.push(

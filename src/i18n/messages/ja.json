@@ -11408,7 +11408,11 @@
       "more": "ほか {count} 件",
       "doneWhen": "完了条件",
       "check": "検収の確認",
-      "checkRound": "検収の確認 · {round} 回目"
+      "checkRound": "検収の確認 · {round} 回目",
+      "ownerWords": "オーナーの言葉",
+      "notes": "補足",
+      "handoffPending": "要件が更新されました · 送信待ち",
+      "staleResult": "以前の要件で完了"
     },
     "event": {
       "acceptanceEvidence": "検収の根拠",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "{round} 回目：合格",
       "historyAsked": "{round} 回目：あなたに確認",
       "historyChanged": "{round} 回目：合格後にワークツリーが変更",
-      "historyOpen": "{round} 回目：進行中"
+      "historyOpen": "{round} 回目：進行中",
+      "acceptedUnverified": "未検証のまま承認",
+      "staleHandoff": "無効：要件が更新されました",
+      "recheckPending": "オーナーの更新を作業に送信中です。届いたら自動で再チェックします。"
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "ルーティンを開く",
         "confirm": "確認待ちのルーチン",
         "confirmChange": "確認待ちのルーチン変更",
-        "setWorkAgent": "作業に使うエージェントを選ぶ"
+        "setWorkAgent": "作業に使うエージェントを選ぶ",
+        "pausedUpgrade": "アップグレード時に一時停止：アシスタントのデータは消去されました。まだ必要なら再開してください。"
       },
       "more": "その他の操作"
     },

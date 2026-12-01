@@ -656,7 +656,15 @@ describe("pills make way for their work's news (P6.3 5)", () => {
       batch_id: 1,
       dispatch_id: 1,
       body: "Check task #3",
-      data: { mode: "session", done_when: "Say whether it passes." },
+      data: {
+        mode: "session",
+        handoff: {
+          version: 1,
+          owner_excerpt: "Say whether it passes.",
+          notes: null,
+          sources: ["#1"],
+        },
+      },
       ...patch,
     })
   const news = (id = 9, patch: Partial<TimelineRow> = {}) =>
@@ -996,7 +1004,15 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
         batch_id: 43,
         dispatch_id: 15,
         body: "审查 codeg-ios",
-        data: { mode: "session", done_when: "列出问题" },
+        data: {
+          mode: "session",
+          handoff: {
+            version: 1,
+            owner_excerpt: "列出问题",
+            notes: null,
+            sources: ["#1"],
+          },
+        },
         created_at: at(0),
       }),
       row(148, "result", {

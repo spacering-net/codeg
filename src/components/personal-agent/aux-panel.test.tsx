@@ -783,7 +783,12 @@ describe("the activity", () => {
           state: "failed",
           ladder: "failed",
           error: "worktree add failed: Branch already exists\nat git worktree",
-          done_when: "The login works on Safari",
+          handoff: {
+            version: 1,
+            owner_excerpt: "The login works on Safari",
+            notes: null,
+            sources: ["#1"],
+          },
         }),
       ],
     })
@@ -1268,7 +1273,12 @@ describe("an activity card of a task", () => {
           state: "review",
           ladder: "mergeable",
           task,
-          done_when: "The tab says Test",
+          handoff: {
+            version: 1,
+            owner_excerpt: "The tab says Test",
+            notes: null,
+            sources: ["#1"],
+          },
         }),
       ],
     })

@@ -2103,15 +2103,35 @@ impl PersonalAgentEngine {
         auth: super::dispatch::DispatchAuth,
     ) -> Result<i32, String> {
         // On what its assistant's work runs on now, not what the first ran on.
+        // The same sources, bundled again from the first version, and the
+        // same notes.
+        let mut sources: Vec<_> = self
+            .bundle_of(d)
+            .await
+            .iter()
+            .map(super::handoff::as_new)
+            .collect();
+        // One with nothing in its bundle: what it was started with.
+        if sources.is_empty() && d.notes.is_none() {
+            sources.push(crate::db::service::personal_agent_handoff_service::NewSource {
+                kind: crate::db::entities::personal_agent_handoff_source::SourceKind::Initiative,
+                author: d.bot_id.map(|b| format!("bot:{b}")).unwrap_or_else(|| "codeg".into()),
+                input_ref: super::handoff::NOTES_REF.into(),
+                body: d.prompt.clone(),
+                blocks: None,
+                at: d.created_at,
+            });
+        }
         let request = super::dispatch::DispatchRequest {
             mode: d.mode,
             title: d.title.clone(),
-            prompt: d.prompt.clone(),
             project_id: d.folder_id,
             report: d.deliverable.as_deref() == Some("report"),
             on_done: d.on_done.clone(),
-            done_when: d.done_when.clone(),
+            notes: d.notes.clone(),
+            resolved: Some(sources),
             replaces: Some(d.id),
+            ..Default::default()
         };
         let mut v = self.validate_dispatch(&request).await?;
         v.lineage = svc::Lineage {
@@ -2159,8 +2179,8 @@ impl PersonalAgentEngine {
         if self.accept_on_request(&d, &task).await {
             Ok(Some(("checking".into(), json!({ "dispatch_id": d.id }))))
         } else {
-            Err("its check could not start yet (the worktree or the task's preflight is not \
-                 ready); try again in a minute"
+            Err("its check could not start yet (the worktree is not ready, or the owner's \
+                 update is still on its way to the work); try again in a minute"
                 .into())
         }
     }

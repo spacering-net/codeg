@@ -1683,6 +1683,22 @@ impl PersonalAgentEngine {
             .clone()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| r.what.clone());
+        // The routine's template is codeg's task contract, saying whose it is.
+        let done_when = t
+            .done_when
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("\n\nDone when:\n{w}"))
+            .unwrap_or_default();
+        let contract = super::handoff::contract_source(
+            format!("routine:{}/run:{seq}", r.id),
+            format!(
+                "{prompt}{done_when}\n\n(This is run {seq} of the routine \"{}\" (routine #{}); \
+                 codeg keeps its schedule — do not schedule anything yourself.)",
+                r.title, r.id
+            ),
+        );
         let req = DispatchRequest {
             mode,
             title: t
@@ -1690,18 +1706,12 @@ impl PersonalAgentEngine {
                 .clone()
                 .filter(|x| !x.trim().is_empty())
                 .unwrap_or_else(|| r.title.clone()),
-            prompt: format!(
-                "{prompt}\n\n(This is run {seq} of the routine \"{}\"; codeg keeps its schedule — \
-                 do not schedule anything yourself.)",
-                r.title
-            ),
             project_id: (mode != DispatchMode::Chat)
                 .then_some(t.project_id)
                 .flatten(),
             report: t.deliverable.as_deref() == Some("report"),
-            on_done: None,
-            done_when: t.done_when.clone(),
-            replaces: None,
+            resolved: Some(vec![contract]),
+            ..Default::default()
         };
         let valid = match self.validate_dispatch(&req).await {
             Ok(v) => v,
@@ -2089,14 +2099,11 @@ impl PersonalAgentEngine {
             self.validate_dispatch(&DispatchRequest {
                 mode,
                 title: spec.title.clone(),
-                prompt: t.prompt.clone().unwrap_or_else(|| spec.what.clone()),
                 project_id: (mode != DispatchMode::Chat)
                     .then_some(t.project_id)
                     .flatten(),
                 report: t.deliverable.as_deref() == Some("report"),
-                on_done: None,
-                done_when: t.done_when.clone(),
-                replaces: None,
+                ..Default::default()
             })
             .await?;
         }
@@ -2705,9 +2712,13 @@ impl PersonalAgentEngine {
             return None;
         }
         let owner = self.owner_tz().await;
+        // What it does: the owner's own words it was handed, else the notes.
+        let what = super::handoff::owner_excerpt(&self.bundle_of(d).await, 2_000)
+            .or_else(|| d.notes.clone())
+            .unwrap_or_else(|| d.title.clone());
         let draft = Draft {
             title: Some(d.title.clone()),
-            what: Some(d.prompt.clone()),
+            what: Some(what),
             kind: Some(RoutineKind::Dispatch),
             cron: Some(weekly_at(owner, clock::now())),
             timezone: None,
@@ -2718,7 +2729,7 @@ impl PersonalAgentEngine {
                 title: None,
                 prompt: None,
                 deliverable: d.deliverable.clone(),
-                done_when: d.done_when.clone(),
+                done_when: None,
             }),
             precheck: None,
         };

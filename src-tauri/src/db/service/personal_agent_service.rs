@@ -4194,8 +4194,11 @@ pub struct NewDispatch {
     /// Where the chain it belongs to started, the thread it is on, and the
     /// input it was dispatched for.
     pub lineage: Lineage,
-    /// What done looks like (7.5).
-    pub done_when: Option<String>,
+    /// The dispatching assistant's notes: its understanding or suggestions.
+    pub notes: Option<String>,
+    /// Its handoff bundle's first version: the owner's words and what came
+    /// with them. Written with it.
+    pub sources: Vec<crate::db::service::personal_agent_handoff_service::NewSource>,
     /// A round codeg starts to fix a watched pull request (7.4), as JSON.
     pub pr_fix: Option<String>,
     /// codeg's own check of other work (7.5).
@@ -4218,17 +4221,56 @@ pub async fn create_dispatch(
     conn: &DatabaseConnection,
     new: NewDispatch,
 ) -> Result<dispatch::Model, DbError> {
-    create_dispatch_on(conn, new).await
+    use sea_orm::TransactionTrait;
+    let txn = conn.begin().await?;
+    let made = create_dispatch_on(&txn, new).await?;
+    txn.commit().await?;
+    Ok(made)
 }
 
 /// [`create_dispatch`] on any connection — a transaction that writes what
-/// the dispatch is for with it.
+/// the dispatch is for with it. Its bundle is written with it.
 pub async fn create_dispatch_on<C: ConnectionTrait>(
     conn: &C,
-    new: NewDispatch,
+    mut new: NewDispatch,
 ) -> Result<dispatch::Model, DbError> {
     require_bot(new.bot_id)?;
-    Ok(dispatch_active(new).insert(conn).await?)
+    let sources = std::mem::take(&mut new.sources);
+    let made = dispatch_active(new).insert(conn).await?;
+    write_bundle(conn, made.id, &sources).await?;
+    Ok(made)
+}
+
+/// The first version of dispatch `id`'s bundle.
+async fn write_bundle<C: ConnectionTrait>(
+    conn: &C,
+    id: i32,
+    sources: &[crate::db::service::personal_agent_handoff_service::NewSource],
+) -> Result<(), DbError> {
+    use crate::db::entities::personal_agent_handoff_source::HolderKind;
+    if sources.is_empty() {
+        return Ok(());
+    }
+    crate::db::service::personal_agent_handoff_service::create_bundle(
+        conn,
+        (HolderKind::Dispatch, id),
+        sources,
+    )
+    .await
+}
+
+/// Keep on dispatch `id` the prompt its work was started with.
+pub async fn set_dispatch_prompt(
+    conn: &DatabaseConnection,
+    id: i32,
+    prompt: &str,
+) -> Result<(), DbError> {
+    dispatch::Entity::update_many()
+        .col_expr(dispatch::Column::Prompt, Expr::value(prompt.to_string()))
+        .filter(dispatch::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(())
 }
 
 fn dispatch_active(new: NewDispatch) -> dispatch::ActiveModel {
@@ -4261,12 +4303,21 @@ fn dispatch_active(new: NewDispatch) -> dispatch::ActiveModel {
         updated_at: Set(now),
         finished_at: Set(None),
         round_op_id: Set(None),
-        done_when: Set(new.done_when),
+        done_when: Set(None),
         pr_fix: Set(new.pr_fix),
         is_check: Set(new.is_check),
         replaces_id: Set(None),
         replaces_run_seq: Set(None),
         replaced_by: Set(None),
+        // codeg's own checks carry no bundle; every other dispatch starts
+        // at its first version, which it is started with.
+        bundle_version: Set((!new.is_check).then_some(1)),
+        delivered_version: Set((!new.is_check).then_some(1)),
+        sending_version: Set(None),
+        sending_op: Set(None),
+        sending_run_seq: Set(None),
+        send_failed_version: Set(None),
+        notes: Set(new.notes),
     }
 }
 
@@ -4381,12 +4432,15 @@ pub async fn create_dispatch_ledgered(
     let bot = new.bot_id;
     let now = Utc::now();
     let txn = conn.begin().await?;
+    let mut new = new;
+    let sources = std::mem::take(&mut new.sources);
     let mut active = dispatch_active(new);
     if let Some(h) = handover {
         active.replaces_id = Set(Some(h.predecessor));
         active.replaces_run_seq = Set(h.task.map(|(_, run)| run));
     }
     let made = active.insert(&txn).await?;
+    write_bundle(&txn, made.id, &sources).await?;
     if let Some(h) = handover {
         if let Err(e) = hand_over_in(&txn, bot, &made, h, now).await {
             let _ = txn.rollback().await;
@@ -6036,6 +6090,22 @@ pub async fn ask_by_subject(
         .filter(notice::Column::SubjectKey.eq(subject))
         .order_by_desc(notice::Column::Id)
         .one(conn)
+        .await?)
+}
+
+/// The ask cards raised for dispatch `dispatch_id`'s work, oldest first.
+pub async fn asks_of_dispatch(
+    conn: &DatabaseConnection,
+    dispatch_id: i32,
+) -> Result<Vec<notice::Model>, DbError> {
+    Ok(notice::Entity::find()
+        .filter(notice::Column::Kind.eq(NoticeKind::Ask))
+        .filter(Expr::cust_with_values(
+            "json_extract(payload, '$.dispatch_id') = ?",
+            [dispatch_id],
+        ))
+        .order_by_asc(notice::Column::Id)
+        .all(conn)
         .await?)
 }
 

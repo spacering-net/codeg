@@ -351,6 +351,7 @@ pub(crate) async fn dispatch_infos(
             None => None,
         };
         let stopped = crate::personal_agent::stop::stopped_by_of(&d);
+        let handoff = crate::personal_agent::handoff::handoff_info(&db.conn, &d).await;
         out.push(DispatchInfo {
             stopped_by: stopped.as_ref().map(|b| b.key()),
             stop_reason: stopped.as_ref().and_then(|b| b.reason()).map(str::to_string),
@@ -377,7 +378,7 @@ pub(crate) async fn dispatch_infos(
             ladder,
             answered_for_you,
             task,
-            done_when: d.done_when,
+            handoff,
             acceptance,
             check_for: check.map(|r| r.dispatch_id),
             check_round: check.map(|r| r.round),

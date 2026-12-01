@@ -103,7 +103,9 @@ export function RoutineRow({
   // Paused by codeg: why, in the caution's colour — and its pill so.
   const codegPaused =
     !r.enabled &&
-    (r.paused_reason === "failures" || r.paused_reason === "work_agent")
+    (r.paused_reason === "failures" ||
+      r.paused_reason === "work_agent" ||
+      r.paused_reason === "upgrade")
   const edit = () =>
     openEditor({ botId, routineId: r.id, draft: null, noticeId: null })
   const titleClass =
@@ -299,7 +301,9 @@ export function RoutineRow({
           >
             {r.paused_reason === "work_agent"
               ? t("card.pausedWorkAgent")
-              : t("card.pausedFailures")}
+              : r.paused_reason === "upgrade"
+                ? t("card.pausedUpgrade")
+                : t("card.pausedFailures")}
           </p>
         ) : null}
       </div>

@@ -105,6 +105,23 @@ fn reference(args: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// A list of input references (`["#58", "m12"]`); one written alone is a
+/// list of one.
+fn references(args: &Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                Value::Number(n) => Some(n.to_string()),
+                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => reference(args, key).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
 fn as_i32(v: i64) -> Option<i32> {
     i32::try_from(v).ok()
 }
@@ -235,11 +252,12 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             let req = DispatchRequest {
                 mode,
                 title: string(&args, "title").unwrap_or_default(),
-                prompt: string(&args, "prompt").unwrap_or_default(),
                 project_id: int(&args, "project_id").and_then(as_i32),
                 report: report || (mode != DispatchMode::Task && args.get("deliverable").is_some()),
                 on_done: string(&args, "on_done"),
-                done_when: string(&args, "done_when"),
+                sources: references(&args, "sources"),
+                notes: string(&args, "notes"),
+                resolved: None,
                 replaces: int(&args, "replaces").and_then(as_i32),
             };
             let mut valid = match engine.validate_dispatch(&req).await {
@@ -255,6 +273,17 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 Err(e) => return ToolOutcome::refused(e),
             };
             valid.lineage = engine.lineage_of(input.as_ref()).await;
+            // What it hands over, resolved now: a card keeps it so.
+            valid.sources = match Box::pin(engine.handoff_sources(
+                &req.sources,
+                input.as_ref(),
+                valid.notes.as_deref(),
+            ))
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => return ToolOutcome::refused(e),
+            };
             // Only the assistant's idea: a card, run if the owner accepts.
             if let Some(reason) = suggestion(&args) {
                 return match reason {
@@ -273,6 +302,10 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             };
             // Work already going on the same line: a reminder, not a refusal.
             let note = engine.same_line_note(valid.mode, valid.folder_id).await;
+            let note = match (note, valid.folder_note.clone()) {
+                (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+                (a, b) => a.or(b),
+            };
             // The owner may have asked to confirm such dispatches first.
             match engine.dispatch_or_confirm(valid, auth).await {
                 Ok(Ok(made)) => {
@@ -304,10 +337,40 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             let message = string(&args, "message").unwrap_or_default();
             // A follow-up stays with the dispatch's own chain; a `for` it
             // names must still be one of this assistant's inputs.
+            let mut input = None;
             if let Some(named) = reference(&args, "for") {
-                if let Err(e) = engine.input_for(Some(&named), Unnamed::Refuse).await {
-                    return ToolOutcome::refused(e);
+                match engine.input_for(Some(&named), Unnamed::Refuse).await {
+                    Ok(i) => input = i,
+                    Err(e) => return ToolOutcome::refused(e),
                 }
+            }
+            // Inputs it adds to the work's bundle: the owner's words go to
+            // the work as they are, the message with them as notes.
+            let named = references(&args, "sources");
+            if !named.is_empty() {
+                let mut sources = match engine.named_inputs(&named, input.as_ref()).await {
+                    Ok(s) => s,
+                    Err(e) => return ToolOutcome::refused(e),
+                };
+                if !message.trim().is_empty() {
+                    sources.push(super::handoff::note_source(engine.bot().await, &message));
+                }
+                // Only the assistant's idea: a card, added if the owner
+                // accepts.
+                if let Some(reason) = suggestion(&args) {
+                    return match reason {
+                        Ok(reason) => match engine.suggestions_closed().await {
+                            Some(no) => no,
+                            None => engine.suggest_addition(id, sources, reason).await,
+                        },
+                        Err(no) => no,
+                    };
+                }
+                return match engine.add_or_confirm(id, sources).await {
+                    Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
+                    Ok(Err(card)) => card.outcome("follow-up"),
+                    Err(e) => ToolOutcome::refused(e),
+                };
             }
             if let Some(reason) = suggestion(&args) {
                 return match reason {
@@ -397,6 +460,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 reply_to: reference(&args, "reply_to"),
                 wants_reply: args.get("wants_reply").and_then(|v| v.as_bool()),
                 for_input: reference(&args, "for"),
+                sources: references(&args, "sources"),
             };
             if let Some(reason) = suggestion(&args) {
                 return match reason {

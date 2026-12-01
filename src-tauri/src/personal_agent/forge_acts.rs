@@ -869,6 +869,17 @@ impl PersonalAgentEngine {
                     .await
                     .unwrap_or_default();
                 match rounds.iter().rev().find(|r| r.state.counts()) {
+                    // Accepted against the owner's words before they were
+                    // added to.
+                    Some(r)
+                        if r.state == VerificationState::Accepted
+                            && r.bundle_version != d.bundle_version =>
+                    {
+                        return Err(MergeNo::Rule {
+                            code: "requirement_updated",
+                            why: "the requirement was updated after its acceptance".into(),
+                        })
+                    }
                     Some(r) if r.state == VerificationState::Accepted => match r
                         .delivered_head
                         .as_deref()

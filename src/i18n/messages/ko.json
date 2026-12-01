@@ -11408,7 +11408,11 @@
       "more": "{count}건 더",
       "doneWhen": "검수 기준",
       "check": "검수 확인",
-      "checkRound": "검수 확인 · {round}차"
+      "checkRound": "검수 확인 · {round}차",
+      "ownerWords": "소유자의 말",
+      "notes": "보충 설명",
+      "handoffPending": "요구사항 업데이트됨 · 전달 대기",
+      "staleResult": "이전 요구사항으로 완료됨"
     },
     "event": {
       "acceptanceEvidence": "검수 근거",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "{round}차: 통과",
       "historyAsked": "{round}차: 물어봄",
       "historyChanged": "{round}차: 통과 후 워크트리가 바뀜",
-      "historyOpen": "{round}차: 진행 중"
+      "historyOpen": "{round}차: 진행 중",
+      "acceptedUnverified": "검증 없이 수락됨",
+      "staleHandoff": "더 이상 유효하지 않음 — 요구사항이 업데이트됨",
+      "recheckPending": "소유자의 업데이트가 작업에 전달되는 중입니다. 전달되면 자동으로 다시 검사합니다."
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "루틴 열기",
         "confirm": "확인할 루틴",
         "confirmChange": "확인할 루틴 변경",
-        "setWorkAgent": "작업에 쓸 에이전트 고르기"
+        "setWorkAgent": "작업에 쓸 에이전트 고르기",
+        "pausedUpgrade": "업그레이드 시 일시 중지됨: 어시스턴트 데이터가 지워졌습니다. 아직 필요하면 재개하세요."
       },
       "more": "추가 작업"
     },

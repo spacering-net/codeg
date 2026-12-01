@@ -11408,7 +11408,11 @@
       "more": "{count} más",
       "doneWhen": "Hecho cuando",
       "check": "Revisión de aceptación",
-      "checkRound": "Revisión de aceptación · ronda {round}"
+      "checkRound": "Revisión de aceptación · ronda {round}",
+      "ownerWords": "Palabras del propietario",
+      "notes": "Notas",
+      "handoffPending": "Requisito actualizado · en camino",
+      "staleResult": "Terminado con una versión anterior del requisito"
     },
     "event": {
       "acceptanceEvidence": "Pruebas de la aceptación",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "Ronda {round}: aceptado",
       "historyAsked": "Ronda {round}: te lo preguntó",
       "historyChanged": "Ronda {round}: aceptado, luego cambió el árbol de trabajo",
-      "historyOpen": "Ronda {round}: abierta"
+      "historyOpen": "Ronda {round}: abierta",
+      "acceptedUnverified": "Aceptado sin verificar",
+      "staleHandoff": "Ya no aplica: el requisito se actualizó",
+      "recheckPending": "La actualización del propietario va de camino al trabajo; se revisará de nuevo sola cuando llegue."
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "Abrir rutinas",
         "confirm": "Rutina por confirmar",
         "confirmChange": "Cambio de rutina por confirmar",
-        "setWorkAgent": "Elegir el agente para su trabajo"
+        "setWorkAgent": "Elegir el agente para su trabajo",
+        "pausedUpgrade": "Pausada al actualizar: se borraron los datos del asistente. Reanúdala si aún la necesitas."
       },
       "more": "Más acciones"
     },

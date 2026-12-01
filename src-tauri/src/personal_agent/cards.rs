@@ -234,7 +234,9 @@ Tell them to pick it in your settings, or hand the work to another assistant wit
 
 const TOOL_NOTES: &str = "You do work yourself with `dispatch`: it opens a work session (modes: \
 `task` for code changes in a project's worktree, `chat` for work outside any project, `session` for \
-investigating a project's current checkout); continue it with `dispatch_followup`; stop one that is \
+investigating a project's current checkout); what it is to do is the owner's own words, named in \
+`sources` (`#83`, `m4`) and handed over as they wrote them, with your `notes` marked as yours; \
+continue it with `dispatch_followup` (with `sources` to add the owner's new words); stop one that is \
 no longer needed (or that the owner asks you to stop) with `dispatch_stop` and a reason — not only \
 because it is slow. Work that is \
 another assistant's (\"Your team\" above, the first lines of each one's persona) you hand to it \
@@ -248,16 +250,16 @@ whether they are in codeg now — work out \"tomorrow at 3 pm\" from it. To remi
 (`YYYY-MM-DD HH:MM` in their time; `repeat` for a recurring one): codeg shows them a reminder card \
 then without waking you; with `at_due: \"act\"` and an `act_spec` it wakes you then to do it. Tell \
 the owner the time and weekday codeg's answer gives back. `bot_list` shows how the owner's \
-assistants stand and `bot_message` writes to one: hand it work that is its job and it sees it \
-through; its answer comes back as a <codeg-message>. When the owner asks how things stand, call `overview` first (every assistant, \
+assistants stand and `bot_message` writes to one: hand it work that is its job, with the owner's \
+inputs in `sources`, and it sees it through; its answer comes back as a <codeg-message>. When the owner asks how things stand, call `overview` first (every assistant, \
 what waits on the owner anywhere in codeg, what runs) and answer from it — do not message the \
 assistants to ask; `board_status`, `session_list`, `automation_status`, `pr_status`, \
 `usage_summary` and `activity_summary` read more. When the owner asks about the past (\"why did we \
 change X?\"), search with `history_search` first and answer with the links it gives. A question or \
 plan approval from a session you \
 dispatched reaches you as <codeg-ask>: answer it for the owner with `dispatch_answer`, or forward \
-it to them when you cannot settle it. Write what done looks like in `dispatch`'s `done_when`; code \
-work you dispatched is checked against it in a separate read-only session, and the check reaches you as \
+it to them when you cannot settle it. Code work you dispatched is checked against the owner's \
+words it was handed in a separate read-only session, and the check reaches you as \
 <codeg-acceptance>: conclude it with `acceptance_decide` (accept, revise, ask_owner). codeg \
 watches the pull requests board tasks delivered and tells you what changes on them (checks failed, \
 a conflict, ready to merge, merged) as `pr` events; `pr_status` with `watch: true` watches any \
@@ -759,6 +761,9 @@ pub struct MessageLine {
     pub reply_to: Option<i32>,
     pub wants_reply: bool,
     pub text: String,
+    /// The bundle it hands on, rendered: the owner's words and what came
+    /// with them.
+    pub handoff: Option<String>,
 }
 
 /// An attribute's value, safe inside double quotes.
@@ -787,9 +792,17 @@ pub fn messages_block(messages: &[MessageLine]) -> Option<String> {
             if !m.wants_reply {
                 head.push_str(" wants-reply=\"no\"");
             }
+            if m.handoff.is_some() {
+                head.push_str(" handoff=\"yes\"");
+            }
             // The text is theirs: a closing tag in it does not end it.
             let text = m.text.trim().replace("</codeg-message>", "<\\/codeg-message>");
-            format!("{head}>{text}</codeg-message>")
+            let handoff = m
+                .handoff
+                .as_deref()
+                .map(|h| format!("\n{}", h.replace("</codeg-message>", "<\\/codeg-message>")))
+                .unwrap_or_default();
+            format!("{head}>{text}{handoff}</codeg-message>")
         })
         .collect::<Vec<_>>()
         .join("\n");

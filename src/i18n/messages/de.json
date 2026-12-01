@@ -11408,7 +11408,11 @@
       "more": "{count} weitere",
       "doneWhen": "Fertig, wenn",
       "check": "Abnahmeprüfung",
-      "checkRound": "Abnahmeprüfung · Runde {round}"
+      "checkRound": "Abnahmeprüfung · Runde {round}",
+      "ownerWords": "Worte des Besitzers",
+      "notes": "Notizen",
+      "handoffPending": "Anforderung aktualisiert · unterwegs",
+      "staleResult": "Mit einer früheren Version der Anforderung abgeschlossen"
     },
     "event": {
       "acceptanceEvidence": "Belege der Abnahme",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "Runde {round}: abgenommen",
       "historyAsked": "Runde {round}: dir vorgelegt",
       "historyChanged": "Runde {round}: abgenommen, dann änderte sich der Arbeitsbaum",
-      "historyOpen": "Runde {round}: offen"
+      "historyOpen": "Runde {round}: offen",
+      "acceptedUnverified": "Ungeprüft angenommen",
+      "staleHandoff": "Nicht mehr gültig – die Anforderung wurde aktualisiert",
+      "recheckPending": "Die Aktualisierung des Besitzers ist auf dem Weg zur Arbeit; sie wird danach automatisch erneut geprüft."
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "Routinen öffnen",
         "confirm": "Zu bestätigende Routine",
         "confirmChange": "Zu bestätigende Routinenänderung",
-        "setWorkAgent": "Agent für seine Arbeit wählen"
+        "setWorkAgent": "Agent für seine Arbeit wählen",
+        "pausedUpgrade": "Beim Upgrade pausiert: Die Daten des Assistenten wurden gelöscht. Fortsetzen, falls noch benötigt."
       },
       "more": "Weitere Aktionen"
     },

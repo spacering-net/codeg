@@ -2283,6 +2283,20 @@ export interface ThreadView {
   dispatches: ThreadDispatch[]
 }
 
+/** What a dispatch was handed: its bundle of the owner's words, as far as
+ *  it goes and as far as its work has it. */
+export interface DispatchHandoff {
+  version: number
+  delivered_version?: number | null
+  /** The owner's own words, the first of them, cut. */
+  owner_excerpt: string | null
+  notes: string | null
+  /** The inputs it came from (#83, m4, …). */
+  sources: string[]
+  /** Added to since its work last got it: on its way. */
+  pending?: boolean
+}
+
 export interface DispatchInfo {
   id: number
   mode: DispatchMode
@@ -2313,8 +2327,8 @@ export interface DispatchInfo {
   /** How many of its work's questions and plan approvals its assistant
    *  answered for the owner (7.3.1). */
   answered_for_you: number
-  /** What done looks like, as its assistant wrote it (7.5). */
-  done_when?: string | null
+  /** What it was handed: the owner's words and the assistant's notes. */
+  handoff?: DispatchHandoff | null
   /** Its latest round of acceptance, when it has one (7.5). */
   acceptance?: AcceptanceInfo | null
   /** For a check codeg sent out: the dispatch it checks, and which round. */

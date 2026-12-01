@@ -11408,7 +11408,11 @@
       "more": "還有 {count} 項",
       "doneWhen": "驗收標準",
       "check": "驗收檢查",
-      "checkRound": "驗收檢查 · 第 {round} 輪"
+      "checkRound": "驗收檢查 · 第 {round} 輪",
+      "ownerWords": "主人原話",
+      "notes": "補充說明",
+      "handoffPending": "需求已更新 · 待送達",
+      "staleResult": "按舊需求完成"
     },
     "event": {
       "acceptanceEvidence": "驗收依據",
@@ -12477,7 +12481,10 @@
       "historyAccepted": "第 {round} 輪：通過",
       "historyAsked": "第 {round} 輪：問你",
       "historyChanged": "第 {round} 輪：通過後工作樹變了",
-      "historyOpen": "第 {round} 輪：進行中"
+      "historyOpen": "第 {round} 輪：進行中",
+      "acceptedUnverified": "未驗證即接受",
+      "staleHandoff": "已失效：需求已更新",
+      "recheckPending": "主人的更新正在送達，送達後會自動重新檢查。"
     },
     "forge": {
       "heading": {
@@ -12778,7 +12785,8 @@
         "open": "打開例程",
         "confirm": "待確認的例程",
         "confirmChange": "待確認的例程改動",
-        "setWorkAgent": "去選做事用的智能體"
+        "setWorkAgent": "去選做事用的智能體",
+        "pausedUpgrade": "升級時暫停：助手的資料已清空，確認還需要後點恢復。"
       },
       "more": "更多操作"
     },

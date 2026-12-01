@@ -8466,6 +8466,15 @@ async fn compose_prompt(
         .map(|v| serde_json::from_value::<PromptInputBlock>(v.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("bad prompt blocks: {e}"))?;
+    // A personal assistant's work: its order is the owner's words as far as
+    // the work has them, not only as they first went out — what was added
+    // since, and the owner's answers, are not lost to a new session.
+    let original = match task.personal_agent_dispatch_id {
+        Some(d) => crate::personal_agent::handoff::replay_blocks(conn, d, &original)
+            .await
+            .unwrap_or(original),
+        None => original,
+    };
 
     // Whether this launch is (re)doing the task's ORIGINAL work order, as
     // opposed to follow-up work the user asked for later. The worktree guard
@@ -8491,7 +8500,7 @@ async fn compose_prompt(
             // returned question comes back as a work order with a full commit
             // grant. Same two reads as the retry arm, for the same reasons.
             let scan = instruction_scan(conn, task.id).await;
-            original_work_order = scan.interrupted.is_none();
+            original_work_order = scan.interrupted.is_none() || scan.owes_an_addition();
             replayed_question = matches!(scan.interrupted, Some(FollowUpIntent::Question));
             // Only when a generation actually got as far as its own turn
             // (`started_at` is written by `mark_running` and never cleared): a
@@ -8544,7 +8553,7 @@ async fn compose_prompt(
             // screenshot), it does not change what kind of turn it was. With
             // no unsettled follow-up underneath, this is the original order
             // again.
-            original_work_order = scan.interrupted.is_none();
+            original_work_order = scan.interrupted.is_none() || scan.owes_an_addition();
             replayed_question = matches!(scan.interrupted, Some(FollowUpIntent::Question));
             push_replay(&mut blocks, &scan, resumed, task.id);
         }
@@ -8568,6 +8577,9 @@ async fn compose_prompt(
                 text: follow_up_text(*intent, feedback),
             });
             blocks.extend(attachment_blocks(attachments, task.id));
+            // What a personal assistant added to a report's order is still
+            // the report's order: the report's licence, not a work grant.
+            original_work_order = crate::personal_agent::handoff::is_addition(feedback);
         }
         LaunchMode::Merge {
             root_path,
@@ -8955,6 +8967,21 @@ struct InstructionScan {
     /// to take it into, and for a question it pairs a read-only licence with a
     /// question the agent was never shown.
     interrupted_instruction: Option<Outstanding>,
+}
+
+impl InstructionScan {
+    /// Whether the follow-up it owes is what a personal assistant added to
+    /// the task's order (the owner's words handed on): the order's licence
+    /// holds for it, not a work grant.
+    fn owes_an_addition(&self) -> bool {
+        self.interrupted_instruction
+            .as_ref()
+            .or(self.outstanding.as_ref())
+            .is_some_and(|o| {
+                matches!(o.kind, OutstandingKind::Review(_))
+                    && crate::personal_agent::handoff::is_addition(&o.text)
+            })
+    }
 }
 
 /// Whether the task's work order was edited after its newest round was sent

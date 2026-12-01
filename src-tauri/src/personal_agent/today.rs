@@ -2320,6 +2320,8 @@ mod tests {
             created_at: now,
             updated_at: now,
             decided_at: None,
+            bundle_version: None,
+            accepted_unverified: false,
         }
     }
 
