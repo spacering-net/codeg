@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ContextType } from "react"
+import { Direction } from "radix-ui"
 import { StreamdownContext } from "streamdown"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -57,6 +58,7 @@ vi.mock("@/components/ai-elements/link-safety", () => ({
 
 import { PaReplyScope } from "./pa-card-scope"
 import PaJsonRenderBlock from "./pa-json-render-block"
+import { MessageCornersContext, type MessageCorners } from "./message-corners"
 import { PageScopeContext, type PageScope } from "./shared"
 
 const line = (patch: object) => JSON.stringify(patch)
@@ -954,6 +956,70 @@ describe("an assistant's card: a list", () => {
     )
     // A card inside it is one thing on it: no header band.
     expect(inner.className).not.toContain("border-b")
+  })
+
+  it("gives the reply's card its message's corners, a card inside it its own", () => {
+    const src = [
+      line({ op: "add", path: "/root", value: "main" }),
+      el("main", { type: "Card", props: { title: "T" }, children: ["in"] }),
+      el("in", { type: "Card", props: { title: "In" }, children: [] }),
+    ].join("\n")
+    const boxes = (corners: MessageCorners | null, rtl = false) => {
+      const { container, unmount } = render(
+        <Direction.DirectionProvider dir={rtl ? "rtl" : "ltr"}>
+          <MessageCornersContext.Provider value={corners}>
+            <NextIntlClientProvider locale="en" messages={enMessages}>
+              <PageScopeContext.Provider value={scope()}>
+                <StreamdownContext.Provider value={STATIC}>
+                  <PaReplyScope row={replyRow()} running={false}>
+                    {/* As markdown's code block frames a card that streams
+                        in: left to right whatever the page's direction. */}
+                    <div dir="ltr">
+                      <PaJsonRenderBlock
+                        source={src}
+                        fallback={<pre>code</pre>}
+                      />
+                    </div>
+                  </PaReplyScope>
+                </StreamdownContext.Provider>
+              </PageScopeContext.Provider>
+            </NextIntlClientProvider>
+          </MessageCornersContext.Provider>
+        </Direction.DirectionProvider>
+      )
+      const classes = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-slot="card"]'),
+        (c) => c.className.split(/\s+/)
+      )
+      unmount()
+      return classes
+    }
+    // A piece of a message that holds on under it: a bubble's corners,
+    // tight on the speaker's side at the top and the foot.
+    const [held, heldInner] = boxes({ side: "start", tail: false })
+    expect(held).toEqual(
+      expect.arrayContaining([
+        "rounded-[1.375rem]",
+        "rounded-tl-[0.375rem]",
+        "rounded-bl-[0.375rem]",
+      ])
+    )
+    expect(held).not.toContain("rounded-xl")
+    expect(heldInner).not.toContain("rounded-[1.375rem]")
+    // The last of the run: round at its foot.
+    const [closing] = boxes({ side: "start", tail: true })
+    expect(closing).toContain("rounded-tl-[0.375rem]")
+    expect(closing).not.toContain("rounded-bl-[0.375rem]")
+    // Right to left, the speaker's side is the right — in a left-to-right
+    // frame too, as the bubble over it is.
+    const [rtl] = boxes({ side: "start", tail: false }, true)
+    expect(rtl).toEqual(
+      expect.arrayContaining(["rounded-tr-[0.375rem]", "rounded-br-[0.375rem]"])
+    )
+    expect(rtl).not.toContain("rounded-tl-[0.375rem]")
+    // Out of a message: its own corners.
+    const [alone] = boxes(null)
+    expect(alone).not.toContain("rounded-[1.375rem]")
   })
 
   it("draws a line and the button that opens its thing as a row, not loose under it", () => {

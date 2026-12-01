@@ -253,8 +253,8 @@ describe("buildMessageItems", () => {
     ])
     expect(shape(items)).toEqual(["time", "owner:1", "reply:2[]", "notice:3"])
     const notice = items[3]
-    // A card of its own: room enough over it not to join the bubble above.
-    expect(notice.kind === "notice" && notice.gap).toBe("card")
+    // A card of its own runs on with the bubble above, as close as bubbles.
+    expect(notice.kind === "notice" && notice.gap).toBe("near")
     expect(isUnseen(row(3, "notice"))).toBe(true)
     expect(
       isUnseen(row(3, "notice", { seen_at: "2026-11-07T00:00:00Z" }))
@@ -337,8 +337,8 @@ describe("buildMessageItems", () => {
       "side",
       "near",
       // The news card is the last on the side, not the reply above it;
-      // a card of its own, it keeps a little more room over it.
-      "card+tail",
+      // a card of its own, as close under it as a bubble would be.
+      "near+tail",
       "side+tail",
       // After a time line: its own room, and the last of all.
       "near+tail",
@@ -384,7 +384,7 @@ describe("buildMessageItems", () => {
       items.flatMap((i) =>
         i.kind === "time" ? [] : [`${i.gap}${i.tail ? "+tail" : ""}`]
       )
-    ).toEqual(["side", "card", "card", "card", "card+tail"])
+    ).toEqual(["side", "near", "near", "near", "near+tail"])
   })
 
   it("leaves out a quote of the message right above, but not the owner's", () => {

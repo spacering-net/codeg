@@ -7,8 +7,9 @@
  * page's own assistant is in the title, and a card names its speaker inside
  * it).
  *
- * Messages on one side sit 4px apart, whoever speaks them, and hold
- * together at their corners on that side (`bubbleCorners`); the other side
+ * Messages on one side sit 4px apart, whoever speaks them and whether a
+ * bubble or a card, and hold together at their corners on that side
+ * (`bubbleCorners`, cards too: `MessageCornersContext`); the other side
  * starts 32px down — the room for the actions of the message above it, the
  * last on its side (all in rem, so app zoom keeps the proportions):
  * - its actions (time, quote, copy, stop) float under the bubble on hover,
@@ -28,7 +29,7 @@
  * row, or in the next row: `data-pa-under-line`).
  */
 
-import { createContext, useContext, useRef, useState } from "react"
+import { createContext, useContext, useMemo, useRef, useState } from "react"
 
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { cn } from "@/lib/utils"
@@ -38,25 +39,10 @@ import {
   MessageMenu,
   type MessageActionsSpec,
 } from "./message-actions"
+import { MessageCornersContext } from "./message-corners"
 import type { MessageGap } from "./message-items"
 
-/**
- * A bubble's corners: round — past half a one-line bubble's height (10px of
- * padding around a 20px line, and a hairline), so the browser clamps them to
- * a capsule while a message is one line, and a longer one keeps the same
- * round corners — but tight on its speaker's side where a run on that side
- * holds together: at the top of every bubble, and at the foot of all but
- * the last before the other side (`tail`), which closes the run round. In
- * rem, so app zoom keeps them.
- */
-export function bubbleCorners(side: "start" | "end", tail: boolean): string {
-  return cn(
-    "rounded-[1.375rem]",
-    side === "start" ? "rounded-ss-[0.375rem]" : "rounded-se-[0.375rem]",
-    !tail &&
-      (side === "start" ? "rounded-es-[0.375rem]" : "rounded-ee-[0.375rem]")
-  )
-}
+export { bubbleCorners } from "./message-corners"
 
 /**
  * Whether what is drawn came in while the page was open: it rises into
@@ -84,7 +70,6 @@ export function useEnterClass(): string | false {
  *  to spare. */
 const GAP: Record<MessageGap, string> = {
   near: "mt-1",
-  card: "mt-3",
   side: "mt-8",
 }
 
@@ -176,6 +161,7 @@ export function MessageRow({
   const [part, setPart] = useState<number | null>(null)
   const pressPart = useRef<number | null>(null)
   const enter = useEnterClass()
+  const corners = useMemo(() => ({ side, tail }), [side, tail])
 
   const frame = (
     <div
@@ -243,7 +229,10 @@ export function MessageRow({
           : undefined
       }
     >
-      {children}
+      {/* A card that is the message (`CardMessage`) takes its corners. */}
+      <MessageCornersContext.Provider value={corners}>
+        {children}
+      </MessageCornersContext.Provider>
       {aside ? (
         <div
           data-pa-aside

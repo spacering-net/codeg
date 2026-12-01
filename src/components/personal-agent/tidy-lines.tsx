@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils"
 import { BotAvatar } from "./bot-avatar"
 import { LIST_ROW, ROW_ACTIONS, ROW_BODY, ROW_MAIN, RowLines } from "./list-row"
 import { memoryFilesOf, useMemorySummary } from "./memory-card"
+import { useMessageCorners } from "./message-corners"
 import { CARD_TITLE_BAND, str, useBotName, usePageScope } from "./shared"
 
 /** The tidy-up rows of a brief: those of kind `tidy`. */
@@ -52,6 +53,8 @@ export function TidyLines({
   more?: React.ReactNode
 }) {
   const t = useTranslations("PersonalAgent.tidy")
+  // A card of their own under a brief: a bubble's corners, as the brief's.
+  const corners = useMessageCorners()
   if (rows.length === 0) return null
   return (
     <section
@@ -65,7 +68,10 @@ export function TidyLines({
         // close the rows — none of their own over the first or under the
         // last.
         framed
-          ? "overflow-hidden rounded-xl border bg-card text-card-foreground [&_[data-pa-tidy-line]:first-child]:border-t-0 [&_[data-pa-tidy-line]:last-child]:border-b-0"
+          ? cn(
+              "overflow-hidden rounded-xl border bg-card text-card-foreground [&_[data-pa-tidy-line]:first-child]:border-t-0 [&_[data-pa-tidy-line]:last-child]:border-b-0",
+              corners
+            )
           : "gap-2"
       )}
     >

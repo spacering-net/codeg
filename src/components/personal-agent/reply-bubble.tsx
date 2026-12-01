@@ -45,7 +45,8 @@ import {
   type MessageItem,
   type PartEntry,
 } from "./message-items"
-import { bubbleCorners, MessageRow } from "./message-row"
+import { bubbleCorners, MessageCornersContext } from "./message-corners"
+import { MessageRow } from "./message-row"
 import { PaReplyScope } from "./pa-card-scope"
 import { QuoteBar } from "./quote-bar"
 import {
@@ -338,10 +339,12 @@ function piecesOf(blocks: readonly Block[]): Piece[] {
 }
 
 /**
- * A message's pieces, one under another in its frame: its bubbles as
- * wide as what they say (the frame is the column's share once a card is
- * in it), the corner at its foot only the last one's; its cards the
+ * A message's pieces, one under another in its frame, as far apart as
+ * messages on one side are: its bubbles as wide as what they say (the
+ * frame is the column's share once a card is in it); its cards the
  * column's share, their own margins gone — the pieces space themselves.
+ * Bubbles and cards alike take a bubble's corners, the round one at the
+ * foot only the last's (the small lines under a card are no surface).
  * What it is of and what it answers (`head`) go in its first bubble, or
  * as small lines over its first card. Nothing at all: one bubble.
  */
@@ -366,12 +369,25 @@ function drawPieces({
   const busy = live
     ? { "aria-live": "polite" as const, "aria-busy": true }
     : undefined
+  // The one that closes the run, when the message does: the last bubble or
+  // card — the small lines under a card come after it.
+  let closing = -1
+  if (tail) {
+    for (let i = pieces.length - 1; i >= 0; i--) {
+      if (pieces[i].kind !== "lines") {
+        closing = i
+        break
+      }
+    }
+  }
   return (
     <>
       {head && pieces[0].kind !== "bubble" ? (
         // On no bubble: the surfaces under a card's (its quote's).
         <div data-pa-bare data-pa-message-head className="min-w-0">
-          {head}
+          <MessageCornersContext.Provider value={null}>
+            {head}
+          </MessageCornersContext.Provider>
         </div>
       ) : null}
       {pieces.map((p, i) => {
@@ -388,7 +404,7 @@ function drawPieces({
           p.kind === "card"
             ? `card:${p.blocks[0].key}`
             : `${p.kind}:${before ? before.blocks[0].key : ""}`
-        const gap = i > 0 && p.kind !== "lines" && "mt-3"
+        const gap = i > 0 && p.kind !== "lines" && "mt-1"
         const items = p.blocks.map((b, j) => (
           <Fragment key={b.key}>{b.draw(j === 0)}</Fragment>
         ))
@@ -405,14 +421,22 @@ function drawPieces({
               )}
               {...busy}
             >
-              {items}
+              {/* Its card (a json-render card, the tidy-ups) takes the
+                  message's corners, as a bubble here would. */}
+              <MessageCornersContext.Provider
+                value={{ side: "start", tail: i === closing }}
+              >
+                {items}
+              </MessageCornersContext.Provider>
             </div>
           )
         }
         if (p.kind === "lines") {
           return (
             <div key={key} data-pa-bare className="min-w-0">
-              {items}
+              <MessageCornersContext.Provider value={null}>
+                {items}
+              </MessageCornersContext.Provider>
             </div>
           )
         }
@@ -423,7 +447,7 @@ function drawPieces({
             data-pa-said={said || undefined}
             className={cn(
               AGENT_SURFACE,
-              bubbleCorners("start", tail && i === pieces.length - 1),
+              bubbleCorners("start", i === closing),
               // As wide as what it says, and no wider than the message's
               // share of the column, beside its others too: a line that
               // does not wrap (a quote's title, a long name in code) must
@@ -437,8 +461,10 @@ function drawPieces({
             )}
             {...busy}
           >
-            {i === 0 ? head : null}
-            {items}
+            <MessageCornersContext.Provider value={null}>
+              {i === 0 ? head : null}
+              {items}
+            </MessageCornersContext.Provider>
           </div>
         )
       })}

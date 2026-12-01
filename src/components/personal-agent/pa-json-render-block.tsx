@@ -139,6 +139,7 @@ import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 import { BotAvatar } from "./bot-avatar"
 import { ExchangeSheet } from "./exchange-sheet"
 import { useMatterError } from "./matter-text"
+import { MessageCornersContext, useMessageCorners } from "./message-corners"
 import { usePaCardScope } from "./pa-card-scope"
 import { PanelMoreRow } from "./panel-section"
 import {
@@ -470,16 +471,25 @@ const INNER_CARD = cn(
 
 function PaCardBox(ctx: BaseComponentProps<ShadcnProps<"Card">>) {
   const depth = useContext(CardDepth)
+  // The reply's card is a piece of its message: a bubble's corners, as the
+  // message's other pieces have (none out of a message: its own).
+  const corners = useMessageCorners()
   const { props } = ctx
   return (
     <CardDepth.Provider value={depth + 1}>
-      <PlainCard
-        {...ctx}
-        props={{
-          ...props,
-          className: cn(depth === 0 ? OUTER_CARD : INNER_CARD, props.className),
-        }}
-      />
+      <MessageCornersContext.Provider value={null}>
+        <PlainCard
+          {...ctx}
+          props={{
+            ...props,
+            className: cn(
+              depth === 0 ? OUTER_CARD : INNER_CARD,
+              depth === 0 && corners,
+              props.className
+            ),
+          }}
+        />
+      </MessageCornersContext.Provider>
     </CardDepth.Provider>
   )
 }

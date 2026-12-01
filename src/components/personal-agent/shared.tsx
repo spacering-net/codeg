@@ -43,6 +43,7 @@ import {
   type WorkTarget,
 } from "@/stores/personal-agent-ui-store"
 
+import { MessageCornersContext, useMessageCorners } from "./message-corners"
 import { viewOf } from "./roster-order"
 
 export function str(
@@ -280,7 +281,9 @@ export function PaSheet({ className, ...props }: React.ComponentProps<"div">) {
  * is the card itself, its small heading (`head`: the kind's icon and what
  * it is) its header, a band of its own over the rest. A reply's padding and a bubble's
  * grey would only frame it twice. As wide as the message's column, every
- * card alike: one under another lines up at both edges.
+ * card alike: one under another lines up at both edges. In a message, a
+ * bubble's corners (`useMessageCorners`), so a run holds together the same
+ * whether its messages are bubbles or cards; what is on it keeps its own.
  */
 export function CardMessage({
   head,
@@ -288,15 +291,18 @@ export function CardMessage({
   className,
   ...props
 }: { head?: React.ReactNode } & React.ComponentProps<"div">) {
+  const corners = useMessageCorners()
   return (
     <PaSheet
       data-bubble
       data-pa-card-message
-      className={cn("w-full text-sm", className)}
+      className={cn("w-full text-sm", corners, className)}
       {...props}
     >
-      {head != null && head !== false ? <SheetHead>{head}</SheetHead> : null}
-      {children}
+      <MessageCornersContext.Provider value={null}>
+        {head != null && head !== false ? <SheetHead>{head}</SheetHead> : null}
+        {children}
+      </MessageCornersContext.Provider>
     </PaSheet>
   )
 }

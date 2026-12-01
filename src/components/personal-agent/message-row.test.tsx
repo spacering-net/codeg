@@ -64,6 +64,7 @@ import { QuoteBar } from "./quote-bar"
 import { ReplyBubble, SaidBubble } from "./reply-bubble"
 import {
   AGENT_SURFACE,
+  CardMessage,
   PageScopeContext,
   SHEET_ROW_HOVER,
   type PageScope,
@@ -312,6 +313,36 @@ describe("MessageRow", () => {
     expect(third.className).toContain("mt-1")
     // Under a divider, right there: the divider keeps the room.
     expect(second.className).toContain("[[data-pa-divider]+&]:mt-0")
+  })
+
+  it("gives a card that is the message a bubble's corners, holding a run together", () => {
+    const { container } = draw(
+      <>
+        <MessageRow rowId={1} side="start" gap="side" tail={false}>
+          <CardMessage head="One">
+            <CardMessage>inside</CardMessage>
+          </CardMessage>
+        </MessageRow>
+        <MessageRow rowId={2} side="start" gap="near" tail>
+          <CardMessage>two</CardMessage>
+        </MessageRow>
+      </>
+    )
+    const [held, inside, closing] = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-pa-card-message]")
+    )
+    expect(held.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        "rounded-[1.375rem]",
+        "rounded-tl-[0.375rem]",
+        "rounded-bl-[0.375rem]",
+      ])
+    )
+    expect(held.className.split(/\s+/)).not.toContain("rounded-xl")
+    expect(closing.className).toContain("rounded-tl-[0.375rem]")
+    expect(closing.className).not.toContain("rounded-bl-[0.375rem]")
+    // A card on a card keeps its own.
+    expect(inside.className).not.toContain("rounded-[1.375rem]")
   })
 
   it("puts a mark beside the bubble's foot, toward the middle of the list", () => {
@@ -795,7 +826,8 @@ describe("the bubbles", () => {
     expect(bubble.querySelector("[data-pa-reply-brief='brief']")).not.toBeNull()
     expect(card.hasAttribute("data-pa-bare")).toBe(true)
     expect(card.classList.contains("pa-agent-bubble")).toBe(false)
-    expect(card.className).toContain("mt-3")
+    // As far under the words as a message on its side under another.
+    expect(card.className).toContain("mt-1")
     expect(card.querySelector("[data-pa-run]")).not.toBeNull()
     // The frame the column's share, as a card's is.
     expect(
