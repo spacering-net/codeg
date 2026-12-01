@@ -16,6 +16,7 @@ use crate::app_error::AppCommandError;
 use crate::db::service::app_metadata_service;
 use crate::db::AppDatabase;
 use crate::models::FolderDetail;
+use crate::web::event_bridge::RetainedAppHandle;
 
 /// Base traffic-light position (logical px) at 100 % zoom, tuned for the
 /// standard h-8 (32px) overlay title bar shared by the auxiliary windows
@@ -2826,13 +2827,11 @@ pub fn refresh_tray_menu(
     apply_tray_menu(app)
 }
 
-/// Rebuild the tray's menu from what it is built from. One rebuild at a
-/// time (off the main thread: building waits on it), so the last change
-/// is the menu shown.
+/// Rebuild the tray's menu from what it is built from. On the main thread
+/// only (see [`on_main_thread`]), which also keeps rebuilds one at a time,
+/// so the last change is the menu shown.
 #[cfg(feature = "tauri-runtime")]
 fn apply_tray_menu(app: &AppHandle) -> tauri::Result<()> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(tray) = app.tray_by_id(TRAY_ICON_ID) else {
         return Ok(());
     };
@@ -2989,31 +2988,53 @@ fn build_tray_menu(
         .build()
 }
 
+/// Run `f` on the main thread, without waiting for it. The tray, dock and
+/// menu bar setters below are called from worker threads (the menu bar's
+/// sink and its face animation), but what they touch must not be: the
+/// `TrayIcon` that `tray_by_id` clones holds `tray-icon`'s non-atomic
+/// `Rc` (and an `AppHandle`, with `tao`'s non-atomic `Rc` — see
+/// `EventEmitter`), so clones dropped off the main thread race the main
+/// thread's. A lost count drops the last clone early, and that drop
+/// removes the `NSStatusItem` — off the main thread AppKit aborts the
+/// process (#1373). The retained handle crosses threads on an atomic
+/// count.
+#[cfg(feature = "tauri-runtime")]
+fn on_main_thread(app: &RetainedAppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || f(&handle)) {
+        tracing::warn!("[Tray] not run on the main thread: {e}");
+    }
+}
+
 /// The latest assistants in the tray's menu (`None`: the menu as it was).
 #[cfg(feature = "tauri-runtime")]
-pub fn set_tray_bots(app: &AppHandle, bots: Option<Vec<TrayBotRow>>) {
+pub fn set_tray_bots(app: &RetainedAppHandle, bots: Option<Vec<TrayBotRow>>) {
     tray_menu_state().bots = bots;
-    if let Err(e) = apply_tray_menu(app) {
-        tracing::warn!("[Tray] menu not set: {e}");
-    }
+    on_main_thread(app, |app| {
+        if let Err(e) = apply_tray_menu(app) {
+            tracing::warn!("[Tray] menu not set: {e}");
+        }
+    });
 }
 
 /// The tray's icon: an assistant's face (`None`: codeg's own, as it was).
 #[cfg(feature = "tauri-runtime")]
-pub fn set_tray_face(app: &AppHandle, frame: Option<&crate::personal_agent::menubar::Rgba>) {
+pub fn set_tray_face(
+    app: &RetainedAppHandle,
+    frame: Option<&crate::personal_agent::menubar::Rgba>,
+) {
+    let face = frame.map(|f| tauri::image::Image::new_owned(f.data.clone(), f.width, f.height));
+    on_main_thread(app, move |app| show_tray_face(app, face));
+}
+
+#[cfg(feature = "tauri-runtime")]
+fn show_tray_face(app: &AppHandle, face: Option<tauri::image::Image<'static>>) {
     let Some(tray) = app.tray_by_id(TRAY_ICON_ID) else {
         return;
     };
-    let done = match frame {
+    let done = match face {
         // In colour: on macOS no longer a template the bar tints.
-        Some(f) => tray.set_icon_with_as_template(
-            Some(tauri::image::Image::new_owned(
-                f.data.clone(),
-                f.width,
-                f.height,
-            )),
-            false,
-        ),
+        Some(icon) => tray.set_icon_with_as_template(Some(icon), false),
         None => {
             #[cfg(target_os = "macos")]
             {
@@ -3043,48 +3064,55 @@ pub fn set_tray_face(app: &AppHandle, frame: Option<&crate::personal_agent::menu
 /// Windows shows no text there: the tooltip says it; Linux shows it where
 /// the panel shows a label at all (no tooltips there).
 #[cfg(feature = "tauri-runtime")]
-pub fn set_tray_count(app: &AppHandle, count: u32) {
-    let Some(tray) = app.tray_by_id(TRAY_ICON_ID) else {
-        return;
-    };
-    let title = (count > 0).then(|| count.to_string());
-    if let Err(e) = tray.set_title(title.as_deref()) {
-        tracing::warn!("[Tray] title not set: {e}");
-    }
-    let tooltip = match count {
-        0 => "Codeg".to_string(),
-        n => format!("Codeg ({n})"),
-    };
-    if let Err(e) = tray.set_tooltip(Some(tooltip)) {
-        tracing::warn!("[Tray] tooltip not set: {e}");
-    }
+pub fn set_tray_count(app: &RetainedAppHandle, count: u32) {
+    on_main_thread(app, move |app| {
+        let Some(tray) = app.tray_by_id(TRAY_ICON_ID) else {
+            return;
+        };
+        let title = (count > 0).then(|| count.to_string());
+        if let Err(e) = tray.set_title(title.as_deref()) {
+            tracing::warn!("[Tray] title not set: {e}");
+        }
+        let tooltip = match count {
+            0 => "Codeg".to_string(),
+            n => format!("Codeg ({n})"),
+        };
+        if let Err(e) = tray.set_tooltip(Some(tooltip)) {
+            tracing::warn!("[Tray] tooltip not set: {e}");
+        }
+    });
 }
 
 /// The dock's badge (0: none). On Windows the taskbar button's overlay
 /// icon stands in for it.
 #[cfg(feature = "tauri-runtime")]
-pub fn set_dock_badge(app: &AppHandle, count: u32) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    #[cfg(target_os = "windows")]
-    let done = window.set_overlay_icon((count > 0).then(|| {
-        let icon = crate::personal_agent::menubar::badge_icon(count);
-        tauri::image::Image::new_owned(icon.data, icon.width, icon.height)
-    }));
-    #[cfg(not(target_os = "windows"))]
-    let done = window.set_badge_count((count > 0).then_some(i64::from(count)));
-    if let Err(e) = done {
-        tracing::warn!("[Tray] badge not set: {e}");
-    }
+pub fn set_dock_badge(app: &RetainedAppHandle, count: u32) {
+    // `get_webview_window` clones the window, `AppHandle` and all.
+    on_main_thread(app, move |app| {
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        #[cfg(target_os = "windows")]
+        let done = window.set_overlay_icon((count > 0).then(|| {
+            let icon = crate::personal_agent::menubar::badge_icon(count);
+            tauri::image::Image::new_owned(icon.data, icon.width, icon.height)
+        }));
+        #[cfg(not(target_os = "windows"))]
+        let done = window.set_badge_count((count > 0).then_some(i64::from(count)));
+        if let Err(e) = done {
+            tracing::warn!("[Tray] badge not set: {e}");
+        }
+    });
 }
 
 /// Push the current effective UI locale to the system tray. Called by
 /// the i18n provider whenever the resolved app locale changes — covers
-/// both manual selection and OS-driven changes in system mode.
+/// both manual selection and OS-driven changes in system mode. Not `async`:
+/// a blocking command runs on the main thread, where the tray must be
+/// touched (see [`on_main_thread`]).
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn set_tray_locale(
+pub fn set_tray_locale(
     app: AppHandle,
     locale: crate::models::system::AppLocale,
 ) -> Result<(), AppCommandError> {
