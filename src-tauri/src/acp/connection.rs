@@ -370,12 +370,25 @@ fn antigravity_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<St
 ///
 /// Gated on the explicit `CURSOR_AUTH_MODE` knob (written by the Cursor panel),
 /// so legacy rows and operator-provided container env are left untouched. In
-/// custom mode the credentials are present and non-empty, so nothing is cleared.
+/// custom mode the credentials are present and non-empty, so nothing of them
+/// is cleared.
+///
+/// From 2026.11.30-6facbbb cursor-agent reads its API key from
+/// `GROK_BUILD_API_KEY` ahead of `CURSOR_API_KEY`. codeg never sets it, so in
+/// either mode an inherited one would replace the credential the panel chose
+/// (the login in subscription mode, the saved key in custom mode); it is
+/// cleared too unless the agent's own env sets it.
 fn apply_cursor_env_policy(merged: &mut Vec<(String, String)>, runtime_env: &BTreeMap<String, String>) {
-    if runtime_env.get("CURSOR_AUTH_MODE").map(String::as_str) != Some("subscription") {
-        return;
-    }
-    for key in ["CURSOR_API_KEY", "CURSOR_API_BASE_URL"] {
+    let cleared: &[&str] = match runtime_env.get("CURSOR_AUTH_MODE").map(String::as_str) {
+        Some("subscription") => &[
+            "CURSOR_API_KEY",
+            "CURSOR_API_BASE_URL",
+            CURSOR_GROK_API_KEY_ENV,
+        ],
+        Some("custom") => &[CURSOR_GROK_API_KEY_ENV],
+        _ => return,
+    };
+    for &key in cleared {
         let already_set = merged
             .iter()
             .any(|(k, v)| k == key && !v.trim().is_empty());
@@ -385,6 +398,10 @@ fn apply_cursor_env_policy(merged: &mut Vec<(String, String)>, runtime_env: &BTr
         }
     }
 }
+
+/// The API-key variable cursor-agent reads ahead of `CURSOR_API_KEY` (from
+/// 2026.11.30-6facbbb; see [`apply_cursor_env_policy`]).
+pub(crate) const CURSOR_GROK_API_KEY_ENV: &str = "GROK_BUILD_API_KEY";
 
 /// Grok's launch-time credential policy, mirroring [`apply_cursor_env_policy`].
 /// When the user picked the `grok login` subscription (recorded as
@@ -2082,10 +2099,10 @@ fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.100 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.1.103 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
-/// 1.1.89, 1.1.91, 1.1.98, 1.1.100) takes `--settings`, and 1.1.30 and 1.1.64 open sessions with this
-/// one as without it.
+/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103) takes `--settings`, and 1.1.30
+/// and 1.1.64 open sessions with this one as without it.
 pub(crate) const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -6069,8 +6086,8 @@ const HERMES_MODE_OPTION_ID: &str = "mode";
 const HERMES_SYNTHESIZED_OPTION_IDS: &[&str] = &[HERMES_MODEL_OPTION_ID, HERMES_MODE_OPTION_ID];
 
 /// Hermes lists its models in the session reply's legacy `models` (verified
-/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3 and
-/// 0.23.4): every signed-in provider's models and every named endpoint's
+/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3, 0.23.4
+/// and 0.23.5): every signed-in provider's models and every named endpoint's
 /// (`providers:` in config.yaml, codeg's own `custom:codeg` among them), with
 /// `provider:model` ids — `openrouter:anthropic/claude-opus-5.5`,
 /// `custom:codeg:glm-5.2`. Through
@@ -14313,7 +14330,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.186.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.188.0) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -14399,7 +14416,7 @@ async fn wait_out_codebuddy_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.186.0) answers the next prompt it runs `cancelled` even though that
+/// 2.188.0) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -14459,7 +14476,7 @@ const ZCODE_FAILED_TURN_NOTICES: &[(&str, &str, bool)] = &[
 ];
 
 /// The notices `zcode-acp-server` streams as reply chunks of its own besides
-/// the failure ones above (`src/i18n.ts` at 0.96.4, every message there that
+/// the failure ones above (`src/i18n.ts` at 0.100.1, every message there that
 /// is one bracketed line, in each language): retries, recoveries, queued
 /// prompts, sandbox and filesystem-permission hints, sub-agent status lines.
 /// As (start, end), the text around the message's placeholders (the sub-agent
@@ -34485,7 +34502,28 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "CURSOR_API_BASE_URL" && v.is_empty()));
 
-        // Custom mode and legacy/no-mode rows are left untouched.
+        // The key cursor-agent reads ahead of `CURSOR_API_KEY` is cleared in
+        // both modes, unless the agent's own env sets it.
+        let custom: BTreeMap<String, String> =
+            [("CURSOR_AUTH_MODE".to_string(), "custom".to_string())].into();
+        for rt in [&sub, &custom] {
+            let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+            apply_cursor_env_policy(&mut env, rt);
+            assert!(env
+                .iter()
+                .any(|(k, v)| k == "GROK_BUILD_API_KEY" && v.is_empty()));
+            let mut own = vec![("GROK_BUILD_API_KEY".to_string(), "gk".to_string())];
+            apply_cursor_env_policy(&mut own, rt);
+            let grok_keys: Vec<&str> = own
+                .iter()
+                .filter(|(k, _)| k == "GROK_BUILD_API_KEY")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(grok_keys, vec!["gk"]);
+        }
+
+        // Custom mode keeps its credentials; legacy/no-mode rows are left
+        // untouched.
         for mode in [Some("custom"), None] {
             let rt: BTreeMap<String, String> = mode
                 .map(|m| [("CURSOR_AUTH_MODE".to_string(), m.to_string())].into())
@@ -34495,6 +34533,9 @@ mod tests {
             assert!(!env.iter().any(|(k, _)| k == "CURSOR_API_KEY"));
             assert!(!env.iter().any(|(k, _)| k == "CURSOR_API_BASE_URL"));
         }
+        let mut legacy = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        apply_cursor_env_policy(&mut legacy, &BTreeMap::new());
+        assert!(!legacy.iter().any(|(k, _)| k == "GROK_BUILD_API_KEY"));
     }
 
     #[test]

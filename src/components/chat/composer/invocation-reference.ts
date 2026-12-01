@@ -32,12 +32,13 @@ export type InvocationPrefix = "/" | "$"
  *   connected each disk skill is dropped as a duplicate of its command, and
  *   before that (no connection yet) the disk list fills the `/` menu. A
  *   `/<skill>` the user sends reaches the model as written.
- * - OpenCode: `/`, the same way. OpenCode 1.x turned every skill into a
- *   command, but 2.x keeps skills apart from commands: its ACP server
- *   advertises only its commands (`/init`, `/review`, `/goal`, `/compact`, plus
- *   configured and MCP-prompt ones), while it still loads every skill, names
- *   each to the model and gives the model a `skill` tool to load one by id. A
- *   `/<skill>` the user sends reaches the model as written.
+ * - OpenCode: `/`, the same way. 1.x turned every skill into a command; 2.x
+ *   through 2.4.2 advertised only its commands (`/init`, `/review`, `/goal`,
+ *   `/compact`, plus configured and MCP-prompt ones) and left a `/<skill>` to
+ *   the model, which loads it with its `skill` tool. 2.4.3 advertises each
+ *   skill it loads as a command too, so once connected each disk skill is
+ *   dropped as a duplicate of its command, and a `/<skill>` the user sends
+ *   reaches the model as written with that skill's content attached.
  * - Custom ACP agents (`custom:<id>`): `/`. codeg cannot tell whether an
  *   arbitrary ACP server advertises its skills (Antigravity's
  *   `agy_acp_server` run as a custom agent never does), so the scan follows the

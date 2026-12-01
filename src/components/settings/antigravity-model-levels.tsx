@@ -145,9 +145,9 @@ const KNOWN_LEVELS: Record<string, AntigravityLevel[]> = {
   "gemini-3.8-flash": ["low", "medium", "high"],
 }
 
-/** The models `agy acp` 1.5.20 sends as base id + level. For any other id it
- *  sends the suffixed variant itself (`<id>-high`), which a gateway is
- *  unlikely to know. */
+/** The models `agy acp` 1.5.20/1.5.21 sends as base id + level. For any
+ *  other id it sends the suffixed variant itself (`<id>-high`), which a
+ *  gateway is unlikely to know. */
 const SPLIT_VERIFIED = new Set([
   "gemini-3.6-flash",
   "gemini-3.7-flash",
@@ -155,6 +155,7 @@ const SPLIT_VERIFIED = new Set([
   "gemini-4-argon",
   "gemini-4-carbon",
   "gemini-4-hydrogen",
+  "gemini-4-neon",
 ])
 
 /** A row for a model just added: the levels Antigravity's catalog knows for
