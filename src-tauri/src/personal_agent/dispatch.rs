@@ -1010,7 +1010,7 @@ impl PersonalAgentEngine {
         let dispatch = svc::get_dispatch(&self.db.conn, id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{id} of an earlier identical call is gone"))?;
+            .ok_or_else(|| format!("dispatch d{id} of an earlier identical call is gone"))?;
         // What the first call left to do once its write was in (B1): done
         // again, to no further effect when it was done.
         self.settle_handover(&dispatch).await;
@@ -1101,19 +1101,19 @@ impl PersonalAgentEngine {
             .await
             .map_err(|e| e.to_string())?
             .filter(|d| d.bot_id == Some(me))
-            .ok_or_else(|| format!("`replaces`: dispatch #{p} is not one of yours"))?;
+            .ok_or_else(|| format!("`replaces`: dispatch d{p} is not one of yours"))?;
         if let Some(by) = d.replaced_by {
-            return Err(format!("`replaces`: dispatch #{p} was taken over by #{by} already"));
+            return Err(format!("`replaces`: dispatch d{p} was taken over by d{by} already"));
         }
         if d.is_check || d.pr_fix.is_some() {
             return Err(format!(
-                "`replaces`: dispatch #{p} is codeg's own (a check, a pull request's round): codeg \
+                "`replaces`: dispatch d{p} is codeg's own (a check, a pull request's round): codeg \
                  retries it, not you"
             ));
         }
         if d.folder_id != folder_id {
             return Err(format!(
-                "`replaces`: dispatch #{p} is in another project; new work takes over work in its \
+                "`replaces`: dispatch d{p} is in another project; new work takes over work in its \
                  own project only"
             ));
         }
@@ -1125,7 +1125,7 @@ impl PersonalAgentEngine {
                     }
                     Ok(task) => {
                         return Err(format!(
-                            "`replaces`: dispatch #{p}'s board task is {} now, not failed: nothing to \
+                            "`replaces`: dispatch d{p}'s board task is {} now, not failed: nothing to \
                              take over",
                             enum_str(&task.status)
                         ));
@@ -1143,7 +1143,7 @@ impl PersonalAgentEngine {
             )
         {
             return Err(format!(
-                "`replaces`: dispatch #{p} is {} now, not failed or stopped: nothing to take over \
+                "`replaces`: dispatch d{p} is {} now, not failed or stopped: nothing to take over \
                  (follow it up with dispatch_followup instead)",
                 enum_str(&d.state)
             ));
@@ -1152,12 +1152,12 @@ impl PersonalAgentEngine {
         // own retry of an interruption about to go out.
         if d.followup.is_some() {
             return Err(format!(
-                "`replaces`: dispatch #{p} has a follow-up on its way; let it run, or wait for it"
+                "`replaces`: dispatch d{p} has a follow-up on its way; let it run, or wait for it"
             ));
         }
         if self.retry_pending(p).await {
             return Err(format!(
-                "`replaces`: codeg retries dispatch #{p} by itself; nothing for you to take over"
+                "`replaces`: codeg retries dispatch d{p} by itself; nothing for you to take over"
             ));
         }
         Ok(svc::Handover {
@@ -1976,7 +1976,7 @@ impl PersonalAgentEngine {
                 // assistant for work that was stopped.
                 let Some(op) = self.open_round_of(&env.connection_id, env.seq).await else {
                     tracing::info!(
-                        "[personal_agent] dispatch #{id}: a request of a round that is over, left alone"
+                        "[personal_agent] dispatch d{id}: a request of a round that is over, left alone"
                     );
                     return;
                 };
@@ -2308,7 +2308,7 @@ impl PersonalAgentEngine {
             .map(|t| format!(" #{t}"))
             .unwrap_or_default();
         let mut summary = format!(
-            "Dispatch #{} \"{}\" ({}{board}) {state}.",
+            "Dispatch d{} \"{}\" ({}{board}) {state}.",
             d.id,
             d.title,
             mode_label(d.mode),
@@ -2503,7 +2503,7 @@ impl PersonalAgentEngine {
             // A repeated arrival of the same state.
             Ok(None) => return,
             Err(e) => {
-                tracing::warn!("[personal_agent] dispatch #{} progress not recorded: {e}", d.id);
+                tracing::warn!("[personal_agent] dispatch d{} progress not recorded: {e}", d.id);
                 return;
             }
         };
@@ -3323,13 +3323,13 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{id} does not exist"))?;
         if d.mode != DispatchMode::Task && intent.is_some() {
             return Err("`intent` applies to task dispatches only".into());
         }
         if superseded(&self.db, &d).await {
             return Err(format!(
-                "dispatch #{id} was taken over by #{}: follow that one up instead",
+                "dispatch d{id} was taken over by d{}: follow that one up instead",
                 d.replaced_by.unwrap_or_default()
             ));
         }
@@ -3436,14 +3436,14 @@ impl PersonalAgentEngine {
             match outcome {
                 OpOutcome::Committed => {
                     return Ok(Earlier::Settled(format!(
-                        "Not sent again: this follow-up of dispatch #{id} already reached it in \
+                        "Not sent again: this follow-up of dispatch d{id} already reached it in \
                          the turn this delivery repeats. Check its state with item_read before \
                          anything else."
                     )))
                 }
                 OpOutcome::Pending => {
                     return Ok(Earlier::Settled(format!(
-                        "Not sent again: this follow-up of dispatch #{id} from the turn this \
+                        "Not sent again: this follow-up of dispatch d{id} from the turn this \
                          delivery repeats is still on its way (being sent, or waiting for a \
                          session slot); its result comes back as an event."
                     )))
@@ -3451,7 +3451,7 @@ impl PersonalAgentEngine {
                 OpOutcome::Unknown(_) => {
                     return Ok(Earlier::Settled(format!(
                         "Not sent again: codeg cannot tell whether this follow-up of dispatch \
-                         #{id} reached it in the turn this delivery repeats — it was cut off \
+                         d{id} reached it in the turn this delivery repeats — it was cut off \
                          mid-send. The owner has a card to look, send it again, or let it be."
                     )))
                 }
@@ -3497,7 +3497,7 @@ impl PersonalAgentEngine {
         if let Ok(Some(now)) = svc::get_dispatch(&self.db.conn, d.id).await {
             if superseded(&self.db, &now).await {
                 let why = format!(
-                    "dispatch #{} was taken over by #{}: follow that one up instead",
+                    "dispatch d{} was taken over by d{}: follow that one up instead",
                     d.id,
                     now.replaced_by.unwrap_or_default()
                 );
@@ -3751,7 +3751,7 @@ impl PersonalAgentEngine {
             self.emit(PersonalAgentChange::Dispatch { id: d.id });
             self.emit(PersonalAgentChange::Status);
             return Ok(format!(
-                "All {limit} session slots are busy: the follow-up to dispatch #{} waits for one \
+                "All {limit} session slots are busy: the follow-up to dispatch d{} waits for one \
                  and starts by itself; its result comes back as an event.",
                 d.id
             ));
@@ -3788,7 +3788,7 @@ impl PersonalAgentEngine {
                 self.emit(PersonalAgentChange::Dispatch { id: d.id });
                 self.emit(PersonalAgentChange::Status);
                 return Ok(format!(
-                    "Queued: the follow-up to dispatch #{} goes out once its session is done with                      the round before; its result comes back as an event.",
+                    "Queued: the follow-up to dispatch d{} goes out once its session is done with                      the round before; its result comes back as an event.",
                     d.id
                 ));
             }
@@ -3978,7 +3978,7 @@ impl PersonalAgentEngine {
         self.reopen_item(d.id, op_id).await;
         self.emit(PersonalAgentChange::Dispatch { id: d.id });
         Ok(format!(
-            "Sent the follow-up to dispatch #{}; its result comes back as an event.",
+            "Sent the follow-up to dispatch d{}; its result comes back as an event.",
             d.id
         ))
     }

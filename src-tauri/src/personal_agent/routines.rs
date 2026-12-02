@@ -536,6 +536,16 @@ pub fn signal_matches(spec: &EventSpec, owned: bool, s: &signal_entity::Model) -
 }
 
 /// A coding event in a line, for the run's prompt and record.
+/// The work an event is about, for the assistant's tools: " (dispatch
+/// d12)" — the owner reads [`event_words`] without it.
+fn work_of_event(s: &signal_entity::Model) -> String {
+    let f: Value = serde_json::from_str(&s.facts).unwrap_or(Value::Null);
+    match (s.kind.as_str(), f["dispatch_id"].as_i64()) {
+        ("dispatch_ended", Some(d)) => format!(" (dispatch d{d})"),
+        _ => String::new(),
+    }
+}
+
 pub fn event_words(s: &signal_entity::Model) -> String {
     let f: Value = serde_json::from_str(&s.facts).unwrap_or(Value::Null);
     let title = f["title"].as_str().unwrap_or("");
@@ -549,9 +559,9 @@ pub fn event_words(s: &signal_entity::Model) -> String {
         })
         .unwrap_or_default();
     match s.kind.as_str() {
+        // The owner reads these on the routine's runs: work by its title.
         "dispatch_ended" => format!(
-            "dispatch #{} \"{title}\" ended: {}{stopped}",
-            f["dispatch_id"],
+            "work \"{title}\" ended: {}{stopped}",
             f["state"].as_str().unwrap_or("?")
         ),
         "task_status" => format!(
@@ -1116,8 +1126,8 @@ impl PersonalAgentEngine {
                         },
                     )
                     .await;
-                    self.start_run(r.clone(), run, true, format!("The event: {words}."))
-                        .await;
+                    let event = format!("The event: {words}{}.", work_of_event(s));
+                    self.start_run(r.clone(), run, true, event).await;
                 }
             }
             let cursor = read_to.max(r.signal_cursor);

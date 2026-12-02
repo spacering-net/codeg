@@ -96,6 +96,25 @@ pub const OWNER_LABEL: &str = "personal_agent";
 /// Owner label of the conversations it dispatches.
 pub const DISPATCH_OWNER_LABEL: &str = "personal_agent_dispatch";
 
+/// A dispatch's or a matter's id as an assistant gave it to a tool: the
+/// number, or as codeg shows it — `mark` `'d'` a dispatch (`d29`), `'i'` a
+/// matter (`i29`) — or `#29`, as both were shown before. Another letter is
+/// another kind of id: none.
+pub fn marked_id(v: &serde_json::Value, mark: char) -> Option<i32> {
+    let n = match v.as_i64() {
+        Some(n) => n,
+        None => {
+            let s = v.as_str()?.trim();
+            let s = s.strip_prefix(mark).or_else(|| s.strip_prefix('#')).unwrap_or(s);
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()?
+        }
+    };
+    i32::try_from(n).ok()
+}
+
 /// Whether a connection with this owner label is driven by the personal
 /// agent's engine (its own, or one it dispatched).
 pub fn is_personal_agent_owner(owner_window_label: &str) -> bool {

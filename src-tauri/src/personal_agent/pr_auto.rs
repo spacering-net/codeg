@@ -994,7 +994,7 @@ impl PersonalAgentEngine {
                 wake: Some(false),
                 data: json!({ "fix": { "state": "busy", "cause": cause, "dispatch_id": d } }),
                 note: Some(format!(
-                    "a round on it is under way (dispatch #{d}); codeg looks again when it ends."
+                    "a round on it is under way (dispatch d{d}); codeg looks again when it ends."
                 )),
                 ..Default::default()
             },
@@ -1283,7 +1283,7 @@ impl PersonalAgentEngine {
         text: impl Fn(How) -> String,
     ) -> Result<Round, String> {
         match route {
-            Route::Busy(d) => Err(format!("a round on it is under way (dispatch #{d})")),
+            Route::Busy(d) => Err(format!("a round on it is under way (dispatch d{d})")),
             Route::No(why) => Err(why),
             Route::Followup(d) => {
                 // The same round again (a restart replaying it): it was
@@ -1613,7 +1613,7 @@ impl PersonalAgentEngine {
                             source_key: format!("pr-unchanged:{}:{}", d.id, task.run_seq),
                             coalesce_key: None,
                             summary: format!(
-                                "Dispatch #{} \"{}\" ({} on {}) was accepted, but its task \
+                                "Dispatch d{} \"{}\" ({} on {}) was accepted, but its task \
                                  pushed nothing to the pull request: its head is still {}. \
                                  What it said: {said} {ask}",
                                 d.id,
@@ -1640,7 +1640,7 @@ impl PersonalAgentEngine {
                         source_key: format!("pr-deliver:{}:{}", d.id, task.run_seq),
                         coalesce_key: None,
                         summary: format!(
-                            "Dispatch #{} \"{}\" was accepted, but codeg could not push it to \
+                            "Dispatch d{} \"{}\" was accepted, but codeg could not push it to \
                              pull request {}: {e}. Decide what to do — follow it up \
                              (dispatch_followup) when the task has to change, or tell the owner.",
                             d.id, d.title, fix.label
@@ -1981,7 +1981,7 @@ impl PersonalAgentEngine {
                     &format!("feedback-forwarded:{}:{}", w.id, round.dispatch_id),
                     format!(
                         "PR {}#{}: review feedback from those who can write to it went to its \
-                         task (dispatch #{}), as the owner's settings say:\n{}",
+                         task (dispatch d{}), as the owner's settings say:\n{}",
                         w.owner_repo,
                         w.number,
                         round.dispatch_id,
@@ -2418,7 +2418,7 @@ impl PersonalAgentEngine {
         match Box::pin(self.forward_feedback(&w, items.clone(), note.clone(), &head)).await {
             Ok(Some(round)) => ToolOutcome::ok(
                 format!(
-                    "Handed {} comment(s) to its task, word for word (dispatch #{}); you hear \
+                    "Handed {} comment(s) to its task, word for word (dispatch d{}); you hear \
                      when it is pushed.",
                     items.len(),
                     round.dispatch_id

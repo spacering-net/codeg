@@ -74,15 +74,13 @@ static HITS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:found\s+)?(\d+)\s+(?:matches|match|files?|results?|hits?|occurrences?)\b")
         .expect("valid regex")
 });
-static DISPATCH_REF: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"#(\d+)").expect("valid regex"));
 
 /// The dispatch a `dispatch` answer names: the one it made ("Dispatched
-/// #23 …"), or the one a repeated call made before ("… same dispatch, #23
-/// …") — not another its answer mentions after (work already running on
-/// the project, its board task).
+/// d23 …"; `#23` before dispatches had their letter), or the one a repeated
+/// call made before ("… same dispatch, d23 …") — not another its answer
+/// mentions after (work already running on the project, its board task).
 static DISPATCHED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:dispatched|same dispatch,) #(\d+)").expect("valid regex")
+    Regex::new(r"(?i)(?:dispatched|same dispatch,) [#d](\d+)").expect("valid regex")
 });
 
 /// The line for a step of a brain's turn.
@@ -287,22 +285,17 @@ fn own_tool(
         "dispatch" => {
             line.kind = "dispatch".into();
             line.dispatch_id = output
-                .and_then(|o| {
-                    DISPATCHED
-                        .captures(o)
-                        .and_then(|c| c[1].parse().ok())
-                        .or_else(|| last_number(&DISPATCH_REF, o))
-                })
-                .map(|n: u32| n as i32);
+                .and_then(|o| DISPATCHED.captures(o))
+                .and_then(|c| c[1].parse().ok());
         }
         "dispatch_followup" => {
             line.kind = "followup".into();
-            line.dispatch_id = input.and_then(|i| i.get("dispatch_id")).and_then(as_i32);
+            line.dispatch_id = input.and_then(|i| i.get("dispatch_id")).and_then(|v| super::marked_id(v, 'd'));
         }
         // Stopping one of its own pieces of work: "stopping …".
         "dispatch_stop" => {
             line.kind = "stop".into();
-            line.dispatch_id = input.and_then(|i| i.get("dispatch_id")).and_then(as_i32);
+            line.dispatch_id = input.and_then(|i| i.get("dispatch_id")).and_then(|v| super::marked_id(v, 'd'));
         }
         // Laying out or changing a plan (7.6): "drawing up a plan".
         "plan_create" | "plan_update" => {
@@ -796,12 +789,24 @@ mod tests {
                 "other",
                 "mcp__codeg__dispatch",
                 json!({ "mode": "task" }),
-                Some("Dispatched #23 \"Page\" as a task (board task #19): …\nNote: #21 \"Other\" is running."),
+                Some("Dispatched d23 \"Page\" as a task (board task #19): …\nNote: d21 \"Other\" is running."),
                 "completed",
             ),
             &names,
         );
         assert_eq!(l.dispatch_id, Some(23));
+        // A refused call made none, whatever dispatches its answer names.
+        let l = line_of(
+            &raw(
+                "other",
+                "mcp__codeg__dispatch",
+                json!({ "mode": "task", "replaces": 22 }),
+                Some("`replaces`: dispatch d22 was taken over by d23 already"),
+                "failed",
+            ),
+            &names,
+        );
+        assert_eq!(l.dispatch_id, None);
         let l = line_of(
             &raw(
                 "other",

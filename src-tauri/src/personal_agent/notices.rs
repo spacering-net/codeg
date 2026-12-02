@@ -232,7 +232,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
         if message.trim().is_empty() {
             return Err("`message` is required".into());
         }
@@ -324,7 +324,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
         let work = work_of(&d);
         let message = sources
             .iter()
@@ -368,7 +368,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
         let version = self.append_handoff(&d, sources).await?;
         if d.pr_fix.is_some() {
             super::pr_auto::forget_round(&self.db, &d).await;
@@ -493,7 +493,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
         let work = work_of(&d);
         let display = json!({
             "dispatch_id": d.id,
@@ -1032,7 +1032,7 @@ impl PersonalAgentEngine {
                 )
             }
             ProposalAction::Followup { dispatch_id, .. } => {
-                format!("follow-up of dispatch #{dispatch_id}")
+                format!("follow-up of dispatch d{dispatch_id}")
             }
         };
         // Held for the owner's confirmation by their settings, rather than
@@ -1052,7 +1052,7 @@ impl PersonalAgentEngine {
             ),
             (_, "approved") if confirm => match (proposal, result) {
                 (ProposalAction::Dispatch { .. }, Some(r)) if r.get("dispatch_id").is_some() => format!(
-                    "The owner confirmed your {what}; it now runs as dispatch #{}.",
+                    "The owner confirmed your {what}; it now runs as dispatch d{}.",
                     r["dispatch_id"]
                 ),
                 (ProposalAction::Message { .. }, Some(r)) if r.get("message_id").is_some() => {
@@ -1063,7 +1063,7 @@ impl PersonalAgentEngine {
             (_, "approved") => {
                 match result.and_then(|r| r.get("dispatch_id")) {
                     Some(id) if matches!(proposal, ProposalAction::Dispatch { .. }) => {
-                        format!("The owner approved your proposed {what}; it now runs as dispatch #{id}.")
+                        format!("The owner approved your proposed {what}; it now runs as dispatch d{id}.")
                     }
                     _ => format!("The owner approved your proposed {what}."),
                 }

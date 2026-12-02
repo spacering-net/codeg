@@ -4765,22 +4765,22 @@ async fn refused_handover(conn: &DatabaseConnection, h: &Handover) -> DbError {
     let p = h.predecessor;
     match get_dispatch(conn, p).await {
         Ok(Some(d)) => match d.replaced_by {
-            Some(by) => DbError::Conflict(format!("dispatch #{p} was taken over by #{by} already")),
+            Some(by) => DbError::Conflict(format!("dispatch d{p} was taken over by d{by} already")),
             None if !matches!(
                 d.state,
                 DispatchState::Failed | DispatchState::Interrupted | DispatchState::Canceled
             ) => DbError::Conflict(format!(
-                "dispatch #{p} is {} now, not failed or stopped: nothing to take over",
+                "dispatch d{p} is {} now, not failed or stopped: nothing to take over",
                 sea_orm::ActiveEnum::to_value(&d.state)
             )),
             None if pending_followup(conn, p).await => DbError::Conflict(format!(
-                "dispatch #{p} has a follow-up on its way; let it run, or wait for it"
+                "dispatch d{p} has a follow-up on its way; let it run, or wait for it"
             )),
             None => DbError::Conflict(format!(
-                "dispatch #{p}'s board task was run again: that run is not yours to take over"
+                "dispatch d{p}'s board task was run again: that run is not yours to take over"
             )),
         },
-        _ => DbError::Conflict(format!("dispatch #{p} does not exist")),
+        _ => DbError::Conflict(format!("dispatch d{p} does not exist")),
     }
 }
 

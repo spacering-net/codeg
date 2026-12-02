@@ -464,7 +464,7 @@ pub(super) async fn stale_for_update(db: &AppDatabase, dispatch_id: i32) {
             .await
             .unwrap_or_default();
     tracing::info!(
-        "pa.handoff: dispatch #{dispatch_id}: {} round(s) stale, the requirement was updated",
+        "pa.handoff: dispatch d{dispatch_id}: {} round(s) stale, the requirement was updated",
         staled.len()
     );
     if let Some(host) = super::host::host() {
@@ -957,7 +957,7 @@ impl PersonalAgentEngine {
         let mut round = match made {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!("[personal_agent] dispatch #{}: round not opened: {e}", d.id);
+                tracing::warn!("[personal_agent] dispatch d{}: round not opened: {e}", d.id);
                 return;
             }
         };
@@ -1456,13 +1456,13 @@ impl PersonalAgentEngine {
         let work = work_of(check);
         let body = match report {
             Some(r) => format!(
-                "Check of dispatch #{} (round {}): {}",
+                "Check of dispatch d{} (round {}): {}",
                 round.dispatch_id,
                 round.round,
                 verdict_word(r.verdict)
             ),
             None => format!(
-                "Check of dispatch #{} (round {}) was interrupted; it is checked again.",
+                "Check of dispatch d{} (round {}) was interrupted; it is checked again.",
                 round.dispatch_id, round.round
             ),
         };
@@ -1527,7 +1527,7 @@ impl PersonalAgentEngine {
             source_key: format!("acceptance:{}", r.id),
             coalesce_key: None,
             summary: format!(
-                "Dispatch #{} \"{}\" is ready for your acceptance (round {}): {verdict}. Conclude \
+                "Dispatch d{} \"{}\" is ready for your acceptance (round {}): {verdict}. Conclude \
                  it with acceptance_decide.",
                 d.id, d.title, r.round
             ),
@@ -1601,7 +1601,7 @@ impl PersonalAgentEngine {
             };
             return (
                 format!(
-                    "- Acceptance of dispatch #{} \"{}\" (round {}): {now}. Nothing for you to decide.",
+                    "- Acceptance of dispatch d{} \"{}\" (round {}): {now}. Nothing for you to decide.",
                     d.id, d.title, r.round
                 ),
                 None,
@@ -1618,7 +1618,7 @@ impl PersonalAgentEngine {
         };
         let max = self.prefs().await.accept_rounds;
         let mut lines = vec![format!(
-            "Dispatch #{} \"{}\" · {} #{} · round {} of {}",
+            "Dispatch d{} \"{}\" · {} #{} · round {} of {}",
             d.id,
             d.title,
             mode_label(d.mode),
@@ -1681,7 +1681,7 @@ impl PersonalAgentEngine {
             lines.push(format!("Earlier rounds:\n{earlier}"));
         }
         let block = format!(
-            "<codeg-acceptance round=\"{}\" dispatch=\"{}\">\n\
+            "<codeg-acceptance round=\"{}\" dispatch=\"d{}\">\n\
 This is the check of work you dispatched — the checker's report and the facts of the work, not \
 the owner's words (save those the handoff below carries and the owner's answers, marked as \
 such). Conclude it with `acceptance_decide` (dispatch_id {}): `accept` when it does \
@@ -2110,7 +2110,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
                         source_key: format!("acceptance-settled:{}", r.id),
                         coalesce_key: None,
                         summary: format!(
-                            "Dispatch #{} \"{}\" is accepted ({by}). The work came from another \
+                            "Dispatch d{} \"{}\" is accepted ({by}). The work came from another \
                              assistant's message m{id}: write back to it with bot_message \
                              (reply_to m{id}) with the conclusion.",
                             d.id, d.title
@@ -2136,13 +2136,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
     /// `acceptance_decide`: conclude a round of acceptance (7.5). Through the
     /// ledger, keyed by the round: a repeated turn gets the first answer.
     pub(super) async fn acceptance_decide_call(self: &Arc<Self>, args: &Value) -> ToolOutcome {
-        let Some(dispatch_id) = args
-            .get("dispatch_id")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str()?.trim().trim_start_matches('#').parse().ok())
-            })
-            .and_then(|v| i32::try_from(v).ok())
+        let Some(dispatch_id) = args.get("dispatch_id").and_then(|v| super::marked_id(v, 'd'))
         else {
             return ToolOutcome::refused("`dispatch_id` is required");
         };
@@ -2170,7 +2164,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
         }
         // Only the assistant that dispatched it accepts it.
         let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, dispatch_id).await else {
-            return ToolOutcome::refused(format!("dispatch #{dispatch_id} does not exist"));
+            return ToolOutcome::refused(format!("dispatch d{dispatch_id} does not exist"));
         };
         if d.bot_id != Some(self.bot().await) {
             return ToolOutcome::refused(
@@ -2179,7 +2173,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
         }
         let Some(round) = self.round_for_call(dispatch_id).await else {
             return ToolOutcome::refused(format!(
-                "dispatch #{dispatch_id} has no round of acceptance waiting on you"
+                "dispatch d{dispatch_id} has no round of acceptance waiting on you"
             ));
         };
         // Disagreeing with the check takes a reason.

@@ -437,7 +437,7 @@ impl PersonalAgentEngine {
             origin_row: e.origin_row_id,
             thread: e.thread_id,
             label: match dispatch {
-                Some(d) => format!("news of dispatch #{d}"),
+                Some(d) => format!("news of dispatch d{d}"),
                 None => "an event".into(),
             },
         })
@@ -1784,7 +1784,7 @@ impl PersonalAgentEngine {
                     stopped_work.push(json!({ "id": d.id, "title": d.title, "work_task_id": d.work_task_id }));
                 }
                 Ok(_) => {}
-                Err(e) => failed.push(format!("dispatch #{}: {e}", d.id)),
+                Err(e) => failed.push(format!("\"{}\": {e}", d.title)),
             }
         }
         // A turn's work read again once its stop is through: a follow-up of
@@ -1805,7 +1805,7 @@ impl PersonalAgentEngine {
                         stopped_work.push(json!({ "id": d.id, "title": d.title, "work_task_id": d.work_task_id }));
                     }
                     Ok(_) => {}
-                    Err(e) => failed.push(format!("dispatch #{}: {e}", d.id)),
+                    Err(e) => failed.push(format!("\"{}\": {e}", d.title)),
                 }
             }
         }
@@ -1932,7 +1932,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("no dispatch #{id} of this assistant"))?;
+            .ok_or_else(|| format!("no dispatch d{id} of this assistant"))?;
         self.stop_dispatch_as(&d, by, expect).await
     }
 
@@ -1947,7 +1947,7 @@ impl PersonalAgentEngine {
             Ok(super::stop::StopOutcome::Stopped { .. }) => true,
             Ok(_) => false,
             Err(e) => {
-                tracing::warn!("[personal_agent] dispatch #{} not stopped: {e}", d.id);
+                tracing::warn!("[personal_agent] dispatch d{} not stopped: {e}", d.id);
                 false
             }
         }

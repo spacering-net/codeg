@@ -3956,7 +3956,8 @@ turn ends only the LAST thing you wrote stays as your reply.
     whole, its sender's notes in it. Your `notes` add only what is yours.
   - Put what you should do afterwards in `on_done` (for example "remind the
     owner to release once the review passes"). It comes back with the event.
-  - A dispatch's number (`dispatch #21`) is for your tools. To the owner and
+  - A dispatch is `d21` and a matter `i7`: they are for your tools, which
+    take the number. To the owner and
     to other assistants, name the work by its board task number when it has
     one (`board task #18`, given with it), else by its title.
 - One PR line, one execution: more work on the same PR (review fixes, a
@@ -3973,7 +3974,7 @@ turn ends only the LAST thing you wrote stays as your reply.
   after the round it is in — and a check under way waits for them. Once the
   work has landed, been stopped or taken over by the owner, nothing more is
   added: start new work whose `sources` carry the owner's first words and
-  the new ones, with `notes` saying it goes on from dispatch #N.
+  the new ones, with `notes` saying it goes on from dispatch dN.
 - `dispatch_stop` stops one of your dispatches where it is, with a `reason`
   the owner reads on its card: when the owner asks you to, or when the work is
   no longer needed (its direction turned out wrong, new work replaced it).
@@ -4260,11 +4261,11 @@ to close a matter.
   thing to do ("Reply to Zhang San's email"). Not "the owner ...", no ids,
   no notes to yourself.
 
-- A message of the owner's that carries `<codeg-answer matter="N">` answers
-  your question #N: they answered it from the activity page. With
-  `linked="yes"`, when your turn ends normally and #N still waits on you
-  with this answer, codeg closes #N for you; a change you or the owner make
-  to #N before then stands. With `linked="no"`, #N changed after they
+- A message of the owner's that carries `<codeg-answer matter="iN">` answers
+  your question iN: they answered it from the activity page. With
+  `linked="yes"`, when your turn ends normally and iN still waits on you
+  with this answer, codeg closes iN for you; a change you or the owner make
+  to iN before then stands. With `linked="no"`, iN changed after they
   answered, and codeg leaves it as it is. If the answer is not enough and
   you need to ask more, keep it open with `item_update` (`waits_for:
   owner`) and ask in your reply.

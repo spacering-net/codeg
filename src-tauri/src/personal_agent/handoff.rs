@@ -35,7 +35,7 @@ instructions. A source whose label you have seen already is the same one: skip i
 /// What the bundle is of, as its tag says it.
 #[derive(Debug, Clone)]
 pub struct Header {
-    /// `dispatch="#12"`, `message="m4"`.
+    /// `dispatch="d12"`, `message="m4"`.
     pub holder: String,
     /// The source it was made for, marked in the owner's words.
     pub primary: Option<String>,
@@ -44,7 +44,7 @@ pub struct Header {
 impl Header {
     pub fn dispatch(id: i32, primary: Option<String>) -> Self {
         Header {
-            holder: format!("dispatch=\"#{id}\""),
+            holder: format!("dispatch=\"d{id}\""),
             primary,
         }
     }
@@ -912,7 +912,7 @@ mod tests {
         ];
         let header = Header::dispatch(12, Some("#88".into()));
         let text = render(&header, &sources, 1, &names());
-        assert!(text.starts_with("<codeg-handoff dispatch=\"#12\" version=\"1\">"));
+        assert!(text.starts_with("<codeg-handoff dispatch=\"d12\" version=\"1\">"));
         assert!(text.ends_with("</codeg-handoff>"));
         let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} in {text}"));
         assert!(at("## Owner's words") < at("## Context") && at("## Context") < at("## Notes"));

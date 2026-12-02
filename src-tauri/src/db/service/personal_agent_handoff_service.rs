@@ -166,7 +166,7 @@ pub async fn append_sources(
     let d = dispatch::Entity::find_by_id(id)
         .one(&txn)
         .await?
-        .ok_or_else(|| DbError::Conflict(format!("dispatch #{id} is gone")))?;
+        .ok_or_else(|| DbError::Conflict(format!("dispatch d{id} is gone")))?;
     let version = d.bundle_version.unwrap_or(1);
     let seq = source::Entity::find()
         .filter(source::Column::HolderKind.eq(HolderKind::Dispatch))

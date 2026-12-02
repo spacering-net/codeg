@@ -815,7 +815,7 @@ impl PersonalAgentEngine {
         };
         let mut summary = format!(
             "At the owner's request codeg checked {what} of conversation \
-             codeg://session/{} (dispatch #{}, card #{}): {found}.",
+             codeg://session/{} (dispatch d{}, card #{}): {found}.",
             check.conversation_id,
             check.dispatch_id.unwrap_or(0),
             check.notice_id.unwrap_or(0),

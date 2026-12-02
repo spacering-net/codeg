@@ -389,7 +389,7 @@ impl PersonalAgentEngine {
             match self.fire_one(&item, tz, now).await {
                 Ok(Some(AtDue::Act)) => woke = true,
                 Ok(_) => {}
-                Err(e) => tracing::warn!("[personal_agent] matter #{} did not fire: {e}", item.id),
+                Err(e) => tracing::warn!("[personal_agent] matter i{} did not fire: {e}", item.id),
             }
         }
         if woke {
@@ -455,7 +455,7 @@ impl PersonalAgentEngine {
                 Ok(Some(c)) if moved => self.emit_item(c.item.id),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(
-                    "[personal_agent] matter #{} kept its time in the old zone: {e}",
+                    "[personal_agent] matter i{} kept its time in the old zone: {e}",
                     item.id
                 ),
             }
@@ -538,7 +538,7 @@ impl PersonalAgentEngine {
                     source_key: format!("reminder:{}:{fired_ms}", item.id),
                     coalesce_key: None,
                     summary: format!(
-                        "Reminder #{} {} was shown to the owner, due {when}{late_words}{missed_words}.",
+                        "Reminder i{} {} was shown to the owner, due {when}{late_words}{missed_words}.",
                         item.id,
                         quoted(&item.summary)
                     ),
@@ -546,7 +546,7 @@ impl PersonalAgentEngine {
                     wake: false,
                     lineage: Lineage::default(),
                 },
-                format!("Reminder #{}: {} (due {when}{late_words})", item.id, item.summary),
+                format!("Reminder i{}: {} (due {when}{late_words})", item.id, item.summary),
                 NoticeState::Open,
                 Some(WaitsFor::Owner),
             ),
@@ -569,9 +569,9 @@ impl PersonalAgentEngine {
                         source_key: format!("reminder:{}:{fired_ms}", item.id),
                         coalesce_key: None,
                         summary: format!(
-                            "It is time for #{} {} — you told the owner you would do it at {when}{origin}{late_words}{missed_words}. \
+                            "It is time for i{} {} — you told the owner you would do it at {when}{origin}{late_words}{missed_words}. \
                              What you are to do: {what}.{draft} Do it now as your settings allow, tell the owner, and mark \
-                             #{} done with item_update when it is.",
+                             i{} done with item_update when it is.",
                             item.id,
                             quoted(&item.summary),
                             item.id
@@ -584,7 +584,7 @@ impl PersonalAgentEngine {
                         wake: true,
                         lineage: Lineage::default(),
                     },
-                    format!("Due now, for you to do — #{}: {} (due {when}{late_words})", item.id, item.summary),
+                    format!("Due now, for you to do — i{}: {} (due {when}{late_words})", item.id, item.summary),
                     NoticeState::Acted,
                     Some(WaitsFor::Agent),
                 )
@@ -738,7 +738,7 @@ impl PersonalAgentEngine {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| {
             format!(
-                "matter #{} changed meanwhile (its time came, or it was changed elsewhere): look at it again",
+                "matter i{} changed meanwhile (its time came, or it was changed elsewhere): look at it again",
                 item.id
             )
         })?;
@@ -779,7 +779,7 @@ impl PersonalAgentEngine {
         let item = svc::get_item_of(&self.db.conn, bot, item_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| Refusal::new(keys::GONE, format!("no matter #{item_id}")))?;
+            .ok_or_else(|| Refusal::new(keys::GONE, format!("no matter i{item_id}")))?;
         if seen.is_some_and(|s| s != item.updated_at) {
             return Err(Self::changed_since_seen(item_id));
         }
@@ -832,7 +832,7 @@ impl PersonalAgentEngine {
         if matches!(item.status, ItemStatus::Done | ItemStatus::Dropped) {
             return Err(Refusal::new(
                 keys::SETTLED,
-                format!("matter #{item_id} is already settled"),
+                format!("matter i{item_id} is already settled"),
             ));
         }
         let tz = self.owner_tz().await;
@@ -900,7 +900,7 @@ impl PersonalAgentEngine {
                         },
                         "done",
                         None,
-                        format!("The owner marked #{item_id} {name} done for this time; it comes up next {when}."),
+                        format!("The owner marked i{item_id} {name} done for this time; it comes up next {when}."),
                         "done",
                     )
                 }
@@ -912,7 +912,7 @@ impl PersonalAgentEngine {
                     },
                     "done",
                     None,
-                    format!("The owner marked #{item_id} {name} done."),
+                    format!("The owner marked i{item_id} {name} done."),
                     "done",
                 ),
             },
@@ -930,7 +930,7 @@ impl PersonalAgentEngine {
                         },
                         "done",
                         None,
-                        format!("The owner skipped #{item_id} {name} this time; it comes up next {when}."),
+                        format!("The owner skipped i{item_id} {name} this time; it comes up next {when}."),
                         "skip",
                     )
                 }
@@ -942,7 +942,7 @@ impl PersonalAgentEngine {
                     },
                     "done",
                     None,
-                    format!("The owner skipped the last time of #{item_id} {name}; it is over."),
+                    format!("The owner skipped the last time of i{item_id} {name}; it is over."),
                     "skip",
                 ),
             },
@@ -954,7 +954,7 @@ impl PersonalAgentEngine {
                 },
                 "dropped",
                 None,
-                format!("The owner dropped #{item_id} {name}."),
+                format!("The owner dropped i{item_id} {name}."),
                 "drop",
             ),
             ItemOp::Later => {
@@ -972,7 +972,7 @@ impl PersonalAgentEngine {
                     },
                     "closed",
                     None,
-                    format!("The owner set #{item_id} {name} aside, to wait with no time."),
+                    format!("The owner set i{item_id} {name} aside, to wait with no time."),
                     "later",
                 )
             }
@@ -994,7 +994,7 @@ impl PersonalAgentEngine {
                 "snoozed",
                 Some(*t),
                 format!(
-                    "The owner put #{item_id} {name} off until {}.",
+                    "The owner put i{item_id} {name} off until {}.",
                     due::describe(*t, tz, now)
                 ),
                 "snooze",
@@ -1011,13 +1011,13 @@ impl PersonalAgentEngine {
                     withdrawn: (
                         svc::Closing::new(svc::Closer::Owner, "withdrawn"),
                         format!(
-                            "The owner dropped #{item_id} {name}: the message to {peer} was taken back before they started on it."
+                            "The owner dropped i{item_id} {name}: the message to {peer} was taken back before they started on it."
                         ),
                     ),
                     kept: (
                         svc::Closing::new(svc::Closer::Owner, "stopped_waiting"),
                         format!(
-                            "The owner dropped #{item_id} {name}: the message to {peer} could not be withdrawn (it may have reached them); you no longer wait for its answer."
+                            "The owner dropped i{item_id} {name}: the message to {peer} could not be withdrawn (it may have reached them); you no longer wait for its answer."
                         ),
                     ),
                 })
@@ -1049,7 +1049,7 @@ impl PersonalAgentEngine {
             Refusal::new(
                 keys::CHANGED,
                 format!(
-                    "matter #{item_id} changed meanwhile (its time came, or it was changed elsewhere): look at it again"
+                    "matter i{item_id} changed meanwhile (its time came, or it was changed elsewhere): look at it again"
                 ),
             )
         })?;
@@ -1074,7 +1074,7 @@ impl PersonalAgentEngine {
     fn changed_since_seen(item_id: i32) -> Refusal {
         Refusal::new(
             keys::CHANGED,
-            format!("matter #{item_id} changed since it was shown: look at it again"),
+            format!("matter i{item_id} changed since it was shown: look at it again"),
         )
     }
 

@@ -1980,7 +1980,19 @@ impl PersonalAgentEngine {
         facts: &Value,
     ) -> Result<(String, Value), String> {
         let row_id = notice.timeline_id.ok_or("the card's row is missing")?;
-        let text = words.unwrap_or_else(|| hand_text(rule, facts));
+        let text = match words {
+            Some(w) => w,
+            None => {
+                // Failed work named as the owner knows it: its board task.
+                let mut facts = facts.clone();
+                if let Some(id) = facts["dispatch_id"].as_i64().and_then(|v| i32::try_from(v).ok()) {
+                    if let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, id).await {
+                        facts["task_id"] = json!(d.work_task_id);
+                    }
+                }
+                hand_text(rule, &facts)
+            }
+        };
         let row = svc::get_row(&self.db.conn, row_id)
             .await
             .map_err(|e| e.to_string())?
@@ -2351,16 +2363,17 @@ pub(super) fn hand_text(rule: &str, facts: &Value) -> String {
     let s = |k: &str| facts[k].as_str().unwrap_or("").to_string();
     let n = |k: &str| facts[k].as_i64().map(|v| v.to_string()).unwrap_or_default();
     match rule {
-        "failed" => match facts["dispatch_id"].as_i64() {
-            Some(d) => format!(
-                "Dispatch #{d} \"{}\" failed and nobody has picked it up. Look into what went \
-                 wrong and tell me what you suggest.",
+        // The owner's words: the work as they know it — its board task, else
+        // its title — never its dispatch.
+        "failed" => match facts["task_id"].as_i64() {
+            Some(t) => format!(
+                "The board task #{t} \"{}\" failed and nobody has picked it up. Look into what \
+                 went wrong and tell me what you suggest.",
                 s("title")
             ),
             None => format!(
-                "The board task #{} \"{}\" failed and nobody has picked it up. Look into what \
-                 went wrong and tell me what you suggest.",
-                n("task_id"),
+                "The work \"{}\" failed and nobody has picked it up. Look into what went wrong \
+                 and tell me what you suggest.",
                 s("title")
             ),
         },
@@ -2384,7 +2397,7 @@ pub(super) fn hand_text(rule: &str, facts: &Value) -> String {
             s("path")
         ),
         "idle" => format!(
-            "The matter #{} \"{}\" has not moved in a while. Pick it up again.",
+            "The matter i{} \"{}\" has not moved in a while. Pick it up again.",
             n("item_id"),
             s("summary")
         ),
@@ -2476,7 +2489,12 @@ mod tests {
             "failed",
             &json!({ "dispatch_id": 45, "title": "Fix the login page" }),
         );
-        assert!(t.contains("#45") && t.contains("Fix the login page"));
+        assert!(t.contains("\"Fix the login page\"") && !t.contains("45"), "{t}");
+        let t = hand_text(
+            "failed",
+            &json!({ "dispatch_id": 45, "task_id": 18, "title": "Fix the login page" }),
+        );
+        assert!(t.contains("board task #18") && !t.contains("45"), "{t}");
         let t = hand_text("pr_review", &json!({ "number": 7, "project": "codeg", "url": "u" }));
         assert!(t.contains("#7") && t.contains("codeg"));
     }

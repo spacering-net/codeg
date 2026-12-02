@@ -624,7 +624,7 @@ pub async fn undo_item_op(
             source_key: Set(undo_key),
             coalesce_key: Set(None),
             summary: Set(format!(
-                "The owner took back {what} for #{item_id} \"{summary}\": it is as it was before."
+                "The owner took back {what} for i{item_id} \"{summary}\": it is as it was before."
             )),
             payload: Set(Some(serde_json::json!({ "item_id": item_id }).to_string())),
             wake: Set(false),

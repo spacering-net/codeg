@@ -302,7 +302,7 @@ impl PersonalAgentEngine {
             Ok(Some(d)) => d,
             _ => {
                 // Nothing left to have acted on.
-                let why = format!("dispatch #{} is gone", call.dispatch_id);
+                let why = format!("dispatch d{} is gone", call.dispatch_id);
                 let _ = svc::op_unattempted_to_not_executed(&self.db.conn, op_id, &why).await;
                 return match svc::get_op(&self.db.conn, op_id).await {
                     Ok(Some(now)) if now.state.not_executed() => OpOutcome::NotExecuted(why),
@@ -628,7 +628,7 @@ impl PersonalAgentEngine {
                 &format!("ledger:{op_id}:arrived"),
                 None,
                 format!(
-                    "Your follow-up of dispatch #{dispatch_id} did reach it after all: the \
+                    "Your follow-up of dispatch d{dispatch_id} did reach it after all: the \
                      executor confirmed it. Nothing needs sending again."
                 ),
                 Some(json!({ "op_id": op_id, "dispatch_id": dispatch_id })),
@@ -676,7 +676,8 @@ impl PersonalAgentEngine {
         let title = d
             .as_ref()
             .map(|d| d.title.clone())
-            .unwrap_or_else(|| format!("dispatch #{}", call.dispatch_id));
+            // Gone: the owner knows no number for it.
+            .unwrap_or_else(|| "Earlier work".to_string());
         let mut row = NewRow::new(TimelineKind::Notice, title.clone());
         row.segment_id = self.state.lock().await.connection_segment;
         row.batch_id = (op.batch_id != 0).then_some(op.batch_id);
@@ -739,7 +740,7 @@ impl PersonalAgentEngine {
             &format!("ledger:{op_id}:unknown"),
             None,
             format!(
-                "codeg cannot tell whether your follow-up of dispatch #{} reached it: {why}. It \
+                "codeg cannot tell whether your follow-up of dispatch d{} reached it: {why}. It \
                  was not sent again; the owner has a card to look, send it again, or let it be.",
                 call.dispatch_id
             ),
@@ -773,7 +774,7 @@ impl PersonalAgentEngine {
                             &format!("ledger:{op_id}:not_sent"),
                             None,
                             format!(
-                                "Your follow-up of dispatch #{} did not go out: codeg stopped \
+                                "Your follow-up of dispatch d{} did not go out: codeg stopped \
                                  before sending it. Send it again if it still matters.",
                                 call.dispatch_id
                             ),

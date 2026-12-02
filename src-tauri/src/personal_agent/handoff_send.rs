@@ -42,7 +42,7 @@ impl PersonalAgentEngine {
         match out {
             AppendOutcome::Appended { version, staled } => {
                 tracing::info!(
-                    "pa.handoff: dispatch #{} at version {version} ({} sources added)",
+                    "pa.handoff: dispatch d{} at version {version} ({} sources added)",
                     d.id,
                     sources.len()
                 );
@@ -57,7 +57,7 @@ impl PersonalAgentEngine {
             }
             AppendOutcome::Unchanged { version } => Ok(version),
             AppendOutcome::Refused(why) => {
-                tracing::info!("pa.handoff: addition to dispatch #{} refused: {why:?}", d.id);
+                tracing::info!("pa.handoff: addition to dispatch d{} refused: {why:?}", d.id);
                 Err(refusal_text(d.id, why))
             }
         }
@@ -84,7 +84,7 @@ impl PersonalAgentEngine {
                 continue;
             }
             if let Err(e) = Box::pin(self.deliver_additions(&d)).await {
-                tracing::info!("pa.handoff: dispatch #{}: additions not sent: {e}", d.id);
+                tracing::info!("pa.handoff: dispatch d{}: additions not sent: {e}", d.id);
             }
         }
     }
@@ -235,7 +235,7 @@ impl PersonalAgentEngine {
         hsvc::mark_sending(&self.db.conn, d.id, to, &op_id, run_seq)
             .await
             .map_err(|e| e.to_string())?;
-        tracing::info!("pa.handoff: dispatch #{}: sending versions {from}→{to}", d.id);
+        tracing::info!("pa.handoff: dispatch d{}: sending versions {from}→{to}", d.id);
         match Box::pin(self.run_followup(d, call, op)).await {
             Ok(_) => Ok(()),
             Err(e) => {
@@ -264,7 +264,7 @@ impl PersonalAgentEngine {
         {
             return;
         }
-        tracing::info!("pa.handoff: dispatch #{}: send {op_id} settled {how:?}", d.id);
+        tracing::info!("pa.handoff: dispatch d{}: send {op_id} settled {how:?}", d.id);
         if how == Settle::Failed {
             let version = d.sending_version.or(d.bundle_version).unwrap_or_default();
             let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
@@ -272,7 +272,7 @@ impl PersonalAgentEngine {
                 d,
                 "not_delivered",
                 format!(
-                    "The additions to dispatch #{} (\"{}\") up to version {version} did not reach \
+                    "The additions to dispatch d{} (\"{}\") up to version {version} did not reach \
                      its work{why}. codeg does not send them again by itself: follow it up, or \
                      tell the owner.",
                     d.id, d.title
@@ -434,7 +434,7 @@ impl PersonalAgentEngine {
         let (text, attachments) = self.render_dispatch(&d, version).await;
         let mut out = vec![crate::acp::types::PromptInputBlock::Text {
             text: format!(
-                "What dispatch #{id} was asked, as of the version its result was made on:\n{text}"
+                "What dispatch d{id} was asked, as of the version its result was made on:\n{text}"
             ),
         }];
         out.extend(attachments);
@@ -474,12 +474,12 @@ pub const HANDOFF_EVENT: &str = "handoff";
 pub fn refusal_text(id: i32, why: AppendRefusal) -> String {
     match why {
         AppendRefusal::Stopped | AppendRefusal::HandedOver | AppendRefusal::Landed => format!(
-            "dispatch #{id} has landed / was stopped / is the owner's now: start new work that \
+            "dispatch d{id} has landed / was stopped / is the owner's now: start new work that \
              names it, or tell the owner"
         ),
         AppendRefusal::Replaced(by) => {
-            format!("dispatch #{id} was taken over by #{by}: follow that one up instead")
+            format!("dispatch d{id} was taken over by d{by}: follow that one up instead")
         }
-        AppendRefusal::Missing => format!("dispatch #{id} takes no additions"),
+        AppendRefusal::Missing => format!("dispatch d{id} takes no additions"),
     }
 }

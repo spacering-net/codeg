@@ -574,7 +574,7 @@ pub fn plan_text(v: &PlanView, full: bool) -> String {
             line.push_str(" (waits for the owner to confirm it)");
         }
         if let Some(d) = s.dispatch_id {
-            line.push_str(&format!(" · dispatch #{d}"));
+            line.push_str(&format!(" · dispatch d{d}"));
         }
         if let Some(m) = s.message_id {
             line.push_str(&format!(" · message m{m}"));
@@ -1048,7 +1048,7 @@ impl PersonalAgentEngine {
             .iter()
             .filter(|s| s.state == StepState::Running)
             .map(|s| match (s.dispatch_id, s.message_id) {
-                (Some(d), _) => format!("step {} → dispatch #{d}", s.seq),
+                (Some(d), _) => format!("step {} → dispatch d{d}", s.seq),
                 (_, Some(m)) => format!("step {} → message m{m} to {}", s.seq, s.target_name),
                 _ => format!("step {}", s.seq),
             })
@@ -2057,7 +2057,7 @@ impl PersonalAgentEngine {
                     return Outcome::Unsent;
                 };
                 let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, did).await else {
-                    return Outcome::Failed(format!("its dispatch #{did} is gone"));
+                    return Outcome::Failed(format!("its dispatch d{did} is gone"));
                 };
                 let task = self.task_of(&d).await;
                 let pr = self.pr_facts_of(task.as_ref()).await;
@@ -2363,7 +2363,7 @@ impl PersonalAgentEngine {
         let waiting = steps.iter().filter(|x| x.deps().contains(&s.seq)).count();
         let retry = match s.dispatch_id {
             Some(d) => format!(
-                "retry it (dispatch_followup on dispatch #{d}, or plan_update with \
+                "retry it (dispatch_followup on dispatch d{d}, or plan_update with \
                  {{\"id\": {}, \"retry\": true}})",
                 s.seq
             ),
@@ -2964,11 +2964,11 @@ impl PersonalAgentEngine {
                     StopOutcome::Stopped { .. } | StopOutcome::AlreadyStopped { .. } => {}
                     StopOutcome::BoardRefused => {
                         return Err(format!(
-                            "dispatch #{did}'s task cannot be canceled on the board now (merging, or done)"
+                            "dispatch d{did}'s task cannot be canceled on the board now (merging, or done)"
                         ))
                     }
                     StopOutcome::PastStopping { .. } | StopOutcome::Changed => {
-                        return Err(format!("dispatch #{did} is past stopping"))
+                        return Err(format!("dispatch d{did} is past stopping"))
                     }
                 }
             }

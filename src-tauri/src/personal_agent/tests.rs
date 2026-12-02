@@ -791,7 +791,7 @@ async fn a_follow_up_waits_for_a_free_session_slot() {
     let failures = |events: &[crate::db::entities::personal_agent_event::Model]| {
         events
             .iter()
-            .filter(|e| e.summary.contains(&format!("Dispatch #{a}")) && e.summary.contains("failed"))
+            .filter(|e| e.summary.contains(&format!("Dispatch d{a}")) && e.summary.contains("failed"))
             .count()
     };
     assert_eq!(failures(&svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap()), 1);
@@ -858,7 +858,7 @@ async fn a_dispatch_interrupted_by_restarts_in_two_rounds_reports_both() {
         .await
         .unwrap()
         .into_iter()
-        .filter(|e| e.summary.contains(&format!("Dispatch #{id}")))
+        .filter(|e| e.summary.contains(&format!("Dispatch d{id}")))
         .count();
     assert_eq!(interrupted, 2);
 }
@@ -1905,7 +1905,7 @@ async fn a_result_card_is_quoted_numbered_and_read() {
     let (mut rx, state) = live_connection(&engine, seg, "pa-9b").await;
     engine.pump().await;
     let (prompt, token) = take_prompt(&mut rx);
-    assert!(prompt.contains(&format!("- [#{}] Dispatch #{id}", card.id)), "{prompt}");
+    assert!(prompt.contains(&format!("- [#{}] Dispatch d{id}", card.id)), "{prompt}");
     let card_now = svc::get_row(&engine.db.conn, card.id).await.unwrap().unwrap();
     assert!(card_now.read_at.is_some());
     start_prompt(&state, Some(&token)).await;
@@ -2081,7 +2081,7 @@ async fn news_waited_for_within_a_turn_is_settled_with_the_reply_that_reports_it
     assert!(svc::latest_result_row_at(&engine.db.conn, id, stale).await.unwrap().is_none());
     let out = engine.dispatch_wait(id, Some(Duration::from_secs(5))).await;
     assert!(out.ok && out.data["waiting"] == "news", "{}", out.text);
-    assert!(out.text.contains(&format!("[#{}] Dispatch #{id}", card.id)), "{}", out.text);
+    assert!(out.text.contains(&format!("[#{}] Dispatch d{id}", card.id)), "{}", out.text);
     assert!(out.text.contains(&format!("[[quote:#{}]]", card.id)), "{}", out.text);
     // Handed, not taken: pending while the turn runs.
     assert_eq!(event_of(id).await.state, EventState::Pending);
@@ -7129,7 +7129,7 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
         .await
         .unwrap();
     let note = worker.same_line_note(DispatchMode::Session, Some(project)).await.unwrap();
-    assert!(note.contains(&format!("#{} \"Investigate login\" is running, on this project's checkout (the same branch)", running.id)), "{note}");
+    assert!(note.contains(&format!("d{} \"Investigate login\" is running, on this project's checkout (the same branch)", running.id)), "{note}");
     assert!(note.contains("`dispatch_followup`"), "{note}");
     assert!(worker.same_line_note(DispatchMode::Chat, None).await.is_none());
     assert!(engine.same_line_note(DispatchMode::Session, Some(project)).await.is_none(), "another assistant's work is not its line");
@@ -7919,12 +7919,12 @@ async fn the_overview_says_how_every_assistant_is_and_what_waits_on_the_owner() 
     assert!(out.ok, "{}", out.text);
     let text = &out.text;
     // One line per assistant, with what it is on and where it stands.
-    assert!(text.contains(&format!("#{} \"Fix cold start\" (ready to merge (in review))", d.id)), "{text}");
+    assert!(text.contains(&format!("d{} \"Fix cold start\" (ready to merge (in review))", d.id)), "{text}");
     assert!(text.contains("Dev") && text.contains("asks for approval: \"git push --force\""), "{text}");
     // What waits on the owner anywhere: each once, with numbers and links.
     assert!(text.contains(&format!("board task #{} \"Fix cold start\"", review.id)), "{text}");
     assert!(text.contains("branch pa/fix-cold-start · +214 −37 in 6 files"), "{text}");
-    assert!(text.contains(&format!("handed out by the primary assistant as #{}", d.id)) || text.contains(&format!("as #{}", d.id)), "{text}");
+    assert!(text.contains(&format!("handed out by the primary assistant as d{}", d.id)) || text.contains(&format!("as d{}", d.id)), "{text}");
     assert!(text.contains(&format!("board task #{} \"Bump deps\"", failed.id)) && text.contains("failed: \"tests failed\""), "{text}");
     assert!(!text.contains("Later thing"), "set aside for later is not waiting: {text}");
     assert!(text.contains(&format!("[Explore auth](codeg://session/{owned})")), "{text}");
@@ -9903,7 +9903,7 @@ async fn a_due_reminder_shows_its_card_once_and_the_assistant_hears_of_it() {
     assert_eq!(card["at_due"], "notify");
     assert_eq!(card["late_secs"], 0, "on time");
     assert_eq!(card["summary"], "Stretch");
-    assert!(rows[0].body.starts_with(&format!("Reminder #{id}: Stretch")), "{}", rows[0].body);
+    assert!(rows[0].body.starts_with(&format!("Reminder i{id}: Stretch")), "{}", rows[0].body);
     let item = svc::get_item(&engine.db.conn, id).await.unwrap().unwrap();
     assert_eq!(item.fired_at, Some(at));
     assert_eq!(item.waits_for, Some(WaitsFor::Owner));
@@ -9911,7 +9911,7 @@ async fn a_due_reminder_shows_its_card_once_and_the_assistant_hears_of_it() {
     let notes = item_notes(&engine).await;
     assert_eq!(notes.len(), 1);
     assert!(!notes[0].wake);
-    assert!(notes[0].summary.contains(&format!("Reminder #{id} \"Stretch\" was shown to the owner")), "{}", notes[0].summary);
+    assert!(notes[0].summary.contains(&format!("Reminder i{id} \"Stretch\" was shown to the owner")), "{}", notes[0].summary);
 
     // [15 minutes later]: the card says until when, the matter moves, and
     // it comes again then.
@@ -9926,7 +9926,7 @@ async fn a_due_reminder_shows_its_card_once_and_the_assistant_hears_of_it() {
     assert!(until > super::clock::now() + chrono::Duration::minutes(14));
     assert_eq!(item.fired_at, None);
     assert_eq!(item.status, ItemStatus::Open);
-    assert!(item_notes(&engine).await.iter().any(|n| n.summary.contains(&format!("The owner put #{id} \"Stretch\" off until"))));
+    assert!(item_notes(&engine).await.iter().any(|n| n.summary.contains(&format!("The owner put i{id} \"Stretch\" off until"))));
     engine.fire_due_at(until + chrono::Duration::seconds(1)).await;
     let rows = reminder_rows(&engine, id).await;
     assert_eq!(rows.len(), 2, "it comes again");
@@ -10118,7 +10118,7 @@ async fn a_matter_the_assistant_is_to_do_wakes_it_with_what_to_do() {
     assert!(prompt.starts_with("<codeg-now>"), "{prompt}");
     assert!(prompt.contains("this turn: a matter came due that you are to do"), "{prompt}");
     for part in [
-        format!("[#{}] It is time for #{id} \"Check the release CI\"", rows[0].id),
+        format!("[#{}] It is time for i{id} \"Check the release CI\"", rows[0].id),
         "What you are to do: Look at the release pipeline and tell the owner.".to_string(),
         "\"title\":\"CI check\"".to_string(),
     ] {
@@ -10188,7 +10188,7 @@ async fn the_owner_puts_a_matter_off_or_aside_without_the_brain() {
     assert_eq!(i.waits_for, Some(WaitsFor::Time));
     let notes = item_notes(&engine).await;
     assert!(notes.iter().all(|n| !n.wake), "the brain is not woken for them");
-    assert!(notes.iter().any(|n| n.summary.contains(&format!("The owner put #{} \"Reply to Ana\" off until", f.id))));
+    assert!(notes.iter().any(|n| n.summary.contains(&format!("The owner put i{} \"Reply to Ana\" off until", f.id))));
     // Fired and set aside: no longer due.
     engine.fire_due_at(i.due_at.unwrap() + chrono::Duration::minutes(1)).await;
     let i = engine.settle_item(f.id, "later", None).await.unwrap();
@@ -11593,7 +11593,7 @@ async fn new_work_that_replaces_failed_work_takes_its_matter_and_its_failure_lea
     assert_eq!(all_dispatches(&engine).await.iter().filter(|d| d.replaces_id == Some(old)).count(), 1);
     // Taken over once: a second one is refused, and nothing is made.
     let twice = call_tool(&engine, "dispatch", json!({ "mode": "chat", "title": "Third try", "notes": "p", "replaces": old })).await;
-    assert!(!twice.ok && twice.text.contains(&format!("taken over by #{new}")), "{}", twice.text);
+    assert!(!twice.ok && twice.text.contains(&format!("taken over by d{new}")), "{}", twice.text);
     assert!(!all_dispatches(&engine).await.iter().any(|d| d.title == "Third try"));
     // Nor is it followed up any more.
     let f = call_tool(&engine, "dispatch_followup", json!({ "dispatch_id": old, "message": "go on" })).await;
@@ -14780,7 +14780,7 @@ mod against_a_forge {
             // Its task fixes it by itself (3.1): the round the deleted
             // assistant's read started was handed over with its work, and
             // the primary is told it is under way.
-            assert!(events.iter().any(|e| e.kind == "pr" && e.summary.contains("under way (dispatch #")), "{events:?}");
+            assert!(events.iter().any(|e| e.kind == "pr" && e.summary.contains("under way (dispatch d")), "{events:?}");
         })
         .await;
     }
@@ -15955,7 +15955,8 @@ async fn an_event_routine_runs_once_for_each_event_it_fits_and_not_for_work_it_h
     assert!(runs[0].event_key.as_deref().unwrap().starts_with("signal:"));
     assert!(runs[0].note.as_deref().unwrap().contains("ended: failed"));
     let ev = routine_events(&engine).await.into_iter().find(|e| Some(e.id) == runs[0].event_id).unwrap();
-    assert!(ev.summary.contains("The event: dispatch #"), "{}", ev.summary);
+    assert!(!runs[0].note.as_deref().unwrap().contains("dispatch"), "{:?}", runs[0].note);
+    assert!(ev.summary.contains("The event: work \"") && ev.summary.contains("(dispatch d"), "{}", ev.summary);
     // Work its own run handed out does not set it off again.
     let seg = open_segment(&engine).await;
     let b = svc::create_batch(&engine.db.conn, bot, seg, BatchKind::Delivery, None).await.unwrap();
@@ -16907,8 +16908,8 @@ async fn a_mention_brings_its_reminder_up_with_the_message_once_a_day_three_time
     let (prompt, _) = take_prompt(&mut rx);
     assert!(
         prompt.contains(&format!(
-            "[#{}] 准备发版了\n<codeg-reminder matter=\"{id}\">The owner mentioned \"发版\": the reminder you \
-             noted (matter #{id}) is: Update the Homebrew formula first",
+            "[#{}] 准备发版了\n<codeg-reminder matter=\"i{id}\">The owner mentioned \"发版\": the reminder you \
+             noted (matter i{id}) is: Update the Homebrew formula first",
             first.id
         )),
         "{prompt}"
@@ -16995,7 +16996,7 @@ async fn another_assistants_reminder_says_whose_and_one_past_its_days_is_dropped
     let hits = hits_of(&msg);
     assert_eq!((hits.len(), hits[0].bot_id, hits[0].by.as_str()), (1, w, "Dev"));
     let note = super::mentions::delivery_note(&hits[0], primary.bot().await);
-    assert!(note.contains(&format!("a reminder Dev noted for them (Dev's matter #{id})")), "{note}");
+    assert!(note.contains(&format!("a reminder Dev noted for them (Dev's matter i{id})")), "{note}");
 
     // A change of its words keeps how often it came up.
     let out = call(&worker, "item_update", json!({ "item_id": id, "when_mentioned": { "keywords": ["deploy", "上线"], "max_times": 5 } })).await;
@@ -17547,7 +17548,7 @@ async fn wrap_up_and_tonight_steps() {
     );
     assert!(
         out.text.contains(&format!(
-            "[failed] \"Investigate\" — Dev's (assistant #{w}) · dispatch #{failed} failed"
+            "[failed] \"Investigate\" — Dev's (assistant #{w}) · dispatch d{failed} failed"
         )),
         "{}",
         out.text
@@ -20262,7 +20263,7 @@ async fn a_step_still_failed_after_its_assistants_turn_makes_the_plan_stuck_unti
     assert!(ev.wake);
     assert!(
         ev.summary
-            .contains(&format!("dispatch_followup on dispatch #{d}")),
+            .contains(&format!("dispatch_followup on dispatch d{d}")),
         "{}",
         ev.summary
     );
@@ -23694,7 +23695,7 @@ async fn an_undo_the_assistant_may_have_read_is_told_to_it() {
     engine.undo_item(f.id, token).await.unwrap();
     let notes = item_notes(&engine).await;
     assert!(
-        notes.iter().any(|n| n.summary.contains("took back marking it done") && n.summary.contains(&format!("#{}", f.id))),
+        notes.iter().any(|n| n.summary.contains("took back marking it done") && n.summary.contains(&format!("i{}", f.id))),
         "{notes:?}"
     );
 }
@@ -23840,7 +23841,7 @@ async fn an_answer_closes_its_question_once_the_turn_that_read_it_finishes() {
     assert_eq!(e.key, Some(super::refusal::keys::ANSWER_CHANGED));
     engine.pump().await;
     let (prompt, token) = take_prompt(&mut rx);
-    assert!(prompt.contains(&format!("<codeg-answer matter=\"{q}\" linked=\"yes\">Question #{q}: Move the release to Friday? When your turn ends normally")), "{prompt}");
+    assert!(prompt.contains(&format!("<codeg-answer matter=\"i{q}\" linked=\"yes\">Question i{q}: Move the release to Friday? When your turn ends normally")), "{prompt}");
     start_prompt(&state, Some(&token)).await;
     emit(&engine, &state, "pa-q1", text("Noted."), true).await;
     emit(&engine, &state, "pa-q1", turn_complete("end_turn"), true).await;
@@ -24235,12 +24236,12 @@ async fn an_answer_says_whether_its_turn_s_end_closes_its_question() {
         let at = prompt.find(&format!("[#{row}]")).unwrap_or_else(|| panic!("{prompt}"));
         let line = &prompt[at..];
         let line = &line[..line[1..].find("\n[#").map_or(line.len(), |e| e + 1)];
-        line.contains(&format!("<codeg-answer matter=\"{item}\" linked=\"{linked}\">"))
+        line.contains(&format!("<codeg-answer matter=\"i{item}\" linked=\"{linked}\">"))
     };
     assert!(tag(first.id, q, "no"), "{prompt}");
     assert!(tag(second.id, q, "yes"), "{prompt}");
     assert!(tag(other.id, moved, "no"), "{prompt}");
-    assert!(prompt.contains("codeg leaves #"), "{prompt}");
+    assert!(prompt.contains("codeg leaves i"), "{prompt}");
     start_prompt(&state, Some(&token)).await;
     emit(&engine, &state, "pa-linked", turn_complete("end_turn"), true).await;
     let m = matter_of(&engine, q).await;
@@ -24288,7 +24289,7 @@ async fn a_folded_answer_says_whether_its_question_closes() {
         crate::acp::types::PromptInputBlock::Text { text } => text.clone(),
         other => panic!("{other:?}"),
     };
-    assert!(text.contains(&format!("<codeg-answer matter=\"{q}\" linked=\"yes\">")), "{text}");
+    assert!(text.contains(&format!("<codeg-answer matter=\"i{q}\" linked=\"yes\">")), "{text}");
 }
 
 /// A message the turn in flight has among its own already is the turn's
@@ -25575,4 +25576,18 @@ async fn an_addition_the_executor_turned_down_is_not_counted_delivered() {
     let d = dispatch_state(&engine, id).await;
     assert!(super::handoff::additions_on_the_way(&d));
     assert_eq!(d.delivered_version, Some(1));
+}
+
+#[test]
+fn an_id_is_read_with_its_own_mark_only() {
+    use super::marked_id;
+    use serde_json::json;
+    for (given, n) in [(json!(29), 29), (json!("29"), 29), (json!("#29"), 29), (json!("d29"), 29), (json!(" d29 "), 29)] {
+        assert_eq!(marked_id(&given, 'd'), Some(n), "{given}");
+    }
+    assert_eq!(marked_id(&json!("i7"), 'i'), Some(7));
+    // Another kind's id is not this one's.
+    for given in [json!("i29"), json!("m29"), json!("t29"), json!("dd29"), json!("d"), json!(""), json!(null)] {
+        assert_eq!(marked_id(&given, 'd'), None, "{given}");
+    }
 }

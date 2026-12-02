@@ -846,6 +846,34 @@ describe("an assistant's card: a list", () => {
             id: 5,
           },
           {
+            key: "dl",
+            text: "Dispatch 12, by its mark",
+            label: "打开 d12",
+            target: "dispatch",
+            id: 12,
+          },
+          {
+            key: "cv",
+            text: "A word that ends in a number",
+            label: "See Covid19",
+            target: "task",
+            id: 7,
+          },
+          {
+            key: "v2",
+            text: "A name with digits in it",
+            label: "Open 𠮷d12",
+            target: "task",
+            id: 8,
+          },
+          {
+            key: "ib",
+            text: "A matter, bracketed",
+            label: "打开（i12）",
+            target: "dispatch",
+            id: 12,
+          },
+          {
             key: "long",
             text: "A long label, no number",
             label: `Open ${" ".repeat(4000)}it #x`,
@@ -870,6 +898,10 @@ describe("an assistant's card: a list", () => {
       dispatch,
       bare,
       wide,
+      marked,
+      word,
+      named,
+      bracketed,
       long,
     ] = Array.from(
       container.querySelectorAll<HTMLElement>("[data-pa-card-item]")
@@ -888,6 +920,11 @@ describe("an assistant's card: a list", () => {
     expect(within(bare).getByRole("button")).toHaveAccessibleName("#3")
     // Its digits written wide too.
     expect(within(wide).getByRole("button")).toHaveAccessibleName("打开任务")
+    // A dispatch's own mark goes too; a word's digits stay.
+    expect(within(marked).getByRole("button")).toHaveAccessibleName("打开")
+    expect(within(word).getByRole("button")).toHaveAccessibleName("See Covid19")
+    expect(within(named).getByRole("button")).toHaveAccessibleName("Open 𠮷d12")
+    expect(within(bracketed).getByRole("button")).toHaveAccessibleName("打开")
     // No number at its end: its words as written.
     expect(within(long).getByRole("button").textContent).toBe(
       `Open ${" ".repeat(4000)}it #x`

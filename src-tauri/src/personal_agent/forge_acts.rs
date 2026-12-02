@@ -216,7 +216,14 @@ impl ForgeCall {
 fn call_key(action: ForgeAction, args: &Value) -> String {
     let named = ["dispatch_id", "task_id", "project_id", "number"]
         .iter()
-        .map(|k| int_arg(args, k).map(|n| n.to_string()).unwrap_or_default())
+        .map(|&k| match (k, args.get(k).filter(|v| !v.is_null())) {
+            // `d29` and `29` are the same dispatch; one that names none is
+            // its own call, never an earlier one's without it.
+            ("dispatch_id", Some(v)) => super::marked_id(v, 'd')
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| format!("?{v}")),
+            _ => int_arg(args, k).map(|n| n.to_string()).unwrap_or_default(),
+        })
         .collect::<Vec<_>>()
         .join("|");
     let kind = args
@@ -613,15 +620,15 @@ impl PersonalAgentEngine {
             ForgeAction::Merge => Some("pr"),
             ForgeAction::Comment => None,
         };
-        let task = if let Some(id) = int_arg(args, "dispatch_id") {
-            let id = i32::try_from(id).map_err(|_| "no such dispatch".to_string())?;
+        let task = if let Some(v) = args.get("dispatch_id").filter(|v| !v.is_null()) {
+            let id = super::marked_id(v, 'd').ok_or_else(|| "no such dispatch".to_string())?;
             let d = svc::get_dispatch(&self.db.conn, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no dispatch #{id}"))?;
+                .ok_or_else(|| format!("no dispatch d{id}"))?;
             let t = d
                 .work_task_id
-                .ok_or_else(|| format!("dispatch #{id} is not a board task: name the item with `project_id` and `number`"))?;
+                .ok_or_else(|| format!("dispatch d{id} is not a board task: name the item with `project_id` and `number`"))?;
             Some(t)
         } else if let Some(id) = int_arg(args, "task_id") {
             Some(i32::try_from(id).map_err(|_| "no such board task".to_string())?)

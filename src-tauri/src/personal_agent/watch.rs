@@ -2014,7 +2014,7 @@ fn event_summary(
     // What codeg does about it is said after the facts (`hint.note`).
     let handled = hint.note.is_some();
     let whose = match (dispatch, w.work_task_id) {
-        (Some(d), _) => format!(" (dispatch #{} \"{}\")", d.id, d.title),
+        (Some(d), _) => format!(" (dispatch d{} \"{}\")", d.id, d.title),
         (None, Some(task)) => format!(" (board task #{task})"),
         _ => String::new(),
     };

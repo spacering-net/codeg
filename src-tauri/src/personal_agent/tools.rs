@@ -244,6 +244,17 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 Some("session") => DispatchMode::Session,
                 _ => return ToolOutcome::refused("`mode` must be task, chat or session"),
             };
+            let replaces = match given(&args, "replaces") {
+                None => None,
+                Some(v) => match super::marked_id(v, 'd') {
+                    Some(id) => Some(id),
+                    None => {
+                        return ToolOutcome::refused(
+                            "`replaces` is the dispatch this retries: its number (d12 is 12)",
+                        )
+                    }
+                },
+            };
             let report = match string(&args, "deliverable").as_deref() {
                 None | Some("change") => false,
                 Some("report") => true,
@@ -258,7 +269,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 sources: references(&args, "sources"),
                 notes: string(&args, "notes"),
                 resolved: None,
-                replaces: int(&args, "replaces").and_then(as_i32),
+                replaces,
             };
             let mut valid = match engine.validate_dispatch(&req).await {
                 Ok(v) => v,
@@ -331,7 +342,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             }
         }
         "dispatch_followup" => {
-            let Some(id) = int(&args, "dispatch_id").and_then(as_i32) else {
+            let Some(id) = args.get("dispatch_id").and_then(|v| super::marked_id(v, 'd')) else {
                 return ToolOutcome::refused("`dispatch_id` is required");
             };
             let message = string(&args, "message").unwrap_or_default();
@@ -400,7 +411,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
         }
         "dispatch_answer" => engine.dispatch_answer_call(&args).await,
         "dispatch_wait" => {
-            let Some(id) = int(&args, "dispatch_id").and_then(as_i32) else {
+            let Some(id) = args.get("dispatch_id").and_then(|v| super::marked_id(v, 'd')) else {
                 return ToolOutcome::refused("`dispatch_id` is required");
             };
             // Not told: as long as one call waits. 0: a look, no wait.
@@ -529,7 +540,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                     None => None,
                 };
                 let mut line = format!(
-                    "#{} [{}] {} · {}",
+                    "i{} [{}] {} · {}",
                     i.id,
                     enum_str(&i.kind),
                     i.summary,
@@ -546,7 +557,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 }
                 if let Some(d) = &dispatch {
                     line.push_str(&format!(
-                        " · dispatch #{} {} ({})",
+                        " · dispatch d{} {} ({})",
                         d.id,
                         enum_str(&d.state),
                         enum_str(&d.mode)
@@ -580,18 +591,18 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             ToolOutcome::ok(text, json!({ "items": rows }))
         }
         "item_read" => {
-            let Some(id) = int(&args, "item_id").and_then(as_i32) else {
+            let Some(id) = args.get("item_id").and_then(|v| super::marked_id(v, 'i')) else {
                 return ToolOutcome::refused("`item_id` is required");
             };
             let Ok(Some(item)) = svc::get_item_of(&db.conn, bot, id).await else {
-                return ToolOutcome::refused(format!("item #{id} does not exist"));
+                return ToolOutcome::refused(format!("item i{id} does not exist"));
             };
             let dispatch = match item.dispatch_id {
                 Some(did) => svc::get_dispatch(&db.conn, did).await.ok().flatten(),
                 None => None,
             };
             let mut text = format!(
-                "#{} [{}] {}\nstatus: {}",
+                "i{} [{}] {}\nstatus: {}",
                 item.id,
                 enum_str(&item.kind),
                 item.summary,
@@ -622,7 +633,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             }
             let dispatch_json = dispatch.as_ref().map(|d| {
                 text.push_str(&format!(
-                    "\ndispatch #{}: {} · {}",
+                    "\ndispatch d{}: {} · {}",
                     d.id,
                     enum_str(&d.mode),
                     enum_str(&d.state),
@@ -687,10 +698,21 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             let on_done = string(&args, "on_done").map(|s| s.chars().take(2_000).collect::<String>());
             let (tz, mornings) = engine.owner_day().await;
             let now = super::clock::now();
-            match int(&args, "item_id").and_then(as_i32) {
+            let item_id = match given(&args, "item_id") {
+                None => None,
+                Some(v) => match super::marked_id(v, 'i') {
+                    Some(id) => Some(id),
+                    None => {
+                        return ToolOutcome::refused(
+                            "`item_id` is the matter's number (i7 is 7); leave it out to add a new one",
+                        )
+                    }
+                },
+            };
+            match item_id {
                 Some(id) => {
                     let Ok(Some(item)) = svc::get_item_of(&db.conn, bot, id).await else {
-                        return ToolOutcome::refused(format!("item #{id} does not exist"));
+                        return ToolOutcome::refused(format!("item i{id} does not exist"));
                     };
                     // A matter a mention brings up has no time; its words
                     // and how it comes up change here (6.8).
@@ -766,7 +788,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         .await;
                     match updated {
                         Ok(i) => {
-                            let mut text = format!("Updated #{}: {} · {}", i.id, i.summary, enum_str(&i.status));
+                            let mut text = format!("Updated i{}: {} · {}", i.id, i.summary, enum_str(&i.status));
                             if let Some(t) = again {
                                 text.push_str(&format!(
                                     " — done for this time; it comes up again {}",
@@ -827,7 +849,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                                 engine.emit(PersonalAgentChange::Item { id: i.id });
                                 ToolOutcome::ok(
                                     format!(
-                                        "Added #{}: {}{}",
+                                        "Added i{}: {}{}",
                                         i.id,
                                         i.summary,
                                         mention_answer(&i, now)
@@ -877,7 +899,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         Ok(i) => {
                             engine.emit(PersonalAgentChange::Item { id: i.id });
                             ToolOutcome::ok(
-                                format!("Added #{}: {}{}", i.id, i.summary, time_answer(&i, tz, now)),
+                                format!("Added i{}: {}{}", i.id, i.summary, time_answer(&i, tz, now)),
                                 item_answer(&i, tz, now),
                             )
                         }
@@ -1009,7 +1031,7 @@ fn has_time_args(args: &Value) -> bool {
 fn dispatched(d: &crate::db::entities::personal_agent_dispatch::Model, earlier: bool) -> ToolOutcome {
     let text = if earlier {
         format!(
-            "Already dispatched: the turn this delivery repeats made this same dispatch, #{} \
+            "Already dispatched: the turn this delivery repeats made this same dispatch, d{} \
              \"{}\" ({}, {}); nothing new was started.",
             d.id,
             d.title,
@@ -1018,7 +1040,7 @@ fn dispatched(d: &crate::db::entities::personal_agent_dispatch::Model, earlier: 
         )
     } else {
         format!(
-            "Dispatched #{} \"{}\" as a {}{}: a work session of yours does it on its own; its \
+            "Dispatched d{} \"{}\" as a {}{}: a work session of yours does it on its own; its \
              progress comes back to you as events, and the owner already sees a card for it.",
             d.id,
             d.title,

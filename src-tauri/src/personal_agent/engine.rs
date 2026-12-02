@@ -3314,7 +3314,7 @@ impl PersonalAgentEngine {
         let mut dispatched = Vec::new();
         for b in &batches {
             for d in svc::dispatches_of_batch(&self.db.conn, *b).await.unwrap_or_default() {
-                dispatched.push(format!("#{} \"{}\" ({:?}, {:?})", d.id, d.title, d.mode, d.state));
+                dispatched.push(format!("d{} \"{}\" ({:?}, {:?})", d.id, d.title, d.mode, d.state));
             }
         }
         Some(cards::interrupted_note(&dispatched))
@@ -6708,15 +6708,15 @@ fn owner_notes(
             let summary = a["summary"].as_str().unwrap_or_default().replace('<', "‹");
             notes.push(if linked.contains(&(id, row_id)) {
                 format!(
-                    "<codeg-answer matter=\"{id}\" linked=\"yes\">Question #{id}: {summary} \
-                     When your turn ends normally and #{id} still waits on you with this answer, \
-                     codeg closes it; if you or the owner change #{id} before then, it stays as \
+                    "<codeg-answer matter=\"i{id}\" linked=\"yes\">Question i{id}: {summary} \
+                     When your turn ends normally and i{id} still waits on you with this answer, \
+                     codeg closes it; if you or the owner change i{id} before then, it stays as \
                      it is when your turn ends.</codeg-answer>"
                 )
             } else {
                 format!(
-                    "<codeg-answer matter=\"{id}\" linked=\"no\">Question #{id}: {summary} \
-                     It changed after the owner answered: codeg leaves #{id} as it is when your \
+                    "<codeg-answer matter=\"i{id}\" linked=\"no\">Question i{id}: {summary} \
+                     It changed after the owner answered: codeg leaves i{id} as it is when your \
                      turn ends.</codeg-answer>"
                 )
             });

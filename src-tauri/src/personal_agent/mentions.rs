@@ -249,10 +249,10 @@ pub fn hits_in(data: Option<&Value>) -> Vec<Hit> {
 /// `bot`: whose reminder it is, what it says, how many times are left.
 pub fn delivery_note(hit: &Hit, bot: i32) -> String {
     let whose = if hit.bot_id == bot {
-        format!("the reminder you noted (matter #{})", hit.item_id)
+        format!("the reminder you noted (matter i{})", hit.item_id)
     } else {
         format!(
-            "a reminder {} noted for them ({}'s matter #{})",
+            "a reminder {} noted for them ({}'s matter i{})",
             hit.by, hit.by, hit.item_id
         )
     };
@@ -268,7 +268,7 @@ pub fn delivery_note(hit: &Hit, bot: i32) -> String {
     )
     .replace("</codeg-reminder>", "<\\/codeg-reminder>");
     format!(
-        "<codeg-reminder matter=\"{}\">{text}</codeg-reminder>",
+        "<codeg-reminder matter=\"i{}\">{text}</codeg-reminder>",
         hit.item_id
     )
 }
@@ -289,7 +289,7 @@ pub async fn change(
     for _ in 0..5 {
         if !matches!(seen.status, ItemStatus::Open | ItemStatus::Waiting) {
             return Err(format!(
-                "matter #{} is closed (it came up for the last time, or its days are over)",
+                "matter i{} is closed (it came up for the last time, or its days are over)",
                 seen.id
             ));
         }
@@ -310,10 +310,10 @@ pub async fn change(
         seen = svc::get_item(conn, seen.id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("matter #{} is gone", item.id))?;
+            .ok_or_else(|| format!("matter i{} is gone", item.id))?;
     }
     Err(format!(
-        "matter #{} kept changing while this was written: try again",
+        "matter i{} kept changing while this was written: try again",
         item.id
     ))
 }
@@ -545,10 +545,10 @@ mod tests {
             max_times: 3,
         };
         let own = delivery_note(&hit, 1);
-        assert!(own.contains("The owner mentioned \"发版\": the reminder you noted (matter #12) is: Update the Homebrew formula first"));
+        assert!(own.contains("The owner mentioned \"发版\": the reminder you noted (matter i12) is: Update the Homebrew formula first"));
         assert!(own.contains("1 of 3"));
         let other = delivery_note(&hit, 2);
-        assert!(other.contains("a reminder Ada noted for them (Ada's matter #12)"));
+        assert!(other.contains("a reminder Ada noted for them (Ada's matter i12)"));
         let last = delivery_note(
             &Hit {
                 times: 3,

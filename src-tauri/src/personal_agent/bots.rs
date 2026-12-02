@@ -917,7 +917,7 @@ impl PersonalAgentEngine {
             if !live.is_empty() {
                 let list = live
                     .iter()
-                    .map(|d| format!("#{} \"{}\"", d.id, d.title))
+                    .map(|d| format!("d{} \"{}\"", d.id, d.title))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let _ = svc::insert_event(
@@ -1907,7 +1907,7 @@ impl PersonalAgentEngine {
             }
         }
         let first = *ids.first()?;
-        let list = ids.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ");
+        let list = ids.iter().map(|i| format!("d{i}")).collect::<Vec<_>>().join(", ");
         Some(format!(
             "Your earlier work {list} in the same place failed and its matter is still open. If \
              this new work retries it, close that matter with item_update — and pass `replaces: \
@@ -1937,7 +1937,7 @@ impl PersonalAgentEngine {
             let state = super::dispatch::state_sentence(d.state);
             match (mode, d.mode) {
                 (DispatchMode::Session, DispatchMode::Session) => lines.push(format!(
-                    "#{} \"{}\" {state}, on this project's checkout (the same branch)",
+                    "d{} \"{}\" {state}, on this project's checkout (the same branch)",
                     d.id, d.title
                 )),
                 (DispatchMode::Task, DispatchMode::Task) => {
@@ -1954,10 +1954,10 @@ impl PersonalAgentEngine {
                         .unwrap_or_default();
                     lines.push(match branch {
                         Some(b) => format!(
-                            "#{}{task} \"{}\" {state}, in this project on branch {b}",
+                            "d{}{task} \"{}\" {state}, in this project on branch {b}",
                             d.id, d.title
                         ),
-                        None => format!("#{}{task} \"{}\" {state}, in this project", d.id, d.title),
+                        None => format!("d{}{task} \"{}\" {state}, in this project", d.id, d.title),
                     });
                 }
                 _ => {}

@@ -813,7 +813,7 @@ impl PersonalAgentEngine {
                 }),
                 _ => {
                     tracing::info!(
-                        "[personal_agent] dispatch #{}: a question of no open round, left alone",
+                        "[personal_agent] dispatch d{}: a question of no open round, left alone",
                         d.id
                     );
                     return;
@@ -915,11 +915,11 @@ impl PersonalAgentEngine {
         };
         let summary = match forward {
             None => format!(
-                "Dispatch #{} \"{}\": the executor {what}; you answer it for the owner.",
+                "Dispatch d{} \"{}\": the executor {what}; you answer it for the owner.",
                 d.id, d.title
             ),
             Some(why) => format!(
-                "Dispatch #{} \"{}\": the executor {what}; it went to the owner ({}). Nothing for you \
+                "Dispatch d{} \"{}\": the executor {what}; it went to the owner ({}). Nothing for you \
                  to answer.",
                 d.id,
                 d.title,
@@ -963,13 +963,13 @@ impl PersonalAgentEngine {
             Ok(Some((n, r, _))) => (n, r),
             Ok(None) => {
                 tracing::info!(
-                    "[personal_agent] dispatch #{}: its round is over (stopped, or followed up), no card",
+                    "[personal_agent] dispatch d{}: its round is over (stopped, or followed up), no card",
                     d.id
                 );
                 return;
             }
             Err(e) => {
-                tracing::warn!("[personal_agent] dispatch #{}'s question not recorded: {e}", d.id);
+                tracing::warn!("[personal_agent] dispatch d{}'s question not recorded: {e}", d.id);
                 return;
             }
         };
@@ -1322,9 +1322,9 @@ impl PersonalAgentEngine {
                     bot_id: bot,
                     kind: "answered",
                     what: super::reach::What::Plain {
+                        // The owner knows work by its title, not its dispatch.
                         text: super::reach::glimpse(&format!(
-                            "#{} {}: {}",
-                            now.dispatch_id,
+                            "{}: {}",
                             now.title,
                             now.answer_text.clone().unwrap_or_default()
                         )),
@@ -1710,7 +1710,7 @@ impl PersonalAgentEngine {
                     &format!("askfb:{}", card.ask_id),
                     None,
                     format!(
-                        "Dispatch #{} \"{}\": its plan was sent back, but codeg could not send the \
+                        "Dispatch d{} \"{}\": its plan was sent back, but codeg could not send the \
                          feedback to it ({why}). Follow up with it yourself if the work should go \
                          on: \"{}\"",
                         d.id,
@@ -1802,7 +1802,7 @@ impl PersonalAgentEngine {
             return format!("- {}", e.summary);
         };
         let head = format!(
-            "Dispatch #{} \"{}\" · {}",
+            "Dispatch d{} \"{}\" · {}",
             card.dispatch_id,
             card.title,
             card.mode.map(mode_label).unwrap_or("")
@@ -1893,7 +1893,7 @@ impl PersonalAgentEngine {
             }
         }
         format!(
-            "<codeg-ask id=\"{}\" dispatch=\"{}\">\n\
+            "<codeg-ask id=\"{}\" dispatch=\"d{}\">\n\
 This is a {} from the session of work you dispatched — the executor's, not the owner's words. \
 Answer it for the owner with `dispatch_answer` (ask_id {}), from what they asked for and what you \
 know of them, quoting what you base it on in `reason`; when you cannot settle it, forward it to \

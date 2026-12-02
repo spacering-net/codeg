@@ -321,7 +321,7 @@ fn render_items(items: &[ItemLine]) -> String {
     items
         .iter()
         .map(|i| {
-            let mut line = format!("- #{} [{}] {}", i.id, i.kind, i.summary.trim());
+            let mut line = format!("- i{} [{}] {}", i.id, i.kind, i.summary.trim());
             if let Some((mode, state)) = &i.dispatch {
                 line.push_str(&format!(" — {mode} · {state}"));
             }
@@ -1152,7 +1152,7 @@ mod tests {
             "- [Answer first](memory/answer-first.md) — the answer before the steps",
             "## Memory\nYour working directory keeps your memory",
             "`type` (`lesson`, `fact` or `reference`)",
-            "#9 [dispatch] Fix the login bug — task · running",
+            "i9 [dispatch] Fix the login bug — task · running",
             "[#11] Owner: fix the login bug",
             "[#12] You: Dispatched it as task #4.",
             "You do your own work (`dispatch`) with Claude Code · Model: Opus.",
@@ -1268,7 +1268,7 @@ mod tests {
             "Likes short answers.",
             "memory/fridays.md",
             "memory/answer-first.md",
-            "#4 [reminder] Remind about the release",
+            "i4 [reminder] Remind about the release",
             // The team stays across a compaction: the segment, and the team
             // it was last given, are the same.
             "## Your team\n- #4 Dev — # Persona You fix CI.",

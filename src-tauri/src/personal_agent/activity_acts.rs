@@ -232,7 +232,7 @@ impl PersonalAgentEngine {
         data["handed_at"] = json!(Utc::now());
         let text = super::rules::hand_text(
             "failed",
-            &json!({ "dispatch_id": d.id, "title": d.title }),
+            &json!({ "dispatch_id": d.id, "task_id": d.work_task_id, "title": d.title }),
         );
         self.queue_owner_hand_over(text, card.id, data, svc::CardGuard::Once("handed_at"))
             .await?;
@@ -392,7 +392,7 @@ impl PersonalAgentEngine {
             .await
             .map_err(|e| e.to_string())?
             .filter(|i| i.kind == crate::db::entities::personal_agent_item::ItemKind::Message)
-            .ok_or_else(|| Refusal::new(keys::GONE, format!("no matter #{item_id} waiting on a message")))?;
+            .ok_or_else(|| Refusal::new(keys::GONE, format!("no matter i{item_id} waiting on a message")))?;
         let id = super::today::message_source(&self.db, &item)
             .await
             .sent

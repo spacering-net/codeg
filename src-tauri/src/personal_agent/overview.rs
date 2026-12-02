@@ -143,7 +143,7 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
         "commit" => with("committing"),
         "dispatch" => with("handing work to"),
         "followup" => match step.dispatch_id {
-            Some(id) => format!("following up #{id}"),
+            Some(id) => format!("following up d{id}"),
             None => "following up handed-out work".into(),
         },
         "message" => with("writing to"),
@@ -165,7 +165,7 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
 fn activity_phrase(a: &Activity) -> String {
     let step = step_phrase(&a.step);
     match &a.work {
-        Some(w) => format!("#{} {}: {step}", w.dispatch_id, w.title),
+        Some(w) => format!("d{} {}: {step}", w.dispatch_id, w.title),
         None => step,
     }
 }
@@ -343,14 +343,14 @@ impl Provenance {
         }
     }
 
-    /// "handed out by Ada as #234".
+    /// "handed out by Ada as d234".
     fn by(&self, dispatch_id: Option<i32>) -> Option<String> {
         let d = self.by_id.get(&dispatch_id?)?;
         let who = d
             .bot_id
             .and_then(|b| self.names.get(&b).cloned())
             .unwrap_or_else(|| "an assistant".into());
-        Some(format!("handed out by {who} as #{}", d.id))
+        Some(format!("handed out by {who} as d{}", d.id))
     }
 
     fn of_conversation(&self, conversation_id: Option<i32>) -> Option<String> {
@@ -656,7 +656,7 @@ impl PersonalAgentEngine {
                     .iter()
                     .map(|w| {
                         format!(
-                            "#{} {} ({})",
+                            "d{} {} ({})",
                             w.dispatch_id,
                             quoted(&w.title),
                             w.ladder.phrase()
@@ -806,7 +806,7 @@ impl PersonalAgentEngine {
                 .take(super::today::FAILED_LISTED)
             {
                 needs_text.push(format!(
-                    "{}: dispatch #{} {} failed {} ago",
+                    "{}: dispatch d{} {} failed {} ago",
                     display_name(row),
                     d.id,
                     quoted(&d.title),
@@ -1280,13 +1280,13 @@ impl PersonalAgentEngine {
     /// whole, and the checks' summaries and links.
     pub(super) async fn pr_status_call(&self, args: &Value) -> ToolOutcome {
         let db = &self.db;
-        let task = if let Some(id) = int_arg(args, "dispatch_id") {
-            let Ok(d) = i32::try_from(id) else {
+        let task = if let Some(v) = args.get("dispatch_id").filter(|v| !v.is_null()) {
+            let Some(id) = super::marked_id(v, 'd') else {
                 return ToolOutcome::refused("no such dispatch");
             };
-            let d = match svc::get_dispatch(&db.conn, d).await.or_failed() {
+            let d = match svc::get_dispatch(&db.conn, id).await.or_failed() {
                 Some(d) => d,
-                None => return ToolOutcome::refused(format!("no dispatch #{id}")),
+                None => return ToolOutcome::refused(format!("no dispatch d{id}")),
             };
             match d.work_task_id {
                 Some(t) => crate::db::service::work_task_service::get_model(&db.conn, t)
@@ -1294,7 +1294,7 @@ impl PersonalAgentEngine {
                     .ok(),
                 None => {
                     return ToolOutcome::refused(format!(
-                        "dispatch #{id} is not a board task: it has no PR"
+                        "dispatch d{id} is not a board task: it has no PR"
                     ))
                 }
             }
@@ -1351,7 +1351,7 @@ impl PersonalAgentEngine {
                 },
                 Err(e) => return ToolOutcome::refused(e),
             }
-        } else if int_arg(args, "dispatch_id").is_some() || int_arg(args, "task_id").is_some() {
+        } else if args.get("dispatch_id").is_some_and(|v| !v.is_null()) || int_arg(args, "task_id").is_some() {
             return ToolOutcome::refused("no such board task");
         } else {
             return ToolOutcome::refused(
