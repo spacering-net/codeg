@@ -32,6 +32,7 @@ use crate::acp::manager::ConnectionManager;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionAnswer;
 use crate::acp::session_state::TurnStatusWriter;
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{
     AcpEvent, ConnectionStatus, EventEnvelope, PermissionAnswerOrigin, PermissionOptionInfo,
     PromptInputBlock, SessionConfigKindInfo, SessionConfigOptionInfo,
@@ -1650,7 +1651,11 @@ impl CliRunService {
         env: &EventEnvelope,
     ) -> Option<TurnEnd> {
         match &env.payload {
-            AcpEvent::TurnComplete { stop_reason, .. } => {
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::Prompt,
+                stop_reason,
+                ..
+            } => {
                 self.settle_turn(run, stop_reason).await;
                 return Some(TurnEnd {
                     seq: env.seq,
@@ -3503,6 +3508,7 @@ mod tests {
 
     fn turn_complete(stop_reason: &str) -> AcpEvent {
         AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "s1".into(),
             stop_reason: stop_reason.into(),
             agent_type: "claude_code".into(),
