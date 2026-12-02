@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { createPortal } from "react-dom"
+import { isAuxPanelElement } from "@/lib/menu-close-shortcut"
 import type { ReactNode } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -89,6 +91,16 @@ vi.mock("./aux-panel-forge-tab", () => ({
   ),
 }))
 
+vi.mock("@/components/conversations/aux-panel-ask-tab", () => ({
+  AuxPanelAskTab: () => (
+    <>
+      <textarea aria-label="Question draft" defaultValue="" />
+      {createPortal(<input aria-label="Portal selector" />, document.body)}
+    </>
+  ),
+  useAskPanelIndicator: () => "present",
+}))
+
 const scene = vi.hoisted(() => ({
   isOpen: true,
   initialTab: "session_details" as AuxPanelTab,
@@ -149,6 +161,7 @@ const KEY = "workspace:right-sidebar-tab-order"
 /** The rail in the built-in order, by name. */
 const BUILT_IN = [
   "Session Details",
+  "Questions",
   "Files",
   "Changes",
   "Commits",
@@ -167,6 +180,7 @@ const REVERSED: AuxPanelTab[] = [
   "git_log",
   "changes",
   "file_tree",
+  "ask",
   "session_details",
 ]
 const REVERSED_NAMES = [...BUILT_IN].reverse()
@@ -256,10 +270,42 @@ describe("AuxPanel", () => {
     motion.dragEnd.clear()
   })
 
-  it("renders nothing while closed", () => {
+  it("unmounts the ordinary tab bodies while closed", () => {
     scene.isOpen = false
     const { container } = renderPanel()
-    expect(container).toBeEmptyDOMElement()
+    expect(container.querySelector("[data-aux-panel]")).toHaveAttribute("inert")
+    expect(screen.queryByTestId("body-session_details")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("body-file_tree")).not.toBeInTheDocument()
+  })
+
+  it("keeps the question draft on tab switches and collapse, but unmounts other bodies", async () => {
+    const user = userEvent.setup()
+    renderPanel()
+    await user.click(screen.getByRole("tab", { name: "Questions" }))
+    const input = screen.getByRole("textbox", { name: "Question draft" })
+    await user.type(input, "keep this")
+    expect(input.closest(".select-text")).not.toBeNull()
+    await user.click(screen.getByRole("tab", { name: "Files" }))
+    expect(input.closest("[inert]")).not.toBeNull()
+    await user.click(screen.getByRole("tab", { name: "Files" }))
+    expect(input).toBeInTheDocument()
+    expect(input).toHaveValue("keep this")
+    expect(screen.queryByTestId("body-file_tree")).not.toBeInTheDocument()
+  })
+
+  it("keeps questions available in chat mode on the mobile horizontal rail", () => {
+    scene.mobile = true
+    scene.chatMode = true
+    scene.initialTab = "ask"
+    renderPanel()
+    expect(screen.getByRole("tab", { name: "Questions" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+    expect(screen.getByRole("tablist")).toHaveAttribute(
+      "aria-orientation",
+      "horizontal"
+    )
   })
 
   it("lists every tab on the vertical rail, in the built-in order by default", () => {
@@ -318,7 +364,9 @@ describe("AuxPanel", () => {
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Files")
 
     await user.click(screen.getByRole("tab", { name: "Files" }))
-    expect(container).toBeEmptyDOMElement()
+    expect(container.querySelector("[data-aux-panel]")).toHaveAttribute("inert")
+    expect(screen.queryByTestId("body-session_details")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("body-file_tree")).not.toBeInTheDocument()
   })
 
   it("keeps the panel when a press on the tab showing turns into a drag", async () => {
@@ -365,6 +413,7 @@ describe("AuxPanel", () => {
         "tasks",
         "file_tree",
         "session_details",
+        "ask",
         "issues",
         "git_log",
         "changes",
@@ -376,6 +425,7 @@ describe("AuxPanel", () => {
       "To-dos",
       "Files",
       "Session Details",
+      "Questions",
       "Issues",
       "Commits",
       "Changes",
@@ -399,6 +449,7 @@ describe("AuxPanel", () => {
       "Changes",
       "Files",
       "Session Details",
+      "Questions",
     ])
   })
 
@@ -407,6 +458,7 @@ describe("AuxPanel", () => {
     const dragged = [
       "changes",
       "session_details",
+      "ask",
       "file_tree",
       "git_log",
       "automations",
@@ -417,6 +469,7 @@ describe("AuxPanel", () => {
     const draggedNames = [
       "Changes",
       "Session Details",
+      "Questions",
       "Files",
       "Commits",
       "Automations",
@@ -467,6 +520,7 @@ describe("AuxPanel", () => {
     fireEvent.keyDown(changes, { key: "ArrowUp", altKey: true })
     expect(railTabs()).toEqual([
       "Session Details",
+      "Questions",
       "Changes",
       "Files",
       "Commits",
@@ -477,6 +531,7 @@ describe("AuxPanel", () => {
     ])
     expect(storedOrder()).toEqual([
       "session_details",
+      "ask",
       "changes",
       "file_tree",
       "git_log",
@@ -487,6 +542,10 @@ describe("AuxPanel", () => {
     ])
     expect(screen.getByRole("tab", { name: "Changes" })).toHaveFocus()
 
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Changes" }), {
+      key: "ArrowUp",
+      altKey: true,
+    })
     fireEvent.keyDown(screen.getByRole("tab", { name: "Changes" }), {
       key: "ArrowUp",
       altKey: true,
@@ -503,7 +562,7 @@ describe("AuxPanel", () => {
     expect(localStorage.getItem(KEY)).toBe(before)
 
     // Back down to where it started: the stored value goes with it.
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       fireEvent.keyDown(screen.getByRole("tab", { name: "Changes" }), {
         key: "ArrowDown",
         altKey: true,
@@ -524,7 +583,7 @@ describe("AuxPanel", () => {
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
-  it("hides the rail but keeps the title when only Session Details applies", () => {
+  it("keeps the chat rail with Session Details and Questions", () => {
     localStorage.setItem(
       KEY,
       JSON.stringify(["git_log", "changes", "file_tree", "session_details"])
@@ -538,8 +597,8 @@ describe("AuxPanel", () => {
     )
     // display:none drops the lone trigger out of the tab order, while it stays
     // in the DOM for the panel's aria-labelledby.
-    expect(rail()).toHaveClass("hidden")
-    expect(railTabs()).toEqual(["Session Details"])
+    expect(rail()).not.toHaveClass("hidden")
+    expect(railTabs()).toEqual(["Session Details", "Questions"])
     expect(
       screen.getByRole("tabpanel", { name: "Session Details" })
     ).toBeInTheDocument()
@@ -574,7 +633,9 @@ describe("AuxPanel", () => {
     expect(container).not.toBeEmptyDOMElement()
 
     await user.click(screen.getByRole("tab", { name: "Changes" }))
-    expect(container).toBeEmptyDOMElement()
+    expect(container.querySelector("[data-aux-panel]")).toHaveAttribute("inert")
+    expect(screen.queryByTestId("body-session_details")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("body-file_tree")).not.toBeInTheDocument()
   })
 
   it("opens a work tab from the rail, mounting its body on first view", () => {
@@ -651,4 +712,14 @@ describe("AuxPanel", () => {
       screen.getByRole("tabpanel", { name: "Session Details" })
     ).toHaveAttribute("data-state", "active")
   })
+})
+
+it("recognizes focused aux-owned portal controls for close-shortcut routing", () => {
+  scene.initialTab = "ask"
+  renderPanel()
+  const input = screen.getByRole("textbox", { name: "Portal selector" })
+  act(() => input.focus())
+  expect(isAuxPanelElement(input)).toBe(true)
+  act(() => input.blur())
+  expect(isAuxPanelElement(input)).toBe(false)
 })

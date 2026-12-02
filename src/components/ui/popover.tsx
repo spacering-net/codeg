@@ -1,5 +1,6 @@
 "use client"
 
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
@@ -98,6 +99,8 @@ function PopoverContent({
   // a long list actually scrolls it; inside a Drawer it is the drawer's popup.
   // `null` elsewhere = portal to the body.
   const container = useOverlayPortalContainer()
+  const hostHidden = useOverlayHostHidden()
+  if (hostHidden) return null
   return (
     <PopoverPrimitive.Portal container={container ?? undefined}>
       <PopoverPrimitive.Content

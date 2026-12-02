@@ -2506,7 +2506,14 @@
       "convertFailed": "No se pudo convertir la conversación",
       "drawerTitle": "Conversación de pregunta",
       "drawerDescription": "Una conversación aparte abierta desde una selección de esta conversación",
-      "pendingFirstMessage": "Tu pregunta espera a que el agente esté listo. Vuelve a hacerlo para descartarla."
+      "pendingFirstMessage": "Tu pregunta espera a que el agente esté listo. Vuelve a hacerlo para descartarla.",
+      "switchQuestion": "Cambiar de pregunta",
+      "newQuestion": "Nueva pregunta",
+      "openInTab": "Abrir en una pestaña del espacio de trabajo",
+      "collapse": "Contraer panel",
+      "emptyPanel": "Elige una pregunta o inicia una nueva.",
+      "persistParentFirst": "Envía un mensaje en la conversación principal para crear una pregunta vinculada.",
+      "recall": "Preguntas ({count})"
     },
     "checkConversations": {
       "title": "Conversaciones de comprobación",
@@ -2689,7 +2696,8 @@
       "tabs": {
         "files": "Archivos",
         "changes": "Cambios",
-        "commits": "Confirmaciones"
+        "commits": "Confirmaciones",
+        "ask": "Preguntas"
       },
       "noFolderTitle": "No hay carpeta abierta",
       "noFolderHint": "Abre una carpeta para ver su contenido aquí",

@@ -12,6 +12,7 @@ import { XIcon } from "lucide-react"
 import { acquireNativeSurfaceOcclusion } from "@/lib/browser/native-surface-occlusion"
 
 type DrawerContextProps = {
+  open?: boolean
   hasSnapPoints: boolean
   modal: DrawerPrimitive.Root.Props["modal"]
   showSwipeHandle: boolean
@@ -253,13 +254,21 @@ function Drawer({
   const { attachPopup, suspendLease } = useDrawerLease()
   const contextValue = React.useMemo(
     () => ({
+      open: props.open,
       hasSnapPoints,
       modal,
       showSwipeHandle,
       swipeDirection,
       attachPopup,
     }),
-    [hasSnapPoints, modal, showSwipeHandle, swipeDirection, attachPopup]
+    [
+      props.open,
+      hasSnapPoints,
+      modal,
+      showSwipeHandle,
+      swipeDirection,
+      attachPopup,
+    ]
   )
 
   useEscapeShieldProbe()
@@ -347,9 +356,12 @@ function DrawerContent({
   closeButtonClassName,
   showCloseButton = true,
   nativeSurfaceHost = false,
+  keepMounted = false,
   ref,
   ...props
 }: DrawerPrimitive.Popup.Props & {
+  /** For controlled drawers retaining a live surface after collapse. */
+  keepMounted?: boolean
   closeButtonClassName?: string
   showCloseButton?: boolean
   /** This drawer CONTAINS a built-in browser surface (the transcript's
@@ -357,15 +369,22 @@ function DrawerContent({
    *  drawers it is stacked on give theirs up while it is open. */
   nativeSurfaceHost?: boolean
 }) {
-  const { hasSnapPoints, modal, showSwipeHandle, swipeDirection, attachPopup } =
-    useDrawer()
+  const {
+    open,
+    hasSnapPoints,
+    modal,
+    showSwipeHandle,
+    swipeDirection,
+    attachPopup,
+  } = useDrawer()
   const swipeAxis =
     swipeDirection === "down" || swipeDirection === "up" ? "y" : "x"
   // The host surface this drawer was opened from is hidden-but-mounted (the
   // workbench does that to the conversation surface when a full-page route
   // takes over). We portal to the body, so nothing the host did to its own
   // subtree reaches us — see `overlay-host-hidden.tsx`.
-  const hostHidden = useOverlayHostHidden()
+  const overlayHostHidden = useOverlayHostHidden()
+  const hostHidden = overlayHostHidden || (keepMounted && !open)
   const [popup, setPopup] = React.useState<HTMLDivElement | null>(null)
   // Own cleanup, not a bare `ref(node)` passthrough: React 19 runs a callback
   // ref's returned cleanup INSTEAD of re-invoking it with `null`, so handing the
@@ -376,18 +395,19 @@ function DrawerContent({
       setPopup(node)
       const detach = attachRef(ref, node)
       // The drawer's occlusion lease follows the popup's DOM.
-      const detachLease = node ? attachPopup(nativeSurfaceHost) : undefined
+      const detachLease =
+        node && !hostHidden ? attachPopup(nativeSurfaceHost) : undefined
       return () => {
         detachLease?.()
         setPopup(null)
         detach()
       }
     },
-    [ref, nativeSurfaceHost, attachPopup]
+    [ref, nativeSurfaceHost, attachPopup, hostHidden]
   )
 
   return (
-    <DrawerPortal data-slot="drawer-portal">
+    <DrawerPortal data-slot="drawer-portal" keepMounted={keepMounted}>
       {modal === true && (
         <DrawerOverlay
           data-snap-points={hasSnapPoints ? "" : undefined}

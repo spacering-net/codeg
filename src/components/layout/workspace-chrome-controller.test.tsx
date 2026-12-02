@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
 }))
 
 const spies = vi.hoisted(() => ({
+  setAuxOpen: vi.fn(),
   closeTab: vi.fn(),
   closeFileTab: vi.fn(),
   switchTab: vi.fn(),
@@ -49,7 +50,7 @@ vi.mock("@/contexts/sidebar-context", () => ({
   useSidebarContext: () => ({ toggle: vi.fn() }),
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
-  useAuxPanelContext: () => ({ toggle: vi.fn() }),
+  useAuxPanelContext: () => ({ toggle: vi.fn(), setOpen: spies.setAuxOpen }),
 }))
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ toggle: vi.fn() }),
@@ -369,4 +370,18 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
     expect(spies.closeFileTab).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
   })
+})
+
+it("collapses the auxiliary editor on keyboard and native menu close without closing a main tab", async () => {
+  mount('<aside data-aux-panel><input id="ask-input" /></aside>')
+  const press = await renderController()
+  const input = document.getElementById("ask-input")!
+  input.focus()
+  fireEvent.keyDown(input, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.setAuxOpen).toHaveBeenCalledWith(false)
+  expect(spies.closeTab).not.toHaveBeenCalled()
+  vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  press({ window: "main", surfaceTabId: null })
+  expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+  expect(spies.closeTab).not.toHaveBeenCalled()
 })

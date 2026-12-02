@@ -54,7 +54,8 @@ export function closeShortcutOrigin(
   // nested browsing contexts, and `activeElement` is then the iframe.
   if (!doc.hasFocus()) return { kind: "window" }
   const active = doc.activeElement
-  return active instanceof HTMLIFrameElement
+  return active &&
+    (active instanceof HTMLIFrameElement || isAuxPanelElement(active))
     ? { kind: "element", element: active }
     : { kind: "page" }
 }
@@ -109,4 +110,9 @@ export function tabShortcutTarget(
       (mode === "fusion" && target === "conversation"),
     files: mode === "fusion" && target === "files",
   }
+}
+
+/** Auxiliary editors own close; never route it to the main conversation. */
+export function isAuxPanelElement(element: Element | null): boolean {
+  return element?.closest("[data-aux-panel], [data-aux-panel-focus]") != null
 }

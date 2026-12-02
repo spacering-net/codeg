@@ -1,3 +1,4 @@
+vi.mock("./ask-recall-button", () => ({ AskRecallButton: () => null }))
 import { type ComponentProps, type ReactElement } from "react"
 import { render, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"

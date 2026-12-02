@@ -441,3 +441,50 @@ describe("a send the running turn turns away", () => {
     expect(notify).not.toHaveBeenCalled()
   })
 })
+
+it("hands a queued first send to creating ownership before consuming it, through prompt admission", async () => {
+  lifecycle.conn = {
+    ...connection("codex", "connected"),
+    connectedWorkingDir: "/tmp/proj",
+  }
+  registry.agents = [agent("codex", "2.0.0")]
+  resetConversationRuntimeStore()
+  const events: string[] = []
+  let finishCreate!: (value: {
+    conversationId: number
+    folderId: number
+  }) => void
+  let finishSend!: () => void
+  const created = new Promise<{ conversationId: number; folderId: number }>(
+    (resolve) => {
+      finishCreate = resolve
+    }
+  )
+  const sent = new Promise<void>((resolve) => {
+    finishSend = resolve
+  })
+  lifecycle.handleSend.mockReturnValue(sent)
+  render(
+    <CanvasConversationSurface
+      contextKey="queued-ask"
+      conversationId={null}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+      initialSend={{ draft, modeId: null }}
+      createDraftConversation={() => created}
+      onCreatingChange={(value) => events.push(`creating:${value}`)}
+      onInitialSendConsumed={() => events.push("consumed")}
+      isActive={false}
+      connectInBackground
+    />
+  )
+  expect(events).toEqual(["creating:true", "consumed"])
+  await act(async () => {
+    finishCreate({ conversationId: 42, folderId: 7 })
+  })
+  expect(events).toEqual(["creating:true", "consumed"])
+  await act(async () => {
+    finishSend()
+  })
+  expect(events).toEqual(["creating:true", "consumed", "creating:false"])
+})

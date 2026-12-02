@@ -1,5 +1,6 @@
 "use client"
 
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import * as React from "react"
 import { Select as SelectPrimitive } from "radix-ui"
 
@@ -64,6 +65,8 @@ function SelectContent({
   align = "center",
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+  const hostHidden = useOverlayHostHidden()
+  if (hostHidden) return null
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content

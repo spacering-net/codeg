@@ -70,6 +70,7 @@ interface AuxPanelTabRailProps {
    * order, while the trigger stays in the DOM so the panel's
    * `aria-labelledby` still resolves to a name.
    */
+  indicators?: Partial<Record<AuxPanelTab, "present" | "running">>
   visible: boolean
   icons: Record<AuxPanelTab, LucideIcon>
   labelOf: (tab: AuxPanelTab) => string
@@ -95,6 +96,7 @@ interface AuxPanelTabRailProps {
 export function AuxPanelTabRail({
   tabs,
   visible,
+  indicators,
   icons,
   labelOf,
   activeTab,
@@ -174,6 +176,7 @@ export function AuxPanelTabRail({
               tab={tab}
               label={labelOf(tab)}
               Icon={icons[tab]}
+              indicator={indicators?.[tab]}
               isFirst={tab === shown[0]}
               isLast={tab === shown[shown.length - 1]}
               selected={tab === activeTab}
@@ -210,6 +213,7 @@ export function AuxPanelTabRail({
 interface AuxTabRailItemProps {
   tab: AuxPanelTab
   label: string
+  indicator?: "present" | "running"
   Icon: LucideIcon
   isFirst: boolean
   isLast: boolean
@@ -224,6 +228,7 @@ function AuxTabRailItem({
   tab,
   label,
   Icon,
+  indicator,
   isFirst,
   isLast,
   selected,
@@ -306,7 +311,18 @@ function AuxTabRailItem({
         {...reselect.triggerProps}
         className={AUX_RAIL_TRIGGER_CLASS}
       >
-        <Icon className="size-4" />
+        <span className="relative">
+          <Icon className="size-4" />
+          {indicator && (
+            <span
+              data-ask-indicator={indicator}
+              className={cn(
+                "absolute -right-1 -top-1 size-1.5 rounded-full bg-primary",
+                indicator === "running" && "motion-safe:animate-pulse"
+              )}
+            />
+          )}
+        </span>
       </TabsPrimitive.Trigger>
     </Reorder.Item>
   )

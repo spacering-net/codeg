@@ -748,6 +748,7 @@ function MobileFolderWorkspaceShell({
         disablePointerDismissal={false}
       >
         <DrawerContent
+          keepMounted
           showCloseButton={false}
           className="w-[85%] max-w-[22.5rem] p-0"
         >

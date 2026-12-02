@@ -7,16 +7,16 @@ import {
 } from "@/lib/selector-prefs-storage"
 import { randomUUID } from "@/lib/utils"
 
-/** What the ask drawer shows. */
+/** A retained linked conversation in the auxiliary panel. */
 export interface AskConversationDrawerTarget {
-  /** ACP connection key of the drawer's surface — stable for as long as this
-   *  target is open, and the drawer's remount key. */
+  /** ACP connection key of the panel's surface — stable for as long as this
+   *  target is open, and the panel's remount key. */
   contextKey: string
   /** An ask conversation, or a check of a message (the personal agent's "is
    *  this right?"): which of its main conversation's lists it is on. A new
    *  one is always an ask. */
   kind: LinkedConversationKind
-  /** The main conversation the ask belongs to (its list is where the drawer's
+  /** The main conversation the ask belongs to (its list is where the panel's
    *  header looks the ask's title up). */
   parentConversationId: number
   /** The ask conversation, or `null` until a new ask's first send creates it. */
@@ -28,154 +28,190 @@ export interface AskConversationDrawerTarget {
   folderId: number
   /** Fallback cwd while the folder list doesn't know `folderId` yet. */
   workingDir: string | null
-  /** A new ask's first message, sent as soon as the drawer's agent is ready. */
+  /** A new ask's first message, sent as soon as the panel's agent is ready. */
   initialSend: { draft: PromptDraft; modeId: string | null } | null
 }
 
+export type AskTabTarget = AskConversationDrawerTarget
+
+type ExistingArgs = Omit<AskTabTarget, "contextKey" | "initialSend">
+type NewArgs = Omit<ExistingArgs, "conversationId" | "kind"> & {
+  initialSend?: AskTabTarget["initialSend"]
+  configValues?: Record<string, string> | null
+}
+
 interface AskConversationDrawerState {
-  target: AskConversationDrawerTarget | null
-  /**
-   * A close or replace was just refused because the open ask's first message
-   * hadn't gone out yet (see {@link holdsUnsentMessage}). The next attempt
-   * goes through.
-   */
+  target: AskTabTarget | null
+  activeByParent: Record<number, AskTabTarget>
+  targets: Record<string, AskTabTarget>
+  parentId: number | null
+  revealRequest: number
+  collapseRequest: number
   discardArmed: boolean
-  /** Connection key of the surface whose first send is creating its row and
-   *  sending — until that settles, the message has not reached the agent. */
   creatingKey: string | null
-  /** Open an existing ask (or check) conversation. Re-opening the one already
-   *  on show keeps its surface (and connection key) as it is. `false` when
-   *  refused. */
-  openExisting: (args: {
-    kind: LinkedConversationKind
-    parentConversationId: number
-    conversationId: number
-    agentType: AgentType
-    folderId: number
-    workingDir: string | null
-  }) => boolean
-  /** Open a new ask that sends `initialSend` once connected. `false` when
-   *  refused. `configValues` are the config options the ask's composer
-   *  showed: its connection starts from them (`setConnectSelection`) rather
-   *  than from the agent's saved new-conversation default alone. */
-  openNew: (args: {
-    parentConversationId: number
-    agentType: AgentType
-    folderId: number
-    workingDir: string | null
-    initialSend: { draft: PromptDraft; modeId: string | null }
-    configValues?: Record<string, string> | null
-  }) => boolean
-  /** The open draft's first send created its row, filed under
-   *  `parentConversationId`. Ignored for any other key. */
-  setCreated: (
-    contextKey: string,
-    conversationId: number,
-    parentConversationId: number
-  ) => void
-  /** The open target's first message has been handed to the surface. */
-  consumeInitialSend: (contextKey: string) => void
-  /** The surface under `contextKey` started / finished its first send. */
-  setCreating: (contextKey: string, creating: boolean) => void
-  /** `false` when refused. */
+  creatingKeys: Record<string, boolean>
+  openExisting: (args: ExistingArgs) => boolean
+  openNew: (args: NewArgs) => boolean
+  followParent: (parentId: number | null) => void
+  removeConversation: (conversationId: number) => void
+  setCreated: (key: string, id: number, parentId: number) => void
+  consumeInitialSend: (key: string) => void
+  setCreating: (key: string, creating: boolean) => void
   close: () => boolean
 }
 
-/**
- * Whether taking the drawer's current target away now would throw away a
- * question: a new ask whose first message is still waiting for its agent, or
- * is being created and sent. Its only copy lives in the drawer — the bubble
- * that composed it is gone, and unmounting the surface mid-send drops the
- * connection the send is waiting on — so the first close or replace is
- * refused (the caller says why) and only a second one discards it.
- */
-function holdsUnsentMessage(state: AskConversationDrawerState): boolean {
-  const target = state.target
-  if (!target) return false
-  return target.initialSend != null || state.creatingKey === target.contextKey
-}
-
+// Kept under the old export name so selection/check entry points keep one API.
+// Visibility belongs to AuxPanel; replacing an unsent target is the only
+// operation that needs a second deliberate attempt.
 export const useAskConversationDrawerStore =
   create<AskConversationDrawerState>()((set, get) => {
-    /** Refuse the first attempt to drop an unsent message; let the next one
-     *  through. Returns whether the caller may proceed. */
-    const mayLeave = (): boolean => {
-      const state = get()
-      if (!holdsUnsentMessage(state) || state.discardArmed) return true
+    const publish = (target: AskTabTarget) =>
+      set((s) => {
+        const targets = { ...s.targets }
+        const previous = s.activeByParent[target.parentConversationId]
+        if (
+          previous &&
+          previous.contextKey !== target.contextKey &&
+          previous.initialSend &&
+          s.discardArmed
+        ) {
+          // A second replacement deliberately discards the queued message.
+          // Sends already admitted remain mounted until idle.
+          delete targets[previous.contextKey]
+          clearConnectSelection(previous.contextKey)
+        }
+        return {
+          target,
+          parentId: target.parentConversationId,
+          activeByParent: {
+            ...s.activeByParent,
+            [target.parentConversationId]: target,
+          },
+          targets: { ...targets, [target.contextKey]: target },
+          discardArmed: false,
+          revealRequest: s.revealRequest + 1,
+        }
+      })
+    const mayReplace = (parentId: number) => {
+      const s = get()
+      const old = s.activeByParent[parentId]
+      if (
+        !old ||
+        (!old.initialSend && !s.creatingKeys[old.contextKey]) ||
+        s.discardArmed
+      )
+        return true
       set({ discardArmed: true })
       return false
     }
-    /** The target on show is going away: its surface unmounts with it, so the
-     *  one-off selection its connection started from has nobody left to read
-     *  it. */
-    const release = () => {
-      const current = get().target
-      if (current) clearConnectSelection(current.contextKey)
-    }
+    const update = (key: string, patch: Partial<AskTabTarget>) =>
+      set((s) => {
+        const old = s.targets[key]
+        if (!old) return s
+        const target = { ...old, ...patch }
+        const activeByParent = { ...s.activeByParent }
+        // Keep source-tab aliases when the backend normalizes an ask of an
+        // ask to its root parent. Background callbacks update every alias.
+        for (const [parent, remembered] of Object.entries(activeByParent)) {
+          if (remembered.contextKey === key)
+            activeByParent[Number(parent)] = target
+        }
+        if (!activeByParent[target.parentConversationId]) {
+          activeByParent[target.parentConversationId] = target
+        }
+        return {
+          targets: { ...s.targets, [key]: target },
+          activeByParent,
+          target: s.target?.contextKey === key ? target : s.target,
+        }
+      })
     return {
       target: null,
+      activeByParent: {},
+      targets: {},
+      parentId: null,
+      revealRequest: 0,
+      collapseRequest: 0,
       discardArmed: false,
       creatingKey: null,
-      openExisting: (args) => {
-        const current = get().target
-        if (current?.conversationId === args.conversationId) return true
-        if (!mayLeave()) return false
-        release()
-        set({
+      creatingKeys: {},
+      followParent: (parentId) =>
+        set((s) => ({
+          parentId,
+          target:
+            parentId == null ? null : (s.activeByParent[parentId] ?? null),
           discardArmed: false,
-          target: {
+        })),
+      openExisting: (args) => {
+        const s = get()
+        const existing = Object.values(s.targets).find(
+          (t) => t.conversationId === args.conversationId
+        )
+        if (
+          s.activeByParent[args.parentConversationId]?.contextKey !==
+            existing?.contextKey &&
+          !mayReplace(args.parentConversationId)
+        )
+          return false
+        publish(
+          existing ?? {
             ...args,
-            // One key per conversation: re-opening it later re-attaches to
-            // the connection the previous visit left behind, if it is still
-            // up.
             contextKey: `ask-drawer-${args.conversationId}`,
             initialSend: null,
-          },
-        })
+          }
+        )
         return true
       },
-      openNew: ({ configValues, ...args }) => {
-        if (!mayLeave()) return false
-        release()
+      openNew: ({ configValues, initialSend = null, ...args }) => {
+        if (!mayReplace(args.parentConversationId)) return false
         const contextKey = `ask-drawer-new-${randomUUID()}`
-        // Registered before the target is published, so it is in place
-        // before the drawer's surface can connect.
-        if (configValues) {
+        if (configValues)
           setConnectSelection(contextKey, args.agentType, configValues)
-        }
-        set({
-          discardArmed: false,
-          target: {
-            ...args,
-            kind: "ask",
-            contextKey,
-            conversationId: null,
-          },
+        publish({
+          ...args,
+          initialSend,
+          kind: "ask",
+          contextKey,
+          conversationId: null,
         })
         return true
       },
-      setCreated: (contextKey, conversationId, parentConversationId) => {
-        const current = get().target
-        if (current?.contextKey !== contextKey) return
-        set({ target: { ...current, conversationId, parentConversationId } })
+      setCreated: (key, conversationId, parentConversationId) =>
+        update(key, { conversationId, parentConversationId }),
+      consumeInitialSend: (key) => {
+        update(key, { initialSend: null })
+        set({ discardArmed: false })
       },
-      consumeInitialSend: (contextKey) => {
-        const current = get().target
-        if (current?.contextKey !== contextKey || !current.initialSend) return
-        set({ discardArmed: false, target: { ...current, initialSend: null } })
-      },
-      setCreating: (contextKey, creating) => {
-        const current = get().creatingKey
-        if (creating) {
-          if (current !== contextKey) set({ creatingKey: contextKey })
-        } else if (current === contextKey) {
-          set({ creatingKey: null, discardArmed: false })
-        }
-      },
+      setCreating: (key, creating) =>
+        set((s) => ({
+          creatingKeys: { ...s.creatingKeys, [key]: creating },
+          creatingKey: creating
+            ? key
+            : s.creatingKey === key
+              ? null
+              : s.creatingKey,
+        })),
+      removeConversation: (id) =>
+        set((s) => {
+          const targets = { ...s.targets }
+          const activeByParent = { ...s.activeByParent }
+          for (const target of Object.values(targets)) {
+            if (target.conversationId !== id) continue
+            clearConnectSelection(target.contextKey)
+            delete targets[target.contextKey]
+            for (const [parent, remembered] of Object.entries(activeByParent)) {
+              if (remembered.contextKey === target.contextKey)
+                delete activeByParent[Number(parent)]
+            }
+          }
+          return {
+            targets,
+            activeByParent,
+            target: s.target?.conversationId === id ? null : s.target,
+          }
+        }),
       close: () => {
-        if (!mayLeave()) return false
-        release()
-        set({ discardArmed: false, target: null })
+        set((s) => ({ collapseRequest: s.collapseRequest + 1 }))
         return true
       },
     }

@@ -18,6 +18,9 @@ import { detectPlatform } from "@/hooks/use-platform"
 import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
 import { isDesktop } from "@/lib/platform"
 
+import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import { useTabStore } from "@/stores/tab-store"
+
 // Defined beside the list it is derived from, so the tab ids and the stored
 // rail order can't drift apart.
 export type { AuxPanelTab }
@@ -107,6 +110,23 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
     setActiveTab(tab)
     setIsOpen(true)
   }, [])
+
+  useEffect(
+    () =>
+      useAskConversationDrawerStore.subscribe((state, previous) => {
+        if (state.revealRequest !== previous.revealRequest) {
+          const tabs = useTabStore.getState()
+          const parent = tabs.tabs.find(
+            (tab) => tab.conversationId === state.target?.parentConversationId
+          )
+          if (parent && parent.id !== tabs.activeTabId)
+            tabs.switchTab(parent.id)
+          openTab("ask")
+        }
+        if (state.collapseRequest !== previous.collapseRequest) setOpen(false)
+      }),
+    [openTab, setOpen]
+  )
 
   const revealInFileTree = useCallback((path: string) => {
     setPendingRevealPath(path)

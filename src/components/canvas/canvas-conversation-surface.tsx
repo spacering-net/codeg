@@ -156,6 +156,8 @@ interface CanvasConversationSurfaceProps {
    *  in that drawer too (`MessageListView.checksOpenInDrawer`). A canvas card
    *  has no drawer beside it and opens a tab. */
   checksOpenInDrawer?: boolean
+  /** Finish a queued first send while hidden, without claiming activeKey. */
+  connectInBackground?: boolean
   /** Focus/priority hint for the connection lifecycle and the transcript. */
   isActive?: boolean
   className?: string
@@ -217,6 +219,7 @@ export function CanvasConversationSurface({
   folderPickerOverride,
   checksOpenInDrawer = false,
   isActive = true,
+  connectInBackground = false,
   className,
 }: CanvasConversationSurfaceProps) {
   const t = useTranslations("Canvas")
@@ -328,14 +331,6 @@ export function CanvasConversationSurface({
   )
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
-  // Mirrors `creatingRef` as state, purely so the card can refuse to be thrown
-  // away mid-creation: the row is already being written and the prompt is
-  // already on its way, so a discard here would leave a conversation nobody can
-  // see and an agent nobody asked to run.
-  const [creating, setCreating] = useState(false)
-  useEffect(() => {
-    onCreatingChange?.(creating)
-  }, [creating, onCreatingChange])
   // Draft cards mint their chat scratch dir once, so the ACP cwd never moves
   // between the eager connect and the first send.
   const chatDirRef = useRef<string | null>(null)
@@ -402,7 +397,7 @@ export function CanvasConversationSurface({
   // leave a fresh scratch directory on disk on every single canvas visit, for a
   // card the user may never touch again.
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive && !connectInBackground) return
     if (draftTarget?.kind !== "chat") return
     if (chatDirRef.current != null) return
     let cancelled = false
@@ -419,7 +414,7 @@ export function CanvasConversationSurface({
     return () => {
       cancelled = true
     }
-  }, [draftTarget?.kind, isActive])
+  }, [draftTarget?.kind, isActive, connectInBackground])
 
   const {
     conn,
@@ -440,6 +435,10 @@ export function CanvasConversationSurface({
     // The historical-session wait is a WAIT, not idleness — surface it so the
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
+    autoConnect:
+      (isActive || connectInBackground) &&
+      workingDir != null &&
+      !awaitingHistoricalSessionId,
     preparing: isActive && awaitingHistoricalSessionId,
     workingDir,
     sessionId:
@@ -737,7 +736,7 @@ export function CanvasConversationSurface({
       // guard for this branch already ran above, before the optimistic turn.
       if (!draftTarget) return
       creatingRef.current = true
-      setCreating(true)
+      onCreatingChange?.(true)
       // Lock the selectors for the whole first-send attempt (codeg#1179); one
       // `finally` releases it on every exit. Keyed by contextKey, so it
       // survives the card being replaced once the row exists.
@@ -828,10 +827,10 @@ export function CanvasConversationSurface({
             description: toErrorMessage(e),
           })
         } finally {
-          creatingRef.current = false
-          setCreating(false)
           if (handOver) await handOver
           connRef.current.releaseFirstSend(firstSendLock)
+          creatingRef.current = false
+          onCreatingChange?.(false)
         }
       })()
     },
@@ -843,6 +842,7 @@ export function CanvasConversationSurface({
       connSessionId,
       contextKey,
       createDraftConversation,
+      onCreatingChange,
       draftTarget,
       effectiveConversationId,
       lifecycleSend,
@@ -1005,7 +1005,6 @@ export function CanvasConversationSurface({
     }
     if (!connectionReady || selectorsLoading) return
     initialSendDoneRef.current = true
-    onInitialSendConsumed?.()
     // Same rule as the composer's own send: a standalone mode applies only
     // where the agent has no config options — where it does, its mode is one
     // of them, already set at connect, and a (legacy) saved mode id pushed on
@@ -1015,6 +1014,7 @@ export function CanvasConversationSurface({
       pending.modeId ??
         (connectionConfigOptions.length === 0 ? selectedModeId : null)
     )
+    onInitialSendConsumed?.()
   }, [
     connStatus,
     connectionConfigOptions.length,

@@ -1,5 +1,6 @@
 "use client"
 
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import * as React from "react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
@@ -53,6 +54,8 @@ function DropdownMenuContent({
     },
     [ref]
   )
+  const hostHidden = useOverlayHostHidden()
+  if (hostHidden) return null
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
