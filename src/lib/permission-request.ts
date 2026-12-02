@@ -25,6 +25,20 @@ export interface PermissionAllowedPrompt {
   tool: string
 }
 
+/**
+ * One parameter of the tool call being approved, for the card's generic view
+ * (an MCP tool's arguments, say). `path` is where it sits in the input — one
+ * name, or a nested object's name and then the field's — kept as names, so a
+ * field literally called `a.b` is never mistaken for `b` inside `a`. A string
+ * `value` is the text as the tool gets it, line breaks included, anything else
+ * its JSON.
+ */
+export interface PermissionInputField {
+  path: string[]
+  value: string
+  multiline: boolean
+}
+
 export interface ParsedPermissionToolCall {
   title: string
   /**
@@ -83,6 +97,17 @@ export interface ParsedPermissionToolCall {
   query: string | null
   prompt: string | null
   contentText: string | null
+  /**
+   * Every parameter of the input, for the card's view when nothing above
+   * applies — instead of the whole call as JSON, where a long text's line
+   * breaks and quotes read as escapes. Nothing is left out or unwrapped: a
+   * nested object's fields are listed under its key. Empty when the input is
+   * not an object, is empty, or has too many fields to list (the JSON then).
+   * The card keeps the whole request's JSON one click away beside it.
+   */
+  inputFields: PermissionInputField[]
+  /** The agent's one-line account of the call (Antigravity's `_meta.prompt`). */
+  inputNote: string | null
   jsonPreview: string
 }
 
@@ -269,6 +294,45 @@ function buildDiffPreviewFromChanges(
 
   const preview = lines.join("\n").trim()
   return preview.length > 0 ? preview : null
+}
+
+/** Past this many fields the generic view gives way to the JSON. */
+const MAX_INPUT_FIELDS = 40
+/** Nested objects listed field by field down to this depth. */
+const MAX_INPUT_FIELD_DEPTH = 2
+
+function collectInputFields(input: ObjectLike | null): PermissionInputField[] {
+  if (!input) return []
+  const out: PermissionInputField[] = []
+  let overflow = false
+  const visit = (obj: ObjectLike, prefix: string[], depth: number) => {
+    for (const [name, value] of Object.entries(obj)) {
+      if (value === undefined) continue
+      if (out.length >= MAX_INPUT_FIELDS) {
+        overflow = true
+        return
+      }
+      const path = [...prefix, name]
+      if (
+        value !== null &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        depth < MAX_INPUT_FIELD_DEPTH &&
+        Object.keys(value).length > 0
+      ) {
+        visit(value as ObjectLike, path, depth + 1)
+        continue
+      }
+      const text = typeof value === "string" ? value : stringifyJson(value)
+      out.push({
+        path,
+        value: text,
+        multiline: text.includes("\n") || text.length > 80,
+      })
+    }
+  }
+  visit(input, [], 0)
+  return overflow ? [] : out
 }
 
 function stringifyJson(value: unknown): string {
@@ -961,6 +1025,8 @@ export function parsePermissionToolCall(
     query,
     prompt,
     contentText,
+    inputFields: collectInputFields(rawInputObj),
+    inputNote: pickString(metaObj, ["prompt"]),
     jsonPreview: stringifyJson(toolCallObj ?? toolCall),
   }
 }

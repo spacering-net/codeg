@@ -37,6 +37,10 @@ use crate::models::personal_agent_roster::{Activity, BotLive, NeedsYou, StepLine
 
 /// How many rows a list in a tool's text shows; the data has them all.
 const SHOWN: usize = 12;
+/// What a dispatch of codeg's own read-only check (`is_check`: an acceptance
+/// check or a fact check) is called where it is listed: it carries the title
+/// of the work it checks, and must not read as that work handed out again.
+const CHECK_NOTE: &str = "codeg's read-only check, not new work";
 /// The longest a step's object is named in a line.
 const STEP_TARGET_MAX: usize = 80;
 /// A failed dispatch older than this no longer waits on anyone.
@@ -165,6 +169,7 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
 fn activity_phrase(a: &Activity) -> String {
     let step = step_phrase(&a.step);
     match &a.work {
+        Some(w) if w.is_check => format!("d{} {} ({CHECK_NOTE}): {step}", w.dispatch_id, w.title),
         Some(w) => format!("d{} {}: {step}", w.dispatch_id, w.title),
         None => step,
     }
@@ -350,7 +355,16 @@ impl Provenance {
             .bot_id
             .and_then(|b| self.names.get(&b).cloned())
             .unwrap_or_else(|| "an assistant".into());
+        if d.is_check {
+            return Some(format!("{CHECK_NOTE}, run for {who} as d{}", d.id));
+        }
         Some(format!("handed out by {who} as d{}", d.id))
+    }
+
+    fn is_check(&self, dispatch_id: Option<i32>) -> bool {
+        dispatch_id
+            .and_then(|id| self.by_id.get(&id))
+            .is_some_and(|d| d.is_check)
     }
 
     fn of_conversation(&self, conversation_id: Option<i32>) -> Option<String> {
@@ -515,6 +529,7 @@ fn session_json(
         "turn_started_at": g.turn_started_at,
         "last_activity_at": g.last_activity_at,
         "dispatch_id": prov.by_conversation.get(&c.id),
+        "is_check": prov.is_check(prov.by_conversation.get(&c.id).copied()),
         "updated_at": c.updated_at,
     })
 }
@@ -655,8 +670,13 @@ impl PersonalAgentEngine {
                     .work_on_hand
                     .iter()
                     .map(|w| {
+                        let check = if w.is_check {
+                            format!(" — {CHECK_NOTE}")
+                        } else {
+                            String::new()
+                        };
                         format!(
-                            "d{} {} ({})",
+                            "d{} {}{check} ({})",
                             w.dispatch_id,
                             quoted(&w.title),
                             w.ladder.phrase()
@@ -711,7 +731,7 @@ impl PersonalAgentEngine {
                 })).collect::<Vec<_>>(),
                 "work_on_hand": live.work_on_hand.iter().map(|w| json!({
                     "dispatch_id": w.dispatch_id, "title": w.title, "mode": w.mode,
-                    "state": w.state, "ladder": w.ladder,
+                    "state": w.state, "ladder": w.ladder, "is_check": w.is_check,
                 })).collect::<Vec<_>>(),
                 "awaiting": live.awaiting.iter().map(|a| json!({
                     "message_id": a.message_id, "to": a.to_name,
@@ -805,8 +825,13 @@ impl PersonalAgentEngine {
                 })
                 .take(super::today::FAILED_LISTED)
             {
+                let check = if d.is_check {
+                    format!(" ({CHECK_NOTE})")
+                } else {
+                    String::new()
+                };
                 needs_text.push(format!(
-                    "{}: dispatch d{} {} failed {} ago",
+                    "{}: dispatch d{} {}{check} failed {} ago",
                     display_name(row),
                     d.id,
                     quoted(&d.title),
@@ -815,6 +840,7 @@ impl PersonalAgentEngine {
                 needs_data.push(json!({
                     "source": "dispatch", "assistant_id": row.id, "dispatch_id": d.id,
                     "kind": "failed", "text": d.title, "since": d.updated_at,
+                    "is_check": d.is_check,
                 }));
             }
         }
@@ -1128,6 +1154,7 @@ impl PersonalAgentEngine {
                     "kind": c.kind, "project": folders.project_name(c.folder_id),
                     "link": format!("codeg://session/{}", c.id), "open": by_conv.contains_key(&c.id),
                     "updated_at": c.updated_at, "dispatch_id": prov.by_conversation.get(&c.id),
+                    "is_check": prov.is_check(prov.by_conversation.get(&c.id).copied()),
                 }));
             }
             let text = lines(

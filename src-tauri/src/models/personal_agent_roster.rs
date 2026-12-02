@@ -187,6 +187,10 @@ pub struct ActivityWork {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_task_id: Option<i32>,
     pub title: String,
+    /// codeg's own read-only check of another piece of work (an acceptance
+    /// check or a fact check), under that work's title: not new work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_check: bool,
 }
 
 /// What it is doing now: its brain's step, or — its brain at rest — the
@@ -214,6 +218,10 @@ pub struct HandWork {
     pub ladder: super::personal_agent_overview::Ladder,
     /// Its pull request, watched.
     pub pr: Option<super::personal_agent_overview::PrFacts>,
+    /// codeg's own read-only check of another piece of work (an acceptance
+    /// check or a fact check), under that work's title: not new work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_check: bool,
 }
 
 /// A message of its another assistant has not answered yet.

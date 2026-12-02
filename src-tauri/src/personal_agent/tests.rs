@@ -7857,6 +7857,82 @@ async fn task_dispatch(
 }
 
 #[tokio::test]
+async fn codegs_own_checks_are_told_apart_from_the_work_they_check() {
+    // #1391: a check carries the title of the work it checks; listed, it
+    // must not read as that work handed out again.
+    let (engine, _tmp) = configured().await;
+    let mut ids = Vec::new();
+    for (is_check, state) in [
+        (false, DispatchState::Running),
+        (true, DispatchState::Running),
+        (true, DispatchState::Failed),
+    ] {
+        let d = svc::create_dispatch(
+            &engine.db.conn,
+            NewDispatch {
+                bot_id: engine.bot().await,
+                mode: DispatchMode::Session,
+                work_snapshot_json: "{}".into(),
+                folder_id: None,
+                deliverable: None,
+                title: "Fix login".into(),
+                prompt: "Fix login".into(),
+                origin_batch_id: None,
+                on_done: None,
+                lineage: Default::default(),
+                notes: None,
+                sources: Vec::new(),
+                pr_fix: None,
+                is_check,
+            },
+        )
+        .await
+        .unwrap();
+        svc::update_dispatch(
+            &engine.db.conn,
+            d.id,
+            None,
+            DispatchWrite {
+                state: Some(state),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        ids.push(d.id);
+    }
+    let (work, check, failed) = (ids[0], ids[1], ids[2]);
+    let out = call_tool(&engine, "bot_list", serde_json::json!({})).await;
+    assert!(out.ok, "{}", out.text);
+    assert!(out.text.contains(&format!("d{work} \"Fix login\" (")), "{}", out.text);
+    assert!(
+        out.text.contains(&format!("d{check} \"Fix login\" — codeg's read-only check, not new work (")),
+        "{}",
+        out.text
+    );
+    let hand = out.data["assistants"][0]["work_on_hand"].as_array().unwrap().clone();
+    let flag = |id: i32| hand.iter().find(|w| w["dispatch_id"] == id).map(|w| w["is_check"].clone());
+    assert_eq!(flag(work), Some(serde_json::json!(false)));
+    assert_eq!(flag(check), Some(serde_json::json!(true)));
+    let out = call_tool(&engine, "overview", serde_json::json!({})).await;
+    assert!(out.ok, "{}", out.text);
+    assert!(
+        out.text.contains(&format!("dispatch d{failed} \"Fix login\" (codeg's read-only check, not new work) failed")),
+        "{}",
+        out.text
+    );
+    let failed_row = out.data["waiting_on_owner"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["dispatch_id"] == failed)
+        .cloned()
+        .unwrap();
+    assert_eq!(failed_row["is_check"], true);
+}
+
+#[tokio::test]
 async fn the_overview_says_how_every_assistant_is_and_what_waits_on_the_owner() {
     use sea_orm::Set;
     let (host, w, tmp) = hosted().await;
@@ -23813,6 +23889,73 @@ async fn dropping_a_message_takes_it_back_while_it_waits_and_undoing_sends_it_ag
     assert_eq!(e.key, Some(super::refusal::keys::UNDO_REPLIED));
     // Settled by the owner first, a later write keeps who settled it.
     assert_eq!(matter_of(&engine, item.id).await.closed_by.as_deref(), Some("owner"));
+}
+
+#[tokio::test]
+async fn the_roster_stops_showing_a_wait_once_its_matter_is_settled() {
+    // #1389: a delivered message stays live (its receiver may still answer),
+    // but its sender no longer waits once the matter is settled — by the
+    // owner (done, or dropped after delivery) or by the assistant.
+    let (engine, tmp) = ready().await;
+    let made = engine.create_bot(BotSpec::named("Developer")).await.unwrap();
+    let w = made.bot.id;
+    let _worker = engine_of(&engine, &tmp, w);
+    let primary = engine.bot().await;
+    let awaiting = |engine: Arc<PersonalAgentEngine>| async move {
+        let row = engine.agent_row().await.unwrap();
+        super::live::live_from_db(&engine.db, &row)
+            .await
+            .awaiting
+            .into_iter()
+            .map(|a| a.message_id)
+            .collect::<Vec<_>>()
+    };
+    let mut settled = Vec::new();
+    for how in ["owner_done", "owner_drop", "agent_done"] {
+        let sent = engine
+            .send_message(super::messages::MessageCall {
+                to: Some(w.to_string()),
+                text: format!("check {how}"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        msvc::move_messages(&engine.db.conn, &[sent.message.id], &[MessageState::Queued], MessageState::Delivered)
+            .await
+            .unwrap();
+        let line = msvc::lines_of_message(&engine.db.conn, sent.message.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|l| l.bot_id == Some(primary))
+            .unwrap();
+        let item = msvc::waiting_item_of_line(&engine.db.conn, primary, line.id).await.unwrap().unwrap();
+        assert!(awaiting(engine.clone()).await.contains(&sent.message.id), "{how}: waits");
+        match how {
+            "owner_done" => {
+                engine.settle_item_from(item.id, "done", None, OpSource::Panel).await.unwrap();
+            }
+            "owner_drop" => {
+                let acted = engine.settle_item_from(item.id, "drop", None, OpSource::Panel).await.unwrap();
+                assert_eq!(acted.withdrawn, Some(false));
+            }
+            _ => {
+                let out = call(&engine, "item_update", json!({ "item_id": item.id, "status": "done" })).await;
+                assert!(out.ok, "{}", out.text);
+            }
+        }
+        // Still owed by its receiver, no longer waited on by its sender.
+        let m = msvc::get_message(&engine.db.conn, sent.message.id).await.unwrap().unwrap();
+        assert_eq!(m.state, MessageState::Delivered, "{how}");
+        assert!(!awaiting(engine.clone()).await.contains(&sent.message.id), "{how}: settled");
+        settled.push((sent.message.id, item.id));
+    }
+    assert!(awaiting(engine.clone()).await.is_empty());
+    // Opened again by the assistant: waited on again.
+    let (message_id, item_id) = settled[2];
+    let out = call(&engine, "item_update", json!({ "item_id": item_id, "status": "waiting" })).await;
+    assert!(out.ok, "{}", out.text);
+    assert_eq!(awaiting(engine.clone()).await, vec![message_id]);
 }
 
 #[tokio::test]

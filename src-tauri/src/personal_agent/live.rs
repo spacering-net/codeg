@@ -533,6 +533,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
                 work_task_id: d.work_task_id,
                 conversation_id: d.conversation_id,
                 ladder,
+                is_check: d.is_check,
             }
         })
         .collect();
@@ -542,12 +543,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
     let has_open_items = svc::has_open_matters(&db.conn, bot).await.or_failed();
     let mut awaiting = Vec::new();
     let mut names: HashMap<i32, String> = HashMap::new();
-    for m in msvc::live_messages_from(&db.conn, bot)
-        .await
-        .or_failed()
-        .into_iter()
-        .filter(|m| m.wants_reply)
-    {
+    for m in msvc::awaited_messages_from(&db.conn, bot).await.or_failed() {
         if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(m.to_bot_id) {
             let name = svc::get_bot_any(&db.conn, m.to_bot_id)
                 .await
@@ -886,6 +882,7 @@ impl PersonalAgentEngine {
                                 dispatch_id: w.dispatch_id,
                                 work_task_id: w.work_task_id,
                                 title: w.title.clone(),
+                                is_check: w.is_check,
                             }),
                             turn: None,
                         },

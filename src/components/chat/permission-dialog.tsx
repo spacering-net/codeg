@@ -357,7 +357,63 @@ export function PermissionDialog({
           </div>
         )}
 
-        {!hasStructured && (
+        {/* Nothing above applies (an MCP tool's call, say): its parameters
+            one by one, a long text with its line breaks — not the whole call
+            as escaped JSON. Every input field is listed, a nested one under
+            its parent's name; the whole request's JSON (what lies outside the
+            input too) stays one click away below. */}
+        {!hasStructured && parsed.inputFields.length > 0 && (
+          <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
+            {parsed.inputNote && (
+              <p className="text-muted-foreground">{parsed.inputNote}</p>
+            )}
+            <dl className="space-y-1.5">
+              {parsed.inputFields.map((field) => (
+                <div
+                  key={JSON.stringify(field.path)}
+                  className={
+                    field.multiline ? "space-y-0.5" : "flex items-start gap-2"
+                  }
+                >
+                  <dt
+                    className="shrink-0 font-mono text-muted-foreground"
+                    dir="ltr"
+                  >
+                    {field.path.map((name, index) => (
+                      <span key={index}>
+                        {index > 0 && (
+                          <span aria-hidden className="px-0.5 opacity-60">
+                            ›
+                          </span>
+                        )}
+                        {name}
+                      </span>
+                    ))}
+                  </dt>
+                  <dd
+                    className={
+                      field.multiline
+                        ? "whitespace-pre-wrap break-words rounded bg-muted/40 p-1.5 text-foreground/90"
+                        : "min-w-0 whitespace-pre-wrap break-words text-foreground/90"
+                    }
+                  >
+                    {field.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <details>
+              <summary className="cursor-pointer text-muted-foreground">
+                JSON
+              </summary>
+              <pre className="mt-1 whitespace-pre-wrap break-all text-foreground/90">
+                {parsed.jsonPreview}
+              </pre>
+            </details>
+          </div>
+        )}
+
+        {!hasStructured && parsed.inputFields.length === 0 && (
           <pre className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs whitespace-pre-wrap break-all text-foreground/90">
             {parsed.jsonPreview}
           </pre>
