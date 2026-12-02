@@ -3171,21 +3171,28 @@ impl TaskEngine {
                 self.clear_turn_agent_error(&env.connection_id).await;
             }
             AcpEvent::TurnComplete {
-                origin: TurnCompletionOrigin::AgentInitiated,
+                origin:
+                    origin @ (TurnCompletionOrigin::AgentInitiated
+                    | TurnCompletionOrigin::AgentInitiatedSuperseded),
                 stop_reason,
                 ..
             } => {
                 // A turn the agent ran on its own answers no round's prompt.
-                // On a task run's connection only an already-held generation
-                // owns that work, and settles on its genuine end (never on a
-                // prompt takeover). On any other connection it is a turn no
-                // run owns — a `/goal` continuation on a reviewed task's
-                // session, say — and may have changed that task's worktree.
-                if self.index.lock().await.contains_key(&env.connection_id) {
-                    self.on_held_turn_complete(&env.connection_id, stop_reason)
-                        .await;
-                } else {
-                    self.spawn_foreign_turn_refresh(&env.connection_id).await;
+                // On a connection no run owns it is a turn like any other
+                // there — a `/goal` continuation on a reviewed task's session,
+                // say — that may have changed the task's worktree, even when a
+                // prompt cut it short (that prompt may never end). On a task
+                // run's connection only a generation already held for that
+                // work owns it, and settles on its genuine end, never on a
+                // takeover. Anything else is a round still being launched:
+                // its signal and baseline are not this turn's to take.
+                let conn_id = &env.connection_id;
+                if !self.index.lock().await.contains_key(conn_id) {
+                    self.spawn_foreign_turn_refresh(conn_id).await;
+                } else if *origin == TurnCompletionOrigin::AgentInitiated
+                    && self.holds.lock().await.contains_key(conn_id)
+                {
+                    self.on_held_turn_complete(conn_id, stop_reason).await;
                 }
             }
             AcpEvent::TurnComplete {
@@ -15001,29 +15008,69 @@ mod tests {
 
     /// A turn the agent ran on its own — Codex continuing a `/goal`, Grok
     /// following up — on the reviewed task's session is such a turn too: it
-    /// answers no prompt, but it can commit all the same.
+    /// answers no prompt, but it can commit all the same. So is one a prompt
+    /// cut short: that prompt may never end (the session closed under it).
     #[tokio::test]
     async fn an_agent_initiated_turn_on_the_tasks_session_re_measures_it() {
-        let f = delivery_fixture(FakeForge::default()).await;
-        stale_empty_review_row(&f, Some(41)).await;
-        foreign_connection(&f, "goal-continuation", Some(41), None).await;
+        for (conn, origin) in [
+            ("goal-continuation", TurnCompletionOrigin::AgentInitiated),
+            ("goal-superseded", TurnCompletionOrigin::AgentInitiatedSuperseded),
+        ] {
+            let f = delivery_fixture(FakeForge::default()).await;
+            stale_empty_review_row(&f, Some(41)).await;
+            foreign_connection(&f, conn, Some(41), None).await;
 
-        let mut end = turn_complete_envelope("goal-continuation", 1, "end_turn");
+            let mut end = turn_complete_envelope(conn, 1, "end_turn");
+            if let AcpEvent::TurnComplete { origin: o, .. } = &mut end.payload {
+                *o = origin;
+            }
+            f.engine.on_event(&end).await;
+
+            let engine = f.engine.clone();
+            let task_id = f.task_id;
+            wait_for("the re-measure", move || {
+                let engine = engine.clone();
+                async move { row(&engine, task_id).await.files_changed == Some(1) }
+            })
+            .await;
+            let after = row(&f.engine, f.task_id).await;
+            assert_eq!(counters(&after), (Some(1), Some(1), Some(0)), "{origin:?}");
+            assert_eq!(after.status, WorkTaskStatus::Review, "nothing else moved");
+        }
+    }
+
+    /// A round being launched on a reused connection has indexed it and
+    /// taken its baseline before its prompt is admitted. A turn the agent
+    /// ran on its own that ends in between is not that round's: the round
+    /// keeps its signal for its own end.
+    #[tokio::test]
+    async fn an_agent_initiated_end_before_a_round_starts_keeps_its_signal() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        let conn = "launching";
+        f.engine
+            .index
+            .lock()
+            .await
+            .insert(conn.into(), (f.task_id, 1));
+        f.engine.turn_signals.lock().await.insert(
+            conn.into(),
+            TurnSignal {
+                error: Some("upstream 400".into()),
+                baselined: true,
+                baseline: Some((0, 0, 0)),
+            },
+        );
+
+        let mut end = turn_complete_envelope(conn, 1, "end_turn");
         if let AcpEvent::TurnComplete { origin, .. } = &mut end.payload {
             *origin = TurnCompletionOrigin::AgentInitiated;
         }
         f.engine.on_event(&end).await;
 
-        let engine = f.engine.clone();
-        let task_id = f.task_id;
-        wait_for("the re-measure", move || {
-            let engine = engine.clone();
-            async move { row(&engine, task_id).await.files_changed == Some(1) }
-        })
-        .await;
-        let after = row(&f.engine, f.task_id).await;
-        assert_eq!(counters(&after), (Some(1), Some(1), Some(0)));
-        assert_eq!(after.status, WorkTaskStatus::Review, "nothing else moved");
+        let signals = f.engine.turn_signals.lock().await;
+        let signal = signals.get(conn).expect("the round's signal stays");
+        assert_eq!(signal.error.as_deref(), Some("upstream 400"));
+        assert_eq!(signal.baseline, Some((0, 0, 0)));
     }
 
     /// …and a conversation opened INSIDE the task's worktree is the same kind
