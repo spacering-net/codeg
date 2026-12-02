@@ -16037,18 +16037,51 @@ async fn a_suggested_routine_is_made_when_the_owner_says_so_and_changes_are_undo
     assert!(!bad.ok, "{}", bad.text);
 }
 
+/// Everything the owner said and every dispatch so far, a day earlier: the
+/// next request comes on a day of its own.
+async fn a_day_passes(engine: &PersonalAgentEngine) {
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+    let conn = &engine.db.conn;
+    for row in crate::db::entities::personal_agent_timeline::Entity::find().all(conn).await.unwrap() {
+        let at = row.created_at - chrono::Duration::days(1);
+        let mut am: crate::db::entities::personal_agent_timeline::ActiveModel = row.into();
+        am.created_at = Set(at);
+        am.update(conn).await.unwrap();
+    }
+    for d in crate::db::entities::personal_agent_dispatch::Entity::find().all(conn).await.unwrap() {
+        let at = d.created_at - chrono::Duration::days(1);
+        let mut am: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
+        am.created_at = Set(at);
+        am.update(conn).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn the_third_request_alike_in_a_month_is_offered_as_a_routine_once() {
     let (engine, _tmp) = configured().await;
-    // The owner's own words, three times alike.
+    // Asked again the same day: more of the same work, not a schedule.
     for _ in 0..3 {
         engine
             .send_owner_message("Summarize yesterday's merged pull requests".into(), Vec::new(), None)
             .await
             .unwrap();
     }
+    assert!(routine_cards(&engine, "repeat").await.is_empty(), "three times in one day");
+    // The owner's own words, alike on three days.
+    a_day_passes(&engine).await;
+    engine
+        .send_owner_message("Summarize yesterday's merged pull requests".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    assert!(routine_cards(&engine, "repeat").await.is_empty(), "two days");
+    a_day_passes(&engine).await;
+    engine
+        .send_owner_message("Summarize yesterday's merged pull requests".into(), Vec::new(), None)
+        .await
+        .unwrap();
     let offers = routine_cards(&engine, "repeat").await;
     assert_eq!(offers.len(), 1);
+    assert_eq!(data_of(&offers[0])["count"], 3, "the days it was asked on");
     assert_eq!(data_of(&offers[0])["from"], "message");
     assert_eq!(data_of(&offers[0])["draft"]["kind"], "brain");
     // Work handed out three times alike.
@@ -16060,6 +16093,7 @@ async fn the_third_request_alike_in_a_month_is_offered_as_a_routine_once() {
         "Check deps for security updates now",
     ];
     for (i, title) in titles.iter().enumerate() {
+        a_day_passes(&engine).await;
         owner_turn(&engine, "pa-rep").await;
         let out = call(
             &engine,
@@ -16692,6 +16726,7 @@ async fn the_repeat_offer_follows_its_rule_and_count() {
     let (engine, _tmp) = configured().await;
     set_pref(&engine, "rule_repeat", json!("off")).await;
     for _ in 0..3 {
+        a_day_passes(&engine).await;
         engine
             .send_owner_message("Summarize yesterday's merged pull requests".into(), Vec::new(), None)
             .await
@@ -16700,11 +16735,13 @@ async fn the_repeat_offer_follows_its_rule_and_count() {
     assert!(routine_cards(&engine, "repeat").await.is_empty(), "the rule is off");
     set_pref(&engine, "rule_repeat", json!("on")).await;
     set_pref(&engine, "rule_repeat_count", json!(5)).await;
+    a_day_passes(&engine).await;
     engine
         .send_owner_message("Summarize yesterday's merged pull requests".into(), Vec::new(), None)
         .await
         .unwrap();
-    assert!(routine_cards(&engine, "repeat").await.is_empty(), "the fourth of five");
+    assert!(routine_cards(&engine, "repeat").await.is_empty(), "the fourth day of five");
+    a_day_passes(&engine).await;
     engine
         .send_owner_message("Summarize yesterday's merged pull requests".into(), Vec::new(), None)
         .await

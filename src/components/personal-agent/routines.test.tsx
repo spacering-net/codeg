@@ -261,7 +261,7 @@ describe("routine cards", () => {
       { zh: true }
     )
     expect(screen.getByText("做成例程？")).toBeTruthy()
-    expect(screen.getByText("30 天里你第 3 次让它做这类事。")).toBeTruthy()
+    expect(screen.getByText("30 天里你有 3 天都让它做过这类事。")).toBeTruthy()
     fireEvent.click(screen.getByText("做成例程"))
     const req = usePersonalAgentUi.getState().routineEditor
     expect(req?.routineId).toBeNull()

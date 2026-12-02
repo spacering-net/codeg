@@ -10918,7 +10918,7 @@
         },
         "rule_repeat": {
           "title": "Um pedido repetido",
-          "hint": "Com esse número de pedidos parecidos em 30 dias, sugere virar rotina.",
+          "hint": "Com pedidos parecidos nesse número de dias diferentes em 30 dias, sugere virar rotina.",
           "on": "Ligado",
           "off": "Desligado"
         },
@@ -10965,8 +10965,8 @@
           "hint": "Dias até o cartão de assunto parado"
         },
         "rule_repeat_count": {
-          "title": "Pedidos até sugerir uma rotina",
-          "hint": "Pedidos até sugerir uma rotina"
+          "title": "Dias com o pedido até sugerir uma rotina",
+          "hint": "Dias com o pedido até sugerir uma rotina"
         },
         "brief": {
           "title": "Resumo da manhã",
@@ -12771,7 +12771,7 @@
           "run_now": "rodar agora",
           "edit": "alterar"
         },
-        "repeatBody": "Você pediu algo assim {count} vezes em 30 dias.",
+        "repeatBody": "Você pediu algo assim em {count} dias diferentes em 30 dias.",
         "pausedWorkAgent": "O agente com que trabalha não pode ser usado: não está instalado ou foi desativado.",
         "pausedFailures": "Falhou três vezes seguidas.",
         "trial": "O teste começou.",
@@ -12887,7 +12887,7 @@
           "hours": "horas",
           "minutes": "min",
           "days": "dias",
-          "times": "pedidos"
+          "requestDays": "dias"
         },
         "failed": {
           "title": "Falha sem ninguém cuidando",
@@ -12919,7 +12919,7 @@
         },
         "repeat": {
           "title": "Um pedido repetido",
-          "hint": "Com esse número de pedidos parecidos em 30 dias, sugere virar rotina."
+          "hint": "Com pedidos parecidos nesse número de dias diferentes em 30 dias, sugere virar rotina."
         },
         "suggest": {
           "title": "Sugestões dos assistentes",

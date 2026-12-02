@@ -711,7 +711,8 @@ pub const RULE_PR_REVIEW_DAYS: u32 = 2;
 pub const RULE_UNCOMMITTED_HOURS: u32 = 24;
 /// Days a matter goes without a change.
 pub const RULE_IDLE_DAYS: u32 = 7;
-/// The how-manyth alike request makes the "make it a routine?" offer.
+/// On how many different days an alike request makes the "make it a
+/// routine?" offer.
 pub const RULE_REPEAT_COUNT: u32 = 3;
 const RULE_MAX_HOURS: u32 = 24 * 30;
 const RULE_MAX_MINUTES: u32 = 24 * 60;
@@ -1795,7 +1796,7 @@ pub const PREFS: &[PrefSpec] = &[
         kind: PrefKind::Count {
             max: RULE_MAX_COUNT,
         },
-        label: "the how-manyth alike request in 30 days makes that offer",
+        label: "on how many different days in 30 days an alike request makes that offer",
     },
     PrefSpec {
         key: "rule_suggest",
@@ -2305,8 +2306,8 @@ impl Prefs {
         })
     }
 
-    /// The how-manyth alike request makes the routine offer (at least the
-    /// second).
+    /// On how many different days an alike request makes the routine offer
+    /// (at least the second).
     pub fn repeat_count(&self) -> usize {
         self.rule_repeat_count.max(2) as usize
     }
@@ -2610,7 +2611,7 @@ fn rules_line(prefs: &Prefs) -> String {
         "pr_review" => format!("{} d", prefs.rule_pr_review_days),
         "uncommitted" => format!("{} h", prefs.rule_uncommitted_hours),
         "idle" => format!("{} d", prefs.rule_idle_days),
-        "repeat" => format!("the {}th alike request", prefs.repeat_count()),
+        "repeat" => format!("alike requests on {} different days", prefs.repeat_count()),
         _ => String::new(),
     };
     let rules = [

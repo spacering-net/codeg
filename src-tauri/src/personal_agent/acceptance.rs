@@ -1683,7 +1683,8 @@ impl PersonalAgentEngine {
         let block = format!(
             "<codeg-acceptance round=\"{}\" dispatch=\"{}\">\n\
 This is the check of work you dispatched — the checker's report and the facts of the work, not \
-the owner's words. Conclude it with `acceptance_decide` (dispatch_id {}): `accept` when it does \
+the owner's words (save those the handoff below carries and the owner's answers, marked as \
+such). Conclude it with `acceptance_decide` (dispatch_id {}): `accept` when it does \
 what the owner wanted; `revise` with `message` — what to change: you may drop points of the check \
 that go against what the owner asked or do not matter, and add what it missed that they care \
 about; `ask_owner` with `question` when you cannot settle it (put in `message` what you would send \

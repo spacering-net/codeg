@@ -10917,7 +10917,7 @@
         },
         "rule_repeat": {
           "title": "A request you keep making",
-          "hint": "At this many alike requests in 30 days, offers to make it a routine.",
+          "hint": "When something alike is asked for on this many different days within 30 days, offers to make it a routine.",
           "on": "On",
           "off": "Off"
         },
@@ -10964,8 +10964,8 @@
           "hint": "Days before the quiet-matter card"
         },
         "rule_repeat_count": {
-          "title": "Requests before the routine offer",
-          "hint": "Requests before the routine offer"
+          "title": "Days asked before the routine offer",
+          "hint": "Days asked before the routine offer"
         },
         "brief": {
           "title": "Morning brief",
@@ -12771,7 +12771,7 @@
           "run_now": "run it now",
           "edit": "change it"
         },
-        "repeatBody": "You asked for something like this {count} times in 30 days.",
+        "repeatBody": "You asked for something like this on {count} different days in 30 days.",
         "pausedWorkAgent": "The agent its work runs on can't be used: it's not installed, or turned off.",
         "pausedFailures": "It failed three times in a row.",
         "trial": "Its trial run has started.",
@@ -12887,7 +12887,7 @@
           "hours": "hours",
           "minutes": "min",
           "days": "days",
-          "times": "requests"
+          "requestDays": "days"
         },
         "failed": {
           "title": "Work failed with nobody on it",
@@ -12919,7 +12919,7 @@
         },
         "repeat": {
           "title": "A request you keep making",
-          "hint": "At this many alike requests in 30 days, offers to make it a routine."
+          "hint": "When something alike is asked for on this many different days within 30 days, offers to make it a routine."
         },
         "suggest": {
           "title": "The assistants' own suggestions",

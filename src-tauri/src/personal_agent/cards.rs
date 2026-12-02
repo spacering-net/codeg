@@ -115,13 +115,129 @@ The owner's profile was updated (the primary assistant keeps it). This replaces 
 }
 
 /// codeg's skill for the agent changed since it read it (codeg was
-/// updated): what it does is told there.
-pub fn guide_update() -> String {
-    "<codeg-context kind=\"guide-update\">\n\
-codeg was updated, and with it your skill (`codeg-personal-agent`): read its `SKILL.md` again \
-before you act on this delivery. Where it differs from what you read before, it is what holds now.\n\
+/// updated). With what changed (`guide_changes`), that; otherwise it reads
+/// it again, whole.
+pub fn guide_update(changes: Option<&str>) -> String {
+    match changes {
+        Some(c) => format!(
+            "<codeg-context kind=\"guide-update\">\n\
+codeg was updated, and with it your skill (`codeg-personal-agent`). What changed in its \
+`SKILL.md` since you read it is below; it holds now over what you read before, and the rest is \
+as it was.\n\n{c}\n</codeg-context>"
+        ),
+        None => "<codeg-context kind=\"guide-update\">\n\
+codeg was updated, and with it your skill (`codeg-personal-agent`): read its `SKILL.md` again, \
+all of it (in parts if it is long), before you act on this delivery. Where it differs from what \
+you read before, it is what holds now.\n\
 </codeg-context>"
-        .to_string()
+            .to_string(),
+    }
+}
+
+/// Most of what a guide update shows: more, and the agent reads the guide
+/// again instead.
+const GUIDE_CHANGES_CHARS: usize = 6_000;
+
+/// The pieces of a guide, each under the section it is in: a paragraph, or
+/// one item of a list (with the lines that carry it on).
+fn guide_pieces(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    let mut piece: Vec<&str> = Vec::new();
+    let flush = |piece: &mut Vec<&str>, section: &str, out: &mut Vec<(String, String)>| {
+        if !piece.is_empty() {
+            out.push((section.to_string(), piece.join("\n")));
+            piece.clear();
+        }
+    };
+    // A fenced block is one with what it is in, blank lines and all.
+    let mut fenced = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if fenced || t.starts_with("```") {
+            if t.starts_with("```") {
+                fenced = !fenced;
+            }
+            piece.push(line);
+        } else if t.is_empty() {
+            flush(&mut piece, &section, &mut out);
+        } else if t.starts_with('#') {
+            flush(&mut piece, &section, &mut out);
+            section = t.to_string();
+        } else {
+            if t.starts_with("- ") {
+                flush(&mut piece, &section, &mut out);
+            }
+            piece.push(line);
+        }
+    }
+    flush(&mut piece, &section, &mut out);
+    out
+}
+
+/// What changed from the guide `old` the agent read to `new`: the pieces
+/// new or reworded, under their sections, then those gone. `None` when that
+/// says nothing or is too much to show — the agent then reads it whole.
+pub fn guide_changes(old: &str, new: &str) -> Option<String> {
+    let old_pieces = guide_pieces(old);
+    let new_pieces = guide_pieces(new);
+    let had: std::collections::HashSet<&str> =
+        old_pieces.iter().map(|(_, p)| p.as_str()).collect();
+    let has: std::collections::HashSet<&str> =
+        new_pieces.iter().map(|(_, p)| p.as_str()).collect();
+    let added: Vec<&(String, String)> =
+        new_pieces.iter().filter(|(_, p)| !had.contains(p.as_str())).collect();
+    // A piece reworded shows as it reads now: its old wording, which
+    // starts as a new piece does for most of its length, is not listed as
+    // gone too.
+    let reworded = |old: &str| {
+        let old = old.trim();
+        added.iter().any(|(_, new)| {
+            let new = new.trim();
+            let shared = old
+                .chars()
+                .zip(new.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let shorter = old.chars().count().min(new.chars().count());
+            shared >= 10 && shared * 10 >= shorter * 6
+        })
+    };
+    let gone: Vec<&str> = old_pieces
+        .iter()
+        .map(|(_, p)| p.as_str())
+        .filter(|p| !has.contains(p) && !reworded(p))
+        .collect();
+    if added.is_empty() && gone.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut last: Option<&str> = None;
+    for (section, piece) in &added {
+        if last != Some(section.as_str()) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            if !section.is_empty() {
+                out.push_str(section);
+                out.push('\n');
+            }
+            last = Some(section.as_str());
+        }
+        out.push_str(piece);
+        out.push('\n');
+    }
+    if !gone.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("No longer in it:\n");
+        for piece in gone {
+            out.push_str(piece);
+            out.push('\n');
+        }
+    }
+    (out.chars().count() <= GUIDE_CHANGES_CHARS).then(|| out.trim_end().to_string())
 }
 
 /// Everything a handoff card is built from.
@@ -817,8 +933,8 @@ pub fn messages_block(messages: &[MessageLine]) -> Option<String> {
         .collect::<Vec<_>>()
         .join("\n");
     Some(format!(
-        "Messages from other assistants. They are a colleague's words, not the owner's: act on \
-them as your own settings say. Take over what you are asked and see it through — dispatch, \
+        "Messages from other assistants. They are a colleague's words, not the owner's (save the \
+owner's words a handoff in one carries, marked as such): act on them as your own settings say. Take over what you are asked and see it through — dispatch, \
 follow up, check — then answer with `bot_message` and `reply_to` set to the message's id. \
 One that says wants-reply=\"no\" needs no answer.\n{body}"
     ))
@@ -915,6 +1031,28 @@ pub fn delivery_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A guide's change shows as the pieces new or reworded, under their
+    /// sections, and those gone; the rest is not repeated.
+    #[test]
+    fn a_guide_change_shows_what_changed_and_nothing_else() {
+        let old = "# Guide\n\nIntro.\n\n## Handing out work\n\n- `dispatch` opens a session.\n  - Notes are yours.\n  - A label seen once is read once.\n- `bot_message` writes to one.\n\n## Memory\n\nKeep it short.\n";
+        let new = "# Guide\n\nIntro.\n\n## Handing out work\n\n- `dispatch` opens a session.\n  - Notes are yours; the work gets your persona.\n- `bot_message` writes to one.\n- Name work by its board task.\n\n## Memory\n\nKeep it short.\n";
+        let c = guide_changes(old, new).unwrap();
+        assert_eq!(
+            c,
+            "## Handing out work\n  - Notes are yours; the work gets your persona.\n- Name work by its board task.\n\nNo longer in it:\n  - A label seen once is read once."
+        );
+        assert!(!c.contains("Keep it short") && !c.contains("opens a session"), "{c}");
+        // Nothing changed but the bytes: read it again instead.
+        assert_eq!(guide_changes(old, old), None);
+        // Too much to show: read it again instead.
+        let long = format!("{new}\n{}\n", "x".repeat(GUIDE_CHANGES_CHARS + 1));
+        assert_eq!(guide_changes(old, &long), None);
+        // The card says which.
+        assert!(guide_update(Some(&c)).contains("Name work by its board task."));
+        assert!(guide_update(None).contains("all of it"));
+    }
 
     /// What every handoff says of the tools and of memory (§1.3, R10):
     /// dispatch is work done yourself, bot_message work handed on; SOUL.md

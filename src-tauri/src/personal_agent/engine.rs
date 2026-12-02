@@ -3391,11 +3391,11 @@ impl PersonalAgentEngine {
         let owner = self.owner_profile(row).await;
         let owner_digest = owner.as_deref().map(text_digest);
         // codeg's skill for it as installed now: none when it has none.
-        let guide_digest = workdir::skill_dir(&workdir, config.agent_type)
+        let guide_text = workdir::skill_dir(&workdir, config.agent_type)
             .filter(|_| settings.skill_enabled)
             .map(|dir| workdir::read_text(&dir, workdir::SKILL_FILE))
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| text_digest(&t));
+            .filter(|t| !t.trim().is_empty());
+        let guide_digest = guide_text.as_deref().map(text_digest);
 
         let mut cards_text: Vec<String> = Vec::new();
         let mut carried = Carried::default();
@@ -3452,14 +3452,24 @@ impl PersonalAgentEngine {
             }
         }
         // codeg's skill changed since the agent read it (codeg was updated):
-        // it reads it again. A new session or a compacted one starts from
-        // it as it is.
-        let guide_given = carried.handoff || carried.state_card;
+        // it is told what changed. A new session starts from it as it is; a
+        // compacted one keeps what it knew, so it is told too.
+        let guide_given = carried.handoff;
         let guide_told = !guide_given
             && guide_digest.is_some()
             && seg_state.guide_digest != guide_digest;
         if guide_told {
-            cards_text.push(cards::guide_update());
+            // What changed since the one it was given, when that is kept.
+            let changes = seg_state
+                .guide_digest
+                .as_deref()
+                .and_then(|given| {
+                    workdir::given_guide(&self.data_dir, row.id)
+                        .filter(|old| text_digest(old) == given)
+                })
+                .zip(guide_text.as_deref())
+                .and_then(|(old, new)| cards::guide_changes(&old, new));
+            cards_text.push(cards::guide_update(changes.as_deref()));
         }
         // The team changed since this session was last given it: the list
         // anew, whole. (A handoff and a state card carry it.)
@@ -4014,6 +4024,9 @@ impl PersonalAgentEngine {
                 .await;
         }
         if guide_given || guide_told {
+            if let Some(text) = guide_text.as_deref() {
+                workdir::keep_given_guide(&self.data_dir, row.id, text);
+            }
             self.update_segment_state(session.segment.id, |s| s.guide_digest = guide_digest.clone())
                 .await;
         }

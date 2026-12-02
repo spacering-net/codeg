@@ -633,6 +633,16 @@ fn grams(s: &str) -> HashSet<String> {
 }
 
 /// How alike two requests are: Jaccard over their character trigrams.
+/// On how many of the owner's days (`tz`) these requests came: one kept
+/// making is spread over days — asked again within a day, it is more of the
+/// same work, not something to schedule.
+pub fn request_days(tz: Tz, at: impl IntoIterator<Item = DateTime<Utc>>) -> usize {
+    at.into_iter()
+        .map(|t| t.with_timezone(&tz).date_naive())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 pub fn alike(a: &str, b: &str) -> f64 {
     let (x, y) = (grams(a), grams(b));
     let union = x.union(&y).count();
@@ -2708,10 +2718,14 @@ impl PersonalAgentEngine {
                 alike_earlier.push(x);
             }
         }
-        if alike_earlier.len() + 1 < prefs.repeat_count() {
+        let owner = self.owner_tz().await;
+        let days = request_days(
+            owner,
+            alike_earlier.iter().map(|x| x.created_at).chain([d.created_at]),
+        );
+        if days < prefs.repeat_count() {
             return None;
         }
-        let owner = self.owner_tz().await;
         // What it does: the owner's own words it was handed, else the notes.
         let what = super::handoff::owner_excerpt(&self.bundle_of(d).await, 2_000)
             .or_else(|| d.notes.clone())
@@ -2735,12 +2749,12 @@ impl PersonalAgentEngine {
         };
         let titles: Vec<String> = alike_earlier.iter().map(|x| x.title.clone()).collect();
         let id = self
-            .offer_routine(&d.title, draft, titles, "dispatch", Some(d.id))
+            .offer_routine(&d.title, draft, titles, days, "dispatch", Some(d.id))
             .await?;
         Some(format!(
-            "This is request number {} like it in {REPEAT_DAYS} days, so codeg put card #{id} in front \
-             of the owner offering to make it a routine; you may mention it at the end of your reply.",
-            alike_earlier.len() + 1
+            "Work like this was asked for on {days} different days in {REPEAT_DAYS} days, so codeg \
+             put card #{id} in front of the owner offering to make it a routine; you may mention it \
+             at the end of your reply."
         ))
     }
 
@@ -2761,18 +2775,23 @@ impl PersonalAgentEngine {
         let Ok(earlier) = rsvc::owner_messages_since(&self.db.conn, bot, since, 300).await else {
             return;
         };
-        let alike_earlier: Vec<String> = earlier
+        let alike_earlier: Vec<_> = earlier
             .into_iter()
             .filter(|m| m.id != row_id)
-            .map(|m| m.body)
-            .filter(|b| {
-                b.trim().chars().count() >= REPEAT_MIN_CHARS && alike(b, text) >= REPEAT_ALIKE
+            .filter(|m| {
+                let b = m.body.trim();
+                b.chars().count() >= REPEAT_MIN_CHARS && alike(b, text) >= REPEAT_ALIKE
             })
             .collect();
-        if alike_earlier.len() + 1 < prefs.repeat_count() {
+        let owner = self.owner_tz().await;
+        let days = request_days(
+            owner,
+            alike_earlier.iter().map(|m| m.created_at).chain([clock::now()]),
+        );
+        if days < prefs.repeat_count() {
             return;
         }
-        let owner = self.owner_tz().await;
+        let alike_earlier: Vec<String> = alike_earlier.into_iter().map(|m| m.body).collect();
         let title: String = text
             .lines()
             .next()
@@ -2787,9 +2806,8 @@ impl PersonalAgentEngine {
             cron: Some(weekly_at(owner, clock::now())),
             ..Default::default()
         };
-        let alike_earlier_count = alike_earlier.len();
         if let Some(id) = self
-            .offer_routine(&title, draft, alike_earlier, "message", None)
+            .offer_routine(&title, draft, alike_earlier, days, "message", None)
             .await
         {
             let _ = svc::insert_event(
@@ -2799,10 +2817,9 @@ impl PersonalAgentEngine {
                 &format!("repeat:{id}"),
                 None,
                 format!(
-                    "The owner has asked for something like #{row_id} {} times in {REPEAT_DAYS} days; \
-                     codeg put card #{id} in front of them offering to make it a routine — no need to \
-                     offer it again yourself.",
-                    alike_earlier_count + 1
+                    "The owner has asked for something like #{row_id} on {days} different days in \
+                     {REPEAT_DAYS} days; codeg put card #{id} in front of them offering to make it a \
+                     routine — no need to offer it again yourself."
                 ),
                 Some(json!({ "notice_id": id })),
                 false,
@@ -2817,6 +2834,7 @@ impl PersonalAgentEngine {
         title: &str,
         draft: Draft,
         earlier: Vec<String>,
+        days: usize,
         from: &str,
         dispatch_id: Option<i32>,
     ) -> Option<i32> {
@@ -2838,7 +2856,8 @@ impl PersonalAgentEngine {
             "what": "repeat",
             "state": "open",
             "from": from,
-            "count": earlier.len() + 1,
+            // The owner's days it was asked on: what the card says.
+            "count": days,
             "earlier": earlier.iter().take(5).collect::<Vec<_>>(),
             "draft": draft,
             "dispatch_id": dispatch_id,

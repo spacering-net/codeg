@@ -10918,7 +10918,7 @@
         },
         "rule_repeat": {
           "title": "Una solicitud que repites",
-          "hint": "Con estas solicitudes parecidas en 30 días, propone convertirlo en rutina.",
+          "hint": "Si pides algo parecido en esta cantidad de días distintos en 30 días, propone convertirlo en rutina.",
           "on": "Activado",
           "off": "Desactivado"
         },
@@ -10965,8 +10965,8 @@
           "hint": "Días antes de la tarjeta de asunto parado"
         },
         "rule_repeat_count": {
-          "title": "Solicitudes antes de proponer una rutina",
-          "hint": "Solicitudes antes de proponer una rutina"
+          "title": "Días con la solicitud antes de proponer una rutina",
+          "hint": "Días con la solicitud antes de proponer una rutina"
         },
         "brief": {
           "title": "Resumen de la mañana",
@@ -12771,7 +12771,7 @@
           "run_now": "ejecutarla ahora",
           "edit": "cambiarla"
         },
-        "repeatBody": "Pediste algo así {count} veces en 30 días.",
+        "repeatBody": "Pediste algo así en {count} días distintos en 30 días.",
         "pausedWorkAgent": "El agente con el que trabaja no se puede usar: no está instalado o está desactivado.",
         "pausedFailures": "Falló tres veces seguidas.",
         "trial": "Su ejecución de prueba empezó.",
@@ -12887,7 +12887,7 @@
           "hours": "horas",
           "minutes": "min",
           "days": "días",
-          "times": "solicitudes"
+          "requestDays": "días"
         },
         "failed": {
           "title": "Trabajo fallido sin nadie a cargo",
@@ -12919,7 +12919,7 @@
         },
         "repeat": {
           "title": "Una solicitud que repites",
-          "hint": "Con estas solicitudes parecidas en 30 días, propone convertirlo en rutina."
+          "hint": "Si pides algo parecido en esta cantidad de días distintos en 30 días, propone convertirlo en rutina."
         },
         "suggest": {
           "title": "Sugerencias de los asistentes",

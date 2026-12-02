@@ -488,7 +488,7 @@ pub fn contract_block(mode: DispatchMode, report: bool) -> String {
              `task_complete` in the owner's language: start with your understanding of the \
              request, and name the checks you ran on the final commit, each with its command \
              and result. A trade-off only the owner can decide is theirs: ask before you make \
-             it. A source whose label you have seen already counts once.",
+             it.",
         ),
         DispatchMode::Session => out.push_str(
             "You are working in the owner's own checkout. Leave it as it is — read only — \

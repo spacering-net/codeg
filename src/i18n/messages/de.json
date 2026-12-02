@@ -10918,7 +10918,7 @@
         },
         "rule_repeat": {
           "title": "Eine wiederkehrende Bitte",
-          "hint": "Bei so vielen ähnlichen Bitten in 30 Tagen wird eine Routine vorgeschlagen.",
+          "hint": "Kommt eine ähnliche Bitte an so vielen verschiedenen Tagen in 30 Tagen, wird eine Routine vorgeschlagen.",
           "on": "An",
           "off": "Aus"
         },
@@ -10965,8 +10965,8 @@
           "hint": "Tage bis zur Karte für ruhende Vorgänge"
         },
         "rule_repeat_count": {
-          "title": "Bitten bis zum Routine-Vorschlag",
-          "hint": "Bitten bis zum Routine-Vorschlag"
+          "title": "Tage mit der Bitte bis zum Routine-Vorschlag",
+          "hint": "Tage mit der Bitte bis zum Routine-Vorschlag"
         },
         "brief": {
           "title": "Morgen-Briefing",
@@ -12771,7 +12771,7 @@
           "run_now": "jetzt ausführen",
           "edit": "ändern"
         },
-        "repeatBody": "Du hast in 30 Tagen {count}-mal so etwas gebeten.",
+        "repeatBody": "Du hast in 30 Tagen an {count} verschiedenen Tagen so etwas gebeten.",
         "pausedWorkAgent": "Der Agent seiner Arbeit ist nicht nutzbar: nicht installiert oder ausgeschaltet.",
         "pausedFailures": "Sie ist dreimal hintereinander fehlgeschlagen.",
         "trial": "Der Probelauf hat begonnen.",
@@ -12887,7 +12887,7 @@
           "hours": "Std.",
           "minutes": "Min.",
           "days": "Tage",
-          "times": "Anfragen"
+          "requestDays": "Tage"
         },
         "failed": {
           "title": "Fehlgeschlagen, niemand kümmert sich",
@@ -12919,7 +12919,7 @@
         },
         "repeat": {
           "title": "Eine wiederkehrende Bitte",
-          "hint": "Bei so vielen ähnlichen Bitten in 30 Tagen wird eine Routine vorgeschlagen."
+          "hint": "Kommt eine ähnliche Bitte an so vielen verschiedenen Tagen in 30 Tagen, wird eine Routine vorgeschlagen."
         },
         "suggest": {
           "title": "Vorschläge der Assistenten",

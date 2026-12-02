@@ -10918,7 +10918,7 @@
         },
         "rule_repeat": {
           "title": "Une demande répétée",
-          "hint": "À ce nombre de demandes similaires en 30 jours, propose d’en faire une routine.",
+          "hint": "Quand une demande similaire revient sur ce nombre de jours différents en 30 jours, propose d’en faire une routine.",
           "on": "Activé",
           "off": "Désactivé"
         },
@@ -10965,8 +10965,8 @@
           "hint": "Jours avant la carte de sujet en sommeil"
         },
         "rule_repeat_count": {
-          "title": "Demandes avant de proposer une routine",
-          "hint": "Demandes avant de proposer une routine"
+          "title": "Jours de demande avant de proposer une routine",
+          "hint": "Jours de demande avant de proposer une routine"
         },
         "brief": {
           "title": "Point du matin",
@@ -12771,7 +12771,7 @@
           "run_now": "l'exécuter maintenant",
           "edit": "la modifier"
         },
-        "repeatBody": "Vous avez demandé quelque chose de semblable {count} fois en 30 jours.",
+        "repeatBody": "Vous avez demandé quelque chose de semblable sur {count} jours différents en 30 jours.",
         "pausedWorkAgent": "L'agent avec lequel il travaille est inutilisable : non installé ou désactivé.",
         "pausedFailures": "Elle a échoué trois fois d'affilée.",
         "trial": "Son exécution d'essai a commencé.",
@@ -12887,7 +12887,7 @@
           "hours": "heures",
           "minutes": "min",
           "days": "jours",
-          "times": "demandes"
+          "requestDays": "jours"
         },
         "failed": {
           "title": "Échec dont personne ne s’occupe",
@@ -12919,7 +12919,7 @@
         },
         "repeat": {
           "title": "Une demande répétée",
-          "hint": "À ce nombre de demandes similaires en 30 jours, propose d’en faire une routine."
+          "hint": "Quand une demande similaire revient sur ce nombre de jours différents en 30 jours, propose d’en faire une routine."
         },
         "suggest": {
           "title": "Suggestions des assistants",

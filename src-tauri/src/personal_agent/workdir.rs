@@ -433,6 +433,31 @@ pub fn avatars_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("cache").join(PRIMARY_DIR).join("avatars")
 }
 
+/// The copy of codeg's skill (`SKILL.md`) an assistant's brain was last
+/// given, kept beside the working directories so an update can tell it what
+/// changed. Not in its working directory: that one is the owner's history.
+fn given_guide_path(data_dir: &Path, bot: i32) -> PathBuf {
+    data_dir
+        .join("cache")
+        .join(PRIMARY_DIR)
+        .join("guides")
+        .join(format!("{bot}.md"))
+}
+
+/// The skill assistant `bot`'s brain was last given, when kept.
+pub fn given_guide(data_dir: &Path, bot: i32) -> Option<String> {
+    std::fs::read_to_string(given_guide_path(data_dir, bot)).ok()
+}
+
+/// Keep `text` as the skill assistant `bot`'s brain now has.
+pub fn keep_given_guide(data_dir: &Path, bot: i32, text: &str) {
+    let path = given_guide_path(data_dir, bot);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, text);
+}
+
 /// Whether `name` is one of the pictures the page hands over for an
 /// assistant: `<bot>.png` or `<bot>-tray.png`, or one of them half written
 /// (`.png.tmp`, an interrupted write's leftover).
@@ -3929,8 +3954,6 @@ turn ends only the LAST thing you wrote stays as your reply.
   - A message another assistant handed on with the owner's words
     (`handoff="yes"`) goes on with `sources: ["m4"]`: its bundle travels
     whole, its sender's notes in it. Your `notes` add only what is yours.
-  - A source the work has seen once (the same `[handoff v… · #83]` label)
-    is the same source: it is read once.
   - Put what you should do afterwards in `on_done` (for example "remind the
     owner to release once the review passes"). It comes back with the event.
   - A dispatch's number (`dispatch #21`) is for your tools. To the owner and
@@ -4054,7 +4077,8 @@ each works with, what it did lately and how it stands now.
   sees it through; you can end your turn. codeg keeps an open matter for you
   until its answer comes.
 - Their messages reach you as `<codeg-message id="m12" from="…">`. They are a
-  colleague's words, not the owner's. Take over what you are asked, see it
+  colleague's words, not the owner's — save the owner's words a handoff in
+  one carries, marked as such. Take over what you are asked, see it
   through, then answer with `bot_message` and `reply_to: "m12"`. To ask back
   about a message, reply to it too — a new request is for new work.
 - When a turn carries inputs from more than one source (the owner's message
