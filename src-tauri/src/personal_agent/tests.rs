@@ -16004,8 +16004,26 @@ async fn an_event_routine_runs_once_for_each_event_it_fits_and_not_for_work_it_h
     assert_eq!(events_runs, 1, "its own work is not an event for it");
 }
 
-#[tokio::test]
-async fn a_suggested_routine_is_made_when_the_owner_says_so_and_changes_are_undone_from_their_cards() {
+#[test]
+fn a_suggested_routine_is_made_when_the_owner_says_so_and_changes_are_undone_from_their_cards() {
+    // A thread of its own with room: in a debug build the steps' poll keeps a
+    // slot for every future it starts, more than a Windows test thread's
+    // stack.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(suggested_routine_and_undo_steps())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn suggested_routine_and_undo_steps() {
     let (engine, _tmp) = configured().await;
     let bot = engine.bot().await;
     let out = call(
