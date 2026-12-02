@@ -387,7 +387,7 @@ impl PersonalAgentEngine {
         call: super::messages::MessageCall,
     ) -> Result<Result<super::messages::MessageSent, Confirming>, String> {
         use crate::models::personal_agent_prefs::AskFirst;
-        let resolved = self.resolve_message(call).await?;
+        let (resolved, unflagged) = self.resolve_call(call).await?;
         let ledger = self.ledger_batch().await;
         let subject = format!("confirm:{}", Self::resolved_key(&resolved));
         if let Some((_, scope)) = &ledger {
@@ -400,6 +400,10 @@ impl PersonalAgentEngine {
             if let Some(sent) = self.sent_before(&resolved, scope).await? {
                 return Ok(Ok(sent));
             }
+        }
+        // What a re-delivered turn sent or put on a card is found first.
+        if let Some(refusal) = unflagged {
+            return Err(refusal);
         }
         if self.prefs().await.messages != AskFirst::Ask {
             let auth = match ledger {
@@ -578,13 +582,18 @@ impl PersonalAgentEngine {
         call: super::messages::MessageCall,
         reason: String,
     ) -> super::tools::ToolOutcome {
-        let resolved = match self.resolve_message(call).await {
+        let (resolved, unflagged) = match self.resolve_call(call).await {
             Ok(r) => r,
             Err(e) => return super::tools::ToolOutcome::refused(e),
         };
         let subject = format!("suggest:{}", Self::resolved_key(&resolved));
         if let Some(o) = self.declined_lately(&subject).await {
             return o;
+        }
+        // The same suggestion on a card already (put there before this
+        // refusal was) is found first, above.
+        if let Some(refusal) = unflagged {
+            return super::tools::ToolOutcome::refused(refusal);
         }
         let display = json!({
             "to": resolved.to,

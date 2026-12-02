@@ -389,6 +389,31 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// The message `input` is when it is one `to` sent `me` that still
+    /// waits for `me`'s answer.
+    async fn answer_owed(
+        &self,
+        input: Option<&Input>,
+        me: i32,
+        to: i32,
+    ) -> Option<message_entity::Model> {
+        let id = input?
+            .logical
+            .strip_prefix("message:")?
+            .parse::<i32>()
+            .ok()?;
+        msvc::get_message(&self.db.conn, id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|m| {
+                m.to_bot_id == me
+                    && m.from_bot_id == to
+                    && m.wants_reply
+                    && msvc::LIVE_MESSAGE_STATES.contains(&m.state)
+            })
+    }
+
     async fn message_input(&self, m: &message_entity::Model) -> Input {
         let from = svc::get_bot_any(&self.db.conn, m.from_bot_id)
             .await
@@ -949,18 +974,47 @@ impl PersonalAgentEngine {
     /// call the ledger holds (a re-delivered turn) sends nothing and gets
     /// the message sent then.
     pub async fn send_message(self: &Arc<Self>, call: MessageCall) -> Result<MessageSent, String> {
-        let resolved = self.resolve_message(call).await?;
+        let (resolved, unflagged) = self.resolve_call(call).await?;
         let auth = match self.ledger_batch().await {
             Some((batch_id, scope)) => MessageAuth::Ledgered { batch_id, scope },
             None => MessageAuth::Direct,
         };
+        if let Some(refusal) = unflagged {
+            // A re-delivered turn's same call still gets what it sent then.
+            if let MessageAuth::Ledgered { scope, .. } = &auth {
+                if let Some(earlier) = self.sent_before(&resolved, scope).await? {
+                    return Ok(earlier);
+                }
+            }
+            return Err(refusal);
+        }
         self.send_resolved(resolved, auth).await
     }
 
     /// A `bot_message` call made concrete: who it goes to, what it
     /// answers, what it is for and the thread it goes on — what a card
-    /// keeps, so the message sent is the one shown.
+    /// keeps, so the message sent is the one shown. Refused, too, when it
+    /// writes back to whoever asked without saying whether it is the
+    /// answer ([`Self::resolve_call`]).
     pub async fn resolve_message(&self, call: MessageCall) -> Result<ResolvedMessage, String> {
+        match self.resolve_call(call).await? {
+            (_, Some(refusal)) => Err(refusal),
+            (resolved, None) => Ok(resolved),
+        }
+    }
+
+    /// [`Self::resolve_message`], with its refusal of a call that writes
+    /// back to whoever asked, for what they asked, with neither `reply_to`
+    /// nor `wants_reply`: the answer, or a question back, or a note on the
+    /// way — codeg cannot tell, and only the answer ends their wait (sent as
+    /// a new request it would leave them waiting on an answer already given,
+    /// and have this one wait on them). Handed back beside the message as
+    /// it would go, so a re-delivered turn's same call — sent, or on a card,
+    /// before this refusal was — is found first.
+    pub(super) async fn resolve_call(
+        &self,
+        call: MessageCall,
+    ) -> Result<(ResolvedMessage, Option<String>), String> {
         let me = self
             .agent_row()
             .await
@@ -1029,7 +1083,6 @@ impl PersonalAgentEngine {
                 ));
             }
         }
-        let wants_reply = call.wants_reply.unwrap_or(answered.is_none());
         // What it is for, and so what it inherits: an answer, what it
         // answers; a new request, the input it names (or the only one).
         let input = match &answered {
@@ -1039,6 +1092,23 @@ impl PersonalAgentEngine {
                     .await?
             }
         };
+        let unflagged = if answered.is_none() && call.wants_reply.is_none() {
+            self.answer_owed(input.as_ref(), me.id, to.id)
+                .await
+                .map(|owed| {
+                    format!(
+                        "m{id} from {name} waits for your answer. If this is it, send it again \
+                         with `reply_to`: \"m{id}\" — that ends their wait. If it is not the \
+                         answer yet, say so with `wants_reply`: true for a question back, false \
+                         for a note on the way",
+                        id = owed.id,
+                        name = display_name(&to),
+                    )
+                })
+        } else {
+            None
+        };
+        let wants_reply = call.wants_reply.unwrap_or(answered.is_none());
         let lineage = self.lineage_of(input.as_ref()).await;
         let thread = match (&answered, lineage.thread_id) {
             (Some(m), _) => m.thread_id,
@@ -1050,16 +1120,19 @@ impl PersonalAgentEngine {
         } else {
             self.named_inputs(&call.sources, input.as_ref()).await?
         };
-        Ok(ResolvedMessage {
-            to: to.id,
-            to_name: display_name(&to),
-            body,
-            reply_to: answered.as_ref().map(|m| m.id),
-            wants_reply,
-            thread,
-            lineage,
-            sources,
-        })
+        Ok((
+            ResolvedMessage {
+                to: to.id,
+                to_name: display_name(&to),
+                body,
+                reply_to: answered.as_ref().map(|m| m.id),
+                wants_reply,
+                thread,
+                lineage,
+                sources,
+            },
+            unflagged,
+        ))
     }
 
     /// The ledger key of a resolved message: the inputs it hands on count

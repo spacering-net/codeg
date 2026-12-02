@@ -5396,7 +5396,7 @@ async fn several_sources_in_one_turn_need_for() {
     assert!(out.text.contains(&format!("#{}", owner.id)), "{}", out.text);
     assert!(out.text.contains(&format!("m{from_dev}")), "{}", out.text);
     // Named: it inherits that input's chain and thread.
-    let id = sent_id(&say(&primary, json!({ "to": "Dev", "text": "Checking.", "for": format!("m{from_dev}") })).await);
+    let id = sent_id(&say(&primary, json!({ "to": "Dev", "text": "Checking.", "for": format!("m{from_dev}"), "wants_reply": false })).await);
     let m = message(&primary, id).await;
     assert_eq!(m.thread_id, Some(from_dev), "on the thread of what it is for");
     assert_eq!(m.for_input.as_deref(), Some(format!("message:{from_dev}").as_str()));
@@ -5500,8 +5500,70 @@ async fn asking_back_the_one_who_asked_is_no_circle() {
     let ask = sent_id(&say(&primary, json!({ "to": "Dev", "text": "Fix it." })).await);
     // The worker asks the primary something new on the same matter: the
     // primary waits for the worker, the very one asking.
-    let out = say(&worker, json!({ "to": p.to_string(), "text": "Which branch?", "for": format!("m{ask}") })).await;
+    let out = say(
+        &worker,
+        json!({ "to": p.to_string(), "text": "Which branch?", "for": format!("m{ask}"), "wants_reply": true }),
+    )
+    .await;
     assert!(out.ok, "{}", out.text);
+}
+
+/// #1389: writing back to whoever asked, for what they asked, must say
+/// whether it is the answer — one sent as a new request would leave them
+/// waiting on an answer already given.
+#[tokio::test]
+async fn writing_back_to_the_asker_says_whether_it_is_the_answer() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let worker = host.engine_for(Some(w)).await.unwrap();
+    let p = primary.bot().await;
+    let ask = sent_id(&say(&primary, json!({ "to": "Dev", "text": "Fix it." })).await);
+    // Named with `for`, or the only input of its turn: refused, nothing
+    // sent, and the way out named.
+    let out = say(&worker, json!({ "to": p.to_string(), "text": "Fixed on main.", "for": format!("m{ask}") })).await;
+    assert!(!out.ok);
+    assert!(out.text.contains(&format!("\"m{ask}\"")), "{}", out.text);
+    let seg = open_segment(&worker).await;
+    let events: Vec<i32> = pending_message_events(&worker, w).await.iter().map(|e| e.id).collect();
+    assert_eq!(events.len(), 1);
+    turn_with(&worker, seg, "dev-1", &[], &events).await;
+    let out = say(&worker, json!({ "to": p.to_string(), "text": "Fixed on main." })).await;
+    assert!(!out.ok, "{}", out.text);
+    assert!(msvc::live_messages_from(&primary.db.conn, w).await.unwrap().is_empty(), "nothing sent");
+    // Sent before this refusal was (an older codeg), the same call of a
+    // re-delivered turn still gets what it sent then.
+    let older = super::messages::MessageCall {
+        to: Some(p.to_string()),
+        text: "Started on it.".into(),
+        ..Default::default()
+    };
+    let (resolved, unflagged) = worker.resolve_call(older).await.unwrap();
+    assert!(unflagged.is_some());
+    let (batch_id, scope) = worker.ledger_batch().await.unwrap();
+    let then = worker
+        .send_resolved(resolved, super::messages::MessageAuth::Ledgered { batch_id, scope })
+        .await
+        .unwrap();
+    let again = say(&worker, json!({ "to": p.to_string(), "text": "Started on it." })).await;
+    assert!(again.ok, "{}", again.text);
+    assert_eq!(again.data["earlier"], true);
+    assert_eq!(again.data["message_id"], then.message.id);
+    // Said not to be the answer: sent, and the primary still waits.
+    let note = sent_id(&say(&worker, json!({ "to": p.to_string(), "text": "On it.", "wants_reply": false })).await);
+    assert!(!message(&primary, note).await.wants_reply);
+    let question = sent_id(&say(&worker, json!({ "to": p.to_string(), "text": "Which branch?", "wants_reply": true })).await);
+    assert!(message(&primary, question).await.wants_reply);
+    assert!(msvc::LIVE_MESSAGE_STATES.contains(&message(&primary, ask).await.state));
+    // The answer, named: their wait ends.
+    assert!(say(&worker, json!({ "reply_to": format!("m{ask}"), "text": "Fixed on main." })).await.ok);
+    assert_eq!(message(&primary, ask).await.state, MessageState::Replied);
+    assert!(msvc::awaited_messages_from(&primary.db.conn, p)
+        .await
+        .unwrap()
+        .iter()
+        .all(|m| m.id != ask));
+    // Answered, it is owed nothing more: what follows needs no flag.
+    assert!(say(&worker, json!({ "to": p.to_string(), "text": "Also bumped the version." })).await.ok);
 }
 
 #[tokio::test]

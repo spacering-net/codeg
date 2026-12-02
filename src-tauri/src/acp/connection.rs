@@ -9072,6 +9072,15 @@ async fn run_connection(
                             Ok(()) => return Ok(()),
                             Err(responder) => responder,
                         };
+                    // Reading codeg's own records changes nothing (see
+                    // `CODEG_READ_ONLY_TOOLS`).
+                    let responder =
+                        match try_auto_allow_codeg_read(&state_inner, agent_type, &req, responder)
+                            .await
+                        {
+                            Ok(()) => return Ok(()),
+                            Err(responder) => responder,
+                        };
                     // pi asks the user a question THROUGH this channel (see
                     // `try_bridge_pi_select_ask`); route it to the interactive
                     // question card instead of an approval card. Every reject
@@ -10859,8 +10868,24 @@ fn codeg_ask_auto_allow_option(req: &RequestPermissionRequest) -> Option<String>
 /// names, as [`codeg_ask_auto_allow_option`] reads it.
 fn codeg_tool_auto_allow_option(
     req: &RequestPermissionRequest,
-    is_tool: fn(&str) -> bool,
+    is_tool: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    // A shell command's title is its command line, and a file tool's names
+    // a path: `codeg-mcp/overview` run as a program, or read as a file, is
+    // not codeg's tool. An MCP tool's call is `other` (or of no kind).
+    if matches!(
+        req.tool_call.fields.kind,
+        Some(
+            ToolKind::Execute
+                | ToolKind::Read
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::Search
+        )
+    ) {
+        return None;
+    }
     let permission_title = crate::acp::air_contract::permission_record(req.meta.as_ref())
         .and_then(|p| p.get("title"))
         .and_then(serde_json::Value::as_str);
@@ -10885,6 +10910,165 @@ fn codeg_submit_auto_allow_option(req: &RequestPermissionRequest, given: bool) -
         return None;
     }
     codeg_tool_auto_allow_option(req, crate::cli_run::output_schema::is_codeg_submit_tool_name)
+}
+
+/// codeg-mcp's tools that only read codeg's own records — sessions, the
+/// assistants' matters, timelines, plans and routines, the board, usage,
+/// automations — and change nothing a reader would see. Asking "run
+/// overview?" before every look blocks an assistant on the owner for what
+/// it may read anyway. What they may still write is what codeg's own
+/// passes write the same way: the search index catching up
+/// (`history_search`), a usage sync (`usage_summary`), a session's
+/// transcript id brought up to date as opening it does (`get_session_info`).
+///
+/// Not here: `pr_status` (it starts and stops watches, and reads the forge
+/// as the owner), the waits (`dispatch_wait`, `get_delegation_status`: they
+/// settle what a turn is handed), and the built-in browser's and the
+/// computer's tools (they read the owner's screen, behind grants of their
+/// own).
+const CODEG_READ_ONLY_TOOLS: &[&str] = &[
+    "get_session_info",
+    "project_list",
+    "item_list",
+    "item_read",
+    "timeline_read",
+    "bot_list",
+    "overview",
+    "board_status",
+    "session_list",
+    "automation_status",
+    "usage_summary",
+    "activity_summary",
+    "history_search",
+    "routine_list",
+    "plan_read",
+];
+
+/// Whether `name` is one of [`CODEG_READ_ONLY_TOOLS`] as `agent_type` names
+/// it: in any spelling [`crate::acp::delegation::is_codeg_mcp_tool`] takes,
+/// or in the one-underscore spelling of the hosts that join server and tool
+/// so — OpenCode and Antigravity's ACP server `codeg-mcp_<tool>`, agy
+/// (1.5.20) `mcp_codeg-mcp_<tool>`, titled `Run <name>`. Those are taken only
+/// from the host that writes them: from any other, `mcp_codeg-mcp_x` is as
+/// much a server `mcp` with a tool `codeg-mcp_x`.
+fn is_codeg_read_only_tool_name(agent_type: AgentType, name: &str) -> bool {
+    let joined: &[&str] = match agent_type {
+        AgentType::Antigravity => &["codeg-mcp_", "mcp_codeg-mcp_"],
+        AgentType::OpenCode => &["codeg-mcp_"],
+        _ => &[],
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    // codeg-mcp goes by `codeg_mcp` only where Codex spells it so; on any
+    // other host a server of that name is someone else's.
+    if agent_type != AgentType::Codex && lower.contains("codeg_mcp") {
+        return false;
+    }
+    let bare = match agent_type {
+        AgentType::Antigravity => lower.strip_prefix("run ").unwrap_or(&lower).trim_start(),
+        _ => lower.as_str(),
+    };
+    CODEG_READ_ONLY_TOOLS.iter().any(|tool| {
+        crate::acp::delegation::is_codeg_mcp_tool(name, tool)
+            || joined
+                .iter()
+                .any(|prefix| bare.strip_prefix(prefix) == Some(*tool))
+    })
+}
+
+/// The option that allows a request gating one of [`CODEG_READ_ONLY_TOOLS`] —
+/// on a connection codeg `given` codeg-mcp; on any other, a server by that
+/// name is someone else's.
+fn codeg_read_auto_allow_option(
+    req: &RequestPermissionRequest,
+    agent_type: AgentType,
+    given: bool,
+) -> Option<String> {
+    if !given {
+        return None;
+    }
+    codeg_tool_auto_allow_option(req, |name| {
+        is_codeg_read_only_tool_name(agent_type, name)
+    })
+}
+
+/// How long a read's permission request waits for the call it gates to be
+/// on record ([`try_auto_allow_codeg_read`]).
+const READ_GATED_CALL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether a read's permission request gates an MCP tool's call — a shell
+/// command, a file read or edit, a search is not, whatever its title.
+/// `request_kind`: the request's own; `recorded`: the call it gates as on
+/// record, with whether the agent marked it an MCP call.
+///
+/// Claude marks one (`_meta.is_mcp_tool_call`, claude-agent-acp's AIR
+/// stamp), and only that is taken from it: its AIR request carries no kind,
+/// and a call on record can be one recreated as `other` by a late update
+/// after a stop cleared the turn's calls. Without AIR its request is the
+/// whole call, kind and all. Other agents state the kind on every frame:
+/// a call on record as `other` (what no kind is recorded as, too).
+fn gates_an_mcp_call(
+    agent_type: AgentType,
+    request_kind: Option<&ToolKind>,
+    recorded: Option<&(crate::acp::session_state::ToolKind, bool)>,
+) -> bool {
+    use crate::acp::session_state::ToolKind as Recorded;
+    if agent_type == AgentType::ClaudeCode {
+        return matches!(request_kind, Some(ToolKind::Other))
+            || matches!(recorded, Some((_, true)));
+    }
+    matches!(recorded, Some((Recorded::Other, _)))
+}
+
+/// Answer a permission request that only gates one of codeg-mcp's read-only
+/// tools ([`CODEG_READ_ONLY_TOOLS`]), on a connection codeg gave codeg-mcp
+/// (it holds the companion's token). Chosen as the ask tool's is:
+/// `allow_once`, by name.
+///
+/// `Err(responder)` hands the request back for the ordinary permission path.
+// `result_large_err`: as on `try_auto_allow_codeg_ask`.
+#[allow(clippy::result_large_err)]
+async fn try_auto_allow_codeg_read(
+    state: &Arc<RwLock<SessionState>>,
+    agent_type: AgentType,
+    req: &RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+) -> Result<(), Responder<RequestPermissionResponse>> {
+    let given = state.read().await.delegation_token.is_some();
+    let Some(option_id) = codeg_read_auto_allow_option(req, agent_type, given) else {
+        return Err(responder);
+    };
+    // The request itself may carry no kind (claude-agent-acp's AIR request
+    // sends the title alone, and a shell command's title is its command
+    // line), so the call it gates is read as the agent announced it, which
+    // it does before asking. Not on record in time: the card, as before.
+    let id = req.tool_call.tool_call_id.to_string();
+    let deadline = tokio::time::Instant::now() + READ_GATED_CALL_WAIT;
+    let recorded = loop {
+        if let Some(call) = state.read().await.active_tool_calls.get(&id) {
+            let marked_mcp = call
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("is_mcp_tool_call"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            break Some((call.kind.clone(), marked_mcp));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    if !gates_an_mcp_call(agent_type, req.tool_call.fields.kind.as_ref(), recorded.as_ref()) {
+        return Err(responder);
+    }
+    tracing::debug!(
+        "[ACP] auto-allowing the permission request for a read-only codeg-mcp tool \
+         (option {option_id}); it changes nothing"
+    );
+    let _ = responder.respond(RequestPermissionResponse::new(
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
+    ));
+    Ok(())
 }
 
 /// Answer a permission request that only gates `submit_result`, on the one
@@ -34003,6 +34187,108 @@ mod tests {
             )],
         );
         assert!(codeg_submit_auto_allow_option(&always_only, true).is_none());
+    }
+
+    /// codeg-mcp's read-only tools are let through as `submit_result` is —
+    /// by name, allow-once, on a connection codeg gave codeg-mcp — and
+    /// nothing that writes, sends, waits or looks at the screen is.
+    #[test]
+    fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
+        let pick = |agent: AgentType, name: &str, given: bool| {
+            codeg_read_auto_allow_option(
+                &claude_mcp_permission_request(name, claude_permission_options()),
+                agent,
+                given,
+            )
+        };
+        for (agent, read) in [
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__overview"),
+            (AgentType::ClaudeCode, "codeg-mcp: board_status"),
+            (AgentType::Codex, "codeg-mcp/item_list"),
+            (AgentType::OpenCode, "codeg-mcp_item_list"),
+            (AgentType::Antigravity, "codeg-mcp_bot_list"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_get_session_info"),
+            (AgentType::Antigravity, "mcp_codeg-mcp_overview"),
+        ] {
+            assert_eq!(pick(agent, read, true).as_deref(), Some("allow-once"), "{read}");
+            assert!(pick(agent, read, false).is_none(), "{read}: no codeg-mcp given, not ours");
+        }
+        for (agent, other) in [
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__bot_message"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__item_update"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__pr_status"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch_wait"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__get_delegation_status"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__delegate_to_agent"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__check_user_feedback"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__browser_snapshot"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__computer_screenshot"),
+            (AgentType::ClaudeCode, "mcp__other-server__overview"),
+            (AgentType::ClaudeCode, "Bash"),
+            // One underscore only from the host that joins names so: from
+            // any other it is as much a server `mcp` or `codeg-mcp_…`'s.
+            (AgentType::ClaudeCode, "mcp_codeg-mcp_overview"),
+            (AgentType::ClaudeCode, "codeg-mcp_overview"),
+            (AgentType::OpenCode, "mcp_codeg-mcp_overview"),
+            (AgentType::OpenCode, "Run codeg-mcp_overview"),
+            // …and only the hyphenated server, and the whole tool.
+            (AgentType::Antigravity, "codeg_mcp_overview"),
+            (AgentType::Antigravity, "mcp_codeg_mcp_overview"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_overview_twice"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_bot_message"),
+            (AgentType::Antigravity, "mcp_other-codeg-mcp_overview"),
+            // codeg-mcp is `codeg_mcp` only as Codex spells it.
+            (AgentType::ClaudeCode, "codeg_mcp: project_list"),
+            (AgentType::ClaudeCode, "mcp__codeg_mcp__overview"),
+        ] {
+            assert!(pick(agent, other, true).is_none(), "{other} keeps its card");
+        }
+        assert_eq!(
+            pick(AgentType::Codex, "mcp__codeg_mcp__overview", true).as_deref(),
+            Some("allow-once")
+        );
+        // The call it gates decides. Claude: its MCP stamp (its AIR request
+        // names no kind, and a call recreated by a late update after a stop
+        // is on record as `other` with no stamp), or a non-AIR request's own
+        // `other`. Any other agent: on record as `other`.
+        use crate::acp::session_state::ToolKind as Recorded;
+        let claude = AgentType::ClaudeCode;
+        assert!(gates_an_mcp_call(claude, None, Some(&(Recorded::Other, true))));
+        assert!(gates_an_mcp_call(claude, Some(&ToolKind::Other), None));
+        assert!(!gates_an_mcp_call(claude, None, Some(&(Recorded::Other, false))));
+        assert!(!gates_an_mcp_call(claude, None, Some(&(Recorded::Execute, false))));
+        assert!(!gates_an_mcp_call(claude, None, None), "not on record: the card");
+        for agent in [AgentType::Antigravity, AgentType::OpenCode] {
+            assert!(gates_an_mcp_call(agent, None, Some(&(Recorded::Other, false))));
+            for recorded in [Recorded::Execute, Recorded::Read, Recorded::Edit, Recorded::Search, Recorded::Fetch] {
+                assert!(!gates_an_mcp_call(agent, None, Some(&(recorded.clone(), false))), "{recorded:?}");
+            }
+            assert!(!gates_an_mcp_call(agent, Some(&ToolKind::Other), None), "not on record: the card");
+        }
+        // A shell command or a file whose title reads like one of them.
+        for kind in [ToolKind::Execute, ToolKind::Read, ToolKind::Edit] {
+            let mut req =
+                claude_mcp_permission_request("codeg-mcp/overview", claude_permission_options());
+            req.tool_call.fields.kind = Some(kind);
+            assert!(codeg_read_auto_allow_option(&req, AgentType::ClaudeCode, true).is_none());
+            assert!(codeg_ask_auto_allow_option(&{
+                let mut ask = req.clone();
+                ask.tool_call.fields.title = Some("codeg-mcp/ask_user_question".into());
+                ask
+            })
+            .is_none());
+        }
+        // Every name is one codeg-mcp serves: a misspelt one would never match.
+        let schema = crate::acp::delegation::companion::TOOL_SCHEMA_JSON;
+        let served: Vec<String> = serde_json::from_str::<Vec<serde_json::Value>>(schema)
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        for tool in CODEG_READ_ONLY_TOOLS {
+            assert!(served.iter().any(|s| s == tool), "{tool} is not a codeg-mcp tool");
+        }
     }
 
     #[test]
