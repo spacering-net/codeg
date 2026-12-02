@@ -38,7 +38,7 @@ import {
   unescapeReferenceLabel,
   unwrapReferenceDestination,
 } from "@/lib/reference-link"
-import { imageCardLabel } from "@/lib/image-tool-label"
+import { imageCardLabel, imageCardText } from "@/lib/image-tool-label"
 import {
   readPageHandoffBlock,
   type PageHandoffBlock,
@@ -127,6 +127,8 @@ export type AdaptedGeneratedImagePart = {
   status: ToolCallStatus | null
   /** Unset for Codex image generation; otherwise the tool or page name. */
   label?: string | null
+  /** Text an ordinary tool returned next to its image. */
+  outputText?: string | null
 }
 
 export type AdaptedGoalRunPart = {
@@ -1570,6 +1572,7 @@ function adaptContentBlock(
         image: display,
         status: block.status ?? null,
         label: block.label ?? null,
+        outputText: block.output_text ?? null,
       }
     }
 
@@ -1619,6 +1622,7 @@ function deriveImageNameFromImageData(img: {
 function adaptImageToolResultParts(
   result: {
     images?: ImageData[] | null
+    output_preview?: string | null
   },
   ctx?: {
     toolName?: string | null
@@ -1633,13 +1637,17 @@ function adaptImageToolResultParts(
     toolName: ctx?.toolName,
     input: ctx?.input,
   })
+  const { revisedPrompt, outputText } = imageCardText({
+    title: ctx?.title ?? ctx?.toolName,
+    content: previewWithoutImageBytes(result.output_preview, images),
+  })
   const parts: AdaptedGeneratedImagePart[] = []
   for (const img of images) {
     if (!img.data || !img.mime_type) continue
     parts.push({
       type: "generated-image",
-      // A Read has no model-revised prompt — only codex image generation does.
-      revisedPrompt: null,
+      // Null for a Read and friends — only codex image generation has one.
+      revisedPrompt,
       image: {
         name: deriveImageNameFromImageData(img),
         data: img.data,
@@ -1650,9 +1658,34 @@ function adaptImageToolResultParts(
       // irrelevant to the renderer; `null` is treated as success.
       status: null,
       label,
+      // On the first card only, as the live path does.
+      outputText: parts.length === 0 ? outputText : null,
     })
   }
   return parts.length > 0 ? parts : null
+}
+
+/** Base64 prefix long enough that no real tool text repeats it by chance. */
+const IMAGE_BYTES_PROBE = 64
+
+/**
+ * A persisted result's `output_preview` is not the live text channel: when a
+ * result has no text of its own, parsers fall back to serializing the whole
+ * result — codex's MCP `content` array, a custom agent's `rawOutput` — and that
+ * serialization carries the image's base64. Live, the card only ever gets the
+ * tool's text blocks, so such a preview is dropped rather than printed as a
+ * blob under the picture it encodes.
+ */
+function previewWithoutImageBytes(
+  preview: string | null | undefined,
+  images: ImageData[]
+): string | null {
+  if (!preview) return null
+  const carriesImage = images.some((img) => {
+    const probe = img.data?.slice(0, IMAGE_BYTES_PROBE) ?? ""
+    return probe.length === IMAGE_BYTES_PROBE && preview.includes(probe)
+  })
+  return carriesImage ? null : preview
 }
 
 /**

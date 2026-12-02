@@ -43,6 +43,12 @@ interface GeneratedImagesBlockProps {
    * definition such blocks always carry a present `image`.
    */
   status?: ToolCallStatus | null
+  /**
+   * Text an ordinary tool returned next to its image. It can run to a whole
+   * source file, so it gets its own full-width, height-capped block instead of
+   * the prompt's column.
+   */
+  outputText?: string | null
   className?: string
 }
 
@@ -66,6 +72,7 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
   revisedPrompt,
   image,
   status,
+  outputText,
   className,
 }: GeneratedImagesBlockProps) {
   const t = useTranslations("Folder.chat.messageList")
@@ -80,6 +87,8 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
 
   const trimmedPrompt =
     typeof revisedPrompt === "string" ? revisedPrompt.trim() : ""
+
+  const trimmedOutput = outputText?.trim() ?? ""
 
   // The heading is agent-authored now (a filename, a page slug, or a tool
   // title) instead of one short fixed string, so it is bounded to a single
@@ -110,7 +119,12 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
         {image ? (
           <ImageActions
             image={image}
-            className="group relative inline-block shrink-0 overflow-hidden rounded-md border border-border/70 bg-muted/30"
+            className={cn(
+              "group relative inline-block max-w-full shrink-0 overflow-hidden rounded-md border border-border/70 bg-muted/30",
+              // `shrink-0` lets a wide image claim the whole row and squeeze
+              // the prompt to one character per line, so cap its share.
+              trimmedPrompt.length > 0 && "@[28rem]/genimg:max-w-1/2"
+            )}
           >
             <button
               type="button"
@@ -163,6 +177,15 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
           </div>
         )}
       </div>
+
+      {trimmedOutput.length > 0 ? (
+        <pre
+          tabIndex={0}
+          className="mt-3 max-h-48 overflow-auto rounded-md border border-border/70 bg-muted/30 p-2 font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground"
+        >
+          {trimmedOutput}
+        </pre>
+      ) : null}
 
       <ImagePreviewDialog
         src={image ? `data:${image.mime_type};base64,${image.data}` : ""}

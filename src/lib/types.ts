@@ -225,6 +225,11 @@ export type ContentBlock =
       status?: ToolCallStatus | null
       /** Real tool/page name when this card is not Codex image generation. */
       label?: string | null
+      /**
+       * Text an ordinary tool returned next to its image. Never a prompt: that
+       * is `revised_prompt`, which only image generation sets.
+       */
+      output_text?: string | null
     }
   | {
       type: "tool_use"
