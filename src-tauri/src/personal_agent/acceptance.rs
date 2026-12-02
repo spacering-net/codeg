@@ -1130,8 +1130,8 @@ impl PersonalAgentEngine {
         {
             parts.push(format!(
                 "The work session's own report (it starts with its understanding of the \
-                 request):\n{}\nSee whether that understanding matches the owner's words, and \
-                 whether the result does what it understood.",
+                 request, and names the checks it ran):\n{}\nSee whether that understanding \
+                 matches the owner's words, and whether the result does what it understood.",
                 cut(&super::spec_text::cards_as_text(x), 3_000)
             ));
         }
@@ -1158,13 +1158,21 @@ impl PersonalAgentEngine {
             });
         }
         parts.push(self.changes_text(task, wt).await);
-        parts.push("`git status` shows the files never added.".to_string());
         parts.push(
-            "Go through every criterion and read the changes. End your reply with exactly:\n\n\
+            "The list counts files not committed yet too; `git status` shows which. A file \
+             left uncommitted is not part of the result."
+                .to_string(),
+        );
+        parts.push(
+            "Go through every criterion and read the changes. A check the work's report says it \
+             ran is evidence already: cite it instead of running it again, unless the changes give \
+             you reason to doubt it. End your reply with exactly:\n\n\
              VERDICT: PASS | FAIL | UNVERIFIED\n- evidence: file:line, a command and its exit code, \
-             or a failing test's name — one per line\n\nPASS only when every criterion holds and \
-             you saw it hold; FAIL when one does not; UNVERIFIED when you could not tell. Write the \
-             evidence in the language the owner wrote in."
+             or a failing test's name — one per line, `(reported)` after one you took from the \
+             work's report\n\nPASS only when every criterion holds and you saw it hold, in the \
+             changes or in what you cite; FAIL when one does not; UNVERIFIED when you could not \
+             tell. Write the evidence in the language the owner wrote in, calling the owner \"the \
+             user\" in it."
                 .to_string(),
         );
         parts.join("\n\n")

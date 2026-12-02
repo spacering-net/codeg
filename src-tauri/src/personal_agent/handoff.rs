@@ -485,15 +485,16 @@ pub fn contract_block(mode: DispatchMode, report: bool) -> String {
         DispatchMode::Task => out.push_str(
             "Work in this task's own worktree and leave it for the board to land as its \
              settings say: do not merge, and do not push to the main branch. Report with \
-             `task_complete`, starting with \"My understanding of the request:\". A trade-off \
-             only the owner can decide is theirs: ask before you make it. A source whose label \
-             you have seen already counts once.",
+             `task_complete` in the owner's language: start with your understanding of the \
+             request, and name the checks you ran on the final commit, each with its command \
+             and result. A trade-off only the owner can decide is theirs: ask before you make \
+             it. A source whose label you have seen already counts once.",
         ),
         DispatchMode::Session => out.push_str(
             "You are working in the owner's own checkout. Leave it as it is — read only — \
              unless the owner's words above ask in so many words for changes made here.",
         ),
-        DispatchMode::Chat => out.push_str("There is no project: answer from what you are given."),
+        DispatchMode::Chat => out.push_str("This session has no project folder."),
     }
     if report {
         out.push_str(" Deliver a written conclusion only: change no code.");

@@ -7082,6 +7082,7 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
     let dir = workdir::workdir_of_bot(tmp.path(), &made.bot);
     workdir::write_file(&dir, "memory/answer-first.md", "---\ntype: lesson\n---\nThe answer before the steps\n").unwrap();
     workdir::write_file(&dir, "MEMORY.md", "# Memory\n\n- [Answer first](memory/answer-first.md) — the answer before the steps\n").unwrap();
+    workdir::write_file(&dir, workdir::SOUL_FILE, "# Persona\n\nFixes the login pages; tests only the layer it changed.\n\n## How you work\n\n- Answer in one line.\n").unwrap();
     let project = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("repo").to_string_lossy()).await;
     let out = call_tool(&worker, "dispatch", json!({
         "mode": "task", "project_id": project, "title": "Fix login", "notes": "The login form rejects valid passwords.",
@@ -7095,7 +7096,9 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
     let brief = snap.dispatcher.clone().unwrap();
     assert!(brief.starts_with("<codeg-dispatcher>"), "{brief}");
     assert!(brief.contains("handed out by Developer, one of the owner's work assistants"), "{brief}");
-    assert!(brief.contains("hand it over with `bot_message`"), "its rules: {brief}");
+    assert!(brief.contains("Its persona:\nFixes the login pages; tests only the layer it changed."), "its persona: {brief}");
+    assert!(!brief.contains("Answer in one line"), "only the persona's first paragraph: {brief}");
+    assert!(!brief.contains("bot_message"), "not the rules its own conversation works by: {brief}");
     assert!(brief.contains("Answer first](memory/answer-first.md) — the answer before the steps"), "its lessons: {brief}");
     assert!(brief.chars().count() <= workdir::DISPATCHER_BRIEF_CHARS);
     assert!(snap.brief_text().contains(&snap.instructions), "with its own standing instructions");
@@ -25341,6 +25344,39 @@ async fn a_dispatch_hands_over_the_owners_words_as_they_wrote_them() {
     )
     .await;
     assert!(!out.ok && out.text.contains("#999999"), "{}", out.text);
+}
+
+/// A request handed on to another assistant reaches it with the sender's
+/// text inside the bundle, as the sender's notes — how it goes on when the
+/// receiver names the message in `sources` — and not again outside it.
+#[tokio::test]
+async fn a_handed_on_message_shows_its_text_as_the_senders_notes_in_the_bundle() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let worker = host.engine_for(Some(w)).await.unwrap();
+    let seg = open_segment(&primary).await;
+    let owner = primary
+        .send_owner_message("在 my-app 下快速开发一个测试页面".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    turn_with(&primary, seg, "c-m1", &[owner.id], &[]).await;
+    let id = sent_id(
+        &say(
+            &primary,
+            json!({ "to": w.to_string(), "for": format!("#{}", owner.id),
+                    "sources": [format!("#{}", owner.id)], "text": "Maybe a small counter." }),
+        )
+        .await,
+    );
+    let m = message(&worker, id).await;
+    let lines = worker.message_lines(&[m]).await;
+    assert_eq!(lines[0].text, "", "its text is in the bundle");
+    let handoff = lines[0].handoff.clone().unwrap();
+    assert!(handoff.contains("在 my-app 下快速开发一个测试页面"), "{handoff}");
+    assert!(handoff.contains("## Notes (understanding or suggestions)"), "{handoff}");
+    assert!(handoff.contains(&format!("[handoff v1 · m{id}]")) && handoff.contains("Maybe a small counter."), "{handoff}");
+    let block = super::cards::messages_block(&lines).unwrap();
+    assert_eq!(block.matches("Maybe a small counter.").count(), 1, "{block}");
 }
 
 /// Accepting what nothing confirmed takes a reason, and the round says so.

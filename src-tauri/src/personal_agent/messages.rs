@@ -1510,6 +1510,7 @@ impl PersonalAgentEngine {
     ) -> Vec<super::cards::MessageLine> {
         let mut out = Vec::with_capacity(messages.len());
         for m in messages {
+            let handoff = self.message_handoff(m).await.map(|(text, _)| text);
             let from = svc::get_bot_any(&self.db.conn, m.from_bot_id)
                 .await
                 .ok()
@@ -1526,14 +1527,17 @@ impl PersonalAgentEngine {
                 thread: m.thread_id,
                 reply_to: m.reply_to,
                 wants_reply: m.wants_reply,
-                text: m.body.clone(),
-                handoff: self.message_handoff(m).await.map(|(text, _)| text),
+                // One that hands on a bundle has its text in it.
+                text: if handoff.is_some() { String::new() } else { m.body.clone() },
+                handoff,
             });
         }
         out
     }
 
-    /// The bundle message `m` hands on, rendered, and its attachments.
+    /// The bundle message `m` hands on, rendered, and its attachments. Its
+    /// text is in it as its sender's notes, as it goes on with the bundle
+    /// when the message is named in `sources` ([`Self::message_sources`]).
     pub(super) async fn message_handoff(
         &self,
         m: &message_entity::Model,
@@ -1541,11 +1545,27 @@ impl PersonalAgentEngine {
         if !m.has_bundle {
             return None;
         }
-        let sources = hsvc::bundle_at(&self.db.conn, (HolderKind::Message, m.id), None)
+        let mut sources = hsvc::bundle_at(&self.db.conn, (HolderKind::Message, m.id), None)
             .await
             .ok()?;
         if sources.is_empty() {
             return None;
+        }
+        if !m.body.trim().is_empty() {
+            let seq = sources.iter().map(|s| s.seq).max().unwrap_or(0) + 1;
+            sources.push(crate::db::entities::personal_agent_handoff_source::Model {
+                id: 0,
+                holder_kind: HolderKind::Message,
+                holder_id: m.id,
+                seq,
+                version: 1,
+                kind: SourceKind::RelayNote,
+                author: format!("bot:{}", m.from_bot_id),
+                input_ref: format!("m{}", m.id),
+                body: m.body.clone(),
+                blocks: None,
+                created_at: m.created_at,
+            });
         }
         let names = self.author_names(&sources).await;
         let header = super::handoff::Header::message(m.id);

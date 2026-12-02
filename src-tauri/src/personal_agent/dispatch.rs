@@ -2296,12 +2296,17 @@ impl PersonalAgentEngine {
             }
         }
         let source_key = format!("dispatch:{}:{}:{}:{}", d.id, round, enum_str(&d.state), cause);
+        // Work its assistant accepts is checked before anyone reviews it.
+        let state = if accepting {
+            "is done and is being checked (read-only) before it is accepted"
+        } else {
+            state_sentence(d.state)
+        };
         let mut summary = format!(
-            "Dispatch #{} \"{}\" ({}) {}.",
+            "Dispatch #{} \"{}\" ({}) {state}.",
             d.id,
             d.title,
             mode_label(d.mode),
-            state_sentence(d.state)
         );
         if let Some(e) = excerpt.as_deref().filter(|e| !e.trim().is_empty()) {
             summary.push_str(&format!(
@@ -2314,8 +2319,7 @@ impl PersonalAgentEngine {
         }
         if accepting {
             summary.push_str(
-                " codeg has it checked (read-only) first; you get the check's verdict to \
-                 accept it — nothing to do until then.",
+                " You get the check's verdict to accept it — nothing to do until then.",
             );
         }
         // What it was made on (what of its bundle the work had), told with a
