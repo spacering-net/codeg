@@ -12530,6 +12530,7 @@
         "draft": "ما زال مسودة",
         "after_acceptance": "في طلب الدمج إيداعات بعد قبوله",
         "not_accepted": "لم يجتز القبول بعد",
+        "requirement_updated": "تم تحديث المتطلب بعد قبوله",
         "not_delivered": "لم يسلّم codeg النسخة المقبولة إلى طلب الدمج هذا",
         "checks_unreadable": "لا يستطيع codeg قراءة الفحوصات",
         "checks_partial": "تعذّرت قراءة بعض الفحوصات",

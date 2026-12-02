@@ -384,11 +384,14 @@ function ActionCard({
       : null
   const openable = target != null && canOpenWork(target)
   const intent = str(display, "intent")
-  // A dispatch it would make: what it hands over — the owner's words, then
-  // the assistant's notes.
+  // A dispatch it would make: what it hands over — the owner's words (or,
+  // with none, what codeg has the work do), then the assistant's notes.
   const handed = obj(display?.handoff)
   const handedText =
-    [str(handed, "owner_excerpt"), str(handed, "notes")]
+    [
+      str(handed, "owner_excerpt") ?? str(handed, "task_excerpt"),
+      str(handed, "notes"),
+    ]
       .filter((x): x is string => !!x)
       .join("\n\n") || null
   const text = str(display, "prompt") ?? str(display, "message") ?? handedText

@@ -86,6 +86,7 @@ const CODES: readonly ForgeRefusalCode[] = [
   "draft",
   "after_acceptance",
   "not_accepted",
+  "requirement_updated",
   "not_delivered",
   "checks_unreadable",
   "checks_partial",

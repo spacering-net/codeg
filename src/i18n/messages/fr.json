@@ -12530,6 +12530,7 @@
         "draft": "C'est un brouillon",
         "after_acceptance": "La PR a des commits après son acceptation",
         "not_accepted": "Son acceptation n'est pas validée",
+        "requirement_updated": "L'exigence a été mise à jour après son acceptation",
         "not_delivered": "codeg n'a pas livré la version acceptée dans cette PR",
         "checks_unreadable": "codeg ne peut pas lire ses vérifications",
         "checks_partial": "Certaines vérifications sont illisibles",

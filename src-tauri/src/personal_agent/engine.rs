@@ -544,8 +544,6 @@ pub struct PersonalAgentEngine {
     /// Serializes sending additions to the work's bundles: one pass at a
     /// time, so an addition is never sent twice at once.
     pub(super) handoff_lock: Mutex<()>,
-    /// The sends of additions that failed in a row, by dispatch.
-    pub(super) handoff_failures: std::sync::Mutex<std::collections::HashMap<i32, u32>>,
     /// Serializes answering the owner's checks of messages (10.3): the
     /// same message is checked once at a time.
     pub(super) check_lock: Mutex<()>,
@@ -631,7 +629,6 @@ impl PersonalAgentEngine {
             reminder_lock: Mutex::new(()),
             accept_lock: Mutex::new(()),
             handoff_lock: Mutex::new(()),
-            handoff_failures: std::sync::Mutex::new(std::collections::HashMap::new()),
             check_lock: Mutex::new(()),
             watch_lock: Mutex::new(()),
             task_sync_lock: Mutex::new(()),
@@ -976,7 +973,9 @@ impl PersonalAgentEngine {
                     self.liveness_tick().await;
                     self.reconcile_handed_over().await;
                     self.poll_task_dispatches().await;
-                    self.handoff_tick().await;
+                    // Off the loop: a send can wait on a session resuming.
+                    let e = self.clone();
+                    tokio::spawn(async move { e.handoff_tick().await });
                     self.acceptance_tick().await;
                 }
                 _ = reconcile.tick() => {
@@ -3701,18 +3700,30 @@ impl PersonalAgentEngine {
                 }
             }
         }
-        // And those of the owner's words other assistants hand on.
+        // And those of the owner's words other assistants hand on — each
+        // once, within a budget: one turn too big to send would be tried
+        // again as big, and everything waiting with it.
+        let mut budget = super::handoff::budget_after(&blocks).await;
+        let mut left_out = 0;
         for m in &messages {
             if let Some((_, more)) = self.message_handoff(m).await {
-                blocks.extend(more);
+                left_out += super::handoff::read_along(&mut blocks, more, &mut budget).await;
             }
         }
         // A result no check judges comes with what its work was asked, as
         // of the version it was made on.
         for e in &events {
             if let Some(more) = self.unchecked_result_bundle(e).await {
-                blocks.extend(more);
+                left_out += super::handoff::read_along(&mut blocks, more, &mut budget).await;
             }
+        }
+        if left_out > 0 {
+            blocks.push(PromptInputBlock::Text {
+                text: format!(
+                    "({left_out} attachment(s) of the inputs above are not here: too large to \
+                     take along this turn, or their files are gone.)"
+                ),
+            });
         }
 
         let reading = self

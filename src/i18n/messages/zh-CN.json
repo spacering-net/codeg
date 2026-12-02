@@ -12530,6 +12530,7 @@
         "draft": "还是草稿",
         "after_acceptance": "PR 有验收之后的新提交",
         "not_accepted": "验收还没有通过",
+        "requirement_updated": "验收通过后需求又更新了",
         "not_delivered": "验收通过的版本不是 codeg 交付到这个 PR 的",
         "checks_unreadable": "codeg 读不到它的检查",
         "checks_partial": "有些检查读不到",

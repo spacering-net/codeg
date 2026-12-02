@@ -295,9 +295,19 @@ pub fn card_data(sources: &[NewSource], notes: Option<&str>, version: i32) -> Va
         .iter()
         .find(|s| s.kind == SourceKind::Owner)
         .map(|s| excerpt(&s.body, OWNER_EXCERPT_CHARS));
+    // With no words of the owner's, what codeg has the work do (a
+    // routine's run, a pull request to fix) or the data it came from: an
+    // approval card shows what it lets go.
+    let task = owner.is_none().then(|| {
+        [SourceKind::Contract, SourceKind::External]
+            .iter()
+            .find_map(|k| sources.iter().find(|s| s.kind == *k))
+            .map(|s| excerpt(&s.body, OWNER_EXCERPT_CHARS))
+    });
     json!({
         "version": version,
         "owner_excerpt": owner,
+        "task_excerpt": task.flatten(),
         "notes": notes,
         "sources": sources.iter().map(|s| s.input_ref.clone()).collect::<Vec<_>>(),
     })
@@ -363,6 +373,90 @@ pub fn note_source(bot: i32, text: &str) -> NewSource {
 /// How much of the owner's words a card shows.
 pub const OWNER_EXCERPT_CHARS: usize = 300;
 
+/// Most bytes of attachments one turn of an assistant's own session takes
+/// along with what it reads besides the owner's messages (a handed-on
+/// message's inputs, the bundle a result was made on), and never more than
+/// what one prompt's limit leaves after the owner's own (`budget_after`).
+pub const READ_ALONG_BYTES: u64 = 24 * 1024 * 1024;
+
+/// What a turn already carrying `blocks` can take along of the rest: within
+/// [`READ_ALONG_BYTES`] and what one prompt's limit leaves.
+pub async fn budget_after(blocks: &[PromptInputBlock]) -> u64 {
+    let mut used: u64 = 0;
+    for b in blocks {
+        used = used.saturating_add(block_size(b).await.unwrap_or(0));
+    }
+    READ_ALONG_BYTES.min(crate::acp::prompt_hydration::HYDRATION_TOTAL_MAX_BYTES.saturating_sub(used))
+}
+
+/// Add `more` to `blocks` for a turn of an assistant's own session: text as
+/// it is; each attachment once, only while `budget` lasts, and only while
+/// its file is there (one gone or too big would fail the whole turn, and
+/// the turn would be tried again with it). How many were left out.
+pub async fn read_along(
+    blocks: &mut Vec<PromptInputBlock>,
+    more: Vec<PromptInputBlock>,
+    budget: &mut u64,
+) -> usize {
+    let mut left_out = 0;
+    for b in more {
+        if matches!(b, PromptInputBlock::Text { .. }) {
+            blocks.push(b);
+            continue;
+        }
+        if blocks.contains(&b) {
+            continue;
+        }
+        match block_size(&b).await {
+            Some(n) if n <= *budget && n <= crate::web::handlers::files::UPLOAD_MAX_BYTES => {
+                *budget -= n;
+                blocks.push(b);
+            }
+            _ => left_out += 1,
+        }
+    }
+    left_out
+}
+
+/// About how many bytes attachment `b` brings: `None` when the uploaded
+/// file it points at is not there.
+async fn block_size(b: &PromptInputBlock) -> Option<u64> {
+    match b {
+        PromptInputBlock::Text { .. } | PromptInputBlock::ResourceLink { .. } => Some(0),
+        PromptInputBlock::Image { data, uri, .. } if data.is_empty() => {
+            attachment_file_size(uri.as_deref()).await
+        }
+        PromptInputBlock::Image { data, .. } => Some(data.len() as u64 / 4 * 3),
+        // An upload marker only as hydration takes one: an image's.
+        PromptInputBlock::Resource {
+            blob: Some(blob),
+            uri,
+            mime_type: Some(mime),
+            ..
+        } if blob.is_empty() && mime.starts_with("image/") => attachment_file_size(Some(uri)).await,
+        PromptInputBlock::Resource { blob: Some(blob), .. } if blob.is_empty() => Some(0),
+        PromptInputBlock::Resource { blob: Some(blob), .. } => Some(blob.len() as u64 / 4 * 3),
+        PromptInputBlock::Resource { text, .. } => Some(text.as_ref().map_or(0, |t| t.len() as u64)),
+    }
+}
+
+/// The size of the uploaded file an empty attachment points at: `None`
+/// when it is not there. One that is no file's (a pasted image's synthetic
+/// id) weighs nothing.
+async fn attachment_file_size(uri: Option<&str>) -> Option<u64> {
+    let Some(uri) = uri else {
+        return Some(0);
+    };
+    let Some(path) = crate::acp::prompt_hydration::file_uri_to_path(uri) else {
+        return Some(0);
+    };
+    tokio::fs::metadata(&path)
+        .await
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+}
+
 fn excerpt(text: &str, max: usize) -> String {
     let text = text.trim();
     let mut out: String = text.chars().take(max).collect();
@@ -420,16 +514,32 @@ pub async fn check_folder(
     if mode == DispatchMode::Chat {
         return Ok(None);
     }
-    let dir = std::path::Path::new(path);
-    if !dir.is_dir() {
+    // Off the runtime's threads, in the same time: a folder on a mount that
+    // stopped answering holds whoever looks.
+    let dir = path.to_owned();
+    let looked = tokio::time::timeout(
+        GIT_PROBE,
+        tokio::task::spawn_blocking(move || {
+            let dir = std::path::Path::new(&dir);
+            let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(true);
+            (dir.is_dir(), empty)
+        }),
+    )
+    .await;
+    let Ok(Ok((there, empty))) = looked else {
+        return Err(format!(
+            "project #{id}'s folder {path} did not answer in time; try again or ask the owner"
+        ));
+    };
+    if !there {
         return Err(format!("project #{id}'s folder {path} is not there; ask the owner"));
     }
-    let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(true);
     let probe = tokio::time::timeout(GIT_PROBE, async {
         let head = crate::commands::folders::resolve_git_head(path).await.ok();
         let committed = crate::process::tokio_command("git")
             .args(["rev-parse", "--verify", "--quiet", "HEAD"])
             .current_dir(path)
+            .kill_on_drop(true)
             .output()
             .await
             .is_ok_and(|o| o.status.success());
@@ -608,6 +718,14 @@ impl PersonalAgentEngine {
     }
 }
 
+/// Whether dispatch `d`'s work is still to get what was added to its
+/// bundle: a version whose send did not reach it is not sent again by
+/// itself, so it is not on its way.
+pub fn additions_on_the_way(d: &dispatch_entity::Model) -> bool {
+    d.bundle_version != d.delivered_version
+        && !(d.bundle_version.is_some() && d.bundle_version == d.send_failed_version)
+}
+
 /// What dispatch `d`'s card shows of its bundle: its version and how far
 /// the work has it, the owner's words (cut), the notes, the inputs.
 pub async fn handoff_info(conn: &DatabaseConnection, d: &dispatch_entity::Model) -> Option<Value> {
@@ -623,7 +741,7 @@ pub async fn handoff_info(conn: &DatabaseConnection, d: &dispatch_entity::Model)
         map.insert("delivered_version".into(), json!(d.delivered_version));
         map.insert(
             "pending".into(),
-            json!(version > d.delivered_version.unwrap_or(1)),
+            json!(version > d.delivered_version.unwrap_or(1) && additions_on_the_way(d)),
         );
     }
     Some(data)
@@ -880,6 +998,75 @@ mod tests {
     }
 
     /// An addition rendered for the task board reads as one.
+    /// With no words of the owner's, an approval card shows what codeg has
+    /// the work do.
+    #[test]
+    fn a_card_without_the_owners_words_shows_the_task() {
+        let routine = contract_source("routine:4/run:2".into(), "Triage the new issues".into());
+        let data = card_data(std::slice::from_ref(&routine), None, 1);
+        assert_eq!(data["owner_excerpt"], Value::Null);
+        assert_eq!(data["task_excerpt"], "Triage the new issues");
+        let owner = as_new(&src(1, 1, SourceKind::Owner, "#5", "owner", "Fix the login"));
+        let data = card_data(&[owner, routine], None, 1);
+        assert_eq!(data["owner_excerpt"], "Fix the login");
+        assert_eq!(data["task_excerpt"], Value::Null);
+    }
+
+    /// What a turn of the assistant's own session takes along: text always,
+    /// each attachment once, within the budget, and none whose file is gone.
+    #[tokio::test]
+    async fn what_a_turn_takes_along_stays_within_its_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let there = tmp.path().join("shot.png");
+        std::fs::write(&there, vec![0u8; 1000]).unwrap();
+        let uri = |p: &std::path::Path| {
+            let p = p.to_string_lossy().replace('\\', "/");
+            if p.starts_with('/') {
+                format!("file://{p}")
+            } else {
+                format!("file:///{p}")
+            }
+        };
+        let marker = |u: String| PromptInputBlock::Image {
+            data: String::new(),
+            mime_type: "image/png".into(),
+            uri: Some(u),
+        };
+        let inline = PromptInputBlock::Image {
+            data: "A".repeat(4000),
+            mime_type: "image/png".into(),
+            uri: None,
+        };
+        let mut blocks = vec![PromptInputBlock::Text { text: "owner".into() }, inline.clone()];
+        let mut budget = 2500;
+        let left = read_along(
+            &mut blocks,
+            vec![
+                PromptInputBlock::Text { text: "what it was asked".into() },
+                // The owner's own already: once.
+                inline.clone(),
+                marker(uri(&there)),
+                // Again: once.
+                marker(uri(&there)),
+                // Gone: left out.
+                marker(uri(&tmp.path().join("gone.png"))),
+                // 3000 bytes: over what is left.
+                PromptInputBlock::Image {
+                    data: "B".repeat(4000),
+                    mime_type: "image/png".into(),
+                    uri: None,
+                },
+            ],
+            &mut budget,
+        )
+        .await;
+        assert_eq!(left, 2);
+        assert_eq!(blocks.len(), 4, "{blocks:?}");
+        assert_eq!(blocks[2], PromptInputBlock::Text { text: "what it was asked".into() });
+        assert_eq!(blocks[3], marker(uri(&there)));
+        assert_eq!(budget, 1500);
+    }
+
     #[test]
     fn an_addition_is_known_by_its_tag() {
         let sources = vec![src(2, 0, SourceKind::Owner, "#2", "owner", "more")];

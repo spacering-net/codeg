@@ -110,6 +110,7 @@ export function asHandoff(v: unknown): DispatchHandoff | null {
     delivered_version:
       typeof h.delivered_version === "number" ? h.delivered_version : null,
     owner_excerpt: typeof h.owner_excerpt === "string" ? h.owner_excerpt : null,
+    task_excerpt: typeof h.task_excerpt === "string" ? h.task_excerpt : null,
     notes: typeof h.notes === "string" ? h.notes : null,
     sources: Array.isArray(h.sources)
       ? h.sources.filter((x): x is string => typeof x === "string")

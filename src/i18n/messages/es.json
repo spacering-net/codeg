@@ -12530,6 +12530,7 @@
         "draft": "Es un borrador",
         "after_acceptance": "La PR tiene commits posteriores a su aceptación",
         "not_accepted": "Su aceptación no ha pasado",
+        "requirement_updated": "El requisito se actualizó después de su aceptación",
         "not_delivered": "codeg no entregó a esta PR la versión aceptada",
         "checks_unreadable": "codeg no puede leer sus comprobaciones",
         "checks_partial": "Algunas comprobaciones no se pudieron leer",

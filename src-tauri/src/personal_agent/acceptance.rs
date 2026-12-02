@@ -845,7 +845,7 @@ impl PersonalAgentEngine {
         }
         // What the owner added is still on its way to the work: it is
         // checked once the work has it (the run it starts ends in review).
-        if d.bundle_version != d.delivered_version {
+        if super::handoff::additions_on_the_way(d) {
             return;
         }
         let Some(wt) = self.worktree_of(task).await else {
@@ -931,8 +931,9 @@ impl PersonalAgentEngine {
                 VerificationState::Deciding
             },
             unchecked: checker.is_none(),
-            // Judged against what the work had of the owner's words.
-            bundle_version: d.delivered_version,
+            // Judged against the owner's words as they stand: what the work
+            // had, or more when an addition never reached it.
+            bundle_version: d.bundle_version,
         };
         // The round opens with its check sent out, one step (M0-5).
         let not_sent = match checker {
@@ -2377,7 +2378,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
         if task.status != WorkTaskStatus::Review {
             return Err("the task is not in review any more".into());
         }
-        if d.bundle_version != d.delivered_version {
+        if super::handoff::additions_on_the_way(&d) {
             return Err("the owner's update is on its way to the work: it is checked by itself \
                         once the work has it"
                 .into());
@@ -2600,7 +2601,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
                 && r.bundle_version.is_some()
                 && r.bundle_version != d.bundle_version,
             // The owner's update not yet with the work: checked once it is.
-            "handoff_pending": d.bundle_version != d.delivered_version,
+            "handoff_pending": super::handoff::additions_on_the_way(d),
         })
     }
 

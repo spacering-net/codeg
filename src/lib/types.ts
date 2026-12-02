@@ -2290,6 +2290,8 @@ export interface DispatchHandoff {
   delivered_version?: number | null
   /** The owner's own words, the first of them, cut. */
   owner_excerpt: string | null
+  /** With no words of the owner's: what codeg has the work do, cut. */
+  task_excerpt?: string | null
   notes: string | null
   /** The inputs it came from (#83, m4, …). */
   sources: string[]
@@ -2435,6 +2437,7 @@ export type ForgeRefusalCode =
   | "draft"
   | "after_acceptance"
   | "not_accepted"
+  | "requirement_updated"
   | "not_delivered"
   | "checks_unreadable"
   | "checks_partial"

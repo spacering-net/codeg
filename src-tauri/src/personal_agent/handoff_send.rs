@@ -8,8 +8,10 @@
 //! ledger (the executor's answer to the prompt commits it); a board task's
 //! from the run it started (its follow-up is committed when it is queued,
 //! which says nothing about the prompt): that run ending in review, merging
-//! or done delivered it; failing did not, and that version is not sent
-//! again by itself.
+//! or done delivered it. A version that did not reach the work — not sent,
+//! not known to be, turned down by the executor, or its run failed — is not
+//! sent again by itself: the assistant is told once, and the next addition
+//! carries it again.
 
 use std::sync::Arc;
 
@@ -24,9 +26,6 @@ use crate::db::service::personal_agent_handoff_service::{self as hsvc, AppendOut
 use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::{LedgerSlot, Ledgered, NewEvent, NewOp};
 use crate::models::personal_agent::PersonalAgentChange;
-
-/// Sends failed in a row before the assistant is told (once).
-const TELL_AFTER_FAILURES: u32 = 5;
 
 impl PersonalAgentEngine {
     /// Add `sources` to dispatch `d`'s bundle, the rounds of acceptance it
@@ -65,9 +64,13 @@ impl PersonalAgentEngine {
     }
 
     /// One pass over this assistant's dispatches with additions: settle the
-    /// sends under way, send what the work does not have yet.
+    /// sends under way, send what the work does not have yet. Run off the
+    /// engine's loop (a send can resume a session); a pass already under way
+    /// takes up what this one would.
     pub(super) async fn handoff_tick(self: &Arc<Self>) {
-        let _one = self.handoff_lock.lock().await;
+        let Ok(_one) = self.handoff_lock.try_lock() else {
+            return;
+        };
         let bot = self.bot().await;
         let Ok(pending) = hsvc::with_additions(&self.db.conn, bot).await else {
             return;
@@ -80,39 +83,21 @@ impl PersonalAgentEngine {
             if !self.free_for_additions(&d).await {
                 continue;
             }
-            match Box::pin(self.deliver_additions(&d)).await {
-                Ok(()) => {
-                    self.handoff_failures.lock().unwrap().remove(&d.id);
-                }
-                Err(e) => {
-                    tracing::info!("pa.handoff: dispatch #{}: additions not sent: {e}", d.id);
-                    let n = {
-                        let mut f = self.handoff_failures.lock().unwrap();
-                        let n = f.entry(d.id).or_insert(0);
-                        *n += 1;
-                        *n
-                    };
-                    if n == TELL_AFTER_FAILURES {
-                        self.tell_handoff(
-                            &d,
-                            "failing",
-                            format!(
-                                "The additions to dispatch #{} (\"{}\") could not be sent to its \
-                                 work {n} times in a row ({e}); codeg keeps trying.",
-                                d.id, d.title
-                            ),
-                        )
-                        .await;
-                    }
-                }
+            if let Err(e) = Box::pin(self.deliver_additions(&d)).await {
+                tracing::info!("pa.handoff: dispatch #{}: additions not sent: {e}", d.id);
             }
         }
     }
 
     /// Whether dispatch `d`'s work can take an addition now: a task in
-    /// review, or failed (each version tried once); a conversation between
-    /// rounds.
+    /// review or failed, a conversation between rounds with its session idle
+    /// and a session slot free (so the send goes out now, judged whole or
+    /// as an addition by the connection it finds) — each version tried
+    /// once.
     async fn free_for_additions(&self, d: &dispatch_entity::Model) -> bool {
+        if d.bundle_version.is_some() && d.bundle_version == d.send_failed_version {
+            return false;
+        }
         match d.mode {
             DispatchMode::Task => {
                 let Some(task_id) = d.work_task_id else {
@@ -123,17 +108,47 @@ impl PersonalAgentEngine {
                 else {
                     return false;
                 };
-                match task.status {
-                    WorkTaskStatus::Review => true,
-                    WorkTaskStatus::Failed => d.bundle_version != d.send_failed_version,
-                    _ => false,
-                }
+                matches!(task.status, WorkTaskStatus::Review | WorkTaskStatus::Failed)
             }
             DispatchMode::Session | DispatchMode::Chat => {
-                matches!(
+                let Some(conversation_id) = d.conversation_id else {
+                    return false;
+                };
+                if !matches!(
                     d.state,
                     DispatchState::Completed | DispatchState::Failed | DispatchState::Interrupted
-                ) && d.conversation_id.is_some()
+                ) {
+                    return false;
+                }
+                let limit = match self.agent_row().await {
+                    Some(row) => super::engine::settings_of(&row).dispatch_concurrency,
+                    None => crate::models::personal_agent::DEFAULT_DISPATCH_CONCURRENCY,
+                };
+                let active =
+                    svc::count_active_conversation_dispatches(&self.db.conn, self.bot().await)
+                        .await
+                        .unwrap_or(u64::MAX);
+                if limit > 0 && active >= u64::from(limit) {
+                    return false;
+                }
+                // The owner at work in it: not now.
+                let conn = match d.connection_id.clone() {
+                    Some(c) => Some(c),
+                    None => self.manager.find_connection_by_conversation_id(conversation_id).await,
+                };
+                if let Some(c) = conn {
+                    if let Some(state) = self.manager.get_state(&c).await {
+                        let s = state.read().await;
+                        if s.turn_in_flight
+                            || s.pending_permission.is_some()
+                            || s.pending_question.is_some()
+                            || s.pending_plan_approval.is_some()
+                        {
+                            return false;
+                        }
+                    }
+                }
+                true
             }
         }
     }
@@ -227,34 +242,79 @@ impl PersonalAgentEngine {
                 // Not sent: its entry settled so, and the send with it (the
                 // ledger's word reaches `after_handoff_op`); here too, in case
                 // it never got that far.
-                let _ = hsvc::settle_sending(&self.db.conn, d.id, &op_id, Settle::Again).await;
+                self.finish_send(d, &op_id, Settle::Failed, Some(&e)).await;
                 Err(e)
             }
         }
     }
 
+    /// Settle dispatch `d`'s send `op_id` as `how`; one that did not reach
+    /// the work is told to the assistant (once per version). `why`: what
+    /// went wrong, when it is known.
+    async fn finish_send(
+        &self,
+        d: &dispatch_entity::Model,
+        op_id: &str,
+        how: Settle,
+        why: Option<&str>,
+    ) {
+        if !hsvc::settle_sending(&self.db.conn, d.id, op_id, how)
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
+        tracing::info!("pa.handoff: dispatch #{}: send {op_id} settled {how:?}", d.id);
+        if how == Settle::Failed {
+            let version = d.sending_version.or(d.bundle_version).unwrap_or_default();
+            let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+            self.tell_handoff(
+                d,
+                "not_delivered",
+                format!(
+                    "The additions to dispatch #{} (\"{}\") up to version {version} did not reach \
+                     its work{why}. codeg does not send them again by itself: follow it up, or \
+                     tell the owner.",
+                    d.id, d.title
+                ),
+            )
+            .await;
+        }
+        self.emit(PersonalAgentChange::Dispatch { id: d.id });
+        self.refresh_dispatch_card(d.id).await;
+    }
+
+    /// Whether the executor turned send `op_id` down: it got the prompt and
+    /// said no, which the ledger counts as received.
+    async fn turned_down(&self, op_id: &str) -> bool {
+        svc::get_op(&self.db.conn, op_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|op| op.observed)
+            .and_then(|o| serde_json::from_str::<serde_json::Value>(&o).ok())
+            .is_some_and(|o| o["via"] == "prompt_rejected")
+    }
+
     /// What the ledger says of follow-up `op_id` is the word on a send of
-    /// additions it carries: a conversation's committed send delivered them;
-    /// one not sent, or not known to be, is sent again; one waiting for a
-    /// slot waits. A task's committed send is judged by its run.
+    /// additions it carries: a conversation's send the executor took
+    /// delivered them; one it turned down, not sent, or not known to be did
+    /// not; one waiting for a slot waits. A task's committed send is judged
+    /// by its run.
     pub(super) async fn after_handoff_op(&self, op_id: &str, outcome: &OpOutcome) {
         let Ok(Some(d)) = hsvc::sending_by(&self.db.conn, op_id).await else {
             return;
         };
-        let how = match outcome {
+        let (how, why) = match outcome {
             OpOutcome::Committed if d.mode == DispatchMode::Task => return,
-            OpOutcome::Committed => Settle::Delivered,
+            OpOutcome::Committed if self.turned_down(op_id).await => {
+                (Settle::Failed, Some("the executor turned it down".to_string()))
+            }
+            OpOutcome::Committed => (Settle::Delivered, None),
             OpOutcome::Pending => return,
-            OpOutcome::NotExecuted(_) | OpOutcome::Unknown(_) => Settle::Again,
+            OpOutcome::NotExecuted(w) | OpOutcome::Unknown(w) => (Settle::Failed, Some(w.clone())),
         };
-        if hsvc::settle_sending(&self.db.conn, d.id, op_id, how)
-            .await
-            .unwrap_or(false)
-        {
-            tracing::info!("pa.handoff: dispatch #{}: send {op_id} settled {how:?}", d.id);
-            self.emit(PersonalAgentChange::Dispatch { id: d.id });
-            self.refresh_dispatch_card(d.id).await;
-        }
+        self.finish_send(&d, op_id, how, why.as_deref()).await;
     }
 
     /// Settle the send under way on dispatch `id`, as far as it is known:
@@ -274,7 +334,7 @@ impl PersonalAgentEngine {
         let Some(op_id) = d.sending_op.clone() else {
             return;
         };
-        let how = match d.mode {
+        let (how, why) = match d.mode {
             DispatchMode::Task => {
                 let Some(task) = (match d.work_task_id {
                     Some(t) => crate::db::service::work_task_service::get_model(&self.db.conn, t)
@@ -289,48 +349,32 @@ impl PersonalAgentEngine {
                     WorkTaskStatus::Review | WorkTaskStatus::Merging | WorkTaskStatus::Done
                         if started =>
                     {
-                        Settle::Delivered
+                        (Settle::Delivered, None)
                     }
-                    WorkTaskStatus::Failed if started => Settle::RunFailed,
-                    WorkTaskStatus::Canceled => Settle::Again,
+                    WorkTaskStatus::Failed if started => {
+                        (Settle::Failed, Some("the run it started failed".to_string()))
+                    }
+                    WorkTaskStatus::Canceled => (Settle::Again, None),
                     // Not taken (still the run before): what the ledger says.
                     _ if !started => match self.op_settled(&op_id).await {
-                        Some(OpOutcome::NotExecuted(_) | OpOutcome::Unknown(_)) => Settle::Again,
+                        Some(OpOutcome::NotExecuted(w) | OpOutcome::Unknown(w)) => {
+                            (Settle::Failed, Some(w))
+                        }
                         _ => return,
                     },
                     _ => return,
                 }
             }
             _ => match self.op_settled(&op_id).await {
-                Some(OpOutcome::Committed) => Settle::Delivered,
-                Some(OpOutcome::NotExecuted(_) | OpOutcome::Unknown(_)) => Settle::Again,
+                Some(OpOutcome::Committed) if self.turned_down(&op_id).await => {
+                    (Settle::Failed, Some("the executor turned it down".to_string()))
+                }
+                Some(OpOutcome::Committed) => (Settle::Delivered, None),
+                Some(OpOutcome::NotExecuted(w) | OpOutcome::Unknown(w)) => (Settle::Failed, Some(w)),
                 _ => return,
             },
         };
-        if !hsvc::settle_sending(&self.db.conn, d.id, &op_id, how)
-            .await
-            .unwrap_or(false)
-        {
-            return;
-        }
-        tracing::info!("pa.handoff: dispatch #{}: send {op_id} settled {how:?}", d.id);
-        if how == Settle::RunFailed {
-            self.tell_handoff(
-                d,
-                "run_failed",
-                format!(
-                    "The additions to dispatch #{} (\"{}\") up to version {} reached a run that \
-                     failed. codeg does not send them again by itself: follow it up, or tell \
-                     the owner.",
-                    d.id,
-                    d.title,
-                    d.sending_version.unwrap_or_default()
-                ),
-            )
-            .await;
-        }
-        self.emit(PersonalAgentChange::Dispatch { id: d.id });
-        self.refresh_dispatch_card(d.id).await;
+        self.finish_send(d, &op_id, how, why.as_deref()).await;
     }
 
     /// Ledger entry `op_id` as settled: `None` while it is still on its way.

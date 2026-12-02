@@ -25393,9 +25393,108 @@ async fn an_addition_after_acceptance_holds_the_merge_until_it_is_checked_again(
     assert!(super::acceptance::merge_gate(&engine.db, &w.task, &w.wt.to_string_lossy())
         .await
         .is_err());
-    // Not with the work yet: nothing is checked against it.
-    engine.acceptance_tick().await;
-    assert_eq!(rounds_of(&engine, w.d.id).await.len(), 1);
     let d = dispatch_state(&engine, w.d.id).await;
     assert_eq!((d.bundle_version, d.delivered_version), (Some(2), Some(1)));
+    // The board is not running here: the send does not reach the work.
+    // That version is not sent again by itself, the assistant hears it
+    // once, and acceptance goes on, judged against the owner's words as
+    // they stand.
+    let d = settled_send(&engine, w.d.id).await;
+    assert_eq!((d.delivered_version, d.send_failed_version), (Some(1), Some(2)));
+    assert!(!super::handoff::additions_on_the_way(&d));
+    engine.handoff_tick().await;
+    assert!(dispatch_state(&engine, w.d.id).await.sending_op.is_none(), "not sent again");
+    assert_eq!(handoff_events(&engine).await, 1);
+    engine.acceptance_tick().await;
+    let r = rounds_of(&engine, w.d.id).await;
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[1].bundle_version, Some(2));
+}
+
+/// Dispatch `id` once its send of additions is settled (a tick sends it,
+/// the one an addition starts or the next).
+async fn settled_send(engine: &Arc<PersonalAgentEngine>, id: i32) -> crate::db::entities::personal_agent_dispatch::Model {
+    for _ in 0..300 {
+        let d = dispatch_state(engine, id).await;
+        if d.sending_op.is_none() && (d.send_failed_version == d.bundle_version || d.delivered_version == d.bundle_version) {
+            return d;
+        }
+        engine.handoff_tick().await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the send of dispatch #{id}'s additions never settled");
+}
+
+/// How many times the assistant was told about its additions.
+async fn handoff_events(engine: &PersonalAgentEngine) -> usize {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    crate::db::entities::personal_agent_event::Entity::find()
+        .filter(crate::db::entities::personal_agent_event::Column::Kind.eq(super::handoff_send::HANDOFF_EVENT))
+        .all(&engine.db.conn)
+        .await
+        .unwrap()
+        .len()
+}
+
+/// An addition the executor turned down did not reach the work: it is not
+/// counted delivered, not sent again by itself, the assistant hears it once
+/// — and the next addition carries it again.
+#[tokio::test]
+async fn an_addition_the_executor_turned_down_is_not_counted_delivered() {
+    use crate::db::entities::personal_agent_handoff_source::SourceKind;
+    use crate::db::service::personal_agent_handoff_service as hsvc;
+    use crate::db::service::personal_agent_service::{LedgerSlot, NewOp};
+    let (engine, _tmp) = configured().await;
+    let id = session_dispatch(&engine, DispatchState::Completed, "conn-turned-down").await;
+    let owner = |r: &str, body: &str| hsvc::NewSource {
+        kind: SourceKind::Owner,
+        author: "owner".into(),
+        input_ref: r.into(),
+        body: body.into(),
+        blocks: None,
+        at: chrono::Utc::now(),
+    };
+    hsvc::create_bundle(
+        &engine.db.conn,
+        (crate::db::entities::personal_agent_handoff_source::HolderKind::Dispatch, id),
+        &[owner("#1", "Look at the login")],
+    )
+    .await
+    .unwrap();
+    hsvc::append_sources(&engine.db.conn, id, &[owner("#2", "And the logout")]).await.unwrap();
+    // Its send of version 2, which the executor answered with a no.
+    let op_id = "op-turned-down";
+    svc::begin_op(
+        &engine.db.conn,
+        NewOp {
+            bot_id: engine.bot().await,
+            slot: LedgerSlot::outside(op_id.into()),
+            kind: "followup",
+            payload: json!({}),
+            target: None,
+            notice_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    hsvc::mark_sending(&engine.db.conn, id, 2, op_id, None).await.unwrap();
+    assert!(svc::op_received(&engine.db.conn, op_id, super::ledger::observed("prompt_rejected"))
+        .await
+        .unwrap());
+    engine.after_handoff_op(op_id, &super::ledger::OpOutcome::Committed).await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(
+        (d.bundle_version, d.delivered_version, d.send_failed_version, d.sending_op.clone()),
+        (Some(2), Some(1), Some(2), None)
+    );
+    assert!(!super::handoff::additions_on_the_way(&d));
+    assert_eq!(handoff_events(&engine).await, 1);
+    // Not sent again by itself.
+    engine.handoff_tick().await;
+    assert!(dispatch_state(&engine, id).await.sending_op.is_none());
+    // The next addition is on its way, and carries version 2 with it.
+    hsvc::append_sources(&engine.db.conn, id, &[owner("#3", "And the sign-up")]).await.unwrap();
+    let d = dispatch_state(&engine, id).await;
+    assert!(super::handoff::additions_on_the_way(&d));
+    assert_eq!(d.delivered_version, Some(1));
 }

@@ -12530,6 +12530,7 @@
         "draft": "Ist ein Entwurf",
         "after_acceptance": "Der PR hat Commits nach seiner Abnahme",
         "not_accepted": "Die Abnahme ist nicht bestanden",
+        "requirement_updated": "Die Anforderung wurde nach der Abnahme aktualisiert",
         "not_delivered": "Die abgenommene Version hat codeg nicht in diesen PR geliefert",
         "checks_unreadable": "codeg kann die Checks nicht lesen",
         "checks_partial": "Einige Checks waren nicht lesbar",

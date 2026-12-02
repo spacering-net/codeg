@@ -12530,6 +12530,7 @@
         "draft": "ドラフトです",
         "after_acceptance": "PR に受け入れ後のコミットがあります",
         "not_accepted": "受け入れチェックに合格していません",
+        "requirement_updated": "受け入れ後に要件が更新されました",
         "not_delivered": "受け入れ済みのバージョンは codeg がこの PR に渡したものではありません",
         "checks_unreadable": "codeg はチェックを読めません",
         "checks_partial": "一部のチェックを読めませんでした",

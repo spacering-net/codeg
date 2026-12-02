@@ -1062,9 +1062,18 @@ impl PersonalAgentEngine {
         })
     }
 
-    /// The ledger key of a resolved message.
+    /// The ledger key of a resolved message: the inputs it hands on count
+    /// too (the same words handing on another screenshot are another
+    /// message).
     pub(super) fn resolved_key(m: &ResolvedMessage) -> String {
-        message_key(m.to, &m.body, m.reply_to, m.lineage.for_input.as_deref())
+        let key = message_key(m.to, &m.body, m.reply_to, m.lineage.for_input.as_deref());
+        if m.sources.is_empty() {
+            return key;
+        }
+        let mut refs: Vec<&str> = m.sources.iter().map(|s| s.input_ref.as_str()).collect();
+        refs.sort_unstable();
+        refs.dedup();
+        format!("{key}:{}", refs.join(","))
     }
 
     /// The message a re-delivered turn's same call sent, when there is one.
@@ -2268,6 +2277,48 @@ mod tests {
         assert_ne!(a, message_key(2, "fix the bug", None, Some("owner:60")));
         assert_ne!(a, message_key(3, "fix the bug", None, Some("owner:58")));
         assert_ne!(a, message_key(2, "fix the bug", Some(4), Some("owner:58")));
+    }
+
+    /// The same words handing on another input are another message: its
+    /// key (and its confirmation card's) differs; the same inputs in another
+    /// order are the same.
+    #[test]
+    fn a_message_handing_on_other_inputs_is_another_message() {
+        let src = |r: &str| NewSource {
+            kind: crate::db::entities::personal_agent_handoff_source::SourceKind::Owner,
+            author: "owner".into(),
+            input_ref: r.into(),
+            body: "see the screenshot".into(),
+            blocks: None,
+            at: chrono::Utc::now(),
+        };
+        let m = |refs: &[&str]| ResolvedMessage {
+            to: 2,
+            to_name: "研发".into(),
+            body: "Please review".into(),
+            reply_to: None,
+            wants_reply: true,
+            thread: None,
+            lineage: svc::Lineage {
+                for_input: Some("owner:90".into()),
+                ..Default::default()
+            },
+            sources: refs.iter().map(|r| src(r)).collect(),
+        };
+        let none = PersonalAgentEngine::resolved_key(&m(&[]));
+        assert_eq!(
+            none,
+            message_key(2, "Please review", None, Some("owner:90")),
+            "a message handing on nothing keeps its key"
+        );
+        let one = PersonalAgentEngine::resolved_key(&m(&["#91"]));
+        let other = PersonalAgentEngine::resolved_key(&m(&["#92"]));
+        assert_ne!(one, other);
+        assert_ne!(one, none);
+        assert_eq!(
+            PersonalAgentEngine::resolved_key(&m(&["#92", "#91"])),
+            PersonalAgentEngine::resolved_key(&m(&["#91", "#92"]))
+        );
     }
 
     #[test]

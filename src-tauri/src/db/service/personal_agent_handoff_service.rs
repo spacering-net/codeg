@@ -277,11 +277,13 @@ pub async fn mark_sending(
 pub enum Settle {
     /// It reached the work: the work has the version sent.
     Delivered,
-    /// It did not go out, or it is not known that it did: sent again.
+    /// Its work went away before it was taken (a canceled task): nothing
+    /// is marked.
     Again,
-    /// A board task's run it started failed: that version is not sent
-    /// again by itself.
-    RunFailed,
+    /// It did not reach the work — not sent, not known to be, turned down
+    /// by the executor, or the run it started failed: that version is not
+    /// sent again by itself (an addition after it carries it again).
+    Failed,
 }
 
 /// Settle the send under way on dispatch `id`, when it is still operation
@@ -304,7 +306,7 @@ pub async fn settle_sending(
                 Expr::col(dispatch::Column::SendingVersion).into(),
             );
         }
-        Settle::RunFailed => {
+        Settle::Failed => {
             q = q.col_expr(
                 dispatch::Column::SendFailedVersion,
                 Expr::col(dispatch::Column::SendingVersion).into(),
@@ -516,7 +518,7 @@ mod tests {
         append_sources(&db.conn, d.id, &[src("#2", SourceKind::Owner)]).await.unwrap();
         mark_sending(&db.conn, d.id, 2, "op-a", Some(3)).await.unwrap();
         assert!(!settle_sending(&db.conn, d.id, "op-b", Settle::Delivered).await.unwrap());
-        assert!(settle_sending(&db.conn, d.id, "op-a", Settle::RunFailed).await.unwrap());
+        assert!(settle_sending(&db.conn, d.id, "op-a", Settle::Failed).await.unwrap());
         let got = dispatch::Entity::find_by_id(d.id).one(&db.conn).await.unwrap().unwrap();
         assert_eq!(
             (got.delivered_version, got.send_failed_version, got.sending_op),
