@@ -38,7 +38,7 @@ import {
   unescapeReferenceLabel,
   unwrapReferenceDestination,
 } from "@/lib/reference-link"
-import { imageCardLabel } from "@/lib/image-tool-label"
+import { imageCardLabel, imageCardText } from "@/lib/image-tool-label"
 import {
   readPageHandoffBlock,
   type PageHandoffBlock,
@@ -127,6 +127,8 @@ export type AdaptedGeneratedImagePart = {
   status: ToolCallStatus | null
   /** Unset for Codex image generation; otherwise the tool or page name. */
   label?: string | null
+  /** Text an ordinary tool returned next to its image. */
+  outputText?: string | null
 }
 
 export type AdaptedGoalRunPart = {
@@ -1570,6 +1572,7 @@ function adaptContentBlock(
         image: display,
         status: block.status ?? null,
         label: block.label ?? null,
+        outputText: block.output_text ?? null,
       }
     }
 
@@ -1619,6 +1622,7 @@ function deriveImageNameFromImageData(img: {
 function adaptImageToolResultParts(
   result: {
     images?: ImageData[] | null
+    output_preview?: string | null
   },
   ctx?: {
     toolName?: string | null
@@ -1633,13 +1637,17 @@ function adaptImageToolResultParts(
     toolName: ctx?.toolName,
     input: ctx?.input,
   })
+  const { revisedPrompt, outputText } = imageCardText({
+    title: ctx?.title ?? ctx?.toolName,
+    content: result.output_preview,
+  })
   const parts: AdaptedGeneratedImagePart[] = []
   for (const img of images) {
     if (!img.data || !img.mime_type) continue
     parts.push({
       type: "generated-image",
-      // A Read has no model-revised prompt — only codex image generation does.
-      revisedPrompt: null,
+      // Null for a Read and friends — only codex image generation has one.
+      revisedPrompt,
       image: {
         name: deriveImageNameFromImageData(img),
         data: img.data,
@@ -1650,6 +1658,8 @@ function adaptImageToolResultParts(
       // irrelevant to the renderer; `null` is treated as success.
       status: null,
       label,
+      // On the first card only, as the live path does.
+      outputText: parts.length === 0 ? outputText : null,
     })
   }
   return parts.length > 0 ? parts : null

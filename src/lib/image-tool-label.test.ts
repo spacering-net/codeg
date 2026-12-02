@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   imageCardLabel,
+  imageCardText,
   isImageGenerationTitle,
   pathFromToolInput,
 } from "./image-tool-label"
@@ -201,5 +202,124 @@ describe("image card heading — live/historical parity", () => {
     // after a refresh.
     expect(liveLabel()).toBe("Page Capture")
     expect(historicalLabel()).toBe(liveLabel())
+  })
+})
+
+describe("imageCardText", () => {
+  it("treats framed or generation-titled text as the prompt", () => {
+    expect(
+      imageCardText({
+        title: "Image generation",
+        content: "Revised prompt: a ginger kitten",
+      })
+    ).toEqual({ revisedPrompt: "a ginger kitten", outputText: null })
+    // The title can be lost on a snapshot replay; the frame still says prompt.
+    expect(
+      imageCardText({ title: null, content: "Revised prompt: a kitten" })
+    ).toEqual({ revisedPrompt: "a kitten", outputText: null })
+    expect(
+      imageCardText({ title: "Image generation", content: "unframed" })
+    ).toEqual({ revisedPrompt: "unframed", outputText: null })
+  })
+
+  it("treats any other tool's text as output", () => {
+    expect(
+      imageCardText({
+        title: "mcp__claude_ai_Figma__get_design_context",
+        content: 'const imgBanner = "https://example.com/a.png"',
+      })
+    ).toEqual({
+      revisedPrompt: null,
+      outputText: 'const imgBanner = "https://example.com/a.png"',
+    })
+  })
+
+  it("returns nothing for blank text", () => {
+    expect(imageCardText({ title: "Read", content: "  " })).toEqual({
+      revisedPrompt: null,
+      outputText: null,
+    })
+  })
+})
+
+describe("image card text — live/historical parity", () => {
+  const TOOL = "mcp__claude_ai_Figma__get_design_context"
+  const CODE = 'const imgBanner = "https://example.com/a.png"'
+  const IMAGES = [
+    { data: "QUJD", mime_type: "image/png" },
+    { data: "REVG", mime_type: "image/png" },
+  ]
+
+  it("shows the tool's text once, as output, before and after a reload", () => {
+    const { turns } = buildStreamingTurnsFromLiveMessage(1, {
+      id: "lm-figma",
+      role: "assistant",
+      startedAt: 0,
+      content: [
+        {
+          type: "tool_call",
+          info: {
+            tool_call_id: "toolu_1",
+            title: TOOL,
+            kind: "other",
+            status: "completed",
+            content: CODE,
+            raw_input: "{}",
+            raw_output_chunks: [],
+            raw_output_total_bytes: 0,
+            locations: null,
+            meta: null,
+            images: IMAGES,
+          },
+        },
+      ],
+    })
+    const live = turns[0].blocks.map((block) => {
+      if (block.type !== "image_generation") {
+        throw new Error("expected an image_generation block")
+      }
+      return [block.revised_prompt, block.output_text]
+    })
+
+    const adapted = adaptMessageTurn(
+      {
+        id: "figma",
+        role: "assistant",
+        timestamp: "2026-06-02T00:00:00.000Z",
+        blocks: [
+          {
+            type: "tool_use",
+            tool_use_id: "toolu_1",
+            tool_name: TOOL,
+            input_preview: "{}",
+          },
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_1",
+            output_preview: CODE,
+            is_error: false,
+            images: IMAGES,
+          },
+        ],
+      },
+      {
+        attachedResources: "Attached resources",
+        toolCallFailed: "Tool failed",
+        pageHandoffName: () => "",
+      },
+      false
+    )
+    const historical = adapted.content.map((part) => {
+      if (part.type !== "generated-image") {
+        throw new Error("expected a generated-image part")
+      }
+      return [part.revisedPrompt, part.outputText]
+    })
+
+    expect(live).toEqual([
+      [null, CODE],
+      [null, null],
+    ])
+    expect(historical).toEqual(live)
   })
 })
