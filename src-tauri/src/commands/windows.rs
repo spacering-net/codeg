@@ -284,6 +284,211 @@ fn ensure_windows_undecorated(_window: &tauri::WebviewWindow) {}
 /// Apply platform-specific post-creation setup.
 pub(crate) fn post_window_setup(window: &tauri::WebviewWindow) {
     ensure_windows_undecorated(window);
+    #[cfg(target_os = "windows")]
+    renderer_recovery::watch(window);
+}
+
+/// What brings an app window back when its WebView2 renderer process dies.
+///
+/// WebView2 does not reload a page whose renderer exited — an out-of-memory
+/// crash, a killed process — it leaves an error page, or nothing at all, in
+/// the window until the host navigates. wry never listens for
+/// `ProcessFailed`, so codeg's window stayed blank while everything behind it
+/// (the window, the backend, the agents) carried on as if nothing had
+/// happened. Each window built through [`post_window_setup`] reloads its page
+/// when that renderer exits, and says why in the log.
+#[cfg(any(target_os = "windows", test))]
+mod renderer_recovery {
+    use std::time::{Duration, Instant};
+
+    /// A renderer that dies again this soon after a reload is taken as a page
+    /// that cannot load at all, and the window is left on the error page
+    /// rather than reloading it in a loop.
+    const MIN_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
+
+    pub(super) fn should_reload(last_reload: Option<Instant>, now: Instant) -> bool {
+        last_reload.is_none_or(|at| now.saturating_duration_since(at) >= MIN_RELOAD_INTERVAL)
+    }
+
+    /// Once per window: [`super::post_window_setup`] also runs on a window
+    /// that is only being brought back to the front.
+    #[cfg(target_os = "windows")]
+    pub(super) fn watch(window: &tauri::WebviewWindow) {
+        use std::collections::HashSet;
+        use std::sync::{LazyLock, Mutex};
+
+        static WATCHED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+        fn forget(label: &str) {
+            if let Ok(mut watched) = WATCHED.lock() {
+                watched.remove(label);
+            }
+        }
+
+        let label = window.label().to_string();
+        {
+            let Ok(mut watched) = WATCHED.lock() else {
+                return;
+            };
+            if !watched.insert(label.clone()) {
+                return;
+            }
+        }
+        {
+            let label = label.clone();
+            window.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    forget(&label);
+                }
+            });
+        }
+        // A window that could not be watched is let go of, so the next time it
+        // is set up tries again.
+        let asked = {
+            let label = label.clone();
+            window.with_webview(move |platform| {
+                if let Err(err) = add_handler(&platform.controller(), label.clone()) {
+                    forget(&label);
+                    tracing::warn!(
+                        "[window] {label}: cannot watch its renderer process; a crash will \
+                         leave the window blank: {err}"
+                    );
+                }
+            })
+        };
+        if let Err(err) = asked {
+            forget(&label);
+            tracing::warn!(
+                "[window] {label}: cannot reach its webview to watch its renderer: {err}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn add_handler(
+        controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+        label: String,
+    ) -> windows::core::Result<()> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        };
+        use webview2_com::ProcessFailedEventHandler;
+
+        let mut last_reload: Option<Instant> = None;
+        let mut token = 0i64;
+        // SAFETY: main thread (`with_webview` runs its closure there), live
+        // controller; the handler is owned by the webview from here on and
+        // holds nothing of it — the webview to reload is handed in as `sender`.
+        unsafe {
+            controller.CoreWebView2()?.add_ProcessFailed(
+                &ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+                    let (Some(sender), Some(args)) = (sender, args) else {
+                        return Ok(());
+                    };
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    let why = describe(&args);
+                    // Only the page's own renderer is the page: a subframe's,
+                    // the GPU's or a utility process's loss is recovered by the
+                    // engine, and a renderer that is merely unresponsive may
+                    // come back by itself.
+                    if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                        tracing::warn!(
+                            "[window] {label}: a webview process failed (kind {}, {why})",
+                            kind.0
+                        );
+                        return Ok(());
+                    }
+                    let now = Instant::now();
+                    if !should_reload(last_reload, now) {
+                        tracing::error!(
+                            "[window] {label}: its renderer exited ({why}) again within {} s of \
+                             the last reload; not reloading",
+                            MIN_RELOAD_INTERVAL.as_secs()
+                        );
+                        return Ok(());
+                    }
+                    last_reload = Some(now);
+                    tracing::error!("[window] {label}: its renderer exited ({why}); reloading");
+                    sender.Reload()
+                })),
+                &mut token,
+            )
+        }
+    }
+
+    /// The reason and exit code, from runtimes new enough to say.
+    #[cfg(target_os = "windows")]
+    fn describe(
+        args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ProcessFailedEventArgs,
+    ) -> String {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2ProcessFailedEventArgs2, COREWEBVIEW2_PROCESS_FAILED_REASON,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED,
+            COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE,
+        };
+        use windows::core::Interface;
+
+        let Ok(args) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() else {
+            return "no reason given".to_string();
+        };
+        let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+        let mut exit_code = 0i32;
+        // SAFETY: live event args, read during the event.
+        let (reason, exit_code) = unsafe {
+            (
+                args.Reason(&mut reason).map(|()| reason),
+                args.ExitCode(&mut exit_code).map(|()| exit_code),
+            )
+        };
+        let reason = match reason {
+            Ok(COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE) => "unresponsive".to_string(),
+            Ok(COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED) => "terminated".to_string(),
+            Ok(COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED) => "crashed".to_string(),
+            Ok(COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED) => "launch failed".to_string(),
+            Ok(COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY) => "out of memory".to_string(),
+            Ok(COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED) => "profile deleted".to_string(),
+            Ok(other) => format!("reason {}", other.0),
+            Err(_) => "no reason given".to_string(),
+        };
+        match exit_code {
+            Ok(code) => format!("{reason}, exit code {code:#x}"),
+            Err(_) => reason,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn first_crash_reloads() {
+            assert!(should_reload(None, Instant::now()));
+        }
+
+        #[test]
+        fn crash_soon_after_a_reload_does_not_reload_again() {
+            let reloaded = Instant::now();
+            assert!(!should_reload(
+                Some(reloaded),
+                reloaded + MIN_RELOAD_INTERVAL - Duration::from_secs(1)
+            ));
+        }
+
+        #[test]
+        fn crash_long_after_a_reload_reloads_again() {
+            let reloaded = Instant::now();
+            assert!(should_reload(
+                Some(reloaded),
+                reloaded + MIN_RELOAD_INTERVAL
+            ));
+        }
+    }
 }
 
 impl SettingsWindowState {
