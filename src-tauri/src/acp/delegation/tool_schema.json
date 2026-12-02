@@ -1811,7 +1811,7 @@
   },
   {
     "name": "bot_message",
-    "description": "Message another assistant from bot_list. To hand on the owner's request, name its inputs in `sources`: they go along as the owner wrote them, and `text` is only your notes, going along with them marked as yours (split the work there when several get it). Returns at once; replies arrive as <codeg-message>.",
+    "description": "Message another assistant from bot_list. To hand on the owner's request, name its inputs in `sources`: they go along as the owner wrote them, and `text` is only your notes, going along with them marked as yours: what the receiver cannot know (which part is its, what you understood or found), not how to do the work. Returns at once; replies arrive as <codeg-message>.",
     "inputSchema": {
       "type": "object",
       "required": [
