@@ -191,17 +191,19 @@ describe("AskCard", () => {
       container.querySelector("[data-pa-ask]")?.getAttribute("data-pa-ask")
     ).toBe("asking")
     expect(screen.queryByRole("button", { name: /submit/i })).toBeNull()
-    expect(screen.getByRole("button", { name: "Open session" })).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "View the work session" })
+    ).toBeTruthy()
     // The work its head, the way to its session on the last band.
     expect(container.querySelector('[data-pa-work="head"]')).not.toBeNull()
     expect(
       screen
-        .getByRole("button", { name: "Open session" })
+        .getByRole("button", { name: "View the work session" })
         .closest("[data-pa-sheet-actions]")
     ).not.toBeNull()
     // A card of its own: no bubble round it.
     const card = screen
-      .getByRole("button", { name: "Open session" })
+      .getByRole("button", { name: "View the work session" })
       .closest("[data-pa-card-message]")!
     expect(card).not.toBeNull()
     expect(card.closest(".pa-agent-bubble")).toBeNull()
@@ -295,7 +297,9 @@ describe("AskCard", () => {
     )
     expect(screen.getByText("Aide answered for you: Approach: A")).toBeTruthy()
     expect(screen.getByText("Why: You said “use A” in #58")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Open session" })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "View the work session" })
+    ).toBeNull()
   })
 
   it("reads an owner's answer in the session, a plan sent back, a withdrawal", () => {

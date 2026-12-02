@@ -374,7 +374,10 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                       {shown ? (
                         <ChevronDown className="size-3 shrink-0" aria-hidden />
                       ) : (
-                        <ChevronRight className="size-3 shrink-0" aria-hidden />
+                        <ChevronRight
+                          className="size-3 shrink-0 rtl:-scale-x-100"
+                          aria-hidden
+                        />
                       )}
                       <span className="shrink-0 tabular-nums text-muted-foreground">
                         {s.seq}.

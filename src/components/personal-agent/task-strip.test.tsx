@@ -260,7 +260,9 @@ describe("the task card", () => {
     expect(opener.openInSystemBrowser).toHaveBeenCalledWith(
       "https://github.com/o/r/pull/9"
     )
-    fireEvent.click(screen.getByRole("button", { name: "Open session" }))
+    fireEvent.click(
+      screen.getByRole("button", { name: "View the work session" })
+    )
     expect(usePersonalAgentUi.getState().work).toMatchObject({
       dispatchId: 234,
       workTaskId: 7,
@@ -350,7 +352,9 @@ describe("the task card", () => {
     merged.unmount()
     draw(<TaskActions d={dispatch()} />, { readOnly: true })
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Open session" })).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "View the work session" })
+    ).toBeTruthy()
   })
 
   it("leaves out a diff it does not know", () => {
@@ -618,8 +622,8 @@ describe("acceptance on the news (7.5)", () => {
 })
 
 describe("the acceptance on its work's head (A4)", () => {
-  function chain(card: boolean) {
-    const head = result(20, { state: "review", ladder: "mergeable" })
+  function chain(card: boolean, said: Record<string, unknown> = {}) {
+    const head = result(20, { state: "review", ladder: "mergeable", ...said })
     const check: TimelineRow = {
       ...result(21, { check_for: 234, check_round: 1 }),
       kind: "dispatch",
@@ -755,6 +759,47 @@ describe("the acceptance on its work's head (A4)", () => {
     ])
     draw(<EventCard item={chain(true)} />)
     expect(document.querySelector("[data-pa-acceptance-next]")).toBeNull()
+  })
+
+  it("puts the way to the whole result on the acceptance's line, its text under it once open", () => {
+    usePersonalAgentUi.setState({ openResults: {} })
+    pa.dispatchById = new Map([
+      [234, dispatch({ ladder: "mergeable", state: "review" })],
+      [
+        235,
+        dispatch({
+          id: 235,
+          mode: "session",
+          work_task_id: null,
+          task: null,
+          conversation_id: 50,
+        }),
+      ],
+    ])
+    const { container } = draw(
+      <EventCard
+        item={chain(true, {
+          gist: "The cold start is fixed.",
+          excerpt: "The cold start is fixed.\n\nThe cache now warms first.",
+        })}
+      />
+    )
+    const fold = container.querySelector("[data-pa-acceptance-fold]")!
+    const toggles = container.querySelectorAll("[data-pa-show-text]")
+    expect(toggles).toHaveLength(1)
+    const toggle = toggles[0] as HTMLElement
+    expect(fold.contains(toggle)).toBe(true)
+    expect(toggle.textContent).toBe("Full result")
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(toggle.querySelector(".lucide-chevron-right")).toBeTruthy()
+    expect(container.textContent).not.toContain("The cache now warms first")
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(toggle.querySelector(".lucide-chevron-down")).toBeTruthy()
+    expect(container.textContent).toContain("The cache now warms first")
+    // The check's session opens elsewhere: an arrow out, not a chevron.
+    const session = fold.querySelector("[data-pa-acceptance-session]")!
+    expect(session.querySelector(".lucide-arrow-up-right")).toBeTruthy()
   })
 
   it("says what a round was accepted on from its card when its check is on another page", () => {

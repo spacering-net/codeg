@@ -11,7 +11,7 @@
  * same work in two replies (dispatched in one, continued in another) reads
  * the same. A follow-up's pill says so. A pill opens the work's session in
  * the drawer on the right (a task's own, or the conversation a chat or
- * session dispatch runs in); a chevron says it does. The rest — how it
+ * session dispatch runs in); an arrow out says it does. The rest — how it
  * runs and where — is the news card's, which comes later in the list.
  * Under a pill, the
  * assistant's acceptance criteria when it wrote them (7.5); over the pill of

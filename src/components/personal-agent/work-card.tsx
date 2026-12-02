@@ -6,13 +6,13 @@
  * - the news about it leads with the full row (`WorkRow`): how it runs (its
  *   glyph), what the work is, how and where ("Kanban task · my-app" —
  *   after the assistant's name when it is another's, handed over), where
- *   it stands, and a chevron when the row opens the work's session (in the
- *   drawer on the right) — in a well of its own (`WORK_WELL`);
+ *   it stands, and an arrow out when the row opens the work's session (in
+ *   the drawer on the right) — in a well of its own (`WORK_WELL`);
  * - work that is not news of its own (a check, a pull request's round, a
  *   follow-up that never went out) is a pill in the reply that handed it
  *   out (`WorkPill`): its glyph and what it is, then how it stands as an
  *   icon and how long it has been going while it runs, and the same
- *   chevron — no more. Other work is a card under that reply from the
+ *   arrow — no more. Other work is a card under that reply from the
  *   start (`WorkCard`), which its news takes the place of.
  *
  * Both are a thing on the bubble (`INSET_SURFACE`: a white card on its
@@ -24,7 +24,7 @@
 
 import { useTranslations } from "next-intl"
 import {
-  ChevronRight,
+  ArrowUpRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -133,7 +133,7 @@ export function WorkRow({
       </span>
       {chip}
       {onOpen ? (
-        <ChevronRight
+        <ArrowUpRight
           className={cn(
             "size-4 shrink-0 text-muted-foreground/50 transition-colors rtl:-scale-x-100",
             "group-hover/work:text-muted-foreground group-focus-visible/work:text-muted-foreground"
@@ -228,7 +228,7 @@ function WorkRowWithControls({
           </span>
         ) : null}
         {onOpen ? (
-          <ChevronRight
+          <ArrowUpRight
             className={cn(
               "size-4 shrink-0 text-muted-foreground/50 transition-colors rtl:-scale-x-100",
               "group-hover/work:text-muted-foreground"
@@ -376,7 +376,7 @@ export function WorkPill({
         ) : null}
       </span>
       {onOpen ? (
-        <ChevronRight
+        <ArrowUpRight
           className="-ms-0.5 -me-1 size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/work:text-muted-foreground group-focus-visible/work:text-muted-foreground rtl:-scale-x-100"
           aria-hidden
         />

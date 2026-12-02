@@ -1624,7 +1624,7 @@ describe("the bubbles", () => {
     const work = container.querySelector<HTMLButtonElement>("[data-pa-work]")!
     expect(work.disabled).toBe(true)
     expect(work.hasAttribute("title")).toBe(false)
-    expect(work.querySelector(".lucide-chevron-right")).toBeNull()
+    expect(work.querySelector(".lucide-arrow-up-right")).toBeNull()
   })
 
   it("says unread beside the owner's bubble, and nothing once it was read", () => {

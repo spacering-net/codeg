@@ -63,7 +63,7 @@ function WayOut({ target, label }: { target: WorkTarget; label: string }) {
       }}
     >
       {label}
-      <ArrowUpRight className="size-3.5" aria-hidden />
+      <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden />
     </Button>
   )
 }

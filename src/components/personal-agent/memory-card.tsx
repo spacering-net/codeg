@@ -15,7 +15,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { Brain, ChevronDown, ChevronUp, Sparkles } from "lucide-react"
+import { Brain, ChevronDown, ChevronRight, Sparkles } from "lucide-react"
 
 import { CompactDiff } from "@/components/diff/compact-diff"
 import { Button } from "@/components/ui/button"
@@ -310,7 +310,11 @@ export function MemoryCard({ item }: { item: NoticeItem }) {
             aria-expanded={showDiff}
             onClick={() => setShowDiff((v) => !v)}
           >
-            {showDiff ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+            {showDiff ? (
+              <ChevronDown aria-hidden />
+            ) : (
+              <ChevronRight aria-hidden className="rtl:-scale-x-100" />
+            )}
             {showDiff ? t("hideDiff") : t("showDiff")}
           </Button>
         </SheetActions>

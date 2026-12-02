@@ -9,8 +9,8 @@
  *   its branch, its project) and what it changed ("+214 −37, 6 files"),
  *   the pull request it reached as the watch last read it (its checks, its
  *   head; "may be out of date" when the read is old or held back);
- * - `TaskActions`: [View PR] [Open session] [Stop] — the last while it
- *   still moves — on its card's last band.
+ * - `TaskActions`: [View PR] [View the work session] — [Stop] is the
+ *   card's own, while the work still moves — on its card's last band.
  *
  * The result card carries the strip on the latest news of its work only;
  * the panel's cards carry it always.
@@ -213,8 +213,8 @@ function PrLine({ d }: { d: DispatchInfo }) {
  *  (`TaskActions`). `chip` draws the rung on its first line — left out
  *  where the row above says it already. `compact`,
  *  on the side panel's cards: the branch a chip and what it changed after
- *  it on one line, without the project (the card's line says it) or [Open
- *  session] (the card itself opens it); its buttons a size up, [Stop]
+ *  it on one line, without the project (the card's line says it) or [View the
+ *  work session] (the card itself opens it); its buttons a size up, [Stop]
  *  (`TaskStopButton`) at the row's end. */
 export function TaskStrip({
   d,
@@ -535,7 +535,7 @@ export function hasTaskActions(d: DispatchInfo): boolean {
 }
 
 /** The task card's buttons, on its card's last band (`SheetActions`):
- *  [View PR] [Open session]. Nothing when there is none. */
+ *  [View PR] [View the work session]. Nothing when there is none. */
 export function TaskActions({ d }: { d: DispatchInfo }) {
   const t = useTranslations("PersonalAgent.taskCard")
   const openWork = useOpenWork()

@@ -8,9 +8,9 @@
  *  to the task's details, where it is merged or delivered; queued to merge,
  *  said so. */
 
-import { useId, useMemo, useState } from "react"
+import { useId, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDown, ChevronRight } from "lucide-react"
+import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react"
 
 import { useTaskDialogs } from "@/components/tasks/use-task-dialogs"
 import { Button } from "@/components/ui/button"
@@ -18,7 +18,6 @@ import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useOptionalTasksView } from "@/contexts/tasks-view-context"
 import type { DispatchInfo, TimelineRow } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { cn } from "@/lib/utils"
 
 import { asVerdict, CheckLabel, VerdictChip } from "./acceptance-bits"
 import type { AcceptanceFold } from "./message-items"
@@ -39,15 +38,24 @@ const GO: Record<string, "merge" | "board" | undefined> = {
 /** The board's next step that is said, nothing to press. */
 const SAID = new Set(["accepted_queued", "merge_queued", "needs_delivery"])
 
-/** A way to more on the acceptance's line: words, quiet until hovered. */
-const LINK =
+/** A way to more on a card's line of facts: words, quiet until hovered —
+ *  a chevron right that turns down for what opens in place, an arrow up
+ *  and out for what opens elsewhere. */
+export const FACT_LINK =
   "inline-flex min-h-6 items-center gap-0.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 
 /** What the acceptance says on its work's head, between where the work
  *  stands and what came of it: what the check found — or that it is under
- *  way — the evidence a click away, and the check's own session. The
- *  board's next step is the card's button (`BoardNext`). */
-export function AcceptanceFacts({ fold }: { fold: AcceptanceFold }) {
+ *  way — the evidence a click away, and the check's own session; `more`, the
+ *  card's other ways on the same line (the whole result). The board's next
+ *  step is the card's button (`BoardNext`). */
+export function AcceptanceFacts({
+  fold,
+  more,
+}: {
+  fold: AcceptanceFold
+  more?: ReactNode
+}) {
   const t = useTranslations("PersonalAgent")
   const { dispatchById } = usePersonalAgent()
   const openWork = useOpenWork()
@@ -103,30 +111,25 @@ export function AcceptanceFacts({ fold }: { fold: AcceptanceFold }) {
             onClick={() => setOpen(!open)}
             aria-expanded={open}
             aria-controls={evidenceId}
-            className={LINK}
+            className={FACT_LINK}
             data-pa-acceptance-evidence
           >
             {t("event.acceptanceEvidence")}
-            <ChevronDown
-              aria-hidden
-              className={cn(
-                "size-3.5 transition-transform",
-                open && "rotate-180"
-              )}
-            />
+            <Disclosure open={open} />
           </button>
         ) : null}
         {session ? (
           <button
             type="button"
-            className={LINK}
+            className={FACT_LINK}
             onClick={() => openWork(session)}
             data-pa-acceptance-session
           >
             {t("feed.viewCheck")}
-            <ChevronRight aria-hidden className="size-3.5 rtl:-scale-x-100" />
+            <ArrowUpRight aria-hidden className="size-3.5 rtl:-scale-x-100" />
           </button>
         ) : null}
+        {more}
       </div>
       {shownEvidence ? (
         <p
@@ -139,6 +142,15 @@ export function AcceptanceFacts({ fold }: { fold: AcceptanceFold }) {
         </p>
       ) : null}
     </div>
+  )
+}
+
+/** What opens in place: a chevron to the side, down once open. */
+export function Disclosure({ open }: { open: boolean }) {
+  return open ? (
+    <ChevronDown aria-hidden className="size-3.5" />
+  ) : (
+    <ChevronRight aria-hidden className="size-3.5 rtl:-scale-x-100" />
   )
 }
 

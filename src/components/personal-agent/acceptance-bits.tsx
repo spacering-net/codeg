@@ -87,19 +87,20 @@ export function HandoffSummary({
 }
 
 /** The owner's words and the notes, a label before each, cut at a few
- *  lines with the way to the rest under them. */
+ *  lines with the way to the rest under them — under the words, not the
+ *  labels. */
 function HandoffWords({ owner, notes }: { owner: string; notes: string }) {
   const t = useTranslations("PersonalAgent")
   const { contentRef, contentId, isOverflowing, expanded, toggle } =
     useCollapsibleOverflow<HTMLDListElement>(`${owner}\u0000${notes}`)
   const clipped = !expanded
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
       <dl
         ref={contentRef}
         id={contentId}
         className={cn(
-          "grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 leading-5",
+          "col-span-2 grid min-w-0 grid-cols-subgrid gap-y-1 leading-5",
           clipped && "max-h-[6.25rem] overflow-hidden",
           clipped && isOverflowing && "collapsed-content-fade"
         )}
@@ -135,7 +136,7 @@ function HandoffWords({ owner, notes }: { owner: string; notes: string }) {
           onClick={toggle}
           aria-expanded={expanded}
           aria-controls={contentId}
-          className="inline-flex items-center gap-0.5 self-start rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="col-start-2 inline-flex items-center gap-0.5 justify-self-start rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           {expanded ? t("event.less") : t("event.more")}
           {expanded ? (

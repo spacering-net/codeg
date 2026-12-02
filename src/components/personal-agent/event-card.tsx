@@ -43,7 +43,13 @@ import {
   HandoffSummary,
   VerdictChip,
 } from "./acceptance-bits"
-import { AcceptanceFacts, BoardNext, boardNextShown } from "./acceptance-fold"
+import {
+  AcceptanceFacts,
+  BoardNext,
+  boardNextShown,
+  Disclosure,
+  FACT_LINK,
+} from "./acceptance-fold"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import {
@@ -335,21 +341,10 @@ function WholeText({ text }: { text: string }) {
   )
 }
 
-/** The result's text, folded to its gist until asked for (A1): the gist in a
- *  line or two and the way to the whole — and, once a reply said what came
- *  of it (`covered`), the way to the whole alone, the gist and the note it
- *  ended with folded in with the text. Opened, it stays open while the
- *  list holds the card, kept by row in the store. A text that is itself
- *  the point (`whole`: a check's evidence) shows until a reply said it. */
-function ResultText({
-  rowId,
-  gist,
-  note,
-  text,
-  covered,
-  whole = false,
-  unfolded = false,
-}: {
+/** What a result's text shows (`ResultText`) and whether the way to the
+ *  rest does (`toggles`), read the same by the text and by a line of facts
+ *  that carries that way instead (`ResultToggle`). */
+type ResultFoldIn = {
   rowId: number
   gist: string | null
   /** The note it ended with (a failure's reason). */
@@ -357,13 +352,67 @@ function ResultText({
   text: string | null
   covered: boolean
   whole?: boolean
+}
+
+function useResultFold({
+  rowId,
+  gist,
+  text,
+  covered,
+  note,
+  whole = false,
+}: ResultFoldIn) {
+  const asked = usePersonalAgentUi((s) => s.openResults[rowId] === true)
+  const leads = whole && !covered
+  const open = asked || leads
+  const folded = covered && !open
+  // Nothing more to open: the gist is the whole of it.
+  const more = text != null && text.trim() !== "" && text.trim() !== gist
+  const toggles = !leads && (more || (covered && !!(gist || note)))
+  return { asked, leads, open, folded, more, toggles }
+}
+
+/** The way to a result's whole text: a chevron to the side, down once
+ *  open — on the card's line of facts when it has one, else under the
+ *  text. */
+function ResultToggle(props: ResultFoldIn) {
+  const t = useTranslations("PersonalAgent.event")
+  const setOpen = usePersonalAgentUi((s) => s.setResultOpen)
+  const { open, toggles } = useResultFold(props)
+  if (!toggles) return null
+  return (
+    <button
+      type="button"
+      onClick={() => setOpen(props.rowId, !open)}
+      aria-expanded={open}
+      data-pa-show-text
+      className={cn(FACT_LINK, "self-start text-xs")}
+    >
+      {t("showText")}
+      <Disclosure open={open} />
+    </button>
+  )
+}
+
+/** The result's text, folded to its gist until asked for (A1): the gist in a
+ *  line or two and the way to the whole — and, once a reply said what came
+ *  of it (`covered`), the way to the whole alone, the gist and the note it
+ *  ended with folded in with the text. Opened, it stays open while the
+ *  list holds the card, kept by row in the store. A text that is itself
+ *  the point (`whole`: a check's evidence) shows until a reply said it.
+ *  `toggle` `false`: the way to the whole is on the card's line of facts. */
+function ResultText({
+  unfolded = false,
+  toggle = true,
+  ...fold
+}: ResultFoldIn & {
   /** A card folded to a line, opened (D8): its whole text shows, and the
    *  way back is the card's own. */
   unfolded?: boolean
+  toggle?: boolean
 }) {
-  const t = useTranslations("PersonalAgent.event")
-  const asked = usePersonalAgentUi((s) => s.openResults[rowId] === true)
-  const setOpen = usePersonalAgentUi((s) => s.setResultOpen)
+  const { gist, note, text } = fold
+  const { asked, leads, open, folded, more, toggles } = useResultFold(fold)
   if (unfolded) {
     if (!note && !(text ?? gist)) return null
     return (
@@ -381,19 +430,14 @@ function ResultText({
       </div>
     )
   }
-  const leads = whole && !covered
-  const open = asked || leads
-  const folded = covered && !open
-  // Nothing more to open: the gist is the whole of it.
-  const more = text != null && text.trim() !== "" && text.trim() !== gist
-  const toggles = !leads && (more || (covered && (gist || note)))
+  const ownToggle = toggle && toggles
   // Nothing to draw: no part of it, so the card's band can close.
   if (
     !(note && !folded) &&
     !(gist && !folded && !open) &&
     !(leads && text) &&
     !(asked && text) &&
-    !toggles
+    !ownToggle
   )
     return null
   return (
@@ -417,22 +461,7 @@ function ResultText({
           one the owner opened shows whole — the click was for all of it. */}
       {leads && text ? <CollapsedText text={text} /> : null}
       {asked && text ? <WholeText text={text} /> : null}
-      {toggles ? (
-        <button
-          type="button"
-          onClick={() => setOpen(rowId, !open)}
-          aria-expanded={open}
-          data-pa-show-text
-          className="inline-flex items-center gap-0.5 self-start rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        >
-          {open ? t("hideText") : t("showText")}
-          {open ? (
-            <ChevronUp className="size-3.5" aria-hidden />
-          ) : (
-            <ChevronDown className="size-3.5" aria-hidden />
-          )}
-        </button>
-      ) : null}
+      {ownToggle ? <ResultToggle {...fold} /> : null}
     </div>
   )
 }
@@ -597,6 +626,20 @@ export function EventCard({ item }: { item: EventItem }) {
       </MessageRow>
     )
   }
+  // What came of it, and the way to its whole text: on the line of what a
+  // check found when there is one, else under the text.
+  const resultFold: ResultFoldIn = {
+    rowId: row.id,
+    gist,
+    note,
+    text: shown,
+    // The news of a merge is the work's head alone (A5): what came of the
+    // work its earlier card said, and the owner merged it.
+    covered: item.covered || newsLadder === "merged",
+    whole: checkFor != null,
+  }
+  const toggleOnLine = acceptance != null || checkFor != null
+  const resultToggle = toggleOnLine ? <ResultToggle {...resultFold} /> : null
   const facts =
     !!handoff ||
     staleResult ||
@@ -732,30 +775,29 @@ export function EventCard({ item }: { item: EventItem }) {
               ) : null}
               {checkFor != null ? (
                 <div
-                  className="flex flex-wrap items-center gap-1.5"
+                  className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs"
                   data-pa-check-result={verdict ?? ""}
                 >
-                  <CheckLabel round={checkRound} />
-                  {data?.verdict !== undefined && data?.verdict !== null ? (
-                    <VerdictChip verdict={verdict} />
-                  ) : null}
+                  <div className="flex items-center gap-1.5">
+                    <CheckLabel round={checkRound} />
+                    {data?.verdict !== undefined && data?.verdict !== null ? (
+                      <VerdictChip verdict={verdict} />
+                    ) : null}
+                  </div>
+                  {acceptance ? null : resultToggle}
                 </div>
               ) : null}
-              {acceptance ? <AcceptanceFacts fold={acceptance} /> : null}
+              {acceptance ? (
+                <AcceptanceFacts fold={acceptance} more={resultToggle} />
+              ) : null}
             </div>
           ) : null}
           {/* What came of it: its gist, the note it ended with, the way to
               the whole text. */}
           <ResultText
-            rowId={row.id}
-            gist={gist}
-            note={note}
-            text={shown}
-            // The news of a merge is the work's head alone (A5): what came
-            // of the work its earlier card said, and the owner merged it.
-            covered={item.covered || newsLadder === "merged"}
-            whole={checkFor != null}
+            {...resultFold}
             unfolded={foldable}
+            toggle={!toggleOnLine}
           />
         </SheetPart>
         {/* The board's next step for accepted work, the task card's
