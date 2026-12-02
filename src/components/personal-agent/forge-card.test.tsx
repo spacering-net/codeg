@@ -6,6 +6,7 @@
  */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -219,8 +220,36 @@ describe("a forge card", () => {
       })
     read({ capabilities: ["card_ignore"], ignored_cards: [r.id] })
     draw(r)
+    // Its buttons folded away, under a line saying so that unfolds them.
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+    const fold = screen.getByRole("button", { name: "Ignored" })
+    expect(fold.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(fold)
+    expect(fold.getAttribute("aria-expanded")).toBe("true")
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Decline" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
+    // The line stays where it was, over them; folded again on a click.
+    const folded = fold.closest("[data-pa-forge-folded]")!
+    expect(folded.firstElementChild).toBe(fold)
+    fireEvent.click(fold)
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+    // Back open and ignored again, the card never unmounted: folded anew.
+    fireEvent.click(fold)
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument()
+    act(() => read({ capabilities: ["card_ignore"], ignored_cards: [] }))
+    expect(screen.getByRole("button", { name: "Ignore" })).toBeInTheDocument()
+    act(() => read({ capabilities: ["card_ignore"], ignored_cards: [r.id] }))
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+    expect(
+      screen
+        .getByRole("button", { name: "Ignored" })
+        .getAttribute("aria-expanded")
+    ).toBe("false")
+    cleanup()
+    // Once it moves on, nothing is folded.
+    draw(forge({ state: "unknown", error: "no answer" }))
+    expect(screen.queryByRole("button", { name: "Ignored" })).toBeNull()
     cleanup()
     // A codeg that cannot ignore a card: no button.
     read({ capabilities: [], ignored_cards: undefined })

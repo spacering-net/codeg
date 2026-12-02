@@ -8,7 +8,8 @@
  * the version), with its link; or why not. When the owner asked to approve
  * such actions first: [Approve] [Decline], and at the end [Ignore] — the
  * card left as it is, answerable later, but waiting on nobody until it
- * moves on (the face, the roster and the activity let it go). When codeg
+ * moves on (the face, the roster and the activity let it go); its buttons
+ * then folded under "Ignored", a click away. When codeg
  * cannot tell whether it
  * went through: [Look] [Do it again] [Let it be] — doing it again looks on
  * the forge first, so one that went through is not done twice.
@@ -17,6 +18,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -32,6 +34,11 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useBotId } from "@/contexts/personal-agent-context"
 import {
@@ -59,6 +66,7 @@ import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
 import {
   CardMessage,
+  SHEET_PART,
   SHEET_TITLE,
   SheetActions,
   SheetNote,
@@ -157,7 +165,8 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const [failed, setFailed] = useState<string | null>(null)
   // Ignored as it stands: nothing to ignore again (nor from a codeg that
   // cannot).
-  const ignorable = useCardIgnore(botId, row.id) === "open"
+  const ignoreState = useCardIgnore(botId, row.id)
+  const ignorable = ignoreState === "open"
 
   const action = oneOf(ACTIONS, data.action) ?? "comment"
   const state = oneOf(STATES, data.state) ?? "open"
@@ -258,6 +267,111 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const detail =
     state === "refused" && code && error && error !== problem ? error : null
   const shownError = failed ?? (state === "open" ? error : null)
+  // Ignored while it waits: its buttons folded away, under a line that
+  // says so and unfolds them.
+  const folded = state === "open" && ignoreState === "ignored"
+
+  const buttons = (
+    <>
+      {state === "open" ? (
+        <>
+          <Button
+            size="sm"
+            disabled={disabled}
+            onClick={() => void answer("accept")}
+            data-pa-forge-act="accept"
+          >
+            {spin("accept")}
+            {t("approve")}
+          </Button>
+          {/* Where it would act, beside the call on it. */}
+          {link ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void openUrl(link)}
+              data-pa-forge-act="open"
+            >
+              {t("open")}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => void answer("dismiss")}
+            data-pa-forge-act="dismiss"
+          >
+            {t("decline")}
+          </Button>
+          {why === "suggest" ? (
+            <MuteKindButton noticeId={noticeId} disabled={disabled} />
+          ) : !readOnly && ignorable ? (
+            // Not now, and not a no: at the end, apart from the call
+            // on it.
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="ms-auto -me-1 text-muted-foreground hover:text-foreground"
+              disabled={disabled}
+              onClick={() => void ignore()}
+              title={tf("ignoreHint")}
+              aria-label={tf("ignore")}
+              data-pa-forge-act="ignore"
+            >
+              {busy === "ignore" ? (
+                <SyncedSpinner small className="size-3.5" />
+              ) : (
+                <EyeOff aria-hidden />
+              )}
+            </Button>
+          ) : null}
+        </>
+      ) : null}
+      {state === "unknown" ? (
+        <>
+          <Button
+            size="sm"
+            disabled={disabled}
+            onClick={() => void answer("retry")}
+            data-pa-forge-act="retry"
+          >
+            {spin("retry")}
+            {t("again")}
+          </Button>
+          {targetUrl ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void openUrl(targetUrl)}
+              data-pa-forge-act="look"
+            >
+              {t("look")}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => void answer("dismiss")}
+            data-pa-forge-act="dismiss"
+          >
+            {t("letBe")}
+          </Button>
+        </>
+      ) : link && state !== "open" ? (
+        // Alone on the card: a button that looks one.
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void openUrl(link)}
+          data-pa-forge-act="open"
+        >
+          {t("open")}
+        </Button>
+      ) : null}
+    </>
+  )
 
   return (
     <MessageRow
@@ -382,105 +496,11 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           </SheetPart>
         ) : null}
         {state === "open" || state === "unknown" || link ? (
-          <SheetActions>
-            {state === "open" ? (
-              <>
-                <Button
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => void answer("accept")}
-                  data-pa-forge-act="accept"
-                >
-                  {spin("accept")}
-                  {t("approve")}
-                </Button>
-                {/* Where it would act, beside the call on it. */}
-                {link ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => void openUrl(link)}
-                    data-pa-forge-act="open"
-                  >
-                    {t("open")}
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={() => void answer("dismiss")}
-                  data-pa-forge-act="dismiss"
-                >
-                  {t("decline")}
-                </Button>
-                {why === "suggest" ? (
-                  <MuteKindButton noticeId={noticeId} disabled={disabled} />
-                ) : !readOnly && ignorable ? (
-                  // Not now, and not a no: at the end, apart from the call
-                  // on it.
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    className="ms-auto -me-1 text-muted-foreground hover:text-foreground"
-                    disabled={disabled}
-                    onClick={() => void ignore()}
-                    title={tf("ignoreHint")}
-                    aria-label={tf("ignore")}
-                    data-pa-forge-act="ignore"
-                  >
-                    {busy === "ignore" ? (
-                      <SyncedSpinner small className="size-3.5" />
-                    ) : (
-                      <EyeOff aria-hidden />
-                    )}
-                  </Button>
-                ) : null}
-              </>
-            ) : null}
-            {state === "unknown" ? (
-              <>
-                <Button
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => void answer("retry")}
-                  data-pa-forge-act="retry"
-                >
-                  {spin("retry")}
-                  {t("again")}
-                </Button>
-                {targetUrl ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => void openUrl(targetUrl)}
-                    data-pa-forge-act="look"
-                  >
-                    {t("look")}
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={() => void answer("dismiss")}
-                  data-pa-forge-act="dismiss"
-                >
-                  {t("letBe")}
-                </Button>
-              </>
-            ) : link && state !== "open" ? (
-              // Alone on the card: a button that looks one.
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void openUrl(link)}
-                data-pa-forge-act="open"
-              >
-                {t("open")}
-              </Button>
-            ) : null}
-          </SheetActions>
+          folded ? (
+            <FoldedActions>{buttons}</FoldedActions>
+          ) : (
+            <SheetActions>{buttons}</SheetActions>
+          )
         ) : null}
         {data.muted || shownError ? (
           <SheetNote>
@@ -494,5 +514,40 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
         ) : null}
       </CardMessage>
     </MessageRow>
+  )
+}
+
+/** An ignored approval's buttons, folded under a line that says so and
+ *  unfolds them. Its own state, so every time the card is ignored anew —
+ *  answered, back open, ignored again — they start folded. */
+function FoldedActions({ children }: { children: React.ReactNode }) {
+  const t = useTranslations("PersonalAgent.forge")
+  const [open, setOpen] = useState(false)
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={cn(SHEET_PART, "flex flex-col gap-2.5")}
+      data-pa-forge-folded
+    >
+      <CollapsibleTrigger
+        className="group/fold flex w-fit items-center gap-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+        title={open ? t("hideActions") : t("showActions")}
+        data-pa-forge-fold
+      >
+        <EyeOff aria-hidden className="size-3.5" />
+        {t("ignored")}
+        <ChevronRight
+          aria-hidden
+          className="size-3.5 transition-transform group-data-[state=open]/fold:rotate-90 rtl:-scale-x-100"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent
+        data-pa-sheet-actions
+        className="flex flex-wrap items-center gap-2"
+      >
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
   )
 }

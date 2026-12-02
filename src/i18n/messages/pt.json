@@ -12546,7 +12546,10 @@
       "look": "Ver",
       "again": "Fazer de novo",
       "letBe": "Deixar assim",
-      "open": "Abrir"
+      "open": "Abrir",
+      "ignored": "Ignorado",
+      "showActions": "Mostrar os botões",
+      "hideActions": "Ocultar os botões"
     },
     "pr": {
       "event": {

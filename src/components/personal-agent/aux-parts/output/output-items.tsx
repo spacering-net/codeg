@@ -37,6 +37,7 @@ import {
 import { LadderChip } from "../../task-strip"
 import { ROW_AVATAR_SIZE } from "../activity/work-cards"
 import { BranchChip } from "../kit/branch-chip"
+import { DocMenu } from "./doc-menu"
 import { baseName, isImage, outcomeOf, type Outcome } from "./outcome"
 import { useThumb } from "./use-thumb"
 
@@ -188,14 +189,17 @@ export function TaskItem({ d, time }: { d: DispatchInfo; time: string }) {
   )
 }
 
-/** A document it wrote: its name, the folder it is in. */
+/** A document it wrote: its name, the folder it is in; the file tree's
+ *  right-click on it. */
 export function DocItem({
   doc,
   time,
+  workdir,
   onOpen,
 }: {
   doc: PersonalAgentOutputDoc
   time: string
+  workdir: string | null
   onOpen: () => void
 }) {
   const t = useTranslations("PersonalAgent.detail.output")
@@ -205,14 +209,17 @@ export function DocItem({
       ? doc.path.slice(0, doc.path.length - name.length).replace(/[\\/]+$/, "")
       : ""
   return (
-    <PanelItem
-      media={<PanelIcon icon={isImage(doc.path) ? ImageIcon : FileText} />}
-      title={<span title={doc.path}>{name}</span>}
-      time={time}
-      meta={[t("doc"), folder].filter(Boolean).join(" · ")}
-      onOpen={onOpen}
-      data-pa-output-doc={doc.path}
-    />
+    <DocMenu path={doc.path} workdir={workdir} onOpen={onOpen}>
+      <PanelItem
+        media={<PanelIcon icon={isImage(doc.path) ? ImageIcon : FileText} />}
+        title={<span title={doc.path}>{name}</span>}
+        time={time}
+        meta={[t("doc"), folder].filter(Boolean).join(" · ")}
+        onOpen={onOpen}
+        className="data-[state=open]:bg-muted/40"
+        data-pa-output-doc={doc.path}
+      />
+    </DocMenu>
   )
 }
 
@@ -270,24 +277,30 @@ export function FolderItem({
             <ul className="flex min-w-0 flex-col">
               {shownOthers.map((doc) => (
                 <li key={doc.path} className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpen(doc.path)}
-                    title={doc.path}
-                    data-pa-output-doc={doc.path}
-                    className="-mx-1.5 flex h-8 w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-lg px-1.5 text-start text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+                  <DocMenu
+                    path={doc.path}
+                    workdir={workdir}
+                    onOpen={() => onOpen(doc.path)}
                   >
-                    <FileText
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                      aria-hidden
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {baseName(doc.path)}
-                    </span>
-                    <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">
-                      {clock(doc.modified_at)}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpen(doc.path)}
+                      title={doc.path}
+                      data-pa-output-doc={doc.path}
+                      className="-mx-1.5 flex h-8 w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-lg px-1.5 text-start text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-muted"
+                    >
+                      <FileText
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {baseName(doc.path)}
+                      </span>
+                      <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">
+                        {clock(doc.modified_at)}
+                      </span>
+                    </button>
+                  </DocMenu>
                 </li>
               ))}
             </ul>
@@ -309,7 +322,8 @@ export function FolderItem({
   )
 }
 
-/** A picture's thumbnail, its name under it; opening it. */
+/** A picture's thumbnail, its name under it; opening it, and the file
+ *  tree's right-click on it. */
 function Thumb({
   doc,
   workdir,
@@ -323,30 +337,35 @@ function Thumb({
   const src = useThumb(workdir, doc, ref)
   const name = baseName(doc.path)
   return (
-    <button
-      ref={ref}
-      type="button"
-      onClick={onOpen}
-      title={doc.path}
-      data-pa-output-doc={doc.path}
-      className="group/thumb flex min-w-0 flex-col items-center gap-1 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-    >
-      <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-muted transition-colors group-hover/thumb:bg-muted/70">
-        {src ? (
-          // eslint-disable-next-line @next/next/no-img-element -- a data URL, nothing to optimise
-          <img
-            src={src}
-            alt=""
-            className="size-full object-contain p-1.5"
-            draggable={false}
-          />
-        ) : (
-          <ImageIcon className="size-5 text-muted-foreground/60" aria-hidden />
-        )}
-      </span>
-      <span className="w-full truncate text-center text-[0.6875rem] text-muted-foreground">
-        {name}
-      </span>
-    </button>
+    <DocMenu path={doc.path} workdir={workdir} onOpen={onOpen}>
+      <button
+        ref={ref}
+        type="button"
+        onClick={onOpen}
+        title={doc.path}
+        data-pa-output-doc={doc.path}
+        className="group/thumb flex min-w-0 flex-col items-center gap-1 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-muted transition-colors group-hover/thumb:bg-muted/70 group-data-[state=open]/thumb:bg-muted/70">
+          {src ? (
+            // eslint-disable-next-line @next/next/no-img-element -- a data URL, nothing to optimise
+            <img
+              src={src}
+              alt=""
+              className="size-full object-contain p-1.5"
+              draggable={false}
+            />
+          ) : (
+            <ImageIcon
+              className="size-5 text-muted-foreground/60"
+              aria-hidden
+            />
+          )}
+        </span>
+        <span className="w-full truncate text-center text-[0.6875rem] text-muted-foreground">
+          {name}
+        </span>
+      </button>
+    </DocMenu>
   )
 }

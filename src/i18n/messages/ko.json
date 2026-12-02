@@ -12546,7 +12546,10 @@
       "look": "확인",
       "again": "다시 하기",
       "letBe": "그대로 두기",
-      "open": "열기"
+      "open": "열기",
+      "ignored": "무시함",
+      "showActions": "버튼 펼치기",
+      "hideActions": "버튼 접기"
     },
     "pr": {
       "event": {

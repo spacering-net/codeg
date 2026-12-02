@@ -12546,7 +12546,10 @@
       "look": "Look",
       "again": "Do it again",
       "letBe": "Let it be",
-      "open": "Open"
+      "open": "Open",
+      "ignored": "Ignored",
+      "showActions": "Show its buttons",
+      "hideActions": "Hide its buttons"
     },
     "pr": {
       "event": {

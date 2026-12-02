@@ -12546,7 +12546,10 @@
       "look": "確認する",
       "again": "もう一度実行",
       "letBe": "そのままにする",
-      "open": "開く"
+      "open": "開く",
+      "ignored": "無視済み",
+      "showActions": "ボタンを表示",
+      "hideActions": "ボタンを隠す"
     },
     "pr": {
       "event": {

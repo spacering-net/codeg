@@ -12546,7 +12546,10 @@
       "look": "查看",
       "again": "再做一次",
       "letBe": "不用了",
-      "open": "打開"
+      "open": "打開",
+      "ignored": "已忽略",
+      "showActions": "展開按鈕",
+      "hideActions": "收起按鈕"
     },
     "pr": {
       "event": {

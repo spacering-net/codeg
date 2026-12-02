@@ -12546,7 +12546,10 @@
       "look": "Ansehen",
       "again": "Nochmal ausführen",
       "letBe": "So lassen",
-      "open": "Öffnen"
+      "open": "Öffnen",
+      "ignored": "Ignoriert",
+      "showActions": "Schaltflächen einblenden",
+      "hideActions": "Schaltflächen ausblenden"
     },
     "pr": {
       "event": {

@@ -304,6 +304,7 @@ export function OutputTab({
                           key={x.key}
                           doc={x.doc}
                           time={clock(x.at)}
+                          workdir={workdir}
                           onOpen={() => open(x.doc.path)}
                         />
                       ) : x.dispatch.mode === "task" ? (
