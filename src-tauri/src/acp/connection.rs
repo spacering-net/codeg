@@ -14893,37 +14893,78 @@ fn claude_startup_failure_reason(e: &agent_client_protocol::Error) -> Option<&st
         .filter(|reason| !reason.is_empty())
 }
 
+/// Whether claude-agent-acp 0.114.0 (#1719) refused to start a session because
+/// Claude Code skipped a settings file it could not use: one that is not JSON,
+/// or fails the CLI's validation (`permissions.deny: Expected array, but
+/// received string`). Before, the CLI ran without that file's permission
+/// rules, sandbox settings and hooks, and nothing said so. The adapter reads
+/// the list from the `get_settings` answer of every start and refuses with
+/// `-32603`, the message naming each file and what is wrong with it, and
+/// `data.settingsErrors` holding the CLI's entries (`{file, path, message}`).
+/// No `startupFailureReason` comes with it. Measured on `session/new`,
+/// `session/load` and `session/resume`, a broken `~/.claude/settings.json`
+/// refusing all three alike.
+fn claude_skipped_settings(e: &agent_client_protocol::Error) -> bool {
+    e.data
+        .as_ref()
+        .and_then(|data| data.get("settingsErrors"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|errors| !errors.is_empty())
+}
+
 /// Whether a failed `session/load` (or `session/resume`) is Claude Code
 /// refusing to start for a reason of the machine it runs on: a proxy setting
 /// that is no URL, managed settings or an organization policy it cannot apply,
 /// a CLI below the required version, an unusable temp directory, a required
-/// sandbox that cannot run, …. Those refuse every session the same way, so the
-/// `session/new` fallback would only announce a fresh start and fail as well,
-/// while the session itself is fine. The reasons of the session
+/// sandbox that cannot run, a settings file it skipped
+/// ([`claude_skipped_settings`]), …. Those refuse every session the same way,
+/// so the `session/new` fallback would only announce a fresh start and fail as
+/// well, while the session itself is fine. The reasons of the session
 /// ([`classify_session_load_error`]) and those a sign-in fixes (`authRequired`,
 /// which keeps the ladder's own handling) are not this.
 fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
-    claude_startup_failure_reason(e).is_some()
-        && !matches!(
-            e.code,
-            agent_client_protocol::schema::v1::ErrorCode::AuthRequired
-        )
-        && classify_session_load_error(e).is_none()
+    if matches!(
+        e.code,
+        agent_client_protocol::schema::v1::ErrorCode::AuthRequired
+    ) {
+        return false;
+    }
+    claude_executable_too_old(e)
+        || ((claude_startup_failure_reason(e).is_some() || claude_skipped_settings(e))
+            && classify_session_load_error(e).is_none())
+}
+
+/// Whether claude-agent-acp 0.114.0 (#1741) refused a start because the CLI
+/// that `CLAUDE_CODE_EXECUTABLE` names is too old for MCP servers (before
+/// 2.1.326) or settings (before 2.1.328) over stdin, which it now uses for
+/// every CLI. codeg passes that variable through from the agent's env and
+/// gives every Claude session MCP servers, so such a CLI fails every start.
+/// The adapter's message says what to do ("Update it to 2.1.328 or newer, or
+/// unset CLAUDE_CODE_EXECUTABLE …"); `data.details` holds the CLI's own
+/// failure, which for settings starts "Claude Code process exited …" — a
+/// session-gone marker of [`classify_session_load_failure`]. So this
+/// is checked ahead of that classification: it is the machine, not the
+/// session, and the Reload banner would drop the advice.
+fn claude_executable_too_old(e: &agent_client_protocol::Error) -> bool {
+    e.message
+        .contains("The Claude Code that CLAUDE_CODE_EXECUTABLE names (")
+        && e.message.contains(") is too old")
 }
 
 /// An agent's error as the user reads it: its `Display`, the message followed
 /// by `data` as JSON, except that a `data` holding nothing but Claude Code's
-/// startup-failure reason is left out. That reason is the machine-readable
-/// twin of the message, which already is the CLI's sentence about it (see
-/// [`claude_startup_failure_reason`]), so it would only add
-/// `{"startupFailureReason": "proxy_invalid"}` under the advice.
+/// startup-failure reason, or nothing but the settings files it skipped, is
+/// left out. Either is the machine-readable twin of the message, which already
+/// says it (see [`claude_startup_failure_reason`], [`claude_skipped_settings`]),
+/// so it would only add `{"startupFailureReason": "proxy_invalid"}`, or each
+/// file's path and fault a second time, under the advice.
 pub(crate) fn agent_error_text(e: &agent_client_protocol::Error) -> String {
     let reason_only = e
         .data
         .as_ref()
         .and_then(serde_json::Value::as_object)
         .is_some_and(|data| data.len() == 1)
-        && claude_startup_failure_reason(e).is_some();
+        && (claude_startup_failure_reason(e).is_some() || claude_skipped_settings(e));
     if reason_only && !e.message.is_empty() {
         e.message.clone()
     } else {
@@ -34103,6 +34144,101 @@ mod tests {
             let e = error(body);
             assert_eq!(agent_error_text(&e), e.to_string());
         }
+    }
+
+    /// claude-agent-acp 0.114.0 (#1719) refuses a start whose settings file
+    /// Claude Code skipped. The body is the one measured on `session/load` (and,
+    /// identically, `session/resume`) with a cut-off `~/.claude/settings.json`.
+    #[test]
+    fn a_skipped_claude_settings_file_ends_the_open_with_the_cli_sentence() {
+        let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+            serde_json::from_value(body).expect("an ACP error body")
+        };
+        let message = "Internal error: Claude Code skipped the invalid settings file \
+            /Users/me/.claude/settings.json (Invalid or malformed JSON), so its permission \
+            rules, sandbox settings and hooks would not apply. Fix the file and start the \
+            session again.";
+        let skipped = error(serde_json::json!({
+            "code": -32603,
+            "message": message,
+            "data": { "settingsErrors": [{
+                "file": "/Users/me/.claude/settings.json",
+                "path": "",
+                "message": "Invalid or malformed JSON"
+            }] }
+        }));
+        assert_eq!(classify_session_load_error(&skipped), None);
+        assert!(claude_refused_to_start(&skipped));
+        assert_eq!(agent_error_text(&skipped), message);
+
+        // An empty list, a list beside other data, and a list that is no list
+        // are not this refusal, and keep their data in the text.
+        for body in [
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: refused",
+                "data": { "settingsErrors": [] }
+            }),
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: refused",
+                "data": { "settingsErrors": "x" }
+            }),
+        ] {
+            let e = error(body);
+            assert!(!claude_refused_to_start(&e));
+            assert_eq!(agent_error_text(&e), e.to_string());
+        }
+        let beside = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: refused",
+            "data": { "settingsErrors": [{"file": "/x", "path": "", "message": "m"}], "extra": 1 }
+        }));
+        assert!(claude_refused_to_start(&beside));
+        assert_eq!(agent_error_text(&beside), beside.to_string());
+    }
+
+    /// claude-agent-acp 0.114.0 (#1741) refuses a start on a
+    /// `CLAUDE_CODE_EXECUTABLE` CLI that cannot read settings over stdin. The
+    /// body is the adapter's, as its own test records it with Claude Code
+    /// 2.1.323. Its `details` carry a session-gone marker, which must not make
+    /// it the Reload banner.
+    #[test]
+    fn an_outdated_claude_executable_ends_the_open_with_the_advice() {
+        let error = |details: &str| -> agent_client_protocol::Error {
+            serde_json::from_value(serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: The Claude Code that CLAUDE_CODE_EXECUTABLE names \
+                    (/opt/claude) is too old: it cannot take a session's MCP servers and \
+                    settings over stdin. Update it to 2.1.328 or newer, or unset \
+                    CLAUDE_CODE_EXECUTABLE to use the Claude Code that comes with the adapter.",
+                "data": { "details": details }
+            }))
+            .expect("an ACP error body")
+        };
+        let settings = error(
+            "Claude Code process exited with code 1. stderr: error: unknown option \
+             '--initialize-fields=settings'",
+        );
+        assert_eq!(
+            classify_session_load_error(&settings),
+            Some("session_unavailable")
+        );
+        assert!(claude_refused_to_start(&settings));
+        let mcp = error(
+            "This Claude Code (version 2.1.323) is too old to read MCP servers over stdin, \
+             which is how this SDK sends them by default, so the session was ended and no \
+             further prompt was sent.",
+        );
+        assert!(claude_refused_to_start(&mcp));
+        // The CLI's raw exit without the adapter's sentence stays a dead session.
+        let raw: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "Claude Code process exited with code 1." }
+        }))
+        .expect("an ACP error body");
+        assert!(!claude_refused_to_start(&raw));
     }
 
     /// The same lock as above, as each codex-acp version reports it. Both bodies

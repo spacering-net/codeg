@@ -3908,9 +3908,78 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //   * #1639 (a Monitor or Workflow call whose task joins the live
             //     background set after its result) is in the ACP v2 core;
             //     codeg speaks v1.
+            //
+            // 0.114.0 (2026-12-01) moves the Claude Agent SDK to 0.3.333
+            // (Claude Code 2.1.333) and keeps ACP SDK 2.12.0 and
+            // `engines.node` ">=22". Measured over stdio with codeg's client
+            // capabilities against a local fake Anthropic API, 0.113.0 and
+            // 0.114.0 side by side:
+            //   * #1719 **refuses to start a session whose settings file
+            //     Claude Code skipped** — one that is not JSON, or fails the
+            //     CLI's validation (`permissions.deny` a string, `model: null`,
+            //     `alwaysThinkingEnabled: "yes"`). 0.113.0 started such a
+            //     session without that file's permission rules, sandbox and
+            //     hooks, and said nothing. 0.114.0 answers `session/new`,
+            //     `session/load` and `session/resume` alike with -32603, the
+            //     message naming each file and its fault, and
+            //     `data.settingsErrors` — no `startupFailureReason`. So codeg's
+            //     reopen took it for an ordinary load failure: it toasted
+            //     "Failed to load session, starting new", and the
+            //     `session/new` fallback failed the same way.
+            //     `connection::claude_skipped_settings` now makes it a refusal
+            //     of the machine (`claude_refused_to_start`): the open ends
+            //     with the CLI's sentence and no fallback, and the error text
+            //     leaves out the list that only repeats it
+            //     (`agent_error_text`). The `--settings` tier codeg passes
+            //     (`claude_model_picker`) is not checked: an invalid object
+            //     there still starts. What codeg writes into `settings.json`
+            //     (`env` strings, `enabledPlugins`) passes, and its merge
+            //     drops the null sentinels (`merge_json_values`); `env` values
+            //     that are null or numbers pass as well.
+            //   * #1727 stops an autonomous turn (the "Claude is working" async
+            //     task) while a prompt waits behind it. 0.113.0 answered
+            //     `{stopped: false}`, so codeg toasted "stopDeclined";
+            //     0.114.0 answers `{stopped: true}` with the "Task stopped by
+            //     user" notice, the interrupted turn ends with its own
+            //     `aborted_streaming` result, and the waiting prompt then runs
+            //     and answers `end_turn` as before. Nothing to change.
+            //   * #1737 and #1740 keep the session's mode at the one Claude Code
+            //     reports (the answer of `setPermissionMode`, and
+            //     `permissionMode` on the `system` `status` and `init` frames,
+            //     the latter at the start of each turn) and announce a change
+            //     as `current_mode_update`, which codeg already follows. The
+            //     case they fix — settings that disable Auto on a machine whose
+            //     default is Auto — needs Auto, which a gateway session is not
+            //     offered; with the mode unchanged nothing is sent (measured).
+            //   * #1741 hands MCP servers and settings over stdin to a CLI that
+            //     `CLAUDE_CODE_EXECUTABLE` names too: one before 2.1.326 fails
+            //     a session with MCP servers, one before 2.1.328 a session with
+            //     settings, with a sentence naming the variable (and the CLI's
+            //     own failure in `data.details`); a session with neither still
+            //     starts. codeg does not set the variable, but passes one from
+            //     the agent's env through, and every codeg Claude session has
+            //     MCP servers. That failure's details read "Claude Code process
+            //     exited …", which made a reopen the Reload banner (a dead
+            //     session) and dropped the advice;
+            //     `connection::claude_executable_too_old` makes it a refusal of
+            //     the machine too.
+            //   * #1729 adds `_session/read`, a replay cursor over a stored
+            //     session (`_meta.sessionRead.supported` in the initialize
+            //     answer). Not adopted: codeg reads Claude transcripts itself
+            //     (`parsers::claude`, with the history watcher).
+            //   * #1728 signs in to an MCP server from Claude Code's settings
+            //     or `.mcp.json` on `/mcp reconnect`, through URL elicitation.
+            //     codeg advertises none (`build_client_capabilities`), so such
+            //     a server is still signed in from a terminal `claude`.
+            //   * #1717 shows the model, effort and mode options that remote
+            //     managed settings allow; codeg lists what the adapter sends.
+            //   * Claude Code 2.1.332 lists skills of MCP servers (beta) as
+            //     `server:skill`, which reach the `/` menu by name. It no longer
+            //     streams the result a foreground fork inherits for its own
+            //     launch, which codeg's guard for it (see (kkkk)) never sees.
             distribution: AgentDistribution::Npx {
-                version: "0.113.0",
-                package: "@agentclientprotocol/claude-agent-acp@0.113.0",
+                version: "0.114.0",
+                package: "@agentclientprotocol/claude-agent-acp@0.114.0",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -11000,8 +11069,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.113.0",
-            "@agentclientprotocol/claude-agent-acp@0.113.0",
+            "0.114.0",
+            "@agentclientprotocol/claude-agent-acp@0.114.0",
             Some("22.0.0"),
         );
         assert_npx_version(
