@@ -44,7 +44,7 @@ import {
   isAsyncLaunchAckText,
   parseBackgroundTaskMarker,
 } from "@/lib/background-agent"
-import { imageCardLabel } from "@/lib/image-tool-label"
+import { imageCardLabel, imageCardText } from "@/lib/image-tool-label"
 
 /**
  * Conversation-runtime shared state as a Zustand store — the per-conversation
@@ -917,31 +917,6 @@ function narrowToolCallStatus(status: string): ToolCallStatus | null {
 }
 
 /**
- * Strip codex-acp's `"Revised prompt: <text>"` framing from a live
- * `ToolCallInfo.content` string and return the inner text. codex-acp PR #271
- * wraps the codex `revised_prompt` field this way before serialising it as
- * `ToolCallContent::Text` (see `image_generation_content` in codex-acp). The
- * prefix is hardcoded English in upstream, so we match it literally.
- *
- * Returns `null` when content is missing, empty after trimming, or doesn't
- * carry a recognisable revised-prompt frame.
- */
-function extractRevisedPrompt(content: string | null): string | null {
-  if (!content) return null
-  const trimmed = content.trim()
-  if (trimmed.length === 0) return null
-  const PREFIX = "Revised prompt:"
-  if (trimmed.startsWith(PREFIX)) {
-    const rest = trimmed.slice(PREFIX.length).trim()
-    return rest.length > 0 ? rest : null
-  }
-  // Fall back to the raw content for unforeseen wrappers (e.g. localized
-  // frames in future codex-acp versions). Better to surface something to the
-  // user than silently drop it.
-  return trimmed
-}
-
-/**
  * Fold a Cursor task's wire title ("Task: <description>") into its rawInput
  * as `description`. Applies only when the input carries Cursor's
  * `_toolName:"task"` identity stamp and no description of its own; every
@@ -1548,7 +1523,10 @@ export function buildStreamingTurnsFromLiveMessage(
           // images in one ToolCall, we still emit one block per image so
           // each renders as its own card.
           const imgs = block.info.images ?? []
-          const revisedPrompt = extractRevisedPrompt(block.info.content)
+          const { revisedPrompt, outputText } = imageCardText({
+            title: block.info.title,
+            content: block.info.content,
+          })
           const label = imageCardLabel({
             title: block.info.title,
             input: block.info.raw_input,
@@ -1567,9 +1545,10 @@ export function buildStreamingTurnsFromLiveMessage(
               image: null,
               status,
               label,
+              output_text: outputText,
             })
           } else {
-            for (const img of imgs) {
+            imgs.forEach((img, imgIndex) => {
               currentBlocks.push({
                 type: "image_generation",
                 revised_prompt: revisedPrompt,
@@ -1580,8 +1559,11 @@ export function buildStreamingTurnsFromLiveMessage(
                 },
                 status,
                 label,
+                // One call, one text: repeating it under every page of a
+                // multi-image result would bury the pictures.
+                output_text: imgIndex === 0 ? outputText : null,
               })
-            }
+            })
           }
           if (status === "completed" || status === "failed") {
             currentGroupHasCompletedTool = true

@@ -48,3 +48,40 @@ describe("GeneratedImagesBlock heading", () => {
     expect(heading).toHaveAttribute("title", long)
   })
 })
+
+describe("GeneratedImagesBlock text", () => {
+  function renderWith(
+    props: Partial<{ revisedPrompt: string; outputText: string }>
+  ) {
+    return render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <GeneratedImagesBlock
+          revisedPrompt={null}
+          image={image}
+          label="Figma"
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("keeps tool output out of the image's row and caps its height", () => {
+    renderWith({ outputText: "const imgBanner = 1" })
+    const output = screen.getByText("const imgBanner = 1")
+    const row = screen.getByRole("img").closest(".flex.flex-col")
+    expect(row).not.toContainElement(output)
+    expect(output.className).toContain("max-h-48")
+  })
+
+  it("caps the image's share of the row when a prompt sits beside it", () => {
+    renderWith({ revisedPrompt: "a ginger kitten" })
+    const box = screen.getByRole("img").closest(".group")
+    expect(box?.className).toContain("max-w-1/2")
+  })
+
+  it("lets the image use the full row when there is no prompt", () => {
+    renderWith({ outputText: "const imgBanner = 1" })
+    const box = screen.getByRole("img").closest(".group")
+    expect(box?.className).not.toContain("max-w-1/2")
+  })
+})
