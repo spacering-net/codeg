@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -13,6 +13,16 @@ import {
 import { AgentIcon } from "@/components/agent-icon"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,6 +42,10 @@ import { useConnection } from "@/hooks/use-connection"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { createAskConversation } from "@/lib/api"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import {
+  clearAskPanelFocusElement,
+  setAskPanelFocusElement,
+} from "@/lib/menu-close-shortcut"
 import { subscribe } from "@/lib/platform"
 import {
   CONVERSATION_CHANGED_EVENT,
@@ -45,6 +59,7 @@ import {
   useAskConversationDrawerStore,
   type AskConversationDrawerTarget,
 } from "@/stores/ask-conversation-drawer-store"
+import { resolveFolderWorkingDir } from "./resolve-folder-working-dir"
 import { useDetachAskConversation } from "./use-detach-ask-conversation"
 
 export function useActiveAskParent() {
@@ -91,32 +106,84 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
   )
   const asks = useAskConversations(target?.parentConversationId ?? parentId)
   const checks = useCheckConversations(target?.parentConversationId ?? parentId)
-  const rows = [...(asks ?? []), ...(checks ?? [])].sort((a, b) =>
-    b.created_at.localeCompare(a.created_at)
+  const rows = useMemo(
+    () =>
+      [...(asks ?? []), ...(checks ?? [])].sort(
+        (a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id
+      ),
+    [asks, checks]
   )
-  const selected = rows.find((row) => row.id === target?.conversationId)
+  const listed = rows.find((row) => row.id === target?.conversationId)
+  const unlinked = useAppWorkspaceStore((s) =>
+    target?.conversationId != null
+      ? (s.conversations.find((row) => row.id === target.conversationId) ??
+        null)
+      : null
+  )
+  const selected = listed ?? unlinked ?? null
   const detach = useDetachAskConversation()
-  const { setActiveKey } = useAcpActions()
-  const activeTabId = useTabStore((s) => s.activeTabId)
+  const { setActiveKey, releaseActiveKey } = useAcpActions()
+  const ownedAskKeyRef = useRef<string | null>(null)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [confirmingUnlink, setConfirmingUnlink] = useState<{
+    id: number
+    title: string
+  } | null>(null)
+  const [unlinkConfirmOpen, setUnlinkConfirmOpen] = useState(false)
+  const [prevShown, setPrevShown] = useState(shown)
+  if (prevShown !== shown) {
+    setPrevShown(shown)
+    if (!shown) {
+      setSwitcherOpen(false)
+      setUnlinkConfirmOpen(false)
+    }
+  }
+  const [confirmParentId, setConfirmParentId] = useState(parentId)
+  if (confirmParentId !== parentId) {
+    setConfirmParentId(parentId)
+    setUnlinkConfirmOpen(false)
+    setConfirmingUnlink(null)
+  }
+
   useEffect(() => {
     useAskConversationDrawerStore.getState().followParent(parentId)
   }, [parentId])
   useEffect(() => {
-    if (!shown || !target) setActiveKey(activeTabId)
-  }, [shown, target, activeTabId, setActiveKey])
+    if (shown && target) {
+      ownedAskKeyRef.current = target.contextKey
+      return
+    }
+    const ownedKey = ownedAskKeyRef.current
+    if (!ownedKey) return
+    ownedAskKeyRef.current = null
+    if (isConversations) {
+      const currentTabId = useTabStore.getState().activeTabId
+      if (currentTabId) {
+        setActiveKey(currentTabId)
+        return
+      }
+    }
+    releaseActiveKey(ownedKey)
+  }, [shown, target, isConversations, setActiveKey, releaseActiveKey])
+  useEffect(
+    () => () => {
+      const ownedKey = ownedAskKeyRef.current
+      if (!ownedKey) return
+      ownedAskKeyRef.current = null
+      releaseActiveKey(ownedKey)
+    },
+    [releaseActiveKey]
+  )
+  useEffect(() => {
+    if (!shown) clearAskPanelFocusElement()
+  }, [shown])
+  useEffect(() => () => clearAskPanelFocusElement(), [])
   useEffect(() => {
     let disposed = false
     let unlisten: (() => void) | undefined
     void subscribe<ConversationChange>(CONVERSATION_CHANGED_EVENT, (change) => {
-      if (
-        change.kind === "deleted" ||
-        (change.kind === "upsert" && change.summary.parent_id == null)
-      ) {
-        useAskConversationDrawerStore
-          .getState()
-          .removeConversation(
-            change.kind === "deleted" ? change.id : change.summary.id
-          )
+      if (change.kind === "deleted") {
+        useAskConversationDrawerStore.getState().removeConversation(change.id)
       }
     }).then((off) => {
       if (disposed) off()
@@ -129,30 +196,48 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
   }, [])
   const openRow = (row: NonNullable<typeof asks>[number]) => {
     if (parentId == null) return
+    const ownerParentId =
+      row.parent_id ?? target?.parentConversationId ?? parentId
     const opened = useAskConversationDrawerStore.getState().openExisting({
       kind: row.kind === "check" ? "check" : "ask",
-      parentConversationId: parentId,
+      parentConversationId: ownerParentId,
+      sourceParentId: parentId,
       conversationId: row.id,
       agentType: row.agent_type as AgentType,
       folderId: row.folder_id,
-      workingDir: parent?.workingDir ?? null,
+      workingDir: resolveFolderWorkingDir(row.folder_id, parent?.workingDir),
     })
     if (!opened) toast.warning(t("pendingFirstMessage"))
   }
+  const switcherLabel = !target
+    ? t("title")
+    : selected?.title
+      ? formatConversationTitle(selected.title)
+      : t("untitled")
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col select-text"
       data-ask-panel
+      onFocusCapture={(event) => setAskPanelFocusElement(event.target)}
+      onBlurCapture={(event) => clearAskPanelFocusElement(event.target)}
     >
       {shown && (
         <div
           className="flex min-w-0 shrink-0 items-center gap-1 border-b p-2"
           data-ask-toolbar
         >
-          <DropdownMenu>
+          <DropdownMenu
+            open={shown && switcherOpen}
+            onOpenChange={(nextOpen) => {
+              if (shown && rows.length > 0) setSwitcherOpen(nextOpen)
+              else setSwitcherOpen(false)
+            }}
+          >
             <DropdownMenuTrigger asChild>
               <button
-                className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-sm hover:bg-muted"
+                type="button"
+                disabled={rows.length === 0}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-sm hover:bg-muted disabled:pointer-events-none disabled:opacity-60"
                 aria-label={t("switchQuestion")}
               >
                 {target && (
@@ -161,11 +246,7 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
                     className="size-4 shrink-0"
                   />
                 )}
-                <span className="truncate">
-                  {selected?.title
-                    ? formatConversationTitle(selected.title)
-                    : t("untitled")}
-                </span>
+                <span className="truncate">{switcherLabel}</span>
                 <ChevronDown className="size-3 shrink-0" />
               </button>
             </DropdownMenuTrigger>
@@ -195,6 +276,7 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
             </DropdownMenuContent>
           </DropdownMenu>
           <button
+            type="button"
             className="shrink-0 rounded p-1 hover:bg-muted disabled:opacity-40"
             title={t("newQuestion")}
             aria-label={t("newQuestion")}
@@ -203,10 +285,15 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
               if (!parent || parentId == null) return
               if (
                 !useAskConversationDrawerStore.getState().openNew({
-                  parentConversationId: parentId,
+                  parentConversationId:
+                    target?.parentConversationId ?? parentId,
+                  sourceParentId: parentId,
                   agentType: parent.agentType,
                   folderId: parent.folderId,
-                  workingDir: parent.workingDir ?? null,
+                  workingDir: resolveFolderWorkingDir(
+                    parent.folderId,
+                    parent.workingDir
+                  ),
                 })
               )
                 toast.warning(t("pendingFirstMessage"))
@@ -215,6 +302,7 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
             <Plus className="size-4" />
           </button>
           <button
+            type="button"
             className="shrink-0 rounded p-1 hover:bg-muted disabled:opacity-40"
             title={t("openInTab")}
             aria-label={t("openInTab")}
@@ -232,17 +320,25 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
           >
             <ArrowUpRight className="size-4" />
           </button>
-          {selected && (
+          {listed && (
             <button
+              type="button"
               className="shrink-0 rounded p-1 hover:bg-muted"
               title={t("convertToRegular")}
               aria-label={t("convertToRegular")}
-              onClick={() => detach(selected.id)}
+              onClick={() => {
+                const listedTitle = listed.title
+                  ? formatConversationTitle(listed.title)
+                  : t("untitled")
+                setConfirmingUnlink({ id: listed.id, title: listedTitle })
+                setUnlinkConfirmOpen(true)
+              }}
             >
               <Unlink className="size-4" />
             </button>
           )}
           <button
+            type="button"
             className="shrink-0 rounded p-1 hover:bg-muted"
             title={t("collapse")}
             aria-label={t("collapse")}
@@ -258,6 +354,7 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
           {rows.map((row) => (
             <button
               key={row.id}
+              type="button"
               className="mt-2 block w-full truncate rounded p-2 text-start hover:bg-muted"
               onClick={() => openRow(row)}
             >
@@ -273,6 +370,31 @@ export function AuxPanelAskTab({ visible }: { visible: boolean }) {
           visible={shown && target?.contextKey === item.contextKey}
         />
       ))}
+      <AlertDialog
+        open={shown && unlinkConfirmOpen && confirmingUnlink != null}
+        onOpenChange={setUnlinkConfirmOpen}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("convertConfirmTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("convertConfirmDescription", {
+                title: confirmingUnlink?.title ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (confirmingUnlink) detach(confirmingUnlink.id)
+              }}
+            >
+              {t("convertConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
@@ -294,6 +416,7 @@ function RetainedAskSurface({
       (item) => item.contextKey === target.contextKey
     )
   )
+  const pruneTarget = useAskConversationDrawerStore((s) => s.pruneTarget)
   const busy =
     creating || conn.status === "prompting" || target.initialSend != null
   const keepLive = visible || busy
@@ -305,6 +428,11 @@ function RetainedAskSurface({
     )
     return () => registerLiveSurfaceKeys(source, new Set())
   }, [keepLive, target.contextKey, registerLiveSurfaceKeys])
+  useEffect(() => {
+    if (!remembered && !busy) {
+      pruneTarget(target.contextKey)
+    }
+  }, [remembered, busy, target.contextKey, pruneTarget])
   if (!remembered && !busy) return null
   return (
     <OverlayHostHiddenProvider hidden={!visible}>
@@ -363,6 +491,11 @@ function AskPanelBody({
   )
   const summary = listed ?? unlinked ?? null
   const runFolderId = summary?.folder_id ?? folderId
+  const resolvedFolderPath = useAppWorkspaceStore(
+    (s) =>
+      s.allFolders.find((folder) => folder.id === runFolderId)?.path ?? null
+  )
+  const resolvedWorkingDir = resolvedFolderPath ?? (workingDir || null)
   // The ask runs in its folder (a new one in the main conversation's, which is
   // where the backend creates it); `draftTarget` is also how the surface finds
   // that folder for a row the workspace list doesn't carry.
@@ -370,9 +503,9 @@ function AskPanelBody({
     () => ({
       kind: "folder" as const,
       folderId: runFolderId,
-      workingDir: workingDir ?? "",
+      workingDir: resolvedWorkingDir ?? "",
     }),
-    [runFolderId, workingDir]
+    [runFolderId, resolvedWorkingDir]
   )
   // An ask shows its own folder and can't be moved — the same rule a bound
   // tab follows.

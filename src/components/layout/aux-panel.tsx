@@ -28,6 +28,10 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { useAuxTabOrder, type AuxTabOrder } from "@/lib/aux-panel-tab-order"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import { isDesktop } from "@/lib/platform"
+import {
+  clearAskPanelFocusElement,
+  setAskPanelFocusElement,
+} from "@/lib/menu-close-shortcut"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
@@ -275,18 +279,25 @@ export function AuxPanel() {
     </>
   ) : null
 
+  const askVisible = isOpen && effectiveTab === "ask"
+  useEffect(() => {
+    if (!askVisible) clearAskPanelFocusElement()
+  }, [askVisible])
+  useEffect(() => () => clearAskPanelFocusElement(), [])
+
   const askPanel = (
     <TabsContent
       value="ask"
       forceMount
+      onFocusCapture={(event) => setAskPanelFocusElement(event.target)}
+      onBlurCapture={(event) => clearAskPanelFocusElement(event.target)}
       className={cn(
         "relative mt-0 flex min-h-0 flex-1 flex-col select-text data-[state=inactive]:flex",
-        (!isOpen || effectiveTab !== "ask") &&
-          "conversation-tab-hidden invisible absolute inset-0"
+        !askVisible && "conversation-tab-hidden invisible absolute inset-0"
       )}
-      inert={!isOpen || effectiveTab !== "ask" || undefined}
+      inert={!askVisible || undefined}
     >
-      <AuxPanelAskTab visible={isOpen && effectiveTab === "ask"} />
+      <AuxPanelAskTab visible={askVisible} />
     </TabsContent>
   )
 
@@ -295,12 +306,6 @@ export function AuxPanel() {
     // darker sidebar shade, so the right column reads as one surface with it.
     // Mobile (Drawer) is unchanged — keep the sidebar shade.
     <aside
-      onFocusCapture={(event) =>
-        event.target.setAttribute("data-aux-panel-focus", "")
-      }
-      onBlurCapture={(event) =>
-        event.target.removeAttribute("data-aux-panel-focus")
-      }
       data-aux-panel
       inert={!isOpen || undefined}
       className={cn(

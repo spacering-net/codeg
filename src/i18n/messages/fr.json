@@ -2504,8 +2504,6 @@
       "cancel": "Annuler",
       "converted": "Convertie en conversation normale",
       "convertFailed": "Impossible de convertir la conversation",
-      "drawerTitle": "Conversation de question",
-      "drawerDescription": "Une conversation annexe ouverte depuis une sélection de cette conversation",
       "pendingFirstMessage": "Votre question attend que l’agent soit prêt. Recommencez pour l’abandonner.",
       "switchQuestion": "Changer de question",
       "newQuestion": "Nouvelle question",
@@ -2517,8 +2515,7 @@
     },
     "checkConversations": {
       "title": "Conversations de vérification",
-      "untitled": "Vérification",
-      "drawerDescription": "Les vérifications de l’agent personnel sur des messages de cette conversation"
+      "untitled": "Vérification"
     },
     "conversationCard": {
       "untitledConversation": "Conversation sans titre",

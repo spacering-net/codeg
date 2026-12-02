@@ -2504,8 +2504,6 @@
       "cancel": "Abbrechen",
       "converted": "In eine normale Unterhaltung umgewandelt",
       "convertFailed": "Unterhaltung konnte nicht umgewandelt werden",
-      "drawerTitle": "Fragen-Unterhaltung",
-      "drawerDescription": "Eine Nebenunterhaltung, gestartet aus einer Auswahl in dieser Unterhaltung",
       "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen.",
       "switchQuestion": "Frage wechseln",
       "newQuestion": "Neue Frage",
@@ -2517,8 +2515,7 @@
     },
     "checkConversations": {
       "title": "Prüfungsunterhaltungen",
-      "untitled": "Prüfung",
-      "drawerDescription": "Die Prüfungen des persönlichen Agenten zu Nachrichten dieser Unterhaltung"
+      "untitled": "Prüfung"
     },
     "conversationCard": {
       "untitledConversation": "Unbenannte Konversation",

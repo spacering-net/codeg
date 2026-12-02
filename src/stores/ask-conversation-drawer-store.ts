@@ -5,6 +5,7 @@ import {
   clearConnectSelection,
   setConnectSelection,
 } from "@/lib/selector-prefs-storage"
+import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import { randomUUID } from "@/lib/utils"
 
 /** A retained linked conversation in the auxiliary panel. */
@@ -34,7 +35,10 @@ export interface AskConversationDrawerTarget {
 
 export type AskTabTarget = AskConversationDrawerTarget
 
-type ExistingArgs = Omit<AskTabTarget, "contextKey" | "initialSend">
+type ExistingArgs = Omit<AskTabTarget, "contextKey" | "initialSend"> & {
+  /** Tab conversation holding the selection when opened from an ask-of-an-ask. */
+  sourceParentId?: number
+}
 type NewArgs = Omit<ExistingArgs, "conversationId" | "kind"> & {
   initialSend?: AskTabTarget["initialSend"]
   configValues?: Record<string, string> | null
@@ -54,9 +58,11 @@ interface AskConversationDrawerState {
   openNew: (args: NewArgs) => boolean
   followParent: (parentId: number | null) => void
   removeConversation: (conversationId: number) => void
+  pruneTarget: (key: string) => void
   setCreated: (key: string, id: number, parentId: number) => void
   consumeInitialSend: (key: string) => void
   setCreating: (key: string, creating: boolean) => void
+  reset: () => void
   close: () => boolean
 }
 
@@ -65,10 +71,13 @@ interface AskConversationDrawerState {
 // operation that needs a second deliberate attempt.
 export const useAskConversationDrawerStore =
   create<AskConversationDrawerState>()((set, get) => {
-    const publish = (target: AskTabTarget) =>
+    const publish = (
+      target: AskTabTarget,
+      slotParentId = target.parentConversationId
+    ) =>
       set((s) => {
         const targets = { ...s.targets }
-        const previous = s.activeByParent[target.parentConversationId]
+        const previous = s.activeByParent[slotParentId]
         if (
           previous &&
           previous.contextKey !== target.contextKey &&
@@ -80,27 +89,32 @@ export const useAskConversationDrawerStore =
           delete targets[previous.contextKey]
           clearConnectSelection(previous.contextKey)
         }
+        const activeByParent = {
+          ...s.activeByParent,
+          [slotParentId]: target,
+        }
+        if (
+          slotParentId !== target.parentConversationId &&
+          (!activeByParent[target.parentConversationId] ||
+            (previous != null &&
+              activeByParent[target.parentConversationId]?.contextKey ===
+                previous.contextKey))
+        ) {
+          activeByParent[target.parentConversationId] = target
+        }
         return {
           target,
-          parentId: target.parentConversationId,
-          activeByParent: {
-            ...s.activeByParent,
-            [target.parentConversationId]: target,
-          },
+          parentId: slotParentId,
+          activeByParent,
           targets: { ...targets, [target.contextKey]: target },
           discardArmed: false,
           revealRequest: s.revealRequest + 1,
         }
       })
-    const mayReplace = (parentId: number) => {
+    const mayReplace = (slotParentId: number) => {
       const s = get()
-      const old = s.activeByParent[parentId]
-      if (
-        !old ||
-        (!old.initialSend && !s.creatingKeys[old.contextKey]) ||
-        s.discardArmed
-      )
-        return true
+      const old = s.activeByParent[slotParentId]
+      if (!old || !old.initialSend || s.discardArmed) return true
       set({ discardArmed: true })
       return false
     }
@@ -142,38 +156,50 @@ export const useAskConversationDrawerStore =
             parentId == null ? null : (s.activeByParent[parentId] ?? null),
           discardArmed: false,
         })),
-      openExisting: (args) => {
+      openExisting: ({ sourceParentId, ...args }) => {
+        const slotParentId = sourceParentId ?? args.parentConversationId
         const s = get()
         const existing = Object.values(s.targets).find(
           (t) => t.conversationId === args.conversationId
         )
         if (
-          s.activeByParent[args.parentConversationId]?.contextKey !==
-            existing?.contextKey &&
-          !mayReplace(args.parentConversationId)
+          s.activeByParent[slotParentId]?.contextKey !== existing?.contextKey &&
+          !mayReplace(slotParentId)
         )
           return false
-        publish(
-          existing ?? {
-            ...args,
-            contextKey: `ask-drawer-${args.conversationId}`,
-            initialSend: null,
-          }
-        )
+        const nextTarget = existing
+          ? !existing.workingDir && args.workingDir
+            ? { ...existing, workingDir: args.workingDir }
+            : existing
+          : {
+              ...args,
+              contextKey: `ask-drawer-${args.conversationId}`,
+              initialSend: null,
+            }
+        publish(nextTarget, slotParentId)
         return true
       },
-      openNew: ({ configValues, initialSend = null, ...args }) => {
-        if (!mayReplace(args.parentConversationId)) return false
+      openNew: ({
+        configValues,
+        initialSend = null,
+        sourceParentId,
+        ...args
+      }) => {
+        const slotParentId = sourceParentId ?? args.parentConversationId
+        if (!mayReplace(slotParentId)) return false
         const contextKey = `ask-drawer-new-${randomUUID()}`
         if (configValues)
           setConnectSelection(contextKey, args.agentType, configValues)
-        publish({
-          ...args,
-          initialSend,
-          kind: "ask",
-          contextKey,
-          conversationId: null,
-        })
+        publish(
+          {
+            ...args,
+            initialSend,
+            kind: "ask",
+            contextKey,
+            conversationId: null,
+          },
+          slotParentId
+        )
         return true
       },
       setCreated: (key, conversationId, parentConversationId) =>
@@ -183,22 +209,31 @@ export const useAskConversationDrawerStore =
         set({ discardArmed: false })
       },
       setCreating: (key, creating) =>
-        set((s) => ({
-          creatingKeys: { ...s.creatingKeys, [key]: creating },
-          creatingKey: creating
-            ? key
-            : s.creatingKey === key
-              ? null
-              : s.creatingKey,
-        })),
+        set((s) => {
+          const creatingKeys = { ...s.creatingKeys }
+          if (creating) creatingKeys[key] = true
+          else delete creatingKeys[key]
+          return {
+            creatingKeys,
+            creatingKey: creating
+              ? key
+              : s.creatingKey === key
+                ? null
+                : s.creatingKey,
+          }
+        }),
       removeConversation: (id) =>
         set((s) => {
           const targets = { ...s.targets }
           const activeByParent = { ...s.activeByParent }
+          const creatingKeys = { ...s.creatingKeys }
+          let creatingKey = s.creatingKey
           for (const target of Object.values(targets)) {
             if (target.conversationId !== id) continue
             clearConnectSelection(target.contextKey)
             delete targets[target.contextKey]
+            delete creatingKeys[target.contextKey]
+            if (creatingKey === target.contextKey) creatingKey = null
             for (const [parent, remembered] of Object.entries(activeByParent)) {
               if (remembered.contextKey === target.contextKey)
                 delete activeByParent[Number(parent)]
@@ -207,7 +242,51 @@ export const useAskConversationDrawerStore =
           return {
             targets,
             activeByParent,
+            creatingKeys,
+            creatingKey,
             target: s.target?.conversationId === id ? null : s.target,
+          }
+        }),
+      pruneTarget: (key) =>
+        set((s) => {
+          const existing = s.targets[key]
+          if (!existing) return s
+          const stillRemembered = Object.values(s.activeByParent).some(
+            (item) => item.contextKey === key
+          )
+          if (
+            stillRemembered ||
+            s.creatingKeys[key] ||
+            existing.initialSend != null
+          ) {
+            return s
+          }
+          clearConnectSelection(key)
+          const targets = { ...s.targets }
+          delete targets[key]
+          const creatingKeys = { ...s.creatingKeys }
+          delete creatingKeys[key]
+          return {
+            targets,
+            creatingKeys,
+            target: s.target?.contextKey === key ? null : s.target,
+          }
+        }),
+      reset: () =>
+        set((s) => {
+          for (const key of Object.keys(s.targets)) {
+            clearConnectSelection(key)
+          }
+          return {
+            target: null,
+            activeByParent: {},
+            targets: {},
+            parentId: null,
+            revealRequest: 0,
+            collapseRequest: 0,
+            discardArmed: false,
+            creatingKey: null,
+            creatingKeys: {},
           }
         }),
       close: () => {
@@ -216,3 +295,7 @@ export const useAskConversationDrawerStore =
       },
     }
   })
+
+registerBackendScopedStoreReset(() =>
+  useAskConversationDrawerStore.getState().reset()
+)

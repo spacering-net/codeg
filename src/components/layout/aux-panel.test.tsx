@@ -712,14 +712,19 @@ describe("AuxPanel", () => {
       screen.getByRole("tabpanel", { name: "Session Details" })
     ).toHaveAttribute("data-state", "active")
   })
-})
 
-it("recognizes focused aux-owned portal controls for close-shortcut routing", () => {
-  scene.initialTab = "ask"
-  renderPanel()
-  const input = screen.getByRole("textbox", { name: "Portal selector" })
-  act(() => input.focus())
-  expect(isAuxPanelElement(input)).toBe(true)
-  act(() => input.blur())
-  expect(isAuxPanelElement(input)).toBe(false)
+  it("recognizes focused aux-owned portal controls for close-shortcut routing without hijacking other aux tabs", async () => {
+    const user = userEvent.setup()
+    scene.initialTab = "ask"
+    renderPanel()
+    const input = screen.getByRole("textbox", { name: "Portal selector" })
+    act(() => input.focus())
+    expect(isAuxPanelElement(input)).toBe(true)
+    act(() => input.blur())
+    expect(isAuxPanelElement(input)).toBe(false)
+
+    await user.click(screen.getByRole("tab", { name: "Files" }))
+    const fileTree = screen.getByTestId("body-file_tree")
+    expect(isAuxPanelElement(fileTree)).toBe(false)
+  })
 })

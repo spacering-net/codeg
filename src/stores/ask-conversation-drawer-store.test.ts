@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest"
 
-import { getSavedPrefsForConnect } from "@/lib/selector-prefs-storage"
+import {
+  getSavedPrefsForConnect,
+  setConnectSelection,
+} from "@/lib/selector-prefs-storage"
+import { resetBackendScopedStores } from "@/stores/backend-scoped-store-reset"
 import { useAskConversationDrawerStore } from "./ask-conversation-drawer-store"
 
 const draft = {
@@ -34,6 +38,9 @@ beforeEach(() => {
     target: null,
     activeByParent: {},
     targets: {},
+    parentId: null,
+    revealRequest: 0,
+    collapseRequest: 0,
     creatingKeys: {},
     discardArmed: false,
     creatingKey: null,
@@ -174,4 +181,53 @@ it("keeps a question selected in its source tab when the backend normalizes its 
   expect(
     useAskConversationDrawerStore.getState().activeByParent[3]?.contextKey
   ).toBe(key)
+})
+
+it("allows replacing a creating surface once initialSend is consumed and prunes unremembered idle targets", () => {
+  openNew()
+  const firstKey = useAskConversationDrawerStore.getState().target!.contextKey
+  setConnectSelection(firstKey, "claude_code", { model: "sonnet" })
+  useAskConversationDrawerStore.getState().setCreating(firstKey, true)
+  useAskConversationDrawerStore.getState().consumeInitialSend(firstKey)
+  expect(openExisting(9)).toBe(true)
+  // Still creating in background: pruneTarget leaves it alone.
+  useAskConversationDrawerStore.getState().pruneTarget(firstKey)
+  expect(
+    useAskConversationDrawerStore.getState().targets[firstKey]
+  ).toBeDefined()
+  useAskConversationDrawerStore.getState().setCreating(firstKey, false)
+  expect(
+    useAskConversationDrawerStore.getState().creatingKeys[firstKey]
+  ).toBeUndefined()
+  useAskConversationDrawerStore.getState().pruneTarget(firstKey)
+  expect(
+    useAskConversationDrawerStore.getState().targets[firstKey]
+  ).toBeUndefined()
+  expect(
+    getSavedPrefsForConnect("claude_code", firstKey).configValues
+  ).toBeNull()
+})
+
+it("preserves root parent on sibling switch from a normalized child tab and resets on backend switch", () => {
+  expect(
+    useAskConversationDrawerStore.getState().openExisting({
+      kind: "ask",
+      parentConversationId: 1,
+      sourceParentId: 10,
+      conversationId: 11,
+      agentType: "claude_code",
+      folderId: 3,
+      workingDir: "/repo",
+    })
+  ).toBe(true)
+  const state = useAskConversationDrawerStore.getState()
+  expect(state.parentId).toBe(10)
+  expect(state.target?.parentConversationId).toBe(1)
+  expect(state.activeByParent[10]?.conversationId).toBe(11)
+  expect(state.activeByParent[1]?.conversationId).toBe(11)
+
+  resetBackendScopedStores()
+  expect(useAskConversationDrawerStore.getState().targets).toEqual({})
+  expect(useAskConversationDrawerStore.getState().activeByParent).toEqual({})
+  expect(useAskConversationDrawerStore.getState().target).toBeNull()
 })

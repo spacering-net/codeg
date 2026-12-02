@@ -384,7 +384,8 @@ function DrawerContent({
   // takes over). We portal to the body, so nothing the host did to its own
   // subtree reaches us — see `overlay-host-hidden.tsx`.
   const overlayHostHidden = useOverlayHostHidden()
-  const hostHidden = overlayHostHidden || (keepMounted && !open)
+  const closedRetained = keepMounted && !open
+  const leaseBlocked = overlayHostHidden || closedRetained
   const [popup, setPopup] = React.useState<HTMLDivElement | null>(null)
   // Own cleanup, not a bare `ref(node)` passthrough: React 19 runs a callback
   // ref's returned cleanup INSTEAD of re-invoking it with `null`, so handing the
@@ -396,14 +397,14 @@ function DrawerContent({
       const detach = attachRef(ref, node)
       // The drawer's occlusion lease follows the popup's DOM.
       const detachLease =
-        node && !hostHidden ? attachPopup(nativeSurfaceHost) : undefined
+        node && !leaseBlocked ? attachPopup(nativeSurfaceHost) : undefined
       return () => {
         detachLease?.()
         setPopup(null)
         detach()
       }
     },
-    [ref, nativeSurfaceHost, attachPopup, hostHidden]
+    [ref, nativeSurfaceHost, attachPopup, leaseBlocked]
   )
 
   return (
@@ -412,7 +413,7 @@ function DrawerContent({
         <DrawerOverlay
           data-snap-points={hasSnapPoints ? "" : undefined}
           className={
-            hostHidden ? "conversation-tab-hidden invisible" : undefined
+            overlayHostHidden ? "conversation-tab-hidden invisible" : undefined
           }
         />
       )}
@@ -425,12 +426,13 @@ function DrawerContent({
         // untouched), `conversation-tab-hidden` to harden that against
         // descendants declaring their own `visibility: visible`, and `inert`
         // to take it out of the tab order and stop it swallowing clicks meant
-        // for the route on top. Deliberately NOT a close: the surface behind
-        // it is being preserved too.
-        inert={hostHidden || undefined}
+        // for the route on top. Retained-but-closed drawers keep their exit
+        // transition instead of snapping invisible.
+        inert={leaseBlocked || undefined}
         className={cn(
           "pointer-events-none fixed inset-0 z-50 select-none data-[modal=true]:pointer-events-auto",
-          hostHidden && "conversation-tab-hidden invisible"
+          closedRetained && "data-[modal=true]:pointer-events-none",
+          overlayHostHidden && "conversation-tab-hidden invisible"
         )}
       >
         <DrawerPrimitive.Popup

@@ -112,7 +112,26 @@ export function tabShortcutTarget(
   }
 }
 
-/** Auxiliary editors own close; never route it to the main conversation. */
+let askPanelFocusedElement: Element | null = null
+
+export function setAskPanelFocusElement(element: Element | null): void {
+  askPanelFocusedElement = element
+}
+
+export function clearAskPanelFocusElement(element?: Element | null): void {
+  if (!element || askPanelFocusedElement === element) {
+    askPanelFocusedElement = null
+  }
+}
+
+/** Auxiliary ask editors own close; never route it to the main conversation. */
 export function isAuxPanelElement(element: Element | null): boolean {
-  return element?.closest("[data-aux-panel], [data-aux-panel-focus]") != null
+  if (!element) return false
+  if (element.closest("[data-ask-panel]") != null) return true
+  return (
+    askPanelFocusedElement != null &&
+    askPanelFocusedElement.isConnected &&
+    (askPanelFocusedElement === element ||
+      askPanelFocusedElement.contains(element))
+  )
 }

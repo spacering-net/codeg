@@ -2504,8 +2504,6 @@
       "cancel": "Cancelar",
       "converted": "Convertida em conversa normal",
       "convertFailed": "Não foi possível converter a conversa",
-      "drawerTitle": "Conversa de pergunta",
-      "drawerDescription": "Uma conversa paralela aberta a partir de uma seleção desta conversa",
       "pendingFirstMessage": "Sua pergunta está aguardando o agente ficar pronto. Faça isso de novo para descartá-la.",
       "switchQuestion": "Alternar pergunta",
       "newQuestion": "Nova pergunta",
@@ -2517,8 +2515,7 @@
     },
     "checkConversations": {
       "title": "Conversas de verificação",
-      "untitled": "Verificação",
-      "drawerDescription": "As verificações do agente pessoal sobre mensagens desta conversa"
+      "untitled": "Verificação"
     },
     "conversationCard": {
       "untitledConversation": "Conversa sem título",

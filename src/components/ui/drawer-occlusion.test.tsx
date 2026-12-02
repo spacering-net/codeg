@@ -173,6 +173,7 @@ it("retains a mobile question draft while releasing the closed drawer's occlusio
   expect(isNativeSurfaceOccluded()).toBe(false)
   expect(draft).toBeInTheDocument()
   expect(draft.closest("[inert]")).not.toBeNull()
+  expect(draft.closest(".conversation-tab-hidden")).toBeNull()
   rerender(panel(true))
   expect(screen.getByRole("textbox")).toBe(draft)
   expect(draft).toHaveValue("keep me")

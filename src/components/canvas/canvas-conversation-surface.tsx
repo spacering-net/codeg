@@ -387,7 +387,9 @@ export function CanvasConversationSurface({
 
   const workingDir =
     folderPath ??
-    (draftTarget?.kind === "folder" ? draftTarget.workingDir : null) ??
+    (draftTarget?.kind === "folder" && draftTarget.workingDir
+      ? draftTarget.workingDir
+      : null) ??
     chatDir ??
     undefined
 

@@ -2504,8 +2504,6 @@
       "cancel": "取消",
       "converted": "已轉為一般會話",
       "convertFailed": "轉為一般會話失敗",
-      "drawerTitle": "提問會話",
-      "drawerDescription": "從此會話選取內容發起的提問會話",
       "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。",
       "switchQuestion": "切換提問",
       "newQuestion": "新增提問",
@@ -2517,8 +2515,7 @@
     },
     "checkConversations": {
       "title": "核查會話",
-      "untitled": "核查",
-      "drawerDescription": "個人助手核查此會話中訊息的過程"
+      "untitled": "核查"
     },
     "conversationCard": {
       "untitledConversation": "未命名會話",

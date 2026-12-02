@@ -2504,8 +2504,6 @@
       "cancel": "إلغاء",
       "converted": "تم التحويل إلى محادثة عادية",
       "convertFailed": "تعذر تحويل المحادثة",
-      "drawerTitle": "محادثة سؤال",
-      "drawerDescription": "محادثة جانبية فُتحت من تحديد في هذه المحادثة",
       "pendingFirstMessage": "سؤالك بانتظار جاهزية الوكيل. كرّر الإجراء لتجاهله.",
       "switchQuestion": "تبديل السؤال",
       "newQuestion": "سؤال جديد",
@@ -2517,8 +2515,7 @@
     },
     "checkConversations": {
       "title": "محادثات التحقق",
-      "untitled": "تحقق",
-      "drawerDescription": "عمليات تحقق الوكيل الشخصي من رسائل هذه المحادثة"
+      "untitled": "تحقق"
     },
     "conversationCard": {
       "untitledConversation": "محادثة بدون عنوان",

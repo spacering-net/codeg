@@ -2504,8 +2504,6 @@
       "cancel": "Cancelar",
       "converted": "Convertida en conversación normal",
       "convertFailed": "No se pudo convertir la conversación",
-      "drawerTitle": "Conversación de pregunta",
-      "drawerDescription": "Una conversación aparte abierta desde una selección de esta conversación",
       "pendingFirstMessage": "Tu pregunta espera a que el agente esté listo. Vuelve a hacerlo para descartarla.",
       "switchQuestion": "Cambiar de pregunta",
       "newQuestion": "Nueva pregunta",
@@ -2517,8 +2515,7 @@
     },
     "checkConversations": {
       "title": "Conversaciones de comprobación",
-      "untitled": "Comprobación",
-      "drawerDescription": "Las comprobaciones del agente personal sobre mensajes de esta conversación"
+      "untitled": "Comprobación"
     },
     "conversationCard": {
       "untitledConversation": "Conversación sin título",

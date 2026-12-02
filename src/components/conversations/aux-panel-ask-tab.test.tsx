@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, expect, it, vi } from "vitest"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabStore, type TabItem } from "@/stores/tab-store"
 import { useAskConversationDrawerStore as askStore } from "@/stores/ask-conversation-drawer-store"
+import type { ConversationChange } from "@/lib/types"
 import en from "@/i18n/messages/en.json"
 
 const h = vi.hoisted(() => ({
@@ -13,6 +15,7 @@ const h = vi.hoisted(() => ({
   setOpen: vi.fn(),
   openTab: vi.fn(),
   detach: vi.fn(),
+  convHandler: null as ((change: ConversationChange) => void) | null,
   rows: [] as {
     id: number
     title: string
@@ -20,6 +23,7 @@ const h = vi.hoisted(() => ({
     agent_type: string
     status: string
     folder_id: number
+    parent_id?: number
     created_at: string
   }[],
 }))
@@ -29,9 +33,12 @@ vi.mock("@/contexts/acp-connections-context", () => ({
 const actions = {
   registerLiveSurfaceKeys: (source: string, keys: Set<string>) =>
     h.live.set(source, keys),
-  setActiveKey: (key: string | null) => {
+  setActiveKey: vi.fn((key: string | null) => {
     h.active = key
-  },
+  }),
+  releaseActiveKey: vi.fn((key: string) => {
+    if (h.active === key) h.active = null
+  }),
 }
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: () => ({ setOpen: h.setOpen }),
@@ -48,7 +55,17 @@ vi.mock("@/hooks/use-ask-conversations", () => ({
 vi.mock("@/hooks/use-connection", () => ({
   useConnection: () => ({ status: h.status }),
 }))
-vi.mock("@/lib/platform", () => ({ subscribe: async () => () => {} }))
+vi.mock("@/lib/platform", () => ({
+  subscribe: async (
+    _event: string,
+    handler: (change: ConversationChange) => void
+  ) => {
+    h.convHandler = handler
+    return () => {
+      if (h.convHandler === handler) h.convHandler = null
+    }
+  },
+}))
 vi.mock("./use-detach-ask-conversation", () => ({
   useDetachAskConversation: () => h.detach,
 }))
@@ -107,7 +124,9 @@ beforeEach(() => {
   h.status = "connected"
   h.isConversations = true
   h.rows = []
+  h.convHandler = null
   vi.clearAllMocks()
+  useAppWorkspaceStore.setState({ conversations: [], allFolders: [] })
   askStore.setState({
     target: null,
     targets: {},
@@ -116,7 +135,11 @@ beforeEach(() => {
     discardArmed: false,
     parentId: null,
   })
-  useTabStore.setState({ tabs: [parent(1), parent(2)], activeTabId: "main-1" })
+  useTabStore.setState({
+    rawTabs: [parent(1), parent(2)],
+    tabs: [parent(1), parent(2)],
+    activeTabId: "main-1",
+  })
 })
 
 it("keeps the editor and selection on collapse, returns activeKey, and releases idle pins", () => {
@@ -164,6 +187,7 @@ it("pins hidden prompting and creating surfaces, then releases them when idle", 
 })
 
 it("continues preparing a hidden first send without marking the surface active", () => {
+  h.active = "canvas-1"
   askStore.getState().openNew({
     parentConversationId: 1,
     agentType: "codex",
@@ -179,10 +203,11 @@ it("continues preparing a hidden first send without marking the surface active",
   expect(editor).toHaveAttribute("data-active", "false")
   expect(editor).toHaveAttribute("data-background", "true")
   expect(liveKeys()).toHaveLength(1)
-  expect(h.active).toBe("main-1")
+  expect(h.active).toBe("canvas-1")
+  expect(actions.setActiveKey).not.toHaveBeenCalled()
 })
 
-it("shows check conversations in the switcher and disables activity off the conversations route", async () => {
+it("shows check conversations in the switcher and releases without overriding canvas off the conversations route", async () => {
   h.rows = [
     {
       id: 20,
@@ -195,6 +220,7 @@ it("shows check conversations in the switcher and disables activity off the conv
     },
   ]
   open(20, 1, "check")
+  h.active = "ask-drawer-20"
   const { rerender, container } = render(panel())
   expect(
     screen.getByRole("button", { name: "Switch question" })
@@ -203,10 +229,145 @@ it("shows check conversations in the switcher and disables activity off the conv
   fireEvent.click(screen.getByRole("button", { name: "Collapse panel" }))
   expect(h.setOpen).toHaveBeenCalledWith(false)
   h.isConversations = false
+  h.active = "canvas-card-1"
+  actions.setActiveKey.mockClear()
   rerender(panel())
   expect(container.querySelector("textarea")).toHaveAttribute(
     "data-active",
     "false"
   )
-  expect(h.active).toBe("main-1")
+  expect(actions.releaseActiveKey).toHaveBeenCalledWith("ask-drawer-20")
+  expect(actions.setActiveKey).not.toHaveBeenCalled()
+  expect(h.active).toBe("canvas-card-1")
+})
+
+it("keeps root parent on sibling switch from a normalized child tab and confirms unlink without unmounting", () => {
+  useTabStore.setState({
+    rawTabs: [parent(1), parent(10)],
+    tabs: [parent(1), parent(10)],
+    activeTabId: "main-10",
+  })
+  h.rows = [
+    {
+      id: 11,
+      kind: "ask",
+      title: "Sibling ask",
+      agent_type: "codex",
+      status: "completed",
+      folder_id: 3,
+      parent_id: 1,
+      created_at: "2026-12-02",
+    },
+    {
+      id: 10,
+      kind: "ask",
+      title: "Current child",
+      agent_type: "codex",
+      status: "completed",
+      folder_id: 3,
+      parent_id: 1,
+      created_at: "2026-12-01",
+    },
+  ]
+  askStore.getState().openExisting({
+    kind: "ask",
+    parentConversationId: 1,
+    sourceParentId: 10,
+    conversationId: 10,
+    agentType: "codex",
+    folderId: 3,
+    workingDir: "/repo",
+  })
+  render(panel())
+  const previousKey = askStore.getState().target!.contextKey
+  expect(
+    screen.getByRole("button", { name: "Switch question" })
+  ).toHaveTextContent("Current child")
+
+  // Unlink requires confirmation and keeps the editor mounted when converted to regular.
+  fireEvent.click(
+    screen.getByRole("button", { name: "Convert to normal conversation" })
+  )
+  expect(h.detach).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }))
+  expect(h.detach).toHaveBeenCalledWith(10)
+
+  act(() => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        {
+          id: 10,
+          folder_id: 3,
+          title: "Current child",
+          title_locked: false,
+          agent_type: "codex",
+          status: "completed",
+          kind: "regular",
+          model: null,
+          git_branch: null,
+          external_id: null,
+          message_count: 1,
+          child_count: 0,
+          created_at: "2026-12-01",
+          updated_at: "2026-12-01",
+          pinned_at: null,
+          parent_id: null,
+        },
+      ],
+    })
+    h.rows = h.rows.filter((r) => r.id !== 10)
+    h.convHandler?.({
+      kind: "upsert",
+      summary: {
+        id: 10,
+        folder_id: 3,
+        title: "Current child",
+        title_locked: false,
+        agent_type: "codex",
+        status: "completed",
+        kind: "regular",
+        model: null,
+        git_branch: null,
+        external_id: null,
+        message_count: 1,
+        child_count: 0,
+        created_at: "2026-12-01",
+        updated_at: "2026-12-01",
+        pinned_at: null,
+        parent_id: null,
+      },
+    })
+  })
+  expect(screen.getByRole("textbox", { name: previousKey })).toBeInTheDocument()
+  expect(
+    screen.queryByRole("button", { name: "Convert to normal conversation" })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole("button", { name: "Switch question" })
+  ).toHaveTextContent("Current child")
+
+  // Switching to sibling from normalized child tab keeps root parent (1) on target.
+  act(() => {
+    askStore.getState().openExisting({
+      kind: "ask",
+      parentConversationId: 1,
+      sourceParentId: 10,
+      conversationId: 11,
+      agentType: "codex",
+      folderId: 3,
+      workingDir: "/repo",
+    })
+  })
+  expect(askStore.getState().activeByParent[10]?.parentConversationId).toBe(1)
+  expect(
+    screen.getByRole("button", { name: "Switch question" })
+  ).toHaveTextContent("Sibling ask")
+  expect(askStore.getState().targets[previousKey]).toBeUndefined()
+})
+
+it("disables switcher and labels panel heading when there are no questions yet", () => {
+  render(panel())
+  const switcher = screen.getByRole("button", { name: "Switch question" })
+  expect(switcher).toBeDisabled()
+  expect(switcher).toHaveTextContent("Ask conversations")
 })

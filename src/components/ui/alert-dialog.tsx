@@ -3,6 +3,7 @@
 import * as React from "react"
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { acquireNativeSurfaceOcclusionFor } from "@/lib/browser/native-surface-occlusion"
@@ -67,6 +68,8 @@ function AlertDialogContent({
     },
     [ref]
   )
+  const hostHidden = useOverlayHostHidden()
+  if (hostHidden) return null
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay />

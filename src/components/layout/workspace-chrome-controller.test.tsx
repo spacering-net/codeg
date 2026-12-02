@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { DEFAULT_SHORTCUTS } from "@/lib/keyboard-shortcuts"
 import {
+  clearAskPanelFocusElement,
   CLOSE_SHORTCUT_EVENT,
   type CloseShortcutPayload,
 } from "@/lib/menu-close-shortcut"
@@ -164,6 +165,7 @@ beforeEach(() => {
   spies.switchFileTab.mockClear()
   spies.closeAllFileTabs.mockClear()
   spies.setActivePane.mockClear()
+  spies.setAuxOpen.mockClear()
   spies.closeCurrentWindow.mockClear()
   spies.subscribe.mockReset()
   spies.subscribe.mockImplementation(
@@ -175,6 +177,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearAskPanelFocusElement()
   vi.restoreAllMocks()
   document.body.innerHTML = ""
 })
@@ -372,8 +375,10 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
   })
 })
 
-it("collapses the auxiliary editor on keyboard and native menu close without closing a main tab", async () => {
-  mount('<aside data-aux-panel><input id="ask-input" /></aside>')
+it("collapses the auxiliary ask editor on keyboard and native menu close without closing a main tab", async () => {
+  mount(
+    '<aside data-aux-panel><div data-ask-panel><input id="ask-input" /></div></aside>'
+  )
   const press = await renderController()
   const input = document.getElementById("ask-input")!
   input.focus()
@@ -384,4 +389,16 @@ it("collapses the auxiliary editor on keyboard and native menu close without clo
   press({ window: "main", surfaceTabId: null })
   expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
   expect(spies.closeTab).not.toHaveBeenCalled()
+})
+
+it("keeps Cmd-W closing the active workspace tab when focus is inside non-ask aux tabs", async () => {
+  mount(
+    '<aside data-aux-panel><div data-testid="file-tree"><input id="file-input" /></div></aside>'
+  )
+  await renderController()
+  const input = document.getElementById("file-input")!
+  input.focus()
+  fireEvent.keyDown(input, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.closeTab).toHaveBeenCalledWith("conv-1")
+  expect(spies.setAuxOpen).not.toHaveBeenCalled()
 })

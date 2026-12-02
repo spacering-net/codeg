@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useSyncExternalStore } from "react"
 import { listAskConversations, listCheckConversations } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import {
@@ -8,6 +8,7 @@ import {
   type ConversationChange,
   type DbConversationSummary,
 } from "@/lib/types"
+import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 
 /** The kinds of conversation a conversation lists as its own in Session
  *  Details: its asks, and the personal agent's checks of its messages. */
@@ -74,11 +75,134 @@ export function applyAskConversationChange(
   return next
 }
 
-interface LoadedAsks {
-  parentId: number
+interface LinkedEntry {
   kind: LinkedConversationKind
-  rows: readonly DbConversationSummary[]
+  parentId: number
+  rows: readonly DbConversationSummary[] | null
+  listeners: Set<() => void>
+  early: ConversationChange[] | null
+  inFlight: boolean
+  reloadRequested: boolean
+  disposed: boolean
+  unlisten?: () => void
+  offReconnect?: (() => void) | null
 }
+
+const entries = new Map<string, LinkedEntry>()
+const noopSubscribe = () => () => {}
+const getNullSnapshot = (): readonly DbConversationSummary[] | null => null
+
+function entryKey(kind: LinkedConversationKind, parentId: number): string {
+  return `${kind}:${parentId}`
+}
+
+function notifyEntry(entry: LinkedEntry): void {
+  for (const listener of entry.listeners) listener()
+}
+
+function loadEntry(entry: LinkedEntry): void {
+  if (entry.disposed) return
+  if (entry.inFlight) {
+    entry.reloadRequested = true
+    return
+  }
+  entry.inFlight = true
+  // Events that land before the fetch answers are replayed onto it: the
+  // fetch may have read the table before an ask created meanwhile.
+  entry.early = entry.early ?? []
+  listOf(entry.kind, entry.parentId)
+    .then((fetched) => {
+      if (entry.disposed) return
+      let rows: readonly DbConversationSummary[] = fetched
+      for (const change of entry.early ?? []) {
+        rows = applyAskConversationChange(
+          rows,
+          entry.parentId,
+          change,
+          entry.kind
+        )
+      }
+      entry.early = null
+      entry.inFlight = false
+      entry.rows = rows
+      notifyEntry(entry)
+      if (entry.reloadRequested) {
+        entry.reloadRequested = false
+        loadEntry(entry)
+      }
+    })
+    .catch((error: unknown) => {
+      if (entry.disposed) return
+      console.error(`[${entry.kind}-conversations] list failed:`, error)
+      entry.early = null
+      entry.inFlight = false
+      if (entry.rows == null) {
+        entry.rows = []
+        notifyEntry(entry)
+      }
+      if (entry.reloadRequested) {
+        entry.reloadRequested = false
+        loadEntry(entry)
+      }
+    })
+}
+
+function createEntry(
+  kind: LinkedConversationKind,
+  parentId: number
+): LinkedEntry {
+  const entry: LinkedEntry = {
+    kind,
+    parentId,
+    rows: null,
+    listeners: new Set(),
+    early: [],
+    inFlight: false,
+    reloadRequested: false,
+    disposed: false,
+  }
+  void subscribe<ConversationChange>(CONVERSATION_CHANGED_EVENT, (change) => {
+    if (entry.disposed) return
+    if (entry.early) {
+      entry.early.push(change)
+      return
+    }
+    if (entry.rows == null) return
+    const next = applyAskConversationChange(
+      entry.rows,
+      entry.parentId,
+      change,
+      entry.kind
+    )
+    if (next !== entry.rows) {
+      entry.rows = next
+      notifyEntry(entry)
+    }
+  })
+    .then((dispose) => {
+      if (entry.disposed) dispose()
+      else entry.unlisten = dispose
+    })
+    .catch(() => {})
+  try {
+    entry.offReconnect = onTransportReconnect(() => loadEntry(entry))
+  } catch {
+    // Ignore when no transport is attached (tests / static render).
+  }
+  loadEntry(entry)
+  return entry
+}
+
+export function resetLinkedConversationsCache(): void {
+  for (const entry of entries.values()) {
+    entry.disposed = true
+    entry.unlisten?.()
+    entry.offReconnect?.()
+  }
+  entries.clear()
+}
+
+registerBackendScopedStoreReset(resetLinkedConversationsCache)
 
 /**
  * The ask conversations of `parentId` (a persisted conversation's id), newest
@@ -103,84 +227,44 @@ export function useCheckConversations(
 }
 
 /** `parentId`'s asks or its checks, by `kind` (see
- *  {@link useAskConversations}). */
+ *  {@link useAskConversations}). Shares a single fetch and live subscription
+ *  per `(kind, parentId)` across concurrent consumers. */
 export function useLinkedConversations(
   parentId: number | null,
   kind: LinkedConversationKind
 ): readonly DbConversationSummary[] | null {
-  const [loaded, setLoaded] = useState<LoadedAsks | null>(null)
-
-  useEffect(() => {
-    if (parentId == null) return
-    let disposed = false
-    // Events that land before the fetch answers are replayed onto it: the
-    // fetch may have read the table before an ask created meanwhile.
-    let early: ConversationChange[] | null = []
-
-    const load = () => {
-      early = early ?? []
-      listOf(kind, parentId)
-        .then((fetched) => {
-          if (disposed) return
-          let rows: readonly DbConversationSummary[] = fetched
-          for (const change of early ?? []) {
-            rows = applyAskConversationChange(rows, parentId, change, kind)
+  const key = parentId == null ? null : entryKey(kind, parentId)
+  const subscribeStore = useCallback(
+    (onStoreChange: () => void) => {
+      if (key == null || parentId == null) return () => {}
+      let entry = entries.get(key)
+      if (!entry) {
+        entry = createEntry(kind, parentId)
+        entries.set(key, entry)
+      }
+      const ownedEntry = entry
+      ownedEntry.listeners.add(onStoreChange)
+      return () => {
+        ownedEntry.listeners.delete(onStoreChange)
+        if (ownedEntry.listeners.size === 0) {
+          ownedEntry.disposed = true
+          ownedEntry.unlisten?.()
+          ownedEntry.offReconnect?.()
+          if (entries.get(key) === ownedEntry) {
+            entries.delete(key)
           }
-          early = null
-          setLoaded({ parentId, kind, rows })
-        })
-        .catch((error: unknown) => {
-          if (disposed) return
-          console.error(`[${kind}-conversations] list failed:`, error)
-          early = null
-          setLoaded((prev) =>
-            prev?.parentId === parentId && prev.kind === kind
-              ? prev
-              : { parentId, kind, rows: [] }
-          )
-        })
-    }
-
-    let unlisten: (() => void) | undefined
-    void (async () => {
-      const dispose = await subscribe<ConversationChange>(
-        CONVERSATION_CHANGED_EVENT,
-        (change) => {
-          if (early) {
-            early.push(change)
-            return
-          }
-          setLoaded((prev) => {
-            if (prev?.parentId !== parentId || prev.kind !== kind) return prev
-            const rows = applyAskConversationChange(
-              prev.rows,
-              parentId,
-              change,
-              kind
-            )
-            return rows === prev.rows ? prev : { parentId, kind, rows }
-          })
         }
-      )
-      if (disposed) dispose()
-      else unlisten = dispose
-    })()
-    load()
-    const offReconnect = onTransportReconnect(load)
-
-    return () => {
-      disposed = true
-      unlisten?.()
-      offReconnect?.()
-    }
-  }, [parentId, kind])
-
-  if (
-    parentId == null ||
-    loaded?.parentId !== parentId ||
-    loaded.kind !== kind
-  ) {
-    return null
-  }
-  return loaded.rows
+      }
+    },
+    [key, kind, parentId]
+  )
+  const getSnapshot = useCallback(
+    () => (key == null ? null : (entries.get(key)?.rows ?? null)),
+    [key]
+  )
+  return useSyncExternalStore(
+    key == null ? noopSubscribe : subscribeStore,
+    getSnapshot,
+    getNullSnapshot
+  )
 }

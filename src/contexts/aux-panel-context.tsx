@@ -116,8 +116,10 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
       useAskConversationDrawerStore.subscribe((state, previous) => {
         if (state.revealRequest !== previous.revealRequest) {
           const tabs = useTabStore.getState()
+          const targetParentId =
+            state.parentId ?? state.target?.parentConversationId
           const parent = tabs.tabs.find(
-            (tab) => tab.conversationId === state.target?.parentConversationId
+            (tab) => tab.conversationId === targetParentId
           )
           if (parent && parent.id !== tabs.activeTabId)
             tabs.switchTab(parent.id)
