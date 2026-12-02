@@ -70,7 +70,7 @@ async fn the_first_save_needs_an_agent_and_sets_up_the_workdir() {
         })
         .await
         .unwrap();
-    let dir = tmp.path().join("personal-agent");
+    let dir = workdir::default_workdir(tmp.path());
     assert_eq!(info.workdir, dir.to_string_lossy());
     assert!(workdir::is_workdir(&dir));
     assert!(dir.join(workdir::SOUL_FILE).is_file());
@@ -370,7 +370,7 @@ async fn dispatch_runs_on_its_own_work_agent_and_takes_real_projects() {
     // The personal agent's own working directory is never a target.
     let own = crate::db::service::folder_service::ensure_personal_folder(
         &engine.db.conn,
-        &tmp.path().join("personal-agent").to_string_lossy(),
+        &workdir::default_workdir(tmp.path()).to_string_lossy(),
     )
     .await
     .unwrap();
@@ -1308,7 +1308,7 @@ async fn renaming_the_agent_owes_it_an_update() {
 #[tokio::test]
 async fn the_owner_deletes_an_entry_with_its_index_line() {
     let (engine, tmp) = configured().await;
-    let dir = tmp.path().join("personal-agent");
+    let dir = workdir::default_workdir(tmp.path());
     let lesson = "---\nname: answer-first\ntype: lesson\n---\nanswer first\n";
     engine.save_file("memory/answer-first.md", lesson).await.unwrap();
     engine
@@ -1340,7 +1340,7 @@ async fn the_owner_deletes_an_entry_with_its_index_line() {
 async fn moving_the_workdir_starts_a_new_segment_and_leaves_the_old_one() {
     let (engine, tmp) = configured().await;
     let seg = open_segment(&engine).await;
-    let old = tmp.path().join("personal-agent");
+    let old = workdir::default_workdir(tmp.path());
     let target = tmp.path().join("elsewhere");
     let info = engine
         .set_workdir(Some(target.to_string_lossy().to_string()), None)
@@ -1399,7 +1399,7 @@ async fn the_templates_follow_the_owners_language() {
         })
         .await
         .unwrap();
-    let first = tmp.path().join("personal-agent");
+    let first = workdir::default_workdir(tmp.path());
     assert_eq!(
         workdir::read_text(&first, workdir::SOUL_FILE),
         template_texts(AppLocale::Ja)[0]
@@ -4114,7 +4114,7 @@ async fn workers_have_their_own_git_repositories_and_no_owner_file() {
     assert!(dir.join(".git").is_dir(), "its own repository");
     assert!(dir.join(workdir::SOUL_FILE).is_file());
     assert!(!dir.join(workdir::USER_FILE).exists(), "the owner's facts are the primary's");
-    let primary_dir = tmp.path().join("personal-agent");
+    let primary_dir = workdir::default_workdir(tmp.path());
     assert!(primary_dir.join(workdir::USER_FILE).is_file());
     assert!(!dir.starts_with(&primary_dir), "not inside the primary's history");
     assert_eq!(workdir::editable_files(true).len(), 3);
@@ -6898,7 +6898,7 @@ async fn deleting_the_primary_once_alone_sets_it_up_afresh() {
     assert!(!engine.busy().await);
     assert_ne!(dispatch_state(&engine, d).await.state, DispatchState::Running);
     // Its directory stays: the next primary takes it up.
-    let dir = tmp.path().join("personal-agent");
+    let dir = workdir::default_workdir(tmp.path());
     assert!(workdir::is_workdir(&dir));
     // Set up again: a new primary, its news its own.
     engine
@@ -6929,7 +6929,7 @@ async fn deleting_the_primary_once_alone_sets_it_up_afresh() {
 #[tokio::test]
 async fn a_working_directory_is_one_assistants_alone() {
     let (engine, tmp) = ready().await;
-    let primary_dir = tmp.path().join("personal-agent");
+    let primary_dir = workdir::default_workdir(tmp.path());
     let made = engine.create_bot(BotSpec::named("Developer")).await.unwrap();
     let worker = engine_of(&engine, &tmp, made.bot.id);
     let worker_dir = workdir::workdir_of_bot(tmp.path(), &made.bot);
@@ -6946,7 +6946,12 @@ async fn a_working_directory_is_one_assistants_alone() {
         .await
         .is_err());
     // A path with `..` in it — however it resolves — is not taken.
-    let roundabout = tmp.path().join("missing").join("..").join("personal-agent").join("child");
+    let roundabout = tmp
+        .path()
+        .join("missing")
+        .join("..")
+        .join(workdir::default_workdir(tmp.path()).file_name().unwrap())
+        .join("child");
     assert!(worker
         .set_workdir(Some(roundabout.to_string_lossy().into_owned()), None)
         .await
@@ -12271,7 +12276,7 @@ async fn a_primary_set_up_now_asks_what_to_call_each_other_first() {
     let data = row.data.clone().unwrap();
     assert_eq!(data["state"], "answered");
     assert_eq!((data["answer"]["call"].as_str(), data["answer"]["name"].as_str()), (Some("Sam"), Some("Gigi")));
-    let user = std::fs::read_to_string(tmp.path().join("personal-agent").join(workdir::USER_FILE)).unwrap();
+    let user = std::fs::read_to_string(workdir::default_workdir(tmp.path()).join(workdir::USER_FILE)).unwrap();
     assert!(user.ends_with("- Call them: Sam\n"), "{user}");
     assert_eq!(svc::primary_bot(&engine.db.conn).await.unwrap().unwrap().name, "Gigi");
     // It learns it with its next delivery; no message of the owner's.

@@ -384,19 +384,36 @@ fn resolve(path: &Path, name: &str) -> std::io::Result<PathBuf> {
     Ok(target)
 }
 
+/// The primary's default working directory's name. A debug desktop build
+/// keeps its own ([`crate::db::DEV_DATA`]): it shares the installed app's
+/// data directory, and the two would otherwise run one assistant's persona,
+/// memory and history from two databases.
+const PRIMARY_DIR: &str = if crate::db::DEV_DATA {
+    "personal-agent-dev"
+} else {
+    "personal-agent"
+};
+
 /// `<data dir>/personal-agent`, the default working directory in both
-/// runtimes (a Docker deployment keeps it on the data volume).
+/// runtimes (a Docker deployment keeps it on the data volume);
+/// `personal-agent-dev` for a debug desktop build.
 pub fn default_workdir(data_dir: &Path) -> PathBuf {
-    data_dir.join("personal-agent")
+    data_dir.join(PRIMARY_DIR)
 }
 
 /// Where workers' working directories go by default, one per uid — beside
 /// the primary's, not inside it: each is a git repository of its own, and
-/// none commits into another's history.
-pub const BOTS_DIR: &str = "personal-agent-bots";
+/// none commits into another's history. A debug desktop build keeps its own,
+/// as for [`PRIMARY_DIR`].
+pub const BOTS_DIR: &str = if crate::db::DEV_DATA {
+    "personal-agent-bots-dev"
+} else {
+    "personal-agent-bots"
+};
 
 /// An assistant's default working directory: the primary's
-/// `<data dir>/personal-agent`, a worker's `<data dir>/personal-agent-bots/<uid>`.
+/// `<data dir>/personal-agent`, a worker's `<data dir>/personal-agent-bots/<uid>`
+/// (with `-dev` names for a debug desktop build).
 pub fn default_workdir_of_bot(data_dir: &Path, row: &crate::db::entities::personal_agent::Model) -> PathBuf {
     use crate::db::entities::personal_agent::BotKind;
     match (row.kind, row.uid.as_deref()) {
@@ -410,12 +427,10 @@ pub fn default_workdir_of_bot(data_dir: &Path, row: &crate::db::entities::person
 /// menu bar's strips. A cache beside the working directories, never inside
 /// one — a directory has to be empty to be made a working directory
 /// ([`init_workdir_with`]), and a cache written into it first would keep it
-/// from ever being made.
+/// from ever being made. A debug desktop build keeps its own: the pictures
+/// are named by assistant id, and its database numbers them on its own.
 pub fn avatars_dir(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("cache")
-        .join("personal-agent")
-        .join("avatars")
+    data_dir.join("cache").join(PRIMARY_DIR).join("avatars")
 }
 
 /// Whether `name` is one of the pictures the page hands over for an
