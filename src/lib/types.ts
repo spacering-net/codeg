@@ -5857,6 +5857,7 @@ export type AcpEvent =
       type: "turn_complete"
       session_id: string
       stop_reason: string
+      origin?: "agent_initiated" | "agent_initiated_superseded"
     }
   | {
       // Synthetic notification-only event (chat-channel "user message" push).

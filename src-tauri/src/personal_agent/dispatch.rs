@@ -24,6 +24,7 @@ use chrono::Utc;
 use super::engine::{enum_str, settings_of, PersonalAgentEngine};
 use super::read_check::OrFailed;
 use super::DISPATCH_OWNER_LABEL;
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope, PromptInputBlock};
 use crate::db::entities::folder::FolderKind;
 use crate::db::entities::personal_agent_dispatch::{self as dispatch_entity, DispatchMode, DispatchState};
@@ -1930,7 +1931,11 @@ impl PersonalAgentEngine {
     /// Events on a dispatched conversation's connection.
     pub(super) async fn on_dispatch_event(self: &std::sync::Arc<Self>, id: i32, env: &EventEnvelope) {
         match &env.payload {
-            AcpEvent::TurnComplete { stop_reason, .. } => {
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::Prompt,
+                stop_reason,
+                ..
+            } => {
                 let round = self.close_round_of(&env.connection_id, Some(env.seq)).await;
                 if round != RoundOf::NotIt {
                     self.settle_conversation_turn(

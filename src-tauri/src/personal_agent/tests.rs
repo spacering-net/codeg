@@ -528,6 +528,7 @@ async fn open_segment(engine: &PersonalAgentEngine) -> i32 {
 
 fn turn_complete(stop_reason: &str) -> AcpEvent {
     AcpEvent::TurnComplete {
+        origin: Default::default(),
         session_id: "s".into(),
         stop_reason: stop_reason.into(),
         agent_type: "claude_code".into(),
@@ -7383,6 +7384,30 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     engine.open_round("c-again", again).await;
     engine.on_event(&event("c-again", 2, turn_complete("end_turn"))).await;
     assert_eq!(dispatch_state(&engine, again).await.state, DispatchState::Completed);
+}
+
+#[tokio::test]
+async fn a_detached_turn_end_does_not_settle_the_dispatched_follow_up() {
+    let (engine, _tmp) = ready().await;
+    let conn = "c-goal-followup";
+    let id = session_dispatch(&engine, DispatchState::Running, conn).await;
+    engine.track_conn(conn, id).await;
+    engine.open_round(conn, id).await;
+
+    let event = |seq, payload| crate::acp::types::EventEnvelope {
+        seq,
+        connection_id: conn.into(),
+        payload,
+    };
+    let mut old_end = turn_complete("cancelled");
+    if let AcpEvent::TurnComplete { origin, .. } = &mut old_end {
+        *origin = crate::acp::types::TurnCompletionOrigin::AgentInitiatedSuperseded;
+    }
+    engine.on_event(&event(1, old_end)).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+
+    engine.on_event(&event(2, turn_complete("end_turn"))).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Completed);
 }
 
 /// A round's told failure goes with its route: the worker deleted with its

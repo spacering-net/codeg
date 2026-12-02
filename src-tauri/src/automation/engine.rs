@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
 use crate::acp::turn_end_hold;
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, EventEnvelope, PromptInputBlock};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
@@ -773,9 +774,12 @@ impl AutomationEngine {
     // ── completion ────────────────────────────────────────────────────────────
 
     async fn on_event(self: &Arc<Self>, env: &EventEnvelope) {
-        let AcpEvent::TurnComplete { stop_reason, .. } = &env.payload else {
+        let AcpEvent::TurnComplete { origin, stop_reason, .. } = &env.payload else {
             return;
         };
+        if *origin == TurnCompletionOrigin::AgentInitiatedSuperseded {
+            return;
+        }
         let conn_id = env.connection_id.clone();
         let entry = { self.index.lock().await.get(&conn_id).copied() };
         let Some((run_id, automation_id)) = entry else {
