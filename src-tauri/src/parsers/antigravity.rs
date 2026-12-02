@@ -2879,6 +2879,12 @@ pub(crate) fn canonical_subagent_input(
 /// path showed the file, the written content or the diff. Keys this does not
 /// know are kept as they are. `None` for every other tool (and for an input
 /// without a `Path`), which is left untouched.
+///
+/// 1.5.22 added a multi-site form, `edit_file {Path, Edits: [{Target,
+/// Replacement}, …]}`. Its replacements become one `old_string` /
+/// `new_string` pair, joined with the line live diffs put between two hunks
+/// of one file (`acp::connection::HUNK_SEPARATOR`), so the Edit card draws
+/// every replacement with the elision marked between them.
 pub(crate) fn canonical_file_tool_input(
     name: &str,
     input: &serde_json::Value,
@@ -2915,7 +2921,38 @@ pub(crate) fn canonical_file_tool_input(
             }
         }
     }
+    if name == "edit_file" && !canonical.contains_key("old_string") {
+        if let Some((old, new)) = object.get("Edits").and_then(joined_edit_hunks) {
+            canonical.remove("Edits");
+            canonical.insert("old_string".into(), old.into());
+            canonical.insert("new_string".into(), new.into());
+        }
+    }
     Some(serde_json::Value::Object(canonical))
+}
+
+/// `edit_file`'s `Edits` as one old/new pair (see
+/// [`canonical_file_tool_input`]). `None` unless it is a non-empty list whose
+/// every entry has a string `Target` and `Replacement`.
+fn joined_edit_hunks(edits: &serde_json::Value) -> Option<(String, String)> {
+    let hunks = edits.as_array().filter(|hunks| !hunks.is_empty())?;
+    let (mut old, mut new) = (String::new(), String::new());
+    for (i, hunk) in hunks.iter().enumerate() {
+        let target = hunk.get("Target")?.as_str()?;
+        let replacement = hunk.get("Replacement")?.as_str()?;
+        if i > 0 {
+            for side in [&mut old, &mut new] {
+                if !side.ends_with('\n') {
+                    side.push('\n');
+                }
+                side.push_str(crate::acp::connection::HUNK_SEPARATOR);
+                side.push('\n');
+            }
+        }
+        old.push_str(target);
+        new.push_str(replacement);
+    }
+    Some((old, new))
 }
 
 /// Name the child on the launch's `ToolUse`, wherever in `blocks` it is.
@@ -5682,6 +5719,12 @@ mod tests {
                     name: "edit_file".into(),
                     arguments_json: r#"{"Path":"/w/n.txt","Target":"hello","Replacement":"hi"}"#.into(),
                 },
+                // 1.5.22's multi-site form.
+                ChatToolCall {
+                    id: "m".into(),
+                    name: "edit_file".into(),
+                    arguments_json: r#"{"Path":"/w/n.txt","Edits":[{"Target":"a","Replacement":"A"},{"Target":"z","Replacement":"Z"}]}"#.into(),
+                },
             ],
         )]);
         let inputs: Vec<serde_json::Value> = parsed.turns[0]
@@ -5700,7 +5743,14 @@ mod tests {
                 serde_json::json!({"file_path":"/w/a.ts","StartLine":5,"EndLine":9,"offset":5,"limit":5}),
                 serde_json::json!({"file_path":"/w/n.txt","content":"hello"}),
                 serde_json::json!({"file_path":"/w/n.txt","old_string":"hello","new_string":"hi"}),
+                serde_json::json!({"file_path":"/w/n.txt","old_string":"a\n⋯\nz","new_string":"A\n⋯\nZ"}),
             ]
+        );
+        // An `Edits` list it cannot read whole is left as it is.
+        let broken = serde_json::json!({"Path": "/w/n.txt", "Edits": [{"Target": "a"}]});
+        assert_eq!(
+            canonical_file_tool_input("edit_file", &broken),
+            Some(serde_json::json!({"file_path": "/w/n.txt", "Edits": [{"Target": "a"}]}))
         );
         assert_eq!(
             canonical_file_tool_input("run_command", &serde_json::json!({"Path": "/x"})),

@@ -501,3 +501,46 @@ describe("parsePermissionToolCall — the generic list of input fields", () => {
     expect(parsePermissionToolCall({ rawInput: many }).inputFields).toEqual([])
   })
 })
+
+describe("parsePermissionToolCall — several diff blocks for one file", () => {
+  it("joins them as hunks of one edit instead of keeping the first", () => {
+    // agy 1.5.22 previews a multi-site `edit_file` one block per edit.
+    const parsed = parsePermissionToolCall({
+      toolCallId: "x",
+      kind: "edit",
+      title: "File new.txt",
+      rawInput: {
+        Path: "/w/new.txt",
+        Edits: [
+          { Target: "alpha", Replacement: "ALPHA" },
+          { Target: "epsilon", Replacement: "EPSILON" },
+        ],
+      },
+      locations: [{ path: "/w/new.txt" }],
+      content: [
+        {
+          type: "diff",
+          path: "/w/new.txt",
+          oldText: "alpha",
+          newText: "ALPHA",
+        },
+        {
+          type: "diff",
+          path: "/w/new.txt",
+          oldText: "epsilon",
+          newText: "EPSILON",
+        },
+      ],
+    })
+    expect(parsed.fileChanges).toHaveLength(1)
+    expect(parsed.fileChanges[0].oldText).toBe("alpha\n⋯\nepsilon")
+    expect(parsed.fileChanges[0].newText).toBe("ALPHA\n⋯\nEPSILON")
+    expect(parsed.diffPreview).toContain("-epsilon")
+    expect(parsed.diffPreview).toContain("+EPSILON")
+    // One hunk per block: the separator is not shown as a change.
+    expect(parsed.diffPreview).not.toContain("⋯")
+    expect(parsed.diffPreview?.match(/^@@ /gm)).toHaveLength(2)
+    expect(parsed.additions).toBe(2)
+    expect(parsed.deletions).toBe(2)
+  })
+})

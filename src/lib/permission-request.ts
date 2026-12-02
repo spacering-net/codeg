@@ -588,6 +588,9 @@ function extractRawInputFileChanges(
   return changes
 }
 
+/** The line between two hunks of one file (`HUNK_SEPARATOR` in Rust). */
+const HUNK_SEPARATOR = "⋯"
+
 function extractContentDiffChanges(
   toolCallObj: ObjectLike | null
 ): PermissionFileChange[] {
@@ -596,6 +599,8 @@ function extractContentDiffChanges(
   if (!content) return []
 
   const changes: PermissionFileChange[] = []
+  const byPath = new Map<string, PermissionFileChange>()
+  const hunksByPath = new Map<string, { oldText: string; newText: string }[]>()
   for (const item of content) {
     const record = asObject(item)
     if (!record) continue
@@ -604,12 +609,47 @@ function extractContentDiffChanges(
 
     const path = pickString(record, ["path"])
     if (!path) continue
-    changes.push({
+    const oldText = pickString(record, ["old_text", "oldText"]) ?? ""
+    const newText = pickString(record, ["new_text", "newText"]) ?? ""
+    // Several blocks for one path are hunks of ONE edit (agy 1.5.22 previews
+    // a multi-site `edit_file` one block per edit). Keep them together, or the
+    // merge keeps only the first: the texts joined as the backend joins live
+    // diffs (`HUNK_SEPARATOR`), and the preview one hunk per block, so no hunk
+    // is diffed against another.
+    const prev = byPath.get(path)
+    if (prev) {
+      prev.oldText = `${prev.oldText}\n${HUNK_SEPARATOR}\n${oldText}`
+      prev.newText = `${prev.newText}\n${HUNK_SEPARATOR}\n${newText}`
+      hunksByPath.get(path)?.push({ oldText, newText })
+      continue
+    }
+    const change: PermissionFileChange = {
       path,
-      oldText: pickString(record, ["old_text", "oldText"]) ?? "",
-      newText: pickString(record, ["new_text", "newText"]) ?? "",
+      oldText,
+      newText,
       unifiedDiff: undefined,
-    })
+    }
+    byPath.set(path, change)
+    hunksByPath.set(path, [{ oldText, newText }])
+    changes.push(change)
+  }
+  for (const change of changes) {
+    const hunks = hunksByPath.get(change.path) ?? []
+    if (hunks.length < 2) continue
+    const parts: string[] = []
+    for (const hunk of hunks) {
+      const diff = buildCompactDiffFromTexts(
+        change.path,
+        hunk.oldText,
+        hunk.newText
+      )
+      if (!diff) continue
+      // Every hunk carries the same `---` / `+++` header; keep the first.
+      parts.push(
+        parts.length === 0 ? diff : diff.split("\n").slice(2).join("\n")
+      )
+    }
+    if (parts.length > 0) change.unifiedDiff = parts.join("\n")
   }
   return changes
 }

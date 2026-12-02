@@ -2100,10 +2100,10 @@ fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.103 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.1.104 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
-/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103) takes `--settings`, and 1.1.30
-/// and 1.1.64 open sessions with this one as without it.
+/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104) takes `--settings`, and
+/// 1.1.30 and 1.1.64 open sessions with this one as without it.
 pub(crate) const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -2292,7 +2292,9 @@ async fn build_agent(
             //    non-`default` mode; `default`/unset leaves it off so ACP
             //    permission requests still reach codeg's UI. (Grok exposes no ACP
             //    `modes` channel for permission — verified against 0.2.99 — so this
-            //    launch flag, not a live `session/set_mode`, is the control point.)
+            //    launch flag, not a live `session/set_mode`, is the control point;
+            //    since 1.0.98 a `plan` launch alone advertises `default`/`plan`
+            //    modes, which codeg does not drive.)
             if agent_type == AgentType::Grok {
                 parts.push("--no-auto-update".into());
                 if let Some(mode) = crate::commands::acp::grok_launch_permission_mode() {
@@ -6087,8 +6089,8 @@ const HERMES_MODE_OPTION_ID: &str = "mode";
 const HERMES_SYNTHESIZED_OPTION_IDS: &[&str] = &[HERMES_MODEL_OPTION_ID, HERMES_MODE_OPTION_ID];
 
 /// Hermes lists its models in the session reply's legacy `models` (verified
-/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3, 0.23.4
-/// and 0.23.5): every signed-in provider's models and every named endpoint's
+/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1 and 0.23.3 to
+/// 0.23.6): every signed-in provider's models and every named endpoint's
 /// (`providers:` in config.yaml, codeg's own `custom:codeg` among them), with
 /// `provider:model` ids — `openrouter:anthropic/claude-opus-5.5`,
 /// `custom:codeg:glm-5.2`. Through
@@ -14527,7 +14529,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.188.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.188.1) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -14613,7 +14615,7 @@ async fn wait_out_codebuddy_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.188.0) answers the next prompt it runs `cancelled` even though that
+/// 2.188.1) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -14673,7 +14675,7 @@ const ZCODE_FAILED_TURN_NOTICES: &[(&str, &str, bool)] = &[
 ];
 
 /// The notices `zcode-acp-server` streams as reply chunks of its own besides
-/// the failure ones above (`src/i18n.ts` at 0.100.1, every message there that
+/// the failure ones above (`src/i18n.ts` at 0.101.0, every message there that
 /// is one bracketed line, in each language): retries, recoveries, queued
 /// prompts, sandbox and filesystem-permission hints, sub-agent status lines.
 /// As (start, end), the text around the message's placeholders (the sub-agent
@@ -15156,6 +15158,23 @@ fn claude_executable_too_old(e: &agent_client_protocol::Error) -> bool {
 /// so it would only add `{"startupFailureReason": "proxy_invalid"}`, or each
 /// file's path and fault a second time, under the advice.
 pub(crate) fn agent_error_text(e: &agent_client_protocol::Error) -> String {
+    // `_meta` is the protocol's slot for extension data, not words for the
+    // user. Qoder 1.1.104 puts the session's credit tally there
+    // (`_meta.quota: {total_credits, credits_by_model}`) on every
+    // `session/prompt` rejection once the session has spent credits; the
+    // rest of `data` is shown as before.
+    if let Some(data) = e
+        .data
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .filter(|data| data.contains_key("_meta"))
+    {
+        let mut rest = data.clone();
+        rest.remove("_meta");
+        let mut shown = e.clone();
+        shown.data = (!rest.is_empty()).then_some(serde_json::Value::Object(rest));
+        return agent_error_text(&shown);
+    }
     let reason_only = e
         .data
         .as_ref()
@@ -18023,7 +18042,7 @@ pub(crate) fn synthesize_edit_input_from_diffs(content: &[ToolCallContent]) -> O
 /// The line placed between two hunks of the same file when their texts are
 /// combined (see [`synthesize_edit_input_from_diffs`]). It is on both sides, so
 /// the line diff treats it as context — an elision mark, not a change.
-const HUNK_SEPARATOR: &str = "⋯";
+pub(crate) const HUNK_SEPARATOR: &str = "⋯";
 
 /// What one ACP `Diff` block says, once codex's AIR `diffPatch` is accounted
 /// for.
@@ -34537,6 +34556,39 @@ mod tests {
             Some("session_unavailable")
         );
         assert!(!claude_refused_to_start(&held_0_99_1));
+    }
+
+    /// Qoder 1.1.104 adds the session's credit tally to a rejected prompt's
+    /// `data._meta.quota`; the text the user reads leaves `_meta` out and keeps
+    /// any other `data`.
+    #[test]
+    fn agent_error_text_leaves_out_the_protocol_meta() {
+        let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+            serde_json::from_value(body).expect("an ACP error body")
+        };
+        let quota = serde_json::json!({
+            "quota": { "total_credits": 1.5, "credits_by_model": { "auto": 1.5 } }
+        });
+        let rate_limited = error(serde_json::json!({
+            "code": 429,
+            "message": "Rate limit exceeded. Try again later.",
+            "data": { "_meta": quota }
+        }));
+        assert_eq!(
+            agent_error_text(&rate_limited),
+            "Rate limit exceeded. Try again later."
+        );
+        let internal = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "boom", "_meta": quota }
+        }));
+        let without = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "boom" }
+        }));
+        assert_eq!(agent_error_text(&internal), without.to_string());
     }
 
     /// The reason is the machine-readable twin of the CLI's sentence, so the
