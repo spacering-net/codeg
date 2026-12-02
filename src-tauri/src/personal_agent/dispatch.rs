@@ -1818,6 +1818,7 @@ impl PersonalAgentEngine {
         let env = crate::commands::acp::build_session_runtime_env(&self.db, agent_type, None, &self.data_dir)
             .await
             .map_err(|e| e.to_string())?;
+        no_real_agent_in_tests()?;
         crate::commands::acp::verify_agent_installed(agent_type)
             .await
             .map_err(|e| e.to_string())?;
@@ -3894,6 +3895,7 @@ impl PersonalAgentEngine {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+                no_real_agent_in_tests()?;
                 self.manager
                     .spawn_agent(
                         work.agent_type,
@@ -4012,6 +4014,20 @@ impl PersonalAgentEngine {
             self.emit(PersonalAgentChange::Item { id: item.id });
         }
     }
+}
+
+/// Tests start no real agent: one installed on the machine would run, write
+/// its own session files, and leave the test passing for a reason it never
+/// has where no agent is installed (CI). A dispatch starts there as it does
+/// with none installed.
+#[cfg(test)]
+fn no_real_agent_in_tests() -> Result<(), String> {
+    Err("no agent is started in tests".into())
+}
+
+#[cfg(not(test))]
+fn no_real_agent_in_tests() -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]
