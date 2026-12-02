@@ -1125,7 +1125,7 @@ describe("the activity", () => {
           id: 1,
           title: "Fix the login",
           state: "review",
-          ladder: "mergeable",
+          ladder: "checking",
           task: facts,
         }),
         dispatch({
@@ -1149,12 +1149,13 @@ describe("the activity", () => {
     await screen.findByText("Fix the login")
     const row = (title: string) =>
       screen.getByText(title).closest<HTMLElement>("[data-pa-activity-row]")!
-    // In review: where it stands its line's chip; its task's strip on the
-    // row, the way to stop it at the strip's end — at the work's own
-    // assistant; no way to close its matter by hand while it moves.
+    // In review, being checked: where it stands its line's chip; its
+    // task's strip on the row, the way to stop it at the strip's end — at
+    // the work's own assistant; no way to close its matter by hand while it
+    // moves.
     const review = row("Fix the login")
     expect(review.querySelector("[data-pa-ladder]")?.textContent).toBe(
-      "Ready to merge"
+      "Being checked"
     )
     const strip = review.querySelector("[data-pa-task-strip]")!
     expect(strip.querySelector("[data-pa-task-diff]")?.textContent).toBe(
@@ -1297,13 +1298,10 @@ describe("an activity card of a task", () => {
         .textContent
     expect(line).not.toContain("Ready for review")
     expect(line).toContain("Nova")
-    // [Stop] next to the way to merge it, not on the strip's line.
+    // The way to merge it, and no [Stop]: done and ready to merge, stopping
+    // it would only throw it away.
     const merge = within(card).getByRole("button", { name: /merge/i })
-    const stop = within(card).getByRole("button", { name: "Stop" })
-    expect(stop.parentElement).toBe(merge.parentElement)
-    expect(
-      card.querySelector("[data-pa-task-strip] [data-pa-task-act=stop]")
-    ).toBeNull()
+    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull()
     // The button at its head's end before its buttons; pressed, it unfolds,
     // its details after them.
     const head = card.querySelector<HTMLElement>(

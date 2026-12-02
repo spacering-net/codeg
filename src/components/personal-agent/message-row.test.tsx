@@ -1339,10 +1339,12 @@ describe("the bubbles", () => {
     expect(head.textContent).toContain("Done")
     // Done, and not a routine's: its menu makes it one (D1).
     expect(head.querySelector("[data-pa-work-menu]")).not.toBeNull()
-    // On one card: the work its head, its result's gist under a hairline —
-    // the whole of it, nothing more to open.
+    // On one card: the work its head, its result's gist in the band under
+    // it, a hairline between — the whole of it, nothing more to open.
     const result = news.container.querySelector("[data-pa-result-text]")!
-    expect(result.previousElementSibling).toBe(head)
+    expect(result.closest("[data-pa-sheet-part]")?.previousElementSibling).toBe(
+      head
+    )
     expect(head.parentElement?.hasAttribute("data-pa-surface")).toBe(true)
     expect(result.textContent).toBe("Added it.")
     expect(result.querySelector("[data-pa-show-text]")).toBeNull()
@@ -1874,9 +1876,12 @@ describe("acceptance on the work handed out (7.5)", () => {
         ]}
       />
     )
-    const words = container.querySelector("[data-pa-owner-words]")!
-    expect(words.textContent).toContain("The owner's words")
-    expect(words.textContent).toContain("首页加载太慢")
+    // Each under its label.
+    const handoff = container.querySelector("[data-pa-handoff]")!
+    expect(handoff.textContent).toContain("The owner's words")
+    expect(
+      container.querySelector("[data-pa-owner-words]")!.textContent
+    ).toContain("首页加载太慢")
     expect(
       container.querySelector("[data-pa-handoff-notes]")!.textContent
     ).toContain("Probably the image loader")

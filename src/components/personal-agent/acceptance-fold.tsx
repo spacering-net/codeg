@@ -8,21 +8,17 @@
  *  to the task's details, where it is merged or delivered; queued to merge,
  *  said so. */
 
-import { useMemo, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight } from "lucide-react"
 
 import { useTaskDialogs } from "@/components/tasks/use-task-dialogs"
 import { Button } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useOptionalTasksView } from "@/contexts/tasks-view-context"
 import type { DispatchInfo, TimelineRow } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { cn } from "@/lib/utils"
 
 import { asVerdict, CheckLabel, VerdictChip } from "./acceptance-bits"
 import type { AcceptanceFold } from "./message-items"
@@ -43,20 +39,20 @@ const GO: Record<string, "merge" | "board" | undefined> = {
 /** The board's next step that is said, nothing to press. */
 const SAID = new Set(["accepted_queued", "merge_queued", "needs_delivery"])
 
+/** A way to more on the acceptance's line: words, quiet until hovered. */
+const LINK =
+  "inline-flex min-h-6 items-center gap-0.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+
 /** What the acceptance says on its work's head, between where the work
- *  stands and what came of it. `now` is the work as it stands (the latest
- *  news's), for the board's next step. */
-export function AcceptanceFacts({
-  fold,
-  now,
-}: {
-  fold: AcceptanceFold
-  now: DispatchInfo | null
-}) {
+ *  stands and what came of it: what the check found — or that it is under
+ *  way — the evidence a click away, and the check's own session. The
+ *  board's next step is the card's button (`BoardNext`). */
+export function AcceptanceFacts({ fold }: { fold: AcceptanceFold }) {
   const t = useTranslations("PersonalAgent")
   const { dispatchById } = usePersonalAgent()
   const openWork = useOpenWork()
   const [open, setOpen] = useState(false)
+  const evidenceId = useId()
   const { check, result, card } = fold
   const data = (r: TimelineRow | null) => r?.data ?? null
   // What the check found: its result — or, with its rows on another page,
@@ -84,61 +80,83 @@ export function AcceptanceFacts({
     canOpenWork(target)
       ? target
       : null
+  const shownEvidence = found ? evidence?.trim() || null : null
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-pa-acceptance-fold>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {found ? (
-          <>
-            <CheckLabel round={round} />
-            <VerdictChip verdict={verdict} />
-          </>
-        ) : (
-          <span
-            className="text-xs text-muted-foreground"
-            data-pa-acceptance-checking
+      {/* What the check found and the ways to why, on one line. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <div className="flex items-center gap-1.5">
+          {found ? (
+            <>
+              <CheckLabel round={round} />
+              <VerdictChip verdict={verdict} />
+            </>
+          ) : (
+            <span className="text-muted-foreground" data-pa-acceptance-checking>
+              {t("feed.checking", { round: round ?? 1 })}
+            </span>
+          )}
+        </div>
+        {shownEvidence ? (
+          <button
+            type="button"
+            onClick={() => setOpen(!open)}
+            aria-expanded={open}
+            aria-controls={evidenceId}
+            className={LINK}
+            data-pa-acceptance-evidence
           >
-            {t("feed.checking", { round: round ?? 1 })}
-          </span>
-        )}
+            {t("event.acceptanceEvidence")}
+            <ChevronDown
+              aria-hidden
+              className={cn(
+                "size-3.5 transition-transform",
+                open && "rotate-180"
+              )}
+            />
+          </button>
+        ) : null}
         {session ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            className="text-muted-foreground"
+          <button
+            type="button"
+            className={LINK}
             onClick={() => openWork(session)}
             data-pa-acceptance-session
           >
             {t("feed.viewCheck")}
-          </Button>
+            <ChevronRight aria-hidden className="size-3.5 rtl:-scale-x-100" />
+          </button>
         ) : null}
       </div>
-      {found && evidence?.trim() ? (
-        <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleTrigger
-            className="group/evidence flex items-center gap-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
-            data-pa-acceptance-evidence
-          >
-            <ChevronRight
-              aria-hidden
-              className="size-3.5 transition-transform group-data-[state=open]/evidence:rotate-90 rtl:-scale-x-100"
-            />
-            {t("event.acceptanceEvidence")}
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-1 text-xs leading-5 break-words whitespace-pre-line text-muted-foreground">
-            {evidence.trim()}
-          </CollapsibleContent>
-        </Collapsible>
+      {shownEvidence ? (
+        <p
+          id={evidenceId}
+          hidden={!open}
+          data-pa-acceptance-evidence-text
+          className="text-xs leading-5 break-words whitespace-pre-line text-muted-foreground"
+        >
+          {shownEvidence}
+        </p>
       ) : null}
-      {card != null && now != null ? <BoardNext now={now} /> : null}
     </div>
   )
 }
 
-/** The board's next step for accepted work, as the board says it. Drawn as
- *  long as the head is — not only while there is a button — so the task's
- *  details it opens stay open when the work moves on under them (a merge
- *  begun says "merging" before its launch answers). */
-function BoardNext({ now }: { now: DispatchInfo }) {
+/** Whether the board's next step for accepted work shows anything: a
+ *  button, or words. */
+export function boardNextShown(now: DispatchInfo, readOnly: boolean): boolean {
+  const raw = now.task?.next ?? null
+  if (raw == null || !(SAID.has(raw) || GO[raw])) return false
+  if (SAID.has(raw)) return true
+  return !readOnly
+}
+
+/** The board's next step for accepted work, as the board says it: on its
+ *  card's last band, before the card's other buttons. Drawn as long as the
+ *  head is — not only while there is a button — so the task's details it
+ *  opens stay open when the work moves on under them (a merge begun says
+ *  "merging" before its launch answers). */
+export function BoardNext({ now }: { now: DispatchInfo }) {
   const view = useOptionalTasksView()
   const { readOnly } = usePageScope()
   const openWork = useOpenWork()

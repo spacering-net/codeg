@@ -84,7 +84,7 @@ import type { TimelineRow } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useActivity } from "@/stores/personal-agent-activity-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
-import { ElsewhereImages, EventCard } from "./event-card"
+import { ElsewhereImages, EventCard, WorkCard } from "./event-card"
 import { ExchangeRow } from "./exchange-row"
 import { MirrorCard } from "./mirror-card"
 import { NoticeCard } from "./notice-card"
@@ -568,6 +568,8 @@ function Item({ item }: { item: MessageItem }) {
       return <SaidBubble item={item} />
     case "mirror":
       return <MirrorCard item={item} />
+    case "work":
+      return <WorkCard item={item} />
   }
 }
 
@@ -788,11 +790,17 @@ export function MessageList({
   // A glide down when the chat view moves (as a conversation's does).
   const motion = useChatMotion()
   // The work queued or running now: its newest pill stays (P6.3 5) — the
-  // items built again only when that set changes, not on every read.
+  // items built again only when that set changes, not on every read. Only
+  // work on the working rung: one the board is merging, or back in review
+  // after a merge that failed, is done — its news the card that moves on.
   const liveKey = useMemo(
     () =>
       [...dispatchById.values()]
-        .filter((d) => d.state === "queued" || d.state === "running")
+        .filter(
+          (d) =>
+            (d.state === "queued" || d.state === "running") &&
+            d.ladder === "working"
+        )
         .map((d) => d.id)
         .sort((a, b) => a - b)
         .join(","),
@@ -1155,8 +1163,10 @@ export function MessageList({
     const id = rowIdOf(item)
     return (
       // A part of a turn was there already, in its reply's bubble, when
-      // the line that cut it off came: it does not rise.
+      // the line that cut it off came: it does not rise. Nor news in its
+      // work's card's place: that card, moved on.
       item.kind !== "said" &&
+      !(item.kind === "event" && item.inPlaceOf != null) &&
       enterFrom != null &&
       enterFrom.bot === botId &&
       !enterFrom.keys.has(item.key) &&

@@ -66,6 +66,8 @@ function shape(items: MessageItem[]): string[] {
         return `mirror:${i.row.id}`
       case "said":
         return `said:${i.row.id}(${saidText(i)})`
+      case "work":
+        return `work:${i.row.id}`
     }
   })
 }
@@ -279,12 +281,30 @@ describe("buildMessageItems", () => {
 
   it("draws a phase-one turn with no reply at its first card, and one with a reply at the reply", () => {
     const items = buildMessageItems([
+      row(9, "question", { batch_id: 3 }),
       row(10, "dispatch", { batch_id: 3, dispatch_id: 1 }),
       row(11, "dispatch", { batch_id: 3, dispatch_id: 2 }),
       row(12, "dispatch", { batch_id: 4, dispatch_id: 3 }),
       row(13, "reply", { batch_id: 4, body: "Sent it.", data: null }),
     ])
-    expect(shape(items)).toEqual(["time", "reply:10[10,11]!", "reply:13[12]"])
+    // The work each handed out, a card of its own under it.
+    expect(shape(items)).toEqual([
+      "time",
+      "reply:9[9]!",
+      "work:10",
+      "work:11",
+      "reply:13[12]",
+      "work:12",
+    ])
+    // Nothing but work handed out: its cards alone, no empty bubble.
+    expect(
+      shape(
+        buildMessageItems([
+          row(10, "dispatch", { batch_id: 3, dispatch_id: 1 }),
+          row(11, "dispatch", { batch_id: 3, dispatch_id: 2 }),
+        ])
+      )
+    ).toEqual(["time", "work:10", "work:11"])
   })
 
   it("treats a discarded reply as absent", () => {
@@ -684,13 +704,19 @@ describe("pills make way for their work's news (P6.3 5)", () => {
       MessageItem,
       { kind: "event" }
     >
+  const workIds = (items: MessageItem[]) =>
+    items.flatMap((i) => (i.kind === "work" ? [i.row.id] : []))
 
   it("draws the work once: its news, with the pill's criteria", () => {
     const items = buildMessageItems([owner, reply([9]), pill(), news()])
     expect(replyItem(items).pills).toEqual([])
+    expect(workIds(items)).toEqual([])
     const card = eventItem(items)
     expect(card.covered).toBe(true)
     expect(card.pills.map((p) => p.id)).toEqual([8])
+    // Right under the reply, where the work's card stood: that card.
+    expect(card.key).toBe("w8")
+    expect(card.inPlaceOf?.id).toBe(8)
     // A jump to the pill lands on the news that draws it.
     const ids = items.map((i) =>
       i.kind === "time" ? [] : [...drawnRowIds([i])]
@@ -716,13 +742,20 @@ describe("pills make way for their work's news (P6.3 5)", () => {
   })
 
   it("keeps the newest pill of work under way", () => {
-    // Run again since its news (a follow-up queued, the board, a retry).
+    // Under way with no news yet: its card.
+    const fresh = buildMessageItems([owner, reply([]), pill()], new Set([1]))
+    expect(workIds(fresh)).toEqual([8])
+    // Run again since its news with no pill of its own (a question
+    // answered, the board): the news shows it, where the card stood.
     const items = buildMessageItems(
       [owner, reply([9]), pill(), news()],
       new Set([1])
     )
-    expect(replyItem(items).pills.map((p) => p.id)).toEqual([8])
-    expect(eventItem(items).pills).toEqual([])
+    expect(replyItem(items).pills).toEqual([])
+    expect(workIds(items)).toEqual([])
+    expect(eventItem(items).pills.map((p) => p.id)).toEqual([8])
+    expect(eventItem(items).key).toBe("w8")
+    expect(eventItem(items).behind).toBe(false)
     // A follow-up's pill after the news: it stays, the first makes way.
     const follow = row(12, "dispatch", {
       batch_id: 3,
@@ -735,10 +768,9 @@ describe("pills make way for their work's news (P6.3 5)", () => {
     )
     expect(eventItem(going).pills.map((p) => p.id)).toEqual([8])
     expect(drawnRowIds(going).has(12)).toBe(true)
-    const pills = going.flatMap((i) =>
-      i.kind === "reply" ? i.pills.map((p) => p.id) : []
-    )
-    expect(pills).toEqual([12])
+    expect(workIds(going)).toEqual([12])
+    // That card says where the work stands now, not the news above it.
+    expect(eventItem(going).behind).toBe(true)
   })
 
   it("keeps a pill that says more than the news, or never went out", () => {
@@ -757,8 +789,11 @@ describe("pills make way for their work's news (P6.3 5)", () => {
   it("keeps a pill of other work, and a follow-up's after the news", () => {
     const other = row(11, "result", { dispatch_id: 2 })
     const items = buildMessageItems([owner, reply([11]), pill(), other])
-    expect(replyItem(items).pills.map((p) => p.id)).toEqual([8])
+    expect(replyItem(items).pills).toEqual([])
+    expect(workIds(items)).toEqual([8])
     expect(eventItem(items, 11).pills).toEqual([])
+    // Not the card's news: it does not take the card's place.
+    expect(eventItem(items, 11).key).toBe("e11")
     const follow = row(12, "dispatch", {
       batch_id: 3,
       dispatch_id: 1,
@@ -766,9 +801,41 @@ describe("pills make way for their work's news (P6.3 5)", () => {
     })
     const after = buildMessageItems([owner, reply([9]), pill(), news(), follow])
     expect(eventItem(after).pills.map((p) => p.id)).toEqual([8])
-    expect(
-      after.some((i) => i.kind === "reply" && i.pills.some((p) => p.id === 12))
-    ).toBe(true)
+    expect(workIds(after)).toEqual([12])
+  })
+
+  it("draws work under way as a card under its reply, which its news takes the place of", () => {
+    const running = reply(undefined, "running")
+    const going = buildMessageItems([owner, running, pill()], new Set([1]))
+    expect(shape(going)).toEqual(["time", "owner:5", "reply:7[8]", "work:8"])
+    expect(replyItem(going).pills).toEqual([])
+    expect(going[going.length - 1].key).toBe("w8")
+    // The news an hour later: in the card's place, under its key, with the
+    // card's time line — not a time line of its own between the reply and
+    // it.
+    const late = news(9, { created_at: "2026-11-04T11:00:09Z" })
+    const done = buildMessageItems([owner, reply([9]), pill(), late])
+    expect(shape(done)).toEqual(["time", "owner:5", "reply:7[8]", "event:9"])
+    expect(done[done.length - 1].key).toBe("w8")
+    // Something drawn between them: the news comes in below, as news.
+    const between = row(10, "notice", { created_at: "2026-11-04T10:30:00Z" })
+    const apart = buildMessageItems([
+      owner,
+      reply([11]),
+      pill(),
+      between,
+      news(11, { created_at: "2026-11-04T11:00:09Z" }),
+    ])
+    expect(shape(apart)).toEqual([
+      "time",
+      "owner:5",
+      "reply:7[8]",
+      "time",
+      "notice:10",
+      "time",
+      "event:11",
+    ])
+    expect(apart[apart.length - 1].key).toBe("e11")
   })
 
   it("lets the latest news of the work draw it", () => {
@@ -781,6 +848,10 @@ describe("pills make way for their work's news (P6.3 5)", () => {
     ])
     expect(eventItem(items, 9).pills).toEqual([])
     expect(eventItem(items, 12).pills.map((p) => p.id)).toEqual([8])
+    // The first news stays where the work's card stood, under its key,
+    // though its pill makes way for the later one now.
+    expect(eventItem(items, 9).key).toBe("w8")
+    expect(eventItem(items, 12).key).toBe("e12")
   })
 
   it("leaves no empty bubble for a turn whose only pill made way", () => {
@@ -1171,13 +1242,16 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
       "time",
       "owner:39",
       "said:42(Handing it out.)",
+      "work:41",
       "exchange:42",
       "reply:40[41]",
     ])
+    // The work a card of its own under the part: no pill in its bubble.
     const [said] = ofKind(items, "said")
-    expect(said.pills.map((p) => p.id)).toEqual([41])
+    expect(said.pills).toEqual([])
     expect(ofKind(items, "reply")[0].pills).toEqual([])
-    expect(itemRowIds(said)).toEqual([41])
+    expect(itemRowIds(said)).toEqual([])
+    expect(itemRowIds(ofKind(items, "work")[0])).toEqual([41])
   })
 
   it("keeps A / X / P in order, running and settled, the reply where A is", () => {
@@ -1196,8 +1270,9 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
       "said:41(A: the plan.)",
       "exchange:41",
       "reply:40[42]",
+      "work:42",
     ])
-    expect(ofKind(running, "reply")[0].pills.map((p) => p.id)).toEqual([42])
+    expect(ofKind(running, "reply")[0].pills).toEqual([])
     const settled = buildMessageItems(rows(true))
     expect(shape(settled)).toEqual([
       "time",
@@ -1205,19 +1280,26 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
       "reply:40[42]",
       "exchange:41",
       "said:41()",
+      "work:42",
     ])
     const [r] = ofKind(settled, "reply")
     const [s] = ofKind(settled, "said")
-    // A jump to the reply lands on A; the work is the last part's.
+    // A jump to the reply lands on A; the work is the last part's card.
     expect(itemRowIds(r)).toContain(40)
     expect(r.pills).toEqual([])
-    expect([s.key, s.pills.map((p) => p.id)]).toEqual(["sa41", [42]])
+    expect([s.key, s.shown, s.partPills.map((p) => p.id)]).toEqual([
+      "sa41",
+      false,
+      [42],
+    ])
   })
 
   it('keeps a group\'s "N more" with its pills as they move to another part', () => {
-    const pills = [41, 42, 43, 44].map((id) =>
-      pill(id, 2, [1, "Four at once."])
-    )
+    // Checks: pills in the part (work of its own would be cards).
+    const pills = [41, 42, 43, 44].map((id) => {
+      const p = pill(id, 2, [1, "Four at once."])
+      return { ...p, data: { ...p.data, check_for: 1 } }
+    })
     const before = buildMessageItems([
       owner,
       reply([[1, "Four at once."]], null),
@@ -1260,10 +1342,14 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
         "x43",
       ])
     }
-    expect(ofKind(going, "said")[0].shown).toBe(true)
+    // Its work a card under it, then its news in that card's place.
+    expect(ofKind(going, "said")[0].shown).toBe(false)
+    expect(ofKind(going, "work").map((w) => w.key)).toEqual(["w42"])
     const [empty] = ofKind(done, "said")
     expect([empty.key, empty.shown, empty.pills]).toEqual(["s43", false, []])
-    // Run again: its pill back where it was.
+    expect(ofKind(done, "work")).toEqual([])
+    // Run again with no pill of its own: its news shows it, the part as
+    // it was.
     const again = buildMessageItems(
       [
         ...rows,
@@ -1271,7 +1357,10 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
       ],
       new Set([7])
     )
-    expect(ofKind(again, "said")[0].pills.map((p) => p.id)).toEqual([42])
+    expect(ofKind(again, "work")).toEqual([])
+    expect(ofKind(again, "said").map((x) => [x.key, x.shown])).toEqual([
+      ["s43", false],
+    ])
   })
 
   it("puts the turn's quote on its first part drawn", () => {
@@ -1284,11 +1373,12 @@ describe("a turn cut into parts by the lines it wrote (P6)", () => {
       pill(41, 1, null, 7),
       line(42, 2),
     ]
+    // P is a card of its own: its part draws no bubble, the reply the
+    // quote — before P's news and after it alike.
     const going = buildMessageItems(rows)
     const [said] = ofKind(going, "said")
-    expect([said.quote, said.quotesPrevious]).toEqual([true, false])
-    expect(ofKind(going, "reply")[0].quote).toBe(false)
-    // P's news came: its part draws nothing, the reply the quote.
+    expect(said.quote).toBe(false)
+    expect(ofKind(going, "reply")[0].quote).toBe(true)
     const done = buildMessageItems([
       ...rows,
       row(50, "result", { dispatch_id: 7, data: { state: "completed" } }),

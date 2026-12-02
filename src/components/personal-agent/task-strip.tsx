@@ -6,8 +6,8 @@
  * - `LadderChip`: the rung in a word, on its tone — the work still moving
  *   pulses a dot before it, as the state chips do;
  * - `TaskStrip`: under a task's row, one line of where it stands (the rung,
- *   its branch, its project), what it changed ("+214 −37, 6 files"), the
- *   pull request it reached as the watch last read it (its checks, its
+ *   its branch, its project) and what it changed ("+214 −37, 6 files"),
+ *   the pull request it reached as the watch last read it (its checks, its
  *   head; "may be out of date" when the read is old or held back);
  * - `TaskActions`: [View PR] [Open session] [Stop] — the last while it
  *   still moves — on its card's last band.
@@ -16,7 +16,7 @@
  * the panel's cards carry it always.
  */
 
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { GitBranch, Square } from "lucide-react"
 import { toast } from "sonner"
@@ -67,13 +67,14 @@ const LADDERS: readonly Ladder[] = [
   "handed_over",
 ]
 
-/** The rungs of work still moving (or waiting) that [Stop] stops: one
- *  the board is merging is past stopping. */
+/** The rungs of work still under way that [Stop] stops: working, waiting
+ *  on the owner, being checked. Work done and ready to merge is past it —
+ *  stopping it would only throw the work away, which is the board's to do;
+ *  one the board is merging is past stopping too. */
 export const LIVE_LADDERS: ReadonlySet<Ladder> = new Set<Ladder>([
   "working",
   "waiting_you",
   "checking",
-  "mergeable",
 ])
 
 export function asLadder(v: unknown): Ladder | null {
@@ -222,9 +223,12 @@ export function TaskStrip({
   stop: withStop = true,
   bot,
   from = "page",
+  folder: withFolder = true,
 }: {
   d: DispatchInfo
   chip?: boolean
+  /** Its project on its line: not where the row above says it. */
+  folder?: boolean
   compact?: boolean
   /** [Stop] on it (`compact`): not where the card has a row of buttons
    *  it goes on instead (`TaskStopButton`). */
@@ -310,34 +314,55 @@ export function TaskStrip({
       </div>
     )
   }
-  const folder = d.folder_name
-  const where = [task.branch, folder].filter(Boolean)
+  // Its branch, its project (not where the row above says it) and what it
+  // changed, on one line, a dot between.
+  const folder = withFolder ? d.folder_name : null
+  const parts: React.ReactNode[] = []
+  if (task.branch) {
+    parts.push(
+      <span
+        key="branch"
+        data-pa-task-branch
+        className="inline-flex min-w-0 items-center gap-1 font-mono"
+      >
+        <GitBranch className="size-3 shrink-0" aria-hidden />
+        <span className="truncate" dir="ltr">
+          {task.branch}
+        </span>
+      </span>
+    )
+  }
+  if (folder) {
+    parts.push(
+      <span key="folder" className="min-w-0 truncate">
+        {folder}
+      </span>
+    )
+  }
+  if (diff) {
+    parts.push(
+      <span key="diff" data-pa-task-diff className="shrink-0 tabular-nums">
+        {diff}
+      </span>
+    )
+  }
+  // Nothing on its line (queued, no branch yet): its pull request's alone,
+  // if any — no empty strip to hold a card's band open.
+  if (!chip && parts.length === 0) return <PrLine d={d} />
   return (
     <div
       data-pa-task-strip
       className="flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground"
     >
-      {chip || where.length > 0 ? (
+      {chip || parts.length > 0 ? (
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           {chip ? <LadderChip ladder={d.ladder} pr={task.pr} /> : null}
-          {task.branch ? (
-            <span
-              data-pa-task-branch
-              className="inline-flex min-w-0 items-center gap-1 font-mono"
-            >
-              <GitBranch className="size-3 shrink-0" aria-hidden />
-              <span className="truncate" dir="ltr">
-                {task.branch}
-              </span>
-            </span>
-          ) : null}
-          {task.branch && folder ? <span aria-hidden>·</span> : null}
-          {folder ? <span className="min-w-0 truncate">{folder}</span> : null}
-        </div>
-      ) : null}
-      {diff ? (
-        <div data-pa-task-diff className="tabular-nums">
-          {diff}
+          {parts.map((part, i) => (
+            <Fragment key={i}>
+              {i > 0 ? <span aria-hidden>·</span> : null}
+              {part}
+            </Fragment>
+          ))}
         </div>
       ) : null}
       <PrLine d={d} />
@@ -354,8 +379,8 @@ const STOPPABLE: ReadonlySet<DispatchState> = new Set<DispatchState>([
 ])
 
 /** Whether a piece of work can be stopped from here (5.7) — a board task,
- *  a chat or a session alike: still moving or waiting (one merging is past
- *  stopping), on a page that runs here. */
+ *  a chat or a session alike: still under way (`LIVE_LADDERS`), on a page
+ *  that runs here. */
 export function useWorkStoppable(d: DispatchInfo | null): boolean {
   const { readOnly } = usePageScope()
   return workStoppable(d, readOnly)
@@ -367,7 +392,10 @@ export function workStoppable(
   readOnly: boolean
 ): boolean {
   return (
-    d != null && !readOnly && STOPPABLE.has(d.state) && d.ladder !== "merging"
+    d != null &&
+    !readOnly &&
+    STOPPABLE.has(d.state) &&
+    LIVE_LADDERS.has(d.ladder)
   )
 }
 

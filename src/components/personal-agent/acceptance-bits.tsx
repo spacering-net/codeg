@@ -10,7 +10,9 @@
  */
 
 import { useTranslations } from "next-intl"
+import { ChevronDown, ChevronUp } from "lucide-react"
 
+import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
 import type { CheckVerdict, DispatchHandoff } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -51,7 +53,8 @@ export function VerdictChip({ verdict }: { verdict: CheckVerdict | null }) {
 
 /** What a dispatch was handed, as its card shows it: the owner's own
  *  words (the first of them, cut), the assistant's notes, and whether the
- *  owner's update is still on its way to the work. */
+ *  owner's update is still on its way to the work — each under its label
+ *  in a column of its own, cut at a few lines until asked for all. */
 export function HandoffSummary({
   handoff,
   className,
@@ -60,32 +63,15 @@ export function HandoffSummary({
   className?: string
 }) {
   const t = useTranslations("PersonalAgent.dispatchCard")
-  if (!handoff) return null
-  const owner = handoff.owner_excerpt?.trim()
-  const notes = handoff.notes?.trim()
-  if (!owner && !notes && !handoff.pending) return null
+  const owner = handoff?.owner_excerpt?.trim() ?? ""
+  const notes = handoff?.notes?.trim() ?? ""
+  if (!handoff || (!owner && !notes && !handoff.pending)) return null
   return (
     <div
       data-pa-handoff
-      className={cn(
-        "flex flex-col gap-1 text-xs leading-5 text-muted-foreground",
-        className
-      )}
+      className={cn("flex min-w-0 flex-col gap-1.5 text-xs", className)}
     >
-      {owner ? (
-        <div data-pa-owner-words>
-          <span className="font-medium text-foreground/80">
-            {t("ownerWords")}
-          </span>
-          <p className="break-words whitespace-pre-line">{owner}</p>
-        </div>
-      ) : null}
-      {notes ? (
-        <div data-pa-handoff-notes>
-          <span className="font-medium text-foreground/80">{t("notes")}</span>
-          <p className="break-words whitespace-pre-line">{notes}</p>
-        </div>
-      ) : null}
+      {owner || notes ? <HandoffWords owner={owner} notes={notes} /> : null}
       {handoff.pending ? (
         <p className="flex">
           <span
@@ -95,6 +81,69 @@ export function HandoffSummary({
             {t("handoffPending")}
           </span>
         </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** The owner's words and the notes, a label before each, cut at a few
+ *  lines with the way to the rest under them. */
+function HandoffWords({ owner, notes }: { owner: string; notes: string }) {
+  const t = useTranslations("PersonalAgent")
+  const { contentRef, contentId, isOverflowing, expanded, toggle } =
+    useCollapsibleOverflow<HTMLDListElement>(`${owner}\u0000${notes}`)
+  const clipped = !expanded
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <dl
+        ref={contentRef}
+        id={contentId}
+        className={cn(
+          "grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 leading-5",
+          clipped && "max-h-[6.25rem] overflow-hidden",
+          clipped && isOverflowing && "collapsed-content-fade"
+        )}
+      >
+        {owner ? (
+          <>
+            <dt className="text-muted-foreground">
+              {t("dispatchCard.ownerWords")}
+            </dt>
+            <dd
+              data-pa-owner-words
+              className="break-words whitespace-pre-line text-foreground/85"
+            >
+              {owner}
+            </dd>
+          </>
+        ) : null}
+        {notes ? (
+          <>
+            <dt className="text-muted-foreground">{t("dispatchCard.notes")}</dt>
+            <dd
+              data-pa-handoff-notes
+              className="break-words whitespace-pre-line text-foreground/85"
+            >
+              {notes}
+            </dd>
+          </>
+        ) : null}
+      </dl>
+      {isOverflowing ? (
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          className="inline-flex items-center gap-0.5 self-start rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {expanded ? t("event.less") : t("event.more")}
+          {expanded ? (
+            <ChevronUp className="size-3.5" aria-hidden />
+          ) : (
+            <ChevronDown className="size-3.5" aria-hidden />
+          )}
+        </button>
       ) : null}
     </div>
   )
@@ -119,7 +168,8 @@ export function asHandoff(v: unknown): DispatchHandoff | null {
   }
 }
 
-/** "Acceptance check · round 2". */
+/** "Acceptance check · round 2" — the first round, the only one most
+ *  work has, just "Acceptance check". */
 export function CheckLabel({
   round,
   className,
@@ -133,7 +183,7 @@ export function CheckLabel({
       data-pa-check-label={round ?? ""}
       className={cn("text-xs text-muted-foreground", className)}
     >
-      {round != null ? t("checkRound", { round }) : t("check")}
+      {round != null && round > 1 ? t("checkRound", { round }) : t("check")}
     </p>
   )
 }

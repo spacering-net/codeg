@@ -24,10 +24,12 @@
  * the turn into parts, where it wrote them (P6): every text the turn said,
  * and the work it handed out, in the order it came — the part with its
  * conclusion (its body) is its reply, each other part with something in it
- * a bubble of its own (`said`). Work handed out
- * makes way for its news once that came (the news draws its pill), but for
- * the newest pill of work under way. Lines that cannot say where (written
- * before lines recorded it) come first. A question or permission request
+ * a bubble of its own (`said`). Work handed out is a card of its own under
+ * its part (`work`) until its news came, which takes its place (the news
+ * draws its pill) — right where the card stood when nothing came between —
+ * but for the newest of work under way; a check's, a pull request round's
+ * or a follow-up's that never went out is a pill in the part. Lines that
+ * cannot say where (written before lines recorded it) come first. A question or permission request
  * another assistant's brain raised for something that began here (a mirror)
  * is a card of its own. A run of one proposal rule's cards raised together
  * (right after one another, of one look of the rule's) is one card.
@@ -119,6 +121,13 @@ export type MessageItem =
       /** The pills of its work that made way for it (`yieldedPills`): the
        *  card draws them — what done looks like — instead. */
       pills: TimelineRow[]
+      /** The work's card it stands right where (nothing drawn between):
+       *  that card moved on — under the card's key, nothing rising in, and
+       *  the time line over it the card's. */
+      inPlaceOf?: TimelineRow
+      /** A card of its work drawn after it (a follow-up under way, asking):
+       *  that card says where the work stands now and can stop it. */
+      behind: boolean
     })
   /** A native card codeg wrote itself (a proposal): on the assistants'
    *  side, standing alone. `rules`: a run of one proposal rule's cards
@@ -147,6 +156,11 @@ export type MessageItem =
   /** Another assistant's question or permission request, shown where what
    *  it is for began. */
   | (ItemBase & { kind: "mirror"; row: TimelineRow })
+  /** Work handed out that has no news yet (`givesWay`): a card of its own
+   *  under the part of the turn that handed it out, drawn as its news is —
+   *  the news takes its place when it comes, so the work shows as one card
+   *  that moves on, not a pill in the words that a card replaces. */
+  | (ItemBase & { kind: "work"; row: TimelineRow })
 
 /** The acceptance of a piece of work, drawn on its head (A4). */
 export interface AcceptanceFold {
@@ -325,9 +339,9 @@ function givesWay(r: TimelineRow): boolean {
  * the latest news of its work that came after it and is drawn on its own
  * (no check's, nothing folded into a work's head) — wherever either is;
  * a follow-up's pill only for news after it. Work under way (`live`:
- * queued or running) keeps its newest pill, which shows it moving and can
- * stop it — it has news only once it ended, so news before it is an
- * earlier round's.
+ * queued or running) keeps its newest pill when no news came after it (a
+ * follow-up's), which shows it moving and can stop it; going on again
+ * after its news, the news shows it moving.
  *
  * `pillsOf` maps a news row to the pills it draws; `yielded` holds them.
  */
@@ -336,17 +350,24 @@ function yieldedPills(
   foldedIds: ReadonlySet<number>,
   live: ReadonlySet<number>
 ): { pillsOf: Map<number, TimelineRow[]>; yielded: Set<number> } {
-  const kept = new Map<number, number>()
   const latest = new Map<number, number>()
   for (const r of rows) {
     if (r.dispatch_id == null || foldedIds.has(r.id)) continue
-    if (givesWay(r) && live.has(r.dispatch_id)) {
-      const held = kept.get(r.dispatch_id)
-      if (held == null || held < r.id) kept.set(r.dispatch_id, r.id)
-    } else if (r.kind === "result" && numIn(r, "check_for") == null) {
+    if (r.kind === "result" && numIn(r, "check_for") == null) {
       const held = latest.get(r.dispatch_id)
       if (held == null || held < r.id) latest.set(r.dispatch_id, r.id)
     }
+  }
+  // Work under way keeps its newest pill when that is newer than its
+  // latest news (a follow-up): work going on again without one (a
+  // question answered, the board running it again) is its news's to show.
+  const kept = new Map<number, number>()
+  for (const r of rows) {
+    if (r.dispatch_id == null || foldedIds.has(r.id)) continue
+    if (!givesWay(r) || !live.has(r.dispatch_id)) continue
+    if ((latest.get(r.dispatch_id) ?? -1) > r.id) continue
+    const held = kept.get(r.dispatch_id)
+    if (held == null || held < r.id) kept.set(r.dispatch_id, r.id)
   }
   const pillsOf = new Map<number, TimelineRow[]>()
   const yielded = new Set<number>()
@@ -429,17 +450,40 @@ export function buildMessageItems(
     for (const id of covers) if (typeof id === "number") covered.add(id)
   }
   const { pillsOf, yielded } = yieldedPills(rows, foldedIds, liveWork)
+  // Work that makes way for its news is a card of its own until then
+  // (`work`); the rest of the work a turn handed out (a check, a pull
+  // request's round, a follow-up that never went out) stays a pill in it.
   const drawnPill = (r: TimelineRow) =>
-    r.kind === "dispatch" && !yielded.has(r.id)
+    r.kind === "dispatch" && !yielded.has(r.id) && !givesWay(r)
+  const asCard = (r: TimelineRow) => givesWay(r) && !yielded.has(r.id)
   const items: MessageItem[] = []
   let prev: { at: number; item: MessageItem } | null = null
+  // Where the card of work whose news has come would stand: the news
+  // that lands right there takes its place (`inPlaceOf`).
+  let ghost = null as { key: string; row: TimelineRow; at: number } | null
+  // How many times anything was placed (a line joining a run too): a
+  // ghost stands only while nothing came since.
+  let placed = 0
+  const timeOf = (row: TimelineRow, fallback: number) => {
+    const parsed = Date.parse(row.created_at)
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
   const place = (item: Placed) => {
+    placed++
     const anchor = item.kind === "reply" ? item.anchor : item.row
-    const parsed = Date.parse(anchor.created_at)
     const last: { at: number; item: MessageItem } | null = prev
-    const at: number = Number.isFinite(parsed) ? parsed : (last?.at ?? 0)
+    // News in its work's card's place is shown at the card's time: the
+    // time line the card had, and the next message's gap from it. Never
+    // back in time: a card under its part is no earlier than the part.
+    const stood = item.kind === "event" ? (item.inPlaceOf ?? null) : null
+    const own = timeOf(stood ?? anchor, last?.at ?? 0)
+    const at: number = last ? Math.max(own, last.at) : own
+    // A part of a turn that draws nothing (its work a card under it) takes
+    // no time line, nor sets the time for the next.
+    const blank = item.kind === "said" && !item.shown
     const timed =
-      last == null || at - last.at > TIME_GAP_MS || !sameDay(last.at, at)
+      !blank &&
+      (last == null || at - last.at > TIME_GAP_MS || !sameDay(last.at, at))
     // A run of lines between assistants is one line.
     const before = items[items.length - 1]
     if (item.kind === "exchange" && !timed && before?.kind === "exchange") {
@@ -470,7 +514,13 @@ export function buildMessageItems(
       return
     }
     if (timed) {
-      items.push({ kind: "time", key: `t${anchor.id}`, at: anchor.created_at })
+      // Keyed by the message it heads: news in its card's place keeps the
+      // card's.
+      items.push({
+        kind: "time",
+        key: `t${item.key}`,
+        at: (stood ?? anchor).created_at,
+      })
     }
     item.gap =
       last == null ||
@@ -492,7 +542,25 @@ export function buildMessageItems(
         quotableIds(last.item).includes(quoted)
     }
     items.push(item)
-    prev = { at, item }
+    if (!blank) prev = { at, item }
+  }
+  /** The cards of the work a part handed out, under it, in the order it
+   *  handed it out — and where each whose news has come would stand. */
+  const placeCards = (pills: readonly TimelineRow[]) => {
+    for (const r of pills) {
+      if (asCard(r)) {
+        place({
+          kind: "work",
+          key: `w${r.id}`,
+          gap: "side",
+          tail: false,
+          quotesPrevious: false,
+          row: r,
+        })
+      } else if (givesWay(r)) {
+        ghost = { key: `w${r.id}`, row: r, at: placed }
+      }
+    }
   }
   const exchange = (list: TimelineRow[]): Placed => ({
     kind: "exchange",
@@ -591,6 +659,7 @@ export function buildMessageItems(
         item.partPills = all
         place(item)
         turnItems.push(item)
+        placeCards(all)
       } else if (p.texts.length > 0 || p.pills.length > 0) {
         // Kept while its pills make way, drawn empty: the lines round it
         // stay apart, and what is open on them stays open.
@@ -613,6 +682,7 @@ export function buildMessageItems(
         }
         place(said)
         turnItems.push(said)
+        placeCards(p.pills)
       }
       if (p.next) place(exchange([p.next]))
     })
@@ -657,9 +727,22 @@ export function buildMessageItems(
         row: r,
       }
     } else if (r.kind === "result") {
+      const pills = pillsOf.get(r.id) ?? []
+      // Right where its work's card stood, nothing drawn since: that card,
+      // moved on.
+      // The first news of the card's work, whichever news its pill makes
+      // way for now: a later one does not move it.
+      const took =
+        ghost != null &&
+        ghost.at === placed &&
+        r.dispatch_id != null &&
+        ghost.row.dispatch_id === r.dispatch_id &&
+        ghost.row.id < r.id
+          ? ghost
+          : null
       item = {
         kind: "event",
-        key: `e${r.id}`,
+        key: took ? took.key : `e${r.id}`,
         gap: "side",
         tail: false,
         quotesPrevious: false,
@@ -670,7 +753,9 @@ export function buildMessageItems(
           r.dispatch_id != null && heads.get(r.dispatch_id) === r.id
             ? foldOf(folded.get(r.dispatch_id) ?? [])
             : null,
-        pills: pillsOf.get(r.id) ?? [],
+        pills,
+        inPlaceOf: took?.row,
+        behind: false,
       }
     } else if (r.kind === "notice") {
       item = {
@@ -717,10 +802,14 @@ export function buildMessageItems(
       if (b != null && replyByBatch.has(b)) continue
       const group = b != null ? (attachedByBatch.get(b) ?? [r]) : [r]
       if (group[0].id !== r.id) continue
-      // Without the pills that made way: drawn at the first row left — as
-      // the same item still, so what is open in it stays open.
+      // Without the pills that made way, nor the work drawn as cards under
+      // it: drawn at the first row left — as the same item still, so what
+      // is open in it stays open.
       const left = group.filter((g) => g.kind !== "dispatch" || drawnPill(g))
-      if (left.length === 0) continue
+      if (left.length === 0) {
+        placeCards(group)
+        continue
+      }
       item = {
         kind: "reply",
         key: `r${r.id}`,
@@ -737,6 +826,9 @@ export function buildMessageItems(
         part: WHOLE_TURN,
         quote: true,
       }
+      place(item)
+      placeCards(group)
+      continue
     }
     if (item) place(item)
   }
@@ -755,6 +847,12 @@ export function buildMessageItems(
       latestNews.set(item.row.dispatch_id, item)
   }
   for (const item of latestNews.values()) item.latest = true
+  // A card of the work drawn after its news.
+  for (const item of items) {
+    if (item.kind !== "work" || item.row.dispatch_id == null) continue
+    const news = latestNews.get(item.row.dispatch_id)
+    if (news && news.row.id < item.row.id) news.behind = true
+  }
   return items
 }
 
@@ -929,6 +1027,7 @@ export function newLineIndex(
     const batch = found.batchId
     const ofTurn = (item: MessageItem | undefined) =>
       (item?.kind === "said" && item.batchId === batch) ||
+      (item?.kind === "work" && item.row.batch_id === batch) ||
       (item?.kind === "exchange" && item.rows.some((r) => r.batch_id === batch))
     while (i > 0) {
       if (ofTurn(items[i - 1])) i--

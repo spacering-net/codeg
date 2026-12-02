@@ -15,7 +15,7 @@
  * which round it checked and what it found, with its evidence as the text.
  */
 
-import type { ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDown, ChevronUp, MoreHorizontal, Repeat } from "lucide-react"
 
@@ -24,6 +24,7 @@ import { MessageResponse } from "@/components/ai-elements/message"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
+import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -42,7 +43,7 @@ import {
   HandoffSummary,
   VerdictChip,
 } from "./acceptance-bits"
-import { AcceptanceFacts } from "./acceptance-fold"
+import { AcceptanceFacts, BoardNext, boardNextShown } from "./acceptance-fold"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import {
@@ -237,22 +238,36 @@ function weeklyDraft(info: DispatchInfo): RoutineDraft {
   }
 }
 
-/** The news's buttons, its card's last band: the task card's, then its
- *  own — none of it when there is no button to show. */
+/** The work's buttons, its card's last band: the board's next step for
+ *  accepted work first ([Merge…]), then the task card's, then [Stop] at
+ *  the end while the work is under way — none of it when there is no button
+ *  to show. */
 function EventActions({
   strip,
   live,
+  next,
 }: {
   strip: DispatchInfo | null
   /** The work as it is now, on its latest news: [Stop] while it moves. */
   live: DispatchInfo | null
+  /** The work accepted, as it is now: the board's next step. */
+  next?: DispatchInfo | null
 }) {
+  const { readOnly } = usePageScope()
   const stoppable = useWorkStoppable(live)
-  if (!(strip && hasTaskActions(strip)) && !stoppable) return null
+  const showsNext = next != null && boardNextShown(next, readOnly)
+  if (!(strip && hasTaskActions(strip)) && !stoppable && !showsNext) {
+    // Nothing to show: the board's step still holds the task's details it
+    // opened while the work moves on.
+    return next ? <BoardNext now={next} /> : null
+  }
   return (
     <SheetActions data-pa-event-actions>
+      {next ? <BoardNext now={next} /> : null}
       {strip ? <TaskActions d={strip} /> : null}
-      {live && stoppable ? <WorkStopButton d={live} /> : null}
+      {live && stoppable ? (
+        <WorkStopButton d={live} className="ms-auto" />
+      ) : null}
     </SheetActions>
   )
 }
@@ -352,7 +367,7 @@ function ResultText({
   if (unfolded) {
     if (!note && !(text ?? gist)) return null
     return (
-      <SheetPart className="flex flex-col gap-1.5" data-pa-result-text>
+      <div className="flex min-w-0 flex-col gap-1.5" data-pa-result-text>
         {note ? (
           <p className="text-xs break-words text-muted-foreground">{note}</p>
         ) : null}
@@ -363,7 +378,7 @@ function ResultText({
             {gist}
           </p>
         ) : null}
-      </SheetPart>
+      </div>
     )
   }
   const leads = whole && !covered
@@ -371,9 +386,18 @@ function ResultText({
   const folded = covered && !open
   // Nothing more to open: the gist is the whole of it.
   const more = text != null && text.trim() !== "" && text.trim() !== gist
-  if (folded && !more && !gist && !note) return null
+  const toggles = !leads && (more || (covered && (gist || note)))
+  // Nothing to draw: no part of it, so the card's band can close.
+  if (
+    !(note && !folded) &&
+    !(gist && !folded && !open) &&
+    !(leads && text) &&
+    !(asked && text) &&
+    !toggles
+  )
+    return null
   return (
-    <SheetPart className="flex flex-col gap-1.5" data-pa-result-text>
+    <div className="flex min-w-0 flex-col gap-1.5" data-pa-result-text>
       {note && !folded ? (
         <p className="text-xs break-words text-muted-foreground">{note}</p>
       ) : null}
@@ -393,7 +417,7 @@ function ResultText({
           one the owner opened shows whole — the click was for all of it. */}
       {leads && text ? <CollapsedText text={text} /> : null}
       {asked && text ? <WholeText text={text} /> : null}
-      {!leads && (more || (covered && (gist || note))) ? (
+      {toggles ? (
         <button
           type="button"
           onClick={() => setOpen(rowId, !open)}
@@ -409,7 +433,7 @@ function ResultText({
           )}
         </button>
       ) : null}
-    </SheetPart>
+    </div>
   )
 }
 
@@ -424,11 +448,25 @@ export function EventCard({ item }: { item: EventItem }) {
   const data = row.data
   const info =
     row.dispatch_id != null ? dispatchById.get(row.dispatch_id) : undefined
-  // How the work stood when the news came, not how it stands now: the news
-  // from before a follow-up still says the work went to review.
-  const state = asDispatchState(data?.state)
+  // How the work stood when the news came: the news from before a
+  // follow-up still says the work went to review.
+  const newsState = asDispatchState(data?.state)
   // Where it stood on the PR ladder then (8.5); older news says its state.
   const newsLadder = asLadder(data?.ladder)
+  // The latest news says where the work stands now: the check that was
+  // running when it came has passed, the work been accepted, merged — one
+  // card, moving on, not a head that says one thing and the strip under it
+  // another. Not when a card of the work drawn after it (a follow-up under
+  // way) says so, nor before the page read the work past this news: a read
+  // no newer than the news that has the work in another state is from
+  // before it (a read since — a retry — says where it is now).
+  const stale =
+    info != null &&
+    info.state !== newsState &&
+    !(Date.parse(info.updated_at) > Date.parse(row.created_at))
+  const now =
+    item.latest && !item.behind && info != null && !stale ? info : null
+  const state = now ? now.state : newsState
   const mode = info?.mode ?? asMode(data?.mode)
   const excerpt = str(data, "excerpt")
   const cause = str(data, "cause")
@@ -461,9 +499,10 @@ export function EventCard({ item }: { item: EventItem }) {
   // The commit it landed as, on the news of the merge (A5).
   const mergeCommit = newsLadder === "merged" ? str(data, "merge_commit") : null
   const mergedAs = mergeCommit ? mergeCommit.slice(0, 7) : null
-  // The task card, on the latest news of its work: where it stands now,
-  // said again on the strip when the row above says otherwise.
-  const strip = item.latest && info?.task ? info : null
+  // The task card, on the latest news of its work: where it stands now.
+  // Work under way again (a follow-up) has a card of its own that carries
+  // it, and its [Stop].
+  const strip = now?.task ? now : null
   const answered = item.latest && info ? info.answered_for_you : 0
   const weekly =
     item.latest &&
@@ -499,7 +538,11 @@ export function EventCard({ item }: { item: EventItem }) {
     typeof autoRetry === "object" &&
     (autoRetry as { state?: unknown }).state === "failed"
   const stopped = cause === "stopped"
+  // Work going on again since (a question answered): open, its [Stop] on
+  // it.
+  const moving = useWorkStoppable(now)
   const foldable =
+    !moving &&
     checkFor == null &&
     acceptance == null &&
     (stopped || (item.covered && mode !== "task" && !retryFailed))
@@ -624,7 +667,13 @@ export function EventCard({ item }: { item: EventItem }) {
               : null
           }
           chip={
-            newsLadder ? (
+            now ? (
+              newsLadder || now.task ? (
+                <LadderChip ladder={now.ladder} pr={now.task?.pr} />
+              ) : (
+                <DispatchStateChip state={now.state} />
+              )
+            ) : newsLadder ? (
               <LadderChip ladder={newsLadder} />
             ) : (
               <DispatchStateChip state={state} />
@@ -632,86 +681,193 @@ export function EventCard({ item }: { item: EventItem }) {
           }
           onOpen={canOpenWork(target) ? () => openWork(target) : null}
         />
-        {/* Where it stands, what it said in passing, what a check found. */}
-        {facts ? (
-          <SheetPart className="flex flex-col gap-1.5" data-pa-event-facts>
-            {handoff ? <HandoffSummary handoff={handoff} /> : null}
-            {staleResult ? (
-              <p
-                className="text-xs break-words text-amber-700 dark:text-amber-300"
-                data-pa-stale-result
-              >
-                {t("dispatchCard.staleResult")}
-              </p>
-            ) : null}
-            {strip ? (
-              <TaskStrip d={strip} chip={newsLadder !== strip.ladder} />
-            ) : null}
-            {answered > 0 ? <AnsweredForYou count={answered} /> : null}
-            {retry ? (
-              <p
-                className="text-xs break-words text-muted-foreground"
-                data-pa-retry
-              >
-                {retry}
-              </p>
-            ) : null}
-            {replacedBy ? (
-              <p
-                className="text-xs break-words text-muted-foreground"
-                data-pa-replaced-by={replacedBy.dispatchId}
-              >
-                {replacedBy.rowId != null ? (
-                  <button
-                    type="button"
-                    className="underline-offset-2 hover:text-foreground hover:underline focus-visible:underline"
-                    onClick={() => jumpTo(replacedBy.rowId!)}
-                  >
-                    {t("event.replacedBy", { title: replacedBy.title })}
-                  </button>
-                ) : (
-                  t("event.replacedBy", { title: replacedBy.title })
-                )}
-              </p>
-            ) : null}
-            {checkFor != null ? (
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                data-pa-check-result={verdict ?? ""}
-              >
-                <CheckLabel round={checkRound} />
-                {data?.verdict !== undefined && data?.verdict !== null ? (
-                  <VerdictChip verdict={verdict} />
-                ) : null}
-              </div>
-            ) : null}
-            {acceptance ? (
-              <AcceptanceFacts
-                fold={acceptance}
-                now={item.latest ? (info ?? null) : null}
-              />
-            ) : null}
-          </SheetPart>
-        ) : null}
-        {/* What came of it: its gist, the note it ended with, the way to
-            the whole text. */}
-        <ResultText
-          rowId={row.id}
-          gist={gist}
-          note={note}
-          text={shown}
-          // The news of a merge is the work's head alone (A5): what came of
-          // the work its earlier card said, and the owner merged it.
-          covered={item.covered || newsLadder === "merged"}
-          whole={checkFor != null}
-          unfolded={foldable}
-        />
-        {/* The task card's buttons, and [Stop] for the work while it moves
-            — on its latest news only. */}
+        {/* One band under the head: what it was handed, where it stands,
+            what it said in passing, what a check found, what came of it. */}
+        {/* Closed when nothing in it draws. */}
+        <SheetPart className="flex flex-col gap-2.5 empty:hidden [&:not(:has(>:not(:empty)))]:hidden">
+          {facts ? (
+            <div
+              className="flex min-w-0 flex-col gap-2.5 empty:hidden"
+              data-pa-event-facts
+            >
+              {handoff ? <HandoffSummary handoff={handoff} /> : null}
+              {staleResult ? (
+                <p
+                  className="text-xs break-words text-amber-700 dark:text-amber-300"
+                  data-pa-stale-result
+                >
+                  {t("dispatchCard.staleResult")}
+                </p>
+              ) : null}
+              {strip ? (
+                // The head says where it stands, and its line the project.
+                <TaskStrip d={strip} folder={false} />
+              ) : null}
+              {answered > 0 ? <AnsweredForYou count={answered} /> : null}
+              {retry ? (
+                <p
+                  className="text-xs break-words text-muted-foreground"
+                  data-pa-retry
+                >
+                  {retry}
+                </p>
+              ) : null}
+              {replacedBy ? (
+                <p
+                  className="text-xs break-words text-muted-foreground"
+                  data-pa-replaced-by={replacedBy.dispatchId}
+                >
+                  {replacedBy.rowId != null ? (
+                    <button
+                      type="button"
+                      className="underline-offset-2 hover:text-foreground hover:underline focus-visible:underline"
+                      onClick={() => jumpTo(replacedBy.rowId!)}
+                    >
+                      {t("event.replacedBy", { title: replacedBy.title })}
+                    </button>
+                  ) : (
+                    t("event.replacedBy", { title: replacedBy.title })
+                  )}
+                </p>
+              ) : null}
+              {checkFor != null ? (
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-pa-check-result={verdict ?? ""}
+                >
+                  <CheckLabel round={checkRound} />
+                  {data?.verdict !== undefined && data?.verdict !== null ? (
+                    <VerdictChip verdict={verdict} />
+                  ) : null}
+                </div>
+              ) : null}
+              {acceptance ? <AcceptanceFacts fold={acceptance} /> : null}
+            </div>
+          ) : null}
+          {/* What came of it: its gist, the note it ended with, the way to
+              the whole text. */}
+          <ResultText
+            rowId={row.id}
+            gist={gist}
+            note={note}
+            text={shown}
+            // The news of a merge is the work's head alone (A5): what came
+            // of the work its earlier card said, and the owner merged it.
+            covered={item.covered || newsLadder === "merged"}
+            whole={checkFor != null}
+            unfolded={foldable}
+          />
+        </SheetPart>
+        {/* The board's next step for accepted work, the task card's
+            buttons, and [Stop] while the work is under way — on its latest
+            news only. */}
         <EventActions
           strip={strip}
-          live={item.latest ? (info ?? null) : null}
+          live={now}
+          next={acceptance?.card != null ? now : null}
         />
+      </CardMessage>
+    </MessageRow>
+  )
+}
+
+type WorkItem = Extract<MessageItem, { kind: "work" }>
+
+/** The clock, every 15 seconds while `on`: a running work's elapsed time. */
+function useTicking(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!on) return
+    const timer = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(timer)
+  }, [on])
+  return now
+}
+
+/**
+ * Work handed out that has no news yet, as the card its news will be (the
+ * news takes its place): the same head — the work, how and where it runs,
+ * where it stands and for how long while it runs, the way to its session —
+ * what it was handed, its task card, and [Stop] while it is under way.
+ * A follow-up's says it continues the work.
+ */
+export function WorkCard({ item }: { item: WorkItem }) {
+  const t = useTranslations("PersonalAgent")
+  const { dispatchById } = usePersonalAgent()
+  const { agentName } = usePageScope()
+  const otherAssistant = useOtherAssistant()
+  const openWork = useOpenWork()
+  const meta = useWorkMeta()
+  const stoppedWords = useStoppedWords()
+  const elapsedLabel = useElapsedLabel()
+  const row = item.row
+  const data = row.data
+  const info =
+    row.dispatch_id != null ? dispatchById.get(row.dispatch_id) : undefined
+  const state = info?.state ?? asDispatchState(data?.state)
+  const mode = info?.mode ?? asMode(data?.mode)
+  const followup = data?.followup === true
+  const name = info?.title ?? row.body
+  const title = followup ? t("dispatchCard.continue", { title: name }) : name
+  const handoff = followup ? null : (info?.handoff ?? asHandoff(data?.handoff))
+  const by = otherAssistant(info)
+  const target = workTargetOf(info, row)
+  const running = state === "running"
+  const tick = useTicking(running)
+  const elapsed =
+    running && info ? elapsedLabel(tick - Date.parse(info.updated_at)) : null
+  const strip = info?.task ? info : null
+  // Stopped before any news: who stopped it, as its stop card says.
+  const stopped =
+    info?.state === "canceled" && info.stopped_by
+      ? stoppedWords(info.stopped_by, info.stop_reason, agentName)
+      : null
+  const chip = (
+    <span className="inline-flex shrink-0 items-center gap-1.5">
+      {elapsed ? (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {elapsed}
+        </span>
+      ) : null}
+      {info?.task ? (
+        <LadderChip ladder={info.ladder} pr={info.task.pr} />
+      ) : (
+        <DispatchStateChip state={state} />
+      )}
+    </span>
+  )
+  return (
+    <MessageRow
+      rowId={row.id}
+      side="start"
+      gap={item.gap}
+      tail={item.tail}
+      roomy
+      // Quoted, the work is its news's or the reply that handed it out.
+      actions={{ rowId: row.id, text: title, at: row.created_at, quote: false }}
+    >
+      <CardMessage data-pa-event-card data-pa-work-card>
+        <WorkRow
+          flat
+          mode={mode}
+          title={title}
+          meta={meta({ by, mode, folder: info?.folder_name ?? null })}
+          chip={chip}
+          onOpen={canOpenWork(target) ? () => openWork(target) : null}
+        />
+        <SheetPart className="flex flex-col gap-2.5 empty:hidden">
+          {handoff ? <HandoffSummary handoff={handoff} /> : null}
+          {strip ? <TaskStrip d={strip} folder={false} /> : null}
+          {stopped ? (
+            <p
+              className="text-xs break-words text-muted-foreground"
+              data-pa-stopped-by={info?.stopped_by}
+            >
+              {stopped}
+            </p>
+          ) : null}
+        </SheetPart>
+        <EventActions strip={strip} live={info ?? null} />
       </CardMessage>
     </MessageRow>
   )

@@ -1,7 +1,9 @@
 "use client"
 
 /**
- * The work a reply handed out, as pills under its text (`WorkPill`): what
+ * The work a reply handed out that is not a card of its own (`WorkCard`:
+ * a check, a pull request's round, a follow-up that never went out), as
+ * pills under its text (`WorkPill`): what
  * each piece is — and, for work handed over from another assistant, that
  * one's name — how it stands as an icon, and how long it has been going
  * while it runs — read from the

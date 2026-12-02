@@ -8,10 +8,12 @@
  *   after the assistant's name when it is another's, handed over), where
  *   it stands, and a chevron when the row opens the work's session (in the
  *   drawer on the right) — in a well of its own (`WORK_WELL`);
- * - the reply that handed it out carries a pill (`WorkPill`): its glyph and
- *   what it is, then how it stands as an icon and how long it has been
- *   going while it runs, and the same chevron — no more, as the news below
- *   says the rest.
+ * - work that is not news of its own (a check, a pull request's round, a
+ *   follow-up that never went out) is a pill in the reply that handed it
+ *   out (`WorkPill`): its glyph and what it is, then how it stands as an
+ *   icon and how long it has been going while it runs, and the same
+ *   chevron — no more. Other work is a card under that reply from the
+ *   start (`WorkCard`), which its news takes the place of.
  *
  * Both are a thing on the bubble (`INSET_SURFACE`: a white card on its
  * grey, a wash on a card), a step deeper under the pointer and when pressed

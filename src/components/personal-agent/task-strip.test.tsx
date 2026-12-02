@@ -55,7 +55,7 @@ vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({ openTab: vi.fn() }),
 }))
 
-import { EventCard } from "./event-card"
+import { EventCard, WorkCard } from "./event-card"
 import { buildMessageItems, type MessageItem } from "./message-items"
 import { PageScopeContext, type PageScope } from "./shared"
 import {
@@ -241,8 +241,9 @@ describe("the task card", () => {
   })
 
   it("views the pull request, opens the session and stops the work", async () => {
+    // In review, being checked: still under way.
     const d = dispatch({
-      ladder: "mergeable",
+      ladder: "checking",
       state: "review",
       task: facts({
         status: "review",
@@ -320,6 +321,19 @@ describe("the task card", () => {
         "The board won't cancel its task now (it is merging or done)"
       )
     )
+  })
+
+  it("offers no stop on work done and ready to merge: stopping would throw it away", () => {
+    draw(
+      <WorkStopButton
+        d={dispatch({
+          ladder: "mergeable",
+          state: "review",
+          task: facts({ status: "review" }),
+        })}
+      />
+    )
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
   })
 
   it("offers no stop on settled work, nor on a read-only page", () => {
@@ -407,20 +421,90 @@ describe("the task card on the news", () => {
     ).toBeTruthy()
   })
 
-  it("says on the strip where the work stands now when the news is behind it", () => {
+  it("says on its head that the board is merging it, and nothing to stop", () => {
+    // Read after the news came.
     pa.dispatchById = new Map([
-      [234, dispatch({ ladder: "merging", state: "running" })],
+      [
+        234,
+        dispatch({
+          ladder: "merging",
+          state: "running",
+          updated_at: "2026-11-10T10:05:00Z",
+        }),
+      ],
     ])
     const [news] = events([result(1, { state: "review", ladder: "mergeable" })])
+    const { container } = draw(<EventCard item={news} />)
+    const chips = container.querySelectorAll("[data-pa-ladder]")
+    expect(chips).toHaveLength(1)
+    expect(chips[0].closest("[data-pa-work]")).toBeTruthy()
+    expect(chips[0].textContent).toBe("Merging")
+    // The board is landing it: past stopping.
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
+  })
+
+  it("keeps what the news says until the page read the work past it", () => {
+    // Read before the news came, the work still running then.
+    pa.dispatchById = new Map([
+      [234, dispatch({ ladder: "working", state: "running" })],
+    ])
+    const [news] = events([result(1, { state: "failed", ladder: "failed" })])
+    const { container } = draw(<EventCard item={news} />)
+    expect(
+      container.querySelector("[data-pa-work] [data-pa-ladder]")?.textContent
+    ).toBe("Failed")
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
+  })
+
+  it("leaves where work under way again stands to its own card", () => {
+    // A follow-up runs, its card under the news: that card says so and can
+    // stop it; the news says how the work stood when it came, no task card,
+    // no [Stop].
+    pa.dispatchById = new Map([
+      [234, dispatch({ ladder: "working", state: "running" })],
+    ])
+    const followup: TimelineRow = {
+      ...result(2, { followup: true }),
+      kind: "dispatch",
+      batch_id: 5,
+    }
+    const items = buildMessageItems(
+      [result(1, { state: "review", ladder: "mergeable" }), followup],
+      new Set([234])
+    )
+    expect(items.some((i) => i.kind === "work")).toBe(true)
+    const news = items.find(
+      (i): i is Extract<MessageItem, { kind: "event" }> => i.kind === "event"
+    )!
+    expect(news.behind).toBe(true)
     const { container } = draw(<EventCard item={news} />)
     expect(
       container.querySelector("[data-pa-work] [data-pa-ladder]")?.textContent
     ).toBe("Ready to merge")
-    expect(
-      container.querySelector("[data-pa-task-strip] [data-pa-ladder]")
-        ?.textContent
-    ).toBe("Merging")
-    // The board is landing it: past stopping.
+    expect(container.querySelector("[data-pa-task-strip]")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
+  })
+
+  it("says where the work stands now on its latest news once it moved on", () => {
+    // The news came while the work was being checked; the check passed and
+    // it was accepted since: the head says so, and says it once.
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "mergeable",
+          state: "review",
+          task: facts({ status: "review" }),
+        }),
+      ],
+    ])
+    const [news] = events([result(1, { state: "review", ladder: "checking" })])
+    const { container } = draw(<EventCard item={news} />)
+    const chips = container.querySelectorAll("[data-pa-ladder]")
+    expect(chips).toHaveLength(1)
+    expect(chips[0].closest("[data-pa-work]")).toBeTruthy()
+    expect(chips[0].textContent).toBe("Ready to merge")
+    // Done and waiting to be merged: nothing to stop.
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
   })
 
@@ -431,6 +515,47 @@ describe("the task card on the news", () => {
     expect(container.querySelector("[data-pa-work]")?.textContent).toContain(
       "Done"
     )
+  })
+})
+
+describe("work under way, as its card", () => {
+  it("is the card its news will be: the head, what it was handed, [Stop]", () => {
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "working",
+          state: "running",
+          handoff: {
+            version: 1,
+            delivered_version: 1,
+            owner_excerpt: "Make the cold start fast",
+            task_excerpt: null,
+            notes: "Profile first.",
+            sources: ["#1"],
+            pending: false,
+          },
+        }),
+      ],
+    ])
+    const handed: TimelineRow = {
+      ...result(1, {}),
+      kind: "dispatch",
+      batch_id: 3,
+    }
+    const [item] = buildMessageItems([handed], new Set([234])).filter(
+      (i): i is Extract<MessageItem, { kind: "work" }> => i.kind === "work"
+    )
+    const { container } = draw(<WorkCard item={item} />)
+    const sheet = container.querySelector("[data-pa-work-card]")!
+    expect(sheet.querySelector("[data-pa-work='head']")?.textContent).toContain(
+      "Fix the cold start"
+    )
+    expect(sheet.querySelector("[data-pa-ladder]")?.textContent).toBe("Working")
+    expect(sheet.querySelector("[data-pa-owner-words]")?.textContent).toBe(
+      "Make the cold start fast"
+    )
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy()
   })
 })
 
@@ -486,7 +611,7 @@ describe("acceptance on the news (7.5)", () => {
     ])
     const { container } = draw(<EventCard item={news} />)
     expect(container.querySelector("[data-pa-check-label]")?.textContent).toBe(
-      "Acceptance check · round 1"
+      "Acceptance check"
     )
     expect(container.querySelector("[data-pa-verdict]")).toBeNull()
   })
@@ -574,16 +699,24 @@ describe("the acceptance on its work's head (A4)", () => {
     const { container } = draw(<EventCard item={chain(true)} />)
     const fold = container.querySelector("[data-pa-acceptance-fold]")!
     expect(fold.querySelector('[data-pa-verdict="pass"]')).toBeTruthy()
-    expect(fold.textContent).not.toContain("the title reads right")
+    const evidence = fold.querySelector<HTMLElement>(
+      "[data-pa-acceptance-evidence-text]"
+    )!
+    expect(evidence.textContent).toContain("the title reads right")
+    expect(evidence.hidden).toBe(true)
     fireEvent.click(
       fold.querySelector("[data-pa-acceptance-evidence]") as Element
     )
-    expect(fold.textContent).toContain("the title reads right")
+    expect(evidence.hidden).toBe(false)
     // [Merge…]: with no board on the page, the work in the drawer.
     const go = container.querySelector(
       '[data-pa-acceptance-go="merge"]'
     ) as HTMLElement
     expect(go.textContent).toBe("Merge…")
+    // The card's main button, first on its last band; nothing to stop.
+    const band = go.closest("[data-pa-sheet-actions]")!
+    expect(band.querySelector("button")).toBe(go)
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
     fireEvent.click(go)
     expect(usePersonalAgentUi.getState().work?.dispatchId).toBe(234)
     cleanup()
