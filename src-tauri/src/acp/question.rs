@@ -1447,7 +1447,10 @@ pub fn is_opencode_question_form(raw: &Value) -> bool {
 /// each question and the turn goes on (`core/src/tool/plugin/question.ts`
 /// `toModelContent`). Used where codeg cannot ask the user (the ask feature is
 /// off, another question is already open): a `decline` there would read to
-/// OpenCode as the user DISMISSING the question, which ends the turn.
+/// OpenCode as the user DISMISSING the question, which ends the turn. A codex
+/// async question codeg does not show gets it too: codex-acp sends an answer
+/// with no text nowhere, where from 2.13.0 a `decline` reaches the running
+/// turn as the user's refusal.
 pub fn elicitation_unanswered_response() -> CreateElicitationResponse {
     CreateElicitationResponse::new(ElicitationAction::Accept(ElicitationAcceptAction::new()))
 }
@@ -2076,6 +2079,22 @@ pub fn elicitation_decline_response() -> CreateElicitationResponse {
 /// "cancelled" outcome mapping.
 pub fn elicitation_cancel_response() -> CreateElicitationResponse {
     CreateElicitationResponse::new(ElicitationAction::Cancel)
+}
+
+/// The elicitation reply when codeg drops a question card the user never
+/// answered: it was cancelled, its connection tore down, or an async question
+/// gave way to a newer one. Declined, so codex proceeds with its own judgment —
+/// but an async question (`async_delivery`) is cancelled: from codex-acp
+/// 2.13.0 (#806) the outcome of an async form reaches a turn still running as
+/// its answer text, and nobody declined this one; it went away unanswered
+/// ("The user cancelled the question form without answering."). Once the turn
+/// has ended neither is sent anywhere.
+pub fn dropped_question_response(async_delivery: bool) -> CreateElicitationResponse {
+    if async_delivery {
+        elicitation_cancel_response()
+    } else {
+        elicitation_decline_response()
+    }
 }
 
 /// Build the `raw_input` (questions) for the in-stream `AskQuestionResultCard`
@@ -3792,6 +3811,16 @@ mod tests {
         assert_eq!(v["action"], "decline");
         let v = serde_json::to_value(elicitation_cancel_response()).unwrap();
         assert_eq!(v["action"], "cancel");
+    }
+
+    #[test]
+    fn a_dropped_async_question_is_cancelled_and_a_blocking_one_declined() {
+        // codex-acp 2.13.0 steers an async form's outcome into the running
+        // turn as its answer; codeg dropping the card is no user's decline.
+        let v = serde_json::to_value(dropped_question_response(true)).unwrap();
+        assert_eq!(v["action"], "cancel");
+        let v = serde_json::to_value(dropped_question_response(false)).unwrap();
+        assert_eq!(v["action"], "decline");
     }
 
     #[test]

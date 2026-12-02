@@ -11704,15 +11704,27 @@ async fn handle_elicitation_request(
         // Question-style (codex `request_user_input`, generic MCP forms):
         // bridge into the same ask card as the codeg-mcp ask tool.
         crate::acp::question::ElicitationPlan::Questions(questions) => {
+            // A question codeg never shows. A codex async one is answered with
+            // nothing, which codex-acp sends nowhere: from 2.13.0 (#806) a
+            // decline reaches the running turn as "The user declined to answer
+            // this question.", and no user saw it.
+            let not_asked = || {
+                if questions.async_delivery {
+                    serde_json::to_value(crate::acp::question::elicitation_unanswered_response())
+                        .unwrap_or_default()
+                } else {
+                    unanswered()
+                }
+            };
             let Some((question_access, ask_cfg)) = access else {
-                let _ = responder.respond(unanswered());
+                let _ = responder.respond(not_asked());
                 return;
             };
             // Same kill switch as the codeg-mcp ask tool and the grok bridge:
             // when the user has turned ask_user_question off, decline so codex
             // proceeds.
             if !ask_cfg.is_enabled().await {
-                let _ = responder.respond(unanswered());
+                let _ = responder.respond(not_asked());
                 return;
             }
             // register_question consumes the specs; `questions` keeps its copy
@@ -11732,7 +11744,7 @@ async fn handle_elicitation_request(
             };
             let Some(registered) = registered else {
                 // Connection gone, or an ask is already pending on this connection.
-                let _ = responder.respond(unanswered());
+                let _ = responder.respond(not_asked());
                 return;
             };
             // The user answers out-of-band (the `answer_question` endpoint
@@ -11843,10 +11855,10 @@ async fn handle_elicitation_request(
                         response
                     }
                     // Sender dropped: canceled, the connection tore down, or an
-                    // async question gave way to a newer one. Decline so codex
-                    // proceeds with its own judgment (for an async question
-                    // codex-acp then sends nothing at all).
-                    Some(Err(_)) => crate::acp::question::elicitation_decline_response(),
+                    // async question gave way to a newer one.
+                    Some(Err(_)) => {
+                        crate::acp::question::dropped_question_response(questions.async_delivery)
+                    }
                 };
                 let _ = responder.respond(serde_json::to_value(response).unwrap_or_default());
             });

@@ -5645,9 +5645,85 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // read it); `[permissions.<profile>.credentials]`,
             // per-tool app `approvals_reviewer`, Bedrock Runtime login and the
             // realtime items are keys and methods codeg does not write or call.
+            //
+            // 2.13.0 (2026-12-02) keeps `@openai/codex` ^0.172.0 (the same
+            // 0.172.0 binary byte for byte, so the catalog, the snapshot and
+            // `CODEX_NESTED_VERSION_FALLBACK` stand) and moves the inline ACP
+            // SDK ~2.9.1 → ~2.12.0, whose stricter v1 schema accepts what codeg
+            // sends (see the claude entry). `engines` is still absent, and the
+            // 20.3.0 floor stands: live on 20.3.0 a session runs a plain turn,
+            // an MCP call, a declined async question and a `/review`. Under
+            // codeg's exact `clientCapabilities` the forty-two live scenarios
+            // replay as on 2.12.1 bar `initialize`, which adds
+            // `_meta.sessionRead`, and what (rrr)–(vvv) say.
+            //
+            // (rrr) **MCP tool calls are titled `<server>: <tool>`** (#825),
+            // claude's #1674 spelling, where every earlier 2.x sent
+            // `mcp.<server>.<tool>`; `rawInput` stays `{server, tool,
+            // arguments}` and the first report keeps `_meta.is_mcp_tool_call`.
+            // The live tool name was read off the title, which the MCP rules
+            // cannot parse in the new spelling (a third-party call fell to the
+            // generic row) and which named server `mcp` in the old one, while
+            // history names the call `mcp__<server>__<tool>` from the rollout.
+            // `inferLiveToolName` now takes that name from the input envelope
+            // (`isCodexMcpInput`) when the title names the same server and
+            // tool in either spelling — the title is what tells codex's
+            // envelope from another agent's tool taking those keys as its own
+            // arguments — so live and reload draw the same row, and the MCP row
+            // previews the call's `arguments` rather than the server name. codeg-mcp's own tools resolve as
+            // before; the auto-allows already read `<server>: <tool>`
+            // (`delegation::is_codeg_mcp_tool`).
+            //
+            // (sss) **Dismissing an async question reaches the running turn**
+            // (#806). A declined or cancelled form is steered in as the answer
+            // text — "The user declined to answer this question." / "The user
+            // cancelled the question form without answering." — inside the
+            // usual reply envelope, so the model stops waiting; with no running
+            // turn it is sent nowhere (`promptRequired`), so the questions
+            // codeg's `TurnComplete` closes (see (kkk)) still start nothing
+            // (measured). Two readers follow: `parsers::codex_async_questions`
+            // folds a dismissal into the declined card codeg draws live instead
+            // of showing the sentence as the user's answer, and an async
+            // question codeg drops itself (closed at the turn's end, or given
+            // way to a newer one mid-turn) is now cancelled rather than
+            // declined, since nobody declined it
+            // (`question::dropped_question_response`), while one codeg never
+            // shows (ask turned off, no access) is answered with nothing,
+            // which the adapter sends nowhere, as it did every decline before.
+            //
+            // (ttt) **Titles come during the first turn** (#811): naming starts
+            // once codex records the first prompt, and the generated title is
+            // sent as soon as it is saved — mid-turn on a long first turn, and
+            // now also for a first turn that fails. The prompt-text title 2.12
+            // sent before every first response is gone; it is only the fallback
+            // when generation or saving fails. `session_title::wire_title`
+            // applies it whenever it lands.
+            //
+            // (uuu) **A `/review` answers once** (#818): the live stream no
+            // longer repeats the findings from `exitedReviewMode` after the
+            // agent message carrying the same text (measured: one "Review
+            // finished: …" chunk where 2.12.1 sent two). History is read from
+            // the rollout and never doubled.
+            //
+            // (vvv) Inert or not adopted. `_session/read` (read-only history
+            // replay without opening the session, announced at
+            // `initialize._meta.sessionRead`) serves what codeg already reads
+            // offline from the rollout. #824's `session_message` deliveries and
+            // the rest of #825's subagent work go to `subagents` / native
+            // sessions only, which an AIR client without
+            // `nativeSubagentSessions` does not get (`subagentProtocol` is
+            // `hidden`; measured: no new update type). #758 adds
+            // `_meta.jetbrains.air.permission` ("Run MCP tool?" / "Respond to MCP
+            // server?" / "Open MCP server URL?") to the `request_permission`
+            // fallback of an MCP elicitation, which reaches codeg only for URL
+            // mode and is hoisted onto the card like every other permission
+            // title. #802 names the session and tool call of an `acp`-transport
+            // MCP request; codeg declares none. The spend-limit codes still have
+            // no entry in the adapter's table, so
+            // `connection::reclassify_codex_spend_limit` stays (see (ooo)).
             distribution: AgentDistribution::Npx {
-                version: "2.12.1",
-                package: "@agentclientprotocol/codex-acp@2.12.1",
+                version: "2.13.0",
+                package: "@agentclientprotocol/codex-acp@2.13.0",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
@@ -11111,8 +11187,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.12.1",
-            "@agentclientprotocol/codex-acp@2.12.1",
+            "2.13.0",
+            "@agentclientprotocol/codex-acp@2.13.0",
             Some("20.3.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.35", "pi-acp@0.0.35", Some("22.0.0"));
