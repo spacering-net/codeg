@@ -207,7 +207,11 @@ describe("the roster", () => {
             started_at: iso(-1000),
             status: "in_progress",
           },
-          work: { dispatch_id: 234, title: "Fix the white screen" },
+          work: {
+            dispatch_id: 234,
+            work_task_id: 7,
+            title: "Fix the white screen",
+          },
         },
         work_on_hand: [
           {
@@ -250,7 +254,8 @@ describe("the roster", () => {
     // The primary a row as the others are: its last words under its name.
     expect(line(1)).toBe("All set.")
     expect(line(3)).toBe("Needs your answer: Keep the old layer?")
-    expect(line(2)).toBe("#234 Fix the white screen: Editing startup.rs")
+    // Its work by its board task's number, not the dispatch's.
+    expect(line(2)).toBe("#7 Fix the white screen: Editing startup.rs")
     // Its face is its state, its dot what it wants.
     const face = (id: number) =>
       document.querySelector(`[data-pa-roster-bot='${id}'] [data-bot-look]`)!

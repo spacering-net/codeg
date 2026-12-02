@@ -450,7 +450,11 @@ async fn needs_of(
     {
         needs.push(NeedsYou {
             kind: "input".into(),
-            text: format!("#{} {}", w.dispatch_id, w.title),
+            // As the owner knows it: its board task, else its title.
+            text: match w.work_task_id {
+                Some(t) => format!("#{t} {}", w.title),
+                None => w.title.clone(),
+            },
             since: hand_since
                 .get(&w.dispatch_id)
                 .copied()
@@ -754,6 +758,8 @@ async fn session_step(
         exit_code: None,
         hits: None,
         dispatch_id: None,
+        work_task_id: None,
+        work_title: None,
     };
     match block {
         LiveContentBlock::ToolCallRef { tool_call_id } => {
@@ -814,6 +820,8 @@ impl PersonalAgentEngine {
                     exit_code: None,
                     hits: None,
                     dispatch_id: None,
+                    work_task_id: None,
+                    work_title: None,
                 }),
             )),
             Some(t) => {
@@ -825,6 +833,13 @@ impl PersonalAgentEngine {
                         .current_step(token)
                         .map(|raw| line_of(&raw, names)),
                     _ => None,
+                };
+                let step = match step {
+                    Some(mut line) => {
+                        with_work(&self.db, std::slice::from_mut(&mut line)).await;
+                        Some(line)
+                    }
+                    None => None,
                 };
                 Some((t.batch_id, step))
             }
@@ -869,6 +884,7 @@ impl PersonalAgentEngine {
                             step,
                             work: Some(ActivityWork {
                                 dispatch_id: w.dispatch_id,
+                                work_task_id: w.work_task_id,
                                 title: w.title.clone(),
                             }),
                             turn: None,
@@ -1233,5 +1249,31 @@ pub async fn turn_steps(db: &AppDatabase, bot: Option<i32>) -> Vec<StepLine> {
     };
     let raws = state.read().await.reply_turns.steps(&token);
     let names = names(db).await;
-    raws.iter().map(|r| line_of(r, &names)).collect()
+    let mut lines: Vec<StepLine> = raws.iter().map(|r| line_of(r, &names)).collect();
+    with_work(db, &mut lines).await;
+    lines
+}
+
+/// The work steps name by its dispatch, as the owner knows it: its board
+/// task, else its title.
+async fn with_work(db: &AppDatabase, lines: &mut [StepLine]) {
+    let mut found: HashMap<i32, Option<(Option<i32>, String)>> = HashMap::new();
+    for line in lines.iter_mut() {
+        let Some(id) = line.dispatch_id else {
+            continue;
+        };
+        let work = match found.get(&id) {
+            Some(w) => w.clone(),
+            None => {
+                let d = svc::get_dispatch(&db.conn, id).await.ok().flatten();
+                let w = d.map(|d| (d.work_task_id, d.title));
+                found.insert(id, w.clone());
+                w
+            }
+        };
+        if let Some((task, title)) = work {
+            line.work_task_id = task;
+            line.work_title = Some(title);
+        }
+    }
 }

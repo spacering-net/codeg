@@ -463,6 +463,7 @@ describe("deleting a work assistant", () => {
     running: [
       {
         dispatch_id: 4,
+        work_task_id: null,
         title: "Review #12",
         mode: "session",
         state: "running",
@@ -484,7 +485,8 @@ describe("deleting a work assistant", () => {
     expect(
       screen.getByText(/1 piece of work it handed out is still running/)
     ).toBeTruthy()
-    expect(screen.getByText("#4 Review #12")).toBeTruthy()
+    // Work with no board task by its title alone.
+    expect(screen.getByText("Review #12")).toBeTruthy()
     expect(
       screen.getByText(/2 messages to it have not been answered/)
     ).toBeTruthy()
@@ -557,6 +559,7 @@ describe("deleting the primary assistant", () => {
     running: [
       {
         dispatch_id: 7,
+        work_task_id: null,
         title: "Fix the login bug",
         mode: "session",
         state: "running",

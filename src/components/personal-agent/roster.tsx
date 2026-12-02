@@ -227,11 +227,14 @@ export function rowLine(
   const needs = live.needs
   // A watched pull request to merge (7.4): the work it came from by name.
   if (live.attention === "needs_you" && needs?.kind === "mergeable") {
-    const work = live.work_on_hand.find((w) => w.ladder === "mergeable")
+    // Shown by its board task's number, as the board shows it.
+    const work = live.work_on_hand.find(
+      (w) => w.ladder === "mergeable" && w.work_task_id != null
+    )
     return {
       text: work
         ? t("bots.roster.mergeable", {
-            id: work.dispatch_id,
+            id: work.work_task_id ?? 0,
             title: work.title,
           })
         : t("bots.roster.prReady", { text: needs.text }),
@@ -261,11 +264,13 @@ export function rowLine(
   }
   // The piece of its work the owner most needs to know of next: one they
   // can merge (8.5).
-  const ready = live.work_on_hand.find((w) => w.ladder === "mergeable")
+  const ready = live.work_on_hand.find(
+    (w) => w.ladder === "mergeable" && w.work_task_id != null
+  )
   if (ready) {
     return {
       text: t("bots.roster.mergeable", {
-        id: ready.dispatch_id,
+        id: ready.work_task_id ?? 0,
         title: ready.title,
       }),
       tone: "ready",
@@ -273,13 +278,15 @@ export function rowLine(
   }
   // A pull request of its work that failed its checks, or conflicts.
   const red = live.work_on_hand.find(
-    (w) => w.ladder === "checks_failed" || w.ladder === "stuck"
+    (w) =>
+      (w.ladder === "checks_failed" || w.ladder === "stuck") &&
+      w.work_task_id != null
   )
   if (red) {
     return {
       text: t(
         red.ladder === "stuck" ? "bots.roster.prStuck" : "bots.roster.prFailed",
-        { id: red.dispatch_id, title: red.title }
+        { id: red.work_task_id ?? 0, title: red.title }
       ),
       tone: "plain",
     }
@@ -289,12 +296,16 @@ export function rowLine(
   }
   // One waiting for its checks: how far they are.
   const checking = live.work_on_hand.find(
-    (w) => w.ladder === "waiting_checks" && w.pr && w.pr.total > 0
+    (w) =>
+      w.ladder === "waiting_checks" &&
+      w.pr &&
+      w.pr.total > 0 &&
+      w.work_task_id != null
   )
   if (checking?.pr) {
     return {
       text: t("bots.roster.prChecks", {
-        id: checking.dispatch_id,
+        id: checking.work_task_id ?? 0,
         passed: checking.pr.passed,
         total: checking.pr.total,
       }),
@@ -996,7 +1007,8 @@ export function PersonalAgentRoster({
             <ul className="flex flex-col gap-0.5">
               {live.work_on_hand.map((w) => (
                 <li key={w.dispatch_id} className="truncate">
-                  #{w.dispatch_id} {w.title}
+                  {w.work_task_id != null ? `#${w.work_task_id} ` : ""}
+                  {w.title}
                   <span className="text-muted-foreground">
                     {" · "}
                     {w.ladder === "waiting_checks" &&

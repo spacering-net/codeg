@@ -7129,7 +7129,7 @@ async fn a_work_assistants_dispatch_runs_on_its_own_work_agent_and_says_who_sent
         .await
         .unwrap();
     let note = worker.same_line_note(DispatchMode::Session, Some(project)).await.unwrap();
-    assert!(note.contains(&format!("#{} \"Investigate login\" is running on this project's checkout, on the same branch", running.id)), "{note}");
+    assert!(note.contains(&format!("#{} \"Investigate login\" is running, on this project's checkout (the same branch)", running.id)), "{note}");
     assert!(note.contains("`dispatch_followup`"), "{note}");
     assert!(worker.same_line_note(DispatchMode::Chat, None).await.is_none());
     assert!(engine.same_line_note(DispatchMode::Session, Some(project)).await.is_none(), "another assistant's work is not its line");

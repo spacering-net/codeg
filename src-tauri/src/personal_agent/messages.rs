@@ -1781,7 +1781,7 @@ impl PersonalAgentEngine {
                 .await
             {
                 Ok(super::stop::StopOutcome::Stopped { .. }) => {
-                    stopped_work.push(json!({ "id": d.id, "title": d.title }));
+                    stopped_work.push(json!({ "id": d.id, "title": d.title, "work_task_id": d.work_task_id }));
                 }
                 Ok(_) => {}
                 Err(e) => failed.push(format!("dispatch #{}: {e}", d.id)),
@@ -1802,7 +1802,7 @@ impl PersonalAgentEngine {
                     .await
                 {
                     Ok(super::stop::StopOutcome::Stopped { .. }) => {
-                        stopped_work.push(json!({ "id": d.id, "title": d.title }));
+                        stopped_work.push(json!({ "id": d.id, "title": d.title, "work_task_id": d.work_task_id }));
                     }
                     Ok(_) => {}
                     Err(e) => failed.push(format!("dispatch #{}: {e}", d.id)),

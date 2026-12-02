@@ -114,6 +114,16 @@ The owner's profile was updated (the primary assistant keeps it). This replaces 
     )
 }
 
+/// codeg's skill for the agent changed since it read it (codeg was
+/// updated): what it does is told there.
+pub fn guide_update() -> String {
+    "<codeg-context kind=\"guide-update\">\n\
+codeg was updated, and with it your skill (`codeg-personal-agent`): read its `SKILL.md` again \
+before you act on this delivery. Where it differs from what you read before, it is what holds now.\n\
+</codeg-context>"
+        .to_string()
+}
+
 /// Everything a handoff card is built from.
 #[derive(Debug, Clone)]
 pub struct HandoffInput<'a> {

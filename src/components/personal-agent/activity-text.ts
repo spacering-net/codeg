@@ -9,8 +9,9 @@
  *   wordings, picked by the turn so one turn keeps one.
  * - A command running past ten seconds is "waiting for the result".
  * - A step waiting on the owner says so, whatever it is.
- * - Work it handed out says which, in front: "#234 Fix the white screen:
- *   editing startup.rs".
+ * - Work it handed out says which, as the owner knows it: a board task by
+ *   its number, other work by its title — "#18 Fix the white screen:
+ *   editing startup.rs", "Look into the logs: reading app.log".
  */
 
 import { useTranslations } from "next-intl"
@@ -27,6 +28,13 @@ export type Translate = (
  *  their keys. */
 export function useActivityTranslate(): Translate {
   return useTranslations("PersonalAgent") as unknown as Translate
+}
+
+/** The work a step made or followed up, as the owner knows it: its board
+ *  task's number, else its title. */
+function stepWork(step: StepLine): string | null {
+  if (step.work_task_id != null) return `#${step.work_task_id}`
+  return step.work_title?.trim() || null
 }
 
 /** A command still running after this long waits for its result. */
@@ -96,14 +104,16 @@ export function doingText(
       return target
         ? t("activity.dispatch", { target })
         : t("activity.dispatchSome")
-    case "followup":
-      return step.dispatch_id != null
-        ? t("activity.followup", { id: step.dispatch_id })
+    case "followup": {
+      const work = stepWork(step)
+      return work
+        ? t("activity.followup", { work })
         : t("activity.followupSome")
-    case "stop":
-      return step.dispatch_id != null
-        ? t("activity.stop", { id: step.dispatch_id })
-        : t("activity.stopSome")
+    }
+    case "stop": {
+      const work = stepWork(step)
+      return work ? t("activity.stop", { work }) : t("activity.stopSome")
+    }
     case "message":
       return target
         ? t("activity.message", { target })
@@ -157,21 +167,19 @@ export function doneText(t: Translate, step: StepLine): string {
         : t("did.search", { target })
     case "commit":
       return target ? t("did.commit", { target }) : t("did.commitPlain")
-    case "dispatch":
-      if (target && step.dispatch_id != null) {
-        return t("did.dispatch", { target, id: step.dispatch_id })
-      }
-      return step.dispatch_id != null
-        ? t("did.dispatchPlain", { id: step.dispatch_id })
-        : t("did.dispatchSome")
-    case "followup":
-      return step.dispatch_id != null
-        ? t("did.followup", { id: step.dispatch_id })
-        : t("did.followupSome")
-    case "stop":
-      return step.dispatch_id != null
-        ? t("did.stop", { id: step.dispatch_id })
-        : t("did.stopSome")
+    case "dispatch": {
+      const work = stepWork(step)
+      if (target && work) return t("did.dispatch", { target, work })
+      return work ? t("did.dispatchPlain", { work }) : t("did.dispatchSome")
+    }
+    case "followup": {
+      const work = stepWork(step)
+      return work ? t("did.followup", { work }) : t("did.followupSome")
+    }
+    case "stop": {
+      const work = stepWork(step)
+      return work ? t("did.stop", { work }) : t("did.stopSome")
+    }
     case "message":
       return target ? t("did.message", { target }) : t("did.messageSome")
     case "think":
@@ -207,11 +215,13 @@ export function activityText(
   now?: number
 ): string {
   const doing = doingText(t, activity.step, { turn: activity.turn, now })
-  return activity.work
-    ? t("activity.workPrefix", {
-        id: activity.work.dispatch_id,
-        title: activity.work.title,
-        activity: doing,
-      })
-    : doing
+  const work = activity.work
+  if (!work) return doing
+  return t("activity.workPrefix", {
+    work:
+      work.work_task_id != null
+        ? `#${work.work_task_id} ${work.title}`
+        : work.title,
+    activity: doing,
+  })
 }

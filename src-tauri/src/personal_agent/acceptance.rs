@@ -1171,8 +1171,8 @@ impl PersonalAgentEngine {
              or a failing test's name — one per line, `(reported)` after one you took from the \
              work's report\n\nPASS only when every criterion holds and you saw it hold, in the \
              changes or in what you cite; FAIL when one does not; UNVERIFIED when you could not \
-             tell. Write the evidence in the language the owner wrote in, calling the owner \"the \
-             user\" in it."
+             tell. Write the evidence in the language the owner wrote in, and in it call the \
+             owner by that language's word for the user."
                 .to_string(),
         );
         parts.join("\n\n")

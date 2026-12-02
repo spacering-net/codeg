@@ -171,12 +171,21 @@ pub struct StepLine {
     /// A dispatch the step made or followed up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<i32>,
+    /// That dispatch's board task: what the owner knows it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_task_id: Option<i32>,
+    /// That dispatch's title: what work with no board task is shown by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_title: Option<String>,
 }
 
 /// Handed-out work an activity is from.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ActivityWork {
     pub dispatch_id: i32,
+    /// Its board task: what the owner knows it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_task_id: Option<i32>,
     pub title: String,
 }
 

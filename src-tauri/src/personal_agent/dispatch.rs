@@ -2302,8 +2302,13 @@ impl PersonalAgentEngine {
         } else {
             state_sentence(d.state)
         };
+        // A task is what the owner knows by its board number.
+        let board = d
+            .work_task_id
+            .map(|t| format!(" #{t}"))
+            .unwrap_or_default();
         let mut summary = format!(
-            "Dispatch #{} \"{}\" ({}) {state}.",
+            "Dispatch #{} \"{}\" ({}{board}) {state}.",
             d.id,
             d.title,
             mode_label(d.mode),

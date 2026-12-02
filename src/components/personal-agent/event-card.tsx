@@ -157,10 +157,11 @@ function asReplacedBy(
 ): { dispatchId: number; title: string; rowId: number | null } | null {
   if (!v || typeof v !== "object") return null
   const r = v as Record<string, unknown>
-  if (typeof r.dispatch_id !== "number") return null
+  if (typeof r.dispatch_id !== "number" || typeof r.title !== "string")
+    return null
   return {
     dispatchId: r.dispatch_id,
-    title: typeof r.title === "string" ? r.title : `#${r.dispatch_id}`,
+    title: r.title,
     rowId: typeof r.row_id === "number" ? r.row_id : null,
   }
 }

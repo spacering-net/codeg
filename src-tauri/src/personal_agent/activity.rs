@@ -77,6 +77,14 @@ static HITS: LazyLock<Regex> = LazyLock::new(|| {
 static DISPATCH_REF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#(\d+)").expect("valid regex"));
 
+/// The dispatch a `dispatch` answer names: the one it made ("Dispatched
+/// #23 …"), or the one a repeated call made before ("… same dispatch, #23
+/// …") — not another its answer mentions after (work already running on
+/// the project, its board task).
+static DISPATCHED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:dispatched|same dispatch,) #(\d+)").expect("valid regex")
+});
+
 /// The line for a step of a brain's turn.
 pub fn line_of(raw: &StepRaw, names: &Names) -> StepLine {
     let mut line = StepLine {
@@ -93,6 +101,8 @@ pub fn line_of(raw: &StepRaw, names: &Names) -> StepLine {
         exit_code: None,
         hits: None,
         dispatch_id: None,
+        work_task_id: None,
+        work_title: None,
     };
     read_call(
         &mut line,
@@ -152,6 +162,8 @@ pub fn line_of_call(
         exit_code: None,
         hits: None,
         dispatch_id: None,
+        work_task_id: None,
+        work_title: None,
     };
     read_call(
         &mut line,
@@ -275,8 +287,13 @@ fn own_tool(
         "dispatch" => {
             line.kind = "dispatch".into();
             line.dispatch_id = output
-                .and_then(|o| last_number(&DISPATCH_REF, o))
-                .map(|n| n as i32);
+                .and_then(|o| {
+                    DISPATCHED
+                        .captures(o)
+                        .and_then(|c| c[1].parse().ok())
+                        .or_else(|| last_number(&DISPATCH_REF, o))
+                })
+                .map(|n: u32| n as i32);
         }
         "dispatch_followup" => {
             line.kind = "followup".into();
@@ -773,6 +790,18 @@ mod tests {
             (l.kind.as_str(), l.target.as_deref(), l.dispatch_id),
             ("dispatch", None, Some(234))
         );
+        // The dispatch it made, not the work its answer mentions after.
+        let l = line_of(
+            &raw(
+                "other",
+                "mcp__codeg__dispatch",
+                json!({ "mode": "task" }),
+                Some("Dispatched #23 \"Page\" as a task (board task #19): …\nNote: #21 \"Other\" is running."),
+                "completed",
+            ),
+            &names,
+        );
+        assert_eq!(l.dispatch_id, Some(23));
         let l = line_of(
             &raw(
                 "other",

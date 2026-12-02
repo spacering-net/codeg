@@ -4114,12 +4114,16 @@ export interface StepLine {
   exit_code?: number
   hits?: number
   dispatch_id?: number
+  /** That dispatch's board task: what the owner knows it by. */
+  work_task_id?: number
+  /** That dispatch's title: what work with no board task is shown by. */
+  work_title?: string
 }
 
 export interface BotActivity {
   step: StepLine
   /** The handed-out work it is from (its brain at rest). */
-  work?: { dispatch_id: number; title: string }
+  work?: { dispatch_id: number; work_task_id?: number; title: string }
   /** The brain's turn: picks the wording that rotates. */
   turn?: number
 }
@@ -4226,6 +4230,8 @@ export interface BotImpact {
   workers?: { bot_id: number; name: string }[]
   running: {
     dispatch_id: number
+    /** Its board task: what the owner knows it by. */
+    work_task_id: number | null
     title: string
     mode: DispatchMode
     state: DispatchState

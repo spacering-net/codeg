@@ -834,7 +834,11 @@ function StoppedCard({ item }: { item: NoticeItem }) {
           (x): x is Record<string, unknown> =>
             x != null && typeof x === "object"
         )
-        .map((x) => ({ id: num(x, "id") ?? 0, title: str(x, "title") }))
+        .map((x) => ({
+          id: num(x, "id") ?? 0,
+          title: str(x, "title"),
+          task: num(x, "work_task_id"),
+        }))
     : []
   const messages = takenList(data?.messages)
   const handled = takenList(data?.handled)
@@ -863,7 +867,7 @@ function StoppedCard({ item }: { item: NoticeItem }) {
               <li key={w.id} className="flex min-w-0 items-center gap-2.5">
                 <RowIcon icon={ListTodo} className="size-6 rounded-md" />
                 <span className="min-w-0 text-sm leading-5 break-words">
-                  {w.title ?? `#${w.id}`}
+                  {w.task != null ? `#${w.task} ${w.title ?? ""}` : w.title}
                 </span>
               </li>
             ))}

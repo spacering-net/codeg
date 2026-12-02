@@ -551,6 +551,9 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         enum_str(&d.state),
                         enum_str(&d.mode)
                     ));
+                    if let Some(t) = d.work_task_id {
+                        line.push_str(&format!(" · board task #{t}"));
+                    }
                 }
                 lines.push(line);
                 rows.push(json!({
@@ -1015,11 +1018,14 @@ fn dispatched(d: &crate::db::entities::personal_agent_dispatch::Model, earlier: 
         )
     } else {
         format!(
-            "Dispatched #{} \"{}\" as a {}: a work session of yours does it on its own; its \
+            "Dispatched #{} \"{}\" as a {}{}: a work session of yours does it on its own; its \
              progress comes back to you as events, and the owner already sees a card for it.",
             d.id,
             d.title,
             enum_str(&d.mode),
+            d.work_task_id
+                .map(|t| format!(" (board task #{t})"))
+                .unwrap_or_default(),
         )
     };
     ToolOutcome::ok(text, json!({ "dispatch_id": d.id, "state": d.state, "earlier": earlier }))

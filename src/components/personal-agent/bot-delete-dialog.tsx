@@ -145,7 +145,8 @@ export function BotDeleteDialog({
                 <ul className="mb-2 list-disc ps-5 text-xs text-muted-foreground">
                   {impact.running.slice(0, 5).map((d) => (
                     <li key={d.dispatch_id} className="truncate">
-                      #{d.dispatch_id} {d.title}
+                      {d.work_task_id != null ? `#${d.work_task_id} ` : ""}
+                      {d.title}
                     </li>
                   ))}
                 </ul>

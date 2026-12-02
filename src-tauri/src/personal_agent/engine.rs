@@ -132,6 +132,11 @@ pub struct SegmentState {
     /// `USER.md`) it was last given; a change is sent at the next delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_digest: Option<String>,
+    /// The fingerprint of codeg's skill for it (`SKILL.md`, as installed)
+    /// when this segment's agent last started from it or was told to read
+    /// it again; a change — codeg updated — is told at the next delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide_digest: Option<String>,
     /// The owner's preferences as this segment's agent was last given them
     /// (`<codeg-prefs>`); a change is sent at the next delivery, with what
     /// changed.
@@ -2806,6 +2811,10 @@ impl PersonalAgentEngine {
     ) -> Result<String, String> {
         let config = brain_of(row).ok_or("the personal agent's agent is not readable")?;
         let agent_type = AgentType::from_wire(&seg.agent_type).unwrap_or(config.agent_type);
+        // Its skill as this codeg writes it, before the first delivery after
+        // a restart (an update) tells it whether it changed — as the
+        // settings stand now, under the lock their changes take.
+        self.resync_skill().await;
         // The segment's own agent, with the brain's current options: a change
         // that applies within a session is meant to survive a reconnect.
         let (mode_id, values) = if agent_type == config.agent_type {
@@ -3381,6 +3390,12 @@ impl PersonalAgentEngine {
         // A worker's facts about the owner: the primary's profile.
         let owner = self.owner_profile(row).await;
         let owner_digest = owner.as_deref().map(text_digest);
+        // codeg's skill for it as installed now: none when it has none.
+        let guide_digest = workdir::skill_dir(&workdir, config.agent_type)
+            .filter(|_| settings.skill_enabled)
+            .map(|dir| workdir::read_text(&dir, workdir::SKILL_FILE))
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| text_digest(&t));
 
         let mut cards_text: Vec<String> = Vec::new();
         let mut carried = Carried::default();
@@ -3435,6 +3450,16 @@ impl PersonalAgentEngine {
                 cards_text.push(cards::persona_update(&row.name, &soul, &rules));
                 carried.persona = true;
             }
+        }
+        // codeg's skill changed since the agent read it (codeg was updated):
+        // it reads it again. A new session or a compacted one starts from
+        // it as it is.
+        let guide_given = carried.handoff || carried.state_card;
+        let guide_told = !guide_given
+            && guide_digest.is_some()
+            && seg_state.guide_digest != guide_digest;
+        if guide_told {
+            cards_text.push(cards::guide_update());
         }
         // The team changed since this session was last given it: the list
         // anew, whole. (A handoff and a state card carry it.)
@@ -3986,6 +4011,10 @@ impl PersonalAgentEngine {
         let _ = svc::set_segment_persona_digest(&self.db.conn, session.segment.id, Some(digest)).await;
         if owner_given {
             self.update_segment_state(session.segment.id, |s| s.owner_digest = owner_digest.clone())
+                .await;
+        }
+        if guide_given || guide_told {
+            self.update_segment_state(session.segment.id, |s| s.guide_digest = guide_digest.clone())
                 .await;
         }
         if prefs_handed {

@@ -1753,6 +1753,8 @@ mod tests {
             exit_code: None,
             hits: None,
             dispatch_id: None,
+            work_task_id: None,
+            work_title: None,
         }
     }
 

@@ -3920,8 +3920,9 @@ turn ends only the LAST thing you wrote stays as your reply.
   - `notes` is for your understanding or suggestions (where to look, what
     you already found, what you would check). They reach the work marked as
     yours, not as the owner's; never put a requirement there the owner did
-    not state. Work you take up on your own, with no input to answer to,
-    has `notes` only: what you take up.
+    not state. The work gets your persona's first paragraph and the lessons
+    you keep on its own: do not repeat them there. Work you take up on your
+    own, with no input to answer to, has `notes` only: what you take up.
   - A message another assistant handed on with the owner's words
     (`handoff="yes"`) goes on with `sources: ["m4"]`: its bundle travels
     whole, its sender's notes in it. Your `notes` add only what is yours.
@@ -3929,6 +3930,9 @@ turn ends only the LAST thing you wrote stays as your reply.
     is the same source: it is read once.
   - Put what you should do afterwards in `on_done` (for example "remind the
     owner to release once the review passes"). It comes back with the event.
+  - A dispatch's number (`dispatch #21`) is for your tools. To the owner and
+    to other assistants, name the work by its board task number when it has
+    one (`board task #18`, given with it), else by its title.
 - One PR line, one execution: more work on the same PR (review fixes, a
   failed check) goes to `dispatch_followup` on the dispatch that made it, not
   to a new dispatch. When work of yours is already running on the same branch

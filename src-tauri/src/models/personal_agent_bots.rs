@@ -270,6 +270,8 @@ pub struct ImpactPlanStep {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImpactWork {
     pub dispatch_id: i32,
+    /// Its board task: what the owner knows it by.
+    pub work_task_id: Option<i32>,
     pub title: String,
     pub mode: DispatchMode,
     pub state: DispatchState,
