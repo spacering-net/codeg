@@ -322,4 +322,48 @@ describe("image card text — live/historical parity", () => {
     ])
     expect(historical).toEqual(live)
   })
+
+  it("does not print a reloaded preview that serializes the image itself", () => {
+    // codex persists an image-only MCP result's preview as its serialized
+    // `content` array (capped), base64 and all; live, that card has no text.
+    const data = "iVBORw0KGgo".repeat(40)
+    const preview = JSON.stringify([
+      { data, mimeType: "image/png", type: "image" },
+    ]).slice(0, 300)
+    const adapted = adaptMessageTurn(
+      {
+        id: "shot",
+        role: "assistant",
+        timestamp: "2026-06-02T00:00:00.000Z",
+        blocks: [
+          {
+            type: "tool_use",
+            tool_use_id: "call_1",
+            tool_name: "mcp__browser__screenshot",
+            input_preview: "{}",
+          },
+          {
+            type: "tool_result",
+            tool_use_id: "call_1",
+            output_preview: preview,
+            is_error: false,
+            images: [{ data, mime_type: "image/png" }],
+          },
+        ],
+      },
+      {
+        attachedResources: "Attached resources",
+        toolCallFailed: "Tool failed",
+        pageHandoffName: () => "",
+      },
+      false
+    )
+    expect(
+      adapted.content.map((part) =>
+        part.type === "generated-image"
+          ? [part.revisedPrompt, part.outputText]
+          : part.type
+      )
+    ).toEqual([[null, null]])
+  })
 })
