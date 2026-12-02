@@ -2057,7 +2057,7 @@ impl PersonalAgentEngine {
                     return Outcome::Unsent;
                 };
                 let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, did).await else {
-                    return Outcome::Failed(format!("its dispatch d{did} is gone"));
+                    return Outcome::Failed("its work is gone".to_string());
                 };
                 let task = self.task_of(&d).await;
                 let pr = self.pr_facts_of(task.as_ref()).await;
@@ -2964,11 +2964,11 @@ impl PersonalAgentEngine {
                     StopOutcome::Stopped { .. } | StopOutcome::AlreadyStopped { .. } => {}
                     StopOutcome::BoardRefused => {
                         return Err(format!(
-                            "dispatch d{did}'s task cannot be canceled on the board now (merging, or done)"
+                            "step {seq}'s board task cannot be canceled now (merging, or done)"
                         ))
                     }
                     StopOutcome::PastStopping { .. } | StopOutcome::Changed => {
-                        return Err(format!("dispatch d{did} is past stopping"))
+                        return Err(format!("step {seq}'s work is past stopping"))
                     }
                 }
             }

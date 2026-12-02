@@ -47,11 +47,11 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, bot, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| Refusal::new(keys::GONE, format!("no work #{dispatch_id}")))?;
+            .ok_or_else(|| Refusal::new(keys::GONE, "that work is gone"))?;
         let changed = || {
             Refusal::new(
                 keys::CHANGED,
-                format!("work #{dispatch_id} changed since it was shown: look at it again"),
+                "the work changed since it was shown: look at it again",
             )
         };
         let failed = matches!(d.state, DispatchState::Failed | DispatchState::Interrupted);
@@ -76,15 +76,15 @@ impl PersonalAgentEngine {
             svc::FailedClaim::Changed => Err(changed()),
             svc::FailedClaim::GivenUp => Err(Refusal::new(
                 keys::CHANGED,
-                format!("work #{dispatch_id} was given up since it failed: look at it again"),
+                "the work was given up since it failed: look at it again",
             )),
             svc::FailedClaim::OnCard => Err(Refusal::new(
                 keys::IN_OTHER_HANDS,
-                format!("work #{dispatch_id} is being seen to from its card already"),
+                "the work is being seen to from its card already",
             )),
             svc::FailedClaim::Taken => Err(Refusal::new(
                 keys::IN_OTHER_HANDS,
-                format!("work #{dispatch_id} was seen to from the activity already"),
+                "the work was seen to from the activity already",
             )),
         }
     }
@@ -220,7 +220,7 @@ impl PersonalAgentEngine {
             .ok_or_else(|| {
                 Refusal::new(
                     keys::CHANGED,
-                    format!("work #{} changed since it was shown: look at it again", d.id),
+                    "the work changed since it was shown: look at it again",
                 )
             })?;
         let mut data = card

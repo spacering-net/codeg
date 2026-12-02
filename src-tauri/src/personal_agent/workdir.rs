@@ -3957,9 +3957,9 @@ turn ends only the LAST thing you wrote stays as your reply.
   - Put what you should do afterwards in `on_done` (for example "remind the
     owner to release once the review passes"). It comes back with the event.
   - A dispatch is `d21` and a matter `i7`: they are for your tools, which
-    take the number. To the owner and
-    to other assistants, name the work by its board task number when it has
-    one (`board task #18`, given with it), else by its title.
+    take the number. To the owner and to other assistants, name the work by
+    its board task number when it has one (`board task #18`, given with
+    it), else by its title.
 - One PR line, one execution: more work on the same PR (review fixes, a
   failed check) goes to `dispatch_followup` on the dispatch that made it, not
   to a new dispatch. When work of yours is already running on the same branch

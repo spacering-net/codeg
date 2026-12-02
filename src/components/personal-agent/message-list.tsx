@@ -592,6 +592,17 @@ function PreviewDialog({
   )
 }
 
+/** A result's own words, written for its assistant ("Dispatch d31 … is
+ *  done", "Check of dispatch d31 …"), as the owner reads them: the work,
+ *  not its dispatch's number — the owner knows work by its board task or
+ *  its title. Only the head codeg writes; the title after it is left as
+ *  it was written. */
+export function withoutDispatchIds(text: string): string {
+  return text.replace(/^(Check of )?([Dd])ispatch [d#]\d+\b/, (_, of, d) =>
+    of ? `${of}work` : d === "D" ? "Work" : "work"
+  )
+}
+
 function PreviewBody({ rowId }: { rowId: number }) {
   const t = useTranslations("PersonalAgent.quote")
   const row = useQuotedRow(rowId)
@@ -621,7 +632,7 @@ function PreviewBody({ rowId }: { rowId: number }) {
                   >
                     {[
                       str(row.data, "title"),
-                      str(row.data, "excerpt") ?? row.body,
+                      str(row.data, "excerpt") ?? withoutDispatchIds(row.body),
                     ]
                       .filter(Boolean)
                       .join("\n\n")}

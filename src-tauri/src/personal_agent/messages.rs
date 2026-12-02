@@ -1932,7 +1932,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("no dispatch d{id} of this assistant"))?;
+            .ok_or_else(|| "that work is gone, or is not this assistant's".to_string())?;
         self.stop_dispatch_as(&d, by, expect).await
     }
 

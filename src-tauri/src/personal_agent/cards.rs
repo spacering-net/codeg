@@ -175,6 +175,37 @@ fn guide_pieces(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// How alike two pieces of the guide are, when one is the other reworded:
+/// one starts as the other does for most of its length (words added at its
+/// end), or most of the longer one's words are in the other (a change
+/// anywhere) — at least 60% either way. `None` when they are not.
+fn alike(a: &str, b: &str) -> Option<f64> {
+    let (a, b) = (a.trim(), b.trim());
+    let same_start = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    let shorter = a.chars().count().min(b.chars().count());
+    let by_start = if same_start >= 10 && shorter > 0 {
+        same_start as f64 / shorter as f64
+    } else {
+        0.0
+    };
+    let mut words: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for w in a.split_whitespace() {
+        *words.entry(w).or_default() += 1;
+    }
+    let mut shared = 0;
+    for w in b.split_whitespace() {
+        if let Some(n) = words.get_mut(w).filter(|n| **n > 0) {
+            *n -= 1;
+            shared += 1;
+        }
+    }
+    let longer = a.split_whitespace().count().max(b.split_whitespace().count());
+    let by_words = if longer > 0 { shared as f64 / longer as f64 } else { 0.0 };
+    let score = by_start.max(by_words);
+    (score >= 0.6).then_some(score)
+}
+
 /// What changed from the guide `old` the agent read to `new`: the pieces
 /// new or reworded, under their sections, then those gone. `None` when that
 /// says nothing or is too much to show — the agent then reads it whole.
@@ -187,26 +218,35 @@ pub fn guide_changes(old: &str, new: &str) -> Option<String> {
         new_pieces.iter().map(|(_, p)| p.as_str()).collect();
     let added: Vec<&(String, String)> =
         new_pieces.iter().filter(|(_, p)| !had.contains(p.as_str())).collect();
-    // A piece reworded shows as it reads now: its old wording, which
-    // starts as a new piece does for most of its length, is not listed as
-    // gone too.
-    let reworded = |old: &str| {
-        let old = old.trim();
-        added.iter().any(|(_, new)| {
-            let new = new.trim();
-            let shared = old
-                .chars()
-                .zip(new.chars())
-                .take_while(|(a, b)| a == b)
-                .count();
-            let shorter = old.chars().count().min(new.chars().count());
-            shared >= 10 && shared * 10 >= shorter * 6
-        })
-    };
-    let gone: Vec<&str> = old_pieces
+    // A piece reworded shows as it reads now, and its old wording is not
+    // listed as gone too: each new piece stands for at most one old one in
+    // its section, the most alike pair first; an old piece left unpaired is
+    // gone.
+    let was: Vec<&(String, String)> =
+        old_pieces.iter().filter(|(_, p)| !has.contains(p.as_str())).collect();
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (i, (ns, np)) in added.iter().enumerate() {
+        for (j, (os, op)) in was.iter().enumerate() {
+            if ns == os {
+                if let Some(score) = alike(op, np) {
+                    pairs.push((score, i, j));
+                }
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (mut new_used, mut old_used) = (vec![false; added.len()], vec![false; was.len()]);
+    for (_, i, j) in pairs {
+        if !new_used[i] && !old_used[j] {
+            new_used[i] = true;
+            old_used[j] = true;
+        }
+    }
+    let gone: Vec<&str> = was
         .iter()
-        .map(|(_, p)| p.as_str())
-        .filter(|p| !has.contains(p) && !reworded(p))
+        .zip(&old_used)
+        .filter(|(_, used)| !**used)
+        .map(|((_, p), _)| p.as_str())
         .collect();
     if added.is_empty() && gone.is_empty() {
         return None;
@@ -1031,6 +1071,26 @@ pub fn delivery_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reworded piece of the guide is shown once, wherever its words
+    /// changed; a look-alike that was removed is still listed as gone.
+    #[test]
+    fn a_reworded_guide_piece_shows_once_and_a_removed_one_stays_gone() {
+        // Reworded at its start or in its middle: shown once, as it reads now.
+        let old = "## Open matters\n\n- A message that carries `<codeg-answer matter=\"N\">` answers your question #N: when your turn ends and #N still waits on you, codeg closes #N for you.\n- Another one.\n";
+        let new = "## Open matters\n\n- A message that carries `<codeg-answer matter=\"iN\">` answers your question iN: when your turn ends and iN still waits on you, codeg closes iN for you.\n- Another one.\n";
+        let c = guide_changes(old, new).unwrap();
+        assert!(c.contains("question iN") && !c.contains("No longer") && !c.contains("#N"), "{c}");
+        // One new piece stands for one old one: a removed look-alike is
+        // still gone.
+        let old = "## Checks\n\n- When a test fails, rerun the job.\n- When a test passes, ship the job.\n";
+        let new = "## Checks\n\n- If a test fails, rerun the job.\n";
+        let c = guide_changes(old, new).unwrap();
+        assert_eq!(
+            c,
+            "## Checks\n- If a test fails, rerun the job.\n\nNo longer in it:\n- When a test passes, ship the job."
+        );
+    }
 
     /// A guide's change shows as the pieces new or reworded, under their
     /// sections, and those gone; the rest is not repeated.
