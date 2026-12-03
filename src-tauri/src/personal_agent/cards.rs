@@ -859,8 +859,10 @@ pub fn intro_card_due(words: Option<&str>, copied_from: Option<&str>) -> bool {
 }
 
 /// A note for a delivery that carries events an interrupted turn had already
-/// been handed: that turn may have acted on them.
-pub fn interrupted_note(dispatched: &[String]) -> String {
+/// been handed: that turn may have acted on them. With `gave_way`, every
+/// such turn stopped only so the owner's message could go first: nothing
+/// failed, and what it was doing is to be carried on, not let go.
+pub fn interrupted_note(dispatched: &[String], gave_way: bool) -> String {
     let list = if dispatched.is_empty() {
         "It dispatched nothing that codeg recorded.".to_string()
     } else {
@@ -873,6 +875,17 @@ pub fn interrupted_note(dispatched: &[String]) -> String {
                 .join("\n")
         )
     };
+    if gave_way {
+        return format!(
+            "<codeg-context kind=\"interrupted\">\n\
+Your previous turn stopped partway so the owner's message could go first; it did not fail. \
+It may have partly completed. {list}\n\
+What it was handling comes to you again in this turn: once you have answered the owner, carry \
+on with it from where it stopped, unless the owner's message changes that. Check `item_list` \
+before repeating anything.\n\
+</codeg-context>"
+        );
+    }
     format!(
         "<codeg-context kind=\"interrupted\">\n\
 Your previous turn was interrupted before it finished and may have partly completed. {list}\n\
@@ -1049,7 +1062,11 @@ pub fn delivery_text(
     let events_part = events.map(|e| {
         let e = e.trim().to_string();
         if owner_first && owner_part.is_some() {
-            format!("(These came in while your previous turn ran; it stopped so the owner's message could go first.)\n\n{e}")
+            format!(
+                "(Your previous turn was handling these when it stopped so the owner's message \
+could go first. Answer the owner, then carry on with these from where it stopped, unless the \
+owner's message changes that.)\n\n{e}"
+            )
         } else {
             e
         }
@@ -1413,6 +1430,11 @@ mod tests {
         let events = text.find("<codeg-events/>").unwrap();
         assert!(card < ask && ask < events, "{text}");
         assert!(text.contains("it stopped so the owner's message could go first"));
+        // What the stopped turn was handling, to carry on with — not news
+        // that merely arrived meanwhile.
+        assert!(text.contains("was handling these"), "{text}");
+        assert!(text.contains("carry on with these"), "{text}");
+        assert!(!text.contains("came in while"), "{text}");
         // Without a message there is nothing to put first: the events alone.
         let alone = delivery_text(&[], Some("<codeg-events/>"), &[], true);
         assert_eq!(alone, "<codeg-events/>");
