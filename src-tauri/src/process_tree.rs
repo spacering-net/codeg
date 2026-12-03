@@ -24,6 +24,38 @@
 //! itself never. Each process taken is held open until it has been ended, so
 //! its id cannot pass to another process in between.
 
+/// What [`hold`] returns: while it lives, the process stays known.
+#[must_use = "the process is held only while this lives"]
+pub struct Held {
+    #[cfg(windows)]
+    _process: Option<imp::Handle>,
+}
+
+/// Holds `process_id`'s process open, on Windows, for as long as the result
+/// lives, so a later [`blocking::kill_tree`] or [`tokio::kill_tree`] on it
+/// still finds what it started after it has exited and its `Child` has let
+/// go of it. Without a holder an exited target counts as gone, and what lists
+/// it as a parent is left alone (see `imp::kill_tree`). Tokio's `Child` lets
+/// go as soon as a `wait` sees the exit, which `wait_with_output` does while
+/// a descendant can still be holding the output pipes open.
+///
+/// Call it while the `Child` is not yet reaped, so the id is still that
+/// process's. On Unix this does nothing: there the crate's walk is used, and
+/// an orphan is re-parented away from the id anyway.
+pub fn hold(process_id: Option<u32>) -> Held {
+    #[cfg(windows)]
+    {
+        Held {
+            _process: process_id.and_then(imp::hold),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = process_id;
+        Held {}
+    }
+}
+
 /// Like `kill_tree::blocking`.
 pub mod blocking {
     use ::kill_tree::{Config, Outputs, Result};
@@ -206,7 +238,20 @@ mod imp {
     }
 
     /// A handle, closed when dropped.
-    struct Handle(HANDLE);
+    pub(super) struct Handle(HANDLE);
+
+    // SAFETY: a process handle is a kernel object reference, usable and
+    // closable from any thread.
+    unsafe impl Send for Handle {}
+
+    /// A handle that keeps `pid`'s process object, and so its id, alive.
+    /// `None` when it cannot be opened.
+    pub(super) fn hold(pid: u32) -> Option<Handle> {
+        // SAFETY: no pointers; the result is a handle this module owns, or
+        // null.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!handle.is_null()).then_some(Handle(handle))
+    }
 
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -333,7 +378,8 @@ mod imp {
         let root = match Process::open(target) {
             Ok(root) => root,
             // Gone. What lists it as a parent cannot be told apart from what a
-            // later holder of its id started, so it is all left alone.
+            // later holder of its id started, so it is all left alone. A
+            // caller that may kill after reaping keeps it with `hold`.
             Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
                 return Ok(if config.include_target {
                     vec![Output::MaybeAlreadyTerminated {
@@ -550,7 +596,51 @@ mod tests {
             })
             .collect();
         assert!(killed.contains(&ping), "{outputs:?}");
-        assert_eq!(killed.last(), Some(&target), "{outputs:?}");
+        // `cmd` may exit on its own once `ping` is ended, before its turn.
+        let last = outputs.last().map(|output| match output {
+            kill_tree::Output::Killed { process_id, .. }
+            | kill_tree::Output::MaybeAlreadyTerminated { process_id, .. } => *process_id,
+        });
+        assert_eq!(last, Some(target), "{outputs:?}");
         assert!(shell.wait().is_ok());
+    }
+
+    /// Windows: a target that has exited and been reaped, but is held, still
+    /// leads to what it left running.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_target_that_has_exited_still_leads_to_its_tree() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let mut shell = Command::new("cmd")
+            .args(["/d", "/c", "start", "/b", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start cmd");
+        let target = shell.id();
+        let held = super::hold(Some(target));
+        assert!(shell.wait().is_ok());
+        drop(shell);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let ping = loop {
+            let found = super::imp::listed_now()
+                .into_iter()
+                .find(|p| p.parent == target && p.name.eq_ignore_ascii_case("ping.exe"));
+            if let Some(ping) = found {
+                break ping.pid;
+            }
+            assert!(Instant::now() < deadline, "ping never started under cmd");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        let outputs = super::blocking::kill_tree(target).expect("end the tree");
+        drop(held);
+        let killed = outputs.iter().any(|output| {
+            matches!(output, kill_tree::Output::Killed { process_id, .. } if *process_id == ping)
+        });
+        assert!(killed, "{outputs:?}");
     }
 }
