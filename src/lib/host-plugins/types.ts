@@ -54,6 +54,7 @@ export const MAX_TIMELINE_TRANSFORM_REPLACEMENTS = 4
 export const MAX_TIMELINE_TRANSFORM_TOOL_NAMES = 16
 export const MAX_TIMELINE_TRANSFORM_TOOL_NAME_BYTES = 128
 export const MAX_TIMELINE_TRANSFORM_ITEM_BYTES = 64 * 1024
+export const MAX_PLUGIN_MODEL_TOOLS = 16
 
 export const WORKSPACE_ROW_BADGE_TONES = [
   "muted",
@@ -984,6 +985,12 @@ export interface PluginLifecycleHookContribution {
   method: string
 }
 
+export interface PluginModelToolContribution {
+  id: string
+  description: string
+  method: string
+}
+
 export type PluginSettingsPanelContribution = PluginHostSurfaceContribution
 
 export interface PluginManifest {
@@ -1021,6 +1028,7 @@ export interface PluginManifest {
     inputActivities?: InputActivityContribution[]
     timelineRenderers?: PluginTimelineRendererContribution[]
     timelineTransformers?: TimelineTransformer[]
+    modelTools?: PluginModelToolContribution[]
   }
 }
 

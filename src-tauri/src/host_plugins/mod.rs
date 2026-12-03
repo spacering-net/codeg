@@ -6,6 +6,7 @@ mod common;
 mod composer_pills;
 pub mod lifecycle;
 mod manifest;
+pub(crate) mod model_tools;
 mod new_workspace;
 mod runtime;
 mod schema;

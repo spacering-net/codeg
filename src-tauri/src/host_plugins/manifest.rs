@@ -10,6 +10,7 @@ use super::common::{
     PluginUiAction, UiActionTargets, MAX_CONTRIBUTIONS, MAX_MANIFEST_BYTES,
 };
 use super::composer_pills::{self, ComposerPill, InputActivity, SessionAction};
+use super::model_tools::{self, Declaration as ModelTool};
 use super::text::{LocalizedText, Translations};
 use super::{
     lifecycle, new_workspace, schema, settings, storage::safe_plugin_dir_name, theme, timeline,
@@ -65,6 +66,20 @@ impl ServerMethod {
 }
 
 impl ServerModule {
+    pub(super) fn method_input_schema(&self, method: &str) -> Option<&serde_json::Value> {
+        self.rpc
+            .get(method)
+            .map(schema::RpcDefinition::input_schema)
+            .or_else(|| {
+                self.methods.iter().find_map(|registered| match registered {
+                    ServerMethod::Typed(typed) if typed.method == method => {
+                        typed.input_schema.as_ref()
+                    }
+                    _ => None,
+                })
+            })
+    }
+
     pub fn has_method(&self, method: &str) -> bool {
         self.methods
             .iter()
@@ -139,6 +154,8 @@ struct Contributions {
     timeline_renderers: Vec<timeline::Renderer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     timeline_transformers: Vec<timeline_transform::Transformer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    model_tools: Vec<ModelTool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -631,6 +648,7 @@ impl Manifest {
         usage::validate_sources(usage_sources, self.server.as_ref())?;
         new_workspace::validate(new_workspace_items, self.server.as_ref())?;
         theme::validate(themes)?;
+        model_tools::validate(self.model_tools(), self.server.as_ref())?;
         let renderers = self.compile_timeline_renderers()?;
         timeline_transform::validate(self, &renderers)?;
         lifecycle::validate(lifecycle_hooks, self.server.as_ref())?;
@@ -682,11 +700,18 @@ impl Manifest {
             .map(|panel| panel.id.clone())
             .collect();
         writable_file_panels.sort();
+        let mut model_tools = self
+            .model_tools()
+            .iter()
+            .map(|tool| tool.id.clone())
+            .collect::<Vec<_>>();
+        model_tools.sort();
         PluginCapabilitySummary {
             risk_level: if has_server_runtime
                 || has_client_ui
                 || !lifecycle_hooks.is_empty()
                 || !writable_file_panels.is_empty()
+                || !model_tools.is_empty()
             {
                 PluginRiskLevel::Elevated
             } else {
@@ -697,6 +722,7 @@ impl Manifest {
             server_methods,
             lifecycle_hooks,
             writable_file_panels,
+            model_tools,
             ..Default::default()
         }
     }
@@ -729,6 +755,7 @@ impl Manifest {
             || self.contributes.input_activities != next.contributes.input_activities
             || self.contributes.timeline_renderers != next.contributes.timeline_renderers
             || self.contributes.timeline_transformers != next.contributes.timeline_transformers
+            || self.contributes.model_tools != next.contributes.model_tools
     }
 
     pub(super) fn compile_timeline_renderers(&self) -> Result<timeline::Renderers, String> {
@@ -737,6 +764,10 @@ impl Manifest {
 
     pub(super) fn timeline_transformers(&self) -> &[timeline_transform::Transformer] {
         &self.contributes.timeline_transformers
+    }
+
+    pub(super) fn model_tools(&self) -> &[ModelTool] {
+        &self.contributes.model_tools
     }
 
     pub(super) fn lifecycle_hooks(&self) -> &[lifecycle::Registration] {

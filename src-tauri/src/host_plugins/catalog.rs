@@ -712,6 +712,13 @@ impl HostPlugins {
         Ok(output.value)
     }
 
+    pub(super) fn inspect_catalog<T>(
+        &self,
+        read: impl FnOnce(&Catalog) -> Result<T, AppCommandError>,
+    ) -> Result<T, AppCommandError> {
+        self.with_state(Access::Read, |state| read(&state.snapshot.catalog))
+    }
+
     pub(super) async fn select_plugin<T: Send + 'static>(
         self: &Arc<Self>,
         id: String,
@@ -1106,7 +1113,7 @@ impl HostPlugins {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     action: impl FnOnce() -> Result<T, AppCommandError> + Send + 'static,
 ) -> Result<T, AppCommandError> {
     tokio::task::spawn_blocking(action).await.map_err(|_| {
@@ -1128,7 +1135,7 @@ fn enabled_plugin<'a>(catalog: &'a Catalog, id: &str) -> Result<&'a PluginRecord
         .ok_or_else(plugin_not_found)
 }
 
-fn invocation_plugin<'a>(
+pub(super) fn invocation_plugin<'a>(
     catalog: &'a Catalog,
     invocation: &Invocation,
 ) -> Result<&'a PluginRecord, AppCommandError> {
