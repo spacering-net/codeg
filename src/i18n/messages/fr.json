@@ -128,7 +128,12 @@
     "providerEnvKeys": "Variables d’environnement",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "Services fournis",
-    "capabilityServicesRequired": "Services requis"
+    "capabilityServicesRequired": "Services requis",
+    "clientEntry": "Entrée du client · {entry}",
+    "serverTrustWarning": "Une fois activé, ce module peut exécuter du JavaScript sur l’hôte connecté. Installez uniquement des modules de confiance.",
+    "updatedServerDisabled": "{name} a été mis à jour vers la version {version} et désactivé. Réactivez-le si vous faites confiance à cette version.",
+    "pluginSurfaces": "Actions des extensions",
+    "morePluginSurfaces": "Autres actions des extensions"
   },
   "AppearanceSettings": {
     "sectionTitle": "Apparence du thème",

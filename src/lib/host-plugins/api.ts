@@ -13,6 +13,7 @@ import type {
   PluginIndex,
   PluginInstallPreview,
   PluginMutation,
+  PluginSettingsSnapshot,
   PluginUpdateResult,
 } from "./types"
 
@@ -101,7 +102,7 @@ export async function updateHostPlugin(
     "host_plugins_update",
     { pluginId }
   )
-  if (result?.updated) {
+  if (result?.updated || result?.disabledForUpdate) {
     invalidateHostPluginsCache(target.transport, target.generation)
   }
   return result
@@ -113,6 +114,55 @@ export async function fetchHostPluginIndex(
 ): Promise<PluginIndex> {
   const target = resolveBoundHost(host)
   return target.transport.call<PluginIndex>("host_plugins_fetch_index", { url })
+}
+
+export interface CallHostPluginOptions {
+  host?: BoundHostTarget
+  conversationId?: number | null
+}
+
+export async function callHostPlugin<T = unknown>(
+  pluginId: string,
+  method: string,
+  input: unknown,
+  options?: CallHostPluginOptions
+): Promise<T> {
+  const target = resolveBoundHost(options?.host)
+  const args: Record<string, unknown> = { pluginId, method, input }
+  if (options?.conversationId != null) {
+    args.conversationId = options.conversationId
+  }
+  return target.transport.call<T>("host_plugins_call", args)
+}
+
+export async function readHostPluginSettings(
+  pluginId: string,
+  host?: BoundHostTarget
+): Promise<PluginSettingsSnapshot> {
+  const target = resolveBoundHost(host)
+  return target.transport.call<PluginSettingsSnapshot>(
+    "host_plugins_settings",
+    {
+      pluginId,
+      request: { type: "read" },
+    }
+  )
+}
+
+export async function saveHostPluginSettings(
+  pluginId: string,
+  revision: number,
+  value: unknown,
+  host?: BoundHostTarget
+): Promise<PluginSettingsSnapshot> {
+  const target = resolveBoundHost(host)
+  return target.transport.call<PluginSettingsSnapshot>(
+    "host_plugins_settings",
+    {
+      pluginId,
+      request: { type: "save", revision, value },
+    }
+  )
 }
 
 export function useHostPluginActions() {
@@ -165,6 +215,42 @@ export function useHostPluginActions() {
     [requireHost]
   )
 
+  const call = useCallback(
+    <T = unknown>(
+      pluginId: string,
+      method: string,
+      input: unknown,
+      options?: CallHostPluginOptions
+    ) =>
+      callHostPlugin<T>(pluginId, method, input, {
+        ...options,
+        host: options?.host ?? requireHost(),
+      }),
+    [requireHost]
+  )
+
+  const readSettings = useCallback(
+    (pluginId: string, target?: BoundHostTarget) =>
+      readHostPluginSettings(pluginId, target ?? requireHost()),
+    [requireHost]
+  )
+
+  const saveSettings = useCallback(
+    (
+      pluginId: string,
+      revision: number,
+      value: unknown,
+      target?: BoundHostTarget
+    ) =>
+      saveHostPluginSettings(
+        pluginId,
+        revision,
+        value,
+        target ?? requireHost()
+      ),
+    [requireHost]
+  )
+
   return useMemo(
     () => ({
       host,
@@ -173,7 +259,20 @@ export function useHostPluginActions() {
       confirmInstall,
       update,
       fetchIndex,
+      call,
+      readSettings,
+      saveSettings,
     }),
-    [host, apply, previewInstall, confirmInstall, update, fetchIndex]
+    [
+      host,
+      apply,
+      previewInstall,
+      confirmInstall,
+      update,
+      fetchIndex,
+      call,
+      readSettings,
+      saveSettings,
+    ]
   )
 }

@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use url::Url;
 
+use super::bundle::{PluginBundle, MAX_CLIENT_HTML_BYTES};
 use super::common::{invalid, valid_id, valid_label, MAX_MANIFEST_BYTES};
+use super::manifest::Manifest;
+use super::runtime::MAX_MODULE_BYTES;
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::harness::mcp::remote::{is_public_https, is_public_v4, is_public_v6};
 
@@ -217,7 +220,7 @@ pub enum InstalledSource {
 }
 
 impl InstalledSource {
-    pub(super) async fn refresh(mut self) -> Result<(String, Self), AppCommandError> {
+    pub(super) async fn refresh(mut self) -> Result<(PluginBundle, Self), AppCommandError> {
         let manifest = match &mut self {
             Self::Directory { path } => load_directory(directory_path(path)?).await?,
             Self::GitHub {
@@ -273,7 +276,7 @@ enum Source<'a> {
 pub(super) async fn resolve(
     input: &str,
     registry: Registry,
-) -> Result<(String, InstalledSource), AppCommandError> {
+) -> Result<(PluginBundle, InstalledSource), AppCommandError> {
     let source = match parse(input)? {
         Source::Directory(path) => InstalledSource::Directory {
             path: path.to_string_lossy().into_owned(),
@@ -415,29 +418,48 @@ fn valid_part(part: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-+".contains(&byte))
 }
 
-async fn load_directory(path: PathBuf) -> Result<String, AppCommandError> {
+async fn load_directory(path: PathBuf) -> Result<PluginBundle, AppCommandError> {
     tokio::task::spawn_blocking(move || read_directory(&path))
         .await
         .map_err(|_| invalid("Could not read the plugin directory"))?
 }
 
-fn read_directory(path: &Path) -> Result<String, AppCommandError> {
-    let directory = path
+fn read_directory(path: &Path) -> Result<PluginBundle, AppCommandError> {
+    let path = path
         .canonicalize()
         .map_err(|_| invalid("Could not resolve the plugin directory"))?;
-    let file = open_manifest(&directory.join(FILE_NAME))
-        .map_err(|_| invalid("Could not open codeg-plugin.json as a regular file"))?;
-    let file_type = file
-        .metadata()
-        .map_err(|_| invalid("Could not inspect codeg-plugin.json"))?
-        .file_type();
-    if !file_type.is_file() || file_type.is_symlink() {
-        return Err(invalid("codeg-plugin.json must be a regular file"));
-    }
-    read_manifest(file)
+    let manifest = Manifest::parse(&read_directory_file(&path, FILE_NAME, MAX_MANIFEST_BYTES)?)?;
+    let code = manifest
+        .server
+        .as_ref()
+        .map(|module| read_directory_file(&path, &module.entry, MAX_MODULE_BYTES))
+        .transpose()?;
+    let html = manifest
+        .client
+        .as_ref()
+        .map(|module| read_directory_file(&path, &module.entry, MAX_CLIENT_HTML_BYTES))
+        .transpose()?;
+    PluginBundle::prepare(manifest, code, html)
 }
 
-fn open_manifest(path: &Path) -> io::Result<File> {
+pub(super) fn read_directory_file(
+    path: &Path,
+    name: &str,
+    limit: usize,
+) -> Result<String, AppCommandError> {
+    let file = open_source_file(&path.join(name))
+        .map_err(|_| invalid(format!("Could not open {name} as a regular file")))?;
+    let file_type = file
+        .metadata()
+        .map_err(|_| invalid(format!("Could not inspect {name}")))?
+        .file_type();
+    if !file_type.is_file() || file_type.is_symlink() {
+        return Err(invalid(format!("{name} must be a regular file")));
+    }
+    read_text(file, name, limit)
+}
+
+fn open_source_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -455,14 +477,14 @@ fn open_manifest(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn read_manifest(reader: impl Read) -> Result<String, AppCommandError> {
+fn read_text(reader: impl Read, name: &str, limit: usize) -> Result<String, AppCommandError> {
     let mut text = String::new();
     reader
-        .take(MAX_MANIFEST_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_string(&mut text)
-        .map_err(|_| invalid("Could not read codeg-plugin.json as UTF-8"))?;
-    if text.len() > MAX_MANIFEST_BYTES {
-        return Err(invalid("Plugin manifest exceeds 64 KiB"));
+        .map_err(|_| invalid(format!("Could not read {name} as UTF-8")))?;
+    if text.len() > limit {
+        return Err(invalid(format!("{name} exceeds its size limit")));
     }
     Ok(text)
 }
@@ -571,7 +593,7 @@ async fn read_github(
     repository: &str,
     reference: &str,
     directory: &str,
-) -> Result<(String, String), AppCommandError> {
+) -> Result<(PluginBundle, String), AppCommandError> {
     #[derive(Deserialize)]
     struct Commit {
         sha: String,
@@ -592,7 +614,35 @@ async fn read_github(
     segments.push(FILE_NAME);
     let url = endpoint("https://raw.githubusercontent.com", &segments);
     let bytes = download(client, url, MAX_MANIFEST_BYTES).await?;
-    Ok((read_manifest(bytes.as_slice())?, sha))
+    let manifest = Manifest::parse(&read_text(bytes.as_slice(), FILE_NAME, MAX_MANIFEST_BYTES)?)?;
+    segments.pop();
+    let code = if let Some(server) = &manifest.server {
+        Some(github_file(client, &segments, &server.entry, MAX_MODULE_BYTES).await?)
+    } else {
+        None
+    };
+    let html = if let Some(module) = &manifest.client {
+        Some(github_file(client, &segments, &module.entry, MAX_CLIENT_HTML_BYTES).await?)
+    } else {
+        None
+    };
+    let bundle = tokio::task::spawn_blocking(move || PluginBundle::prepare(manifest, code, html))
+        .await
+        .map_err(|_| invalid("Could not prepare the plugin bundle"))??;
+    Ok((bundle, sha))
+}
+
+async fn github_file(
+    client: &reqwest::Client,
+    root: &[&str],
+    name: &str,
+    limit: usize,
+) -> Result<String, AppCommandError> {
+    let mut segments = root.to_vec();
+    segments.push(name);
+    let url = endpoint("https://raw.githubusercontent.com", &segments);
+    let bytes = download(client, url, limit).await?;
+    read_text(bytes.as_slice(), name, limit)
 }
 
 async fn read_npm(
@@ -600,7 +650,7 @@ async fn read_npm(
     registry: Registry,
     package: &str,
     selector: &str,
-) -> Result<(String, String), AppCommandError> {
+) -> Result<(PluginBundle, String), AppCommandError> {
     #[derive(Deserialize)]
     struct Package {
         name: String,
@@ -643,39 +693,51 @@ async fn read_npm(
         .filter(|hash| hash.len() == 64)
         .ok_or_else(|| invalid("Registry package is missing valid SHA-512 integrity"))?;
     let bytes = download(client, tarball, MAX_ARCHIVE_BYTES).await?;
-    let manifest = tokio::task::spawn_blocking(move || verified_manifest(&bytes, &expected))
+    let bundle = tokio::task::spawn_blocking(move || verified_bundle(&bytes, &expected))
         .await
         .map_err(|_| invalid("Could not read the plugin archive"))??;
-    Ok((manifest, package_info.version))
+    Ok((bundle, package_info.version))
 }
 
-fn verified_manifest(bytes: &[u8], expected: &[u8]) -> Result<String, AppCommandError> {
+fn verified_bundle(bytes: &[u8], expected: &[u8]) -> Result<PluginBundle, AppCommandError> {
     if &Sha512::digest(bytes)[..] != expected {
         return Err(invalid(
             "Downloaded plugin package failed its integrity check",
         ));
     }
-    manifest_from_archive(bytes)
+    let manifest = Manifest::parse(&archive_file(bytes, FILE_NAME, MAX_MANIFEST_BYTES)?)?;
+    let code = manifest
+        .server
+        .as_ref()
+        .map(|server| archive_file(bytes, &server.entry, MAX_MODULE_BYTES))
+        .transpose()?;
+    let html = manifest
+        .client
+        .as_ref()
+        .map(|client| archive_file(bytes, &client.entry, MAX_CLIENT_HTML_BYTES))
+        .transpose()?;
+    PluginBundle::prepare(manifest, code, html)
 }
 
-fn manifest_from_archive(bytes: &[u8]) -> Result<String, AppCommandError> {
+fn archive_file(bytes: &[u8], name: &str, limit: usize) -> Result<String, AppCommandError> {
     let mut archive =
         tar::Archive::new(GzDecoder::new(Cursor::new(bytes)).take(MAX_UNPACKED_BYTES));
     let malformed = |_| invalid("Could not read the plugin archive");
-    let mut manifest = None;
+    let path = format!("package/{name}");
+    let mut contents = None;
     for entry in archive.entries().map_err(malformed)? {
         let entry = entry.map_err(malformed)?;
-        if entry.path_bytes().as_ref() != b"package/codeg-plugin.json" {
+        if entry.path_bytes().as_ref() != path.as_bytes() {
             continue;
         }
-        if manifest.is_some() || !entry.header().entry_type().is_file() {
-            return Err(invalid(
-                "Plugin package must contain one regular codeg-plugin.json",
-            ));
+        if contents.is_some() || !entry.header().entry_type().is_file() {
+            return Err(invalid(format!(
+                "Plugin package must contain one regular {name}"
+            )));
         }
-        manifest = Some(read_manifest(entry)?);
+        contents = Some(read_text(entry, name, limit)?);
     }
-    manifest.ok_or_else(|| invalid("Plugin package does not contain codeg-plugin.json"))
+    contents.ok_or_else(|| invalid(format!("Plugin package does not contain {name}")))
 }
 
 fn network(message: impl Into<String>) -> AppCommandError {
@@ -839,7 +901,10 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let manifest = plugin.path().join(FILE_NAME);
         std::fs::write(&manifest, SAMPLE).unwrap();
-        assert_eq!(read_directory(plugin.path()).unwrap(), SAMPLE);
+        assert_eq!(
+            read_directory(plugin.path()).unwrap().manifest,
+            Manifest::parse(SAMPLE).unwrap()
+        );
         std::fs::remove_file(&manifest).unwrap();
 
         let external = other.path().join(FILE_NAME);
@@ -873,16 +938,29 @@ mod tests {
         let path = "package/codeg-plugin.json";
         let package = archive(&[path, "package/index.js"], SAMPLE);
         assert_eq!(
-            verified_manifest(&package, &Sha512::digest(&package)).unwrap(),
-            SAMPLE
+            verified_bundle(&package, &Sha512::digest(&package))
+                .unwrap()
+                .manifest,
+            Manifest::parse(SAMPLE).unwrap()
         );
-        assert!(verified_manifest(&package, &[0; 64]).is_err());
-        assert!(manifest_from_archive(&archive(&[path, path], SAMPLE)).is_err());
-        assert!(
-            manifest_from_archive(&archive(&["package/sub/codeg-plugin.json"], SAMPLE)).is_err()
-        );
-        assert!(
-            manifest_from_archive(&archive(&[path], &"x".repeat(MAX_MANIFEST_BYTES + 1))).is_err()
-        );
+        assert!(verified_bundle(&package, &[0; 64]).is_err());
+        assert!(archive_file(
+            &archive(&[path, path], SAMPLE),
+            FILE_NAME,
+            MAX_MANIFEST_BYTES
+        )
+        .is_err());
+        assert!(archive_file(
+            &archive(&["package/sub/codeg-plugin.json"], SAMPLE),
+            FILE_NAME,
+            MAX_MANIFEST_BYTES
+        )
+        .is_err());
+        assert!(archive_file(
+            &archive(&[path], &"x".repeat(MAX_MANIFEST_BYTES + 1)),
+            FILE_NAME,
+            MAX_MANIFEST_BYTES
+        )
+        .is_err());
     }
 }

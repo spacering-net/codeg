@@ -128,7 +128,12 @@
     "providerEnvKeys": "환경 변수 키",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "제공 서비스",
-    "capabilityServicesRequired": "필요 서비스"
+    "capabilityServicesRequired": "필요 서비스",
+    "clientEntry": "클라이언트 진입점 · {entry}",
+    "serverTrustWarning": "활성화하면 이 플러그인은 연결된 호스트에서 JavaScript를 실행할 수 있습니다. 신뢰하는 모듈만 설치하세요.",
+    "updatedServerDisabled": "{name}을(를) {version}(으)로 업데이트하고 비활성화했습니다. 새 버전을 신뢰하면 다시 활성화하세요.",
+    "pluginSurfaces": "플러그인 작업",
+    "morePluginSurfaces": "더 많은 플러그인 작업"
   },
   "AppearanceSettings": {
     "sectionTitle": "테마 모양",

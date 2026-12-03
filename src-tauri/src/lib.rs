@@ -840,7 +840,7 @@ mod tauri_app {
                     let emitter = web::event_bridge::EventEmitter::from_app(app.handle());
                     app.manage(plugins.clone());
                     tauri::async_runtime::spawn(async move {
-                        plugins.observe_turns(events, connections, emitter).await;
+                        plugins.observe_sessions(events, connections, emitter).await;
                     });
                 }
                 let derived_data_dir = paths::desktop_data_dir(
@@ -2439,6 +2439,9 @@ mod tauri_app {
                 quick_messages_commands::quick_messages_delete,
                 quick_messages_commands::quick_messages_reorder,
                 crate::commands::host_plugins::host_plugins_list,
+                crate::commands::host_plugins::host_plugins_call,
+                crate::commands::host_plugins::host_plugins_client_html,
+                crate::commands::host_plugins::host_plugins_settings,
                 crate::commands::host_plugins::host_plugins_apply,
                 crate::commands::host_plugins::host_plugins_activity,
                 crate::commands::host_plugins::host_plugins_preview_install,

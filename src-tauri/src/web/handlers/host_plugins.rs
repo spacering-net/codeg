@@ -8,7 +8,8 @@ use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::host_plugins::source::Registry;
 use crate::host_plugins::{
-    ExpectedPlugin, InstallPreview, InstalledPlugin, Mutation, PluginUpdate, TurnActivity,
+    ExpectedPlugin, InstallPreview, InstalledPlugin, Mutation, PluginSettings, PluginUpdate,
+    SettingsRequest, TurnActivity,
 };
 
 #[derive(Deserialize)]
@@ -57,6 +58,7 @@ pub async fn apply(
     Json(params): Json<ApplyParams>,
 ) -> Result<Json<Vec<InstalledPlugin>>, AppCommandError> {
     crate::commands::host_plugins::apply_core(&state.host_plugins, &state.emitter, params.mutation)
+        .await
         .map(Json)
 }
 
@@ -115,4 +117,97 @@ pub async fn confirm_install(
         params.ticket,
     )
     .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallParams {
+    plugin_id: String,
+    method: String,
+    input: serde_json::Value,
+    #[serde(default)]
+    conversation_id: Option<i32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientHtmlParams {
+    plugin_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsParams {
+    plugin_id: String,
+    request: SettingsRequest,
+}
+
+pub async fn call(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<CallParams>,
+) -> Result<Json<serde_json::Value>, AppCommandError> {
+    crate::commands::host_plugins::call_core(
+        &state.host_plugins,
+        params.plugin_id,
+        params.method,
+        params.input,
+        params.conversation_id,
+    )
+    .await
+    .map(Json)
+}
+
+pub async fn client_html(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ClientHtmlParams>,
+) -> Result<Json<Arc<str>>, AppCommandError> {
+    crate::commands::host_plugins::client_html_core(&state.host_plugins, params.plugin_id)
+        .await
+        .map(Json)
+}
+
+pub async fn settings(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SettingsParams>,
+) -> Result<Json<PluginSettings>, AppCommandError> {
+    crate::commands::host_plugins::settings_core(
+        &state.host_plugins,
+        &state.emitter,
+        params.plugin_id,
+        params.request,
+    )
+    .await
+    .map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn call_wire_accepts_optional_conversation_id_and_settings_use_numeric_revisions() {
+        let mut payload = json!({"pluginId":"test.plugin","method":"echo","input":null});
+        let request: CallParams = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(request.conversation_id, None);
+        payload["conversationId"] = json!(42);
+        let request: CallParams = serde_json::from_value(payload).unwrap();
+        assert_eq!(request.conversation_id, Some(42));
+        let request: SettingsParams = serde_json::from_value(json!({
+            "pluginId":"test.plugin","request":{"type":"save","revision":1,"value":{}}
+        }))
+        .unwrap();
+        assert!(matches!(
+            request.request,
+            SettingsRequest::Save { revision: 1, .. }
+        ));
+        let settings = PluginSettings {
+            revision: 2,
+            value: json!({}),
+        };
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            json!({"revision":2,"value":{}})
+        );
+    }
 }

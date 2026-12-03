@@ -12,18 +12,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import type { Transport } from "@/lib/transport"
 
-interface MockTransport extends Transport {
+interface MockTransport extends Omit<Transport, "call" | "subscribe"> {
   id: string
-  call: ReturnType<typeof vi.fn>
-  subscribe: ReturnType<typeof vi.fn>
+  call: Transport["call"] & ReturnType<typeof vi.fn>
+  subscribe: Transport["subscribe"] & ReturnType<typeof vi.fn>
 }
 
 function createMockTransport(id: string): MockTransport {
   return {
     id,
     isDesktop: () => false,
-    call: vi.fn(),
-    subscribe: vi.fn(async () => () => {}),
+    call: vi.fn() as MockTransport["call"],
+    subscribe: vi.fn(async () => () => {}) as MockTransport["subscribe"],
   }
 }
 
@@ -292,6 +292,83 @@ describe("HostPluginSettings", () => {
     expect(screen.getByText(/ACP providers: Acme CLI/)).toBeVisible()
     expect(screen.getByText(/session\.beforeTurn · Blocking/)).toBeVisible()
     expect(screen.getByText(/Model tools: run_linter/)).toBeVisible()
+  })
+
+  it("shows updatedServerDisabled notice when an update disables a plugin and closes settingsPanel on host switch", async () => {
+    const user = userEvent.setup()
+    const transportA = createMockTransport("A")
+    const transportB = createMockTransport("B")
+    const installed: InstalledPlugin[] = [
+      {
+        enabled: true,
+        source: { type: "directory", path: "/plugins/inspector" },
+        manifest: {
+          apiVersion: 2,
+          id: "codeg.workspace-inspector",
+          name: "Workspace Inspector",
+          version: "1.0.0",
+          server: { entry: "inspector.mjs", methods: ["describe"] },
+          client: { entry: "inspector.html" },
+          contributes: {
+            workspacePanels: [],
+            commands: [],
+            hooks: [],
+            settingsPanel: {
+              id: "about",
+              title: "About Workspace Inspector",
+            },
+          },
+        },
+      },
+    ]
+
+    transportA.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "host_plugins_list") return installed
+      if (cmd === "host_plugins_client_html") return "<p>settings-ui</p>"
+      if (cmd === "host_plugins_update") {
+        return { updated: true, version: "1.1.0", disabledForUpdate: true }
+      }
+      return []
+    })
+    transportB.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "host_plugins_list") return []
+      return []
+    })
+    transportHarness.current = transportA
+
+    renderWithIntl(<HostPluginSettings />)
+    const settingsBtn = await screen.findByRole("button", {
+      name: "About Workspace Inspector",
+    })
+    await user.click(settingsBtn)
+    const dialog = await screen.findByRole("dialog")
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTitle("About Workspace Inspector")
+      ).toBeVisible()
+    })
+
+    // Switching hosts must close the plugin settings dialog immediately.
+    act(() => {
+      transportHarness.switchTransport(transportB, 14)
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+
+    // Switch back to Host A and trigger update -> displays disabledForUpdate notice.
+    act(() => {
+      transportHarness.switchTransport(transportA, null)
+    })
+    const updateBtn = await screen.findByRole("button", {
+      name: "Update Workspace Inspector",
+    })
+    await user.click(updateBtn)
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Workspace Inspector was updated to 1.1.0 and disabled."
+      )
+    })
   })
 })
 

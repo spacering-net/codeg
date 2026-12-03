@@ -7,11 +7,13 @@ import {
   Globe2,
   Plus,
   RefreshCw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   Trash2,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { HostPluginSurface } from "@/components/host-plugin-surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -220,6 +222,15 @@ export function HostPluginSettings() {
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                {enabled && manifest.contributes.settingsPanel && (
+                  <PluginSettingsPanel
+                    pluginId={manifest.id}
+                    title={manifest.contributes.settingsPanel.title}
+                    panelId={manifest.contributes.settingsPanel.id}
+                    transport={transport}
+                    hostGeneration={hostGeneration}
+                  />
+                )}
                 {source && (
                   <Button
                     size="icon-sm"
@@ -231,19 +242,22 @@ export function HostPluginSettings() {
                     onClick={() => {
                       const boundTarget = actions.host
                       void runBound(boundTarget, async (target, opId) => {
-                        const { updated, version } = await actions.update(
-                          manifest.id,
-                          target
-                        )
+                        const { updated, version, disabledForUpdate } =
+                          await actions.update(manifest.id, target)
                         if (
                           activeOpRef.current === opId &&
                           isBoundHostCurrent(target)
                         ) {
                           setNotice(
-                            t(updated ? "updated" : "upToDate", {
-                              name: manifest.name,
-                              version,
-                            })
+                            disabledForUpdate
+                              ? t("updatedServerDisabled", {
+                                  name: manifest.name,
+                                  version,
+                                })
+                              : t(updated ? "updated" : "upToDate", {
+                                  name: manifest.name,
+                                  version,
+                                })
                           )
                         }
                       })
@@ -286,6 +300,54 @@ export function HostPluginSettings() {
         </ul>
       )}
     </div>
+  )
+}
+
+function PluginSettingsPanel({
+  pluginId,
+  title,
+  panelId,
+  transport,
+  hostGeneration,
+}: {
+  pluginId: string
+  title: string
+  panelId: string
+  transport: Transport | null
+  hostGeneration: number
+}) {
+  const [open, setOpen] = useState(false)
+  const prevHostRef = useRef<{
+    transport: Transport | null
+    generation: number
+  }>({ transport, generation: hostGeneration })
+
+  useEffect(() => {
+    const prev = prevHostRef.current
+    if (prev.transport !== transport || prev.generation !== hostGeneration) {
+      prevHostRef.current = { transport, generation: hostGeneration }
+      setOpen(false)
+    }
+  }, [transport, hostGeneration])
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button size="icon-sm" variant="ghost" title={title} aria-label={title}>
+          <Settings2 />
+        </Button>
+      </DialogTrigger>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <HostPluginSurface
+          pluginId={pluginId}
+          title={title}
+          context={{ type: "settingsPanel", id: panelId }}
+        />
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -1140,7 +1202,19 @@ export function InstallReview({
           }
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>{t("trustWarning")}</span>
+          <div className="grid min-w-0 gap-1">
+            <p>{t(manifest.server ? "serverTrustWarning" : "trustWarning")}</p>
+            {manifest.client && (
+              <p className="break-all">
+                {t("clientEntry", { entry: manifest.client.entry })}
+              </p>
+            )}
+            {manifest.server && (
+              <p className="break-all">
+                {manifest.server.entry} · {manifest.server.methods.join(", ")}
+              </p>
+            )}
+          </div>
         </div>
       </div>
 

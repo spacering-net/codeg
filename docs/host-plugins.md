@@ -30,6 +30,171 @@ See the [turn activity manifest](../examples/plugins/turn-activity/codeg-plugin.
 for a complete example. Import it in **Settings → Plugins**, then enable it.
 Open a workspace in Codeg to use the panel and command.
 
+## Version 2 server modules
+
+Install the [Workspace Summary example](../examples/plugins/workspace-summary)
+using its directory on the connected host. Enable it, then run **Show Workspace
+Summary** from workspace quick actions. Its panel displays text returned by the
+plugin's JavaScript module.
+
+Set `apiVersion` to `2` and declare `server.entry` and `server.methods` in
+`codeg-plugin.json`. Bundle dependencies into one UTF-8 `.mjs` file of up to
+256 KiB next to the manifest. The entry name uses lowercase letters, digits,
+dashes and dots, starting with a letter. Export `handle(method, input)` and
+return a JSON value or a promise that resolves to a JSON value. Codeg calls
+only declared methods of enabled plugins. A `serverText` workspace panel
+passes `{ folderId }` to its registered method and displays the returned
+string as plain text.
+
+Declare `server.rpc` to give public methods an input and output contract. Its
+keys name methods from `server.methods`. Each value has `input` and `output`
+JSON Schemas. Codeg validates the request before running the handler and
+validates the handler result before returning it. References to definitions in
+the same schema are supported. Methods without a schema continue to accept and
+return JSON. The Workspace Summary example requires an integer `folderId` and
+returns a string.
+
+Each call runs in a fresh QuickJS context on the connected host. The context
+provides ECMAScript built-ins. Files, processes, network requests, external
+imports and Codeg credentials are unavailable. Calls have a 500 ms execution
+budget, a 16 MiB engine memory limit and a 64 KiB limit per JSON message.
+The host serves up to four concurrent module calls. Choose trusted sources
+when installing modules.
+
+Source review captures the module alongside its validated manifest. Confirming
+installs that same snapshot, and editing the source directory afterwards has
+no effect until an update. An update that changes the server entry, declared
+methods or module contents disables a running plugin. Review the new version
+before enabling it again.
+
+## Client modules
+
+The [Workspace Inspector example](../examples/plugins/workspace-inspector)
+provides its own workspace and plugin settings panels. Install the example
+directory on the connected host and enable it. Use **Show Workspace Inspector**
+in workspace quick actions or open **About Workspace Inspector** on its row in
+**Settings → Plugins**.
+
+For a version 2 client contribution, set `client.entry` to a self-contained
+HTML file next to `codeg-plugin.json`. Use a lowercase `.html` filename and keep
+the file under 256 KiB. Set a workspace panel's `view` to `client`, or declare
+`contributes.settingsPanel` with an ID and title. Both surfaces can use the
+same client entry. The installation preview identifies the client file and
+captures it in the reviewed snapshot. Changing the client file or its entry
+on update requires re-enabling the plugin.
+
+The client runs in a sandboxed frame (`sandbox="allow-scripts"`) with an opaque
+origin. Inline scripts, inline styles, data/blob images, and `data:` fonts are
+available. The frame's content security policy blocks external resource loads,
+and Codeg injects the CSP and bridge script into the document's `<head>` without
+duplicating the document shell.
+
+- `window.codeg.ready` resolves with `type`, the contribution `id`, the app
+  `locale` and, for a workspace panel, `folderId`.
+- `window.codeg.context` exposes the latest context snapshot, and
+  `window.codeg.onContextUpdate(handler)` receives incremental host context
+  updates over the live `MessagePort` without remounting the iframe.
+- `window.codeg.call(method, input)` calls a declared server method on the same
+  plugin and connected host (automatically passing `conversationId` when opened
+  from a saved conversation surface). `input` and the result use JSON.
+- The bridge observes document height changes and requests controlled frame
+  resizing (clamped to `[48, 480]` px by default). Codeg disconnects the
+  message port when the contribution closes, switches hosts, or is disabled.
+
+Declare `contributes.clientSurfaces` to add entries to the session header or
+composer. Each entry has a unique `id`, a `title`, and `slot` set to
+`sessionHeader` or `composer`. When a user opens the contribution,
+`window.codeg.ready` resolves with `type: "clientSurface"`, the selected `slot`,
+`folderId` if the session belongs to a workspace, and `conversationId` once
+the conversation has been saved. The Workspace Inspector example declares one
+entry in each slot.
+
+## Persist plugin settings
+
+Declare `settings` with a positive integer `version`, a JSON Schema whose root
+has `type: "object"`, and a `defaults` object that satisfies that schema. Codeg
+keeps one value per installed plugin on the connected host. Values may contain
+up to 16 KiB of JSON. Schema references resolve within the supplied schema.
+
+`await window.codeg.settings.read()` gives `{ version, revision, value }`.
+Save an edited copy with `await window.codeg.settings.save(revision, value)`.
+If another client saved first, read the latest revision and apply the edit to
+that value. Saving settings emits a `host-plugins://settings-changed` event
+(`{ pluginId, revision }`) so subscribed clients can react immediately. Server
+methods get the active settings as the third argument to
+`handle(method, input, settings)`.
+
+Increase `settings.version` when changing the shape. When the stored value
+satisfies the new schema, Codeg can keep it directly. To transform an older
+value, declare `settings.migrate: true` and handle `settings.migrate` in the
+server entry. The method receives `{ fromVersion, toVersion, value }`. Return
+the replacement settings object. Codeg calls the migration when the user
+enables the update, then validates and stores the result together with
+enablement. If it fails, the original value stays available for a later retry.
+
+## Workspace lifecycle hooks
+
+Declare `contributes.lifecycleHooks` as a list of `{ event, method }` entries.
+The server entry receives these private methods through `handle`. Keep hook
+methods out of `server.methods`.
+
+| Event | Input | Effect |
+| --- | --- | --- |
+| `workspace.open.before` | `{ path }` | Runs when a user opens by path. Return `null` to keep the path, or `{ path }` with an absolute replacement. |
+| `workspace.open.after` | `{ folderId, path }` | Observes a completed open by path or reopening a saved folder by ID. |
+| `workspace.close.after` | `{ folderId }` | Observes removing an open folder from the workspace. |
+
+The host applies before hooks in plugin ID order and uses each replacement as
+the next hook's input. An error, invalid response or timeout stops the open.
+After hooks run asynchronously. Return a JSON value to publish it to that
+plugin's open client surfaces, or `null` to skip publishing. Subscribe with
+`window.codeg.events.subscribe(({ event, folderId, data }) => { … })`. The call
+returns an unsubscribe function. A workspace client surface receives events for
+its own folder. The stream delivers live events without replay.
+
+Install the [Workspace Lifecycle example](../examples/plugins/workspace-lifecycle)
+and open its **Workspace Events** settings panel. Open or close a folder in a
+second Codeg window connected to the same host to see the events. Opening
+`workspace-alias` by path opens the sibling `workspace-real` directory.
+
+## Worktree lifecycle hooks
+
+Declare `worktree.create.after` to observe new checkouts made through the
+desktop or Web workspace, per-run automations, work tasks, or `codeg-cli run
+--worktree`. Recreating a task checkout from its saved branch also emits this
+event. Declare `worktree.archive.after` to observe removals from the workspace
+or task cleanup and the checkout removed after a failed CLI launch.
+
+Both hooks receive `{ folderId, repositoryPath, path, branch, origin }`.
+`folderId` identifies the owning project when known. `path` is the checkout
+path, `branch` may be `null`, and `origin` is `workspace`, `automation`, `task`,
+or `cli`. The archive event refers to the checkout. A branch can survive
+archive. These are live observer hooks and use the same client event stream
+as workspace hooks. Changes made directly in an external Git process are
+outside this stream.
+
+With the Workspace Lifecycle example enabled, create and remove a worktree
+from a test repository. The example's settings panel shows the checkout path
+for both events.
+
+## Live session hooks
+
+Plugins can observe Codeg-managed ACP sessions associated with a workspace.
+These hooks receive `folderId`, `connectionId`, `conversationId` when linked,
+`agentType` and the event-specific `detail` below. Results use the same live
+client event stream as workspace hooks.
+
+| Event | `detail` |
+| --- | --- |
+| `session.started` | `{ sessionId }` from the agent when starting or loading a session. |
+| `session.turn.started` | `null` when the connection enters its prompting state. |
+| `session.turn.completed` | `{ stopReason }` from the completed turn. |
+| `session.permission.requested` | `{ requestId, queued }` when a request becomes visible. |
+| `session.permission.resolved` | `{ requestId, optionId, origin }` when the request is answered or withdrawn. |
+
+The permission hooks report state transitions. The user's permission decision
+continues through the standard Codeg approval flow.
+
 ## Install from a source
 
 **Settings → Plugins → Add Plugin** accepts these public sources:
@@ -91,7 +256,8 @@ with no saved registry, Codeg uses the official npm registry.
 
 Codeg verifies the same plugin ID and rejects older manifest or npm package
 versions. A GitHub reference advancing to a new commit updates the stored source
-even if the manifest is identical. A successful update keeps the enabled state.
+even if the manifest is identical. A successful update keeps the enabled state
+when the server module, client module, and their declarations are unchanged.
 An update that changes the turn hook clears the plugin's in-memory turn activity.
 Other connected clients receive a catalog change notification after the update.
 For plugins imported as standalone files, remove the plugin and import the new

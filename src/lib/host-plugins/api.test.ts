@@ -2,18 +2,18 @@ import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Transport } from "@/lib/transport"
 
-interface MockTransport extends Transport {
+interface MockTransport extends Omit<Transport, "call" | "subscribe"> {
   id: string
-  call: ReturnType<typeof vi.fn>
-  subscribe: ReturnType<typeof vi.fn>
+  call: Transport["call"] & ReturnType<typeof vi.fn>
+  subscribe: Transport["subscribe"] & ReturnType<typeof vi.fn>
 }
 
 function createMockTransport(id: string): MockTransport {
   return {
     id,
     isDesktop: () => false,
-    call: vi.fn(),
-    subscribe: vi.fn(async () => () => {}),
+    call: vi.fn() as MockTransport["call"],
+    subscribe: vi.fn(async () => () => {}) as MockTransport["subscribe"],
   }
 }
 
@@ -50,11 +50,14 @@ import {
   StaleHostError,
   __resetHostScopeForTests,
   applyHostPlugin,
+  callHostPlugin,
   confirmHostPluginInstall,
   fetchHostPluginIndex,
   getReadyHostTarget,
   isStaleHostError,
   previewHostPluginInstall,
+  readHostPluginSettings,
+  saveHostPluginSettings,
   updateHostPlugin,
   useHostPluginActions,
 } from "./index"
@@ -174,5 +177,69 @@ describe("host-plugins bound write API", () => {
       applyHostPlugin({ type: "remove", id: "demo" })
     ).rejects.toThrow(StaleHostError)
     expect(localShell.call).not.toHaveBeenCalled()
+  })
+
+  it("supports callHostPlugin with conversationId passthrough and host-bound settings read/save", async () => {
+    const transportA = createMockTransport("A")
+    const transportB = createMockTransport("B")
+    transportHarness.current = transportA
+    const boundA = getReadyHostTarget()!
+
+    transportA.call.mockResolvedValueOnce({ summary: "ok" })
+    await expect(
+      callHostPlugin(
+        "acme.p",
+        "describe",
+        { folderId: 5 },
+        {
+          host: boundA,
+          conversationId: 99,
+        }
+      )
+    ).resolves.toEqual({ summary: "ok" })
+    expect(transportA.call).toHaveBeenCalledWith("host_plugins_call", {
+      pluginId: "acme.p",
+      method: "describe",
+      input: { folderId: 5 },
+      conversationId: 99,
+    })
+
+    transportA.call.mockResolvedValueOnce({
+      revision: 1,
+      value: { label: "Hi" },
+    })
+    await expect(readHostPluginSettings("acme.p", boundA)).resolves.toEqual({
+      revision: 1,
+      value: { label: "Hi" },
+    })
+    expect(transportA.call).toHaveBeenCalledWith("host_plugins_settings", {
+      pluginId: "acme.p",
+      request: { type: "read" },
+    })
+
+    transportA.call.mockResolvedValueOnce({
+      revision: 2,
+      value: { label: "New" },
+    })
+    await expect(
+      saveHostPluginSettings("acme.p", 1, { label: "New" }, boundA)
+    ).resolves.toEqual({ revision: 2, value: { label: "New" } })
+    expect(transportA.call).toHaveBeenCalledWith("host_plugins_settings", {
+      pluginId: "acme.p",
+      request: { type: "save", revision: 1, value: { label: "New" } },
+    })
+
+    // Host switch blocks stale bound calls for call/readSettings/saveSettings.
+    transportHarness.switchTransport(transportB, 6)
+    await expect(
+      callHostPlugin("acme.p", "describe", {}, { host: boundA })
+    ).rejects.toThrow(StaleHostError)
+    await expect(readHostPluginSettings("acme.p", boundA)).rejects.toThrow(
+      StaleHostError
+    )
+    await expect(
+      saveHostPluginSettings("acme.p", 2, { label: "Stale" }, boundA)
+    ).rejects.toThrow(StaleHostError)
+    expect(transportB.call).not.toHaveBeenCalled()
   })
 })

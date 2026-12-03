@@ -128,7 +128,12 @@
     "providerEnvKeys": "Umgebungsvariablen",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "Bereitgestellte Dienste",
-    "capabilityServicesRequired": "Erforderliche Dienste"
+    "capabilityServicesRequired": "Erforderliche Dienste",
+    "clientEntry": "Client-Einstiegspunkt · {entry}",
+    "serverTrustWarning": "Nach der Aktivierung kann dieses Plugin JavaScript auf dem verbundenen Host ausführen. Installieren Sie nur Module, denen Sie vertrauen.",
+    "updatedServerDisabled": "{name} wurde auf {version} aktualisiert und deaktiviert. Aktivieren Sie das Plugin erneut, wenn Sie der neuen Version vertrauen.",
+    "pluginSurfaces": "Plugin-Aktionen",
+    "morePluginSurfaces": "Weitere Plugin-Aktionen"
   },
   "AppearanceSettings": {
     "sectionTitle": "Design-Erscheinungsbild",

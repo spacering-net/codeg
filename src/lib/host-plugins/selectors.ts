@@ -1,11 +1,59 @@
 import type {
+  HostPluginSessionContext,
   InstalledPlugin,
   PluginCapabilitySummary,
+  PluginClientSurfaceSlot,
   PluginRiskLevel,
+  ResolvedPluginClientSurface,
 } from "./types"
 
 export function pluginPanelKey(pluginId: string, panelId: string): string {
   return `${pluginId}:${panelId}`
+}
+
+export function pluginClientSurfaceKey(
+  pluginId: string,
+  surfaceId: string
+): string {
+  return `${pluginId}:${surfaceId}`
+}
+
+export function selectPluginClientSurfaces(
+  plugins: readonly InstalledPlugin[] | undefined,
+  slot: PluginClientSurfaceSlot
+): ResolvedPluginClientSurface[] {
+  if (!plugins?.length) return []
+  const items: ResolvedPluginClientSurface[] = []
+  const seen = new Set<string>()
+  for (const plugin of plugins) {
+    if (!plugin.enabled || !plugin.manifest.client?.entry?.trim()) continue
+    const surfaces = plugin.manifest.contributes.clientSurfaces
+    if (!surfaces?.length) continue
+    for (const surface of surfaces) {
+      if (surface.slot !== slot) continue
+      const id = surface.id.trim()
+      const title = surface.title.trim()
+      if (!id || !title) continue
+      const key = pluginClientSurfaceKey(plugin.manifest.id, id)
+      if (seen.has(key)) continue
+      seen.add(key)
+      items.push({
+        key,
+        pluginId: plugin.manifest.id,
+        pluginName: plugin.manifest.name,
+        id,
+        title,
+        slot: surface.slot,
+      })
+    }
+  }
+  return items
+}
+
+export function hostPluginSessionScopeKey(
+  context: HostPluginSessionContext
+): string {
+  return `${context.folderId ?? "none"}:${context.conversationId ?? "draft"}:${context.sessionKey}`
 }
 
 export function getEnabledHostPlugins(

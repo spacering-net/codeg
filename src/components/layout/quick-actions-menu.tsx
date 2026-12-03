@@ -79,7 +79,7 @@ import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { openProjectBootWindow } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
-import { pluginPanelKey, useHostPlugins } from "@/lib/host-plugins"
+import { executePluginUiAction, useHostPlugins } from "@/lib/host-plugins"
 import { useBrowserCapabilities } from "@/lib/browser/use-browser-capabilities"
 import { openPetWindow } from "@/lib/pet/api"
 import { isRemoteDesktopWindow } from "@/lib/platform"
@@ -404,8 +404,13 @@ function PluginCommandRows() {
           icon={<Puzzle />}
           label={command.title}
           onSelect={() => {
-            openConversations()
-            openPanel(pluginPanelKey(pluginId, command.action.panelId))
+            void executePluginUiAction(command.action, {
+              pluginId,
+              openWorkspacePanel: (panelKey) => {
+                openConversations()
+                openPanel(panelKey)
+              },
+            })
           }}
         />
       ))}

@@ -128,7 +128,12 @@
     "providerEnvKeys": "環境変数キー",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "提供サービス",
-    "capabilityServicesRequired": "必要サービス"
+    "capabilityServicesRequired": "必要サービス",
+    "clientEntry": "クライアント エントリ · {entry}",
+    "serverTrustWarning": "有効にすると、プラグインは接続先ホストで JavaScript を実行できます。信頼できるモジュールだけをインストールしてください。",
+    "updatedServerDisabled": "{name} を {version} に更新し、無効にしました。新しいバージョンを信頼できる場合は再度有効にしてください。",
+    "pluginSurfaces": "プラグインアクション",
+    "morePluginSurfaces": "その他のプラグインアクション"
   },
   "AppearanceSettings": {
     "sectionTitle": "テーマ外観",

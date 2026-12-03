@@ -128,7 +128,12 @@
     "providerEnvKeys": "متغيرات البيئة",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "الخدمات المقدمة",
-    "capabilityServicesRequired": "الخدمات المطلوبة"
+    "capabilityServicesRequired": "الخدمات المطلوبة",
+    "clientEntry": "نقطة دخول العميل · {entry}",
+    "serverTrustWarning": "عند تفعيل هذه الإضافة، يمكنها تشغيل JavaScript على المضيف المتصل. ثبّت الوحدات التي تثق بها فقط.",
+    "updatedServerDisabled": "تم تحديث {name} إلى {version} وتعطيله. أعد تفعيله عندما تثق بالإصدار الجديد.",
+    "pluginSurfaces": "إجراءات الإضافات",
+    "morePluginSurfaces": "مزيد من إجراءات الإضافات"
   },
   "AppearanceSettings": {
     "sectionTitle": "مظهر السمة",

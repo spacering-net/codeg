@@ -4,6 +4,7 @@ use serde::{de, Deserialize, Deserializer};
 
 use crate::app_error::{AppCommandError, AppErrorCode};
 
+pub const SETTINGS_CHANGED: &str = "host-plugins://settings-changed";
 pub const CATALOG_CHANGED: &str = "host-plugins://changed";
 pub(super) const ACTIVITY_CHANGED: &str = "host-plugins://activity";
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
@@ -62,5 +63,42 @@ fn non_empty<E: de::Error>(value: String) -> Result<String, E> {
         Err(E::custom("Expected a non-empty string"))
     } else {
         Ok(value)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PluginUiAction {
+    OpenWorkspacePanel {
+        #[serde(deserialize_with = "deserialize_id")]
+        panel_id: String,
+    },
+}
+
+pub(super) fn deserialize_schema<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<serde_json::Value, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    if value.is_object() || value.is_boolean() {
+        Ok(value)
+    } else {
+        Err(de::Error::custom(
+            "Expected an object or boolean JSON Schema",
+        ))
+    }
+}
+
+pub(super) fn serde_non_null<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    use serde_json::Value;
+    match Value::deserialize(input)? {
+        Value::Null => Err(de::Error::custom("Expected a non-null JSON value")),
+        value => Ok(Some(value)),
     }
 }

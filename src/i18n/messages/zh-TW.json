@@ -128,7 +128,12 @@
     "providerEnvKeys": "環境變數鍵名",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "提供的服務",
-    "capabilityServicesRequired": "相依的服務"
+    "capabilityServicesRequired": "相依的服務",
+    "clientEntry": "用戶端進入點 · {entry}",
+    "serverTrustWarning": "啟用後，此外掛可以在已連線的主機上執行 JavaScript。請只安裝你信任的模組。",
+    "updatedServerDisabled": "{name} 已更新至 {version} 並停用。確認信任新版本後可重新啟用。",
+    "pluginSurfaces": "外掛入口",
+    "morePluginSurfaces": "更多外掛入口"
   },
   "AppearanceSettings": {
     "sectionTitle": "主題外觀",

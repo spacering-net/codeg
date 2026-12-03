@@ -3,10 +3,15 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react"
 import type { Transport } from "@/lib/transport"
 import { getHostGeneration, useHostSnapshot } from "./transport-scope"
-import type { InstalledPlugin, PluginTurn } from "./types"
+import {
+  ACTIVITY_CHANGED,
+  CATALOG_CHANGED,
+  SETTINGS_CHANGED,
+  type InstalledPlugin,
+  type PluginSettingsChangedEvent,
+  type PluginTurn,
+} from "./types"
 
-const CATALOG_CHANGED = "host-plugins://changed"
-const ACTIVITY_CHANGED = "host-plugins://activity"
 const CATALOG_RESOURCE_KEY = "catalog"
 
 export interface ResourceSnapshot<T> {
@@ -37,6 +42,13 @@ interface ResourceEntry<T = unknown, E = unknown> {
   reconnectHandler: (() => void) | null
 }
 
+interface SettingsTracking {
+  allRevision: number
+  byPlugin: Map<string, number>
+  listeners: Set<(event: PluginSettingsChangedEvent) => void>
+  detachEvent: (() => void) | null
+}
+
 interface TransportStore {
   transport: Transport
   generation: number
@@ -44,6 +56,7 @@ interface TransportStore {
   eventChannels: Map<string, EventChannel>
   reconnectHandlers: Set<() => void>
   unsubReconnect: (() => void) | null
+  settings: SettingsTracking
 }
 
 const transportStores = new WeakMap<Transport, TransportStore>()
@@ -59,10 +72,21 @@ function createTransportStore(
     eventChannels: new Map(),
     reconnectHandlers: new Set(),
     unsubReconnect: null,
+    settings: {
+      allRevision: 0,
+      byPlugin: new Map(),
+      listeners: new Set(),
+      detachEvent: null,
+    },
   }
 }
 
 function teardownTransportStore(store: TransportStore) {
+  store.settings.detachEvent?.()
+  store.settings.detachEvent = null
+  store.settings.listeners.clear()
+  store.settings.byPlugin.clear()
+  store.settings.allRevision = 0
   for (const channel of store.eventChannels.values()) {
     channel.token += 1
     channel.unsubscribe?.()
@@ -160,7 +184,7 @@ function attachEventHandler(
   store: TransportStore,
   event: string,
   handler: (payload: unknown) => void,
-  onSubscribed: () => void
+  onSubscribed?: () => void
 ): () => void {
   let channel = store.eventChannels.get(event)
   if (!channel) {
@@ -189,7 +213,7 @@ function attachEventHandler(
             currentChannel.handlers.size > 0
           ) {
             currentChannel.unsubscribe = stop
-            onSubscribed()
+            onSubscribed?.()
           } else {
             stop()
           }
@@ -427,14 +451,116 @@ export function invalidateHostPluginsCache(
   const store = transportStores.get(transport)
   if (!store) return
   if (generation !== undefined && store.generation !== generation) return
-  const entry = store.resources.get(CATALOG_RESOURCE_KEY)
-  if (!entry) return
-  if (entry.listeners.size > 0) {
-    triggerFetch(store, entry)
-  } else {
-    entry.hasAttempted = false
-    entry.snapshot = EMPTY_SNAPSHOT
+  for (const [key, entry] of store.resources.entries()) {
+    if (
+      key !== CATALOG_RESOURCE_KEY &&
+      !key.startsWith("client-html:") &&
+      !key.startsWith("panel-text:")
+    ) {
+      continue
+    }
+    if (entry.listeners.size > 0) {
+      triggerFetch(store, entry)
+    } else {
+      entry.hasAttempted = false
+      entry.snapshot = EMPTY_SNAPSHOT
+    }
   }
+}
+
+function isSettingsChangedPayload(
+  payload: unknown
+): payload is PluginSettingsChangedEvent {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    typeof (payload as { pluginId?: unknown }).pluginId === "string" &&
+    typeof (payload as { revision?: unknown }).revision === "number"
+  )
+}
+
+function subscribeStoreSettingsChanged(
+  store: TransportStore,
+  listener: (event: PluginSettingsChangedEvent) => void
+): () => void {
+  const { settings } = store
+  const wasEmpty = settings.listeners.size === 0
+  settings.listeners.add(listener)
+
+  if (wasEmpty) {
+    settings.detachEvent = attachEventHandler(
+      store,
+      SETTINGS_CHANGED,
+      (payload) => {
+        if (!isSettingsChangedPayload(payload)) return
+        settings.allRevision += 1
+        const prev = settings.byPlugin.get(payload.pluginId) ?? 0
+        const next = Math.max(
+          prev + 1,
+          Number.isFinite(payload.revision) ? payload.revision : 0
+        )
+        settings.byPlugin.set(payload.pluginId, next)
+        for (const fn of [...settings.listeners]) {
+          try {
+            fn(payload)
+          } catch {
+            // Keep notifying remaining listeners.
+          }
+        }
+      }
+    )
+  }
+
+  return () => {
+    settings.listeners.delete(listener)
+    if (settings.listeners.size === 0) {
+      settings.detachEvent?.()
+      settings.detachEvent = null
+    }
+  }
+}
+
+export function subscribePluginSettingsChanged(
+  transport: Transport,
+  listener: (event: PluginSettingsChangedEvent) => void,
+  generation?: number
+): () => void {
+  const store = getOrCreateTransportStore(
+    transport,
+    generation ?? getHostGeneration()
+  )
+  return subscribeStoreSettingsChanged(store, listener)
+}
+
+function getZeroRevision(): number {
+  return 0
+}
+
+export function usePluginSettingsRevision(pluginId?: string): number {
+  const hostSnapshot = useHostSnapshot()
+  const activeStore = hostSnapshot.transport
+    ? getOrCreateTransportStore(hostSnapshot.transport, hostSnapshot.generation)
+    : null
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!activeStore) return noopSubscribe()
+      return subscribeStoreSettingsChanged(activeStore, (event) => {
+        if (!pluginId || event.pluginId === pluginId) {
+          onStoreChange()
+        }
+      })
+    },
+    [activeStore, pluginId]
+  )
+
+  const getSnapshot = useCallback((): number => {
+    if (!activeStore) return 0
+    if (!pluginId) return activeStore.settings.allRevision
+    return activeStore.settings.byPlugin.get(pluginId) ?? 0
+  }, [activeStore, pluginId])
+
+  return useSyncExternalStore(subscribe, getSnapshot, getZeroRevision)
 }
 
 export function useHostPlugins(enabled = true) {
@@ -469,5 +595,53 @@ export function usePluginActivity(pluginId: string, folderId: number) {
     ACTIVITY_CHANGED,
     load,
     matches
+  )
+}
+
+export function usePluginPanelText(
+  pluginId: string,
+  method: string,
+  folderId: number
+) {
+  const hostSnapshot = useHostSnapshot()
+  const load = useCallback(
+    async (host: Transport) => {
+      const value = await host.call<unknown>("host_plugins_call", {
+        pluginId,
+        method,
+        input: { folderId },
+      })
+      if (typeof value !== "string") {
+        throw new Error("Expected plugin panel text")
+      }
+      return value
+    },
+    [pluginId, method, folderId]
+  )
+  return useTransportResource<string, unknown>(
+    hostSnapshot.transport,
+    hostSnapshot.generation,
+    true,
+    `panel-text:${pluginId}:${method}:${folderId}`,
+    CATALOG_CHANGED,
+    load
+  )
+}
+
+export function usePluginClientHtml(pluginId: string, enabled = true) {
+  const hostSnapshot = useHostSnapshot()
+  const transport = enabled ? hostSnapshot.transport : null
+  const load = useCallback(
+    (host: Transport) =>
+      host.call<string>("host_plugins_client_html", { pluginId }),
+    [pluginId]
+  )
+  return useTransportResource<string, unknown>(
+    transport,
+    hostSnapshot.generation,
+    enabled,
+    `client-html:${pluginId}`,
+    CATALOG_CHANGED,
+    load
   )
 }

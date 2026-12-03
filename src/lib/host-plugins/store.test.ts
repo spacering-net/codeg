@@ -3,11 +3,14 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Transport } from "@/lib/transport"
 
-interface MockTransport extends Transport {
+interface MockTransport extends Omit<
+  Transport,
+  "call" | "subscribe" | "onReconnect"
+> {
   id: string
-  call: ReturnType<typeof vi.fn>
-  subscribe: ReturnType<typeof vi.fn>
-  onReconnect: ReturnType<typeof vi.fn>
+  call: Transport["call"] & ReturnType<typeof vi.fn>
+  subscribe: Transport["subscribe"] & ReturnType<typeof vi.fn>
+  onReconnect: NonNullable<Transport["onReconnect"]> & ReturnType<typeof vi.fn>
   emitEvent: (event: string, payload?: unknown) => void
   emitReconnect: () => void
   unsubscribeMocks: ReturnType<typeof vi.fn>[]
@@ -23,7 +26,7 @@ function createMockTransport(id: string): MockTransport {
   const transport: MockTransport = {
     id,
     isDesktop: () => false,
-    call: vi.fn(),
+    call: vi.fn() as MockTransport["call"],
     subscribe: vi.fn(
       async (event: string, handler: (payload: unknown) => void) => {
         let set = eventHandlers.get(event)
@@ -38,7 +41,7 @@ function createMockTransport(id: string): MockTransport {
         unsubscribeMocks.push(unsub)
         return unsub
       }
-    ),
+    ) as MockTransport["subscribe"],
     onReconnect: vi.fn((cb: () => void) => {
       reconnectHandlers.add(cb)
       const unsub = vi.fn(() => {
@@ -46,7 +49,7 @@ function createMockTransport(id: string): MockTransport {
       })
       reconnectUnsubMocks.push(unsub)
       return unsub
-    }),
+    }) as MockTransport["onReconnect"],
     emitEvent(event: string, payload?: unknown) {
       for (const handler of [...(eventHandlers.get(event) ?? [])]) {
         handler(payload)
@@ -97,8 +100,12 @@ import {
   invalidateHostPluginsCache,
   resolvePluginHostScope,
   setHostPluginsCacheData,
+  subscribePluginSettingsChanged,
   useHostPlugins,
   usePluginActivity,
+  usePluginClientHtml,
+  usePluginPanelText,
+  usePluginSettingsRevision,
   type InstalledPlugin,
   type PluginTurn,
 } from "./index"
@@ -151,6 +158,49 @@ function ActivitySubscriber({
     { "data-testid": "activity", "data-gen": hostGeneration },
     data ? data.map((turn) => turn.agentType).join(",") : "loading"
   )
+}
+
+function HtmlSubscriber({
+  pluginId,
+  index,
+}: {
+  pluginId: string
+  index: number
+}) {
+  const { data } = usePluginClientHtml(pluginId)
+  return createElement(
+    "div",
+    { "data-testid": `html-${index}` },
+    data ?? "loading"
+  )
+}
+
+function PanelTextSubscriber({
+  pluginId,
+  method,
+  folderId,
+}: {
+  pluginId: string
+  method: string
+  folderId: number
+}) {
+  const { data } = usePluginPanelText(pluginId, method, folderId)
+  return createElement(
+    "div",
+    { "data-testid": "panel-text" },
+    data ?? "loading"
+  )
+}
+
+function SettingsRevisionSubscriber({
+  pluginId,
+  testId,
+}: {
+  pluginId?: string
+  testId: string
+}) {
+  const revision = usePluginSettingsRevision(pluginId)
+  return createElement("div", { "data-testid": testId }, String(revision))
 }
 
 describe("host-plugins store & transport scope", () => {
@@ -400,5 +450,179 @@ describe("host-plugins store & transport scope", () => {
       await bActivity.promise
     })
     expect(screen.getByTestId("activity")).toHaveTextContent("codex")
+  })
+
+  it("deduplicates 10 concurrent usePluginClientHtml mounts to 1 RPC and refreshes all on CATALOG_CHANGED", async () => {
+    const transportA = createMockTransport("A")
+    const firstHtml = createDeferred<string>()
+    const secondHtml = createDeferred<string>()
+    let htmlCalls = 0
+    transportA.call.mockImplementation((cmd: string) => {
+      if (cmd !== "host_plugins_client_html") {
+        throw new Error(`unexpected ${cmd}`)
+      }
+      htmlCalls += 1
+      return htmlCalls === 1 ? firstHtml.promise : secondHtml.promise
+    })
+    transportHarness.current = transportA
+
+    const { unmount } = render(
+      createElement(
+        Fragment,
+        null,
+        ...Array.from({ length: 10 }, (_, i) =>
+          createElement(HtmlSubscriber, {
+            key: i,
+            pluginId: "acme.ui",
+            index: i,
+          })
+        )
+      )
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(transportA.call).toHaveBeenCalledTimes(1)
+    expect(transportA.call).toHaveBeenCalledWith("host_plugins_client_html", {
+      pluginId: "acme.ui",
+    })
+    expect(transportA.subscribe).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      firstHtml.resolve("<p>v1</p>")
+      await firstHtml.promise
+    })
+
+    for (let i = 0; i < 10; i += 1) {
+      expect(screen.getByTestId(`html-${i}`)).toHaveTextContent("<p>v1</p>")
+    }
+
+    // CATALOG_CHANGED invalidates and refetches HTML once for all 10 mounts.
+    await act(async () => {
+      transportA.emitEvent("host-plugins://changed")
+    })
+    expect(transportA.call).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      secondHtml.resolve("<p>v2</p>")
+      await secondHtml.promise
+    })
+
+    for (let i = 0; i < 10; i += 1) {
+      expect(screen.getByTestId(`html-${i}`)).toHaveTextContent("<p>v2</p>")
+    }
+
+    unmount()
+    expect(transportA.unsubscribeMocks[0]).toHaveBeenCalledTimes(1)
+  })
+
+  it("advances usePluginSettingsRevision monotonically on SETTINGS_CHANGED and resets on host switch", async () => {
+    const transportA = createMockTransport("A")
+    const transportB = createMockTransport("B")
+    transportHarness.current = transportA
+
+    const directEvents: unknown[] = []
+    const stopDirect = subscribePluginSettingsChanged(transportA, (event) => {
+      directEvents.push(event)
+    })
+
+    render(
+      createElement(
+        Fragment,
+        null,
+        createElement(SettingsRevisionSubscriber, {
+          pluginId: "acme.alpha",
+          testId: "rev-alpha",
+        }),
+        createElement(SettingsRevisionSubscriber, {
+          pluginId: "acme.beta",
+          testId: "rev-beta",
+        }),
+        createElement(SettingsRevisionSubscriber, {
+          testId: "rev-all",
+        })
+      )
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(transportA.subscribe).toHaveBeenCalledTimes(1)
+    expect(transportA.subscribe).toHaveBeenCalledWith(
+      "host-plugins://settings-changed",
+      expect.any(Function)
+    )
+    expect(screen.getByTestId("rev-alpha")).toHaveTextContent("0")
+    expect(screen.getByTestId("rev-beta")).toHaveTextContent("0")
+    expect(screen.getByTestId("rev-all")).toHaveTextContent("0")
+
+    act(() => {
+      transportA.emitEvent("host-plugins://settings-changed", {
+        pluginId: "acme.alpha",
+        revision: 3,
+      })
+    })
+    expect(screen.getByTestId("rev-alpha")).toHaveTextContent("3")
+    expect(screen.getByTestId("rev-beta")).toHaveTextContent("0")
+    expect(screen.getByTestId("rev-all")).toHaveTextContent("1")
+    expect(directEvents).toEqual([{ pluginId: "acme.alpha", revision: 3 }])
+
+    act(() => {
+      transportA.emitEvent("host-plugins://settings-changed", {
+        pluginId: "acme.alpha",
+        revision: 4,
+      })
+    })
+    expect(screen.getByTestId("rev-alpha")).toHaveTextContent("4")
+    expect(screen.getByTestId("rev-all")).toHaveTextContent("2")
+
+    // Switch host -> revisions reset cleanly for Host B.
+    act(() => {
+      transportHarness.switchTransport(transportB, 11)
+    })
+    expect(screen.getByTestId("rev-alpha")).toHaveTextContent("0")
+    expect(screen.getByTestId("rev-all")).toHaveTextContent("0")
+    stopDirect()
+  })
+
+  it("loads usePluginPanelText via host_plugins_call and clears on host switch", async () => {
+    const transportA = createMockTransport("A")
+    const transportB = createMockTransport("B")
+    const bPanel = createDeferred<string>()
+    transportA.call.mockResolvedValueOnce("Summary A")
+    transportB.call.mockReturnValueOnce(bPanel.promise)
+    transportHarness.current = transportA
+
+    render(
+      createElement(PanelTextSubscriber, {
+        pluginId: "acme.summary",
+        method: "summary",
+        folderId: 7,
+      })
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId("panel-text")).toHaveTextContent("Summary A")
+    })
+    expect(transportA.call).toHaveBeenCalledWith("host_plugins_call", {
+      pluginId: "acme.summary",
+      method: "summary",
+      input: { folderId: 7 },
+    })
+
+    act(() => {
+      transportHarness.switchTransport(transportB, 2)
+    })
+    expect(screen.getByTestId("panel-text")).toHaveTextContent("loading")
+
+    await act(async () => {
+      bPanel.resolve("Summary B")
+      await bPanel.promise
+    })
+    expect(screen.getByTestId("panel-text")).toHaveTextContent("Summary B")
   })
 })

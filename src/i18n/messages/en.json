@@ -128,7 +128,12 @@
     "providerEnvKeys": "Environment variables",
     "providerSha256": "SHA-256",
     "capabilityServicesProvided": "Services provided",
-    "capabilityServicesRequired": "Services required"
+    "capabilityServicesRequired": "Services required",
+    "clientEntry": "Client entry · {entry}",
+    "serverTrustWarning": "When enabled, this plugin can run JavaScript on the connected host. Only install modules you trust.",
+    "updatedServerDisabled": "{name} was updated to {version} and disabled. Enable it again when you trust the new version.",
+    "pluginSurfaces": "Plugin actions",
+    "morePluginSurfaces": "More plugin actions"
   },
   "AppearanceSettings": {
     "sectionTitle": "Theme Appearance",

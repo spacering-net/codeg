@@ -344,7 +344,12 @@ async fn async_main(
     let acp_event_bus = Arc::new(codeg_lib::acp::InternalEventBus::new(
         event_bus_metrics.clone(),
     ));
-    let emitter = EventEmitter::web_only(broadcaster.clone(), acp_event_bus.clone());
+    let host_plugins = Arc::new(codeg_lib::host_plugins::HostPlugins::new(&data_dir));
+    let emitter = EventEmitter::web_only(
+        broadcaster.clone(),
+        acp_event_bus.clone(),
+        Some(host_plugins.clone()),
+    );
 
     // Build AppState
     let pet_state_handle = codeg_lib::pet_state_mapper::new_pet_state_handle();
@@ -377,7 +382,7 @@ async fn async_main(
         )
     };
     let state = Arc::new(AppState {
-        host_plugins: Arc::new(codeg_lib::host_plugins::HostPlugins::new(&data_dir)),
+        host_plugins,
         db,
         connection_manager,
         terminal_manager: codeg_lib::app_state::default_terminal_manager(),
@@ -411,7 +416,7 @@ async fn async_main(
         let events = acp_event_bus.subscribe();
         let connections = state.connection_manager.clone_ref();
         let emitter = state.emitter.clone();
-        tokio::spawn(async move { plugins.observe_turns(events, connections, emitter).await });
+        tokio::spawn(async move { plugins.observe_sessions(events, connections, emitter).await });
     }
     state
         .connection_manager
