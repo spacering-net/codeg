@@ -37,7 +37,7 @@ use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
 use crate::commands::conversations::{
-    create_conversation_core, emit_conversation_upsert, get_folder_conversation_core,
+    create_conversation_with_plugins, emit_conversation_upsert, get_folder_conversation_core,
 };
 use crate::commands::folders::{
     emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add_core,
@@ -1796,7 +1796,8 @@ impl TaskEngine {
             cid
         } else {
             let title = conversation_title_for_task(&task.title);
-            let id = match create_conversation_core(
+            let id = match create_conversation_with_plugins(
+                &self.emitter,
                 &self.db.conn,
                 wt.folder_id,
                 agent_type,
@@ -2181,7 +2182,18 @@ impl TaskEngine {
         // A configured root that does not exist yet (the folder's first task)
         // needs no `mkdir`: `git worktree add` creates the leading directories
         // along with the checkout.
-        let mut wt_path = worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir);
+        let requested_path = worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir);
+        let plan = Worktree {
+            folder_id: Some(root.id),
+            repository_path: &root.path,
+            path: &requested_path,
+            branch: Some(&branch),
+            origin: WorktreeOrigin::Task,
+        };
+        let mut wt_path = plan
+            .destination(&self.emitter)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut branch_used = branch.clone();
 
         if let Err(e) = git_worktree_add_core(&root.path, &branch, &wt_path, Some(&start_at)).await
@@ -2190,11 +2202,19 @@ impl TaskEngine {
             // generation-scoped suffix.
             let suffix = format!("r{}b", task.run_seq);
             branch_used = format!("{branch}-{suffix}");
-            wt_path = worktree_path_in(
+            let retry_path = worktree_path_in(
                 &root.path,
                 settings.worktree_root.as_deref(),
                 &format!("{dir}-{suffix}"),
             );
+            wt_path = Worktree {
+                path: &retry_path,
+                branch: Some(&branch_used),
+                ..plan
+            }
+            .destination(&self.emitter)
+            .await
+            .map_err(|e| e.to_string())?;
             git_worktree_add_core(&root.path, &branch_used, &wt_path, Some(&start_at))
                 .await
                 .map_err(|_| format!("worktree add failed: {e}"))?;
@@ -2210,7 +2230,7 @@ impl TaskEngine {
         // own branch, so the names it was fetched under can go.
         self.drop_pr_fetch_refs(task, root).await;
 
-        let wt = open_worktree_folder_core(&self.db, wt_path, task.folder_id)
+        let wt = open_worktree_folder_core(&self.emitter, &self.db, wt_path, task.folder_id)
             .await
             .map_err(|e| e.to_string())?;
         work_task_service::attach_worktree(
@@ -2413,14 +2433,17 @@ impl TaskEngine {
             return None;
         }
         self.observe_worktree(root, &path, Some(branch), PluginEvent::WorktreeCreated);
-        let wt = match open_worktree_folder_core(&self.db, path.clone(), task.folder_id).await {
-            Ok(wt) => wt,
-            Err(e) => {
-                // The checkout exists but has no folder row; the fresh-mint
-                // fallback will collide on the path and suffix itself, so the
-                // launch still proceeds.
-                tracing::warn!(
-                    "[work_task] task {}: recreated worktree at {path} but could not open \
+        let wt =
+            match open_worktree_folder_core(&self.emitter, &self.db, path.clone(), task.folder_id)
+                .await
+            {
+                Ok(wt) => wt,
+                Err(e) => {
+                    // The checkout exists but has no folder row; the fresh-mint
+                    // fallback will collide on the path and suffix itself, so the
+                    // launch still proceeds.
+                    tracing::warn!(
+                        "[work_task] task {}: recreated worktree at {path} but could not open \
                      its folder: {e}",
                     task.id
                 );
@@ -11667,9 +11690,14 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let root_id = seed_folder(&db, "/tmp/repo").await;
-        let wt = open_worktree_folder_core(&db, "/tmp/repo-task-1".to_string(), root_id)
-            .await
-            .expect("worktree folder");
+        let wt = open_worktree_folder_core(
+            &EventEmitter::Noop,
+            &db,
+            "/tmp/repo-task-1".to_string(),
+            root_id,
+        )
+        .await
+        .expect("worktree folder");
         let conv = conversation_service::create(&db.conn, wt.id, AgentType::ClaudeCode, None, None)
             .await
             .expect("conversation");
@@ -11782,9 +11810,14 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let root_id = seed_folder(&db, "/tmp/repo3").await;
-        let wt = open_worktree_folder_core(&db, "/tmp/repo3-task-1".to_string(), root_id)
-            .await
-            .expect("worktree folder");
+        let wt = open_worktree_folder_core(
+            &EventEmitter::Noop,
+            &db,
+            "/tmp/repo3-task-1".to_string(),
+            root_id,
+        )
+        .await
+        .expect("worktree folder");
         let conv = conversation_service::create(&db.conn, wt.id, AgentType::ClaudeCode, None, None)
             .await
             .expect("conversation");

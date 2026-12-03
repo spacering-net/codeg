@@ -136,16 +136,24 @@ enablement. If it fails, the original value stays available for a later retry.
 
 Declare `contributes.lifecycleHooks` as a list of `{ event, method }` entries.
 The server entry receives these private methods through `handle`. Keep hook
-methods out of `server.methods`.
+methods out of `server.methods`. Use the [lifecycle TypeScript declarations](host-plugin-lifecycle.d.ts)
+to type a handler and its result before bundling your server entry.
 
 | Event | Input | Effect |
 | --- | --- | --- |
 | `workspace.open.before` | `{ path }` | Runs when a user opens by path. Return `null` to keep the path, or `{ path }` with an absolute replacement. |
 | `workspace.open.after` | `{ folderId, path }` | Observes a completed open by path or reopening a saved folder by ID. |
 | `workspace.close.after` | `{ folderId }` | Observes removing an open folder from the workspace. |
+| `workspace.create.before` | `{ path }` | For a path first registered through the workspace UI, after `workspace.open.before`. Return `null` or an absolute replacement `{ path }`. |
+| `workspace.create.after` | `{ folderId, path, name, parentId }` | Observes the first registration of a workspace, including closed workspaces and worktrees registered by CLI runs or delegated agents. |
+| `workspace.archive.after` | `{ folderId, path, name, parentId }` | Observes removing the saved workspace record from history or archiving it through worktree cleanup. |
 
 The host applies before hooks in plugin ID order and uses each replacement as
 the next hook's input. An error, invalid response or timeout stops the open.
+The create transformation runs when the path returned by the open hooks has
+no saved workspace ID. A worktree is registered at the checkout's actual path.
+Reopening a saved or previously archived folder reuses its workspace ID.
+Closing a workspace keeps the record available in history.
 After hooks run asynchronously. Return a JSON value to publish it to that
 plugin's open client surfaces, or `null` to skip publishing. Subscribe with
 `window.codeg.events.subscribe(({ event, folderId, data }) => { … })`. The call
@@ -156,8 +164,24 @@ Install the [Workspace Lifecycle example](../examples/plugins/workspace-lifecycl
 and open its **Workspace Events** settings panel. Open or close a folder in a
 second Codeg window connected to the same host to see the events. Opening
 `workspace-alias` by path opens the sibling `workspace-real` directory.
+For a first registration, the same example maps `workspace-create-alias` to
+`workspace-real` in `workspace.create.before`.
 
 ## Worktree lifecycle hooks
+
+Register `worktree.create.before` to choose the destination for a new worktree.
+Codeg awaits the hook before creating the checkout for workspace actions,
+per-run automations, work tasks, and CLI runs. Return `null` to keep the
+proposed path or `{ path }` with a new absolute path. The destination must be
+unused and outside Git metadata. Codeg runs enabled handlers in plugin ID
+order. A handler error, invalid destination, or timeout aborts creation.
+The source, branch and base commit come from the original operation.
+
+The Workspace Lifecycle example places a path ending in `-request` at the
+corresponding `-checkout` path. Clients calling `git_worktree_add` directly
+can set `allowPluginDestination: true` and use the returned path for workspace
+registration. The older request shape retains the requested path and `null`
+response.
 
 Declare `worktree.create.after` to observe new checkouts made through the
 desktop or Web workspace, per-run automations, work tasks, or `codeg-cli run
@@ -165,11 +189,11 @@ desktop or Web workspace, per-run automations, work tasks, or `codeg-cli run
 event. Declare `worktree.archive.after` to observe removals from the workspace
 or task cleanup and the checkout removed after a failed CLI launch.
 
-Both hooks receive `{ folderId, repositoryPath, path, branch, origin }`.
-`folderId` identifies the owning project when known. `path` is the checkout
-path, `branch` may be `null`, and `origin` is `workspace`, `automation`, `task`,
-or `cli`. The archive event refers to the checkout. A branch can survive
-archive. These are live observer hooks and use the same client event stream
+All three hooks receive `{ folderId, repositoryPath, path, branch, origin }`.
+`folderId` identifies the owning project when known. `path` is the proposed or
+actual checkout path, `branch` may be `null`, and `origin` is `workspace`,
+`automation`, `task`, or `cli`. The archive event refers to the checkout. A branch can survive
+archive. The after hooks are live observers and use the same client event stream
 as workspace hooks. Changes made directly in an external Git process are
 outside this stream.
 
@@ -194,6 +218,72 @@ client event stream as workspace hooks.
 
 The permission hooks report state transitions. The user's permission decision
 continues through the standard Codeg approval flow.
+
+### Tool result events
+
+Register `session.tool.completed` to observe a live ACP tool call in a
+saved conversation when its status first becomes `completed` or `failed`.
+The handler receives the conversation and connection IDs, workspace ID when
+available, agent type, and `detail` with `toolCallId`, `kind`, `status`, and
+`outputKind`.
+
+For text and errors, `outputPreview` contains up to 4 KiB of the recorded
+UTF-8 text. `previewTruncated` marks a shortened preview. Structured
+results use `outputKind: "structured"` with a null preview. The hook runs as
+an observer and the original tool result continues to the agent.
+
+The Workspace Lifecycle example emits the tool ID, status, and output kind
+to its settings panel without including the preview.
+
+## Agent creation, launch, close, and archive hooks
+
+Register `agent.create.before` to set an initial conversation title. It
+receives `agentType`, `folderId`, `kind`, `parentConversationId`, and the
+proposed `title`. `kind` is `regular`, `chat`, or `delegate`. Folderless chat
+has a `null` `folderId` at this stage. Return `null` to keep the proposed
+title, or `{ title }` with up to 200 characters, at least one non-whitespace
+character, and no control characters. Later hooks receive the preceding
+hook's title. Invalid output, a failed handler, or a timeout aborts creation
+before the conversation row is inserted. Codeg's normal automatic title
+updates can still rename the conversation.
+
+Register `agent.create.after` to observe the new conversation. It receives
+the saved title and IDs, including `conversationId` and a `folderId` that
+identifies the hidden folder for folderless chat. These hooks cover workspace
+and folderless conversations, delegated agents, CLI runs, automation, work
+tasks, and chat-channel tasks. A live ACP connection may already exist when
+the first prompt creates the conversation. In that flow the after hook runs
+once the connection is linked to the row. Importing or forking a conversation
+uses its own lifecycle.
+
+To try the Workspace Lifecycle example, pass `Plugin creation demo` as the
+title to the create-conversation API. The plugin sets the title to
+`Plugin-created agent` and displays the event in its settings panel.
+
+Register `agent.open.before` to contribute environment variables before Codeg
+launches a new ACP process or resumes a saved session in a fresh process. It
+receives `agentType`, `workingDirectory`, `sessionId` when resuming, and the
+`env` returned by earlier plugin handlers. Return `null` or `{ env }` with the
+complete plugin environment. Codeg accepts up to 16 keys prefixed with
+`CODEG_PLUGIN_`. Use uppercase letters, digits, and underscores after the
+prefix. Values may contain up to 1,024 UTF-8 bytes without control characters.
+
+Existing configured environment values take precedence. The handler receives
+the plugin contributions only. Codeg skips this hook when returning a reused
+connection. Throwing, returning an invalid result, or timing out aborts the
+launch before the process starts. In the Workspace Lifecycle example, launches
+from a directory named `plugin-launch-demo` get a `CODEG_PLUGIN_WORKSPACE_LABEL`.
+
+Register `agent.close.after` to observe the teardown of an ACP connection
+that had a live agent session. Its input has `agentType`, `sessionId`,
+`connectionId`, optional `folderId` and `conversationId`, and an `outcome` of
+`closed` or `error`. The payload comes from the connection's own session
+state, including when Codeg has already removed it from the live map.
+
+Register `agent.archive.after` to observe the normal conversation delete
+operation after Codeg saves its archive state. Its input has `folderId`,
+`conversationId`, `agentType` and `sessionId` when known. Concurrent delete
+requests emit the archive hook once for the persisted transition.
 
 ## Install from a source
 

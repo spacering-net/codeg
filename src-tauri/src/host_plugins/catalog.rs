@@ -1750,7 +1750,8 @@ mod tests {
             "settings": { "schema": { "type": "object" }, "defaults": { "label": "default" } },
             "contributes": { "lifecycleHooks": [
                 { "event": "workspace.open.before", "method": "transform" },
-                { "event": "workspace.open.after", "method": "notice" }
+                { "event": "workspace.open.after", "method": "notice" },
+                { "event": "session.tool.completed", "method": "tool-completed" }
             ] }
         });
         std::fs::write(directory.join("codeg-plugin.json"), manifest.to_string()).unwrap();
@@ -1798,10 +1799,64 @@ mod tests {
                 .map(|hook| (hook.event.as_str(), hook.blocking))
                 .collect::<Vec<_>>(),
             [
+                ("session.tool.completed", false),
                 ("workspace.open.after", false),
                 ("workspace.open.before", true)
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn tool_observer_discovery_uses_only_the_hook_snapshot() {
+        use crate::acp::session_state::SessionState;
+        use crate::models::AgentType;
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = Arc::new(HostPlugins::new(dir.path()));
+        bundled_source(dir.path());
+        install_directory(&host, dir.path()).await;
+        host.apply_async(enable_bundle()).await.unwrap();
+
+        let emitter = EventEmitter::web_only(
+            Arc::new(WebEventBroadcaster::new()),
+            Arc::new(crate::acp::InternalEventBus::new(Arc::new(
+                crate::acp::EventBusMetrics::default(),
+            ))),
+            Some(host.clone()),
+        );
+        let mut session = SessionState::new(
+            "tool-connection".into(),
+            AgentType::Codex,
+            None,
+            "test".into(),
+            Some(12),
+        );
+        session.conversation_id = Some(23);
+        let result = AcpEvent::ToolCallUpdate {
+            tool_call_id: "settled-tool".into(),
+            title: None,
+            status: Some("completed".into()),
+            content: None,
+            raw_input: None,
+            raw_output: None,
+            raw_output_append: None,
+            locations: None,
+            meta: None,
+            images: None,
+        };
+
+        std::thread::scope(|scope| {
+            let catalog = host.state.lock().unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let found = lifecycle::pending_tool_result(&emitter, &session, &result).is_some();
+                let _ = send.send(found);
+            });
+            let found = receive.recv_timeout(Duration::from_secs(1));
+            drop(catalog);
+            assert_eq!(found, Ok(true));
+        });
     }
 
     #[tokio::test]
