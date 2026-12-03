@@ -2459,7 +2459,7 @@
       "noActiveSessionHint": "Abra uma sessão ou inicie uma nova para ver aqui os detalhes, o plano e as mensagens dela.",
       "draftTitle": "Nova sessão",
       "draftWaiting": "Aguardando a primeira mensagem",
-      "draftHint": "Depois que você enviar a primeira mensagem, o ID da sessão, o plano do agente e a navegação de mensagens aparecerão aqui.",
+      "draftHint": "Depois que você enviar a primeira mensagem, o ID da sessão, o plano do agente e a navegação de mensagens aparecerão aqui, e você poderá fazer perguntas sobre a sessão.",
       "title": "Detalhes da sessão",
       "subtitle": "Metadados da sessão e uso de tokens",
       "fieldTitle": "Título",
@@ -2505,8 +2505,10 @@
       "converted": "Convertida em conversa normal",
       "convertFailed": "Não foi possível converter a conversa",
       "drawerTitle": "Conversa de pergunta",
-      "drawerDescription": "Uma conversa paralela aberta a partir de uma seleção desta conversa",
-      "pendingFirstMessage": "Sua pergunta está aguardando o agente ficar pronto. Faça isso de novo para descartá-la."
+      "drawerDescription": "Uma conversa paralela com uma pergunta sobre esta conversa",
+      "pendingFirstMessage": "Sua pergunta está aguardando o agente ficar pronto. Faça isso de novo para descartá-la.",
+      "askThis": "Perguntar sobre esta sessão…",
+      "askThisPlaceholder": "Pergunte sobre esta sessão…"
     },
     "checkConversations": {
       "title": "Conversas de verificação",

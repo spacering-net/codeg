@@ -2459,7 +2459,7 @@
       "noActiveSessionHint": "セッションを開くか新しく作成すると、その詳細・プラン・メッセージがここに表示されます。",
       "draftTitle": "新しいセッション",
       "draftWaiting": "最初のメッセージを待っています",
-      "draftHint": "最初のメッセージを送信すると、セッション ID、エージェントのプラン、メッセージナビがここに表示されます。",
+      "draftHint": "最初のメッセージを送信すると、セッション ID、エージェントのプラン、メッセージナビがここに表示され、セッションについて質問もできるようになります。",
       "title": "セッション詳細",
       "subtitle": "セッションのメタデータとトークン使用量",
       "fieldTitle": "タイトル",
@@ -2505,8 +2505,10 @@
       "converted": "通常の会話に変換しました",
       "convertFailed": "通常の会話に変換できませんでした",
       "drawerTitle": "質問の会話",
-      "drawerDescription": "この会話の選択内容から始めた質問の会話",
-      "pendingFirstMessage": "質問はエージェントの準備ができ次第送信されます。もう一度操作すると破棄されます。"
+      "drawerDescription": "この会話について質問する会話",
+      "pendingFirstMessage": "質問はエージェントの準備ができ次第送信されます。もう一度操作すると破棄されます。",
+      "askThis": "このセッションについて質問…",
+      "askThisPlaceholder": "このセッションについて質問…"
     },
     "checkConversations": {
       "title": "確認会話",

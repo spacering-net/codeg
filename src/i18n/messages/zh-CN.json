@@ -2459,7 +2459,7 @@
       "noActiveSessionHint": "打开或新建一个会话后，这里会显示它的详情、计划和消息导航。",
       "draftTitle": "新会话",
       "draftWaiting": "等待第一条消息",
-      "draftHint": "发送第一条消息后，会话 ID、智能体的计划和消息导航会显示在这里。",
+      "draftHint": "发送第一条消息后，会话 ID、智能体的计划和消息导航会显示在这里，也可以在这里向会话提问。",
       "title": "会话详情",
       "subtitle": "会话元信息与 Token 用量",
       "fieldTitle": "标题",
@@ -2505,8 +2505,10 @@
       "converted": "已转为普通会话",
       "convertFailed": "转为普通会话失败",
       "drawerTitle": "提问会话",
-      "drawerDescription": "从此会话选中内容发起的提问会话",
-      "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。"
+      "drawerDescription": "就此会话发起的提问会话",
+      "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。",
+      "askThis": "向此会话提问…",
+      "askThisPlaceholder": "向此会话提问…"
     },
     "checkConversations": {
       "title": "核查会话",

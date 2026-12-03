@@ -144,6 +144,8 @@ interface SelectionAskComposerProps {
   live?: SelectionAskLiveSelectors | null
   /** cwd for the `@` file search, disk skills and the agent probe. */
   defaultPath?: string
+  /** The empty composer's hint; "ask about this selection" by default. */
+  placeholder?: string
   /** Hand the draft over. `false` when the host couldn't take it now: the
    *  composer (which cleared itself as it sent) gets the draft back. */
   onSubmit: (draft: PromptDraft, pick: SelectionAskPick) => boolean
@@ -174,6 +176,7 @@ export function SelectionAskComposer({
   defaultAgentType,
   live,
   defaultPath,
+  placeholder,
   onSubmit,
   onClose,
 }: SelectionAskComposerProps) {
@@ -290,7 +293,7 @@ export function SelectionAskComposer({
       </div>
       <MessageInput
         onSend={handleSend}
-        placeholder={t("selectionAskPlaceholder")}
+        placeholder={placeholder ?? t("selectionAskPlaceholder")}
         defaultPath={defaultPath}
         agentType={agentType}
         promptCapabilities={promptCapabilities}

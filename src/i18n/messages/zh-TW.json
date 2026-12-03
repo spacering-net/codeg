@@ -2459,7 +2459,7 @@
       "noActiveSessionHint": "開啟或新建一個對話後，這裡會顯示它的詳細資訊、計畫和訊息導覽。",
       "draftTitle": "新對話",
       "draftWaiting": "等待第一則訊息",
-      "draftHint": "傳送第一則訊息後，對話 ID、智慧體的計畫和訊息導覽會顯示在這裡。",
+      "draftHint": "傳送第一則訊息後，對話 ID、智慧體的計畫和訊息導覽會顯示在這裡，也可以在這裡向會話提問。",
       "title": "對話詳情",
       "subtitle": "對話中繼資料與 Token 用量",
       "fieldTitle": "標題",
@@ -2505,8 +2505,10 @@
       "converted": "已轉為一般會話",
       "convertFailed": "轉為一般會話失敗",
       "drawerTitle": "提問會話",
-      "drawerDescription": "從此會話選取內容發起的提問會話",
-      "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。"
+      "drawerDescription": "就此會話發起的提問會話",
+      "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。",
+      "askThis": "向此會話提問…",
+      "askThisPlaceholder": "向此會話提問…"
     },
     "checkConversations": {
       "title": "核查會話",

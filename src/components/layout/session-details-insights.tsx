@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -9,6 +9,7 @@ import {
   ListChecks,
   Loader2,
   MessageCircleQuestionMark,
+  MessageCirclePlus,
   MessagesSquare,
   ShieldCheck,
   Unlink,
@@ -21,6 +22,7 @@ import { MessageNavList } from "@/components/message/conversation-message-nav"
 import { useIdentityAssistant } from "@/components/message/delegation-identity"
 import { BotAvatar } from "@/components/personal-agent/bot-avatar"
 import { getPriorityKey, getStatusKey } from "@/components/message/plan-card"
+import { SelectionAskComposer } from "@/components/message/selection-ask-composer"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   AlertDialog,
@@ -39,11 +41,13 @@ import {
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useSessionDetailsSectionOpen } from "@/lib/session-details-prefs"
 import type {
+  AgentType,
   ConversationStatus,
   DbConversationSummary,
   PlanEntryInfo,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { SESSION_DETAILS_GUTTER } from "./session-details-layout"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
@@ -52,6 +56,16 @@ import {
   useTranscriptInsightsPart,
 } from "@/stores/transcript-insights-store"
 
+/** What a question asked from the panel starts from: the conversation's own
+ *  agent, in its folder — where the ask's row is created. */
+export interface SessionDetailsAskTarget {
+  agentType: AgentType
+  folderId: number
+  workingDir: string
+  /** The conversation's title, for the composer's mention of it. */
+  title: string | null
+}
+
 interface SessionDetailsInsightsProps {
   /** The active tab's runtime conversation id (`runtimeConversationId ??
    *  conversationId`) — the key its transcript publishes under. */
@@ -59,6 +73,9 @@ interface SessionDetailsInsightsProps {
   /** The active tab's persisted conversation id — what its ask and check
    *  conversations are linked to. */
   dbConversationId: number | null
+  /** Where a question asked from the ask section goes; `null` while the
+   *  conversation has nowhere to open one (no folder known yet). */
+  askTarget?: SessionDetailsAskTarget | null
   /** The panel and this tab are on screen. The navigator's rows are only
    *  computed while they are. */
   active: boolean
@@ -91,6 +108,7 @@ interface SessionDetailsInsightsProps {
 export function SessionDetailsInsights({
   conversationId,
   dbConversationId,
+  askTarget = null,
   active,
 }: SessionDetailsInsightsProps) {
   return (
@@ -100,6 +118,7 @@ export function SessionDetailsInsights({
       <LinkedConversationsSection
         kind="ask"
         parentConversationId={dbConversationId}
+        askTarget={askTarget}
       />
       <LinkedConversationsSection
         kind="check"
@@ -335,15 +354,21 @@ const LINKED_SECTION = {
  * selection"), or the personal agent's checks of its messages ("is this
  * right?"), a section each. A row opens its conversation in the ask drawer to go
  * on with it (or watch it), and its button turns it into an ordinary
- * conversation, which moves it to the root of the sidebar. Renders nothing
+ * conversation, which moves it to the root of the sidebar.
+ *
+ * The asks' section is always there for a conversation that exists, empty or
+ * not: it is also where a question about the whole conversation is asked
+ * (`AskThisConversation`), no selection needed. The checks' renders nothing
  * while there are none.
  */
 function LinkedConversationsSection({
   kind,
   parentConversationId,
+  askTarget = null,
 }: {
   kind: LinkedConversationKind
   parentConversationId: number | null
+  askTarget?: SessionDetailsAskTarget | null
 }) {
   const section = LINKED_SECTION[kind]
   // The words of converting, and its dialog's, are the asks' for both.
@@ -356,6 +381,7 @@ function LinkedConversationsSection({
     (s) => s.target?.conversationId ?? null
   )
   const detach = useDetachAskConversation()
+  const revealDrawer = useRevealAskDrawer()
   // The row to confirm converting, kept after the dialog closes so its text
   // doesn't empty out while it animates away.
   const [confirming, setConfirming] = useState<{
@@ -372,9 +398,14 @@ function LinkedConversationsSection({
     setConfirmOpen(false)
     setConfirming(null)
   }
-  if (parentConversationId == null || asks == null || asks.length === 0) {
+  const resident = kind === "ask"
+  if (
+    parentConversationId == null ||
+    (!resident && (asks == null || asks.length === 0))
+  ) {
     return null
   }
+  const rows = asks ?? []
   const handleOpen = (ask: DbConversationSummary) => {
     const opened = openExisting({
       kind,
@@ -389,19 +420,31 @@ function LinkedConversationsSection({
           .allFolders.find((folder) => folder.id === ask.folder_id)?.path ??
         null,
     })
-    if (!opened) toast.warning(t("pendingFirstMessage"))
+    if (opened) revealDrawer()
+    else toast.warning(t("pendingFirstMessage"))
   }
   return (
     <InsightsSection
       icon={section.icon}
       title={tSection("title")}
-      summary={t("total", { count: asks.length })}
+      summary={t("total", { count: rows.length })}
       open={open}
       onOpenChange={setOpen}
     >
-      {open && (
+      {resident && askTarget && (
+        // Folded, it is only hidden: a question half typed survives folding.
+        <div hidden={!open}>
+          <AskThisConversation
+            // A draft belongs to the conversation it was typed against.
+            key={parentConversationId}
+            parentConversationId={parentConversationId}
+            target={askTarget}
+          />
+        </div>
+      )}
+      {open && rows.length > 0 && (
         <ul className="space-y-px">
-          {asks.map((ask) => {
+          {rows.map((ask) => {
             const title =
               formatConversationTitle(ask.title) || tSection("untitled")
             const status = ask.status as ConversationStatus
@@ -494,6 +537,92 @@ function LinkedConversationsSection({
         </AlertDialogContent>
       </AlertDialog>
     </InsightsSection>
+  )
+}
+
+/**
+ * Bring the ask drawer into view after opening something in it. The drawer is
+ * mounted by the conversation column, which a maximized file hides — drawer
+ * included — while this panel stays on screen: without this, what was just
+ * opened (or sent) would run unseen until the column came back.
+ */
+function useRevealAskDrawer(): () => void {
+  const workspace = useOptionalWorkspaceActions()
+  const activate = workspace?.activateConversationPane
+  return useCallback(() => activate?.(), [activate])
+}
+
+/**
+ * Ask about the conversation as a whole: the same composer the selection
+ * bubble opens ("ask about this selection"), minus the quote — it holds only
+ * the mention of this conversation, the question typed after it. Sending opens
+ * the ask in the side drawer, linked to this conversation, as a selection's
+ * ask does. Folded to a row until clicked: the composer probes its agent's
+ * options as it opens.
+ */
+function AskThisConversation({
+  parentConversationId,
+  target,
+}: {
+  parentConversationId: number
+  target: SessionDetailsAskTarget
+}) {
+  const t = useTranslations("Folder.askConversations")
+  const openNew = useAskConversationDrawerStore((s) => s.openNew)
+  const revealDrawer = useRevealAskDrawer()
+  const [composing, setComposing] = useState(false)
+  if (!composing) {
+    return (
+      <button
+        type="button"
+        onClick={() => setComposing(true)}
+        className="group/askthis flex h-7 w-full min-w-0 items-center gap-2 rounded-md text-start outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        <span
+          aria-hidden="true"
+          className="flex w-5 shrink-0 justify-center text-muted-foreground transition-colors group-hover/askthis:text-primary"
+        >
+          <MessageCirclePlus className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-muted-foreground transition-colors group-hover/askthis:text-primary">
+          {t("askThis")}
+        </span>
+      </button>
+    )
+  }
+  return (
+    <div className="pt-1.5 pb-1">
+      <SelectionAskComposer
+        selection=""
+        mention={{
+          conversationId: parentConversationId,
+          label:
+            formatConversationTitle(target.title).trim() ||
+            `#${parentConversationId}`,
+        }}
+        defaultAgentType={target.agentType}
+        defaultPath={target.workingDir}
+        placeholder={t("askThisPlaceholder")}
+        onClose={() => setComposing(false)}
+        onSubmit={(draft, pick) => {
+          const opened = openNew({
+            parentConversationId,
+            agentType: pick.agentType,
+            folderId: target.folderId,
+            workingDir: target.workingDir,
+            initialSend: { draft, modeId: pick.modeId },
+            configValues: pick.configValues,
+          })
+          // The drawer still holds another ask's unsent first message: keep
+          // this one in the composer rather than dropping either.
+          if (opened) {
+            setComposing(false)
+            revealDrawer()
+          } else toast.warning(t("pendingFirstMessage"))
+          return opened
+        }}
+      />
+    </div>
   )
 }
 

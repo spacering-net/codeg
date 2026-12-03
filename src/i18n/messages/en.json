@@ -2459,7 +2459,7 @@
       "noActiveSessionHint": "Open a session, or start a new one, to see its details, plan and messages here.",
       "draftTitle": "New session",
       "draftWaiting": "Waiting for the first message",
-      "draftHint": "Once you send the first message, the session's ID, the agent's plan and message navigation show up here.",
+      "draftHint": "Once you send the first message, the session's ID, the agent's plan and message navigation show up here, and you can ask about the session.",
       "title": "Session Details",
       "subtitle": "Session metadata and token usage",
       "fieldTitle": "Title",
@@ -2505,8 +2505,10 @@
       "converted": "Converted to a normal conversation",
       "convertFailed": "Couldn't convert the conversation",
       "drawerTitle": "Ask conversation",
-      "drawerDescription": "A side conversation opened from a selection in this conversation",
-      "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it."
+      "drawerDescription": "A side conversation asking about this conversation",
+      "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it.",
+      "askThis": "Ask about this session…",
+      "askThisPlaceholder": "Ask about this session…"
     },
     "checkConversations": {
       "title": "Check conversations",

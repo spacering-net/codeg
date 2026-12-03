@@ -2459,7 +2459,7 @@
       "noActiveSessionHint": "Öffne eine Sitzung oder starte eine neue, um hier ihre Details, ihren Plan und ihre Nachrichten zu sehen.",
       "draftTitle": "Neue Sitzung",
       "draftWaiting": "Wartet auf die erste Nachricht",
-      "draftHint": "Sobald du die erste Nachricht sendest, erscheinen hier die Sitzungs-ID, der Plan des Agenten und eine Navigation deiner Nachrichten.",
+      "draftHint": "Sobald du die erste Nachricht sendest, erscheinen hier die Sitzungs-ID, der Plan des Agenten und eine Navigation deiner Nachrichten – und du kannst Fragen zur Sitzung stellen.",
       "title": "Sitzungsdetails",
       "subtitle": "Sitzungsmetadaten und Token-Nutzung",
       "fieldTitle": "Titel",
@@ -2505,8 +2505,10 @@
       "converted": "In eine normale Unterhaltung umgewandelt",
       "convertFailed": "Unterhaltung konnte nicht umgewandelt werden",
       "drawerTitle": "Fragen-Unterhaltung",
-      "drawerDescription": "Eine Nebenunterhaltung, gestartet aus einer Auswahl in dieser Unterhaltung",
-      "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen."
+      "drawerDescription": "Eine Nebenunterhaltung mit einer Frage zu dieser Unterhaltung",
+      "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen.",
+      "askThis": "Frage zu dieser Sitzung…",
+      "askThisPlaceholder": "Frage zu dieser Sitzung…"
     },
     "checkConversations": {
       "title": "Prüfungsunterhaltungen",
