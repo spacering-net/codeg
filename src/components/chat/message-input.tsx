@@ -54,6 +54,7 @@ import {
   stepComposerHistory,
   type HistoryDirection,
 } from "@/lib/composer-history"
+import { DirectoryBrowserDialog } from "@/components/shared/directory-browser-dialog"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
 import { toast } from "sonner"
 import type {
@@ -1413,13 +1414,13 @@ export function MessageInput({
       const customEvent = event as CustomEvent<AttachFileToSessionDetail>
       if (!customEvent.detail) return
       if (customEvent.detail.tabId !== attachmentTabId) return
-      const { path, range } = customEvent.detail
+      const { path, range, kind } = customEvent.detail
       // Drop the badge at the composer's current caret rather than the end, so
       // "add to chat" / "add file to chat" land where the user left off.
       if (range) {
         attach.appendFileRangeAttachment(path, range, { atCaret: true })
       } else {
-        attach.appendResourceAttachments([path], { atCaret: true })
+        attach.appendResourceAttachments([path], { atCaret: true, kind })
       }
     }
 
@@ -2389,12 +2390,21 @@ export function MessageInput({
         )}
       </div>
       {!attach.showNativePaperclip && (
-        <ServerFileBrowserDialog
-          open={attach.serverFilePickerOpen}
-          onOpenChange={attach.setServerFilePickerOpen}
-          onSelect={attach.handleServerFilesSelected}
-          initialPath={defaultPath ?? undefined}
-        />
+        <>
+          <ServerFileBrowserDialog
+            open={attach.serverFilePickerOpen}
+            onOpenChange={attach.setServerFilePickerOpen}
+            onSelect={attach.handleServerFilesSelected}
+            initialPath={defaultPath ?? undefined}
+          />
+          <DirectoryBrowserDialog
+            open={attach.serverFolderPickerOpen}
+            onOpenChange={attach.setServerFolderPickerOpen}
+            onSelect={attach.handleServerFolderSelected}
+            title={t("attachServerFolder")}
+            initialPath={defaultPath ?? undefined}
+          />
+        </>
       )}
     </div>
   )
