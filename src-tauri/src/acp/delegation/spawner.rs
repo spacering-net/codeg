@@ -125,6 +125,13 @@ pub trait ConnectionSpawner: Send + Sync {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<String, SpawnerError>;
 
+    /// Apply explicit per-call choices to the freshly spawned child before prompting.
+    async fn configure_child(
+        &self,
+        conn_id: &str,
+        selection: &super::types::DelegationModelSelection,
+    ) -> Result<(), SpawnerError>;
+
     /// Send the delegation task as the child's first prompt. The
     /// `DelegationLink` is persisted onto the new conversation row so the
     /// lifecycle subscriber can later notify the broker on `TurnComplete`.
@@ -220,6 +227,8 @@ pub mod mock {
         /// `resume_spawn_args`. Separate queues from the fresh-spawn pair so a
         /// test staging both paths can't cross-consume. Stage entries with
         /// `ResumedSpawn::fresh(..)` / `ResumedSpawn::reused(..)`.
+        pub configure_error: Mutex<Option<SpawnerError>>,
+        pub configure_args: Mutex<Vec<(String, super::super::types::DelegationModelSelection)>>,
         pub resume_spawn_results: Mutex<VecDeque<Result<ResumedSpawn, SpawnerError>>>,
         pub resume_send_results: Mutex<VecDeque<Result<(), SpawnerError>>>,
         pub resume_spawn_args: Mutex<Vec<ResumeSpawnCallArgs>>,
@@ -354,6 +363,18 @@ pub mod mock {
                 .await
                 .pop_front()
                 .unwrap_or_else(|| Err(SpawnerError::Spawn("no queued spawn result".into())))
+        }
+
+        async fn configure_child(
+            &self,
+            conn_id: &str,
+            selection: &super::super::types::DelegationModelSelection,
+        ) -> Result<(), SpawnerError> {
+            self.configure_args
+                .lock()
+                .await
+                .push((conn_id.to_owned(), selection.clone()));
+            self.configure_error.lock().await.take().map_or(Ok(()), Err)
         }
 
         async fn send_prompt_linked_for_delegation(

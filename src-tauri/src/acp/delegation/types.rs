@@ -211,6 +211,8 @@ pub struct AssistantRef {
 /// callers and tests that don't exercise the cancel path.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelegationRequest {
+    #[serde(default)]
+    pub model_selection: DelegationModelSelection,
     pub parent_connection_id: String,
     pub parent_conversation_id: i32,
     pub parent_tool_use_id: String,
@@ -677,5 +679,36 @@ mod tests {
             unreachable!()
         };
         assert!(message.contains("sign in"), "message was {message:?}");
+    }
+}
+
+/// Optional per-call overrides, never a permission or assistant override.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationModelSelection {
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+}
+
+impl DelegationModelSelection {
+    pub fn from_args(args: &serde_json::Value) -> Result<Self, &'static str> {
+        fn read(args: &serde_json::Value, name: &str) -> Result<Option<String>, &'static str> {
+            match args.get(name) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 256)
+                    .map(|s| Some(s.to_owned()))
+                    .ok_or("model and reasoning must be non-empty strings of at most 256 bytes"),
+            }
+        }
+
+        Ok(Self {
+            model: read(args, "model")?,
+            reasoning: read(args, "reasoning")?,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.reasoning.is_none()
     }
 }
