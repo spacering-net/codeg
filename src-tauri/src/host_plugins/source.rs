@@ -32,6 +32,7 @@ const MAX_SOURCE_REDIRECTS: usize = 5;
 const ALLOW_PRIVATE_INDEX_ENV: &str = "CODEG_ALLOW_PRIVATE_PLUGIN_INDEX";
 
 static SOURCE_CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+static PROVIDER_ARCHIVE_CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
 static INDEX_CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -164,18 +165,21 @@ fn allow_private_index() -> bool {
     std::env::var(ALLOW_PRIVATE_INDEX_ENV).is_ok_and(|value| value == "1")
 }
 
-struct IndexResolver;
+struct PublicDnsResolver {
+    allow_index_override: bool,
+}
 
-impl Resolve for IndexResolver {
+impl Resolve for PublicDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
+        let allow_private = self.allow_index_override && allow_private_index();
         Box::pin(async move {
             // Hand the checked addresses directly to the connector so it cannot
             // resolve the same hostname again between validation and connection.
             let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if addresses.is_empty() || (!allow_private_index() && !public_addresses(&addresses)) {
+            if addresses.is_empty() || (!allow_private && !public_addresses(&addresses)) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Plugin index DNS must resolve only to public addresses",
+                    "Plugin download DNS must resolve only to public addresses",
                 )
                 .into());
             }
@@ -539,11 +543,36 @@ fn index_client() -> Result<&'static reqwest::Client, AppCommandError> {
             client_builder()
                 .redirect(Policy::none())
                 .no_proxy()
-                .dns_resolver(Arc::new(IndexResolver))
+                .dns_resolver(Arc::new(PublicDnsResolver { allow_index_override: true }))
                 .build()
         })
         .as_ref()
         .map_err(|_| network("Could not initialize the plugin index downloader"))
+}
+
+pub(crate) fn is_provider_archive_url(url: &str) -> bool {
+    is_public_https(url) && Url::parse(url).is_ok_and(|url| {
+        !url.authority().contains('@') && url.fragment().is_none()
+    })
+}
+
+pub(crate) fn provider_archive_client() -> Result<&'static reqwest::Client, AppCommandError> {
+    PROVIDER_ARCHIVE_CLIENT.get_or_init(|| {
+        client_builder()
+            .timeout(Duration::from_secs(300))
+            .redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() <= MAX_SOURCE_REDIRECTS
+                    && is_provider_archive_url(attempt.url().as_str())
+                {
+                    attempt.follow()
+                } else {
+                    attempt.error("ACP provider archive redirect is not allowed")
+                }
+            }))
+            .no_proxy()
+            .dns_resolver(Arc::new(PublicDnsResolver { allow_index_override: false }))
+            .build()
+    }).as_ref().map_err(|_| network("Could not initialize the ACP provider archive downloader"))
 }
 
 async fn download(

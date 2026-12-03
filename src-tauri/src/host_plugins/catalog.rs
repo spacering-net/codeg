@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -201,6 +202,8 @@ impl PluginState {
 }
 
 pub struct HostPlugins {
+    publish_acp_providers: bool,
+    providers_changed: AtomicBool,
     storage: CatalogStorage,
     timeline: timeline::Store,
     state: Mutex<PluginState>,
@@ -212,7 +215,17 @@ pub struct HostPlugins {
 
 impl HostPlugins {
     pub fn new(data_dir: &Path) -> Self {
+        Self::load(data_dir, false)
+    }
+
+    pub fn new_with_acp_providers(data_dir: &Path) -> Self {
+        Self::load(data_dir, true)
+    }
+
+    fn load(data_dir: &Path, publish_acp_providers: bool) -> Self {
         let host = Self {
+            publish_acp_providers,
+            providers_changed: AtomicBool::new(false),
             storage: CatalogStorage::new(data_dir),
             timeline: timeline::Store::new(data_dir),
             state: Mutex::new(PluginState::default()),
@@ -243,7 +256,7 @@ impl HostPlugins {
         let (_lock, changed) = match refreshed {
             Ok(refreshed) => refreshed,
             Err(error) => {
-                if state.hooks_valid {
+                if state.hooks_valid || self.publish_acp_providers {
                     self.publish_hooks(&Catalog::new());
                     state.hooks_valid = false;
                 }
@@ -270,8 +283,17 @@ impl HostPlugins {
     }
 
     fn publish_hooks(&self, catalog: &Catalog) {
+        if self.publish_acp_providers && super::providers::publish(catalog) {
+            self.providers_changed.store(true, Ordering::Release);
+        }
         let hooks = Arc::new(HookRegistry::from_catalog(catalog));
         *self.hooks.write().expect("host plugin hook registry lock") = hooks;
+    }
+
+    pub(crate) fn emit_provider_changes(&self, emitter: &EventEmitter) {
+        if self.providers_changed.swap(false, Ordering::AcqRel) {
+            crate::commands::acp::emit_acp_agents_updated(emitter, "plugin_catalog_changed", None);
+        }
     }
 
     fn commit(&self, state: &mut PluginState, mut catalog: Catalog) -> Result<(), AppCommandError> {
@@ -1043,6 +1065,7 @@ impl HostPlugins {
                     if let Err(error) = self.refresh_catalog().await {
                         tracing::debug!(%error, "Could not refresh host plugin hooks");
                     }
+                    self.emit_provider_changes(&emitter);
                     continue;
                 }
                 envelope = events.recv() => envelope,

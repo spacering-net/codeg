@@ -23,6 +23,7 @@ pub async fn apply_core(
 ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
     let catalog = plugins.apply_with_events(mutation, emitter).await?;
     emit_event(emitter, CATALOG_CHANGED, ());
+    plugins.emit_provider_changes(emitter);
     Ok(catalog)
 }
 
@@ -53,6 +54,7 @@ pub async fn update_core(
     let update = plugins.update_with_events(plugin_id, emitter).await?;
     if update.updated {
         emit_event(emitter, CATALOG_CHANGED, ());
+        plugins.emit_provider_changes(emitter);
     }
     Ok(update)
 }

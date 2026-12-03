@@ -8,6 +8,7 @@ pub mod lifecycle;
 mod manifest;
 pub(crate) mod model_tools;
 mod new_workspace;
+mod providers;
 mod runtime;
 mod schema;
 mod settings;

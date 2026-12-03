@@ -55,6 +55,7 @@ export const MAX_TIMELINE_TRANSFORM_TOOL_NAMES = 16
 export const MAX_TIMELINE_TRANSFORM_TOOL_NAME_BYTES = 128
 export const MAX_TIMELINE_TRANSFORM_ITEM_BYTES = 64 * 1024
 export const MAX_PLUGIN_MODEL_TOOLS = 16
+export const MAX_PLUGIN_ACP_PROVIDERS = 4
 
 export const WORKSPACE_ROW_BADGE_TONES = [
   "muted",
@@ -991,6 +992,72 @@ export interface PluginModelToolContribution {
   method: string
 }
 
+export type PluginAcpProviderDistributionKind = "npx" | "uvx" | "binary"
+
+export interface PluginAcpProviderLaunchOptions {
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export interface PluginAcpProviderNpxSpec extends PluginAcpProviderLaunchOptions {
+  package: string
+  cmd?: string
+  node_required?: string
+}
+
+export interface PluginAcpProviderUvxSpec extends PluginAcpProviderLaunchOptions {
+  package: string
+  cmd?: string
+  uv_required?: string
+  python?: string
+}
+
+export type PluginAcpProviderPlatform =
+  | "darwin-aarch64"
+  | "darwin-x86_64"
+  | "linux-aarch64"
+  | "linux-x86_64"
+  | "windows-aarch64"
+  | "windows-x86_64"
+
+export type PluginAcpProviderBinaryPlatformSpec =
+  PluginAcpProviderLaunchOptions & {
+    cmd: string
+    /** Required 64-character hexadecimal SHA-256 checksum (P0-2). */
+    sha256: string
+  } & ({ archive: string; url?: never } | { url: string; archive?: never })
+
+export interface PluginAcpProviderSpec {
+  npx?: PluginAcpProviderNpxSpec
+  uvx?: PluginAcpProviderUvxSpec
+  binary?: Partial<
+    Record<PluginAcpProviderPlatform, PluginAcpProviderBinaryPlatformSpec>
+  >
+}
+
+export type PluginAcpProviderContribution = {
+  id: string
+  name: string
+  nameTranslations?: PluginTextTranslations
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+} & (
+  | {
+      distributionKind: "npx"
+      spec: PluginAcpProviderSpec & { npx: PluginAcpProviderNpxSpec }
+    }
+  | {
+      distributionKind: "uvx"
+      spec: PluginAcpProviderSpec & { uvx: PluginAcpProviderUvxSpec }
+    }
+  | {
+      distributionKind: "binary"
+      spec: PluginAcpProviderSpec & {
+        binary: NonNullable<PluginAcpProviderSpec["binary"]>
+      }
+    }
+)
+
 export type PluginSettingsPanelContribution = PluginHostSurfaceContribution
 
 export interface PluginManifest {
@@ -1029,6 +1096,7 @@ export interface PluginManifest {
     timelineRenderers?: PluginTimelineRendererContribution[]
     timelineTransformers?: TimelineTransformer[]
     modelTools?: PluginModelToolContribution[]
+    acpProviders?: PluginAcpProviderContribution[]
   }
 }
 

@@ -3,10 +3,13 @@ import {
   MAX_PLUGIN_COMPOSER_INSERT_BYTES,
   MAX_PLUGIN_SCREENS,
   MAX_PLUGIN_SIDEBAR_ITEMS,
+  type AcpProviderCapabilitySummary,
   type HostPluginSessionContext,
   type InstalledPlugin,
+  type PluginAcpProviderContribution,
   type PluginCapabilitySummary,
   type PluginClientSurfaceSlot,
+  type PluginManifest,
   type PluginRiskLevel,
   type PluginSettingsSurfaceType,
   type PluginSidebarItemPlacement,
@@ -278,21 +281,114 @@ export function getPluginCommands(plugins: InstalledPlugin[] | undefined) {
   )
 }
 
+function summarizeAcpProvider(
+  provider: PluginAcpProviderContribution
+): AcpProviderCapabilitySummary {
+  const distribution = provider.distributionKind
+  let specSummary = ""
+  let args: string[] = []
+  const envKeySet = new Set<string>()
+  const sha256Set = new Set<string>()
+
+  if (distribution === "npx" && provider.spec?.npx) {
+    const npx = provider.spec.npx
+    specSummary = npx.cmd ? `${npx.package} (${npx.cmd})` : npx.package
+    args = Array.isArray(npx.args)
+      ? npx.args.filter((a) => typeof a === "string")
+      : []
+    if (npx.env && typeof npx.env === "object") {
+      for (const key of Object.keys(npx.env)) envKeySet.add(key)
+    }
+  } else if (distribution === "uvx" && provider.spec?.uvx) {
+    const uvx = provider.spec.uvx
+    specSummary = uvx.cmd ? `${uvx.package} (${uvx.cmd})` : uvx.package
+    args = Array.isArray(uvx.args)
+      ? uvx.args.filter((a) => typeof a === "string")
+      : []
+    if (uvx.env && typeof uvx.env === "object") {
+      for (const key of Object.keys(uvx.env)) envKeySet.add(key)
+    }
+  } else if (distribution === "binary" && provider.spec?.binary) {
+    const entries = Object.entries(provider.spec.binary).filter(
+      ([, spec]) => spec != null && typeof spec === "object"
+    )
+    specSummary = entries
+      .map(([platform, spec]) => {
+        const archive = spec!.archive ?? spec!.url ?? spec!.cmd
+        return `${platform}: ${archive}`
+      })
+      .join(", ")
+    const argList: string[] = []
+    for (const [, spec] of entries) {
+      if (Array.isArray(spec!.args)) {
+        for (const a of spec!.args) {
+          if (typeof a === "string" && !argList.includes(a)) argList.push(a)
+        }
+      }
+      if (spec!.env && typeof spec!.env === "object") {
+        for (const key of Object.keys(spec!.env)) envKeySet.add(key)
+      }
+      if (typeof spec!.sha256 === "string" && spec!.sha256.trim()) {
+        sha256Set.add(spec!.sha256.trim())
+      }
+    }
+    args = argList
+  }
+
+  return {
+    id: provider.id,
+    name: provider.name,
+    distribution,
+    specSummary: specSummary || provider.id,
+    args,
+    envKeys: [...envKeySet].sort(),
+    ...(sha256Set.size > 0 ? { sha256: [...sha256Set].join(", ") } : {}),
+  }
+}
+
+export function extractAcpProviderCapabilities(
+  manifest?: Partial<PluginManifest> | null
+): AcpProviderCapabilitySummary[] {
+  const providers = manifest?.contributes?.acpProviders
+  if (!Array.isArray(providers) || providers.length === 0) return []
+  return providers
+    .filter(
+      (provider): provider is PluginAcpProviderContribution =>
+        provider != null &&
+        typeof provider === "object" &&
+        typeof provider.id === "string" &&
+        typeof provider.name === "string" &&
+        (provider.distributionKind === "npx" ||
+          provider.distributionKind === "uvx" ||
+          provider.distributionKind === "binary")
+    )
+    .map(summarizeAcpProvider)
+}
+
 export function resolvePluginCapabilities(
-  capabilities?: PluginCapabilitySummary
+  capabilities?: PluginCapabilitySummary,
+  manifest?: Partial<PluginManifest> | null
 ): PluginCapabilitySummary {
-  const acpProviders = capabilities?.acpProviders ?? []
+  const acpProviders =
+    capabilities?.acpProviders && capabilities.acpProviders.length > 0
+      ? capabilities.acpProviders
+      : extractAcpProviderCapabilities(manifest)
   const rawRisk: PluginRiskLevel = capabilities?.riskLevel ?? "standard"
   const riskLevel: PluginRiskLevel =
     rawRisk === "native" || acpProviders.length > 0 ? "native" : rawRisk
   return {
     riskLevel,
-    hasServerRuntime: capabilities?.hasServerRuntime ?? false,
-    hasClientUi: capabilities?.hasClientUi ?? false,
-    serverMethods: capabilities?.serverMethods ?? [],
+    hasServerRuntime:
+      capabilities?.hasServerRuntime ?? Boolean(manifest?.server?.entry),
+    hasClientUi: capabilities?.hasClientUi ?? Boolean(manifest?.client?.entry),
+    serverMethods:
+      capabilities?.serverMethods ?? manifest?.server?.methods ?? [],
     lifecycleHooks: capabilities?.lifecycleHooks ?? [],
     writableFilePanels: capabilities?.writableFilePanels ?? [],
-    modelTools: capabilities?.modelTools ?? [],
+    modelTools:
+      capabilities?.modelTools ??
+      manifest?.contributes?.modelTools?.map((tool) => tool.id) ??
+      [],
     acpProviders,
     servicesProvided: capabilities?.servicesProvided ?? [],
     servicesRequired: capabilities?.servicesRequired ?? [],

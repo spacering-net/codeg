@@ -13,7 +13,7 @@ use super::composer_pills::{self, ComposerPill, InputActivity, SessionAction};
 use super::model_tools::{self, Declaration as ModelTool};
 use super::text::{LocalizedText, Translations};
 use super::{
-    lifecycle, new_workspace, schema, settings, storage::safe_plugin_dir_name, theme, timeline,
+    lifecycle, new_workspace, providers, schema, settings, storage::safe_plugin_dir_name, theme, timeline,
     timeline_transform, usage,
 };
 use crate::app_error::AppCommandError;
@@ -156,6 +156,8 @@ struct Contributions {
     timeline_transformers: Vec<timeline_transform::Transformer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     model_tools: Vec<ModelTool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    acp_providers: Vec<providers::AcpProvider>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -553,9 +555,10 @@ impl Manifest {
             && new_workspace_items.is_empty()
             && composer_pills.is_empty()
             && session_actions.is_empty()
+            && self.acp_providers().is_empty()
         {
             return Err(
-                "A declarative plugin needs a workspace panel, theme, new workspace item, composer pill or session action".into(),
+                "A declarative plugin needs a workspace panel, theme, new workspace item, composer pill, session action or ACP provider".into(),
             );
         }
         if workspace_panels.len() > MAX_CONTRIBUTIONS
@@ -649,6 +652,7 @@ impl Manifest {
         new_workspace::validate(new_workspace_items, self.server.as_ref())?;
         theme::validate(themes)?;
         model_tools::validate(self.model_tools(), self.server.as_ref())?;
+        providers::validate(self.acp_providers(), &self.version)?;
         let renderers = self.compile_timeline_renderers()?;
         timeline_transform::validate(self, &renderers)?;
         lifecycle::validate(lifecycle_hooks, self.server.as_ref())?;
@@ -706,8 +710,12 @@ impl Manifest {
             .map(|tool| tool.id.clone())
             .collect::<Vec<_>>();
         model_tools.sort();
+        let mut acp_providers: Vec<_> = self.acp_providers().iter().map(providers::AcpProvider::capability).collect();
+        acp_providers.sort_by(|a, b| a.id.cmp(&b.id));
         PluginCapabilitySummary {
-            risk_level: if has_server_runtime
+            risk_level: if !acp_providers.is_empty() {
+                PluginRiskLevel::Native
+            } else if has_server_runtime
                 || has_client_ui
                 || !lifecycle_hooks.is_empty()
                 || !writable_file_panels.is_empty()
@@ -723,12 +731,18 @@ impl Manifest {
             lifecycle_hooks,
             writable_file_panels,
             model_tools,
+            acp_providers,
             ..Default::default()
         }
     }
 
     pub fn capability_changed(&self, next: &Self) -> bool {
-        self.capability_summary() != next.capability_summary()
+        let mut current_summary = self.capability_summary();
+        let mut next_summary = next.capability_summary();
+        // Compare provider recipes below so a translated label change does not revoke consent.
+        current_summary.acp_providers.clear();
+        next_summary.acp_providers.clear();
+        current_summary != next_summary
             || self.server != next.server
             || self.client != next.client
             || self.settings != next.settings
@@ -756,6 +770,11 @@ impl Manifest {
             || self.contributes.timeline_renderers != next.contributes.timeline_renderers
             || self.contributes.timeline_transformers != next.contributes.timeline_transformers
             || self.contributes.model_tools != next.contributes.model_tools
+            || providers::adds_or_changes_recipe(self.acp_providers(), next.acp_providers())
+    }
+
+    pub(super) fn acp_providers(&self) -> &[providers::AcpProvider] {
+        &self.contributes.acp_providers
     }
 
     pub(super) fn compile_timeline_renderers(&self) -> Result<timeline::Renderers, String> {

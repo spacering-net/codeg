@@ -556,4 +556,138 @@ describe("InstallReview capability summaries", () => {
       )
     ).toBeVisible()
   })
+
+  it("derives native risk warning and provider metadata for a pure acpProviders preview even when capabilities are omitted", () => {
+    renderWithIntl(
+      <InstallReview
+        preview={makePreview({
+          manifest: {
+            apiVersion: 1,
+            id: "codeg.acp-provider-example",
+            name: "ACP Provider Example",
+            version: "0.109.0",
+            contributes: {
+              workspacePanels: [],
+              commands: [],
+              hooks: [],
+              acpProviders: [
+                {
+                  id: "example-binary-adapter",
+                  name: "Binary ACP Adapter",
+                  distributionKind: "binary",
+                  spec: {
+                    binary: {
+                      "darwin-aarch64": {
+                        archive: "https://downloads.example.com/adapter.tar.gz",
+                        cmd: "bin/adapter",
+                        args: ["--stdio"],
+                        env: { CODEG_PLUGIN_LOG: "info" },
+                        sha256:
+                          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+          capabilities: undefined,
+        })}
+        busy={false}
+        onBack={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    )
+
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveAttribute("data-risk-warning", "native")
+    expect(within(alert).getByText("Binary ACP Adapter")).toBeVisible()
+    expect(within(alert).getByText("example-binary-adapter")).toBeVisible()
+    expect(within(alert).getByText("binary")).toBeVisible()
+    expect(within(alert).getByText("--stdio")).toBeVisible()
+    expect(within(alert).getByText("CODEG_PLUGIN_LOG")).toBeVisible()
+    expect(
+      within(alert).getByText(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      )
+    ).toBeVisible()
+  })
+
+  it("requires native InstallReview confirmation before applying a pure acpProviders JSON manifest import (P0-2)", async () => {
+    const user = userEvent.setup()
+    const applyCalls: unknown[] = []
+    const transport: Transport = {
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "host_plugins_list") return []
+        if (command === "host_plugins_apply") {
+          applyCalls.push(args)
+          return []
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+      isDesktop: () => false,
+    }
+    transportHarness.switchTransport(transport)
+
+    const { container } = renderWithIntl(<HostPluginSettings />)
+    await waitFor(() => {
+      expect(screen.getByText("No plugins installed.")).toBeInTheDocument()
+    })
+
+    const pureProviderManifest = JSON.stringify({
+      apiVersion: 1,
+      id: "codeg.acp-provider-example",
+      name: "ACP Provider Example",
+      version: "0.109.0",
+      contributes: {
+        acpProviders: [
+          {
+            id: "example-claude-adapter",
+            name: "Claude Code ACP Adapter Example",
+            distributionKind: "npx",
+            spec: {
+              npx: {
+                package: "@agentclientprotocol/claude-agent-acp@0.109.0",
+                cmd: "claude-agent-acp",
+                args: ["--acp"],
+                env: { CODEG_PLUGIN_MODE: "strict" },
+              },
+            },
+          },
+        ],
+      },
+    })
+
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement
+    const file = new File([pureProviderManifest], "codeg-plugin.json", {
+      type: "application/json",
+    })
+    Object.defineProperty(file, "text", {
+      value: async () => pureProviderManifest,
+    })
+
+    await user.upload(input, file)
+
+    // Must NOT install immediately; must show native risk review dialog first.
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveAttribute("data-risk-warning", "native")
+    expect(
+      within(alert).getByText("Claude Code ACP Adapter Example")
+    ).toBeVisible()
+    expect(
+      within(alert).getByText(
+        "@agentclientprotocol/claude-agent-acp@0.109.0 (claude-agent-acp)"
+      )
+    ).toBeVisible()
+    expect(within(alert).getByText("CODEG_PLUGIN_MODE")).toBeVisible()
+    expect(applyCalls).toHaveLength(0)
+
+    await user.click(screen.getByRole("button", { name: "Install" }))
+    await waitFor(() => {
+      expect(applyCalls).toHaveLength(1)
+    })
+  })
 })

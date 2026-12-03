@@ -33,6 +33,80 @@ See the [turn activity manifest](../examples/plugins/turn-activity/codeg-plugin.
 for a complete example. Import it in **Settings → Plugins**, then enable it.
 Open a workspace in Codeg to use the panel and command.
 
+## ACP providers
+
+Declare `contributes.acpProviders` to add up to four agents or ACP adapters to
+the connected host's agent list. A provider-only manifest uses `apiVersion: 1`
+and can be installed without a JS or HTML module. An adapter is an executable
+that implements ACP over stdio, including one that wraps another CLI. The
+[ACP Provider example](../examples/plugins/acp-provider/codeg-plugin.json)
+uses the pinned Claude Agent ACP package (`@agentclientprotocol/claude-agent-acp@0.109.0`)
+under its own provider ID. Its name and summary have Chinese and Spanish
+translations. See the [provider author types](host-plugin-providers.d.ts) for
+the manifest shape.
+
+Each provider has an `id`, `name`, `distributionKind`, and `spec`. `nameTranslations`
+is optional. `descriptionTranslations` requires a `description` fallback. The
+reviewed manifest includes the recipe and translations. The agent list uses
+`name` and `description` as its display fallbacks.
+
+The launch spec uses the ACP Registry distribution shape. Supply the branch
+named by `distributionKind`.
+
+| Branch | Fields |
+| --- | --- |
+| `npx` | `package` must pin an **exact** npm version such as `@scope/adapter@1.2.3` (floating ranges like `^`, `~`, `latest`, or unpinned specs are rejected). Set `cmd` if the executable name differs from the package basename. `node_required` declares a Node version floor. |
+| `uvx` | `package` must pin an **exact** Python package version such as `example-acp[adapter]==1.2.3` (floating ranges like `>=`, `~=`, `*`, or unpinned specs are rejected). Set `cmd` if the entry point differs from the package name. `uv_required` declares a uv version floor, and `python` can pin an interpreter version. |
+| `binary` | Map platform names such as `darwin-aarch64` and `linux-x86_64` to entries with a public HTTPS `archive` URL, a relative in-archive `cmd`, and a **mandatory** 64-character hexadecimal `sha256` checksum. `url` is an alias for `archive`. |
+
+### Native process security & review guardrails
+
+- **Mandatory SHA-256 verification (`binary`)**: Every `binary` platform entry
+  must declare a 64-character hexadecimal `sha256` digest. Codeg verifies the
+  downloaded archive against that digest before extracting or executing it.
+- **Exact version pinning (`npx` / `uvx`)**: `npx` and `uvx` package specs must
+  pin an exact version (no floating ranges, dist-tags, git URLs, or unpinned
+  specs) so the reviewed recipe cannot silently drift on launch.
+- **Restricted environment variables (`spec.*.env`)**: Only environment
+  variable names with the safe `CODEG_PLUGIN_` prefix are permitted. High-risk
+  linker, runtime, proxy, and API BaseURL variables (such as `LD_PRELOAD`,
+  `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `PATH`, `HTTP_PROXY`, `HTTPS_PROXY`,
+  `*_BASE_URL`) are strictly rejected.
+- **Public HTTPS SSRF validation (`binary.archive`)**: Archive URLs must use
+  HTTPS, omit user credentials, and pass public-network SSRF checks (blocking
+  loopback, link-local, private RFC 1918/ULA ranges, and non-public hosts) on
+  both the initial URL and any redirect target.
+- **Host execution review**: Each launch entry can declare `args` and `env`.
+  Use bare executable names for `npx` and `uvx`; binary entries may use nested
+  paths that stay inside the archive. Argument and environment values exclude
+  control characters and parent-directory segments. Plugins declaring
+  `acpProviders` are classified at the highest **`native`** risk level in the
+  install review dialog (both for source preview and JSON manifest import)
+  because the ACP executable runs directly under the connected host account
+  outside the QuickJS sandbox.
+
+Install and enable the plugin in **Settings → Plugins**. Install the provider
+from **Settings → Agents** and select it when opening a session. npm providers
+install under a provider-specific prefix. Binary installs and uvx preparation
+markers use the provider's own cache keys. For a binary provider, the host must
+have a matching platform entry. Codeg uses the reviewed recipe for installation
+and launch.
+
+IDs cannot match a built-in wire name or registry ID. A saved user agent owns
+its ID even when its distribution is unavailable. If Codeg cannot read the
+user-agent registry, plugin providers stay withdrawn until it can. For duplicate plugin
+providers, the first enabled plugin in lexical plugin ID order wins. The host
+compares those IDs without regard to ASCII case. The agent list reports the
+manifest ID as `registry_id` and a scoped `agent_type` used by the existing ACP
+commands. Use the returned `agent_type` for connections. It keeps preferences,
+installed files, and saved sessions associated with the reviewed recipe.
+
+Disabling, removing, or replacing a recipe withdraws its old runtime ID from
+new launches immediately. Running sessions retain their connections and saved
+history stays readable. An update that introduces or changes an executable
+recipe needs re-enabling after review. Presentation-only updates retain the
+runtime ID. A replacement recipe has its own runtime ID and settings.
+
 ## Workspace header actions
 
 Declare `contributes.headerActions` to add up to 16 actions to the active

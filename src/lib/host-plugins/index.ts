@@ -12,6 +12,7 @@ export {
   MAX_NEW_WORKSPACE_REF_BYTES,
   MAX_NEW_WORKSPACE_ROOT_PATH_BYTES,
   MAX_NEW_WORKSPACE_SELECT_OPTIONS,
+  MAX_PLUGIN_ACP_PROVIDERS,
   MAX_PLUGIN_ATTACHMENT_ITEMS,
   MAX_PLUGIN_ATTACHMENT_SOURCES,
   MAX_PLUGIN_ATTACHMENT_TEXT_BYTES,
@@ -85,6 +86,14 @@ export {
   type NewWorkspaceTarget,
   type ParsePluginSlashCommandOutputResult,
   type ParsedWorkspaceRowBadgeEntry,
+  type PluginAcpProviderBinaryPlatformSpec,
+  type PluginAcpProviderContribution,
+  type PluginAcpProviderDistributionKind,
+  type PluginAcpProviderLaunchOptions,
+  type PluginAcpProviderNpxSpec,
+  type PluginAcpProviderPlatform,
+  type PluginAcpProviderSpec,
+  type PluginAcpProviderUvxSpec,
   type PluginAttachmentSourceContribution,
   type PluginAttachmentSourceItem,
   type PluginCapabilitySummary,
@@ -256,6 +265,7 @@ export {
 } from "./api"
 
 export {
+  extractAcpProviderCapabilities,
   getEnabledHostPlugins,
   getPluginCommands,
   getWorkspacePluginPanels,

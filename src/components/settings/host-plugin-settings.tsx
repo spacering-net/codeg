@@ -67,6 +67,11 @@ export function HostPluginSettings() {
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
   const [notice, setNotice] = useState<string>()
+  const [pendingJsonImport, setPendingJsonImport] = useState<{
+    manifestText: string
+    preview: PluginInstallPreview
+    target: BoundHostTarget
+  } | null>(null)
   const [activeSurface, setActiveSurface] = useState<{
     pluginId: string
     type: PluginSettingsSurfaceType
@@ -88,6 +93,7 @@ export function HostPluginSettings() {
       setBusy(false)
       setFailure(undefined)
       setNotice(undefined)
+      setPendingJsonImport(null)
       setActiveSurface(null)
     }
   }, [transport, hostGeneration])
@@ -201,10 +207,49 @@ export function HostPluginSettings() {
             if (!file) return
             // Capture the initiating host BEFORE reading the file asynchronously.
             const boundTarget = actions.host
-            void apply(boundTarget, async () => {
-              if (file.size > 64 * 1024) throw new Error(t("fileTooLarge"))
-              return { type: "install", manifest: await file.text() }
-            })
+            void (async () => {
+              if (!boundTarget) {
+                setFailure(t("hostChangedAborted"))
+                return
+              }
+              if (file.size > 64 * 1024) {
+                setFailure(t("fileTooLarge"))
+                return
+              }
+              let manifestText: string
+              try {
+                manifestText = await file.text()
+              } catch (cause) {
+                if (isBoundHostCurrent(boundTarget)) {
+                  setFailure(toErrorMessage(cause))
+                }
+                return
+              }
+              if (!isBoundHostCurrent(boundTarget)) {
+                setFailure(t("hostChangedAborted"))
+                return
+              }
+              // P0-2: manifests declaring native ACP providers MUST go through
+              // the full InstallReview native risk warning before installing.
+              const reviewPreview = buildNativeJsonImportPreview(
+                manifestText,
+                file.name
+              )
+              if (reviewPreview) {
+                setFailure(undefined)
+                setNotice(undefined)
+                setPendingJsonImport({
+                  manifestText,
+                  preview: reviewPreview,
+                  target: boundTarget,
+                })
+                return
+              }
+              await apply(boundTarget, () => ({
+                type: "install",
+                manifest: manifestText,
+              }))
+            })()
           }}
         />
       </div>
@@ -257,6 +302,13 @@ export function HostPluginSettings() {
               "settingsPanel",
               locale
             )
+            const resolvedCapabilities = resolvePluginCapabilities(
+              capabilities,
+              manifest
+            )
+            const showRiskSummary =
+              capabilities !== undefined ||
+              hasExtendedCapabilities(resolvedCapabilities)
             return (
               <li key={manifest.id} className="flex items-start gap-3 py-3">
                 <div className="min-w-0 flex-1">
@@ -264,12 +316,8 @@ export function HostPluginSettings() {
                     <span className="break-words text-sm font-medium">
                       {pluginName}
                     </span>
-                    {capabilities && (
-                      <RiskBadge
-                        riskLevel={
-                          resolvePluginCapabilities(capabilities).riskLevel
-                        }
-                      />
+                    {showRiskSummary && (
+                      <RiskBadge riskLevel={resolvedCapabilities.riskLevel} />
                     )}
                   </div>
                   <div className="break-all text-xs text-muted-foreground">
@@ -283,8 +331,10 @@ export function HostPluginSettings() {
                       {sourceText(source)}
                     </div>
                   )}
-                  {capabilities && (
-                    <InstalledCapabilityChips capabilities={capabilities} />
+                  {showRiskSummary && (
+                    <InstalledCapabilityChips
+                      capabilities={resolvedCapabilities}
+                    />
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -413,6 +463,35 @@ export function HostPluginSettings() {
             )
           })}
         </ul>
+      )}
+      {pendingJsonImport && (
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !busy) setPendingJsonImport(null)
+          }}
+        >
+          <DialogContent className="max-w-2xl" showCloseButton={!busy}>
+            <DialogHeader>
+              <DialogTitle>{t("reviewInstall")}</DialogTitle>
+              <DialogDescription>{t("sourceDescription")}</DialogDescription>
+            </DialogHeader>
+            <InstallReview
+              preview={pendingJsonImport.preview}
+              busy={busy}
+              onBack={() => setPendingJsonImport(null)}
+              onConfirm={async () => {
+                const current = pendingJsonImport
+                if (!current) return
+                await apply(current.target, () => ({
+                  type: "install",
+                  manifest: current.manifestText,
+                }))
+                setPendingJsonImport(null)
+              }}
+            />
+          </DialogContent>
+        </Dialog>
       )}
       {!unavailable && hasUsageSources && <PluginUsageSourcesSection />}
       {resolvedActiveSurface && (
@@ -1121,6 +1200,49 @@ function CapabilityItemList({
   )
 }
 
+function buildNativeJsonImportPreview(
+  manifestText: string,
+  fileName: string
+): PluginInstallPreview | null {
+  try {
+    const parsed = JSON.parse(manifestText) as Partial<
+      InstalledPlugin["manifest"]
+    >
+    if (!parsed || typeof parsed !== "object") return null
+    const capabilities = resolvePluginCapabilities(undefined, parsed)
+    if (capabilities.acpProviders.length === 0) return null
+    const manifest: InstalledPlugin["manifest"] = {
+      apiVersion: parsed.apiVersion,
+      id: typeof parsed.id === "string" ? parsed.id : fileName,
+      name:
+        typeof parsed.name === "string"
+          ? parsed.name
+          : typeof parsed.id === "string"
+            ? parsed.id
+            : fileName,
+      nameTranslations: parsed.nameTranslations,
+      version: typeof parsed.version === "string" ? parsed.version : "0.0.0",
+      server: parsed.server,
+      client: parsed.client,
+      settings: parsed.settings,
+      contributes: {
+        workspacePanels: parsed.contributes?.workspacePanels ?? [],
+        commands: parsed.contributes?.commands ?? [],
+        hooks: parsed.contributes?.hooks ?? [],
+        ...parsed.contributes,
+      },
+    }
+    return {
+      ticket: "",
+      manifest,
+      source: { type: "directory", path: fileName },
+      capabilities,
+    }
+  } catch {
+    return null
+  }
+}
+
 export function InstallReview({
   preview,
   busy,
@@ -1140,7 +1262,7 @@ export function InstallReview({
     manifest.nameTranslations,
     locale
   )
-  const capabilities = resolvePluginCapabilities(preview.capabilities)
+  const capabilities = resolvePluginCapabilities(preview.capabilities, manifest)
   const isNative = capabilities.riskLevel === "native"
   const isElevated = capabilities.riskLevel === "elevated"
   const extended = hasExtendedCapabilities(capabilities)
