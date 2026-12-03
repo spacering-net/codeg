@@ -8,6 +8,11 @@ export const SETTINGS_CHANGED = "host-plugins://settings-changed"
 
 export const MAX_PLUGIN_SCREENS = 16
 export const MAX_PLUGIN_SIDEBAR_ITEMS = 16
+export const MAX_PLUGIN_SIDEBAR_VIEWS = 16
+export const MAX_PLUGIN_FILE_PANELS = 16
+export const MAX_PLUGIN_FILE_PANEL_EXTENSIONS = 16
+export const MAX_PLUGIN_FILE_READ_TEXT_BYTES = 64 * 1024
+export const MAX_PLUGIN_FILE_WRITE_TEXT_BYTES = 64 * 1024
 export const MAX_PLUGIN_WORKSPACE_ROW_BADGES = 16
 export const MAX_WORKSPACE_ROW_BADGE_LABEL_CHARS = 32
 export const WORKSPACE_ROW_BADGE_BATCH_SIZE = 64
@@ -337,6 +342,54 @@ export interface ResolvedPluginSidebarItem {
   screenTitle: string
 }
 
+export interface PluginSidebarViewContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+}
+
+export interface ResolvedPluginSidebarView {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+}
+
+export interface PluginFilePanelContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  extensions: string[]
+  writable?: boolean
+}
+
+export interface ResolvedPluginFilePanel {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  extensions: string[]
+  writable: boolean
+}
+
+export interface PluginFileReadTextResult {
+  text: string
+  truncated: boolean
+  bufferRevision: number
+}
+
+export interface PluginFileWriteTextOptions {
+  expectedRevision?: number
+}
+
+export interface PluginFileWriteTextResult {
+  updated: true
+  length: number
+  bufferRevision: number
+}
+
 export type WorkspacePanel = {
   id: string
   title: string
@@ -503,6 +556,8 @@ export interface PluginManifest {
     themes?: PluginThemeContribution[]
     screens?: PluginScreenContribution[]
     sidebarItems?: PluginSidebarItemContribution[]
+    sidebarViews?: PluginSidebarViewContribution[]
+    filePanels?: PluginFilePanelContribution[]
     workspaceBadges?: PluginWorkspaceRowBadgeContribution[]
     workspaceRowBadges?: PluginWorkspaceRowBadgeContribution[]
     usageSources?: PluginUsageSourceContribution[]

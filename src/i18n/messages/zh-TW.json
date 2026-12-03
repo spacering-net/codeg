@@ -2494,7 +2494,10 @@
       "sectionAssistants": "助手",
       "timeGroupPrioritiesTooltip": "包含目前正在執行的任務",
       "recentGroupingModeTime": "切換為時間分組",
-      "recentGroupingModeFlat": "切換為平鋪列表"
+      "recentGroupingModeFlat": "切換為平鋪列表",
+      "sidebarView": "側欄檢視",
+      "sidebarViewConversations": "對話列表",
+      "backToConversations": "返回對話列表"
     },
     "conversation": {
       "reloadFailed": "會話重新載入失敗：{message}",
@@ -2837,7 +2840,12 @@
       "more": "更多",
       "maximize": "最大化",
       "restore": "還原",
-      "emptyDirectory": "空目錄"
+      "emptyDirectory": "空目錄",
+      "source": "原始碼",
+      "fileView": "檔案檢視",
+      "pluginViews": "外掛檢視",
+      "save": "儲存",
+      "saving": "儲存中…"
     },
     "terminal": {
       "rename": "重新命名",

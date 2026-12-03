@@ -1247,6 +1247,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_panel_update_requires_new_approval_with_unchanged_bundle_files() {
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let id = "test.file-editor";
+        let mut manifest = json!({
+            "apiVersion": 2,
+            "id": id,
+            "name": "File Editor",
+            "version": "1.0.0",
+            "server": {"entry": "panel.mjs", "methods": ["read"]},
+            "client": {"entry": "panel.html"},
+            "contributes": {"filePanels": [
+                {"id": "editor", "title": "Editor", "extensions": ["json"], "writable": false}
+            ]}
+        });
+        let path = source.path().join("codeg-plugin.json");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        std::fs::write(
+            source.path().join("panel.mjs"),
+            "export const handle = () => 'panel';",
+        )
+        .unwrap();
+        std::fs::write(source.path().join("panel.html"), "<p>Editor</p>").unwrap();
+
+        let host = HostPlugins::new(data.path());
+        install_directory(&host, source.path()).await;
+        host.apply(Mutation::SetEnabled {
+            id: id.into(),
+            enabled: true,
+        })
+        .unwrap();
+        let before = host.list().unwrap().remove(0);
+        assert!(before.enabled);
+        assert!(before.capabilities.writable_file_panels.is_empty());
+        let bundle_id = || {
+            host.with_state(Access::Read, |state| {
+                Ok(state.snapshot.catalog.get(id).unwrap().bundle_id.unwrap())
+            })
+            .unwrap()
+        };
+        let installed_bundle = bundle_id();
+
+        manifest["contributes"]["filePanels"][0]["writable"] = json!(true);
+        let writable = Manifest::parse(&manifest.to_string()).unwrap();
+        assert_eq!(before.manifest.server, writable.server);
+        assert_eq!(before.manifest.client, writable.client);
+        assert!(before.manifest.capability_changed(&writable));
+        std::fs::write(&path, manifest.to_string()).unwrap();
+
+        let observer = HostPlugins::new(data.path());
+        assert!(observer.list().unwrap()[0].enabled);
+        let update = host.update(id).await.unwrap();
+        assert!(update.updated && update.disabled_for_update);
+        assert_eq!(
+            serde_json::to_value(update).unwrap()["disabledForUpdate"],
+            true
+        );
+        assert_eq!(bundle_id(), installed_bundle);
+        let after = observer.list().unwrap().remove(0);
+        assert!(!after.enabled);
+        assert_eq!(after.capabilities.writable_file_panels, ["editor"]);
+        assert!(matches!(
+            observer.client_html(id).unwrap_err().code,
+            AppErrorCode::NotFound
+        ));
+    }
+
+    #[tokio::test]
     async fn update_preserves_a_concurrent_local_toggle_and_rejects_a_stale_definition() {
         let dir = tempfile::tempdir().unwrap();
         let host = HostPlugins::new(dir.path());

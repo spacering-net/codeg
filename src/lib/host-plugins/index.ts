@@ -9,9 +9,14 @@ export {
   MAX_NEW_WORKSPACE_ROOT_PATH_BYTES,
   MAX_NEW_WORKSPACE_SELECT_OPTIONS,
   MAX_PLUGIN_COMPOSER_INSERT_BYTES,
+  MAX_PLUGIN_FILE_PANELS,
+  MAX_PLUGIN_FILE_PANEL_EXTENSIONS,
+  MAX_PLUGIN_FILE_READ_TEXT_BYTES,
+  MAX_PLUGIN_FILE_WRITE_TEXT_BYTES,
   MAX_PLUGIN_NEW_WORKSPACE_ITEMS,
   MAX_PLUGIN_SCREENS,
   MAX_PLUGIN_SIDEBAR_ITEMS,
+  MAX_PLUGIN_SIDEBAR_VIEWS,
   MAX_PLUGIN_USAGE_SOURCES,
   MAX_PLUGIN_WORKSPACE_ROW_BADGES,
   MAX_WORKSPACE_ROW_BADGE_INPUT_BYTES,
@@ -44,6 +49,10 @@ export {
   type PluginClientSurfaceContribution,
   type PluginClientSurfaceSlot,
   type PluginComposerInsertResult,
+  type PluginFilePanelContribution,
+  type PluginFileReadTextResult,
+  type PluginFileWriteTextOptions,
+  type PluginFileWriteTextResult,
   type PluginHostScope,
   type PluginHostSurfaceContribution,
   type PluginIndex,
@@ -68,6 +77,7 @@ export {
   type PluginSidebarItem,
   type PluginSidebarItemContribution,
   type PluginSidebarItemPlacement,
+  type PluginSidebarViewContribution,
   type PluginSource,
   type PluginTextTranslations,
   type PluginTheme,
@@ -89,10 +99,12 @@ export {
   type ResolvedNewWorkspaceItemControl,
   type ResolvedNewWorkspaceOption,
   type ResolvedPluginClientSurface,
+  type ResolvedPluginFilePanel,
   type ResolvedPluginHostSurface,
   type ResolvedPluginNewWorkspaceItem,
   type ResolvedPluginScreen,
   type ResolvedPluginSidebarItem,
+  type ResolvedPluginSidebarView,
   type ResolvedPluginTheme,
   type ResolvedPluginUsageSource,
   type ResolvedPluginWorkspaceRowBadgeDeclaration,
@@ -206,5 +218,25 @@ export {
   validateNewWorkspacePatch,
   validateNewWorkspacePatchResult,
 } from "./new-workspace-items"
+
+export {
+  pluginSidebarViewKey,
+  resolvePluginSidebarView,
+  selectPluginSidebarViews,
+} from "./sidebar-views"
+
+export {
+  extractFileBaseName,
+  extractFilePanelExtension,
+  isPluginFileTextTruncated,
+  pluginFilePanelKey,
+  resolvePluginFilePanel,
+  selectPluginFilePanels,
+  truncateUtf8ToBytes,
+  validatePluginFileReadRequest,
+  validatePluginFileReadTextResult,
+  validatePluginFileWriteRequest,
+  type ParsedPluginFileWriteRequest,
+} from "./file-panels"
 
 export { executePluginUiAction, type PluginUiActionHandlers } from "./actions"

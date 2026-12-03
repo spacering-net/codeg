@@ -105,6 +105,10 @@ struct Contributions {
     screens: Vec<HostPanel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sidebar_items: Vec<SidebarItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sidebar_views: Vec<HostPanel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    file_panels: Vec<FilePanel>,
     #[serde(
         default,
         alias = "workspaceRowBadges",
@@ -128,6 +132,39 @@ struct WorkspaceBadge {
 }
 
 impl Contributions {
+    fn validate_client_panels(&self, has_client: bool) -> Result<(), String> {
+        let mut sidebar_ids = BTreeSet::new();
+        if !self.sidebar_views.is_empty()
+            && (!has_client
+                || self.sidebar_views.len() > MAX_CONTRIBUTIONS
+                || self
+                    .sidebar_views
+                    .iter()
+                    .any(|view| !view.is_valid() || !sidebar_ids.insert(&view.id)))
+        {
+            return Err("Sidebar views need a client entry, unique IDs and valid titles".into());
+        }
+        let mut file_panel_ids = BTreeSet::new();
+        if !self.file_panels.is_empty()
+            && (!has_client
+                || self.file_panels.len() > MAX_CONTRIBUTIONS
+                || self
+                    .file_panels
+                    .iter()
+                    .any(|panel| !panel.is_valid() || !file_panel_ids.insert(&panel.id)))
+        {
+            return Err(
+                "File panels need a client entry, unique IDs, valid titles and 1 to 16 unique file extensions"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn writable_panels(&self) -> impl Iterator<Item = &FilePanel> {
+        self.file_panels.iter().filter(|panel| panel.writable)
+    }
+
     fn validate_navigation(&self, has_client: bool) -> Result<BTreeSet<&str>, String> {
         if (!self.screens.is_empty() || !self.sidebar_items.is_empty()) && !has_client {
             return Err("Plugin screens and sidebar items need a client entry".into());
@@ -198,6 +235,42 @@ impl HostPanel {
         valid_id(&self.id)
             && LocalizedText::new(&self.title, &self.title_translations).valid_label()
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FilePanel {
+    id: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Translations::is_empty")]
+    title_translations: Translations,
+    extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    writable: bool,
+}
+
+impl FilePanel {
+    fn is_valid(&self) -> bool {
+        let mut extensions = BTreeSet::new();
+        valid_id(&self.id)
+            && LocalizedText::new(&self.title, &self.title_translations).valid_label()
+            && (1..=MAX_CONTRIBUTIONS).contains(&self.extensions.len())
+            && self.extensions.iter().all(|extension| {
+                valid_file_panel_extension(extension) && extensions.insert(extension)
+            })
+    }
+}
+
+fn valid_file_panel_extension(extension: &str) -> bool {
+    let mut bytes = extension.bytes();
+    let is_alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    extension.len() <= 16
+        && bytes.next().is_some_and(is_alphanumeric)
+        && bytes.all(|byte| is_alphanumeric(byte) || matches!(byte, b'+' | b'-'))
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -491,6 +564,8 @@ impl Manifest {
         let screens = self
             .contributes
             .validate_navigation(self.client.is_some())?;
+        self.contributes
+            .validate_client_panels(self.client.is_some())?;
         let mut command_ids = BTreeSet::new();
         for command in commands {
             let target_exists = match &command.action {
@@ -602,8 +677,18 @@ impl Manifest {
         let has_server_runtime = self.server.is_some();
         // Panels and screens that load plugin HTML require a client entry.
         let has_client_ui = self.client.is_some();
+        let mut writable_file_panels: Vec<_> = self
+            .contributes
+            .writable_panels()
+            .map(|panel| panel.id.clone())
+            .collect();
+        writable_file_panels.sort();
         PluginCapabilitySummary {
-            risk_level: if has_server_runtime || has_client_ui || !lifecycle_hooks.is_empty() {
+            risk_level: if has_server_runtime
+                || has_client_ui
+                || !lifecycle_hooks.is_empty()
+                || !writable_file_panels.is_empty()
+            {
                 PluginRiskLevel::Elevated
             } else {
                 PluginRiskLevel::Standard
@@ -612,6 +697,7 @@ impl Manifest {
             has_client_ui,
             server_methods,
             lifecycle_hooks,
+            writable_file_panels,
             ..Default::default()
         }
     }
@@ -628,6 +714,10 @@ impl Manifest {
             || self.contributes.activation_panel != next.contributes.activation_panel
             || self.contributes.screens != next.contributes.screens
             || self.contributes.sidebar_items != next.contributes.sidebar_items
+            || self.contributes.sidebar_views != next.contributes.sidebar_views
+            // A writable panel can change its file scope without changing its ID.
+            || self.contributes.writable_panels().map(|panel| (&panel.id, &panel.extensions))
+                .ne(next.contributes.writable_panels().map(|panel| (&panel.id, &panel.extensions)))
             || self.contributes.workspace_badges != next.contributes.workspace_badges
             || self.contributes.usage_sources != next.contributes.usage_sources
             || self.contributes.new_workspace_items != next.contributes.new_workspace_items
@@ -697,6 +787,152 @@ mod tests {
 
     fn parse(manifest: &Value) -> Result<Manifest, AppCommandError> {
         Manifest::parse(&manifest.to_string())
+    }
+
+    fn client_manifest(contributes: Value) -> Value {
+        json!({
+            "apiVersion": 2, "id": "test.panels", "name": "Panels", "version": "1.0.0",
+            "client": {"entry": "panel.html"}, "contributes": contributes
+        })
+    }
+
+    #[test]
+    fn validates_sidebar_views_and_requires_a_client_entry() {
+        let manifest = client_manifest(json!({
+            "sidebarViews": [{"id": "notes", "title": "Notes", "titleTranslations": {"es": "Notas"}}]
+        }));
+        let wire = serde_json::to_value(parse(&manifest).unwrap()).unwrap();
+        assert_eq!(
+            wire["contributes"]["sidebarViews"],
+            manifest["contributes"]["sidebarViews"]
+        );
+        for (field, value) in [
+            ("id", json!("with/slash")),
+            ("title", json!("")),
+            ("titleTranslations", json!({"es": ""})),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid["contributes"]["sidebarViews"][0][field] = value;
+            assert!(parse(&invalid).is_err(), "{field}");
+        }
+        let mut duplicate = manifest.clone();
+        let views = duplicate["contributes"]["sidebarViews"]
+            .as_array_mut()
+            .unwrap();
+        views.push(views[0].clone());
+        assert!(parse(&duplicate).is_err());
+        let mut missing_client = manifest;
+        missing_client.as_object_mut().unwrap().remove("client");
+        missing_client["server"] = json!({"entry": "server.mjs", "methods": ["read"]});
+        assert!(parse(&missing_client)
+            .unwrap_err()
+            .message
+            .contains("Sidebar views need a client entry"));
+    }
+
+    #[test]
+    fn validates_file_panels_and_requires_a_client_entry() {
+        let manifest = client_manifest(json!({
+            "filePanels": [{"id": "outline", "title": "Outline", "extensions": ["json", "c++", "htm-4"]}]
+        }));
+        let wire = serde_json::to_value(parse(&manifest).unwrap()).unwrap();
+        assert_eq!(
+            wire["contributes"]["filePanels"],
+            manifest["contributes"]["filePanels"]
+        );
+        for (field, value) in [
+            ("id", json!("with/slash")),
+            ("title", json!("")),
+            ("titleTranslations", json!({"es": ""})),
+            ("extensions", json!([])),
+            ("extensions", json!(["json", "json"])),
+            ("extensions", json!([".json"])),
+            ("extensions", json!(["JSON"])),
+            ("extensions", json!(["-json"])),
+            ("extensions", json!(["é"])),
+            ("extensions", json!(["a".repeat(17)])),
+            (
+                "extensions",
+                json!((0..17).map(|i| format!("ext{i}")).collect::<Vec<_>>()),
+            ),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid["contributes"]["filePanels"][0][field] = value;
+            assert!(parse(&invalid).is_err(), "{field}");
+        }
+        let mut duplicate = manifest.clone();
+        let panels = duplicate["contributes"]["filePanels"]
+            .as_array_mut()
+            .unwrap();
+        panels.push(panels[0].clone());
+        assert!(parse(&duplicate).is_err());
+        let mut missing_client = manifest;
+        missing_client.as_object_mut().unwrap().remove("client");
+        missing_client["server"] = json!({"entry": "server.mjs", "methods": ["read"]});
+        assert!(parse(&missing_client)
+            .unwrap_err()
+            .message
+            .contains("File panels need a client entry"));
+    }
+
+    #[test]
+    fn file_panel_writes_are_opt_in_and_reported_as_capabilities() {
+        let mut manifest = client_manifest(json!({
+            "filePanels": [
+                {"id": "outline", "title": "Outline", "extensions": ["json"]},
+                {"id": "edit", "title": "Editor", "extensions": ["json"]}
+            ]
+        }));
+        let readonly = parse(&manifest).unwrap();
+        assert!(readonly
+            .capability_summary()
+            .writable_file_panels
+            .is_empty());
+        manifest["contributes"]["filePanels"][1]["writable"] = json!(false);
+        let explicit_readonly = parse(&manifest).unwrap();
+        assert_eq!(readonly, explicit_readonly);
+        let wire = serde_json::to_value(explicit_readonly).unwrap();
+        assert!(wire["contributes"]["filePanels"][1]
+            .get("writable")
+            .is_none());
+        for invalid in [json!("true"), json!(1), json!(null)] {
+            manifest["contributes"]["filePanels"][1]["writable"] = invalid;
+            assert!(parse(&manifest).is_err());
+        }
+        manifest["contributes"]["filePanels"][1]["writable"] = json!(true);
+        let editor = parse(&manifest).unwrap();
+        let wire = serde_json::to_value(&editor).unwrap();
+        assert_eq!(
+            wire["contributes"]["filePanels"],
+            manifest["contributes"]["filePanels"]
+        );
+        let summary = editor.capability_summary();
+        assert_eq!(summary.risk_level, PluginRiskLevel::Elevated);
+        assert_eq!(summary.writable_file_panels, ["edit"]);
+        assert!(readonly.capability_changed(&editor));
+        assert_eq!(parse(&wire).unwrap(), editor);
+
+        let mut more_extensions = manifest.clone();
+        more_extensions["contributes"]["filePanels"][1]["extensions"] = json!(["json", "jsonc"]);
+        let more_extensions = parse(&more_extensions).unwrap();
+        assert_eq!(
+            editor.capability_summary(),
+            more_extensions.capability_summary()
+        );
+        assert!(editor.capability_changed(&more_extensions));
+
+        manifest["contributes"]["filePanels"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "browser", "title": "Browser", "extensions": ["html"], "writable": true
+            }));
+        let added = parse(&manifest).unwrap();
+        assert_eq!(
+            added.capability_summary().writable_file_panels,
+            ["browser", "edit"]
+        );
+        assert!(editor.capability_changed(&added));
     }
 
     #[test]

@@ -2494,7 +2494,10 @@
       "sectionAssistants": "어시스턴트",
       "timeGroupPrioritiesTooltip": "현재 실행 중인 세션이 포함됩니다",
       "recentGroupingModeTime": "시간별 그룹으로 전환",
-      "recentGroupingModeFlat": "일반 목록으로 전환"
+      "recentGroupingModeFlat": "일반 목록으로 전환",
+      "sidebarView": "사이드바 보기",
+      "sidebarViewConversations": "대화 목록",
+      "backToConversations": "대화 목록으로 돌아가기"
     },
     "conversation": {
       "reloadFailed": "대화 다시 불러오기 실패: {message}",
@@ -2837,7 +2840,12 @@
       "more": "더 보기",
       "maximize": "최대화",
       "restore": "복원",
-      "emptyDirectory": "빈 폴더"
+      "emptyDirectory": "빈 폴더",
+      "source": "소스",
+      "fileView": "파일 보기",
+      "pluginViews": "플러그인 보기",
+      "save": "저장",
+      "saving": "저장 중…"
     },
     "terminal": {
       "rename": "이름 변경",

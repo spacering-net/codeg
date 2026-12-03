@@ -5,12 +5,20 @@ import { useLocale, useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { toErrorMessage } from "@/lib/app-error"
 import {
+  MAX_PLUGIN_FILE_WRITE_TEXT_BYTES,
   PLUGIN_EVENT,
+  isCurrentReadyHostTransport,
   usePluginClientHtml,
   validatePluginComposerInsertPayload,
+  validatePluginFileReadRequest,
+  validatePluginFileReadTextResult,
+  validatePluginFileWriteRequest,
   type HostPluginSessionContext,
   type PluginClientSurfaceSlot,
   type PluginComposerInsertResult,
+  type PluginFileReadTextResult,
+  type PluginFileWriteTextOptions,
+  type PluginFileWriteTextResult,
   type PluginLifecycleEvent,
 } from "@/lib/host-plugins"
 import type { Transport } from "@/lib/transport"
@@ -25,6 +33,16 @@ export type SurfaceContext = { id: string } & (
   | { type: "pluginDetail" }
   | { type: "activationPanel" }
   | { type: "screen" }
+  | { type: "sidebarView" }
+  | {
+      type: "filePanel"
+      /** Bare file name exposed to the plugin iframe (never a directory or absolute path). */
+      fileName: string
+      /** Internal host-only scope identity (e.g. tab id) used to restart the
+       *  iframe when switching between different files with the same name.
+       *  Never sent to the iframe. */
+      fileScopeKey: string
+    }
   | ({
       type: "clientSurface"
       slot: PluginClientSurfaceSlot
@@ -34,6 +52,15 @@ export type SurfaceContext = { id: string } & (
 export type PluginComposerInsertHandler = (
   text: string
 ) => PluginComposerInsertResult | Promise<PluginComposerInsertResult>
+
+export type PluginFileReadTextHandler = () =>
+  | PluginFileReadTextResult
+  | Promise<PluginFileReadTextResult>
+
+export type PluginFileWriteTextHandler = (
+  text: string,
+  options?: PluginFileWriteTextOptions
+) => PluginFileWriteTextResult | Promise<PluginFileWriteTextResult>
 
 export interface HostPluginSurfaceProps {
   pluginId: string
@@ -50,11 +77,19 @@ export interface HostPluginSurfaceProps {
   className?: string
   /** Controlled plain-text insertion handler; honored ONLY for `composer` clientSurfaces. */
   onComposerInsertText?: PluginComposerInsertHandler
+  /** Read-only current text file snapshot handler; honored ONLY for `filePanel` surfaces. */
+  onFileReadText?: PluginFileReadTextHandler
+  /** Controlled current text file buffer write handler; honored ONLY for writable `filePanel` surfaces. */
+  onFileWriteText?: PluginFileWriteTextHandler
 }
 
 const CLIENT_TIMEOUT_MS = 12_000
 const MAX_PENDING_CALLS = 4
 const MAX_INPUT_BYTES = 64 * 1024
+// Accommodate a full 64 KiB UTF-8 text payload even with JSON string escaping
+// (up to 6 chars per escaped control character plus envelope overhead) so
+// exact-limit and slightly-oversized writes reach validatePluginFileWriteRequest.
+const MAX_FILE_INPUT_JSON_LENGTH = 6 * MAX_PLUGIN_FILE_WRITE_TEXT_BYTES + 1024
 export const DEFAULT_PLUGIN_MIN_HEIGHT = 48
 export const DEFAULT_PLUGIN_MAX_HEIGHT = 480
 
@@ -70,11 +105,62 @@ const CLIENT_POLICY = [
 
 function buildInjectedHead(
   key: string,
-  options: { composerInsert: boolean }
+  options: {
+    composerInsert: boolean
+    fileReadText: boolean
+    fileWriteText: boolean
+  }
 ): string {
   const composerSnippet = options.composerInsert
     ? `api.composer = Object.freeze({
     insertText: (text) => request("composer", { type: "insertText", text }),
+  });`
+    : ""
+  const fileSnippet = options.fileReadText
+    ? `let lastReadRevision = null;
+  let lastReadTruncated = false;
+  api.file = Object.freeze({
+    readText: async (...args) => {
+      if (args.length > 0) {
+        throw new Error("file.readText does not accept arguments");
+      }
+      const snapshot = await request("file", { type: "readText" });
+      if (snapshot && typeof snapshot === "object") {
+        if (Number.isSafeInteger(snapshot.bufferRevision)) {
+          lastReadRevision = snapshot.bufferRevision;
+        }
+        lastReadTruncated = snapshot.truncated === true;
+      }
+      return snapshot;
+    },${
+      options.fileWriteText
+        ? `
+    writeText: (...args) => {
+      if (args.length < 1 || args.length > 2 || typeof args[0] !== "string") {
+        return Promise.reject(new Error("file.writeText requires a text string and optional options"));
+      }
+      const options = args[1];
+      if (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options))) {
+        return Promise.reject(new Error("file.writeText options must be an object"));
+      }
+      const hasExplicitRevision = Boolean(options && Object.prototype.hasOwnProperty.call(options, "expectedRevision"));
+      const expectedRevision = hasExplicitRevision ? options.expectedRevision : lastReadRevision;
+      if (lastReadTruncated && !hasExplicitRevision) {
+        return Promise.reject(new Error("Cannot overwrite a file exceeding the 64 KiB truncation limit"));
+      }
+      const payload = expectedRevision !== null && expectedRevision !== undefined
+        ? { type: "writeText", text: args[0], expectedRevision }
+        : { type: "writeText", text: args[0] };
+      return request("file", payload).then((result) => {
+        if (result && typeof result === "object" && Number.isSafeInteger(result.bufferRevision)) {
+          lastReadRevision = result.bufferRevision;
+          lastReadTruncated = false;
+        }
+        return result;
+      });
+    },`
+        : ""
+    }
   });`
     : ""
   return `<meta charset="utf-8">
@@ -206,6 +292,7 @@ function buildInjectedHead(
   };
   const api = { ready, call, settings, events, onContextUpdate };
   ${composerSnippet}
+  ${fileSnippet}
   Object.defineProperty(api, "context", {
     enumerable: true,
     get: () => currentContext,
@@ -223,10 +310,16 @@ function buildInjectedHead(
 export function buildDocument(
   html: string,
   key: string,
-  options: { composerInsert?: boolean } = {}
+  options: {
+    composerInsert?: boolean
+    fileReadText?: boolean
+    fileWriteText?: boolean
+  } = {}
 ): string {
   const injected = buildInjectedHead(key, {
     composerInsert: Boolean(options.composerInsert),
+    fileReadText: Boolean(options.fileReadText),
+    fileWriteText: Boolean(options.fileWriteText),
   })
   if (/<head\b[^>]*>/i.test(html)) {
     return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n${injected}\n`)
@@ -259,6 +352,8 @@ export function HostPluginSurface({
   maxHeight = DEFAULT_PLUGIN_MAX_HEIGHT,
   className,
   onComposerInsertText,
+  onFileReadText,
+  onFileWriteText,
 }: HostPluginSurfaceProps) {
   const t = useTranslations("HostPlugins")
   const locale = useLocale()
@@ -295,6 +390,8 @@ export function HostPluginSurface({
       hostGeneration={hostGeneration}
       className={className}
       onComposerInsertText={onComposerInsertText}
+      onFileReadText={onFileReadText}
+      onFileWriteText={onFileWriteText}
     />
   )
 }
@@ -314,6 +411,8 @@ function PluginFrame({
   hostGeneration,
   className,
   onComposerInsertText,
+  onFileReadText,
+  onFileWriteText,
 }: {
   pluginId: string
   title: string
@@ -329,6 +428,8 @@ function PluginFrame({
   hostGeneration: number
   className?: string
   onComposerInsertText?: PluginComposerInsertHandler
+  onFileReadText?: PluginFileReadTextHandler
+  onFileWriteText?: PluginFileWriteTextHandler
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const portRef = useRef<MessagePort | null>(null)
@@ -357,15 +458,24 @@ function PluginFrame({
     context.type === "clientSurface" ? context.conversationId : undefined
   const sessionKey =
     context.type === "clientSurface" ? context.sessionKey : undefined
+  const fileName = context.type === "filePanel" ? context.fileName : undefined
+  const fileScopeKey =
+    context.type === "filePanel" ? context.fileScopeKey : undefined
 
   const allowComposerInsert =
     type === "clientSurface" &&
     slot === "composer" &&
     Boolean(onComposerInsertText)
+  const allowFileReadText = type === "filePanel" && Boolean(onFileReadText)
+  const allowFileWriteText = allowFileReadText && Boolean(onFileWriteText)
   const composerInsertRef = useRef(onComposerInsertText)
+  const fileReadTextRef = useRef(onFileReadText)
+  const fileWriteTextRef = useRef(onFileWriteText)
   useIsomorphicLayoutEffect(() => {
     composerInsertRef.current = onComposerInsertText
-  }, [onComposerInsertText])
+    fileReadTextRef.current = onFileReadText
+    fileWriteTextRef.current = onFileWriteText
+  }, [onComposerInsertText, onFileReadText, onFileWriteText])
 
   const { handshake, doc } = useMemo(() => {
     const nextHandshake = Array.from(
@@ -376,6 +486,8 @@ function PluginFrame({
       handshake: nextHandshake,
       doc: buildDocument(html, nextHandshake, {
         composerInsert: allowComposerInsert,
+        fileReadText: allowFileReadText,
+        fileWriteText: allowFileWriteText,
       }),
     }
     // `contextData` and `updatedAt` are deliberately excluded so incremental
@@ -389,7 +501,11 @@ function PluginFrame({
     folderId,
     conversationId,
     sessionKey,
+    fileName,
+    fileScopeKey,
     allowComposerInsert,
+    allowFileReadText,
+    allowFileWriteText,
     locale,
     host,
     hostGeneration,
@@ -438,6 +554,7 @@ function PluginFrame({
       const { port1, port2 } = channel
       let activeCalls = 0
       let connected = false
+      let portLastReadRevision: number | null = null
 
       port1.onmessage = async ({ data }) => {
         if (closed) return
@@ -458,7 +575,14 @@ function PluginFrame({
                   sessionKey,
                   locale,
                 }
-              : { type, id, folderId, locale }
+              : type === "filePanel"
+                ? {
+                    type,
+                    id,
+                    fileName,
+                    locale,
+                  }
+                : { type, id, folderId, locale }
           const { data: initialData, updatedAt: initialUpdatedAt } =
             latestUpdateRef.current
           lastSentUpdateRef.current = {
@@ -533,15 +657,20 @@ function PluginFrame({
           !Number.isSafeInteger(data?.id) ||
           (data.operation !== "call" &&
             data.operation !== "settings" &&
-            data.operation !== "composer") ||
+            data.operation !== "composer" &&
+            data.operation !== "file") ||
           typeof data.json !== "string"
         ) {
           return
         }
         const requestId = data.id
+        const maxJsonLength =
+          data.operation === "file"
+            ? MAX_FILE_INPUT_JSON_LENGTH
+            : MAX_INPUT_BYTES
         if (
           activeCalls >= MAX_PENDING_CALLS ||
-          data.json.length > MAX_INPUT_BYTES
+          data.json.length > maxJsonLength
         ) {
           port1.postMessage({
             id: requestId,
@@ -563,6 +692,65 @@ function PluginFrame({
             }
             const text = validatePluginComposerInsertPayload(input)
             value = await insertHandler(text)
+          } else if (data.operation === "file") {
+            const opType =
+              input &&
+              typeof input === "object" &&
+              !Array.isArray(input) &&
+              "type" in input
+                ? (input as { type: unknown }).type
+                : undefined
+            if (opType === "writeText") {
+              const writeTextHandler = allowFileWriteText
+                ? fileWriteTextRef.current
+                : undefined
+              if (
+                !writeTextHandler ||
+                closed ||
+                !isCurrentReadyHostTransport(host)
+              ) {
+                throw new Error("File write is unavailable")
+              }
+              const parsed = validatePluginFileWriteRequest(input)
+              const expectedRevision =
+                parsed.expectedRevision ?? portLastReadRevision ?? undefined
+              const result = await writeTextHandler(parsed.text, {
+                ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+              })
+              if (closed || !isCurrentReadyHostTransport(host)) {
+                throw new Error("File editor is no longer active")
+              }
+              if (Number.isSafeInteger(result.bufferRevision)) {
+                portLastReadRevision = result.bufferRevision
+              }
+              value = result
+            } else {
+              const readTextHandler = allowFileReadText
+                ? fileReadTextRef.current
+                : undefined
+              if (
+                !readTextHandler ||
+                closed ||
+                !isCurrentReadyHostTransport(host)
+              ) {
+                throw new Error("File snapshot is unavailable")
+              }
+              validatePluginFileReadRequest(input)
+              const snapshot = await readTextHandler()
+              if (closed || !isCurrentReadyHostTransport(host)) {
+                throw new Error("File snapshot is no longer active")
+              }
+              const validated = validatePluginFileReadTextResult(
+                snapshot?.text,
+                snapshot?.bufferRevision
+              )
+              const result: PluginFileReadTextResult = {
+                ...validated,
+                truncated: validated.truncated || snapshot?.truncated === true,
+              }
+              portLastReadRevision = result.bufferRevision
+              value = result
+            }
           } else {
             value = await handleRequest(
               host,
@@ -613,7 +801,11 @@ function PluginFrame({
     folderId,
     conversationId,
     sessionKey,
+    fileName,
+    fileScopeKey,
     allowComposerInsert,
+    allowFileReadText,
+    allowFileWriteText,
     host,
     hostGeneration,
     id,

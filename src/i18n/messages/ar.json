@@ -2494,7 +2494,10 @@
       "sectionAssistants": "المساعدون",
       "timeGroupPrioritiesTooltip": "يتضمن الجلسات قيد التشغيل حاليًا",
       "recentGroupingModeTime": "التبديل إلى التجميع حسب الوقت",
-      "recentGroupingModeFlat": "التبديل إلى قائمة بسيطة"
+      "recentGroupingModeFlat": "التبديل إلى قائمة بسيطة",
+      "sidebarView": "عرض الشريط الجانبي",
+      "sidebarViewConversations": "المحادثات",
+      "backToConversations": "العودة إلى المحادثات"
     },
     "conversation": {
       "reloadFailed": "فشل إعادة تحميل المحادثة: {message}",
@@ -2837,7 +2840,12 @@
       "more": "المزيد",
       "maximize": "تكبير",
       "restore": "استعادة",
-      "emptyDirectory": "مجلد فارغ"
+      "emptyDirectory": "مجلد فارغ",
+      "source": "المصدر",
+      "fileView": "عرض الملف",
+      "pluginViews": "عروض الإضافات",
+      "save": "حفظ",
+      "saving": "جارٍ الحفظ…"
     },
     "terminal": {
       "rename": "إعادة تسمية",

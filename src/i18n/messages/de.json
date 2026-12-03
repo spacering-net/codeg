@@ -2494,7 +2494,10 @@
       "sectionAssistants": "Assistenten",
       "timeGroupPrioritiesTooltip": "Enthält aktuell laufende Sitzungen",
       "recentGroupingModeTime": "Zu Zeitgruppierung wechseln",
-      "recentGroupingModeFlat": "Zu flacher Liste wechseln"
+      "recentGroupingModeFlat": "Zu flacher Liste wechseln",
+      "sidebarView": "Seitenleistenansicht",
+      "sidebarViewConversations": "Unterhaltungen",
+      "backToConversations": "Zurück zu Unterhaltungen"
     },
     "conversation": {
       "reloadFailed": "Konversation konnte nicht neu geladen werden: {message}",
@@ -2837,7 +2840,12 @@
       "more": "Mehr",
       "maximize": "Maximieren",
       "restore": "Wiederherstellen",
-      "emptyDirectory": "Leerer Ordner"
+      "emptyDirectory": "Leerer Ordner",
+      "source": "Quelltext",
+      "fileView": "Dateiansicht",
+      "pluginViews": "Plugin-Ansichten",
+      "save": "Speichern",
+      "saving": "Wird gespeichert…"
     },
     "terminal": {
       "rename": "Umbenennen",

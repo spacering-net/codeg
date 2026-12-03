@@ -254,6 +254,68 @@ host.
 Install and enable the [Plugin Navigation example](../examples/plugins/plugin-navigation)
 to open its overview from the sidebar header and its help screen from the footer.
 
+### Sidebar views
+
+Declare `contributes.sidebarViews` to offer an alternative view in the
+sidebar's content area. The user chooses a view in the sidebar's view options.
+Each item has an `id`, `title`, and optional `titleTranslations`. Declare up
+to 16 views with unique IDs in the same plugin and include `client.entry`.
+
+Selecting a view opens its reviewed HTML entry and resolves
+`window.codeg.ready` with `type: "sidebarView"`, the contribution `id`, and
+the app `locale`. It uses the connected host's RPC, settings, and event APIs.
+The sidebar header and footer remain available along with the view picker.
+The selection is saved per connected host. If the contribution is withdrawn,
+the sidebar returns to its conversation list.
+
+Install and enable [Focus Notes](../examples/plugins/focus-notes), then select
+it from the sidebar's view options. Enter a note and select **Save note** to
+save it on that host.
+
+### File panels
+
+Declare `contributes.filePanels` to add views to matching text files in the
+workspace file editor. Panels are read-only by default.
+
+```json
+{
+  "filePanels": [
+    { "id": "outline", "title": "JSON Outline", "extensions": ["json"] }
+  ]
+}
+```
+
+Include `client.entry` and declare up to 16 panels with unique IDs. Each panel
+accepts `titleTranslations` and 1 to 16 unique lowercase ASCII extensions without
+leading dots. Extensions match the final suffix of the file name
+case-insensitively. Users open a panel from the file editor's view selector.
+
+The reviewed HTML receives `{ type: "filePanel", id, fileName, locale }` from
+`window.codeg.ready`. Call `await window.codeg.file.readText()` to read
+`{ text, truncated, bufferRevision }` for the open file. The method takes no
+path, truncates content cleanly at 64 KiB of UTF-8 text (`truncated: true`)
+when larger, and is available while the panel is selected for that file. Use the
+[JSON Outline example](../examples/plugins/json-outline) to view the structure
+of an open JSON file.
+
+Declare `writable: true` on a file panel to enable editing. Its reviewed HTML
+can call `await window.codeg.file.writeText(text, options?)` to replace the
+current open file's editor buffer. Pass a string of up to 64 KiB of UTF-8 text
+and optional `{ expectedRevision?: number }`. The bridge automatically captures
+`bufferRevision` from `readText()` and supplies it when `expectedRevision` is
+omitted. Writes reject NUL characters, read-only files, files exceeding the
+64 KiB truncation cap, and stale buffer revisions when user edits or external
+reloads advanced the tab's `bufferRevision` (preventing silent overwrites). On
+success it returns `{ updated: true, length, bufferRevision }`, where `length`
+is the JavaScript string length. Codeg uses its usual save and external-change
+conflict handling for the updated buffer. Leaving or hiding the file editor,
+switching the file, or withdrawing the panel revokes access.
+
+Install and enable the [JSON Editor example](../examples/plugins/json-editor),
+open a `.json` file, and choose **JSON Editor** from the file view selector.
+Edit the JSON and select **Apply to editor** to validate it and update the
+open buffer.
+
 ### Workspace row badges
 
 Declare `contributes.workspaceBadges` (legacy alias `workspaceRowBadges` is

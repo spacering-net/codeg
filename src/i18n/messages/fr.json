@@ -2494,7 +2494,10 @@
       "sectionAssistants": "Assistants",
       "timeGroupPrioritiesTooltip": "Comprend les sessions actuellement en cours d'exécution",
       "recentGroupingModeTime": "Passer au regroupement par date",
-      "recentGroupingModeFlat": "Passer à la liste plate"
+      "recentGroupingModeFlat": "Passer à la liste plate",
+      "sidebarView": "Vue de la barre latérale",
+      "sidebarViewConversations": "Conversations",
+      "backToConversations": "Retour aux conversations"
     },
     "conversation": {
       "reloadFailed": "Échec du rechargement de la conversation : {message}",
@@ -2837,7 +2840,12 @@
       "more": "Plus",
       "maximize": "Agrandir",
       "restore": "Restaurer",
-      "emptyDirectory": "Dossier vide"
+      "emptyDirectory": "Dossier vide",
+      "source": "Source",
+      "fileView": "Vue du fichier",
+      "pluginViews": "Vues de plugins",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…"
     },
     "terminal": {
       "rename": "Renommer",

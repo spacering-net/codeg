@@ -20,7 +20,9 @@ export type ClientContext = Surface &
           | "pluginDetail"
           | "activationPanel"
           | "screen"
+          | "sidebarView"
       }
+    | { readonly type: "filePanel"; readonly fileName: string }
     | {
         readonly type: "clientSurface"
         readonly slot: "sessionHeader" | "composer"
@@ -71,6 +73,31 @@ export interface CodegClient {
   /** Available while the active composer contribution is open. */
   readonly composer?: {
     insertText(text: string): Promise<{ inserted: true; length: number }>
+  }
+  /** Available while the selected file panel is open for a text file. */
+  readonly file?: {
+    /**
+     * Reads the current in-memory text snapshot of the active file tab.
+     * Files exceeding 64 KiB UTF-8 are safely truncated (`truncated: true`).
+     * `bufferRevision` is a monotonic revision token automatically captured by
+     * the bridge for CAS write protection.
+     */
+    readText(): Promise<{
+      text: string
+      truncated: boolean
+      bufferRevision: number
+    }>
+    /**
+     * Available only to the active file panel declared with `writable: true`.
+     * Replaces the open file's editor buffer through Codeg's usual save flow.
+     * Rejects when the file was truncated at 64 KiB or when `expectedRevision`
+     * (explicit or auto-captured from `readText()`) conflicts with a newer
+     * buffer revision from user edits or external reloads.
+     */
+    writeText?(
+      text: string,
+      options?: { expectedRevision?: number }
+    ): Promise<{ updated: true; length: number; bufferRevision: number }>
   }
 }
 

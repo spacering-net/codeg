@@ -2494,7 +2494,10 @@
       "sectionAssistants": "Assistants",
       "timeGroupPrioritiesTooltip": "Includes active sessions currently running",
       "recentGroupingModeTime": "Switch to time grouping",
-      "recentGroupingModeFlat": "Switch to flat list"
+      "recentGroupingModeFlat": "Switch to flat list",
+      "sidebarView": "Sidebar view",
+      "sidebarViewConversations": "Conversations",
+      "backToConversations": "Back to conversations"
     },
     "conversation": {
       "reloadFailed": "Failed to reload conversation: {message}",
@@ -2837,7 +2840,12 @@
       "more": "More",
       "maximize": "Maximize",
       "restore": "Restore",
-      "emptyDirectory": "Empty folder"
+      "emptyDirectory": "Empty folder",
+      "source": "Source",
+      "fileView": "File view",
+      "pluginViews": "Plugin views",
+      "save": "Save",
+      "saving": "Saving…"
     },
     "terminal": {
       "rename": "Rename",
