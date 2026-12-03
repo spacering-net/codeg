@@ -104,7 +104,7 @@ export function handoffShows(handoff: DispatchHandoff): boolean {
   return (
     !!handoff.owner_excerpt?.trim() ||
     !!handoff.notes?.trim() ||
-    handoff.pending
+    !!handoff.pending
   )
 }
 

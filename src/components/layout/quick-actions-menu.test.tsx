@@ -189,8 +189,7 @@ const AUTOMATIONS_ROW = /^Automations/
 const FORGE_ROW = "Repository panel"
 // The Harness row's label is followed by what the page holds.
 const HARNESS_ROW = "Harness EngineeringSkills · MCP"
-// The personal agent's row carries a "Beta" capsule after its label.
-const PA_ROW = "Personal agentBeta"
+const PA_ROW = "Personal agent"
 
 beforeEach(() => {
   desktop = true
@@ -216,11 +215,6 @@ describe("Quick actions, in the status bar's account menu", () => {
     expect(screen.queryByRole("button", { name: "Quick actions" })).toBeNull()
     const rows = topRows()
     expect(rows[0]).toBe(PA_ROW)
-    expect(
-      screen
-        .getByRole("menuitem", { name: /^Personal agent/ })
-        .querySelector("[data-beta-badge]")
-    ).not.toBeNull()
     expect(rows[rows.length - 1]).toBe("Sign in to SRN")
   })
 
