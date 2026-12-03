@@ -1,11 +1,12 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { useMemo } from "react"
+import { createContext, useContext, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { parseLocalFileTarget } from "@/components/ai-elements/link-safety"
+import { useTranscriptRoot } from "@/components/ai-elements/markdown-local-image"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -100,6 +101,25 @@ export function systemFileManagerLabelKey():
   return "openInFileManager"
 }
 
+/** What a page's own file menu is handed: the badge's target as written,
+ *  and the paths this module resolved it to (null when it could not). */
+export interface FileReferenceMenuProps {
+  target: string
+  paths: FileReferencePaths | null
+  /** The root `paths.relative` is under — where a download fetches from. */
+  downloadRoot: string | null
+}
+
+/**
+ * A page that offers its own right-click for the files its messages link —
+ * the assistants page, its output tab's document menu — puts it here; the
+ * badges under it show that menu in place of this module's. Resolution
+ * stays this module's, so both menus name the file a click opens.
+ */
+export const FileReferenceMenuContext = createContext<
+  ((props: FileReferenceMenuProps) => ReactNode) | null
+>(null)
+
 /**
  * The menu body. Mounted only while the menu is open, so a badge sitting in the
  * transcript pays for neither the active-folder subscription, the path
@@ -108,15 +128,41 @@ export function systemFileManagerLabelKey():
 function FileReferenceActionsMenu({ target }: { target: string }) {
   const t = useTranslations("Folder.chat.fileActions")
   const { activeFolder } = useActiveFolder()
-  // Resolved the way the opener resolves it, so the relative path below and
-  // the download that uses it name the file a click opens.
-  const folderPath = activeFolder?.path
-    ? normalizeAbsPath(activeFolder.path)
-    : undefined
-  const paths = useMemo(
-    () => resolveFileReferenceTarget(target, folderPath),
-    [target, folderPath]
-  )
+  const activeFolderPath = activeFolder?.path
+  const transcriptRoot = useTranscriptRoot()
+  // Resolved the way the opener resolves it — a relative path against the
+  // transcript's own root when it has one, else the active folder — so the
+  // relative path below and the download that uses it name the file a click
+  // opens. A file outside that root but inside the active folder (an
+  // absolute link into the workspace) keeps its relative form there.
+  const { paths, folderPath } = useMemo(() => {
+    const active = activeFolderPath
+      ? normalizeAbsPath(activeFolderPath)
+      : undefined
+    const base = transcriptRoot ? normalizeAbsPath(transcriptRoot) : active
+    const resolved = resolveFileReferenceTarget(target, base)
+    if (
+      resolved &&
+      !resolved.relative &&
+      active &&
+      active !== base &&
+      !isHomeRelativePath(resolved.absolute)
+    ) {
+      const relative = toFolderRelativePath(resolved.absolute, active)
+      if (relative && relative !== resolved.absolute) {
+        return { paths: { ...resolved, relative }, folderPath: active }
+      }
+    }
+    return { paths: resolved, folderPath: base }
+  }, [target, transcriptRoot, activeFolderPath])
+  const renderPageMenu = useContext(FileReferenceMenuContext)
+  if (renderPageMenu) {
+    return renderPageMenu({
+      target,
+      paths,
+      downloadRoot: folderPath ?? null,
+    })
+  }
 
   // Both system rows share this resolution, so the default app and the file
   // manager cannot end up pointing at different files (line suffixes, `~`).

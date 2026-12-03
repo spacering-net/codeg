@@ -3,7 +3,8 @@
 /** A document's right-click (a long press on touch) in the output tab, as
  *  the file tree's row has it: open it here, with its default app, in the
  *  file manager or VS Code; copy its paths or the file itself; download it
- *  where it lives on another machine.
+ *  where it lives on another machine. The same items are a linked file's
+ *  right-click in the page's messages (`../../file-menu.tsx`).
  *
  *  No "open in terminal": the terminal panel is the conversations page's,
  *  hidden on this one — a terminal opened from here would not be seen. */
@@ -77,11 +78,40 @@ function DocMenuItems({
   workdir: string | null
   onOpen: () => void
 }) {
+  return (
+    <FileMenuItems
+      name={baseName(path)}
+      relativePath={path}
+      absolutePath={workdir ? joinFsPath(workdir, path) : null}
+      downloadRoot={workdir}
+      onOpen={onOpen}
+    />
+  )
+}
+
+/**
+ * A document's ways to open and copy, as the output tab offers them — shared
+ * with a file a message on the assistants page links, so the two menus are
+ * one. Without `absolutePath` it can only be opened here. `relativePath` is
+ * the path under `downloadRoot` (what "copy relative path" copies and the
+ * download fetches); null when the file is outside it — those rows disable.
+ */
+export function FileMenuItems({
+  name,
+  relativePath,
+  absolutePath: absolute,
+  downloadRoot,
+  onOpen,
+}: {
+  name: string
+  relativePath: string | null
+  absolutePath: string | null
+  downloadRoot: string | null
+  onOpen: () => void
+}) {
   const t = useTranslations("Folder.fileTreeTab")
   const tCommon = useTranslations("Folder.common")
   const tFile = useTranslations("Folder.chat.fileActions")
-  const name = baseName(path)
-  const absolute = workdir ? joinFsPath(workdir, path) : null
   // The file is on this machine: the system's own apps can reach it.
   const local = isLocalDesktop()
 
@@ -92,10 +122,14 @@ function DocMenuItems({
   }
 
   const download = () => {
-    if (!workdir) return
+    if (!downloadRoot || relativePath == null) return
     attempt(
       async () => {
-        const result = await downloadWorkspaceFile(workdir, path, name)
+        const result = await downloadWorkspaceFile(
+          downloadRoot,
+          relativePath,
+          name
+        )
         // The browser's download manager shows its own progress; only the
         // remote-desktop save dialog has an outcome to tell.
         if (result.status === "started") return
@@ -161,14 +195,17 @@ function DocMenuItems({
             <ContextMenuSubTrigger>{t("copy")}</ContextMenuSubTrigger>
             <FileTreeCopySubContent
               name={name}
-              relativePath={path}
+              relativePath={relativePath}
               absolutePath={absolute}
               kind="file"
               remote={!local}
             />
           </ContextMenuSub>
           {isWorkspaceFileApiAvailable() ? (
-            <ContextMenuItem onSelect={download}>
+            <ContextMenuItem
+              disabled={!downloadRoot || relativePath == null}
+              onSelect={download}
+            >
               {t("download")}
             </ContextMenuItem>
           ) : null}

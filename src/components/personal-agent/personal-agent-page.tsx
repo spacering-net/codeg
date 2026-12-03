@@ -14,7 +14,10 @@
  * assistants are listed on the workspace's sidebar ("Assistants");
  * the capsule lists them too, for a collapsed sidebar or a phone. The
  * sessions it reaches — its own, and those of the work it handed out —
- * open in a drawer on the right, over the page.
+ * open in a drawer on the right, over the page; so do the files and web
+ * pages its messages link (the page covers the workspace's file column, as
+ * the task board does), a web page where the built-in browser's preferences
+ * send it there.
  *
  * In place of the conversation, two pages, the side panel standing aside
  * while either is open: the assistant's own page, and the preferences every
@@ -48,6 +51,8 @@ import { toast } from "sonner"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
+import { FileReferenceMenuContext } from "@/components/message/file-reference-actions"
+import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -123,6 +128,7 @@ import {
   type PageScope,
 } from "./shared"
 import { useSessionLinkOpener } from "./session-link"
+import { renderPaFileMenu } from "./file-menu"
 import { PersonalAgentWorkDrawer } from "./work-drawer"
 import { RoutineEditor } from "./routine-editor"
 import { StatusLine } from "./status-line"
@@ -380,6 +386,14 @@ export function PersonalAgentPage() {
     onDragging: onAuxDragging,
   } = useAuxWidth(auxOpen && !pageOver && !isMobile)
   const [sessionOpen, setSessionOpen] = useState(false)
+  // A file or a web page a message links opens in the viewer host's drawer;
+  // the session and work drawers beside it close, rather than stay under it
+  // (siblings do not stack, and an open one keeps a built-in browser page
+  // hidden).
+  const closeOwnDrawers = useCallback(() => {
+    setSessionOpen(false)
+    setWorkOpen(false)
+  }, [setWorkOpen])
   const [confirmNew, setConfirmNew] = useState(false)
   const [quoting, setQuotingRow] = useState<number | null>(null)
   // The assistant shown (its real id, the primary's too), for the callbacks
@@ -701,116 +715,129 @@ export function PersonalAgentPage() {
           puts them, as in a project's transcript. */}
       <MarkdownImageProvider rootPath={agent.workdir || null}>
         <SessionLinkOpenerContext.Provider value={openSession}>
-          <div ref={pageRef} data-pa-page className="flex h-full min-h-0">
-            {isMobile ? (
-              <div className="min-w-0 flex-1">{conversation}</div>
-            ) : (
-              <ResizablePanelGroup
-                ref={auxGroupRef}
-                direction="horizontal"
-                className="min-h-0 flex-1"
-              >
-                <ResizablePanel
-                  id="personal-agent-main"
-                  order={1}
-                  // Alone — the panel closed, or a page over the
-                  // conversation — the whole width: the group warns of a
-                  // layout short of 100%.
-                  defaultSize={auxOpen && !pageOver ? 100 - auxShare : 100}
-                  minSize={MAIN_MIN_SIZE}
-                >
-                  {conversation}
-                </ResizablePanel>
-                {auxOpen && !pageOver ? (
-                  <>
-                    <ResizableHandle onDragging={onAuxDragging} />
+          {/* The side panel a file or a web page linked in a message opens
+              in — the page covers the workspace's file column. It takes the
+              place of the page's own session and work drawers. */}
+          <SessionViewerHost onOpen={closeOwnDrawers}>
+            {/* A linked file's right-click: the output tab's document
+                menu. */}
+            <FileReferenceMenuContext.Provider value={renderPaFileMenu}>
+              <div ref={pageRef} data-pa-page className="flex h-full min-h-0">
+                {isMobile ? (
+                  <div className="min-w-0 flex-1">{conversation}</div>
+                ) : (
+                  <ResizablePanelGroup
+                    ref={auxGroupRef}
+                    direction="horizontal"
+                    className="min-h-0 flex-1"
+                  >
                     <ResizablePanel
-                      id="personal-agent-aux"
-                      order={2}
-                      defaultSize={auxShare}
-                      minSize={AUX_MIN_SIZE}
+                      id="personal-agent-main"
+                      order={1}
+                      // Alone — the panel closed, or a page over the
+                      // conversation — the whole width: the group warns of a
+                      // layout short of 100%.
+                      defaultSize={auxOpen && !pageOver ? 100 - auxShare : 100}
+                      minSize={MAIN_MIN_SIZE}
                     >
-                      {aux}
+                      {conversation}
                     </ResizablePanel>
-                  </>
-                ) : null}
-              </ResizablePanelGroup>
-            )}
-          </div>
-          {isMobile ? (
-            <Drawer
-              open={auxOpen && !pageOver}
-              onOpenChange={setAuxOpen}
-              swipeDirection="right"
-            >
-              <DrawerContent
-                closeButtonClassName="top-2.5 right-3"
-                className={SIDE_PANEL_CONTENT_CLASS}
-              >
-                <DrawerTitle className="sr-only">{t("aux.title")}</DrawerTitle>
-                <DrawerDescription className="sr-only">
-                  {t("aux.title")}
-                </DrawerDescription>
-                {aux}
-              </DrawerContent>
-            </Drawer>
-          ) : null}
-          <PersonalAgentWorkDrawer />
-          <RoutineEditor />
-          <PersonalAgentHistorySearch />
-          <AlertDialog open={confirmNew} onOpenChange={setConfirmNew}>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>{t("newSession.title")}</AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("newSession.description")}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("newSession.cancel")}</AlertDialogCancel>
-                <AlertDialogAction
-                  onClick={() => {
-                    personalAgentNewSession(botId)
-                      .then(() => toast.message(t("newSession.queued")))
-                      .catch((e) => toast.error(toErrorMessage(e)))
-                  }}
+                    {auxOpen && !pageOver ? (
+                      <>
+                        <ResizableHandle onDragging={onAuxDragging} />
+                        <ResizablePanel
+                          id="personal-agent-aux"
+                          order={2}
+                          defaultSize={auxShare}
+                          minSize={AUX_MIN_SIZE}
+                        >
+                          {aux}
+                        </ResizablePanel>
+                      </>
+                    ) : null}
+                  </ResizablePanelGroup>
+                )}
+              </div>
+              {isMobile ? (
+                <Drawer
+                  open={auxOpen && !pageOver}
+                  onOpenChange={setAuxOpen}
+                  swipeDirection="right"
                 >
-                  {t("newSession.confirm")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-          {segment?.conversation_id != null && agentType ? (
-            <Drawer
-              open={sessionOpen}
-              onOpenChange={setSessionOpen}
-              swipeDirection="right"
-            >
-              <DrawerContent
-                closeButtonClassName="top-2.5 right-3"
-                className={SIDE_PANEL_CONTENT_CLASS}
-              >
-                <DrawerTitle className="sr-only">
-                  {t("viewSession")}
-                </DrawerTitle>
-                <DrawerDescription className="sr-only">
-                  {t("viewSessionHint")}
-                </DrawerDescription>
-                {sessionOpen ? (
-                  <div className="flex h-full min-h-0 flex-col">
-                    <div className="border-b border-border px-4 py-2.5 pr-12 text-sm font-semibold">
-                      {t("sessionTitle", { seq: segment.seq })}
-                    </div>
-                    <LiveTranscriptView
-                      conversationId={segment.conversation_id}
-                      connectionId={connectionId}
-                      agentType={agentType}
-                    />
-                  </div>
-                ) : null}
-              </DrawerContent>
-            </Drawer>
-          ) : null}
+                  <DrawerContent
+                    closeButtonClassName="top-2.5 right-3"
+                    className={SIDE_PANEL_CONTENT_CLASS}
+                  >
+                    <DrawerTitle className="sr-only">
+                      {t("aux.title")}
+                    </DrawerTitle>
+                    <DrawerDescription className="sr-only">
+                      {t("aux.title")}
+                    </DrawerDescription>
+                    {aux}
+                  </DrawerContent>
+                </Drawer>
+              ) : null}
+              <PersonalAgentWorkDrawer />
+              <RoutineEditor />
+              <PersonalAgentHistorySearch />
+              <AlertDialog open={confirmNew} onOpenChange={setConfirmNew}>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("newSession.title")}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {t("newSession.description")}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>
+                      {t("newSession.cancel")}
+                    </AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => {
+                        personalAgentNewSession(botId)
+                          .then(() => toast.message(t("newSession.queued")))
+                          .catch((e) => toast.error(toErrorMessage(e)))
+                      }}
+                    >
+                      {t("newSession.confirm")}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+              {segment?.conversation_id != null && agentType ? (
+                <Drawer
+                  open={sessionOpen}
+                  onOpenChange={setSessionOpen}
+                  swipeDirection="right"
+                >
+                  <DrawerContent
+                    closeButtonClassName="top-2.5 right-3"
+                    className={SIDE_PANEL_CONTENT_CLASS}
+                  >
+                    <DrawerTitle className="sr-only">
+                      {t("viewSession")}
+                    </DrawerTitle>
+                    <DrawerDescription className="sr-only">
+                      {t("viewSessionHint")}
+                    </DrawerDescription>
+                    {sessionOpen ? (
+                      <div className="flex h-full min-h-0 flex-col">
+                        <div className="border-b border-border px-4 py-2.5 pr-12 text-sm font-semibold">
+                          {t("sessionTitle", { seq: segment.seq })}
+                        </div>
+                        <LiveTranscriptView
+                          conversationId={segment.conversation_id}
+                          connectionId={connectionId}
+                          agentType={agentType}
+                        />
+                      </div>
+                    ) : null}
+                  </DrawerContent>
+                </Drawer>
+              ) : null}
+            </FileReferenceMenuContext.Provider>
+          </SessionViewerHost>
         </SessionLinkOpenerContext.Provider>
       </MarkdownImageProvider>
     </PageScopeContext.Provider>

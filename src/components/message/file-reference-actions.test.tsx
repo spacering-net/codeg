@@ -64,8 +64,16 @@ import {
   systemFileManagerLabelKey,
 } from "./file-reference-actions"
 import { resetHomeDirCacheForTests } from "@/lib/file-open-target"
+import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 
-function renderActions(target: string) {
+function renderActions(target: string, transcriptRoot?: string) {
+  const actions = (
+    <FileReferenceActions target={target}>
+      <button type="button" data-testid="badge">
+        app.ts
+      </button>
+    </FileReferenceActions>
+  )
   return render(
     // The outer handler stands in for the conversation panel's own context menu
     // (copy text / export / …), which wraps the whole transcript.
@@ -74,11 +82,13 @@ function renderActions(target: string) {
         onContextMenu={mocks.ancestorContextMenu}
         onPointerDown={mocks.ancestorPointerDown}
       >
-        <FileReferenceActions target={target}>
-          <button type="button" data-testid="badge">
-            app.ts
-          </button>
-        </FileReferenceActions>
+        {transcriptRoot ? (
+          <MarkdownImageProvider rootPath={transcriptRoot}>
+            {actions}
+          </MarkdownImageProvider>
+        ) : (
+          actions
+        )}
       </div>
     </NextIntlClientProvider>
   )
@@ -393,6 +403,44 @@ describe("FileReferenceActions", () => {
       )
     })
     expect(mocks.downloadWorkspaceFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("resolves a relative path against the transcript's root, as a click opens it", async () => {
+    // An assistant's reply names files in its working directory, not in the
+    // folder active in the workspace (`/repo`).
+    renderActions("./notes/a.md", "/home/me/assistant")
+    openMenu()
+
+    fireEvent.click(item("Copy absolute path"))
+    await waitFor(() => {
+      expect(mocks.copyTextFromMenu).toHaveBeenCalledWith(
+        "/home/me/assistant/notes/a.md"
+      )
+    })
+
+    openMenu()
+    fireEvent.click(item("Download file"))
+    await waitFor(() => {
+      expect(mocks.downloadWorkspaceFile).toHaveBeenCalledWith(
+        "/home/me/assistant",
+        "notes/a.md",
+        "a.md"
+      )
+    })
+  })
+
+  it("keeps an absolute link into the active folder downloadable under another transcript root", async () => {
+    renderActions("file:///repo/src/app.ts", "/home/me/assistant")
+    openMenu()
+
+    fireEvent.click(item("Download file"))
+    await waitFor(() => {
+      expect(mocks.downloadWorkspaceFile).toHaveBeenCalledWith(
+        "/repo",
+        "src/app.ts",
+        "app.ts"
+      )
+    })
   })
 
   it("offers no relative path or download for a `../` file outside the folder", () => {
