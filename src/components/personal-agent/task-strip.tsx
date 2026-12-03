@@ -18,7 +18,7 @@
 
 import { Fragment, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
-import { GitBranch, Square } from "lucide-react"
+import { GitBranch, GitPullRequest, Square } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -234,6 +234,7 @@ export function ViewPrButton({
         openInSystemBrowser(url).catch((e) => toast.error(toErrorMessage(e)))
       }
     >
+      <GitPullRequest aria-hidden />
       {t("viewPr")}
     </Button>
   )

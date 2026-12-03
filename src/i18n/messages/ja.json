@@ -12150,6 +12150,24 @@
       "fold": "詳細を閉じる",
       "unfold": "詳細を表示",
       "more": "その他の操作",
+      "openWhat": {
+        "task": "ボードのタスクを開く",
+        "session": "セッションを開く",
+        "work": "作業セッションを見る",
+        "message": "会話で表示",
+        "assistant": "アシスタントとの会話を開く",
+        "routine": "ルーティンを開く"
+      },
+      "unfoldWhat": {
+        "work": "依頼の詳細を表示",
+        "matter": "案件の詳細を表示"
+      },
+      "foldWhat": {
+        "work": "依頼の詳細を隠す",
+        "matter": "案件の詳細を隠す"
+      },
+      "detailsRan": "実行",
+      "detailsError": "エラー",
       "viewReminder": "リマインダーを見る",
       "viewCheck": "検収セッションを見る",
       "openTask": "タスクを開く",

@@ -14,7 +14,16 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { Folder } from "lucide-react"
+import {
+  Check,
+  Download,
+  Eye,
+  Folder,
+  GitMerge,
+  SquareKanban,
+  Undo2,
+  X,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
@@ -49,7 +58,19 @@ import { canOpenWork, useBotName, useOpenWork, workTargetOf } from "./shared"
 const LEAD_SIZE = 24
 const CARD_LEAD_SIZE = 20
 /** Where a row opens: its card, a session, a task, a piece of work. */
-export type Opener = (row: TodayRow) => (() => void) | null
+/** What a row opens, by kind: what its "More" calls the way there. */
+export type OpenWhat =
+  | "task"
+  | "session"
+  | "work"
+  | "message"
+  | "assistant"
+  | "routine"
+
+/** The way a row opens, and what to. */
+export type OpenTarget = { run: () => void; what: OpenWhat }
+
+export type Opener = (row: TodayRow) => OpenTarget | null
 
 /** How a tidy-up's and a process skill's rows can stand (7.7, 7.8). */
 const TIDY_ROW_STATES = new Set([
@@ -97,22 +118,31 @@ export function useOpener(
       // The drawer would cover the card it jumps to.
       if (inDrawer) ui.setAuxOpen(false)
     }
+    const to = (what: OpenWhat, run: () => void): OpenTarget => ({
+      run,
+      what,
+    })
     const jump =
-      row.bot_id != null && row.row_id != null ? () => toBot(row.row_id) : null
+      row.bot_id != null && row.row_id != null
+        ? to("message", () => toBot(row.row_id))
+        : null
     // Nothing of its own to open: its assistant.
-    const bot = row.bot_id != null ? () => toBot(null) : null
+    const bot = row.bot_id != null ? to("assistant", () => toBot(null)) : null
     const task =
-      row.task_id != null && openTask ? () => openTask(row.task_id!) : null
+      row.task_id != null && openTask
+        ? to("task", () => openTask(row.task_id!))
+        : null
     const session =
       row.conversation_id != null
-        ? () => openSession(row.conversation_id!)
+        ? to("session", () => openSession(row.conversation_id!))
         : null
     const info =
       row.dispatch_id != null
         ? today.dispatches.find((d) => d.id === row.dispatch_id)
         : undefined
     const target = info ? workTargetOf(info) : null
-    const work = target && canOpenWork(target) ? () => openWork(target) : null
+    const work =
+      target && canOpenWork(target) ? to("work", () => openWork(target)) : null
     switch (row.kind) {
       // Work waiting in its own session: answered there.
       case "waiting":
@@ -135,10 +165,10 @@ export function useOpener(
       // A routine: its assistant's, at its row.
       case "routine":
         return bot
-          ? () => {
-              bot()
+          ? to("routine", () => {
+              bot.run()
               usePersonalAgentUi.getState().showRoutines(row.routine_id)
-            }
+            })
           : null
       case "routine_run":
         return work ?? bot
@@ -269,6 +299,7 @@ function UndoAction({ row }: { row: TodayRow }) {
       }}
       data-pa-today-act="undo"
     >
+      <Undo2 aria-hidden />
       {t("undo")}
     </Button>
   )
@@ -295,6 +326,11 @@ function DraftActions({ row }: { row: TodayRow }) {
         onClick={() => act("apply")}
         data-pa-today-act="apply"
       >
+        {row.kind === "skill" ? (
+          <Download aria-hidden />
+        ) : (
+          <Check aria-hidden />
+        )}
         {row.kind === "skill" ? t("install") : t("apply")}
       </Button>
       <Button
@@ -304,6 +340,7 @@ function DraftActions({ row }: { row: TodayRow }) {
         onClick={() => act("dismiss")}
         data-pa-today-act="dismiss"
       >
+        <X aria-hidden />
         {t("notThis")}
       </Button>
     </>
@@ -418,6 +455,13 @@ export function useTodayRowProps({
             onClick={onOpen ?? undefined}
             data-pa-today-act={`go-${row.reason}`}
           >
+            {go === "merge" ? (
+              <GitMerge aria-hidden />
+            ) : go === "board" ? (
+              <SquareKanban aria-hidden />
+            ) : (
+              <Eye aria-hidden />
+            )}
             {t(`go.${go}` as "go.review")}
           </Button>
         ) : null}
@@ -435,9 +479,10 @@ export function useTodayRowProps({
     row.state !== "draft" ? (
       <UndoAction row={row} />
     ) : null
-  // What waits on the owner says it in a box, what failed red; elsewhere —
-  // and in a morning brief — a quiet note. The words are the assistant's
-  // summing up, not an error's own text: not in the code face.
+  // What failed while it waits on the owner says so in a red box; anything
+  // else — why it waits ("waiting for your review"), and in a morning
+  // brief — a quiet note, no surface of its own. The words are the
+  // assistant's summing up, not an error's own text: not in the code face.
   const failed = row.kind === "failed" || row.state === "failed"
   // Just failed, its assistant on it (B6): that, not the error.
   const said =
@@ -445,12 +490,7 @@ export function useTodayRowProps({
       ? (row.text ?? reason)
       : (reason ?? row.text)
   const callout =
-    waiting && said
-      ? {
-          tone: failed ? ("error" as const) : ("wait" as const),
-          text: said,
-        }
-      : null
+    waiting && said && failed ? { tone: "error" as const, text: said } : null
   return {
     media: <RowLead row={row} />,
     title,
@@ -555,7 +595,12 @@ function BriefRowList({
       className="rounded-none border-0 bg-transparent [&>[role=listitem]]:border-t! [&>[role=listitem]]:border-t-border/60! [&>[role=listitem]]:border-b-0! [&>[role=listitem]]:px-0! [&>[role=listitem]]:py-3! [&>[role=listitem]:last-child]:border-b!"
     >
       {rows.map((row) => (
-        <TodayRowCard key={row.key} row={row} now={now} onOpen={opener(row)} />
+        <TodayRowCard
+          key={row.key}
+          row={row}
+          now={now}
+          onOpen={opener(row)?.run ?? null}
+        />
       ))}
     </PanelList>
   )

@@ -824,8 +824,11 @@ describe("the activity", () => {
     expect(within(row).queryByText("The login works on Safari")).toBeNull()
     fireEvent.click(row.querySelector<HTMLElement>("[data-pa-item-open]")!)
     const details = row.querySelector<HTMLElement>("[data-pa-row-details]")!
-    expect(details.textContent).toContain("Ran on Codex")
-    expect(details.textContent).toContain("my-app")
+    // Who ran it, under its label: the agent and where.
+    const ran = details.querySelector<HTMLElement>("[data-pa-row-ran]")!
+    expect(ran.textContent).toContain("Codex")
+    expect(ran.textContent).toContain("my-app")
+    expect(details.textContent).toContain("Run by")
     expect(within(details).getByText("The login works on Safari")).toBeTruthy()
     expect(details.querySelector("[data-pa-row-error]")!.textContent).toContain(
       "at git worktree"
@@ -1325,19 +1328,34 @@ describe("an activity card of a task", () => {
     const lines = inMenu(card)
       .getAllByRole("button")
       .map((b) => b.textContent)
-    expect(lines).toEqual(["Open", "Show details", "Merge…"])
+    expect(lines).toEqual([
+      "Open the board task",
+      "Show the work's details",
+      "Merge…",
+    ])
     expect(inMenu(card).queryByRole("button", { name: "Stop" })).toBeNull()
+    // Each line with its icon.
+    for (const b of inMenu(card).getAllByRole("button")) {
+      expect(b.querySelector("svg")).toBeTruthy()
+    }
+    // A right click on the card opens the same "More".
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    expect(document.querySelector("[data-pa-row-menu-items]")).toBeNull()
+    fireEvent.contextMenu(card.querySelector("[data-pa-ladder]")!)
+    expect(
+      document.querySelector("[data-pa-row-menu-items]")?.textContent
+    ).toContain("Merge…")
     // No button of its own on its head: pressed, it unfolds, its details
-    // at its foot, before the "More" at its end.
+    // at its foot — under its body and its "More" both.
     expect(
       card.querySelector("[data-pa-row-open], [data-pa-unfold]")
     ).toBeNull()
     fireEvent.click(card.querySelector<HTMLElement>("[data-pa-item-open]")!)
     const details = card.querySelector("[data-pa-row-details]")!
     expect(
-      details.compareDocumentPosition(
-        card.querySelector("[data-pa-row-menu]")!
-      ) & Node.DOCUMENT_POSITION_FOLLOWING
+      card
+        .querySelector("[data-pa-row-menu]")!
+        .compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   })
 })

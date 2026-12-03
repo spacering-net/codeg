@@ -12150,6 +12150,24 @@
       "fold": "收起詳情",
       "unfold": "展開詳情",
       "more": "更多操作",
+      "openWhat": {
+        "task": "開啟看板任務",
+        "session": "開啟會話",
+        "work": "查看執行會話",
+        "message": "在對話裡定位",
+        "assistant": "開啟助手對話",
+        "routine": "開啟例程"
+      },
+      "unfoldWhat": {
+        "work": "展開派單詳情",
+        "matter": "展開事項詳情"
+      },
+      "foldWhat": {
+        "work": "收起派單詳情",
+        "matter": "收起事項詳情"
+      },
+      "detailsRan": "執行",
+      "detailsError": "錯誤",
       "viewReminder": "查看提醒",
       "viewCheck": "查看驗收會話",
       "openTask": "開啟任務",

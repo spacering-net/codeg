@@ -80,6 +80,8 @@ export function RoutineRow({
   const openEditor = usePersonalAgentUi((s) => s.openRoutineEditor)
   const when = useWhen()
   const [busy, setBusy] = useState<RoutineAction | null>(null)
+  // Its menu: from its button, or a right click on the row.
+  const [menuOpen, setMenuOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const act = async (a: RoutineAction) => {
     if (busy) return
@@ -157,6 +159,19 @@ export function RoutineRow({
         data-pa-routine={r.id}
         data-pa-routine-enabled={r.enabled ? "on" : "off"}
         data-pa-activity-row={`routine:${r.id}`}
+        onContextMenu={
+          readOnly
+            ? undefined
+            : (e) => {
+                // Not while an act on it is under way: its button is off.
+                if (e.defaultPrevented || busy != null) return
+                const picked = window.getSelection()
+                if (picked && !picked.isCollapsed && picked.toString().trim())
+                  return
+                e.preventDefault()
+                setMenuOpen(true)
+              }
+        }
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           {/* Its head: what it is called and whether it is paused. Narrow,
@@ -256,7 +271,7 @@ export function RoutineRow({
             // What can be done with it — run it, pause or resume it,
             // edit, delete — in its menu; whether it is paused the pill
             // after its name says.
-            <DropdownMenu>
+            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
               <DropdownMenuTrigger asChild>
                 <Button
                   size="icon-xs"

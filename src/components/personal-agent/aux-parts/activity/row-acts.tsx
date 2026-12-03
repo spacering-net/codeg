@@ -9,6 +9,21 @@
 
 import { useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
+import {
+  BellRing,
+  Check,
+  CircleDot,
+  ExternalLink,
+  GitMerge,
+  GitPullRequestArrow,
+  KeyRound,
+  MessageSquare,
+  PencilLine,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  type LucideIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { mustDeliverToPr } from "@/components/tasks/task-acceptance"
@@ -37,6 +52,29 @@ import { canOpenWork, useOpenWork, workTargetOf } from "../../shared"
 import { refreshIfChanged, useRowBotName } from "./matter-actions"
 import { answersInline, RowAskActions } from "./row-ask"
 import type { RowScope } from "./work-cards"
+
+/** Each of a row's own buttons, by its key: its icon. */
+const ACT_ICONS: Record<string, LucideIcon> = {
+  retry: RotateCcw,
+  hand: Send,
+  rehand: Send,
+  session: MessageSquare,
+  merge: GitMerge,
+  "merge-pr": GitMerge,
+  "approve-merge": GitMerge,
+  deliver: GitPullRequestArrow,
+  "open-pr": ExternalLink,
+  revise: PencilLine,
+  accept: Check,
+  recheck: RefreshCw,
+  nudge: BellRing,
+  reconnect: KeyRound,
+}
+
+function ActIcon({ act }: { act: string }) {
+  const Icon = ACT_ICONS[act] ?? CircleDot
+  return <Icon aria-hidden />
+}
 
 /** The task reasons a reviewed task lands from (B2). */
 const LANDS: ReadonlySet<string> = new Set([
@@ -125,6 +163,7 @@ export function useRowActs(
       }}
       data-pa-row-act={key}
     >
+      <ActIcon act={key} />
       {label}
     </Button>
   )

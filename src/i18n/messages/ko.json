@@ -12150,6 +12150,24 @@
       "fold": "세부 정보 숨기기",
       "unfold": "세부 정보 보기",
       "more": "추가 작업",
+      "openWhat": {
+        "task": "보드 작업 열기",
+        "session": "세션 열기",
+        "work": "작업 세션 보기",
+        "message": "대화에서 보기",
+        "assistant": "어시스턴트 대화 열기",
+        "routine": "루틴 열기"
+      },
+      "unfoldWhat": {
+        "work": "작업 세부 정보 펼치기",
+        "matter": "항목 세부 정보 펼치기"
+      },
+      "foldWhat": {
+        "work": "작업 세부 정보 접기",
+        "matter": "항목 세부 정보 접기"
+      },
+      "detailsRan": "실행",
+      "detailsError": "오류",
       "viewReminder": "알림 보기",
       "viewCheck": "검수 세션 보기",
       "openTask": "작업 열기",

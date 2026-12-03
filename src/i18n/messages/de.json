@@ -12150,6 +12150,24 @@
       "fold": "Details ausblenden",
       "unfold": "Details anzeigen",
       "more": "Weitere Aktionen",
+      "openWhat": {
+        "task": "Board-Aufgabe öffnen",
+        "session": "Sitzung öffnen",
+        "work": "Arbeitssitzung ansehen",
+        "message": "Im Gespräch zeigen",
+        "assistant": "Gespräch mit dem Assistenten öffnen",
+        "routine": "Routine öffnen"
+      },
+      "unfoldWhat": {
+        "work": "Details der Arbeit zeigen",
+        "matter": "Details der Sache zeigen"
+      },
+      "foldWhat": {
+        "work": "Details der Arbeit ausblenden",
+        "matter": "Details der Sache ausblenden"
+      },
+      "detailsRan": "Ausgeführt von",
+      "detailsError": "Fehler",
       "viewReminder": "Erinnerung ansehen",
       "viewCheck": "Abnahme-Sitzung ansehen",
       "openTask": "Aufgabe öffnen",

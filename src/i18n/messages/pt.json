@@ -12150,6 +12150,24 @@
       "fold": "Ocultar detalhes",
       "unfold": "Mostrar detalhes",
       "more": "Mais ações",
+      "openWhat": {
+        "task": "Abrir a tarefa do quadro",
+        "session": "Abrir a sessão",
+        "work": "Ver a sessão do trabalho",
+        "message": "Mostrar na conversa",
+        "assistant": "Abrir a conversa do assistente",
+        "routine": "Abrir a rotina"
+      },
+      "unfoldWhat": {
+        "work": "Mostrar os detalhes do trabalho",
+        "matter": "Mostrar os detalhes do assunto"
+      },
+      "foldWhat": {
+        "work": "Ocultar os detalhes do trabalho",
+        "matter": "Ocultar os detalhes do assunto"
+      },
+      "detailsRan": "Executado por",
+      "detailsError": "Erro",
       "viewReminder": "Ver o lembrete",
       "viewCheck": "Ver a sessão de aceitação",
       "openTask": "Abrir a tarefa",

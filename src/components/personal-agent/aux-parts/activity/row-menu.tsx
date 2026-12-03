@@ -2,23 +2,55 @@
 
 /** A row's "More" (C1): what is done with it — what it opens, its details
  *  shown or hidden, its own buttons, [Stop], [Ignore] — in a bubble off one
- *  button at its end, each a line of it. The buttons are the row's own,
+ *  button at its end (or where the row was right clicked), each a line of
+ *  it, each with its icon. The buttons are the row's own,
  *  drawn as the bubble's lines, and kept drawn while it is closed;
  *  pressing one closes it, but for one that opens a menu of its own (a
  *  snooze's times). */
 
-import { useState, type ReactNode } from "react"
+import { useImperativeHandle, useState, type ReactNode, type Ref } from "react"
 import { createPortal } from "react-dom"
 import { useTranslations } from "next-intl"
-import { ArrowUpRight, ChevronDown, MoreHorizontal } from "lucide-react"
+import {
+  ArrowUpRight,
+  Bot,
+  ListChevronsDownUp,
+  ListChevronsUpDown,
+  MessageSquare,
+  MessageSquareText,
+  MoreHorizontal,
+  Repeat,
+  SquareKanban,
+  SquareTerminal,
+  type LucideIcon,
+} from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
+
+import type { OpenWhat } from "../../today-section"
+
+/** What a row opens, by kind: the icon of its line. */
+const OPEN_ICONS: Record<OpenWhat, LucideIcon> = {
+  task: SquareKanban,
+  session: MessageSquare,
+  work: SquareTerminal,
+  message: MessageSquareText,
+  assistant: Bot,
+  routine: Repeat,
+}
+
+/** Opens a row's "More" from outside its button: where it was right
+ *  clicked. */
+export interface RowMenuHandle {
+  openAt: (x: number, y: number) => void
+}
 
 /** The row's buttons as the bubble's lines: full width, words at the
  *  start, no surface but when hovered; its main one in the accent's
@@ -33,7 +65,9 @@ const LINES = cn(
 )
 
 export function RowMenu({
+  ref,
   open: openThing,
+  openWhat,
   openLabel,
   toggle,
   toggleLabel,
@@ -41,8 +75,11 @@ export function RowMenu({
   dismiss,
   children,
 }: {
+  ref?: Ref<RowMenuHandle>
   /** What it opens — its session, its task, its card. */
   open?: (() => void) | null
+  /** What that is: its line says so ("Open the board task"). */
+  openWhat?: OpenWhat
   openLabel?: string
   /** Shows or hides its details in place. */
   toggle?: (() => void) | null
@@ -56,6 +93,23 @@ export function RowMenu({
   const t = useTranslations("PersonalAgent.feed")
   const tt = useTranslations("PersonalAgent.today")
   const [shown, setShown] = useState(false)
+  // Opened by a right click: the point it opens at, else its button.
+  const [point, setPoint] = useState<{ x: number; y: number } | null>(null)
+  useImperativeHandle(
+    ref,
+    () => ({
+      openAt: (x, y) => {
+        setPoint({ x, y })
+        setShown(true)
+      },
+    }),
+    []
+  )
+  const onOpenChange = (open: boolean) => {
+    setShown(open)
+    if (!open) setPoint(null)
+  }
+  const OpenIcon = openWhat ? OPEN_ICONS[openWhat] : ArrowUpRight
   // Its lines drawn all the time, into a node of its own that the bubble
   // takes in while open: a press still under way when it closes (a [Stop]
   // waiting on its answer) keeps its button off when it opens again.
@@ -76,13 +130,23 @@ export function RowMenu({
           !hit.hasAttribute("aria-haspopup") &&
           !hit.matches(":disabled, [aria-disabled=true]")
         )
-          setShown(false)
+          onOpenChange(false)
       }}
     >
       {openThing ? (
-        <Button size="xs" variant="ghost" onClick={openThing}>
-          <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
-          {openLabel ?? tt("open")}
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={openThing}
+          data-pa-row-menu-open={openWhat ?? ""}
+        >
+          <OpenIcon
+            aria-hidden
+            className={openWhat ? undefined : "rtl:-scale-x-100"}
+          />
+          {openWhat
+            ? t(`openWhat.${openWhat}` as "openWhat.task")
+            : (openLabel ?? tt("open"))}
         </Button>
       ) : null}
       {toggle ? (
@@ -93,7 +157,11 @@ export function RowMenu({
           aria-expanded={expanded}
           data-pa-row-menu-toggle
         >
-          <ChevronDown aria-hidden className={cn(expanded && "rotate-180")} />
+          {expanded ? (
+            <ListChevronsDownUp aria-hidden />
+          ) : (
+            <ListChevronsUpDown aria-hidden />
+          )}
           {toggleLabel}
         </Button>
       ) : null}
@@ -109,7 +177,19 @@ export function RowMenu({
     </div>
   )
   return (
-    <Popover open={shown} onOpenChange={setShown}>
+    <Popover open={shown} onOpenChange={onOpenChange}>
+      {point && typeof document !== "undefined"
+        ? createPortal(
+            <PopoverAnchor asChild>
+              <span
+                aria-hidden
+                className="pointer-events-none fixed size-0"
+                style={{ left: point.x, top: point.y }}
+              />
+            </PopoverAnchor>,
+            document.body
+          )
+        : null}
       <PopoverTrigger asChild>
         <Button
           size="icon-xs"
@@ -123,7 +203,7 @@ export function RowMenu({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        align="end"
+        align={point ? "start" : "end"}
         className="w-auto max-w-72 min-w-40 gap-0 p-1"
         data-pa-row-menu-items
         onInteractOutside={(e) => {

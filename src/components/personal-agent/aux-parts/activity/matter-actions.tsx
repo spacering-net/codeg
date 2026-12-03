@@ -17,11 +17,14 @@
 import { useId, useState, type ReactElement, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
+  BellOff,
   Check,
   ChevronDown,
   Clock,
   MessageCircleQuestionMark,
   Send,
+  SkipForward,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -519,6 +522,7 @@ export function MatterActions({
             : t("hint.drop", { name })
     return button(how, dropWords(how), hint, () => run({ op: "drop", how }), {
       quiet: true,
+      icon: how === "stop" ? <BellOff aria-hidden /> : <X aria-hidden />,
     })
   }
 
@@ -591,8 +595,12 @@ export function MatterActions({
     if (repeating && item.due_at)
       return (
         <>
-          {button("skip", t("act.skipThis"), nextHint("skipNext"), () =>
-            run({ op: "skip" })
+          {button(
+            "skip",
+            t("act.skipThis"),
+            nextHint("skipNext"),
+            () => run({ op: "skip" }),
+            { icon: <SkipForward aria-hidden /> }
           )}
           {dropButton("stop")}
         </>

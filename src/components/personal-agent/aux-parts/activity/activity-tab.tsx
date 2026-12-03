@@ -190,9 +190,12 @@ export function ActivityList({
     // Where it leads closes the drawer when it has to (a card in the
     // conversation); a task's or work's own sheet opens over it — this
     // list's, under it, kept.
-    return () => {
-      markReturn(usePersonalAgentUi.getState().viewBot)
-      open()
+    return {
+      what: open.what,
+      run: () => {
+        markReturn(usePersonalAgentUi.getState().viewBot)
+        open.run()
+      },
     }
   }
   const openEditor = usePersonalAgentUi((s) => s.openRoutineEditor)

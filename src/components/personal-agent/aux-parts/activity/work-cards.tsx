@@ -8,7 +8,7 @@
  *  more to it unfolds the rest in place; what it opens (its session, its
  *  task, its card) is in its "More". */
 
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode, type RefObject } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
   Bell,
@@ -17,8 +17,12 @@ import {
   ListTodo,
   MessageCircleQuestionMark,
   MessagesSquare,
+  ClipboardCheck,
+  SquareKanban,
+  Undo2,
   type LucideIcon,
 } from "lucide-react"
+import { AgentIcon } from "@/components/agent-icon"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { Button } from "@/components/ui/button"
 import type { TaskActionHandlers } from "@/components/tasks/task-actions"
@@ -30,6 +34,7 @@ import type {
   TodayRow,
   WorkTask,
 } from "@/lib/types"
+import { getAgentLabel } from "@/lib/custom-agents"
 import { cn } from "@/lib/utils"
 import { markReturn } from "@/stores/personal-agent-return-store"
 import { useRoster } from "@/stores/personal-agent-roster-store"
@@ -42,13 +47,12 @@ import { PanelIcon, PanelItem, type PanelItemProps } from "../../panel-section"
 import { RoutineRow } from "../../routines-section"
 import {
   canOpenWork,
-  WorkAgentFact,
   WorkGlyph,
   useOpenWork,
   useWorkMeta,
   workTargetOf,
 } from "../../shared"
-import { HandoffSummary } from "../../acceptance-bits"
+import { HandoffSummary, LabeledRow, LabeledRows } from "../../acceptance-bits"
 import { useActivityTranslate } from "../../activity-text"
 import { repeatText } from "../../due-text"
 import { AnsweredForYou } from "../../event-card"
@@ -59,7 +63,11 @@ import {
   WorkStopButton,
   workStoppable,
 } from "../../task-strip"
-import { useTodayRowProps, type Opener } from "../../today-section"
+import {
+  useTodayRowProps,
+  type Opener,
+  type OpenWhat,
+} from "../../today-section"
 import {
   messageWords,
   peerName,
@@ -78,7 +86,7 @@ import {
 import { useActSettle } from "./act-settle"
 import { landingTask, useRowActs } from "./row-acts"
 import { DismissButton } from "./row-dismiss"
-import { RowMenu } from "./row-menu"
+import { RowMenu, type RowMenuHandle } from "./row-menu"
 import { RowStopButton, WhyChip } from "./row-why"
 
 /** A piece of work's glyph leading a row, in px at 100% zoom: as a kind's
@@ -148,10 +156,13 @@ function useJumpTo(inDrawer: boolean): (bot: number, rowId: number) => void {
   }
 }
 
-/** What a row unfolds to (C3): who runs its work, how and where; what done
- *  looks like; how often its assistant answered for the owner; its matter's
- *  notes; the whole of an error; and the other ways in — its reminder's
- *  card, its acceptance check's session, its board task. Nothing: no ›. */
+/** What a row unfolds to (C3), in a column of labels and what they say:
+ *  who ran its work, on what and where; what the work was handed (the
+ *  owner's words, the notes); the whole of an error; how often its
+ *  assistant answered for the owner; its matter's own words and what is
+ *  done once it is — and the other ways in (its reminder's card, its
+ *  acceptance check's session, its board task), which go in its "More".
+ *  Nothing to unfold: `info` null. */
 function useDetails({
   row,
   today,
@@ -164,42 +175,68 @@ function useDetails({
   item: ItemInfo | null
   dispatch: DispatchInfo | null
   scope: RowScope
-}): ReactNode {
+}): { info: ReactNode; links: ReactNode[] } {
   const t = useTranslations("PersonalAgent")
   const tf = useTranslations("PersonalAgent.feed")
   const meta = useWorkMeta()
   const openWork = useOpenWork()
   const jumpTo = useJumpTo(scope.inDrawer)
+  const rows: ReactNode[] = []
   const lines: ReactNode[] = []
   if (dispatch) {
     const who = meta({
       mode: dispatch.mode,
       folder: dispatch.folder_name,
     })
-    if (who) lines.push(<p key="who">{who}</p>)
-    // The agent it ran on: a fact of the work, here only.
-    lines.push(
-      <p key="agent">
-        <WorkAgentFact agentType={dispatch.work.agent_type} />
-      </p>
-    )
+    const agent = dispatch.work.agent_type
+    if (who || agent) {
+      rows.push(
+        <LabeledRow key="ran" label={tf("detailsRan")}>
+          <span
+            className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 leading-5 text-foreground/85"
+            data-pa-row-ran
+          >
+            {agent ? (
+              <span
+                className="inline-flex min-w-0 items-center gap-1"
+                data-pa-work-agent
+              >
+                <AgentIcon agentType={agent} className="size-3.5 shrink-0" />
+                <span className="truncate">
+                  {getAgentLabel(agent) ?? agent}
+                </span>
+              </span>
+            ) : null}
+            {agent && who ? (
+              <span aria-hidden className="text-muted-foreground">
+                ·
+              </span>
+            ) : null}
+            {who ? <span className="min-w-0">{who}</span> : null}
+          </span>
+        </LabeledRow>
+      )
+    }
     if (dispatch.handoff) {
-      lines.push(<HandoffSummary key="handoff" handoff={dispatch.handoff} />)
+      rows.push(
+        <HandoffSummary key="handoff" handoff={dispatch.handoff} inRows />
+      )
+    }
+    if (dispatch.state === "failed" && dispatch.error?.trim()) {
+      rows.push(
+        <LabeledRow key="error" label={tf("detailsError")}>
+          <p
+            className="font-mono leading-5 break-words whitespace-pre-wrap text-red-700 dark:text-red-300"
+            data-pa-row-error
+          >
+            {dispatch.error.trim()}
+          </p>
+        </LabeledRow>
+      )
     }
     if (dispatch.answered_for_you > 0) {
       lines.push(
         <AnsweredForYou key="answered" count={dispatch.answered_for_you} />
-      )
-    }
-    if (dispatch.state === "failed" && dispatch.error?.trim()) {
-      lines.push(
-        <p
-          key="error"
-          className="font-mono break-words whitespace-pre-wrap text-red-700 dark:text-red-300"
-          data-pa-row-error
-        >
-          {dispatch.error.trim()}
-        </p>
       )
     }
   }
@@ -207,7 +244,11 @@ function useDetails({
     const summary = item.summary.trim()
     const title = today?.title.trim() ?? dispatch?.title.trim()
     if (summary && title && summary !== title) {
-      lines.push(<p key="summary">{summary}</p>)
+      lines.push(
+        <p key="summary" className="break-words text-foreground/85">
+          {summary}
+        </p>
+      )
     }
     // What happens once it is done: a reminder's, a follow-up's — not
     // handed-out work's, which its assistant is told itself (B5).
@@ -232,10 +273,11 @@ function useDetails({
       <Button
         key="reminder"
         size="xs"
-        variant="outline"
+        variant="ghost"
         onClick={() => jumpTo(bot, card)}
         data-pa-row-link="reminder"
       >
+        <Bell aria-hidden />
         {tf("viewReminder")}
       </Button>
     )
@@ -248,10 +290,11 @@ function useDetails({
         <Button
           key="check"
           size="xs"
-          variant="outline"
+          variant="ghost"
           onClick={() => openWork(target)}
           data-pa-row-link="check"
         >
+          <ClipboardCheck aria-hidden />
           {tf("viewCheck")}
         </Button>
       )
@@ -264,26 +307,26 @@ function useDetails({
       <Button
         key="task"
         size="xs"
-        variant="outline"
+        variant="ghost"
         onClick={() => open(id)}
         data-pa-row-link="task"
       >
+        <SquareKanban aria-hidden />
         {tf("openTask")}
       </Button>
     )
   }
-  if (lines.length === 0 && links.length === 0) return null
-  return (
-    <div
-      className="flex min-w-0 flex-col gap-2 text-xs leading-5 text-muted-foreground"
-      data-pa-row-details
-    >
-      {lines}
-      {links.length > 0 ? (
-        <div className="flex flex-wrap gap-2">{links}</div>
-      ) : null}
-    </div>
-  )
+  const info =
+    rows.length > 0 || lines.length > 0 ? (
+      <div
+        className="flex min-w-0 flex-col gap-1.5 text-xs leading-5 text-muted-foreground"
+        data-pa-row-details
+      >
+        {rows.length > 0 ? <LabeledRows>{rows}</LabeledRows> : null}
+        {lines}
+      </div>
+    ) : null
+  return { info, links }
 }
 
 /** One row of the activity, as what it is. */
@@ -344,12 +387,14 @@ function ThingRow({
   const own = useDetails({ row, today, item, dispatch, scope })
   const folded = useFolded(row, scope)
   const details =
-    own != null || folded.details != null ? (
+    own.info != null || folded.details != null ? (
       <div className="flex min-w-0 flex-col gap-3">
-        {own}
+        {own.info}
         {folded.details}
       </div>
     ) : null
+  // Its "More", opened from its button or a right click on it.
+  const menuRef = useRef<RowMenuHandle>(null)
   // Its own buttons first (6.5), then its matter's — only when it has
   // any: a card with no buttons has no row of them. What it asks is
   // answered on it, not in its "More".
@@ -378,7 +423,18 @@ function ThingRow({
   // session, its task — is in its "More" (`finish`).
   const tf = useTranslations("PersonalAgent.feed")
   const toggle = details ? () => onOpenChange(!open) : null
-  const toggleLabel = open ? tf("fold") : tf("unfold")
+  // What unfolds, by what the row is: the work handed out, or the matter.
+  const toggleLabel = dispatch
+    ? open
+      ? tf("foldWhat.work")
+      : tf("unfoldWhat.work")
+    : item
+      ? open
+        ? tf("foldWhat.matter")
+        : tf("unfoldWhat.matter")
+      : open
+        ? tf("fold")
+        : tf("unfold")
   // What waits on the owner can be let go of here, as it stands (its
   // [Ignore]); nothing else is.
   const dismiss =
@@ -397,7 +453,18 @@ function ThingRow({
     toggle,
     toggleLabel,
   }
-  const shell = { ...props, row, scope, actions, ask, notes: folded.notes }
+  const shell = {
+    ...props,
+    row,
+    scope,
+    actions,
+    ask,
+    menuRef,
+    // The other ways in: in its "More" whether or not it can be acted on
+    // from here.
+    links: own.links,
+    notes: folded.notes,
+  }
   if (today?.kind === "matter_closed")
     return <MatterClosedShell {...shell} today={today} />
   if (today) return <TodayRowShell {...shell} today={today} group={group} />
@@ -425,6 +492,8 @@ function finish(
     toggle,
     toggleLabel,
     ask,
+    menuRef,
+    links,
   }: {
     row: ActivityRow
     open: boolean
@@ -439,7 +508,12 @@ function finish(
     dismiss: ReactNode
     /** What it asks, answered on it. */
     ask: ReactNode
-  }
+    menuRef: RefObject<RowMenuHandle | null>
+    /** Its other ways in (its reminder's card, its check's session). */
+    links: ReactNode[]
+  },
+  /** What it opens, when it does: what its "More" calls the way there. */
+  openWhat?: OpenWhat
 ): PanelItemProps {
   // The five groups (5.2): only a row under way is stopped, by what it
   // says stops it — its work, the board's task, its assistant's turn;
@@ -484,12 +558,15 @@ function finish(
     opens ||
     toggle ||
     props.actions != null ||
+    links.length > 0 ||
     viewPr ||
     stop ||
     props.action != null ||
     dismiss != null ? (
       <RowMenu
+        ref={menuRef}
         open={opens}
+        openWhat={openWhat}
         openLabel={props.openLabel}
         toggle={toggle}
         toggleLabel={toggleLabel}
@@ -497,6 +574,7 @@ function finish(
         dismiss={dismiss}
       >
         {viewPr}
+        {links}
         {props.actions}
         {stop}
         {props.action}
@@ -513,6 +591,21 @@ function finish(
     dismiss: undefined,
     unfold: undefined,
     menu,
+    // A right click on it opens its "More" where it was pressed — but on
+    // what has a menu of its own, a link, words being typed, or words
+    // picked out to copy.
+    onContextMenu: menu
+      ? (e: React.MouseEvent) => {
+          if (e.defaultPrevented) return
+          const at = e.target as Element
+          if (at.closest("a[href], input, textarea, [contenteditable=true]"))
+            return
+          const picked = window.getSelection()
+          if (picked && !picked.isCollapsed && picked.toString().trim()) return
+          e.preventDefault()
+          menuRef.current?.openAt(e.clientX, e.clientY)
+        }
+      : undefined,
     notes: notes.length > 0 ? [...(props.notes ?? []), ...notes] : props.notes,
     details: open ? details : undefined,
     extra: strip ?? undefined,
@@ -538,6 +631,8 @@ interface ShellProps {
   toggle: (() => void) | null
   toggleLabel: string
   ask: ReactNode
+  menuRef: RefObject<RowMenuHandle | null>
+  links: ReactNode[]
 }
 
 /** The rows of its chain a row stands for (`folded`): a message its sender
@@ -611,14 +706,16 @@ function TodayRowShell({
   const matter = item && item.kind !== "dispatch" ? item : null
   const origin = matter ? matter.origin_timeline_id : null
   const ladder = p.dispatch?.ladder ?? null
+  // Opening it opens the message its matter came from, else its own place.
+  const opens =
+    origin != null && bot != null
+      ? { run: () => jumpTo(bot, origin), what: "message" as const }
+      : p.scope.opener(today)
   const props = useTodayRowProps({
     row: today,
     waiting: group === "needs",
     now: p.scope.now,
-    onOpen:
-      origin != null && bot != null
-        ? () => jumpTo(bot, origin)
-        : p.scope.opener(today),
+    onOpen: opens?.run ?? null,
     readOnly: p.scope.readOnly,
     actions: p.actions,
     // Its work's rung says where it stands: the row's own word for it
@@ -648,7 +745,7 @@ function TodayRowShell({
         callout: line.callout ?? props.callout,
       }
     : { ...props, title, chip }
-  return <PanelItem {...finish(shown, p)} />
+  return <PanelItem {...finish(shown, p, opens?.what)} />
 }
 
 /** A matter's line under its title (C1): who has it, whether it waits on
@@ -767,7 +864,7 @@ function DispatchRowShell({ item, ...p }: ShellProps & { item: ItemInfo }) {
     openLabel: canOpen ? t("timeline.viewSession") : undefined,
     actions: p.actions,
   }
-  return <PanelItem {...finish(props, p)} />
+  return <PanelItem {...finish(props, p, "work")} />
 }
 
 /** The icon of a matter's kind, its kind's name for whoever cannot see it
@@ -811,7 +908,7 @@ function ItemRowShell({ item, ...p }: ShellProps & { item: ItemInfo }) {
     openLabel: origin != null ? t("matters.origin") : undefined,
     actions: p.actions,
   }
-  return <PanelItem {...finish(props, p)} />
+  return <PanelItem {...finish(props, p, "message")} />
 }
 
 /** A matter settled today (C1, "done today"): what it was, who settled it
@@ -895,6 +992,7 @@ function MatterClosedShell({ today, ...p }: ShellProps & { today: TodayRow }) {
         }}
         data-pa-today-act="matter-undo"
       >
+        <Undo2 aria-hidden />
         {tt("undo")}
       </Button>
     ) : null
@@ -908,5 +1006,5 @@ function MatterClosedShell({ today, ...p }: ShellProps & { today: TodayRow }) {
     action,
     "data-pa-today-row": today.kind,
   } as PanelItemProps
-  return <PanelItem {...finish(props, p)} />
+  return <PanelItem {...finish(props, p, "message")} />
 }

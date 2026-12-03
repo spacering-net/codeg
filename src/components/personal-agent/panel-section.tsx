@@ -862,98 +862,104 @@ function MenuStackItem({
       variant="outline"
       size="sm"
       className={cn(
-        "relative flex-nowrap items-center",
+        // Its lead, its body in its title's column, its "More" in the
+        // middle of the body's height; what it unfolds to under the body
+        // and the "More" both, in the title's column too.
+        "relative grid flex-nowrap items-center gap-x-2.5",
+        media
+          ? "grid-cols-[auto_minmax(0,1fr)_auto]"
+          : "grid-cols-[minmax(0,1fr)_auto]",
         flush
           ? "rounded-none border-x-0 border-t-0 border-b-border/50 bg-transparent last:border-b-0"
           : "ws-msg-card rounded-2xl border-border/70 bg-card",
         flush
           ? card
-            ? "gap-2 p-3"
-            : "gap-2 px-3 py-2.5"
-          : cn(card ? "gap-3 p-4" : "gap-3 px-4 py-3", !card && JOINED_ROW),
+            ? "gap-y-2.5 p-3"
+            : "gap-y-2.5 px-3 py-2.5"
+          : cn(card ? "gap-y-3 p-4" : "gap-y-3 px-4 py-3", !card && JOINED_ROW),
         onOpen && "has-[[data-pa-item-open]:hover]:bg-muted/40",
         className
       )}
       {...props}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        {media ? <span className="flex shrink-0">{media}</span> : null}
-        <div
-          className={cn(
-            "flex min-w-0 flex-1 flex-col",
-            flush ? "gap-2.5" : "gap-3"
-          )}
-          data-pa-item-body
-        >
-          <ItemContent className="min-w-0 gap-0.5">
-            <div className="flex min-w-0 items-start gap-2">
-              <ItemTitle
-                title={title}
-                onOpen={onOpen}
-                openLabel={openLabel}
-                expanded={expanded}
-                className={STACK_TITLE}
-                ring={cn(
-                  "focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset",
-                  !flush && "focus-visible:after:rounded-2xl"
-                )}
-              />
-              {aside ? (
-                <span className="relative z-10 -my-0.5 flex shrink-0 items-center">
-                  {aside}
+      {media ? <span className="flex self-start">{media}</span> : null}
+      <div
+        className={cn("flex min-w-0 flex-col", flush ? "gap-2.5" : "gap-3")}
+        data-pa-item-body
+      >
+        <ItemContent className="min-w-0 gap-0.5">
+          <div className="flex min-w-0 items-start gap-2">
+            <ItemTitle
+              title={title}
+              onOpen={onOpen}
+              openLabel={openLabel}
+              expanded={expanded}
+              className={STACK_TITLE}
+              ring={cn(
+                "focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset",
+                !flush && "focus-visible:after:rounded-2xl"
+              )}
+            />
+            {aside ? (
+              <span className="relative z-10 -my-0.5 flex shrink-0 items-center">
+                {aside}
+              </span>
+            ) : null}
+          </div>
+          {chip || line ? (
+            <div className="flex min-w-0 items-center gap-1.5">
+              {chip ? (
+                <span className="relative z-10 flex shrink-0 items-center">
+                  {chip}
                 </span>
               ) : null}
-            </div>
-            {chip || line ? (
-              <div className="flex min-w-0 items-center gap-1.5">
-                {chip ? (
-                  <span className="relative z-10 flex shrink-0 items-center">
-                    {chip}
-                  </span>
-                ) : null}
-                {line ? (
-                  <ItemDescription className="min-w-0 truncate text-start text-xs leading-5">
-                    {line}
-                  </ItemDescription>
-                ) : null}
-              </div>
-            ) : null}
-          </ItemContent>
-          {callout ? (
-            <Callout tone={callout.tone} mono={callout.mono}>
-              {callout.text}
-            </Callout>
-          ) : null}
-          {notes.map((note, i) => (
-            <ItemDescription
-              key={i}
-              className="text-start text-xs leading-[1.125rem] break-words"
-            >
-              {note}
-            </ItemDescription>
-          ))}
-          {extra ? <div className="relative z-10 min-w-0">{extra}</div> : null}
-          {actions ? (
-            <div className="relative z-10 flex flex-wrap items-center gap-1.5">
-              {actions}
+              {line ? (
+                <ItemDescription className="min-w-0 truncate text-start text-xs leading-5">
+                  {line}
+                </ItemDescription>
+              ) : null}
             </div>
           ) : null}
-          {details ? (
-            <div
-              className={cn(
-                "relative z-10 min-w-0 border-t border-border/50",
-                flush ? "pt-2.5" : "pt-3"
-              )}
-            >
-              {details}
-            </div>
-          ) : null}
-        </div>
+        </ItemContent>
+        {callout ? (
+          <Callout tone={callout.tone} mono={callout.mono}>
+            {callout.text}
+          </Callout>
+        ) : null}
+        {notes.map((note, i) => (
+          <ItemDescription
+            key={i}
+            className="text-start text-xs leading-[1.125rem] break-words"
+          >
+            {note}
+          </ItemDescription>
+        ))}
+        {extra ? <div className="relative z-10 min-w-0">{extra}</div> : null}
+        {actions ? (
+          <div className="relative z-10 flex flex-wrap items-center gap-1.5">
+            {actions}
+          </div>
+        ) : null}
       </div>
-      {menu ? (
-        <span className="relative z-10 -me-1 flex shrink-0 items-center self-center">
-          {menu}
-        </span>
+      <span
+        className={cn(
+          "relative z-10 flex shrink-0 items-center justify-center",
+          menu && "-me-1 min-w-6"
+        )}
+      >
+        {menu}
+      </span>
+      {details ? (
+        // On a soft inset of its own: read apart from the row above it.
+        <div
+          className={cn(
+            "relative z-10 col-span-2 min-w-0 rounded-xl bg-muted/50 px-3 py-2.5",
+            media ? "col-start-2" : "col-start-1"
+          )}
+          data-pa-item-details
+        >
+          {details}
+        </div>
       ) : null}
     </Item>
   )

@@ -12150,6 +12150,24 @@
       "fold": "Hide details",
       "unfold": "Show details",
       "more": "More actions",
+      "openWhat": {
+        "task": "Open the board task",
+        "session": "Open the session",
+        "work": "View the work session",
+        "message": "Show it in the conversation",
+        "assistant": "Open the assistant's conversation",
+        "routine": "Open the routine"
+      },
+      "unfoldWhat": {
+        "work": "Show the work's details",
+        "matter": "Show the matter's details"
+      },
+      "foldWhat": {
+        "work": "Hide the work's details",
+        "matter": "Hide the matter's details"
+      },
+      "detailsRan": "Run by",
+      "detailsError": "Error",
       "viewReminder": "View the reminder",
       "viewCheck": "View the acceptance session",
       "openTask": "Open the task",

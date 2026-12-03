@@ -664,13 +664,11 @@ describe("the activity's list", () => {
         .getByText(title)
         .closest("[data-slot='item']")
         ?.getAttribute("data-pa-shape")
-    // What waits on the owner says it in a box — red and in the code face
-    // when it failed.
-    expect(shape("Explore auth")).toBe("card")
+    // Why it waits on the owner: a quiet line, no box of its own; a
+    // failure a red box — not in the code face.
+    expect(shape("Explore auth")).toBe("row")
     const asked = screen.getByText("Keep the old API?")
-    expect(
-      asked.closest("[data-pa-callout]")?.getAttribute("data-pa-callout")
-    ).toBe("wait")
+    expect(asked.closest("[data-pa-callout]")).toBeNull()
     const failed = screen.getByText(
       "worktree add failed: Branch already exists"
     )
@@ -774,24 +772,24 @@ describe("the activity's list", () => {
       }),
       { inDrawer: true }
     )
-    // What a row opens: its "More"'s [Open] — the row itself, pressed,
-    // unfolds it when it has more to it.
-    const open = (key: string) => {
+    // What a row opens: its "More"'s line that says what — the row
+    // itself, pressed, unfolds it when it has more to it.
+    const open = (key: string, label: string) => {
       const el = document.querySelector(`[data-key="${key}"]`) as HTMLElement
-      fireEvent.click(inMenu(el).getByRole("button", { name: "Open" }))
+      fireEvent.click(inMenu(el).getByRole("button", { name: label }))
     }
-    open("card:1:9")
+    open("card:1:9", "Show it in the conversation")
     let ui = usePersonalAgentUi.getState()
     expect(ui.viewBot).toBeNull()
     expect(ui.pendingJump).toEqual({ bot: 1, row: 9 })
     expect(ui.auxOpen).toBe(false)
-    open("session:5")
+    open("session:5", "Open the session")
     expect(sessions.open).toHaveBeenCalledWith(5)
-    open("task:7")
+    open("task:7", "Open the board task")
     expect(dialogs.openDetail).toHaveBeenCalledWith(7)
-    open("waiting:2:3")
+    open("waiting:2:3", "Open the session")
     expect(sessions.open).toHaveBeenLastCalledWith(30)
-    open("failed:1")
+    open("failed:1", "View the work session")
     ui = usePersonalAgentUi.getState()
     expect(ui.workOpen).toBe(true)
     expect(ui.work?.dispatchId).toBe(1)
@@ -952,16 +950,17 @@ describe("the activity's list", () => {
     await waitFor(() => expect(feed.refresh).toHaveBeenCalled())
     // Its [Put off] too: the matter's whole menu (its own tests elsewhere).
     expect(inMenu(el).getByRole("button", { name: "Put off" })).toBeTruthy()
-    // The row unfolds where it is pressed; the message it came from opens
-    // from its "More"; its card unfolded.
-    fireEvent.click(inMenu(el).getByRole("button", { name: "Open" }))
+    // The row unfolds where it is pressed; the message it came from and
+    // its reminder's card open from its "More".
+    fireEvent.click(
+      inMenu(el).getByRole("button", { name: "Show it in the conversation" })
+    )
     expect(usePersonalAgentUi.getState().pendingJump).toEqual({
       bot: 1,
       row: 3,
     })
-    fireEvent.click(el.querySelector<HTMLElement>("[data-pa-item-open]")!)
     fireEvent.click(
-      within(el).getByRole("button", { name: "View the reminder" })
+      inMenu(el).getByRole("button", { name: "View the reminder" })
     )
     expect(usePersonalAgentUi.getState().pendingJump).toEqual({
       bot: 1,
@@ -969,68 +968,79 @@ describe("the activity's list", () => {
     })
   })
 
-  it("says a reminder handed to its assistant is theirs, a task under check its round, a merge queued", () => {
-    draw(
-      today({
-        needs: [
-          row({
-            key: "acceptance:5",
-            kind: "acceptance",
-            bot_id: 2,
-            row_id: 50,
-            task_id: 7,
-            dispatch_id: 5,
-            title: "Fix title",
-            queued: true,
-          }),
-        ],
-        watching: [
-          row({
-            key: "reminder:4",
-            kind: "reminder",
-            bot_id: 2,
-            item_id: 4,
-            row_id: 8,
-            state: "handed",
-            title: "Stretch",
-          }),
-          row({
-            key: "task:9",
-            kind: "task",
-            task_id: 9,
-            state: "checking",
-            check_dispatch_id: 12,
-            round: 2,
-            title: "Docs",
-          }),
-        ],
-        dispatches: [work({ id: 12, mode: "session", conversation_id: 70 })],
+  it.each([false, true])(
+    "says a reminder handed to its assistant is theirs, a task under check its round, a merge queued — its ways in there read-only too (%s)",
+    (readOnly) => {
+      draw(
+        today({
+          needs: [
+            row({
+              key: "acceptance:5",
+              kind: "acceptance",
+              bot_id: 2,
+              row_id: 50,
+              task_id: 7,
+              dispatch_id: 5,
+              title: "Fix title",
+              queued: true,
+            }),
+          ],
+          watching: [
+            row({
+              key: "reminder:4",
+              kind: "reminder",
+              bot_id: 2,
+              item_id: 4,
+              row_id: 8,
+              state: "handed",
+              title: "Stretch",
+            }),
+            row({
+              key: "task:9",
+              kind: "task",
+              task_id: 9,
+              state: "checking",
+              check_dispatch_id: 12,
+              round: 2,
+              title: "Docs",
+            }),
+          ],
+          dispatches: [work({ id: 12, mode: "session", conversation_id: 70 })],
+        }),
+        { readOnly }
+      )
+      const reminder = document.querySelector(
+        '[data-key="reminder:4"]'
+      ) as HTMLElement
+      expect(reminder.textContent).toContain("Handed to Dev")
+      // Its card: in its "More".
+      fireEvent.click(
+        inMenu(reminder).getByRole("button", { name: "View the reminder" })
+      )
+      expect(usePersonalAgentUi.getState().pendingJump).toEqual({
+        bot: 2,
+        row: 8,
       })
-    )
-    expect(
-      document.querySelector('[data-key="reminder:4"]')!.textContent
-    ).toContain("Handed to Dev")
-    const task = document.querySelector('[data-key="task:9"]') as HTMLElement
-    expect(task.textContent).toContain("Being checked · round 2")
-    // Its check's session, unfolded.
-    fireEvent.click(task.querySelector<HTMLElement>("[data-pa-item-open]")!)
-    fireEvent.click(
-      within(task).getByRole("button", { name: "View the acceptance session" })
-    )
-    expect(usePersonalAgentUi.getState().work?.dispatchId).toBe(12)
-    const acceptance = document.querySelector(
-      '[data-key="acceptance:5"]'
-    ) as HTMLElement
-    expect(acceptance.textContent).toContain("queued to merge")
-    // Its board task, unfolded: the row's head opens the card.
-    fireEvent.click(
-      acceptance.querySelector<HTMLElement>("[data-pa-item-open]")!
-    )
-    fireEvent.click(
-      within(acceptance).getByRole("button", { name: "Open the task" })
-    )
-    expect(dialogs.openDetail).toHaveBeenLastCalledWith(7)
-  })
+      const task = document.querySelector('[data-key="task:9"]') as HTMLElement
+      expect(task.textContent).toContain("Being checked · round 2")
+      // Its check's session: in its "More".
+      fireEvent.click(
+        inMenu(task).getByRole("button", {
+          name: "View the acceptance session",
+        })
+      )
+      expect(usePersonalAgentUi.getState().work?.dispatchId).toBe(12)
+      const acceptance = document.querySelector(
+        '[data-key="acceptance:5"]'
+      ) as HTMLElement
+      expect(acceptance.textContent).toContain("queued to merge")
+      // Its board task: in its "More"; the row's head opens the card.
+      fireEvent.click(
+        inMenu(acceptance).getByRole("button", { name: "Open the task" })
+      )
+      expect(dialogs.openDetail).toHaveBeenLastCalledWith(7)
+    }
+  )
 
   it("lists a matter with no row of today on its own, its assistant's, waiting on it", () => {
     draw(
