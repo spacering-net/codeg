@@ -12,7 +12,7 @@ use super::text::{valid_locale, valid_optional_label, LocalizedText, Translation
 const MAX_COMMAND_KEYWORDS: usize = 8;
 const MAX_COMMAND_KEYWORD_CHARS: usize = 32;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PluginCommand {
     #[serde(deserialize_with = "deserialize_id")]
@@ -42,7 +42,7 @@ pub(super) struct PluginCommand {
     action: PluginUiAction,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum CommandScope {
     Global,
@@ -57,7 +57,7 @@ impl CommandScope {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct HeaderAction {
     #[serde(deserialize_with = "deserialize_id")]
@@ -76,7 +76,7 @@ pub(super) struct HeaderAction {
     action: PluginUiAction,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SlashCommand {
     name: String,
@@ -89,7 +89,7 @@ pub(super) struct SlashCommand {
     method: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum SlashCommandScope {
     Workspace,

@@ -92,7 +92,7 @@ pub struct SettingsChangedEvent {
     pub revision: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Invocation {
     pub id: String,
     api_version: u32,
@@ -203,6 +203,7 @@ impl PluginState {
 
 pub struct HostPlugins {
     publish_acp_providers: bool,
+    db: Option<sea_orm::DatabaseConnection>,
     providers_changed: AtomicBool,
     storage: CatalogStorage,
     timeline: timeline::Store,
@@ -225,6 +226,7 @@ impl HostPlugins {
     fn load(data_dir: &Path, publish_acp_providers: bool) -> Self {
         let host = Self {
             publish_acp_providers,
+            db: None,
             providers_changed: AtomicBool::new(false),
             storage: CatalogStorage::new(data_dir),
             timeline: timeline::Store::new(data_dir),
@@ -239,6 +241,11 @@ impl HostPlugins {
         }
         host.timeline.clean_on_startup(|| host.timeline_live_keys());
         host
+    }
+
+    pub fn with_database(mut self, db: &crate::db::AppDatabase) -> Self {
+        self.db = Some(db.conn.clone());
+        self
     }
 
     fn with_state<T>(
@@ -430,6 +437,10 @@ impl HostPlugins {
                     None
                 }
                 Mutation::SetEnabled { id, enabled } => {
+                    if enabled {
+                        let candidate = next.get(&id).ok_or_else(plugin_not_found)?;
+                        super::services::check_enable(&next, candidate)?;
+                    }
                     let plugin = next.get_mut(&id).ok_or_else(plugin_not_found)?;
                     if plugin.enabled == enabled {
                         return Ok(state.list());
@@ -458,7 +469,11 @@ impl HostPlugins {
                     Some(id)
                 }
             };
+            let disabled = super::services::disable_unsatisfied(&mut next);
             self.commit(state, next)?;
+            for id in disabled {
+                state.turns.remove(&id);
+            }
             if let Some(id) = discard {
                 state.turns.remove(&id);
             }
@@ -476,6 +491,7 @@ impl HostPlugins {
             if plugin.enabled {
                 return Ok(None);
             }
+            super::services::check_enable(&state.snapshot.catalog, plugin)?;
             let settings = self.storage.read_settings(plugin)?;
             Ok(Some(EnablePlan {
                 plugin: plugin.clone(),
@@ -502,6 +518,8 @@ impl HostPlugins {
     ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
         self.with_state(Access::Write, |state| {
             let mut next = state.snapshot.catalog.clone();
+            let candidate = next.get(id).ok_or_else(plugin_not_found)?;
+            super::services::check_enable(&next, candidate)?;
             let plugin = next.get_mut(id).ok_or_else(plugin_not_found)?;
             if !Arc::ptr_eq(&plugin.activation, &plan.plugin.activation)
                 || state.snapshot.revision != plan.revision
@@ -685,7 +703,11 @@ impl HostPlugins {
                 definition: Arc::new(()),
                 activation: Arc::new(()),
             });
+            let disabled = super::services::disable_unsatisfied(&mut next);
             self.commit(state, next)?;
+            for dependent in disabled {
+                state.turns.remove(&dependent);
+            }
             if disabled_for_update {
                 state.turns.remove(id);
             }
@@ -719,19 +741,13 @@ impl HostPlugins {
             .await?;
         let output = self
             .invoke(
-                invocation.clone(),
+                invocation,
                 input,
                 RuntimeCallSpec::new(ExecutionLane::Rpc, conversation_id),
             )
             .await?;
-        self.save_timeline_appends(
-            invocation,
-            conversation_id,
-            output.timeline_appends,
-            emitter,
-        )
-        .await?;
-        Ok(output.value)
+        self.commit_output(output, conversation_id, emitter, None)
+            .await
     }
 
     pub(super) fn inspect_catalog<T>(
@@ -779,57 +795,90 @@ impl HostPlugins {
             .sync_all(conversation_id, || self.timeline_live_keys())
     }
 
-    pub(super) async fn save_timeline_appends(
+    pub(super) async fn commit_output(
         self: &Arc<Self>,
-        invocation: Invocation,
+        output: ExecutionOutput,
         conversation_id: Option<i32>,
-        appends: Vec<Value>,
         emitter: Option<&EventEmitter>,
-    ) -> Result<(), AppCommandError> {
-        if appends.is_empty() {
-            return Ok(());
+        revoked: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<Value, AppCommandError> {
+        if !output.events.is_empty() {
+            tokio::time::timeout_at(
+                output.deadline.into(),
+                super::services::PublishedEvent::validate_targets(
+                    &output.events,
+                    self.db.as_ref(),
+                    conversation_id,
+                ),
+            )
+            .await
+            .map_err(|_| super::runtime::timed_out())??;
         }
-        let conversation_id = conversation_id
-            .filter(|id| *id > 0)
-            .ok_or_else(|| invalid("A saved conversation is required to append timeline items"))?;
         let host = self.clone();
         let emitter = emitter.cloned();
         blocking(move || {
-            let (key, assets) = host.with_state(Access::Read, |state| {
-                let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
-                Ok((
-                    plugin.timeline_key.ok_or_else(plugin_not_found)?,
-                    plugin.assets.clone(),
-                ))
+            let has_effects = !output.events.is_empty() || !output.timeline_appends.is_empty();
+            let check = |catalog: &Catalog| {
+                for participant in &output.participants {
+                    invocation_plugin(catalog, participant)?;
+                }
+                if revoked
+                    .as_ref()
+                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                {
+                    return Err(plugin_not_found());
+                }
+                Ok(())
+            };
+            let batches = host.inspect_catalog(|catalog| {
+                check(catalog)?;
+                let mut batches = BTreeMap::<String, timeline::Batch>::new();
+                for batch in output.timeline_appends {
+                    let plugin = invocation_plugin(catalog, &batch.invocation)?;
+                    let key = plugin.timeline_key.ok_or_else(plugin_not_found)?;
+                    let id = batch.invocation.id;
+                    batches
+                        .entry(id.clone())
+                        .or_insert_with(|| timeline::Batch {
+                            key,
+                            plugin_id: id,
+                            entries: Vec::new(),
+                        })
+                        .entries
+                        .extend(batch.entries);
+                }
+                Ok(batches.into_values().collect())
             })?;
-            let entries = appends
-                .into_iter()
-                .map(|value| {
-                    if !value.is_object() {
-                        return Err(invalid("Expected a JSON timeline item object"));
-                    }
-                    let append: timeline::Append = serde_json::from_value(value)
-                        .map_err(|_| invalid("Invalid timeline item"))?;
-                    append.validate(&assets.timeline_renderers)?;
-                    Ok(append)
-                })
-                .collect::<Result<_, AppCommandError>>()?;
-            host.timeline.upsert(
-                key,
-                &invocation.id,
-                conversation_id,
-                entries,
-                emitter.as_ref(),
-                || {
-                    host.with_state(Access::Read, |state| {
-                        let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
-                        if plugin.timeline_key != Some(key) {
-                            return Err(plugin_not_found());
+            if has_effects {
+                host.timeline.commit_batches(
+                    conversation_id,
+                    batches,
+                    emitter.as_ref(),
+                    revoked.is_some(),
+                    || {
+                        host.inspect_catalog(|catalog| {
+                            check(catalog)?;
+                            if Instant::now() >= output.deadline {
+                                return Err(super::runtime::timed_out());
+                            }
+                            Ok(())
+                        })
+                    },
+                    || {
+                        if let Some(emitter) = &emitter {
+                            let now = Utc::now();
+                            for event in output.events {
+                                emit_event(
+                                    emitter,
+                                    super::services::PLUGIN_PUBLISHED_EVENT,
+                                    event.into_wire(now),
+                                );
+                            }
                         }
-                        Ok(())
-                    })
-                },
-            )
+                    },
+                )?;
+            }
+            Ok(output.value)
         })
         .await
     }
@@ -906,35 +955,46 @@ impl HostPlugins {
         self: &Arc<Self>,
         invocation: Invocation,
         input: Value,
-        mut spec: RuntimeCallSpec,
+        spec: RuntimeCallSpec,
         permit: Arc<OwnedSemaphorePermit>,
     ) -> Result<ExecutionOutput, AppCommandError> {
         let host = self.clone();
         blocking(move || {
             let _permit = permit;
-            let settings = host.with_state(Access::Read, |state| {
-                let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
-                spec.timeline_enabled = !plugin.assets.timeline_renderers.is_empty();
-                if invocation.include_settings && plugin.manifest.settings.is_some() {
-                    host.enabled_settings(plugin).map(Some)
-                } else {
-                    Ok(None)
-                }
-            })?;
-            let result = invocation.bytecode.execute(
-                invocation.api_version,
-                &invocation.method,
-                &input,
-                settings.as_ref().map(|settings| &settings.snapshot.value),
-                invocation.contract.as_deref(),
-                spec,
-            );
-            host.with_state(Access::Read, |state| {
-                invocation_plugin(&state.snapshot.catalog, &invocation)?;
-                result
-            })
+            super::services::Execution::run(host, invocation, input, spec)
         })
         .await
+    }
+
+    pub(super) fn execute_plugin(
+        &self,
+        invocation: &Invocation,
+        input: &Value,
+        mut spec: RuntimeCallSpec,
+    ) -> Result<Value, AppCommandError> {
+        let settings = self.inspect_catalog(|catalog| {
+            let plugin = invocation_plugin(catalog, invocation)?;
+            spec.timeline_enabled = !plugin.assets.timeline_renderers.is_empty();
+            spec.services_enabled = plugin
+                .manifest
+                .services
+                .as_ref()
+                .is_some_and(super::services::Services::has_dependencies);
+            spec.events_enabled = !plugin.assets.event_contracts.is_empty();
+            if invocation.include_settings && plugin.manifest.settings.is_some() {
+                self.enabled_settings(plugin).map(Some)
+            } else {
+                Ok(None)
+            }
+        })?;
+        invocation.bytecode.execute(
+            invocation.api_version,
+            &invocation.method,
+            input,
+            settings.as_ref().map(|settings| &settings.snapshot.value),
+            invocation.contract.as_deref(),
+            spec,
+        )
     }
 
     pub fn settings(&self, id: &str) -> Result<PluginSettings, AppCommandError> {
@@ -1189,7 +1249,7 @@ fn migrate_settings(
             let migration = definition.migration(old.version)?;
             let value = bytecode.execute(plugin.manifest.api_version, &migration.method,
                 &json!({ "fromVersion": old.version, "toVersion": migration.to_version, "value": old.snapshot.value }),
-                None, None, RuntimeCallSpec::new(ExecutionLane::Rpc, None))?.value;
+                None, None, RuntimeCallSpec::new(ExecutionLane::Rpc, None))?;
             super::settings::check_size(&value)?;
             old.version = migration.to_version;
             old.snapshot.value = value;

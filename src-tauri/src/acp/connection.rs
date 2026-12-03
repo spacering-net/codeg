@@ -9871,7 +9871,9 @@ async fn run_connection(
                     // task_progress / task_complete tool group; the root of a
                     // `codeg-cli` run given `--output-schema`, submit_result.
                     let plugin_tools = match emitter.host_plugins() {
-                        Some(host) => crate::host_plugins::model_tools::ModelToolOffers::new(&host).await,
+                        Some(host) => crate::host_plugins::model_tools::ModelToolOffers::new(&host)
+                            .await
+                            .map(|offers| offers.bind_session(emitter.clone(), state.clone())),
                         None => None,
                     };
                     let groups = {

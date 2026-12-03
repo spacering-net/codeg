@@ -21,7 +21,7 @@ pub(super) const MAX_APPEND_BYTES: usize = MAX_DATA_BYTES + 512;
 pub(super) const MAX_ITEMS: usize = 64;
 const MAX_FILE_BYTES: usize = MAX_ITEMS * MAX_APPEND_BYTES;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Renderer {
     kind: String,
@@ -97,7 +97,7 @@ pub(super) fn valid_data_size(data: &Value) -> bool {
     serde_json::to_vec(data).is_ok_and(|bytes| bytes.len() <= MAX_DATA_BYTES)
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Append {
     id: String,
@@ -155,6 +155,31 @@ pub struct TimelineChangedEvent {
 }
 
 pub(super) type LiveKeys = BTreeMap<String, Uuid>;
+
+pub(super) struct Batch {
+    pub key: Uuid,
+    pub plugin_id: String,
+    pub entries: Vec<Append>,
+}
+
+struct StagedRows {
+    path: PathBuf,
+    file: tempfile::NamedTempFile,
+    previous: Option<tempfile::NamedTempFile>,
+    upserted: Vec<TimelineItem>,
+    _rows: File,
+}
+
+fn stage_rows(
+    dir: &Path,
+    items: impl Serialize,
+) -> Result<tempfile::NamedTempFile, AppCommandError> {
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(store_error)?;
+    serde_json::to_writer(&mut file, &items).map_err(store_error)?;
+    file.flush().map_err(store_error)?;
+    file.as_file().sync_all().map_err(store_error)?;
+    Ok(file)
+}
 
 pub(super) struct Store {
     root: PathBuf,
@@ -241,32 +266,98 @@ impl Store {
         Ok(items)
     }
 
-    pub(super) fn upsert(
+    pub(super) fn commit_batches(
         &self,
-        key: Uuid,
-        plugin_id: &str,
-        conversation_id: i32,
-        entries: Vec<Append>,
+        conversation_id: Option<i32>,
+        batches: Vec<Batch>,
         emitter: Option<&EventEmitter>,
+        revocable: bool,
         check_active: impl Fn() -> Result<(), AppCommandError>,
+        publish: impl FnOnce(),
     ) -> Result<(), AppCommandError> {
-        let _timeline = self.lock(false)?;
+        // Keep tentative rows invisible while a launch can still be cancelled.
+        let exclusive = batches.len() > 1 || (revocable && !batches.is_empty());
+        let _timeline = self.lock(exclusive)?;
         check_active()?;
-        let path = self.path(key, conversation_id);
+        let mut staged = Vec::with_capacity(batches.len());
+        if !batches.is_empty() {
+            let id = conversation_id.filter(|id| *id > 0).ok_or_else(|| {
+                invalid("A saved conversation is required to append timeline items")
+            })?;
+            for batch in batches {
+                staged.push(self.prepare_rows(id, batch, exclusive)?);
+            }
+        }
+        // Scope and activation are checked after file preparation, with no catalog lock held during I/O.
+        check_active()?;
+        let mut committed: Vec<(PathBuf, Option<tempfile::NamedTempFile>)> = Vec::new();
+        let mut upserted = Vec::new();
+        let commit = (|| {
+            for stage in staged {
+                stage.file.persist(&stage.path).map_err(store_error)?;
+                committed.push((stage.path, stage.previous));
+                upserted.extend(stage.upserted);
+            }
+            if revocable {
+                check_active()?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = commit {
+            for (path, prior) in committed.into_iter().rev() {
+                let restored = match prior {
+                    Some(file) => file.persist(&path).map(|_| ()).map_err(|error| error.error),
+                    None => fs::remove_file(&path),
+                };
+                if let Err(error) = restored {
+                    tracing::error!(%error, ?path, "Could not restore plugin timeline rows");
+                }
+            }
+            return Err(error);
+        }
+        if let Some((emitter, conversation_id)) = emitter.zip(conversation_id) {
+            if !upserted.is_empty() {
+                sort(&mut upserted);
+                emit_event(
+                    emitter,
+                    TIMELINE_CHANGED,
+                    TimelineChangedEvent {
+                        conversation_id,
+                        upserted,
+                        removed_ids: Vec::new(),
+                        full_reload: false,
+                    },
+                );
+            }
+        }
+        publish();
+        Ok(())
+    }
+
+    fn prepare_rows(
+        &self,
+        conversation_id: i32,
+        batch: Batch,
+        backup: bool,
+    ) -> Result<StagedRows, AppCommandError> {
+        let path = self.path(batch.key, conversation_id);
         let dir = path.parent().expect("timeline path has a directory");
         fs::create_dir_all(dir).map_err(store_error)?;
-        let _rows = Self::lock_file(&path.with_extension("lock"), true)?;
-        let mut rows = self
-            .load(key, plugin_id, conversation_id)?
+        let row_lock = Self::lock_file(&path.with_extension("lock"), true)?;
+        let previous = self.load(batch.key, &batch.plugin_id, conversation_id)?;
+        let backup = (backup && path.is_file())
+            .then(|| stage_rows(dir, &previous))
+            .transpose()?;
+        let mut rows = previous
             .into_iter()
             .map(|item| (item.id.clone(), item))
             .collect::<BTreeMap<_, _>>();
         let mut changed = BTreeSet::new();
         let updated_at = Utc::now();
-        for entry in entries {
+        for entry in batch.entries {
             let item = TimelineItem {
                 id: entry.id,
-                plugin_id: plugin_id.to_owned(),
+                plugin_id: batch.plugin_id.clone(),
                 conversation_id,
                 kind: entry.kind,
                 version: entry.version,
@@ -281,36 +372,18 @@ impl Store {
                 "A plugin may have up to 64 items in one conversation",
             ));
         }
-
-        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(store_error)?;
-        let items: Vec<_> = rows.values().collect();
-        serde_json::to_writer(&mut file, &items).map_err(store_error)?;
-        file.flush().map_err(store_error)?;
-        file.as_file().sync_all().map_err(store_error)?;
-        // Flush before refreshing authorization. Disable, remove and update also
-        // acquire the timeline lock before changing the plugin activation, so the
-        // atomic rename can publish with both catalog locks released.
-        check_active()?;
-        file.persist(path).map_err(store_error)?;
-
-        if let Some(emitter) = emitter {
-            let mut upserted = changed
-                .into_iter()
-                .map(|id| rows.remove(&id).unwrap())
-                .collect::<Vec<_>>();
-            sort(&mut upserted);
-            emit_event(
-                emitter,
-                TIMELINE_CHANGED,
-                TimelineChangedEvent {
-                    conversation_id,
-                    upserted,
-                    removed_ids: Vec::new(),
-                    full_reload: false,
-                },
-            );
-        }
-        Ok(())
+        let file = stage_rows(dir, rows.values().collect::<Vec<_>>())?;
+        let upserted = changed
+            .into_iter()
+            .map(|id| rows.remove(&id).expect("upserted timeline item"))
+            .collect();
+        Ok(StagedRows {
+            path,
+            file,
+            previous: backup,
+            upserted,
+            _rows: row_lock,
+        })
     }
 
     pub(super) fn with_cleanup<T>(

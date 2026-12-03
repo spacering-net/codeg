@@ -14,16 +14,30 @@ impl HostPlugins {
         self: &Arc<Self>,
         path: String,
     ) -> Result<String, AppCommandError> {
-        self.transform_workspace_path(Event::OpenBefore, "open the workspace", path)
+        self.open_path_with_events(path, &EventEmitter::Noop).await
+    }
+
+    pub(crate) async fn open_path_with_events(
+        self: &Arc<Self>,
+        path: String,
+        emitter: &EventEmitter,
+    ) -> Result<String, AppCommandError> {
+        self.transform_workspace_path(Event::OpenBefore, "open the workspace", path, emitter)
             .await
     }
 
     pub(crate) async fn workspace_create_path(
         self: &Arc<Self>,
         path: String,
+        emitter: &EventEmitter,
     ) -> Result<String, AppCommandError> {
-        self.transform_workspace_path(Event::WorkspaceCreateBefore, "create the workspace", path)
-            .await
+        self.transform_workspace_path(
+            Event::WorkspaceCreateBefore,
+            "create the workspace",
+            path,
+            emitter,
+        )
+        .await
     }
 
     async fn transform_workspace_path(
@@ -31,10 +45,12 @@ impl HostPlugins {
         event: Event,
         operation: &str,
         path: String,
+        emitter: &EventEmitter,
     ) -> Result<String, AppCommandError> {
         self.transform(
             event,
             operation,
+            emitter,
             path,
             |path| json!({ "path": path }),
             |path, source, result| {

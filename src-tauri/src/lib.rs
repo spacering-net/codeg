@@ -912,11 +912,12 @@ mod tauri_app {
                     app_version,
                 ))
                 .map_err(|e| e.to_string())?;
+                let plugins = std::sync::Arc::new(
+                    crate::host_plugins::HostPlugins::new_with_acp_providers(&effective_data_dir)
+                        .with_database(&database),
+                );
                 app.manage(database);
                 {
-                    let plugins = std::sync::Arc::new(crate::host_plugins::HostPlugins::new_with_acp_providers(
-                        &effective_data_dir,
-                    ));
                     let events = app
                         .state::<std::sync::Arc<crate::acp::InternalEventBus>>()
                         .subscribe();

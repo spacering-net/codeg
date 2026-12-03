@@ -17,8 +17,9 @@ const MAX_ITEM_BYTES: usize = 64 * 1024;
 pub(super) const MAX_INPUT_BYTES: usize = MAX_ITEM_BYTES + 1024;
 pub(super) const MAX_OUTPUT_BYTES: usize = MAX_REPLACEMENTS * timeline::MAX_APPEND_BYTES + 128;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case", try_from = "String")]
+#[schemars(!try_from)]
 enum ItemType {
     ToolCall,
     AssistantMessage,
@@ -55,7 +56,7 @@ impl TryFrom<String> for Phase {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Transformer {
     id: String,
@@ -67,6 +68,7 @@ pub(super) struct Transformer {
     )]
     tool_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), inner(length(min = 1, max = 128)))]
     pub tool_name_prefixes: Vec<String>,
     renderer_kind: String,
     renderer_version: u32,
@@ -362,15 +364,10 @@ impl HostPlugins {
             output: MAX_OUTPUT_BYTES,
         };
         spec.null_on_undefined = true;
-        let output = self.invoke(invocation.clone(), input, spec).await?;
-        let result = TransformResult::validate(output.value, &renderer, schema.as_deref())?;
-        self.save_timeline_appends(
-            invocation,
-            conversation_id,
-            output.timeline_appends,
-            Some(emitter),
-        )
-        .await?;
+        let output = self.invoke(invocation, input, spec).await?;
+        let result = TransformResult::validate(output.value.clone(), &renderer, schema.as_deref())?;
+        self.commit_output(output, conversation_id, Some(emitter), None)
+            .await?;
         Ok(result)
     }
 }

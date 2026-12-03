@@ -4,7 +4,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
+
+use crate::acp::session_state::SessionState;
+use crate::web::event_bridge::EventEmitter;
 
 use super::catalog::{blocking, invocation_plugin, plugin_not_found, Invocation};
 use super::common::{invalid, valid_id, valid_label, MAX_CONTRIBUTIONS};
@@ -14,7 +18,7 @@ use crate::app_error::AppCommandError;
 
 pub(crate) const NAME_PREFIX: &str = "codeg_plugin_";
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Declaration {
     pub id: String,
@@ -59,6 +63,7 @@ struct ModelTool {
 
 /// A companion launch sees the tool declarations and activations reviewed at its launch.
 pub(crate) struct ModelToolOffers {
+    session: Option<(EventEmitter, Arc<RwLock<SessionState>>)>,
     host: Arc<HostPlugins>,
     tools: Arc<BTreeMap<String, ModelTool>>,
 }
@@ -92,7 +97,17 @@ impl ModelToolOffers {
         (!tools.is_empty()).then(|| Self {
             host,
             tools: Arc::new(tools),
+            session: None,
         })
+    }
+
+    pub(crate) fn bind_session(
+        mut self,
+        emitter: EventEmitter,
+        state: Arc<RwLock<SessionState>>,
+    ) -> Self {
+        self.session = Some((emitter, state));
+        self
     }
 
     pub(crate) async fn list(&self, revoked: &CancellationToken) -> Vec<Value> {
@@ -129,38 +144,37 @@ impl ModelToolOffers {
         }
         let tool = self.tools.get(name).ok_or_else(plugin_not_found)?;
         let invocation = tool.invocation.clone();
+        let conversation_id = match &self.session {
+            Some((_, state)) => state.read().await.conversation_id,
+            None => None,
+        };
         let started = self.host.invoke(
-            invocation.clone(),
+            invocation,
             input,
-            RuntimeCallSpec::new(ExecutionLane::Critical, None),
+            RuntimeCallSpec::new(ExecutionLane::Critical, conversation_id),
         );
         let output = tokio::select! {
             biased;
             () = revoked.cancelled() => return Err(plugin_not_found()),
             output = started => output?,
         };
-        self.finish(invocation, revoked, output).await
+        self.finish(revoked, output, conversation_id).await
     }
 
     async fn finish(
         &self,
-        invocation: Invocation,
         revoked: &CancellationToken,
         output: ExecutionOutput,
+        conversation_id: Option<i32>,
     ) -> Result<Value, AppCommandError> {
-        let host = self.host.clone();
-        let revoked = revoked.clone();
-        blocking(move || {
-            host.inspect_catalog(|catalog| {
-                invocation_plugin(catalog, &invocation)?;
-                if revoked.is_cancelled() {
-                    return Err(plugin_not_found());
-                }
-                // Only release runtime output after both the activation and its launch have been verified.
-                Ok(output.value)
-            })
-        })
-        .await
+        self.host
+            .commit_output(
+                output,
+                conversation_id,
+                self.session.as_ref().map(|(emitter, _)| emitter),
+                Some(revoked.clone()),
+            )
+            .await
     }
 }
 
@@ -250,41 +264,94 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn in_flight_model_tool_results_are_rejected_after_revocation() {
+    async fn in_flight_model_tool_results_and_effects_are_rejected_after_revocation() {
         let data = tempfile::tempdir().unwrap();
         let host = Arc::new(HostPlugins::new(data.path()));
-        let _source = install_fixture(&host, true).await;
-        let other_process = Arc::new(HostPlugins::new(data.path()));
-        let offers = ModelToolOffers::new(&host).await.unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let mut plugin = manifest(true);
+        plugin["client"] = json!({"entry":"client.html"});
+        plugin["contributes"]["timelineRenderers"] =
+            json!([{"kind":"note","version":1,"title":"Notes"}]);
+        plugin["events"] = json!({"publishes":[{"name":"test.greeted"}]});
+        fs::write(source.path().join("codeg-plugin.json"), plugin.to_string()).unwrap();
+        fs::write(
+            source.path().join("client.html"),
+            "<!doctype html><title>Fixture</title>",
+        )
+        .unwrap();
+        fs::write(
+            source.path().join("main.mjs"),
+            r#"
+            export function handle(method, input, settings, ctx) {
+                ctx.events.emit('test.greeted', input.name);
+                ctx.timeline.append({id: 'greeting', kind: 'note', version: 1, data: input.name});
+                return input.name;
+            }
+        "#,
+        )
+        .unwrap();
+        let preview = host
+            .preview_install(source.path().to_str().unwrap(), Registry::Npm, None)
+            .await
+            .unwrap();
+        host.confirm_install(preview.ticket).unwrap();
+        host.apply_async(Mutation::SetEnabled {
+            id: ID.into(),
+            enabled: true,
+        })
+        .await
+        .unwrap();
+        let other_process = HostPlugins::new(data.path());
+        let conversation_id = Some(9);
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "model-tools".into(),
+            crate::models::AgentType::Codex,
+            None,
+            "win".into(),
+            None,
+        )));
+        state.write().await.conversation_id = conversation_id;
+        let broadcaster = Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
+        let mut events = broadcaster.subscribe();
+        let offers = ModelToolOffers::new(&host)
+            .await
+            .unwrap()
+            .bind_session(EventEmitter::test_web_only(broadcaster), state);
         let invocation = offers.tools.values().next().unwrap().invocation.clone();
         let execute = || {
             host.invoke(
                 invocation.clone(),
-                json!({"name": "Ada"}),
-                RuntimeCallSpec::new(ExecutionLane::Critical, None),
+                json!({"name":"Ada"}),
+                RuntimeCallSpec::new(ExecutionLane::Critical, conversation_id),
             )
         };
+
         let revoked = CancellationToken::new();
         let output = execute().await.unwrap();
+        assert_eq!(output.events.len(), 1);
+        assert_eq!(output.timeline_appends.len(), 1);
         revoked.cancel();
         assert!(offers
-            .finish(invocation.clone(), &revoked, output)
+            .finish(&revoked, output, conversation_id)
             .await
             .is_err());
+        assert!(host.timeline_list(9).unwrap().is_empty());
+        assert!(events.try_recv().is_err());
 
         let output = execute().await.unwrap();
         let active = CancellationToken::new();
         other_process
-            .apply_async(Mutation::SetEnabled {
+            .apply(Mutation::SetEnabled {
                 id: ID.into(),
                 enabled: false,
             })
-            .await
             .unwrap();
         assert!(offers
-            .finish(invocation.clone(), &active, output)
+            .finish(&active, output, conversation_id)
             .await
             .is_err());
+        assert!(host.timeline_list(9).unwrap().is_empty());
+        assert!(events.try_recv().is_err());
         assert!(offers.list(&active).await.is_empty());
     }
 }

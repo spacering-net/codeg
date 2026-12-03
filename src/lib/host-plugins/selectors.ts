@@ -1,4 +1,5 @@
 import { resolvePluginText } from "./localization"
+import { formatServiceDependencyLabel } from "./services"
 import {
   MAX_PLUGIN_COMPOSER_INSERT_BYTES,
   MAX_PLUGIN_SCREENS,
@@ -390,8 +391,17 @@ export function resolvePluginCapabilities(
       manifest?.contributes?.modelTools?.map((tool) => tool.id) ??
       [],
     acpProviders,
-    servicesProvided: capabilities?.servicesProvided ?? [],
-    servicesRequired: capabilities?.servicesRequired ?? [],
+    servicesProvided:
+      capabilities?.servicesProvided && capabilities.servicesProvided.length > 0
+        ? capabilities.servicesProvided
+        : (manifest?.services?.provides?.map(
+            (service) => `${service.name} v${service.version}`
+          ) ?? []),
+    servicesRequired:
+      capabilities?.servicesRequired && capabilities.servicesRequired.length > 0
+        ? capabilities.servicesRequired
+        : (manifest?.services?.requires?.map(formatServiceDependencyLabel) ??
+          []),
   }
 }
 

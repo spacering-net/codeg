@@ -4,6 +4,8 @@ import type { Transport } from "@/lib/transport"
 export const CATALOG_CHANGED = "host-plugins://changed"
 export const ACTIVITY_CHANGED = "host-plugins://activity"
 export const PLUGIN_EVENT = "host-plugins://event"
+export const PLUGIN_LIFECYCLE_EVENT_CHANNEL = PLUGIN_EVENT
+export const PLUGIN_PUBLISHED_EVENT_CHANNEL = "host-plugins://plugin-event"
 export const SETTINGS_CHANGED = "host-plugins://settings-changed"
 export const TIMELINE_CHANGED = "host-plugins://timeline"
 
@@ -1058,6 +1060,77 @@ export type PluginAcpProviderContribution = {
     }
 )
 
+export interface PluginServiceContract {
+  name: string
+  version: number
+  methods: string[]
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+}
+
+export interface PluginServiceDependency {
+  service: string
+  /** Defaults to 1. */
+  minVersion?: number
+  /** A strong dependency requires an enabled provider at activation time. */
+  optional?: boolean
+  /**
+   * Optional pinned provider plugin ID (P1-5). When set, the host only allows
+   * this exact plugin ID to satisfy the service dependency.
+   */
+  providerPluginId?: string
+}
+
+export interface PluginServicesManifest {
+  provides?: PluginServiceContract[]
+  requires?: PluginServiceDependency[]
+}
+
+export type PluginEventScope = "host" | "workspace" | "session"
+
+export interface PluginEventContract {
+  name: string
+  /** Defaults to host. */
+  scope?: PluginEventScope
+  payloadSchema?: boolean | Record<string, unknown>
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+}
+
+export interface PluginEventsManifest {
+  publishes?: PluginEventContract[]
+}
+
+export type PluginPublishedEvent<Payload = unknown> = Readonly<
+  {
+    pluginId: string
+    event: string
+    payload: Payload
+    /** UTC RFC 3339 timestamp assigned by the host. */
+    emittedAt: string
+  } & (
+    | { scope: "host"; folderId: null; conversationId: null }
+    | { scope: "workspace"; folderId: number; conversationId: null }
+    | { scope: "session"; folderId: number | null; conversationId: number }
+  )
+>
+
+export interface PluginClientLifecycleEvent {
+  readonly pluginId: string
+  readonly event: string
+  readonly folderId: number | null
+  readonly conversationId: number | null
+  readonly data: unknown
+}
+
+export type PluginEvent = PluginClientLifecycleEvent | PluginPublishedEvent
+
+export interface PluginSurfaceEventTarget {
+  pluginId: string
+  folderId?: number | null
+  conversationId?: number | null
+}
+
 export type PluginSettingsPanelContribution = PluginHostSurfaceContribution
 
 export interface PluginManifest {
@@ -1066,6 +1139,8 @@ export interface PluginManifest {
   name: string
   nameTranslations?: PluginTextTranslations
   version: string
+  services?: PluginServicesManifest
+  events?: PluginEventsManifest
   server?: PluginServerDeclaration
   client?: PluginClientDeclaration
   settings?: PluginSettingsDeclaration
@@ -1099,6 +1174,8 @@ export interface PluginManifest {
     acpProviders?: PluginAcpProviderContribution[]
   }
 }
+
+export type HostPluginManifest = PluginManifest
 
 export interface InstalledPlugin {
   enabled: boolean

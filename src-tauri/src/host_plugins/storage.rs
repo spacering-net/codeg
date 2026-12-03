@@ -262,6 +262,7 @@ impl CatalogStorage {
                 return Err("Duplicate installed plugin ID".into());
             }
         }
+        super::services::validate_catalog(&catalog)?;
         Ok(Some(Snapshot { revision, catalog }))
     }
 

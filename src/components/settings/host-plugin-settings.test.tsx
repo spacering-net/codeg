@@ -690,4 +690,113 @@ describe("InstallReview capability summaries", () => {
       expect(applyCalls).toHaveLength(1)
     })
   })
+
+  it("renders PluginContractsSummary with provides, requires (including P1-5 providerPluginId), and publishes in InstallReview and installed list, and shows cascade disable notice", async () => {
+    const user = userEvent.setup()
+    const providerPlugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        apiVersion: 2,
+        id: "codeg.metrics-provider",
+        name: "Workspace Metrics Provider",
+        version: "1.0.0",
+        services: {
+          provides: [
+            {
+              name: "workspace.metrics",
+              version: 1,
+              methods: ["summarize"],
+              description: "Calculate workspace metrics.",
+            },
+          ],
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    }
+    const consumerPlugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        apiVersion: 2,
+        id: "codeg.metrics-consumer",
+        name: "Workspace Metrics",
+        version: "1.0.0",
+        services: {
+          requires: [
+            {
+              service: "workspace.metrics",
+              minVersion: 2,
+              providerPluginId: "codeg.metrics-provider",
+            },
+            {
+              service: "optional.telemetry",
+              optional: true,
+            },
+          ],
+        },
+        events: {
+          publishes: [
+            {
+              name: "metrics.summary",
+              scope: "workspace",
+              description: "Metrics refreshed",
+            },
+          ],
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    }
+
+    const transport: Transport = {
+      call: vi.fn(async (command: string) => {
+        if (command === "host_plugins_list") {
+          return [providerPlugin, consumerPlugin]
+        }
+        if (command === "host_plugins_apply") {
+          return [
+            { ...providerPlugin, enabled: false },
+            { ...consumerPlugin, enabled: false },
+          ]
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+      isDesktop: () => false,
+    }
+    transportHarness.switchTransport(transport)
+
+    renderWithIntl(<HostPluginSettings />)
+
+    expect(
+      await screen.findByText("Provides · workspace.metrics v1")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Requires · workspace.metrics >= v2 (codeg.metrics-provider)"
+      )
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Optional · optional.telemetry")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("Publishes · metrics.summary (workspace)")
+    ).toBeInTheDocument()
+
+    // Disabling the provider shows a cascade notice naming the enabled dependent.
+    await user.click(
+      screen.getByRole("switch", {
+        name: "Enable Workspace Metrics Provider",
+      })
+    )
+    expect(
+      await screen.findByText("Disabled dependent plugins: Workspace Metrics.")
+    ).toBeInTheDocument()
+  })
 })

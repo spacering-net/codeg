@@ -34,7 +34,7 @@ use crate::models::agent::{is_valid_custom_agent_id, AgentType, PLUGIN_PROVIDER_
 /// column so an agent that publishes BOTH a binary and an npx package (the
 /// ACP registry has two such entries) has a stable, user-chosen answer rather
 /// than an implicit preference that could flip between releases.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CustomDistributionKind {
     Npx,
@@ -62,7 +62,7 @@ impl CustomDistributionKind {
 }
 
 /// npx channel — mirrors the registry's `distribution.npx`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NpxSpec {
     /// Full npm spec including the version, e.g. `@qwen-code/qwen-code@0.21.0`.
     pub package: String,
@@ -82,7 +82,7 @@ pub struct NpxSpec {
 }
 
 /// uvx channel — mirrors the registry's `distribution.uvx`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UvxSpec {
     /// `uvx --from` spec, e.g. `fast-agent-acp==0.9.24`.
     pub package: String,
@@ -102,7 +102,7 @@ pub struct UvxSpec {
 
 /// One platform's binary release — mirrors the registry's
 /// `distribution.binary.<platform>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BinaryPlatformSpec {
     /// Archive download URL.
     #[serde(alias = "url")]
@@ -123,7 +123,7 @@ pub struct BinaryPlatformSpec {
 }
 
 /// The stored `spec_json`: the ACP registry `distribution` object, verbatim.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CustomAgentSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub npx: Option<NpxSpec>,

@@ -13,7 +13,7 @@ const MAX_METADATA_KEYS: usize = 16;
 const MAX_METADATA_VALUE_BYTES: usize = 512;
 const MAX_METADATA_BYTES: usize = 4 * 1024;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct NewWorkspaceItem {
     id: String,
@@ -29,7 +29,7 @@ pub(super) struct NewWorkspaceItem {
     control: NewWorkspaceControl,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum NewWorkspaceTarget {
     Workspace,
@@ -44,7 +44,7 @@ impl NewWorkspaceTarget {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -92,7 +92,7 @@ enum NewWorkspaceControl {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NewWorkspaceOption {
     id: String,
@@ -107,7 +107,7 @@ struct NewWorkspaceOption {
     patch: Option<NewWorkspacePatch>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum MetadataValue {
     String(String),
@@ -116,7 +116,7 @@ enum MetadataValue {
     Null,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NewWorkspacePatch {
     // Outer None retains the draft field. Some(None) explicitly clears it.

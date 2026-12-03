@@ -13,14 +13,15 @@ use super::composer_pills::{self, ComposerPill, InputActivity, SessionAction};
 use super::model_tools::{self, Declaration as ModelTool};
 use super::text::{LocalizedText, Translations};
 use super::{
-    lifecycle, new_workspace, providers, schema, settings, storage::safe_plugin_dir_name, theme, timeline,
-    timeline_transform, usage,
+    lifecycle, new_workspace, providers, schema, services, settings, storage::safe_plugin_dir_name,
+    theme, timeline, timeline_transform, usage,
 };
 use crate::app_error::AppCommandError;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
+    #[schemars(range(min = 1, max = 2))]
     pub(super) api_version: u32,
     #[serde(deserialize_with = "deserialize_id")]
     pub(super) id: String,
@@ -35,12 +36,24 @@ pub struct Manifest {
     pub(super) client: Option<ClientModule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) settings: Option<settings::Definition>,
+    #[serde(
+        default,
+        deserialize_with = "super::common::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) services: Option<services::Services>,
+    #[serde(
+        default,
+        deserialize_with = "super::common::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) events: Option<services::EventsManifest>,
     contributes: Contributions,
 }
 
 pub(super) type RpcContracts = BTreeMap<String, Arc<schema::RpcContract>>;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ServerModule {
     pub entry: String,
@@ -49,7 +62,7 @@ pub(super) struct ServerModule {
     rpc: BTreeMap<String, schema::RpcDefinition>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum ServerMethod {
     Named(String),
@@ -87,7 +100,7 @@ impl ServerModule {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClientModule {
     pub entry: String,
@@ -95,7 +108,7 @@ pub(super) struct ClientModule {
     surfaces: Vec<ClientSurface>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Contributions {
     #[serde(default)]
@@ -160,7 +173,7 @@ struct Contributions {
     acp_providers: Vec<providers::AcpProvider>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkspaceBadge {
     id: String,
@@ -232,7 +245,7 @@ impl Contributions {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClientSurface {
     id: String,
@@ -242,14 +255,14 @@ struct ClientSurface {
     slot: ClientSlot,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum ClientSlot {
     SessionHeader,
     Composer,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HostPanel {
     id: String,
@@ -265,7 +278,7 @@ impl HostPanel {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FilePanel {
     id: String,
@@ -301,7 +314,7 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SidebarItem {
     id: String,
@@ -310,10 +323,11 @@ struct SidebarItem {
     title_translations: Translations,
     placement: SidebarPlacement,
     #[serde(rename = "screenId", with = "sidebar_screen")]
+    #[schemars(with = "String")]
     action: PluginUiAction,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum SidebarPlacement {
     Header,
@@ -346,7 +360,7 @@ mod sidebar_screen {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkspacePanel {
     #[serde(deserialize_with = "deserialize_id")]
@@ -372,7 +386,7 @@ struct WorkspacePanel {
     method: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum PanelView {
     TurnActivity,
@@ -381,20 +395,20 @@ enum PanelView {
     Client,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Hook {
     event: HookEvent,
     action: HookAction,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 enum HookEvent {
     #[serde(rename = "session.turnCompleted")]
     TurnCompleted,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 enum HookAction {
     RecordTurnActivity,
@@ -653,6 +667,7 @@ impl Manifest {
         theme::validate(themes)?;
         model_tools::validate(self.model_tools(), self.server.as_ref())?;
         providers::validate(self.acp_providers(), &self.version)?;
+        services::validate_manifest(self)?;
         let renderers = self.compile_timeline_renderers()?;
         timeline_transform::validate(self, &renderers)?;
         lifecycle::validate(lifecycle_hooks, self.server.as_ref())?;
@@ -712,6 +727,11 @@ impl Manifest {
         model_tools.sort();
         let mut acp_providers: Vec<_> = self.acp_providers().iter().map(providers::AcpProvider::capability).collect();
         acp_providers.sort_by(|a, b| a.id.cmp(&b.id));
+        let (services_provided, services_required) = self
+            .services
+            .as_ref()
+            .map(services::Services::capability_summary)
+            .unwrap_or_default();
         PluginCapabilitySummary {
             risk_level: if !acp_providers.is_empty() {
                 PluginRiskLevel::Native
@@ -732,7 +752,8 @@ impl Manifest {
             writable_file_panels,
             model_tools,
             acp_providers,
-            ..Default::default()
+            services_provided,
+            services_required,
         }
     }
 
@@ -746,6 +767,8 @@ impl Manifest {
             || self.server != next.server
             || self.client != next.client
             || self.settings != next.settings
+            || self.services != next.services
+            || self.events != next.events
             || self.contributes.lifecycle_hooks != next.contributes.lifecycle_hooks
             || self.contributes.client_surfaces != next.contributes.client_surfaces
             || self.contributes.settings_panel != next.contributes.settings_panel

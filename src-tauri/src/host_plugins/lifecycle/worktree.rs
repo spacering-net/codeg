@@ -37,6 +37,7 @@ impl Worktree<'_> {
         host.transform(
             Event::WorktreeCreateBefore,
             "prepare the worktree",
+            emitter,
             self.path.to_owned(),
             |path| json!(Worktree { path, ..*self }),
             |path, source, result| {

@@ -7,7 +7,7 @@ use super::text::{LocalizedText, Translations};
 
 type Palette = BTreeMap<String, String>;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Theme {
     id: String,

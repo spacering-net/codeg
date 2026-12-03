@@ -170,6 +170,7 @@ rquickjs = "0.14"
 # `float_roundtrip` for everything; and its patterns run on the `regex` crate,
 # in linear time.
 boon = "0.6"
+schemars = "1.2"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 # Host IANA zone name (e.g. `Asia/Shanghai`) — chrono only exposes the offset.

@@ -6,8 +6,11 @@ import { Button } from "@/components/ui/button"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   MAX_PLUGIN_FILE_WRITE_TEXT_BYTES,
-  PLUGIN_EVENT,
+  PLUGIN_LIFECYCLE_EVENT_CHANNEL,
+  PLUGIN_PUBLISHED_EVENT_CHANNEL,
   isCurrentReadyHostTransport,
+  matchesPluginPublishedEventScope,
+  parsePluginPublishedEvent,
   usePluginClientHtml,
   validatePluginComposerInsertPayload,
   validatePluginFileReadRequest,
@@ -606,7 +609,8 @@ function PluginFrame({
 
   useEffect(() => {
     let channel: MessageChannel | undefined
-    let unsubscribe: (() => void) | undefined
+    let unsubscribeLifecycle: (() => void) | undefined
+    let unsubscribePublished: (() => void) | undefined
     let closed = false
 
     function connect(event: MessageEvent) {
@@ -699,36 +703,62 @@ function PluginFrame({
 
           if (typeof host.subscribe === "function") {
             void host
-              .subscribe<PluginLifecycleEvent>(PLUGIN_EVENT, (pluginEvent) => {
-                if (closed || pluginEvent.pluginId !== pluginId) return
-                if (type === "workspacePanel") {
-                  if (pluginEvent.folderId !== folderId) return
-                } else if (type === "clientSurface") {
-                  if (folderId != null) {
+              .subscribe<PluginLifecycleEvent>(
+                PLUGIN_LIFECYCLE_EVENT_CHANNEL,
+                (pluginEvent) => {
+                  if (closed || pluginEvent.pluginId !== pluginId) return
+                  if (type === "workspacePanel") {
                     if (pluginEvent.folderId !== folderId) return
-                  } else if (pluginEvent.folderId != null) {
-                    return
+                  } else if (type === "clientSurface") {
+                    if (folderId != null) {
+                      if (pluginEvent.folderId !== folderId) return
+                    } else if (pluginEvent.folderId != null) {
+                      return
+                    }
+                    if (
+                      pluginEvent.conversationId != null &&
+                      pluginEvent.conversationId !== conversationId
+                    ) {
+                      return
+                    }
+                  } else if (type === "timelineItem") {
+                    if (
+                      pluginEvent.conversationId != null &&
+                      pluginEvent.conversationId !== conversationId
+                    ) {
+                      return
+                    }
                   }
-                  if (
-                    pluginEvent.conversationId != null &&
-                    pluginEvent.conversationId !== conversationId
-                  ) {
-                    return
-                  }
-                } else if (type === "timelineItem") {
-                  if (
-                    pluginEvent.conversationId != null &&
-                    pluginEvent.conversationId !== conversationId
-                  ) {
-                    return
-                  }
+                  port1.postMessage({ type: "event", value: pluginEvent })
                 }
-                port1.postMessage({ type: "event", value: pluginEvent })
+              )
+              .then(
+                (stop) => {
+                  if (closed) stop()
+                  else unsubscribeLifecycle = stop
+                },
+                () => undefined
+              )
+            void host
+              .subscribe<unknown>(PLUGIN_PUBLISHED_EVENT_CHANNEL, (raw) => {
+                if (closed) return
+                const parsed = parsePluginPublishedEvent(raw)
+                if (!parsed) return
+                if (
+                  !matchesPluginPublishedEventScope(parsed, {
+                    pluginId,
+                    folderId,
+                    conversationId,
+                  })
+                ) {
+                  return
+                }
+                port1.postMessage({ type: "event", value: parsed })
               })
               .then(
                 (stop) => {
                   if (closed) stop()
-                  else unsubscribe = stop
+                  else unsubscribePublished = stop
                 },
                 () => undefined
               )
@@ -888,7 +918,8 @@ function PluginFrame({
       closed = true
       connectedRef.current = false
       portRef.current = null
-      unsubscribe?.()
+      unsubscribeLifecycle?.()
+      unsubscribePublished?.()
       window.removeEventListener("message", connect)
       if (channel) {
         channel.port1.onmessage = null

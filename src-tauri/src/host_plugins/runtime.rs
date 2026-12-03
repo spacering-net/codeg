@@ -7,8 +7,10 @@ use rquickjs::module::WriteOptions;
 use rquickjs::{Context, Ctx, Error, Exception, Function, Module, Object, Promise, Runtime, Value};
 use serde_json::Value as Json;
 
+use super::catalog::Invocation;
 use super::common::invalid;
 use super::schema::RpcContract;
+use super::services::{Execution, PublishedEvent, TimelineAppendBatch};
 use super::timeline;
 use crate::app_error::{AppCommandError, AppErrorCode};
 
@@ -28,7 +30,7 @@ pub struct ByteBudget {
     pub output: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct RuntimeCallSpec {
     pub lane: ExecutionLane,
     pub budget: ByteBudget,
@@ -36,6 +38,9 @@ pub struct RuntimeCallSpec {
     pub null_on_undefined: bool,
     pub conversation_id: Option<i32>,
     pub(super) timeline_enabled: bool,
+    pub(super) services_enabled: bool,
+    pub(super) events_enabled: bool,
+    pub(super) execution: Option<Arc<Execution>>,
     pub(super) reject_non_json_null: bool,
 }
 
@@ -51,6 +56,9 @@ impl RuntimeCallSpec {
             null_on_undefined: lane != ExecutionLane::Rpc,
             conversation_id,
             timeline_enabled: false,
+            services_enabled: false,
+            events_enabled: false,
+            execution: None,
             reject_non_json_null: false,
         }
     }
@@ -59,8 +67,10 @@ impl RuntimeCallSpec {
 #[derive(Debug)]
 pub struct ExecutionOutput {
     pub value: Json,
-    pub events: Vec<Json>,
-    pub timeline_appends: Vec<Json>,
+    pub(super) events: Vec<PublishedEvent>,
+    pub(super) timeline_appends: Vec<TimelineAppendBatch>,
+    pub(super) participants: Vec<Invocation>,
+    pub(super) deadline: Instant,
 }
 
 /// Only this module can construct bytecode, from source using the same QuickJS build.
@@ -87,7 +97,7 @@ impl Bytecode {
         settings: Option<&Json>,
         contract: Option<&RpcContract>,
         spec: RuntimeCallSpec,
-    ) -> Result<ExecutionOutput, AppCommandError> {
+    ) -> Result<Json, AppCommandError> {
         let input_json = serde_json::to_vec(input).map_err(|_| invalid("Invalid plugin input"))?;
         if input_json.len() > spec.budget.input {
             return Err(invalid("Plugin input exceeds its size limit"));
@@ -97,7 +107,10 @@ impl Bytecode {
         }
         let settings =
             serde_json::to_vec(&settings).map_err(|_| invalid("Invalid plugin settings"))?;
-        let deadline = Instant::now() + spec.timeout;
+        let deadline = spec.execution.as_ref().map_or_else(
+            || Instant::now() + spec.timeout,
+            |execution| execution.deadline,
+        );
         let (_runtime, context) = isolated(deadline)?;
         let appends = Rc::new(RefCell::new(Vec::new()));
         let invalid_append = Rc::new(Cell::new(None));
@@ -112,19 +125,26 @@ impl Bytecode {
                     ),
                 )?;
                 let freeze: Function<'_> = ctx.eval("Object.freeze")?;
+                if let Some(execution) = &spec.execution {
+                    execution.attach(&ctx, &invocation_context, &freeze, &spec)?;
+                }
                 if spec.conversation_id.is_some() && spec.timeline_enabled {
                     let timeline = Object::new(ctx.clone())?;
                     let appends = appends.clone();
                     let invalid_append = invalid_append.clone();
+                    let execution = spec.execution.clone();
                     let append = Function::new(ctx.clone(), move |item: Value<'_>| {
-                        let ctx = item.ctx();
+                        let ctx = item.ctx().clone();
                         let collect = || -> rquickjs::Result<()> {
-                            let serialized = ctx
-                                .json_stringify(&item)?
-                                .ok_or_else(|| {
-                                    Exception::throw_type(ctx, "Expected a JSON timeline item")
-                                })?
-                                .to_string()?;
+                            let serialized = if let Some(execution) = &execution {
+                                execution.stringify(&ctx, item)?
+                            } else {
+                                ctx.json_stringify(item)?
+                            }
+                            .ok_or_else(|| {
+                                Exception::throw_type(&ctx, "Expected a JSON timeline item")
+                            })?
+                            .to_string()?;
                             let mut pending = appends.borrow_mut();
                             let error = if serialized.len() > timeline::MAX_APPEND_BYTES {
                                 Some("Timeline item data exceeds 64 KiB")
@@ -135,7 +155,7 @@ impl Bytecode {
                             };
                             if let Some(error) = error {
                                 invalid_append.set(Some(error));
-                                return Err(Exception::throw_range(ctx, error));
+                                return Err(Exception::throw_range(&ctx, error));
                             }
                             pending.push(serialized);
                             Ok(())
@@ -174,20 +194,20 @@ impl Bytecode {
                 return Ok("null".into());
             }
             let explicit_null = result.is_null();
-            let output = ctx
-                .json_stringify(result)?
-                .ok_or_else(|| Error::new_from_js("undefined", "JSON"))?
-                .to_string()?;
+            let output = if let Some(execution) = &spec.execution {
+                execution.stringify(&ctx, result)?
+            } else {
+                ctx.json_stringify(result)?
+            }
+            .ok_or_else(|| Error::new_from_js("undefined", "JSON"))?
+            .to_string()?;
             if spec.reject_non_json_null && output == "null" && !explicit_null {
                 return Err(Error::new_from_js("plugin hook result", "JSON object"));
             }
             Ok(output)
         });
         if Instant::now() >= deadline {
-            return Err(AppCommandError::new(
-                AppErrorCode::TaskExecutionFailed,
-                "The plugin exceeded its execution time limit",
-            ));
+            return Err(timed_out());
         }
         if let Some(error) = invalid_append.get() {
             return Err(invalid(error));
@@ -200,17 +220,10 @@ impl Bytecode {
         if let Some(contract) = contract {
             contract.check_output(method, &value)?;
         }
-        Ok(ExecutionOutput {
-            value,
-            events: Vec::new(),
-            timeline_appends: appends
-                .take()
-                .iter()
-                .map(|item| {
-                    serde_json::from_str(item).map_err(|_| invalid("Invalid timeline item"))
-                })
-                .collect::<Result<_, _>>()?,
-        })
+        if let Some(execution) = spec.execution {
+            execution.record_timeline(appends.take())?;
+        }
+        Ok(value)
     }
 }
 
@@ -238,6 +251,13 @@ fn resolve<'js>(
     Err(Error::WouldBlock)
 }
 
+pub(super) fn timed_out() -> AppCommandError {
+    AppCommandError::new(
+        AppErrorCode::TaskExecutionFailed,
+        "The plugin exceeded its execution time limit",
+    )
+}
+
 fn failed() -> AppCommandError {
     AppCommandError::new(
         AppErrorCode::TaskExecutionFailed,
@@ -258,16 +278,14 @@ mod tests {
         settings: Option<&Json>,
         contract: Option<&RpcContract>,
     ) -> Result<Json, AppCommandError> {
-        Bytecode::compile(entry, code)?
-            .execute(
-                1,
-                method,
-                input,
-                settings,
-                contract,
-                RuntimeCallSpec::new(ExecutionLane::Rpc, None),
-            )
-            .map(|result| result.value)
+        Bytecode::compile(entry, code)?.execute(
+            1,
+            method,
+            input,
+            settings,
+            contract,
+            RuntimeCallSpec::new(ExecutionLane::Rpc, None),
+        )
     }
 
     #[test]
@@ -284,7 +302,7 @@ mod tests {
                     RuntimeCallSpec::new(ExecutionLane::Rpc, id),
                 )
                 .unwrap();
-            assert_eq!(result.value, json!([1, id, true]));
+            assert_eq!(result, json!([1, id, true]));
         }
         assert!(Bytecode::compile("fixture.mjs", "export function handle( {").is_err());
     }

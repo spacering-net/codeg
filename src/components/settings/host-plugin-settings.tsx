@@ -33,6 +33,9 @@ import { Switch } from "@/components/ui/switch"
 import { toErrorMessage } from "@/lib/app-error"
 import { isUnsupportedCommandError } from "@/lib/harness/errors"
 import {
+  findEnabledServiceDependents,
+  formatHostPluginError,
+  formatServiceDependencyLabel,
   hasExtendedCapabilities,
   isBoundHostCurrent,
   isStaleHostError,
@@ -43,8 +46,10 @@ import {
   useHostPluginActions,
   useHostPlugins,
   type BoundHostTarget,
+  type HostPluginManifest,
   type InstalledPlugin,
   type PluginCapabilitySummary,
+  type PluginEventScope,
   type PluginIndex,
   type PluginInstallPreview,
   type PluginMutation,
@@ -143,7 +148,7 @@ export function HostPluginSettings() {
         activeOpRef.current === opId &&
         isBoundHostCurrent(boundTarget)
       ) {
-        setFailure(toErrorMessage(cause))
+        setFailure(formatHostPluginError(cause, t))
       }
     } finally {
       if (activeOpRef.current === opId) {
@@ -336,6 +341,7 @@ export function HostPluginSettings() {
                       capabilities={resolvedCapabilities}
                     />
                   )}
+                  <PluginContractsSummary manifest={manifest} locale={locale} />
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {detailSurface && (
@@ -434,13 +440,40 @@ export function HostPluginSettings() {
                     aria-label={t("enable", { name: pluginName })}
                     checked={enabled}
                     disabled={busy || !actions.host}
-                    onCheckedChange={(next) =>
-                      void apply(actions.host, () => ({
-                        type: "setEnabled",
-                        id: manifest.id,
-                        enabled: next,
-                      }))
-                    }
+                    onCheckedChange={(next) => {
+                      const dependents = !next
+                        ? findEnabledServiceDependents(data, manifest.id)
+                        : []
+                      void runBound(actions.host, async (target, opId) => {
+                        await actions.apply(
+                          {
+                            type: "setEnabled",
+                            id: manifest.id,
+                            enabled: next,
+                          },
+                          target
+                        )
+                        if (
+                          dependents.length > 0 &&
+                          activeOpRef.current === opId &&
+                          isBoundHostCurrent(target)
+                        ) {
+                          setNotice(
+                            t("dependentsDisabledNotice", {
+                              dependents: dependents
+                                .map((dep) =>
+                                  resolvePluginText(
+                                    dep.manifest.name,
+                                    dep.manifest.nameTranslations,
+                                    locale
+                                  )
+                                )
+                                .join(", "),
+                            })
+                          )
+                        }
+                      })
+                    }}
                   />
                   <Button
                     size="icon-sm"
@@ -449,12 +482,40 @@ export function HostPluginSettings() {
                     title={t("remove", { name: pluginName })}
                     aria-label={t("remove", { name: pluginName })}
                     disabled={busy || !actions.host}
-                    onClick={() =>
-                      void apply(actions.host, () => ({
-                        type: "remove",
-                        id: manifest.id,
-                      }))
-                    }
+                    onClick={() => {
+                      const dependents = findEnabledServiceDependents(
+                        data,
+                        manifest.id
+                      )
+                      void runBound(actions.host, async (target, opId) => {
+                        await actions.apply(
+                          {
+                            type: "remove",
+                            id: manifest.id,
+                          },
+                          target
+                        )
+                        if (
+                          dependents.length > 0 &&
+                          activeOpRef.current === opId &&
+                          isBoundHostCurrent(target)
+                        ) {
+                          setNotice(
+                            t("dependentsDisabledNotice", {
+                              dependents: dependents
+                                .map((dep) =>
+                                  resolvePluginText(
+                                    dep.manifest.name,
+                                    dep.manifest.nameTranslations,
+                                    locale
+                                  )
+                                )
+                                .join(", "),
+                            })
+                          )
+                        }
+                      })
+                    }}
                   >
                     <Trash2 />
                   </Button>
@@ -557,6 +618,7 @@ function PluginSettingsSurfaceDialog({
                 {t("clientEntry", { entry: manifest.client.entry })}
               </p>
             )}
+            <PluginContractsSummary manifest={manifest} locale={locale} />
           </div>
         )}
         <HostPluginSurface
@@ -714,7 +776,7 @@ function PluginIndexDialog({
       setFailure(
         isStaleHostError(error)
           ? t("hostChangedAborted")
-          : toErrorMessage(error)
+          : formatHostPluginError(error, t)
       )
     } finally {
       if (opRef.current === opId) {
@@ -988,7 +1050,7 @@ function InstallSourceDialog({
                 setFailure(
                   isStaleHostError(error)
                     ? t("hostChangedAborted")
-                    : toErrorMessage(error)
+                    : formatHostPluginError(error, t)
                 )
               } finally {
                 if (opRef.current === opId) {
@@ -1285,6 +1347,7 @@ export function InstallReview({
             {source.type === "npm" &&
               ` · ${source.registry === "mirror" ? t("mirror") : "npm"}`}
           </p>
+          <PluginContractsSummary manifest={manifest} locale={locale} />
         </div>
 
         {isNative && (
@@ -1499,5 +1562,106 @@ export function InstallReview({
         </Button>
       </DialogFooter>
     </section>
+  )
+}
+
+function eventScopeTranslationKey(scope?: PluginEventScope) {
+  switch (scope) {
+    case "workspace":
+      return "eventScopeWorkspace" as const
+    case "session":
+      return "eventScopeSession" as const
+    default:
+      return "eventScopeHost" as const
+  }
+}
+
+function PluginContractsSummary({
+  manifest,
+  locale,
+}: {
+  manifest: HostPluginManifest
+  locale: string
+}) {
+  const t = useTranslations("HostPlugins")
+  const provides = manifest.services?.provides ?? []
+  const requires = manifest.services?.requires ?? []
+  const publishes = manifest.events?.publishes ?? []
+
+  if (
+    provides.length === 0 &&
+    requires.length === 0 &&
+    publishes.length === 0
+  ) {
+    return null
+  }
+
+  return (
+    <div
+      data-slot="plugin-contracts-summary"
+      className="flex flex-wrap items-center gap-1.5 pt-1"
+    >
+      {provides.map((service) => {
+        const description = service.description
+          ? resolvePluginText(
+              service.description,
+              service.descriptionTranslations,
+              locale
+            ).trim()
+          : ""
+        const methods = service.methods.join(", ")
+        const tooltip = [description, methods].filter(Boolean).join(" · ")
+        return (
+          <span
+            key={`provide:${service.name}`}
+            title={tooltip || undefined}
+            className="inline-flex max-w-full items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          >
+            {t("providesService", {
+              name: service.name,
+              version: service.version,
+            })}
+          </span>
+        )
+      })}
+      {requires.map((dependency) => {
+        const serviceLabel = formatServiceDependencyLabel(dependency)
+        return (
+          <span
+            key={`require:${dependency.service}`}
+            data-pinned-provider={dependency.providerPluginId || undefined}
+            className="inline-flex max-w-full items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          >
+            {t(
+              dependency.optional
+                ? "requiresOptionalService"
+                : "requiresService",
+              {
+                service: serviceLabel,
+              }
+            )}
+          </span>
+        )
+      })}
+      {publishes.map((event) => {
+        const description = event.description
+          ? resolvePluginText(
+              event.description,
+              event.descriptionTranslations,
+              locale
+            ).trim()
+          : ""
+        const scope = t(eventScopeTranslationKey(event.scope))
+        return (
+          <span
+            key={`publish:${event.name}`}
+            title={description || undefined}
+            className="inline-flex max-w-full items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          >
+            {t("publishesEvent", { name: event.name, scope })}
+          </span>
+        )
+      })}
+    </div>
   )
 }

@@ -11,6 +11,8 @@ mod new_workspace;
 mod providers;
 mod runtime;
 mod schema;
+mod schema_export;
+mod services;
 mod settings;
 pub mod source;
 mod storage;
@@ -31,6 +33,8 @@ pub use manifest::{
     PluginRiskLevel,
 };
 pub use runtime::{ByteBudget, ExecutionLane, ExecutionOutput, RuntimeCallSpec};
+pub use schema_export::codeg_plugin_manifest_json_schema;
+pub use services::PLUGIN_PUBLISHED_EVENT;
 pub use settings::PluginSettings;
 pub use timeline::{TimelineChangedEvent, TimelineItem, TIMELINE_CHANGED};
 pub use timeline_transform::{TransformRequest, TransformResult};

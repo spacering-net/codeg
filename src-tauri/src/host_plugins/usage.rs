@@ -17,7 +17,7 @@ const MAX_LABEL_CHARS: usize = 120;
 const MAX_SHORT_TEXT_CHARS: usize = 64;
 const MAX_DETAIL_CHARS: usize = 512;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct UsageSource {
     pub(super) id: String,

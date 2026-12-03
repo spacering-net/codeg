@@ -36,7 +36,9 @@ pub const PLUGIN_EVENT: &str = "host-plugins://event";
 pub const EVENT_CHANNEL: &str = PLUGIN_EVENT;
 const TRANSFORM_DEADLINE: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, schemars::JsonSchema,
+)]
 pub enum Event {
     #[serde(rename = "workspace.open.before", alias = "workspace.path.transform")]
     OpenBefore,
@@ -139,7 +141,7 @@ impl Event {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Registration {
     pub event: Event,
@@ -213,6 +215,7 @@ impl HostPlugins {
         self: &Arc<Self>,
         event: Event,
         operation: &str,
+        emitter: &EventEmitter,
         mut value: T,
         input: impl Fn(&T) -> Value,
         replace: impl Fn(&mut T, &str, Value) -> Result<(), AppCommandError>,
@@ -230,10 +233,13 @@ impl HostPlugins {
                     )
                     .await;
                 match output {
-                    Ok(output) if !output.value.is_null() => {
-                        replace(&mut value, &hook.id, output.value)?
+                    Ok(output) => {
+                        if !output.value.is_null() {
+                            replace(&mut value, &hook.id, output.value.clone())?;
+                        }
+                        self.commit_output(output, None, Some(emitter), None)
+                            .await?;
                     }
-                    Ok(_) => {}
                     Err(error)
                         if matches!(error.code, AppErrorCode::NotFound)
                             && self
@@ -283,23 +289,21 @@ impl HostPlugins {
             for hook in registry.handlers(event) {
                 let plugin_id = &hook.id;
                 match host
-                    .invoke_with_permit(hook.clone(), input.clone(), spec, slot.clone())
+                    .invoke_with_permit(hook.clone(), input.clone(), spec.clone(), slot.clone())
                     .await
                 {
                     Ok(output) => {
-                        if let Err(error) = host
-                            .save_timeline_appends(
-                                hook.clone(),
-                                conversation_id,
-                                output.timeline_appends,
-                                Some(&emitter),
-                            )
+                        let value = match host
+                            .commit_output(output, conversation_id, Some(&emitter), None)
                             .await
                         {
-                            tracing::debug!(%plugin_id, ?event, %error, "Plugin timeline append did not complete");
-                            continue;
-                        }
-                        if output.value.is_null() {
+                            Ok(value) => value,
+                            Err(error) => {
+                                tracing::debug!(%plugin_id, ?event, %error, "Plugin side effects did not complete");
+                                continue;
+                            }
+                        };
+                        if value.is_null() {
                             continue;
                         }
                         emit_event(
@@ -310,7 +314,7 @@ impl HostPlugins {
                                 "event": event,
                                 "folderId": input.get("folderId"),
                                 "conversationId": input.get("conversationId"),
-                                "data": output.value
+                                "data": value
                             }),
                         );
                     }

@@ -14,17 +14,20 @@
     document.getElementById("status").textContent =
       "Listening for workspace, worktree, agent, turn, and tool events."
     const events = document.getElementById("events")
-    window.codeg.events.subscribe(({ event, data }) => {
+    window.codeg.events.subscribe((event) => {
+      if (!("data" in event)) return
+      const { event: name, data } = event
       const row = document.createElement("li")
-      const details = [
-        event,
-        data.folderId && `folder #${data.folderId}`,
-        data.path,
-        data.title,
-        data.stopReason,
-        data.toolCallId,
-        data.status,
-      ]
+      const details = [name]
+      if (data && typeof data === "object" && !Array.isArray(data)) {
+        const { folderId, path, title, stopReason, toolCallId, status } = data
+        if (typeof folderId === "number") details.push(`folder #${folderId}`)
+        if (typeof path === "string") details.push(path)
+        if (typeof title === "string") details.push(title)
+        if (typeof stopReason === "string") details.push(stopReason)
+        if (typeof toolCallId === "string") details.push(toolCallId)
+        if (typeof status === "string") details.push(status)
+      }
       row.textContent = details.filter(Boolean).join(" · ")
       events.prepend(row)
       if (events.children.length > 20) events.lastElementChild.remove()

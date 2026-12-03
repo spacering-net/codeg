@@ -37,6 +37,7 @@ pub(crate) async fn prepare_agent_title(
     host.transform(
         Event::AgentCreateBefore,
         "prepare the agent",
+        emitter,
         title,
         |title| {
             json!({
@@ -110,6 +111,7 @@ impl HostPlugins {
         self.transform(
             Event::AgentOpenBefore,
             "prepare the agent launch",
+            &EventEmitter::Noop,
             BTreeMap::new(),
             |env| {
                 json!({

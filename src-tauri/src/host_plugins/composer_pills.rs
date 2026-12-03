@@ -7,8 +7,9 @@ use super::text::{valid_optional_label, LocalizedText, Translations};
 
 const MAX_INPUT_ACTIVITIES: usize = 8;
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", try_from = "String")]
+#[schemars(!try_from)]
 enum ContributionScope {
     Draft,
     Session,
@@ -43,7 +44,7 @@ impl ContributionScope {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ComposerPill {
     id: String,
@@ -63,7 +64,7 @@ pub(super) struct ComposerPill {
     action: PillAction,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SessionAction {
     id: String,
@@ -82,7 +83,7 @@ pub(super) struct SessionAction {
     action: PluginUiAction,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct InputActivity {
     id: String,
@@ -94,14 +95,14 @@ pub(super) struct InputActivity {
     scope: ContributionScope,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum PillAction {
     Menu(MenuAction),
     Leaf(PluginUiAction),
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -112,7 +113,7 @@ enum MenuAction {
     Menu { items: Vec<MenuItem> },
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MenuItem {
     id: String,

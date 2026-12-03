@@ -8,7 +8,7 @@ use crate::app_error::AppCommandError;
 pub(super) const MAX_SETTINGS_BYTES: usize = 16 * 1024;
 pub(super) const MIGRATION_METHOD: &str = "settings.migrate";
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Definition {
     #[serde(default = "initial_version")]
@@ -26,7 +26,7 @@ fn initial_version() -> u32 {
     1
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Migration {
     from_version: u32,

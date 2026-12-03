@@ -19,7 +19,7 @@ use super::storage::Catalog;
 const MAX_PROVIDERS: usize = 4;
 type Translations = BTreeMap<String, String>;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AcpProvider {
     id: String,

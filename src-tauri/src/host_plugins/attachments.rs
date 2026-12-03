@@ -6,7 +6,7 @@ use super::common::{deserialize_id, present, MAX_CONTRIBUTIONS};
 use super::manifest::ServerModule;
 use super::text::{valid_optional_label, LocalizedText, Translations};
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AttachmentSource {
     #[serde(deserialize_with = "deserialize_id")]

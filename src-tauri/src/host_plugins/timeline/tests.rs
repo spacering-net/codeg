@@ -234,7 +234,7 @@ async fn timeline_revocation_rechecks_activation_and_cleanup_keeps_new_installat
         .await
         .unwrap();
     assert!(first
-        .save_timeline_appends(invocation, Some(9), output.timeline_appends, None)
+        .commit_output(output, Some(9), None, None)
         .await
         .is_err());
 
@@ -292,4 +292,48 @@ async fn timeline_routes_match_exact_names_and_prefixes_with_a_saved_conversatio
         .json(&json!({"conversationId":conversation_id + 1}))
         .await;
     assert_eq!(response.status_code(), 404);
+}
+
+#[test]
+fn revoked_commit_restores_timeline_rows_before_publishing() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path());
+    let key = Uuid::new_v4();
+    let live = || Ok(BTreeMap::from([(ID.into(), key)]));
+    let batch = |data| Batch {
+        key,
+        plugin_id: ID.into(),
+        entries: vec![serde_json::from_value(item("row", data)).unwrap()],
+    };
+    store
+        .commit_batches(
+            Some(9),
+            vec![batch("original")],
+            None,
+            false,
+            || Ok(()),
+            || {},
+        )
+        .unwrap();
+
+    let (emitter, mut events) = emitter();
+    let checks = std::cell::Cell::new(0);
+    let result = store.commit_batches(
+        Some(9),
+        vec![batch("replacement")],
+        Some(&emitter),
+        true,
+        || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                return Err(invalid("Launch was revoked"));
+            }
+            Ok(())
+        },
+        || panic!("a revoked invocation published events"),
+    );
+    assert!(result.is_err());
+    let rows = store.sync_all(9, live).unwrap();
+    assert_eq!(rows[0].data, json!("original"));
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
 }

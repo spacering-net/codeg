@@ -72,7 +72,7 @@ fn non_empty<E: de::Error>(value: String) -> Result<String, E> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",

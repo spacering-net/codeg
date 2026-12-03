@@ -6,7 +6,7 @@ use crate::app_error::{AppCommandError, AppErrorCode};
 
 const SCHEMA_URL: &str = "https://codeg.invalid/plugin-schema.json";
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RpcDefinition {
     #[serde(alias = "inputSchema", deserialize_with = "deserialize_schema")]
@@ -15,7 +15,7 @@ pub(super) struct RpcDefinition {
     output: Value,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TypedMethod {
     #[serde(

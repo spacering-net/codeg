@@ -665,4 +665,78 @@ describe("HostPluginSurface clientSurface context, isolation & Wave 0B upgrades"
       unmount()
     }
   })
+
+  it("delivers scoped host-plugins://plugin-event notifications and blocks cross-plugin/workspace/session leaks", async () => {
+    const mock = createMockTransport()
+    mockTransportRef.current = mock.transport
+
+    const { getByTitle } = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="codeg.metrics-consumer"
+          title="Workspace Metrics"
+          context={{
+            type: "clientSurface",
+            slot: "sessionHeader",
+            id: "metrics",
+            folderId: 7,
+            conversationId: 42,
+            sessionKey: "tab-42",
+          }}
+        />
+      )
+    )
+
+    const iframe = (await waitFor(() =>
+      getByTitle("Workspace Metrics")
+    )) as HTMLIFrameElement
+    await act(async () => {})
+    const session = connectFrame(iframe)
+
+    await waitFor(() => {
+      expect(mock.subscribe).toHaveBeenCalledWith(
+        "host-plugins://plugin-event",
+        expect.any(Function)
+      )
+    })
+
+    // Matching workspace event -> forwarded
+    const validEvent = {
+      pluginId: "codeg.metrics-consumer",
+      event: "metrics.summary",
+      scope: "workspace",
+      folderId: 7,
+      conversationId: null,
+      payload: { fileCount: 7, score: 14 },
+      emittedAt: "2026-12-03T10:00:00Z",
+    }
+    mock.emit("host-plugins://plugin-event", validEvent)
+
+    // Wrong plugin -> blocked
+    mock.emit("host-plugins://plugin-event", {
+      ...validEvent,
+      pluginId: "acme.other",
+    })
+    // Wrong workspace -> blocked
+    mock.emit("host-plugins://plugin-event", {
+      ...validEvent,
+      folderId: 99,
+    })
+    // Wrong session -> blocked
+    mock.emit("host-plugins://plugin-event", {
+      pluginId: "codeg.metrics-consumer",
+      event: "metrics.turn",
+      scope: "session",
+      folderId: 7,
+      conversationId: 999,
+      payload: { turn: 2 },
+      emittedAt: "2026-12-03T10:01:00Z",
+    })
+
+    expect(session.received).toHaveLength(2)
+    expect(session.received[1]).toEqual({
+      type: "event",
+      value: validEvent,
+    })
+  })
 })

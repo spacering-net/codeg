@@ -84,7 +84,7 @@ pub(crate) async fn prepare_session_prompt(
                         "agentType": scope.agent_type,
                         "prompt": replacement.as_deref().unwrap_or(prompt.as_str()),
                     }),
-                    call,
+                    call.clone(),
                 )
                 .await
                 .map_err(|error| {
@@ -175,12 +175,13 @@ pub(crate) struct PermissionHookDecision {
     pub plugin_id: String,
     pub action: PermissionHookAction,
     host: Arc<HostPlugins>,
-    policies: Vec<Invocation>,
+    policy_count: usize,
+    participants: Vec<Invocation>,
 }
 
 impl PermissionHookDecision {
     pub(crate) fn is_current(&self) -> bool {
-        permission_policies_current(&self.host, &self.policies)
+        permission_policies_current(&self.host, self.policy_count, &self.participants)
     }
 }
 
@@ -227,13 +228,15 @@ impl SessionPermissionHooks {
         let mut spec = RuntimeCallSpec::new(ExecutionLane::Critical, scope.conversation_id);
         spec.reject_non_json_null = true;
         let mut decision: Option<(String, PermissionHookAction)> = None;
+        let mut participants = Vec::new();
         for hook in policies {
             let output = host
-                .invoke(hook.clone(), input.clone(), spec)
+                .invoke(hook.clone(), input.clone(), spec.clone())
                 .await
                 .map_err(|error| {
                     format!("Permission hook {} failed: {}", hook.id, error.message)
                 })?;
+            participants.extend(output.participants);
             if output.value.is_null() {
                 continue;
             }
@@ -280,39 +283,41 @@ impl SessionPermissionHooks {
                 decision = Some((hook.id.clone(), action));
             }
         }
-        let current = crate::host_plugins::catalog::blocking({
+        let policy_count = policies.len();
+        let participants = crate::host_plugins::catalog::blocking({
             let host = host.clone();
-            let registry = registry.clone();
             move || {
-                Ok(permission_policies_current(
-                    &host,
-                    registry.handlers(Event::PermissionBefore),
-                ))
+                if !permission_policies_current(&host, policy_count, &participants) {
+                    return Err(invalid("Permission policies changed during evaluation"));
+                }
+                Ok(participants)
             }
         })
         .await
-        .unwrap_or(false);
-        if !current {
-            return Err("Permission policies changed during evaluation".into());
-        }
+        .map_err(|error| error.message)?;
         Ok(match decision {
             Some((plugin_id, action)) => PermissionHookOutcome::Decided(PermissionHookDecision {
                 plugin_id,
                 action,
                 host,
-                policies: policies.to_vec(),
+                policy_count,
+                participants,
             }),
             None => PermissionHookOutcome::Abstain,
         })
     }
 }
 
-fn permission_policies_current(host: &HostPlugins, policies: &[Invocation]) -> bool {
+fn permission_policies_current(
+    host: &HostPlugins,
+    policy_count: usize,
+    participants: &[Invocation],
+) -> bool {
     host.inspect_catalog(|catalog| {
         let current = host.hook_registry();
         let current = current.handlers(Event::PermissionBefore);
-        Ok(current.len() == policies.len()
-            && policies
+        Ok(current.len() == policy_count
+            && participants
                 .iter()
                 .all(|policy| invocation_plugin(catalog, policy).is_ok()))
     })
