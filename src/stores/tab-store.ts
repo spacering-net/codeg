@@ -1643,6 +1643,13 @@ function makeReplacementDraftTab(preferred?: TabItemInternal): TabItemInternal {
         provisional: preferred.agentTypeProvisional ?? false,
       }
     : resolveAgentForFolder(folderId, null)
+  // A pick carries along only while the replacement stays in the pick's folder,
+  // or lands in one without a default of its own — the same rule a reused
+  // draft follows when it moves (`openNewConversationTab`).
+  const keepsPick =
+    preferred?.agentPicked === true &&
+    (folderId === preferred.folderId ||
+      resolveAgentForFolder(folderId, null).source !== "folderDefault")
   return {
     id: makeNewConversationTabId(),
     kind: "conversation",
@@ -1653,7 +1660,7 @@ function makeReplacementDraftTab(preferred?: TabItemInternal): TabItemInternal {
     isPinned: true,
     workingDir,
     agentTypeProvisional: provisional,
-    ...(preferred?.agentPicked ? { agentPicked: true } : {}),
+    ...(keepsPick ? { agentPicked: true } : {}),
   }
 }
 

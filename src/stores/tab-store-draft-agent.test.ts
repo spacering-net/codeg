@@ -150,6 +150,28 @@ describe("an agent picked by hand in a draft", () => {
     expect(tab(draft)).toMatchObject({ folderId: 1, agentType: PICK })
   })
 
+  it("does not follow a closed chat draft's replacement into a folder with its own default", () => {
+    setFolders({ 1: "open_code", 2: null })
+    const draft = store().openChatModeTab().tabId
+    store().confirmDraftAgent(draft, PICK)
+    store().closeTab(draft)
+    const replacement = store().rawTabs[0]
+    expect(replacement).toMatchObject({ folderId: 1, conversationId: null })
+    expect(replacement.agentPicked).toBeFalsy()
+    expect(store().openNewConversationTab(1, "/repo1").agentType).toBe(
+      "open_code"
+    )
+  })
+
+  it("follows a closed chat draft's replacement into a folder without a default", () => {
+    const draft = store().openChatModeTab().tabId
+    store().confirmDraftAgent(draft, PICK)
+    store().closeTab(draft)
+    const replacement = store().rawTabs[0]
+    expect(replacement).toMatchObject({ folderId: 1, agentPicked: true })
+    expect(store().openNewConversationTab(1, "/repo1").agentType).toBe(PICK)
+  })
+
   it("is dropped once that agent is no longer available", () => {
     pickThenLeave()
     store().setAgentAvailability(["claude_code", "codex"], true)
