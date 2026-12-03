@@ -151,6 +151,25 @@ function hintOf(el: HTMLElement): string {
   return (id && document.getElementById(id)?.textContent) || ""
 }
 
+/** A row's "More", opened: its bubble, out of the row (a portal) — an
+ *  empty one for a row with nothing in it. Pressing a line of it closes
+ *  it: open it again for the next. */
+function menuOf(row: Element | null): HTMLElement {
+  const trigger = row?.querySelector<HTMLElement>("[data-pa-row-menu]")
+  // One open at a time: another one closed, as a press elsewhere would.
+  for (const open of document.querySelectorAll<HTMLElement>(
+    '[data-pa-row-menu][aria-expanded="true"]'
+  )) {
+    if (open !== trigger) fireEvent.keyDown(document.body, { key: "Escape" })
+  }
+  if (!trigger) return document.createElement("div")
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger)
+  return document.getElementById(trigger.getAttribute("aria-controls")!)!
+}
+
+/** The lines of a row's "More". */
+const inMenu = (row: Element | null) => within(menuOf(row))
+
 function item(patch: Partial<ItemInfo>): ItemInfo {
   return {
     id: 1,
@@ -849,7 +868,7 @@ describe("the activity", () => {
     // — sent to the assistant whose matter it is, another one's on the
     // primary's page.
     await userEvent.click(
-      within(question).getByRole("button", { name: "Put off" })
+      inMenu(question).getByRole("button", { name: "Put off" })
     )
     expect(screen.queryByRole("menuitem", { name: "No set time" })).toBeNull()
     await userEvent.click(
@@ -864,7 +883,7 @@ describe("the activity", () => {
       "2026-11-04T10:00:00Z"
     )
     await waitFor(() => expect(feed.refresh).toHaveBeenCalled())
-    const notNeeded = within(question).getByRole("button", {
+    const notNeeded = inMenu(question).getByRole("button", {
       name: "Not needed",
     })
     await waitFor(() => expect(notNeeded.hasAttribute("disabled")).toBe(false))
@@ -880,7 +899,7 @@ describe("the activity", () => {
     )
     // [Answer]: its assistant's conversation at the reply that asked, the
     // box set to answer it.
-    const answer = within(question).getByRole("button", { name: "Answer" })
+    const answer = inMenu(question).getByRole("button", { name: "Answer" })
     await waitFor(() => expect(answer.hasAttribute("disabled")).toBe(false))
     fireEvent.click(answer)
     const ui = usePersonalAgentUi.getState()
@@ -895,15 +914,15 @@ describe("the activity", () => {
       '[data-pa-activity-row="item:15"]'
     )!
     expect(
-      within(reminder).queryByRole("button", { name: "Put off" })
+      inMenu(reminder).queryByRole("button", { name: "Put off" })
     ).toBeNull()
-    expect(within(reminder).queryByRole("button", { name: "Done" })).toBeNull()
+    expect(inMenu(reminder).queryByRole("button", { name: "Done" })).toBeNull()
     expect(
-      within(reminder).getByRole("button", { name: "Set a time" })
+      inMenu(reminder).getByRole("button", { name: "Set a time" })
     ).toBeTruthy()
     expect(reminder.textContent).toContain("Set aside · no time set")
     fireEvent.click(
-      within(reminder).getByRole("button", { name: "Not needed" })
+      inMenu(reminder).getByRole("button", { name: "Not needed" })
     )
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       1,
@@ -947,7 +966,7 @@ describe("the activity", () => {
     const shown = row.cloneNode(true) as HTMLElement
     shown.querySelectorAll(".sr-only").forEach((e) => e.remove())
     expect(shown.textContent).not.toMatch(/message/i)
-    const buttons = within(row)
+    const buttons = inMenu(row)
       .getAllByRole("button")
       .filter((b) => b.hasAttribute("data-pa-item-act"))
     expect(buttons.map((b) => b.textContent)).toEqual(["Not needed"])
@@ -987,8 +1006,8 @@ describe("the activity", () => {
     const row = container.querySelector<HTMLElement>(
       '[data-pa-activity-row="item:31"]'
     )!
-    expect(within(row).queryByRole("button", { name: "Put off" })).toBeNull()
-    fireEvent.click(within(row).getByRole("button", { name: "Stop reminding" }))
+    expect(inMenu(row).queryByRole("button", { name: "Put off" })).toBeNull()
+    fireEvent.click(inMenu(row).getByRole("button", { name: "Stop reminding" }))
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       1,
       31,
@@ -1044,7 +1063,7 @@ describe("the activity", () => {
       "Post them in #team"
     )
     // Coming up and repeating: skip this time, or stop it.
-    fireEvent.click(within(row).getByRole("button", { name: "Skip this time" }))
+    fireEvent.click(inMenu(row).getByRole("button", { name: "Skip this time" }))
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.any(Number),
@@ -1054,13 +1073,15 @@ describe("the activity", () => {
       expect.any(String)
     )
     expect(
-      within(row).getByRole("button", { name: "Stop reminding" })
+      inMenu(row).getByRole("button", { name: "Stop reminding" })
     ).toBeTruthy()
+    // Its "More" closed, as a press elsewhere would.
+    await userEvent.keyboard("{Escape}")
     // Come due: done, or put off.
     const due = screen
       .getByText("Call the bank")
       .closest<HTMLElement>("[data-pa-activity-row]")!
-    await userEvent.click(within(due).getByRole("button", { name: "Put off" }))
+    await userEvent.click(inMenu(due).getByRole("button", { name: "Put off" }))
     await userEvent.click(
       await screen.findByRole("menuitem", { name: "Tomorrow morning" })
     )
@@ -1150,8 +1171,8 @@ describe("the activity", () => {
     const row = (title: string) =>
       screen.getByText(title).closest<HTMLElement>("[data-pa-activity-row]")!
     // In review, being checked: where it stands its line's chip; its
-    // task's strip on the row, the way to stop it at the strip's end — at
-    // the work's own assistant; no way to close its matter by hand while it
+    // task's strip on the row, the way to stop it in its "More" — at the
+    // work's own assistant; no way to close its matter by hand while it
     // moves.
     const review = row("Fix the login")
     expect(review.querySelector("[data-pa-ladder]")?.textContent).toBe(
@@ -1161,8 +1182,8 @@ describe("the activity", () => {
     expect(strip.querySelector("[data-pa-task-diff]")?.textContent).toBe(
       "+214 −37, 6 files"
     )
-    expect(within(review).queryByRole("button", { name: "Done" })).toBeNull()
-    fireEvent.click(within(review).getByRole("button", { name: "Stop" }))
+    expect(inMenu(review).queryByRole("button", { name: "Done" })).toBeNull()
+    fireEvent.click(inMenu(review).getByRole("button", { name: "Stop" }))
     // With what the row read: the work's version and its task's run.
     expect(api.personalAgentDispatchStop).toHaveBeenCalledWith(
       2,
@@ -1180,8 +1201,8 @@ describe("the activity", () => {
     expect(pr.querySelector("[data-pa-task-pr]")?.textContent).toBe(
       "PR opened · codeg is not watching it"
     )
-    expect(within(pr).queryByRole("button", { name: "Stop" })).toBeNull()
-    fireEvent.click(within(pr).getByRole("button", { name: "Merged" }))
+    expect(inMenu(pr).queryByRole("button", { name: "Stop" })).toBeNull()
+    fireEvent.click(inMenu(pr).getByRole("button", { name: "Merged" }))
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       1,
       12,
@@ -1216,7 +1237,7 @@ describe("the activity", () => {
 })
 
 describe("an activity card of a task", () => {
-  it("says where it stands once, its › in its head, [Stop] with its buttons, its details at its foot", async () => {
+  it("says where it stands once, what is done with it in its “More” at its end, its details at its foot", async () => {
     const task = {
       run_seq: 1,
       updated_at: "2026-11-04T10:00:00Z",
@@ -1298,22 +1319,25 @@ describe("an activity card of a task", () => {
         .textContent
     expect(line).not.toContain("Ready for review")
     expect(line).toContain("Nova")
-    // The way to merge it, and no [Stop]: done and ready to merge, stopping
-    // it would only throw it away.
-    const merge = within(card).getByRole("button", { name: /merge/i })
-    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull()
-    // The button at its head's end before its buttons; pressed, it unfolds,
-    // its details after them.
-    const head = card.querySelector<HTMLElement>(
-      "[data-pa-row-open], [data-pa-unfold]"
-    )!
+    // In its "More": what it opens and its details first, then the way to
+    // merge it — and no [Stop]: done and ready to merge, stopping it would
+    // only throw it away.
+    const lines = inMenu(card)
+      .getAllByRole("button")
+      .map((b) => b.textContent)
+    expect(lines).toEqual(["Open", "Show details", "Merge…"])
+    expect(inMenu(card).queryByRole("button", { name: "Stop" })).toBeNull()
+    // No button of its own on its head: pressed, it unfolds, its details
+    // at its foot, before the "More" at its end.
     expect(
-      head.compareDocumentPosition(merge) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
+      card.querySelector("[data-pa-row-open], [data-pa-unfold]")
+    ).toBeNull()
     fireEvent.click(card.querySelector<HTMLElement>("[data-pa-item-open]")!)
     const details = card.querySelector("[data-pa-row-details]")!
     expect(
-      merge.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING
+      details.compareDocumentPosition(
+        card.querySelector("[data-pa-row-menu]")!
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   })
 })

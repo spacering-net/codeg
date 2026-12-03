@@ -3,14 +3,14 @@
 /** The activity's rows (C1, C3): one for each thing — "today"'s row of it,
  *  the matter it stands for, or a routine — in one shape: who or what it is,
  *  its title, one line of where it stands and when, at most one box (why it
- *  failed, why it waits on the owner), the buttons that settle it. Pressed,
- *  a row with more to it unfolds the rest in place; what it opens (its
- *  session, its task, its card) is the button at its head's end. */
+ *  failed, why it waits on the owner) — all of it in its title's column —
+ *  and a "More" at its end holding what settles it. Pressed, a row with
+ *  more to it unfolds the rest in place; what it opens (its session, its
+ *  task, its card) is in its "More". */
 
 import { useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
-  ArrowUpRight,
   Bell,
   Ear,
   Forward,
@@ -39,7 +39,7 @@ import {
 } from "@/stores/personal-agent-ui-store"
 
 import { PanelIcon, PanelItem, type PanelItemProps } from "../../panel-section"
-import { RoutineRow, UnfoldButton } from "../../routines-section"
+import { RoutineRow } from "../../routines-section"
 import {
   canOpenWork,
   WorkAgentFact,
@@ -55,6 +55,7 @@ import { AnsweredForYou } from "../../event-card"
 import {
   LadderChip,
   TaskStrip,
+  ViewPrButton,
   WorkStopButton,
   workStoppable,
 } from "../../task-strip"
@@ -75,8 +76,9 @@ import {
   useUndoMatter,
 } from "./matter-actions"
 import { useActSettle } from "./act-settle"
-import { useRowActs } from "./row-acts"
+import { landingTask, useRowActs } from "./row-acts"
 import { DismissButton } from "./row-dismiss"
+import { RowMenu } from "./row-menu"
 import { RowStopButton, WhyChip } from "./row-why"
 
 /** A piece of work's glyph leading a row, in px at 100% zoom: as a kind's
@@ -349,8 +351,9 @@ function ThingRow({
       </div>
     ) : null
   // Its own buttons first (6.5), then its matter's — only when it has
-  // any: a card with no buttons has no row of them.
-  const acts = useRowActs(row, scope, dispatch, group)
+  // any: a card with no buttons has no row of them. What it asks is
+  // answered on it, not in its "More".
+  const { ask, acts } = useRowActs(row, scope, dispatch, group)
   const matterActs =
     item && !scope.readOnly && hasItemActions(item, dispatch) ? (
       <MatterActions
@@ -372,30 +375,29 @@ function ThingRow({
       </>
     ) : undefined
   // A row with more to it unfolds where it is pressed; what it opens — its
-  // session, its task — is the button at its head's end (`finish`).
+  // session, its task — is in its "More" (`finish`).
   const tf = useTranslations("PersonalAgent.feed")
   const toggle = details ? () => onOpenChange(!open) : null
   const toggleLabel = open ? tf("fold") : tf("unfold")
-  const unfold = details ? (
-    <UnfoldButton open={open} onOpenChange={onOpenChange} />
-  ) : null
   // What waits on the owner can be let go of here, as it stands (its
   // [Ignore]); nothing else is.
   const dismiss =
-    group === "needs" ? (
-      <DismissButton row={row} scope={scope} group={group} />
+    group === "needs" &&
+    !scope.readOnly &&
+    scope.mode === "v2" &&
+    row.dismiss ? (
+      <DismissButton row={row} scope={scope} group={group} labeled />
     ) : null
   const props = {
     open: open && details != null,
     details,
-    unfold,
     flash,
     dispatch,
     dismiss,
     toggle,
     toggleLabel,
   }
-  const shell = { ...props, row, scope, actions, notes: folded.notes }
+  const shell = { ...props, row, scope, actions, ask, notes: folded.notes }
   if (today?.kind === "matter_closed")
     return <MatterClosedShell {...shell} today={today} />
   if (today) return <TodayRowShell {...shell} today={today} group={group} />
@@ -404,17 +406,17 @@ function ThingRow({
   return null
 }
 
-/** What every row adds to its own: the › at its head's end, its task's
- *  strip, what it unfolds to at its foot, its key and its mark. Its work's
- *  [Stop] goes with its other buttons when it has any, at the end of its
- *  strip's line when not. */
+/** What every row adds to its own: its task's strip, what it unfolds to
+ *  at its foot, its key and its mark — and its "More" at its end, which
+ *  holds what is done with it: what it opens, its details shown or hidden,
+ *  its buttons, [Stop], [Ignore]. What it asks stays on it, answered in
+ *  place. */
 function finish(
   props: PanelItemProps,
   {
     row,
     open,
     details,
-    unfold,
     flash,
     dispatch,
     scope,
@@ -422,12 +424,11 @@ function finish(
     dismiss,
     toggle,
     toggleLabel,
+    ask,
   }: {
     row: ActivityRow
     open: boolean
     details: ReactNode
-    /** The › that unfolds it: at its head's end when it opens nothing. */
-    unfold: ReactNode
     /** Unfolds or folds it: what pressing it does, when it has more to it. */
     toggle: (() => void) | null
     toggleLabel: string
@@ -436,83 +437,85 @@ function finish(
     scope: RowScope
     notes: ReactNode[]
     dismiss: ReactNode
+    /** What it asks, answered on it. */
+    ask: ReactNode
   }
 ): PanelItemProps {
-  const buttons = props.actions != null
   // The five groups (5.2): only a row under way is stopped, by what it
-  // says stops it — its work, the board's task, its assistant's turn —
-  // after its other buttons, never also on its strip; nothing else has
-  // [Stop] (a task queued to merge is not to be canceled from here).
+  // says stops it — its work, the board's task, its assistant's turn;
+  // nothing else has [Stop] (a task queued to merge is not to be canceled
+  // from here).
   const v2 = scope.mode === "v2"
   const rowStop = v2 && row.stop != null
-  // [Stop] for any work while it moves — a chat or a session too: after the
-  // row's other buttons; on a task's strip when it has none; on its own
-  // otherwise.
+  // An older codeg's: [Stop] for any work while it moves — a chat or a
+  // session too.
   const stoppable = !v2 && workStoppable(dispatch, scope.readOnly)
   const strip = dispatch?.task ? (
     <TaskStrip
       d={dispatch}
       compact
       bot={row.bot_id}
-      stop={!buttons && !v2}
+      stop={false}
+      viewPr={false}
       from="activity"
     />
   ) : null
+  // Its pull request, in its "More" with the rest.
+  const prUrl = dispatch?.task?.pr_url ?? null
+  const viewPr = prUrl ? <ViewPrButton url={prUrl} /> : null
   const stop = rowStop ? (
     <RowStopButton
       row={row}
       dispatches={scope.dispatches}
       readOnly={scope.readOnly}
       cancelTask={scope.cancelTask}
-      className="ms-auto"
     />
   ) : dispatch && stoppable ? (
-    <WorkStopButton
-      d={dispatch}
-      bot={row.bot_id}
-      from="activity"
-      className="ms-auto"
-    />
+    <WorkStopButton d={dispatch} bot={row.bot_id} from="activity" />
   ) : null
-  const actions = buttons ? (
-    <>
-      {props.actions}
-      {stop}
-    </>
-  ) : strip && !v2 ? (
-    props.actions
-  ) : (
-    (stop ?? props.actions)
-  )
   // Why it is where it is (5.2): its chip, over what its row says of
   // itself.
   const chip =
     scope.mode === "v2" && row.why ? <WhyChip why={row.why} /> : props.chip
-  // More to it: pressed, it unfolds in place, and what it opens — its
-  // session, its task, its card — is the button at its head's end. Nothing
-  // more: pressed, it opens that, as before.
+  // Pressed, it unfolds in place when it has more to it, else opens what
+  // it opens; both are in its "More" too.
   const opens = props.onOpen ?? null
-  const head: Partial<PanelItemProps> = toggle
-    ? {
-        onOpen: toggle,
-        expanded: open,
-        openLabel: toggleLabel,
-        unfold: opens ? (
-          <OpenThingButton onOpen={opens} label={props.openLabel} />
-        ) : (
-          (unfold ?? undefined)
-        ),
-      }
-    : { unfold: unfold ?? undefined }
+  const menu =
+    opens ||
+    toggle ||
+    props.actions != null ||
+    viewPr ||
+    stop ||
+    props.action != null ||
+    dismiss != null ? (
+      <RowMenu
+        open={opens}
+        openLabel={props.openLabel}
+        toggle={toggle}
+        toggleLabel={toggleLabel}
+        expanded={open}
+        dismiss={dismiss}
+      >
+        {viewPr}
+        {props.actions}
+        {stop}
+        {props.action}
+      </RowMenu>
+    ) : null
   return {
     ...props,
-    ...head,
+    onOpen: toggle ?? opens,
+    expanded: toggle ? open : undefined,
+    openLabel: toggle ? toggleLabel : props.openLabel,
     chip,
-    actions,
+    actions: ask ?? undefined,
+    action: undefined,
+    dismiss: undefined,
+    unfold: undefined,
+    menu,
     notes: notes.length > 0 ? [...(props.notes ?? []), ...notes] : props.notes,
     details: open ? details : undefined,
     extra: strip ?? undefined,
-    dismiss: dismiss ?? undefined,
     className: cn(
       "scroll-mt-12 transition-colors",
       flash && "bg-primary/10",
@@ -528,39 +531,13 @@ interface ShellProps {
   actions: ReactNode | undefined
   open: boolean
   details: ReactNode
-  unfold: ReactNode
   flash: boolean
   dispatch: DispatchInfo | null
   notes: ReactNode[]
   dismiss: ReactNode
   toggle: (() => void) | null
   toggleLabel: string
-}
-
-/** What a row that unfolds where it is pressed opens — its session, its
- *  task, its card — at its head's end, where its › was. */
-function OpenThingButton({
-  onOpen,
-  label,
-}: {
-  onOpen: () => void
-  label?: string
-}) {
-  const t = useTranslations("PersonalAgent.today")
-  const name = label ?? t("open")
-  return (
-    <Button
-      size="icon-xs"
-      variant="ghost"
-      className="text-muted-foreground hover:text-foreground"
-      title={name}
-      aria-label={name}
-      onClick={onOpen}
-      data-pa-row-open
-    >
-      <ArrowUpRight aria-hidden className="size-4 rtl:-scale-x-100" />
-    </Button>
-  )
+  ask: ReactNode
 }
 
 /** The rows of its chain a row stands for (`folded`): a message its sender
@@ -647,6 +624,9 @@ function TodayRowShell({
     // Its work's rung says where it stands: the row's own word for it
     // would say it again, or otherwise.
     chipSaysState: ladder != null,
+    // The chip it shows: its rung's, unless why it is where it is.
+    chipRung: p.scope.mode === "v2" && p.row.why ? null : ladder,
+    landsHere: landingTask(p.row, p.scope) != null,
   })
   const line = matter ? matterLine(p.row, matter, p.scope.now) : null
   // Its matter's words as its title: codeg's in the page's language.

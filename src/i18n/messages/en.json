@@ -12149,6 +12149,7 @@
       "routineLast": "Last run: {outcome}",
       "fold": "Hide details",
       "unfold": "Show details",
+      "more": "More actions",
       "viewReminder": "View the reminder",
       "viewCheck": "View the acceptance session",
       "openTask": "Open the task",

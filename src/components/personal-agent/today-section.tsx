@@ -26,7 +26,7 @@ import {
 } from "@/contexts/tasks-view-context"
 import { personalAgentNoticeAct } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
-import type { DispatchInfo, TodayRow } from "@/lib/types"
+import type { DispatchInfo, Ladder, TodayRow } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { refreshActivity } from "@/stores/personal-agent-activity-store"
 import { useRoster } from "@/stores/personal-agent-roster-store"
@@ -68,6 +68,12 @@ const GO_OF: Record<string, "merge" | "board" | "review" | undefined> = {
   needs_delivery: "board",
   accepted_unchecked: "review",
   review: "review",
+}
+
+/** What a reason says that a rung's chip says already: "ready to merge"
+ *  by "Mergeable". */
+const REASON_RUNG: Record<string, Ladder | undefined> = {
+  merge_ready: "mergeable",
 }
 
 /** The way each row opens, from the page around it. */
@@ -316,6 +322,8 @@ export function useTodayRowProps({
   readOnly,
   actions: given,
   chipSaysState = false,
+  chipRung = null,
+  landsHere = false,
 }: {
   row: TodayRow
   waiting: boolean
@@ -329,6 +337,12 @@ export function useTodayRowProps({
    *  the chip cannot say (a check's round, a reminder handed over) it
    *  still does. */
   chipSaysState?: boolean
+  /** The rung its chip shows, when a rung's: a reason that only says it
+   *  again — in a box, the loudest thing on the row — is not said. */
+  chipRung?: Ladder | null
+  /** Its own buttons merge or deliver the task (`given`): no button to its
+   *  details to do it there — they open from the row as it is. */
+  landsHere?: boolean
 }): PanelItemProps {
   const t = useTranslations("PersonalAgent.today")
   const ta = useTranslations("PersonalAgent.feed")
@@ -380,11 +394,14 @@ export function useTodayRowProps({
   // What a board task waits on the owner for, in a sentence (B2); a
   // failure says it in its own words.
   const reason =
-    row.reason != null && row.reason !== "failed"
+    row.reason != null &&
+    row.reason !== "failed" &&
+    (chipRung == null || REASON_RUNG[row.reason] !== chipRung)
       ? t(`reason.${row.reason}` as "reason.looking", { name: who })
       : null
   // Where to do it: the task's details, which merge and deliver it.
-  const go = waiting && onOpen ? GO_OF[row.reason ?? ""] : undefined
+  const goes = waiting && onOpen ? GO_OF[row.reason ?? ""] : undefined
+  const go = landsHere && goes !== "review" ? undefined : goes
   // Its own — a matter's, settled here; a draft's — after it.
   const own = readOnly ? null : given !== undefined ? (
     given

@@ -216,11 +216,35 @@ function PrLine({ d }: { d: DispatchInfo }) {
  *  it on one line, without the project (the card's line says it) or [View the
  *  work session] (the card itself opens it); its buttons a size up, [Stop]
  *  (`TaskStopButton`) at the row's end. */
+/** [View PR]: the task's pull request, in the browser. */
+export function ViewPrButton({
+  url,
+  size = "xs",
+}: {
+  url: string
+  size?: "xs" | "sm"
+}) {
+  const t = useTranslations("PersonalAgent.taskCard")
+  return (
+    <Button
+      size={size}
+      variant="outline"
+      data-pa-task-act="pr"
+      onClick={() =>
+        openInSystemBrowser(url).catch((e) => toast.error(toErrorMessage(e)))
+      }
+    >
+      {t("viewPr")}
+    </Button>
+  )
+}
+
 export function TaskStrip({
   d,
   chip = false,
   compact = false,
   stop: withStop = true,
+  viewPr = true,
   bot,
   from = "page",
   folder: withFolder = true,
@@ -233,6 +257,8 @@ export function TaskStrip({
   /** [Stop] on it (`compact`): not where the card has a row of buttons
    *  it goes on instead (`TaskStopButton`). */
   stop?: boolean
+  /** [View PR] on it: not where the row holds it in its "More". */
+  viewPr?: boolean
   /** The assistant the work is of, when it is not the page's (another's
    *  row on the primary's activity): what stopping it goes to. */
   bot?: number | null
@@ -266,20 +292,10 @@ export function TaskStrip({
             ...diffTags,
           })
       : null
-  const prButton = task.pr_url ? (
-    <Button
-      size={compact ? "xs" : "sm"}
-      variant="outline"
-      data-pa-task-act="pr"
-      onClick={() => {
-        const url = task.pr_url
-        if (url)
-          openInSystemBrowser(url).catch((e) => toast.error(toErrorMessage(e)))
-      }}
-    >
-      {t("viewPr")}
-    </Button>
-  ) : null
+  const prButton =
+    viewPr && task.pr_url ? (
+      <ViewPrButton url={task.pr_url} size={compact ? "xs" : "sm"} />
+    ) : null
   if (compact) {
     // The side panel's: the branch a chip and what it changed after it on
     // one line, [Stop] at its end; with a pull request, [View PR] and

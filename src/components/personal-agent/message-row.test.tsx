@@ -1929,6 +1929,37 @@ describe("acceptance on the work handed out (7.5)", () => {
     ).toBe("Requirement updated · on its way")
   })
 
+  it("shows a folder the owner mentioned in their words as its badge, not its link", () => {
+    pa.dispatchById = new Map([
+      [
+        5,
+        dispatchInfo({
+          state: "running",
+          handoff: {
+            version: 1,
+            owner_excerpt:
+              "再次在 [my-app](file:///Users/x/work/my-app) 下快速开发一个测试页面",
+            notes: null,
+            sources: ["#1"],
+          },
+        }),
+      ],
+    ])
+    const { container } = draw(
+      <DispatchAttachments
+        rows={[
+          row(20, "dispatch", { body: "Add a test page", dispatch_id: 5 }),
+        ]}
+      />
+    )
+    const words = container.querySelector("[data-pa-owner-words]")!
+    const badge = words.querySelector("[data-reference-badge]")!
+    expect(badge).toHaveAttribute("data-ref-type", "file")
+    expect(badge.textContent).toContain("my-app")
+    expect(words.textContent).not.toContain("file://")
+    expect(words.textContent).toContain("下快速开发一个测试页面")
+  })
+
   it("reads the handoff off the card before the page has the dispatch, and not on a follow-up", () => {
     pa.dispatchById = new Map()
     const handoff = {

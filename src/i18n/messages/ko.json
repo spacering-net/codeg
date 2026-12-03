@@ -12149,6 +12149,7 @@
       "routineLast": "지난 실행: {outcome}",
       "fold": "세부 정보 숨기기",
       "unfold": "세부 정보 보기",
+      "more": "추가 작업",
       "viewReminder": "알림 보기",
       "viewCheck": "검수 세션 보기",
       "openTask": "작업 열기",

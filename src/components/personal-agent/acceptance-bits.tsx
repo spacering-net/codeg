@@ -13,6 +13,7 @@ import type { ComponentProps, ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDown, ChevronUp } from "lucide-react"
 
+import { PlainTextWithBadges } from "@/components/message/plain-text-with-badges"
 import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
 import type { CheckVerdict, DispatchHandoff } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -147,11 +148,10 @@ function HandoffWords({
             <dt className="text-muted-foreground">
               {t("dispatchCard.ownerWords")}
             </dt>
-            <dd
-              data-pa-owner-words
-              className="break-words whitespace-pre-line text-foreground/85"
-            >
-              {owner}
+            <dd data-pa-owner-words className="min-w-0 text-foreground/85">
+              {/* As their message shows it: what they @-mentioned — a
+                  folder, a file — a badge. */}
+              <PlainTextWithBadges text={owner} />
             </dd>
           </>
         ) : null}

@@ -415,12 +415,13 @@ export function PanelList({
 }
 
 /** Under a list, the way to show the rest of it: its words and a chevron
- *  that turns as it opens (`aria-expanded`), quiet until hovered. */
+ *  that turns as it opens (`aria-expanded`), quiet until hovered — its
+ *  words darken, no surface comes up: they start where the rows' do. */
 export function PanelMoreRow({ children, ...props }: ComponentProps<"button">) {
   return (
     <button
       type="button"
-      className="group/more -mx-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="group/more inline-flex h-7 items-center gap-1 rounded-sm text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       {...props}
     >
       {children}
@@ -570,6 +571,11 @@ export interface PanelItemProps extends Omit<ComponentProps<"div">, "title"> {
   /** What it unfolds to, at its foot — under its buttons, so nothing above
    *  it moves as it opens. */
   details?: ReactNode
+  /** Its "More" button, whose bubble holds what is done with it — what it
+   *  opens, its buttons, its [Ignore] — at its end, in the middle of its
+   *  height (a stack's). With it, all under its head lines up with its
+   *  title, `actions` a band there of what is answered in place. */
+  menu?: ReactNode
 }
 
 export function PanelItem(props: PanelItemProps) {
@@ -638,10 +644,37 @@ function StackItem({
   dismiss,
   unfold,
   details,
+  menu,
   flush,
   className,
   ...props
 }: PanelItemProps & { flush: boolean }) {
+  if (menu !== undefined) {
+    return (
+      <MenuStackItem
+        {...{
+          media,
+          title,
+          time,
+          aside,
+          chip,
+          meta,
+          callout,
+          notes,
+          onOpen,
+          openLabel,
+          expanded,
+          extra,
+          actions,
+          details,
+          menu,
+          flush,
+          className,
+        }}
+        {...props}
+      />
+    )
+  }
   const card =
     actions != null || extra != null || callout != null || details != null
   // Its quiet line: what it is, then when.
@@ -786,6 +819,146 @@ function StackItem({
   )
 }
 
+/** A stack's thing with a "More" button (`menu`): what leads it in a
+ *  column of its own, everything else — its head, what it says, its strip,
+ *  what is answered in place, what it unfolds to — in its title's column,
+ *  and the button at its end, in the middle of its height. */
+function MenuStackItem({
+  media,
+  title,
+  time,
+  aside,
+  chip,
+  meta,
+  callout,
+  notes = [],
+  onOpen,
+  openLabel,
+  expanded,
+  extra,
+  actions,
+  details,
+  menu,
+  flush,
+  className,
+  ...props
+}: Omit<PanelItemProps, "action" | "dismiss" | "unfold"> & {
+  flush: boolean
+}) {
+  const card =
+    actions != null || extra != null || callout != null || details != null
+  const line =
+    meta != null || time != null ? (
+      <>
+        {meta}
+        {meta != null && time != null ? " · " : null}
+        {time != null ? <span className="tabular-nums">{time}</span> : null}
+      </>
+    ) : null
+  return (
+    <Item
+      role="listitem"
+      data-pa-shape={card ? "card" : "row"}
+      variant="outline"
+      size="sm"
+      className={cn(
+        "relative flex-nowrap items-center",
+        flush
+          ? "rounded-none border-x-0 border-t-0 border-b-border/50 bg-transparent last:border-b-0"
+          : "ws-msg-card rounded-2xl border-border/70 bg-card",
+        flush
+          ? card
+            ? "gap-2 p-3"
+            : "gap-2 px-3 py-2.5"
+          : cn(card ? "gap-3 p-4" : "gap-3 px-4 py-3", !card && JOINED_ROW),
+        onOpen && "has-[[data-pa-item-open]:hover]:bg-muted/40",
+        className
+      )}
+      {...props}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        {media ? <span className="flex shrink-0">{media}</span> : null}
+        <div
+          className={cn(
+            "flex min-w-0 flex-1 flex-col",
+            flush ? "gap-2.5" : "gap-3"
+          )}
+          data-pa-item-body
+        >
+          <ItemContent className="min-w-0 gap-0.5">
+            <div className="flex min-w-0 items-start gap-2">
+              <ItemTitle
+                title={title}
+                onOpen={onOpen}
+                openLabel={openLabel}
+                expanded={expanded}
+                className={STACK_TITLE}
+                ring={cn(
+                  "focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset",
+                  !flush && "focus-visible:after:rounded-2xl"
+                )}
+              />
+              {aside ? (
+                <span className="relative z-10 -my-0.5 flex shrink-0 items-center">
+                  {aside}
+                </span>
+              ) : null}
+            </div>
+            {chip || line ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                {chip ? (
+                  <span className="relative z-10 flex shrink-0 items-center">
+                    {chip}
+                  </span>
+                ) : null}
+                {line ? (
+                  <ItemDescription className="min-w-0 truncate text-start text-xs leading-5">
+                    {line}
+                  </ItemDescription>
+                ) : null}
+              </div>
+            ) : null}
+          </ItemContent>
+          {callout ? (
+            <Callout tone={callout.tone} mono={callout.mono}>
+              {callout.text}
+            </Callout>
+          ) : null}
+          {notes.map((note, i) => (
+            <ItemDescription
+              key={i}
+              className="text-start text-xs leading-[1.125rem] break-words"
+            >
+              {note}
+            </ItemDescription>
+          ))}
+          {extra ? <div className="relative z-10 min-w-0">{extra}</div> : null}
+          {actions ? (
+            <div className="relative z-10 flex flex-wrap items-center gap-1.5">
+              {actions}
+            </div>
+          ) : null}
+          {details ? (
+            <div
+              className={cn(
+                "relative z-10 min-w-0 border-t border-border/50",
+                flush ? "pt-2.5" : "pt-3"
+              )}
+            >
+              {details}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {menu ? (
+        <span className="relative z-10 -me-1 flex shrink-0 items-center self-center">
+          {menu}
+        </span>
+      ) : null}
+    </Item>
+  )
+}
+
 /** A list's row, or — outside any list — a soft card of its own. */
 function ListItem({
   media,
@@ -805,12 +978,14 @@ function ListItem({
   dismiss,
   unfold,
   details,
+  menu,
   inList,
   className,
   ...props
 }: PanelItemProps & { inList: boolean }) {
-  // Nothing on a brief's rows is settled: no [Ignore] there.
+  // Nothing on a brief's rows is settled: no [Ignore] there, no "More".
   void dismiss
+  void menu
   // No boxes here: what one says is a note.
   const allNotes = callout ? [callout.text, ...notes] : notes
   return (

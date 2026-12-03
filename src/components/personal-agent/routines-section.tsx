@@ -13,7 +13,6 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
-  ChevronRight,
   CirclePlay,
   MoreHorizontal,
   Pause,
@@ -148,8 +147,9 @@ export function RoutineRow({
         role="listitem"
         className={cn(
           // On the card's inset and spaced as the other rows of the
-          // activity's cards (a flat `PanelItem`).
-          "relative flex min-w-0 scroll-mt-12 flex-col gap-0.5 border-b border-border/50 px-3 py-2.5 transition-colors last:border-b-0",
+          // activity's cards (a flat `PanelItem`): its "More" at its end,
+          // in the middle of its height, as theirs.
+          "relative flex min-w-0 scroll-mt-12 items-center gap-2 border-b border-border/50 px-3 py-2.5 transition-colors last:border-b-0",
           !readOnly && "has-[[data-pa-item-open]:hover]:bg-muted/40",
           !r.enabled && "opacity-70",
           flash && "bg-primary/10"
@@ -158,154 +158,155 @@ export function RoutineRow({
         data-pa-routine-enabled={r.enabled ? "on" : "off"}
         data-pa-activity-row={`routine:${r.id}`}
       >
-        {/* Its head: what it is called, whether it is paused, and its
-            controls at the end. Narrow, the pill goes under the name: the
-            name keeps the room the controls leave. */}
-        <div className="flex min-w-0 items-start gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-            {readOnly ? (
-              <span className={titleClass}>{r.title}</span>
-            ) : (
-              // Its ::after covers the row: a click anywhere on it opens it
-              // to edit, but on its controls, which sit over it.
-              <button
-                type="button"
-                data-pa-item-open
-                onClick={edit}
-                title={t("edit")}
-                className="flex max-w-full min-w-0 text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
-              >
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {/* Its head: what it is called and whether it is paused. Narrow,
+            the pill goes under the name. */}
+          <div className="flex min-w-0 items-start gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              {readOnly ? (
                 <span className={titleClass}>{r.title}</span>
-              </button>
-            )}
-            {!r.enabled ? (
-              <StatusPill
-                tone={codegPaused ? "amber" : "muted"}
-                data-pa-routine-state
-              >
-                {t("paused.owner")}
-              </StatusPill>
-            ) : null}
+              ) : (
+                // Its ::after covers the row: a click anywhere on it opens it
+                // to edit, but on its controls, which sit over it.
+                <button
+                  type="button"
+                  data-pa-item-open
+                  onClick={edit}
+                  title={t("edit")}
+                  className="flex max-w-full min-w-0 text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+                >
+                  <span className={titleClass}>{r.title}</span>
+                </button>
+              )}
+              {!r.enabled ? (
+                <StatusPill
+                  tone={codegPaused ? "amber" : "muted"}
+                  data-pa-routine-state
+                >
+                  {t("paused.owner")}
+                </StatusPill>
+              ) : null}
+            </div>
           </div>
-          <span className="relative z-10 -me-1 flex h-5 shrink-0 items-center">
-            {readOnly ? null : (
-              // What can be done with it — run it, pause or resume it,
-              // edit, delete — in its menu; whether it is paused the pill
-              // after its name says.
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    className="text-muted-foreground hover:text-foreground"
-                    disabled={busy != null}
-                    aria-label={t("more")}
-                    title={t("more")}
-                    data-pa-routine-menu
-                  >
-                    <MoreHorizontal aria-hidden className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-36">
-                  <DropdownMenuItem
-                    disabled={!r.enabled}
-                    onSelect={() => void act("run_now")}
-                    data-pa-routine-act="run_now"
-                  >
-                    <Play aria-hidden />
-                    {t("runNow")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => void act(r.enabled ? "pause" : "resume")}
-                    data-pa-routine-act={r.enabled ? "pause" : "resume"}
-                  >
-                    {r.enabled ? (
-                      <Pause aria-hidden />
-                    ) : (
-                      <CirclePlay aria-hidden />
-                    )}
-                    {r.enabled ? t("pause") : t("resume")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={edit} data-pa-routine-act="edit">
-                    <Pencil aria-hidden />
-                    {t("edit")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => setDeleting(true)}
-                    data-pa-routine-act="delete"
-                  >
-                    <Trash2 aria-hidden />
-                    {t("delete")}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </span>
+          {whenText || status ? (
+            <p
+              className="min-w-0 text-xs leading-5 text-muted-foreground"
+              data-pa-routine-line
+            >
+              {whenText}
+              {whenText && status ? " · " : null}
+              {status}
+            </p>
+          ) : null}
+          {last ? (
+            // Each fact kept whole on the line: it wraps between them.
+            <p
+              className={cn(
+                "min-w-0 text-xs leading-5 break-words",
+                lastWrong
+                  ? "text-amber-700 dark:text-amber-300"
+                  : "text-muted-foreground"
+              )}
+              data-pa-routine-last={last.outcome}
+            >
+              {lastHead}
+              <span className="whitespace-nowrap tabular-nums">
+                {when(last.ended_at ?? last.started_at)}
+              </span>
+              {" · "}
+              {lastWrong ? (
+                // The line's caution colour, all of it.
+                <span
+                  className="whitespace-nowrap"
+                  data-pa-routine-outcome={last.outcome}
+                >
+                  {t(`outcome.${last.outcome}` as "outcome.failed")}
+                </span>
+              ) : (
+                <OutcomeWord outcome={last.outcome} />
+              )}
+              {" · "}
+              <span className="whitespace-nowrap tabular-nums">
+                {t("row.runs", { n: r.runs })}
+              </span>
+              {last.note && last.outcome !== "reported" ? (
+                <span className={cn(!lastWrong && "text-muted-foreground")}>
+                  {" · "}
+                  {last.note}
+                </span>
+              ) : null}
+              {lastTail}
+            </p>
+          ) : null}
+          {codegPaused ? (
+            <p
+              className="min-w-0 text-xs leading-5 text-amber-700 dark:text-amber-300"
+              data-pa-routine-wrong
+            >
+              {r.paused_reason === "work_agent"
+                ? t("card.pausedWorkAgent")
+                : r.paused_reason === "upgrade"
+                  ? t("card.pausedUpgrade")
+                  : t("card.pausedFailures")}
+            </p>
+          ) : null}
         </div>
-        {whenText || status ? (
-          <p
-            className="min-w-0 text-xs leading-5 text-muted-foreground"
-            data-pa-routine-line
-          >
-            {whenText}
-            {whenText && status ? " · " : null}
-            {status}
-          </p>
-        ) : null}
-        {last ? (
-          // Each fact kept whole on the line: it wraps between them.
-          <p
-            className={cn(
-              "min-w-0 text-xs leading-5 break-words",
-              lastWrong
-                ? "text-amber-700 dark:text-amber-300"
-                : "text-muted-foreground"
-            )}
-            data-pa-routine-last={last.outcome}
-          >
-            {lastHead}
-            <span className="whitespace-nowrap tabular-nums">
-              {when(last.ended_at ?? last.started_at)}
-            </span>
-            {" · "}
-            {lastWrong ? (
-              // The line's caution colour, all of it.
-              <span
-                className="whitespace-nowrap"
-                data-pa-routine-outcome={last.outcome}
-              >
-                {t(`outcome.${last.outcome}` as "outcome.failed")}
-              </span>
-            ) : (
-              <OutcomeWord outcome={last.outcome} />
-            )}
-            {" · "}
-            <span className="whitespace-nowrap tabular-nums">
-              {t("row.runs", { n: r.runs })}
-            </span>
-            {last.note && last.outcome !== "reported" ? (
-              <span className={cn(!lastWrong && "text-muted-foreground")}>
-                {" · "}
-                {last.note}
-              </span>
-            ) : null}
-            {lastTail}
-          </p>
-        ) : null}
-        {codegPaused ? (
-          <p
-            className="min-w-0 text-xs leading-5 text-amber-700 dark:text-amber-300"
-            data-pa-routine-wrong
-          >
-            {r.paused_reason === "work_agent"
-              ? t("card.pausedWorkAgent")
-              : r.paused_reason === "upgrade"
-                ? t("card.pausedUpgrade")
-                : t("card.pausedFailures")}
-          </p>
-        ) : null}
+        <span className="relative z-10 -me-1 flex shrink-0 items-center self-center">
+          {readOnly ? null : (
+            // What can be done with it — run it, pause or resume it,
+            // edit, delete — in its menu; whether it is paused the pill
+            // after its name says.
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-foreground"
+                  disabled={busy != null}
+                  aria-label={t("more")}
+                  title={t("more")}
+                  data-pa-routine-menu
+                >
+                  <MoreHorizontal aria-hidden className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-36">
+                <DropdownMenuItem
+                  disabled={!r.enabled}
+                  onSelect={() => void act("run_now")}
+                  data-pa-routine-act="run_now"
+                >
+                  <Play aria-hidden />
+                  {t("runNow")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => void act(r.enabled ? "pause" : "resume")}
+                  data-pa-routine-act={r.enabled ? "pause" : "resume"}
+                >
+                  {r.enabled ? (
+                    <Pause aria-hidden />
+                  ) : (
+                    <CirclePlay aria-hidden />
+                  )}
+                  {r.enabled ? t("pause") : t("resume")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={edit} data-pa-routine-act="edit">
+                  <Pencil aria-hidden />
+                  {t("edit")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => setDeleting(true)}
+                  data-pa-routine-act="delete"
+                >
+                  <Trash2 aria-hidden />
+                  {t("delete")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </span>
       </div>
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent>
@@ -327,38 +328,5 @@ export function RoutineRow({
         </AlertDialogContent>
       </AlertDialog>
     </>
-  )
-}
-
-/** The way to unfold a row of the activity (C3): a chevron at its end,
- *  turned while it is open — a button of its own, reached by the keyboard,
- *  saying whether it is open. */
-export function UnfoldButton({
-  open,
-  onOpenChange,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const t = useTranslations("PersonalAgent.feed")
-  return (
-    <Button
-      size="icon-xs"
-      variant="ghost"
-      className="relative z-10 text-muted-foreground hover:text-foreground"
-      aria-expanded={open}
-      aria-label={open ? t("fold") : t("unfold")}
-      title={open ? t("fold") : t("unfold")}
-      onClick={() => onOpenChange(!open)}
-      data-pa-unfold
-    >
-      <ChevronRight
-        aria-hidden
-        className={cn(
-          "size-4 transition-transform rtl:-scale-x-100",
-          open && "rotate-90 rtl:rotate-90"
-        )}
-      />
-    </Button>
   )
 }

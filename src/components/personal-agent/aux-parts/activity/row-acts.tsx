@@ -24,7 +24,7 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { openInSystemBrowser } from "@/lib/link-open"
-import type { ActivityRow, DispatchInfo } from "@/lib/types"
+import type { ActivityRow, DispatchInfo, WorkTask } from "@/lib/types"
 import { refreshActivity } from "@/stores/personal-agent-activity-store"
 import {
   leaveRow,
@@ -45,22 +45,43 @@ const LANDS: ReadonlySet<string> = new Set([
   "needs_delivery",
 ])
 
-/** The row's own buttons; `null` when it has none (it draws no row of
- *  them). `dispatch`: the work the row is of, as read. */
+/** The board's reviewed task a row lands with buttons of its own —
+ *  [Merge into main], [Create PR] — on the run the row read; `null` for a
+ *  row that does not. */
+export function landingTask(
+  row: ActivityRow,
+  scope: RowScope
+): WorkTask | null {
+  if (scope.readOnly || scope.mode !== "v2" || !scope.taskHandlers) return null
+  const today = row.today
+  const rowTask = row.task ?? null
+  if (today?.kind !== "task" || today.task_id == null || !rowTask) return null
+  const task = scope.tasks.find((x) => x.id === today.task_id) ?? null
+  return task &&
+    task.run_seq === rowTask.run_seq &&
+    task.status === "review" &&
+    LANDS.has(today.reason ?? "review")
+    ? task
+    : null
+}
+
+/** The row's own: what it asks, answered in place (`ask`), and its
+ *  buttons (`acts`) — each `null` when it has none. `dispatch`: the work
+ *  the row is of, as read. */
 export function useRowActs(
   row: ActivityRow,
   scope: RowScope,
   dispatch: DispatchInfo | null,
   /** The group it is drawn in: what it leaves once acted on (7.4). */
   group: string
-): ReactNode | null {
+): { ask: ReactNode | null; acts: ReactNode | null } {
   const t = useTranslations("PersonalAgent.work")
   const tr = useTranslations("PersonalAgent.reminder")
   const ta = useTranslations("PersonalAgent.acceptance")
   const nameOf = useRowBotName()
   const openWork = useOpenWork()
   const [busy, setBusy] = useState(false)
-  if (scope.readOnly || scope.mode !== "v2") return null
+  if (scope.readOnly || scope.mode !== "v2") return { ask: null, acts: null }
   const today = row.today
   const item = row.item
   const bot = row.bot_id
@@ -108,6 +129,7 @@ export function useRowActs(
     </Button>
   )
   const out: ReactNode[] = []
+  let ask: ReactNode = null
 
   // What it asks, answered here (7.5).
   if (row.ask && scope.can("ask_inline") && answersInline(row.ask)) {
@@ -123,7 +145,7 @@ export function useRowActs(
             ? a.approval_id
             : String(a.notice_id)
     const on = a.kind === "choice" ? "" : (a.connection_id ?? "")
-    out.push(
+    ask = (
       <RowAskActions
         key={`ask:${a.kind}:${on}:${request}`}
         ask={a}
@@ -233,21 +255,9 @@ export function useRowActs(
 
   // A reviewed task of the board's, landed — merged, or delivered as a
   // pull request — on the run the row read (its dialog holds to it).
-  const boardTask =
-    today?.kind === "task" && today.task_id != null
-      ? (scope.tasks.find((x) => x.id === today.task_id) ?? null)
-      : null
-  const task =
-    boardTask && rowTask && boardTask.run_seq === rowTask.run_seq
-      ? boardTask
-      : null
+  const task = landingTask(row, scope)
   const handlers = task && scope.taskHandlers ? scope.taskHandlers(task) : null
-  if (
-    task &&
-    handlers &&
-    task.status === "review" &&
-    LANDS.has(today?.reason ?? "review")
-  ) {
+  if (task && handlers) {
     if (mustDeliverToPr(task)) {
       out.push(button("deliver", t("pushBack"), handlers.onDeliverPr, true))
     } else {
@@ -443,5 +453,5 @@ export function useRowActs(
     )
   }
 
-  return out.length > 0 ? <>{out}</> : null
+  return { ask, acts: out.length > 0 ? <>{out}</> : null }
 }

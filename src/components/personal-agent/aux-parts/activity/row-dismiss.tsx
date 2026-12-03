@@ -96,10 +96,13 @@ export function DismissButton({
   row,
   scope,
   group,
+  labeled = false,
 }: {
   row: ActivityRow
   scope: RowScope
   group: string
+  /** Its word after its icon: a line of the row's "More". */
+  labeled?: boolean
 }) {
   const t = useTranslations("PersonalAgent.feed")
   const [busy, setBusy] = useState(false)
@@ -107,12 +110,12 @@ export function DismissButton({
   if (scope.readOnly || scope.mode !== "v2" || !mark) return null
   return (
     <Button
-      size="icon-xs"
+      size={labeled ? "xs" : "icon-xs"}
       variant="ghost"
       className="text-muted-foreground hover:text-foreground"
       disabled={busy}
       title={t("ignoreHint")}
-      aria-label={t("ignore")}
+      aria-label={labeled ? undefined : t("ignore")}
       data-pa-row-dismiss={row.key}
       onClick={(e) => {
         // The second click of one meant for a row that just left.
@@ -130,6 +133,7 @@ export function DismissButton({
     >
       {/* The size of every icon at a row's end: their edges line up. */}
       <EyeOff aria-hidden className="size-4" />
+      {labeled ? t("ignore") : null}
     </Button>
   )
 }
