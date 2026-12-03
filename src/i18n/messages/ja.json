@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "このプラグインパネルを使用するにはワークスペースフォルダーを開いてください。",
     "composerPills": "プラグイン入力アクション",
     "sessionActions": "プラグインセッションアクション",
-    "moreComposerPills": "その他のプラグイン入力アクション"
+    "moreComposerPills": "その他のプラグイン入力アクション",
+    "timelineItems": "プラグインタイムライン項目",
+    "timelineRendererUnavailable": "このタイムライン項目に対応するプラグインレンダラーが利用できないため表示できません。"
   },
   "AppearanceSettings": {
     "sectionTitle": "テーマ外観",

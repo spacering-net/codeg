@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "Abra uma pasta de espaço de trabalho para usar este painel do plugin.",
     "composerPills": "Ações de plugin no editor",
     "sessionActions": "Ações de sessão do plugin",
-    "moreComposerPills": "Mais ações de plugins do editor"
+    "moreComposerPills": "Mais ações de plugins do editor",
+    "timelineItems": "Itens da linha do tempo de plugins",
+    "timelineRendererUnavailable": "Este item da linha do tempo não pode ser exibido porque o renderizador do plugin está indisponível."
   },
   "AppearanceSettings": {
     "sectionTitle": "Aparência do tema",

@@ -28,11 +28,21 @@ interface EventChannel {
   token: number
 }
 
+export type ResourceEventResolution<T> =
+  | { action: "ignore" }
+  | { action: "reload" }
+  | { action: "update"; data: T }
+
 interface ResourceEntry<T = unknown, E = unknown> {
   key: string
   event: string
   load: (transport: Transport) => Promise<T>
   matches?: (payload: E) => boolean
+  applyEvent?: (
+    current: T | undefined,
+    payload: E
+  ) => ResourceEventResolution<T>
+  secondaryEvents?: readonly string[]
   snapshot: ResourceSnapshot<T>
   listeners: Set<() => void>
   inFlight: Promise<void> | null
@@ -278,12 +288,19 @@ function getOrCreateResourceEntry<T, E>(
   key: string,
   event: string,
   load: (transport: Transport) => Promise<T>,
-  matches?: (payload: E) => boolean
+  matches?: (payload: E) => boolean,
+  applyEvent?: (
+    current: T | undefined,
+    payload: E
+  ) => ResourceEventResolution<T>,
+  secondaryEvents?: readonly string[]
 ): ResourceEntry<T, E> {
   const existing = store.resources.get(key) as ResourceEntry<T, E> | undefined
   if (existing) {
     existing.load = load
     existing.matches = matches
+    existing.applyEvent = applyEvent
+    existing.secondaryEvents = secondaryEvents
     return existing
   }
   const created: ResourceEntry<T, E> = {
@@ -291,6 +308,8 @@ function getOrCreateResourceEntry<T, E>(
     event,
     load,
     matches,
+    applyEvent,
+    secondaryEvents,
     snapshot: EMPTY_SNAPSHOT as ResourceSnapshot<T>,
     listeners: new Set(),
     inFlight: null,
@@ -315,13 +334,33 @@ function subscribeResource<T, E>(
   entry.listeners.add(listener)
 
   let detachEvent: (() => void) | null = null
+  let detachSecondaryEvents: (() => void)[] = []
   let detachReconnect: (() => void) | null = null
 
   if (wasEmpty) {
     const onEvent = (payload: unknown) => {
+      if (entry.applyEvent) {
+        const resolution = entry.applyEvent(entry.snapshot.data, payload as E)
+        if (resolution.action === "ignore") return
+        if (resolution.action === "update") {
+          entry.version += 1
+          entry.snapshot = { data: resolution.data, version: entry.version }
+          entry.hasAttempted = true
+          if (entry.inFlight) {
+            entry.pendingRefresh = true
+          }
+          notifyEntry(entry)
+          return
+        }
+        triggerFetch(store, entry, true)
+        return
+      }
       if (!entry.matches || entry.matches(payload as E)) {
         triggerFetch(store, entry, true)
       }
+    }
+    const onSecondaryEvent = () => {
+      triggerFetch(store, entry, true)
     }
     const onReconnect = () => {
       triggerFetch(store, entry, true)
@@ -341,6 +380,11 @@ function subscribeResource<T, E>(
         triggerFetch(store, entry)
       }
     })
+    if (entry.secondaryEvents?.length) {
+      detachSecondaryEvents = entry.secondaryEvents.map((secondaryEvent) =>
+        attachEventHandler(store, secondaryEvent, onSecondaryEvent)
+      )
+    }
 
     if (!entry.hasAttempted) {
       triggerFetch(store, entry)
@@ -351,10 +395,12 @@ function subscribeResource<T, E>(
   // subscriber to leave tears them down cleanly.
   const entryDetach = entry as ResourceEntry<T, E> & {
     _detachEvent?: (() => void) | null
+    _detachSecondaryEvents?: (() => void)[]
     _detachReconnect?: (() => void) | null
   }
   if (wasEmpty) {
     entryDetach._detachEvent = detachEvent
+    entryDetach._detachSecondaryEvents = detachSecondaryEvents
     entryDetach._detachReconnect = detachReconnect
   }
 
@@ -363,6 +409,10 @@ function subscribeResource<T, E>(
     if (entry.listeners.size === 0) {
       entryDetach._detachEvent?.()
       entryDetach._detachEvent = null
+      for (const detach of entryDetach._detachSecondaryEvents ?? []) {
+        detach()
+      }
+      entryDetach._detachSecondaryEvents = []
       entryDetach._detachReconnect?.()
       entryDetach._detachReconnect = null
       entry.eventHandler = null
@@ -385,21 +435,34 @@ function getEmptySnapshot<T>(): ResourceSnapshot<T> {
   return EMPTY_SNAPSHOT as ResourceSnapshot<T>
 }
 
-function useTransportResource<T, E>(
+export function useTransportResource<T, E>(
   transport: Transport | null,
   generation: number,
   enabled: boolean,
   key: string,
   event: string,
   load: (transport: Transport) => Promise<T>,
-  matches?: (payload: E) => boolean
+  matches?: (payload: E) => boolean,
+  applyEvent?: (
+    current: T | undefined,
+    payload: E
+  ) => ResourceEventResolution<T>,
+  secondaryEvents?: readonly string[]
 ) {
   const activeStore =
     enabled && transport
       ? getOrCreateTransportStore(transport, generation)
       : null
   const entry = activeStore
-    ? getOrCreateResourceEntry(activeStore, key, event, load, matches)
+    ? getOrCreateResourceEntry(
+        activeStore,
+        key,
+        event,
+        load,
+        matches,
+        applyEvent,
+        secondaryEvents
+      )
     : null
 
   const subscribe = useCallback(
@@ -590,6 +653,56 @@ export function usePluginSettingsRevision(pluginId?: string): number {
   }, [activeStore, pluginId])
 
   return useSyncExternalStore(subscribe, getSnapshot, getZeroRevision)
+}
+
+function getEmptyRevisionSignature(): string {
+  return ""
+}
+
+export function usePluginSettingsRevisions(
+  pluginIds: readonly string[],
+  enabled = true
+): string {
+  const hostSnapshot = useHostSnapshot(enabled && pluginIds.length > 0)
+  const activeStore =
+    enabled && pluginIds.length > 0 && hostSnapshot.transport
+      ? getOrCreateTransportStore(
+          hostSnapshot.transport,
+          hostSnapshot.generation
+        )
+      : null
+
+  const normalizedKey = useMemo(() => {
+    if (!enabled || pluginIds.length === 0) return ""
+    return [...new Set(pluginIds)].sort().join("\0")
+  }, [enabled, pluginIds])
+
+  const normalizedIds = useMemo(
+    () => (normalizedKey ? normalizedKey.split("\0") : []),
+    [normalizedKey]
+  )
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!activeStore || normalizedIds.length === 0) return noopSubscribe()
+      const watched = new Set(normalizedIds)
+      return subscribeStoreSettingsChanged(activeStore, (event) => {
+        if (watched.has(event.pluginId)) {
+          onStoreChange()
+        }
+      })
+    },
+    [activeStore, normalizedIds]
+  )
+
+  const getSnapshot = useCallback((): string => {
+    if (!activeStore || normalizedIds.length === 0) return ""
+    return normalizedIds
+      .map((id) => `${id}=${activeStore.settings.byPlugin.get(id) ?? 0}`)
+      .join(",")
+  }, [activeStore, normalizedIds])
+
+  return useSyncExternalStore(subscribe, getSnapshot, getEmptyRevisionSignature)
 }
 
 export function useHostPlugins(enabled = true) {

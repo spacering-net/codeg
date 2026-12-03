@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+#[cfg(feature = "tauri-runtime")]
+use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::app_error::AppCommandError;
+use crate::app_error::{AppCommandError, AppErrorCode};
+use crate::db::{entities::conversation, error::DbError, AppDatabase};
 use crate::host_plugins::source::{self, PluginIndex, Registry};
 use crate::host_plugins::{
     ExpectedPlugin, HostPlugins, InstallPreview, InstalledPlugin, Mutation, PluginSettings,
-    PluginUpdate, SettingsChangedEvent, SettingsRequest, UsageQueryResult, CATALOG_CHANGED,
-    SETTINGS_CHANGED,
+    PluginUpdate, SettingsChangedEvent, SettingsRequest, TimelineItem, TransformRequest,
+    TransformResult, UsageQueryResult, CATALOG_CHANGED, SETTINGS_CHANGED,
 };
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
@@ -17,7 +21,7 @@ pub async fn apply_core(
     emitter: &EventEmitter,
     mutation: Mutation,
 ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
-    let catalog = plugins.apply_async(mutation).await?;
+    let catalog = plugins.apply_with_events(mutation, emitter).await?;
     emit_event(emitter, CATALOG_CHANGED, ());
     Ok(catalog)
 }
@@ -46,7 +50,7 @@ pub async fn update_core(
     emitter: &EventEmitter,
     plugin_id: &str,
 ) -> Result<PluginUpdate, AppCommandError> {
-    let update = plugins.update(plugin_id).await?;
+    let update = plugins.update_with_events(plugin_id, emitter).await?;
     if update.updated {
         emit_event(emitter, CATALOG_CHANGED, ());
     }
@@ -144,14 +148,65 @@ pub async fn host_plugins_confirm_install(
 
 pub async fn call_core(
     plugins: &Arc<HostPlugins>,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
     plugin_id: String,
     method: String,
     input: Value,
     conversation_id: Option<i32>,
 ) -> Result<Value, AppCommandError> {
+    if let Some(id) = conversation_id {
+        require_saved_conversation(db, id).await?;
+    }
     plugins
-        .call(&plugin_id, method, input, conversation_id)
+        .call_with_timeline(&plugin_id, method, input, conversation_id, Some(emitter))
         .await
+}
+
+async fn require_saved_conversation(db: &AppDatabase, id: i32) -> Result<(), AppCommandError> {
+    if id <= 0 {
+        return Err(AppCommandError::invalid_input(
+            "A positive conversation ID is required",
+        ));
+    }
+    let conversation = conversation::Entity::find_by_id(id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .one(&db.conn)
+        .await
+        .map_err(DbError::from)?;
+    conversation
+        .map(|_| ())
+        .ok_or_else(|| AppCommandError::not_found("Conversation not found"))
+}
+
+pub async fn timeline_list_core(
+    plugins: &Arc<HostPlugins>,
+    db: &AppDatabase,
+    conversation_id: i32,
+) -> Result<Vec<TimelineItem>, AppCommandError> {
+    require_saved_conversation(db, conversation_id).await?;
+    let plugins = plugins.clone();
+    tokio::task::spawn_blocking(move || plugins.timeline_list(conversation_id))
+        .await
+        .map_err(|_| {
+            AppCommandError::new(
+                AppErrorCode::TaskExecutionFailed,
+                "Plugin timeline read stopped",
+            )
+        })?
+}
+
+pub async fn timeline_transform_core(
+    plugins: &Arc<HostPlugins>,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    request: TransformRequest,
+) -> Result<TransformResult, AppCommandError> {
+    request.validate()?;
+    if let Some(id) = request.conversation_id {
+        require_saved_conversation(db, id).await?;
+    }
+    plugins.timeline_transform(request, emitter).await
 }
 
 pub async fn client_html_core(
@@ -205,13 +260,64 @@ pub async fn settings_core(
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
 pub async fn host_plugins_call(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
     plugins: tauri::State<'_, Arc<HostPlugins>>,
     plugin_id: String,
     method: String,
     input: Value,
     conversation_id: Option<i32>,
 ) -> Result<Value, AppCommandError> {
-    call_core(&plugins, plugin_id, method, input, conversation_id).await
+    call_core(
+        &plugins,
+        &db,
+        &EventEmitter::from_app(&app),
+        plugin_id,
+        method,
+        input,
+        conversation_id,
+    )
+    .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_timeline_list(
+    db: tauri::State<'_, AppDatabase>,
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    conversation_id: i32,
+) -> Result<Vec<TimelineItem>, AppCommandError> {
+    timeline_list_core(&plugins, &db, conversation_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+fn parse_timeline_transform_body(
+    body: &tauri::ipc::InvokeBody,
+) -> Result<TransformRequest, AppCommandError> {
+    let tauri::ipc::InvokeBody::Json(payload) = body else {
+        return Err(AppCommandError::invalid_input(
+            "Expected a JSON timeline transform request",
+        ));
+    };
+    TransformRequest::deserialize(payload)
+        .map_err(|_| AppCommandError::invalid_input("Invalid timeline transform request"))
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_timeline_transform(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<TransformResult, AppCommandError> {
+    timeline_transform_core(
+        &plugins,
+        &db,
+        &EventEmitter::from_app(&app),
+        parse_timeline_transform_body(request.body())?,
+    )
+    .await
 }
 
 #[cfg(feature = "tauri-runtime")]

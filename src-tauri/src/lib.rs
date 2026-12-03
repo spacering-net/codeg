@@ -2440,6 +2440,8 @@ mod tauri_app {
                 quick_messages_commands::quick_messages_reorder,
                 crate::commands::host_plugins::host_plugins_list,
                 crate::commands::host_plugins::host_plugins_call,
+                crate::commands::host_plugins::host_plugins_timeline_list,
+                crate::commands::host_plugins::host_plugins_timeline_transform,
                 crate::commands::host_plugins::host_plugins_usage_query,
                 crate::commands::host_plugins::host_plugins_client_html,
                 crate::commands::host_plugins::host_plugins_settings,

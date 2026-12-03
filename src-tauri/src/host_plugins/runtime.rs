@@ -1,12 +1,15 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rquickjs::module::WriteOptions;
-use rquickjs::{Context, Ctx, Error, Function, Module, Object, Promise, Runtime, Value};
+use rquickjs::{Context, Ctx, Error, Exception, Function, Module, Object, Promise, Runtime, Value};
 use serde_json::Value as Json;
 
 use super::common::invalid;
 use super::schema::RpcContract;
+use super::timeline;
 use crate::app_error::{AppCommandError, AppErrorCode};
 
 pub(super) const MAX_MODULE_BYTES: usize = 256 * 1024;
@@ -32,6 +35,7 @@ pub struct RuntimeCallSpec {
     pub timeout: Duration,
     pub null_on_undefined: bool,
     pub conversation_id: Option<i32>,
+    pub(super) timeline_enabled: bool,
 }
 
 impl RuntimeCallSpec {
@@ -45,6 +49,7 @@ impl RuntimeCallSpec {
             timeout: Duration::from_millis(500),
             null_on_undefined: lane != ExecutionLane::Rpc,
             conversation_id,
+            timeline_enabled: false,
         }
     }
 }
@@ -92,6 +97,8 @@ impl Bytecode {
             serde_json::to_vec(&settings).map_err(|_| invalid("Invalid plugin settings"))?;
         let deadline = Instant::now() + spec.timeout;
         let (_runtime, context) = isolated(deadline)?;
+        let appends = Rc::new(RefCell::new(Vec::new()));
+        let invalid_append = Rc::new(Cell::new(None));
         let output = context.with(|ctx| -> rquickjs::Result<String> {
             let invocation_context = if api_version >= 2 {
                 let invocation_context = Object::new(ctx.clone())?;
@@ -103,6 +110,44 @@ impl Bytecode {
                     ),
                 )?;
                 let freeze: Function<'_> = ctx.eval("Object.freeze")?;
+                if spec.conversation_id.is_some() && spec.timeline_enabled {
+                    let timeline = Object::new(ctx.clone())?;
+                    let appends = appends.clone();
+                    let invalid_append = invalid_append.clone();
+                    let append = Function::new(ctx.clone(), move |item: Value<'_>| {
+                        let ctx = item.ctx();
+                        let collect = || -> rquickjs::Result<()> {
+                            let serialized = ctx
+                                .json_stringify(&item)?
+                                .ok_or_else(|| {
+                                    Exception::throw_type(ctx, "Expected a JSON timeline item")
+                                })?
+                                .to_string()?;
+                            let mut pending = appends.borrow_mut();
+                            let error = if serialized.len() > timeline::MAX_APPEND_BYTES {
+                                Some("Timeline item data exceeds 64 KiB")
+                            } else if pending.len() >= timeline::MAX_ITEMS {
+                                Some("A plugin call can append up to 64 timeline items")
+                            } else {
+                                None
+                            };
+                            if let Some(error) = error {
+                                invalid_append.set(Some(error));
+                                return Err(Exception::throw_range(ctx, error));
+                            }
+                            pending.push(serialized);
+                            Ok(())
+                        };
+                        let result = collect();
+                        if result.is_err() && invalid_append.get().is_none() {
+                            invalid_append.set(Some("Invalid timeline item"));
+                        }
+                        result
+                    })?;
+                    timeline.set("append", append)?;
+                    invocation_context
+                        .set("timeline", freeze.call::<_, Object<'_>>((timeline,))?)?;
+                }
                 Some(freeze.call::<_, Object<'_>>((invocation_context,))?)
             } else {
                 None
@@ -136,6 +181,9 @@ impl Bytecode {
                 "The plugin exceeded its execution time limit",
             ));
         }
+        if let Some(error) = invalid_append.get() {
+            return Err(invalid(error));
+        }
         let output = output.map_err(|_| failed())?;
         if output.len() > spec.budget.output {
             return Err(invalid("Plugin response exceeds its size limit"));
@@ -147,7 +195,13 @@ impl Bytecode {
         Ok(ExecutionOutput {
             value,
             events: Vec::new(),
-            timeline_appends: Vec::new(),
+            timeline_appends: appends
+                .take()
+                .iter()
+                .map(|item| {
+                    serde_json::from_str(item).map_err(|_| invalid("Invalid timeline item"))
+                })
+                .collect::<Result<_, _>>()?,
         })
     }
 }

@@ -5,6 +5,7 @@ export const CATALOG_CHANGED = "host-plugins://changed"
 export const ACTIVITY_CHANGED = "host-plugins://activity"
 export const PLUGIN_EVENT = "host-plugins://event"
 export const SETTINGS_CHANGED = "host-plugins://settings-changed"
+export const TIMELINE_CHANGED = "host-plugins://timeline"
 
 export const MAX_PLUGIN_SCREENS = 16
 export const MAX_PLUGIN_SIDEBAR_ITEMS = 16
@@ -47,6 +48,12 @@ export const MAX_COMPOSER_PILL_MENU_ITEMS = 16
 export const MAX_INPUT_ACTIVITY_TITLE_BYTES = 256
 export const MAX_INPUT_ACTIVITY_DETAIL_BYTES = 1024
 export const MAX_COMPOSER_ACTION_NOTICE_CHARS = 512
+export const MAX_PLUGIN_TIMELINE_RENDERERS = 16
+export const MAX_PLUGIN_TIMELINE_TRANSFORMERS = 16
+export const MAX_TIMELINE_TRANSFORM_REPLACEMENTS = 4
+export const MAX_TIMELINE_TRANSFORM_TOOL_NAMES = 16
+export const MAX_TIMELINE_TRANSFORM_TOOL_NAME_BYTES = 128
+export const MAX_TIMELINE_TRANSFORM_ITEM_BYTES = 64 * 1024
 
 export const WORKSPACE_ROW_BADGE_TONES = [
   "muted",
@@ -785,6 +792,131 @@ export interface ActivePluginInputActivity {
   detail?: string
 }
 
+export type TimelineSourceType = "tool_call" | "assistant_message"
+
+export type TimelineTransformPhase = "streaming" | "complete"
+
+export type TimelineTransformer = {
+  id: string
+  rendererKind: string
+  rendererVersion: number
+  method: string
+} & (
+  | {
+      itemType: "tool_call"
+      toolNames?: string[]
+      toolNamePrefixes?: string[]
+    }
+  | {
+      itemType: "assistant_message"
+      toolNames?: never
+      toolNamePrefixes?: never
+    }
+)
+
+export interface ResolvedPluginTimelineTransformer {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  itemType: TimelineSourceType
+  toolNames?: string[]
+  toolNamePrefixes?: string[]
+  rendererKind: string
+  rendererVersion: number
+  rendererTitle: string
+  method: string
+}
+
+export interface TimelineSourceItem {
+  id: string
+  toolName?: string
+  status?: string
+  rawInput?: unknown
+  rawOutput?: unknown
+  text?: string
+}
+
+export interface TimelineTransformRequest {
+  pluginId: string
+  transformerId: string
+  itemType: TimelineSourceType
+  phase: TimelineTransformPhase
+  conversationId?: number | null
+  locale?: string
+  item: TimelineSourceItem
+}
+
+export interface TimelineReplacement {
+  id?: string
+  kind: string
+  version: number
+  data: unknown
+}
+
+export type TimelineTransformResult =
+  | { action: "keep" }
+  | { action: "omit" }
+  | { action: "replace"; items: TimelineReplacement[] }
+
+export type PluginTimelineTransformOutcome =
+  | { action: "keep" }
+  | {
+      action: "omit"
+      pluginId: string
+      transformerId: string
+    }
+  | {
+      action: "replace"
+      pluginId: string
+      pluginName: string
+      transformerId: string
+      rendererKind: string
+      rendererVersion: number
+      rendererTitle: string
+      items: TimelineReplacement[]
+    }
+
+export interface PluginTimelineRendererContribution {
+  kind: string
+  version: number
+  title: string
+  titleTranslations?: PluginTextTranslations
+  dataSchema?: boolean | Record<string, unknown>
+}
+
+export interface ResolvedPluginTimelineRenderer {
+  key: string
+  pluginId: string
+  pluginName: string
+  kind: string
+  version: number
+  title: string
+}
+
+export interface PluginTimelineItem {
+  id: string
+  pluginId: string
+  conversationId: number
+  kind: string
+  version: number
+  data: unknown
+  updatedAt: string
+}
+
+export interface PluginTimelineChangedEvent {
+  conversationId: number
+  upserted?: PluginTimelineItem[]
+  removedIds?: string[]
+  fullReload?: boolean
+}
+
+export type PluginTimelineEvent =
+  | PluginTimelineChangedEvent
+  | { conversationId: number; pluginId: string; item: PluginTimelineItem }
+  | { conversationId: null; pluginId: string; item: null }
+  | number
+
 export type PluginRiskLevel = "standard" | "elevated" | "native"
 
 export interface LifecycleHookSummary {
@@ -887,6 +1019,8 @@ export interface PluginManifest {
     composerPills?: ComposerPillContribution[]
     sessionActions?: SessionActionContribution[]
     inputActivities?: InputActivityContribution[]
+    timelineRenderers?: PluginTimelineRendererContribution[]
+    timelineTransformers?: TimelineTransformer[]
   }
 }
 

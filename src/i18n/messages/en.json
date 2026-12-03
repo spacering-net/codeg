@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "Open a workspace folder to use this plugin panel.",
     "composerPills": "Plugin composer actions",
     "sessionActions": "Plugin session actions",
-    "moreComposerPills": "More plugin composer actions"
+    "moreComposerPills": "More plugin composer actions",
+    "timelineItems": "Plugin timeline items",
+    "timelineRendererUnavailable": "This timeline item cannot be displayed because its plugin renderer is unavailable."
   },
   "AppearanceSettings": {
     "sectionTitle": "Theme Appearance",

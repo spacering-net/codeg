@@ -22,6 +22,7 @@ use super::settings::{PluginSettings, StoredSettings};
 use super::source;
 use super::storage::{Access, Catalog, CatalogStorage, PluginRecord, Snapshot};
 use super::text::valid_locale;
+use super::timeline::{self, TimelineItem};
 use super::usage::UsageQueryResult;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, EventEnvelope};
@@ -201,6 +202,7 @@ impl PluginState {
 
 pub struct HostPlugins {
     storage: CatalogStorage,
+    timeline: timeline::Store,
     state: Mutex<PluginState>,
     hooks: RwLock<Arc<HookRegistry>>,
     critical_slots: Arc<Semaphore>,
@@ -212,6 +214,7 @@ impl HostPlugins {
     pub fn new(data_dir: &Path) -> Self {
         let host = Self {
             storage: CatalogStorage::new(data_dir),
+            timeline: timeline::Store::new(data_dir),
             state: Mutex::new(PluginState::default()),
             hooks: RwLock::new(Arc::new(HookRegistry::default())),
             critical_slots: Arc::new(Semaphore::new(4)),
@@ -221,6 +224,7 @@ impl HostPlugins {
         if let Err(error) = host.with_state(Access::Read, |_| Ok(())) {
             tracing::warn!(%error, "Could not load the host plugin catalog");
         }
+        host.timeline.clean_on_startup(|| host.timeline_live_keys());
         host
     }
 
@@ -316,6 +320,23 @@ impl HostPlugins {
         self: &Arc<Self>,
         mutation: Mutation,
     ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+        self.apply_with_optional_events(mutation, None).await
+    }
+
+    pub async fn apply_with_events(
+        self: &Arc<Self>,
+        mutation: Mutation,
+        emitter: &EventEmitter,
+    ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+        self.apply_with_optional_events(mutation, Some(emitter.clone()))
+            .await
+    }
+
+    async fn apply_with_optional_events(
+        self: &Arc<Self>,
+        mutation: Mutation,
+        emitter: Option<EventEmitter>,
+    ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
         let host = self.clone();
         if let Mutation::SetEnabled { id, enabled: true } = mutation {
             let requested = id.clone();
@@ -344,13 +365,37 @@ impl HostPlugins {
             let host = self.clone();
             return blocking(move || host.enable_commit(&id, plan, migrated)).await;
         }
-        blocking(move || host.apply(mutation)).await
+        blocking(move || host.apply_sync(mutation, emitter.as_ref())).await
     }
 
+    #[cfg(test)]
     pub(super) fn apply(
         &self,
         mutation: Mutation,
     ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+        self.apply_sync(mutation, None)
+    }
+
+    fn apply_sync(
+        &self,
+        mutation: Mutation,
+        emitter: Option<&EventEmitter>,
+    ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+        if matches!(
+            mutation,
+            Mutation::Remove { .. } | Mutation::SetEnabled { enabled: false, .. }
+        ) {
+            self.timeline.with_cleanup(
+                || self.timeline_live_keys(),
+                emitter,
+                || self.apply_catalog(mutation),
+            )
+        } else {
+            self.apply_catalog(mutation)
+        }
+    }
+
+    fn apply_catalog(&self, mutation: Mutation) -> Result<Vec<InstalledPlugin>, AppCommandError> {
         self.with_state(Access::Write, |state| {
             let mut next = state.snapshot.catalog.clone();
             let discard = match mutation {
@@ -383,6 +428,7 @@ impl HostPlugins {
                     }
                     plugin.enabled = enabled;
                     plugin.activation = Arc::new(());
+                    plugin.timeline_key = timeline_key(enabled, &plugin.assets);
                     (!enabled).then_some(id)
                 }
                 Mutation::Remove { id } => {
@@ -456,6 +502,7 @@ impl HostPlugins {
             }
             plugin.enabled = true;
             plugin.activation = Arc::new(());
+            plugin.timeline_key = timeline_key(true, &plugin.assets);
             self.commit(state, next)?;
             Ok(state.list())
         })
@@ -523,6 +570,22 @@ impl HostPlugins {
     }
 
     pub async fn update(&self, id: &str) -> Result<PluginUpdate, AppCommandError> {
+        self.update_with_optional_events(id, None).await
+    }
+
+    pub async fn update_with_events(
+        &self,
+        id: &str,
+        emitter: &EventEmitter,
+    ) -> Result<PluginUpdate, AppCommandError> {
+        self.update_with_optional_events(id, Some(emitter)).await
+    }
+
+    async fn update_with_optional_events(
+        &self,
+        id: &str,
+        emitter: Option<&EventEmitter>,
+    ) -> Result<PluginUpdate, AppCommandError> {
         let (definition, source) = self.with_state(Access::Read, |state| {
             let plugin = state
                 .snapshot
@@ -536,7 +599,11 @@ impl HostPlugins {
             Ok((plugin.definition.clone(), source))
         })?;
         let (bundle, source) = source.refresh().await?;
-        self.replace(id, &definition, bundle, source)
+        self.timeline.with_cleanup(
+            || self.timeline_live_keys(),
+            emitter,
+            || self.replace(id, &definition, bundle, source),
+        )
     }
 
     fn replace(
@@ -586,6 +653,11 @@ impl HostPlugins {
                 enabled,
                 source: Some(source),
                 bundle_id: current.bundle_id.filter(|_| same_files),
+                timeline_key: if enabled && !assets.timeline_renderers.is_empty() {
+                    current.timeline_key.or_else(|| timeline_key(enabled, &assets))
+                } else {
+                    None
+                },
                 inline_settings: current.inline_settings.clone(),
                 assets,
                 definition: Arc::new(()),
@@ -606,23 +678,131 @@ impl HostPlugins {
         input: Value,
         conversation_id: Option<i32>,
     ) -> Result<Value, AppCommandError> {
-        let host = self.clone();
-        let id = id.to_owned();
-        let invocation = blocking(move || {
-            host.with_state(Access::Read, |state| {
-                let plugin = enabled_plugin(&state.snapshot.catalog, &id)?;
+        self.call_with_timeline(id, method, input, conversation_id, None)
+            .await
+    }
+
+    pub(crate) async fn call_with_timeline(
+        self: &Arc<Self>,
+        id: &str,
+        method: String,
+        input: Value,
+        conversation_id: Option<i32>,
+        emitter: Option<&EventEmitter>,
+    ) -> Result<Value, AppCommandError> {
+        let invocation = self
+            .select_plugin(id.to_owned(), |plugin| {
                 Invocation::public_method(plugin, method)
             })
-        })
-        .await?;
+            .await?;
         let output = self
             .invoke(
-                invocation,
+                invocation.clone(),
                 input,
                 RuntimeCallSpec::new(ExecutionLane::Rpc, conversation_id),
             )
             .await?;
+        self.save_timeline_appends(
+            invocation,
+            conversation_id,
+            output.timeline_appends,
+            emitter,
+        )
+        .await?;
         Ok(output.value)
+    }
+
+    pub(super) async fn select_plugin<T: Send + 'static>(
+        self: &Arc<Self>,
+        id: String,
+        select: impl FnOnce(&PluginRecord) -> Result<T, AppCommandError> + Send + 'static,
+    ) -> Result<T, AppCommandError> {
+        let host = self.clone();
+        blocking(move || {
+            host.with_state(Access::Read, |state| {
+                select(enabled_plugin(&state.snapshot.catalog, &id)?)
+            })
+        })
+        .await
+    }
+
+    fn timeline_live_keys(&self) -> Result<timeline::LiveKeys, AppCommandError> {
+        self.with_state(Access::Read, |state| {
+            Ok(state
+                .snapshot
+                .catalog
+                .iter()
+                .filter_map(|(id, plugin)| {
+                    plugin
+                        .timeline_key
+                        .filter(|_| plugin.enabled)
+                        .map(|key| (id.clone(), key))
+                })
+                .collect())
+        })
+    }
+
+    pub fn timeline_list(
+        &self,
+        conversation_id: i32,
+    ) -> Result<Vec<TimelineItem>, AppCommandError> {
+        self.timeline
+            .sync_all(conversation_id, || self.timeline_live_keys())
+    }
+
+    pub(super) async fn save_timeline_appends(
+        self: &Arc<Self>,
+        invocation: Invocation,
+        conversation_id: Option<i32>,
+        appends: Vec<Value>,
+        emitter: Option<&EventEmitter>,
+    ) -> Result<(), AppCommandError> {
+        if appends.is_empty() {
+            return Ok(());
+        }
+        let conversation_id = conversation_id
+            .filter(|id| *id > 0)
+            .ok_or_else(|| invalid("A saved conversation is required to append timeline items"))?;
+        let host = self.clone();
+        let emitter = emitter.cloned();
+        blocking(move || {
+            let (key, assets) = host.with_state(Access::Read, |state| {
+                let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
+                Ok((
+                    plugin.timeline_key.ok_or_else(plugin_not_found)?,
+                    plugin.assets.clone(),
+                ))
+            })?;
+            let entries = appends
+                .into_iter()
+                .map(|value| {
+                    if !value.is_object() {
+                        return Err(invalid("Expected a JSON timeline item object"));
+                    }
+                    let append: timeline::Append = serde_json::from_value(value)
+                        .map_err(|_| invalid("Invalid timeline item"))?;
+                    append.validate(&assets.timeline_renderers)?;
+                    Ok(append)
+                })
+                .collect::<Result<_, AppCommandError>>()?;
+            host.timeline.upsert(
+                key,
+                &invocation.id,
+                conversation_id,
+                entries,
+                emitter.as_ref(),
+                || {
+                    host.with_state(Access::Read, |state| {
+                        let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
+                        if plugin.timeline_key != Some(key) {
+                            return Err(plugin_not_found());
+                        }
+                        Ok(())
+                    })
+                },
+            )
+        })
+        .await
     }
 
     pub(crate) async fn usage_query(
@@ -697,7 +877,7 @@ impl HostPlugins {
         self: &Arc<Self>,
         invocation: Invocation,
         input: Value,
-        spec: RuntimeCallSpec,
+        mut spec: RuntimeCallSpec,
         permit: Arc<OwnedSemaphorePermit>,
     ) -> Result<ExecutionOutput, AppCommandError> {
         let host = self.clone();
@@ -705,6 +885,7 @@ impl HostPlugins {
             let _permit = permit;
             let settings = host.with_state(Access::Read, |state| {
                 let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
+                spec.timeline_enabled = !plugin.assets.timeline_renderers.is_empty();
                 if invocation.include_settings && plugin.manifest.settings.is_some() {
                     host.enabled_settings(plugin).map(Some)
                 } else {
@@ -1022,6 +1203,7 @@ fn insert_plugin(
             enabled: false,
             source,
             bundle_id: None,
+            timeline_key: None,
             inline_settings: None,
             assets,
             definition: Arc::new(()),
@@ -1031,7 +1213,11 @@ fn insert_plugin(
     Ok(())
 }
 
-fn plugin_not_found() -> AppCommandError {
+fn timeline_key(enabled: bool, assets: &super::bundle::BundleAssets) -> Option<Uuid> {
+    (enabled && !assets.timeline_renderers.is_empty()).then(Uuid::new_v4)
+}
+
+pub(super) fn plugin_not_found() -> AppCommandError {
     AppCommandError::new(AppErrorCode::NotFound, "Host plugin is not available")
 }
 

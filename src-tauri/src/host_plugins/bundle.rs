@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::common::invalid;
 use super::manifest::{Manifest, RpcContracts};
 use super::runtime::{Bytecode, MAX_MODULE_BYTES};
+use super::timeline;
 use crate::app_error::AppCommandError;
 
 pub(super) const MAX_CLIENT_HTML_BYTES: usize = 256 * 1024;
@@ -13,6 +14,7 @@ pub(super) struct BundleAssets {
     pub client_html: Option<Arc<str>>,
     pub bytecode: Option<Bytecode>,
     pub rpc: RpcContracts,
+    pub timeline_renderers: timeline::Renderers,
 }
 
 impl BundleAssets {
@@ -42,6 +44,7 @@ impl BundleAssets {
             client_html,
             bytecode,
             rpc: manifest.compile_rpc()?,
+            timeline_renderers: manifest.compile_timeline_renderers().map_err(invalid)?,
         })
     }
 

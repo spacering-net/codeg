@@ -27,27 +27,37 @@ import { cn } from "@/lib/utils"
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect
 
-export type SurfaceContext = { id: string } & (
-  | { type: "workspacePanel"; folderId: number }
-  | { type: "settingsPanel" }
-  | { type: "pluginDetail" }
-  | { type: "activationPanel" }
-  | { type: "screen" }
-  | { type: "sidebarView" }
+export type SurfaceContext =
+  | ({ id: string } & (
+      | { type: "workspacePanel"; folderId: number }
+      | { type: "settingsPanel" }
+      | { type: "pluginDetail" }
+      | { type: "activationPanel" }
+      | { type: "screen" }
+      | { type: "sidebarView" }
+      | {
+          type: "filePanel"
+          /** Bare file name exposed to the plugin iframe (never a directory or absolute path). */
+          fileName: string
+          /** Internal host-only scope identity (e.g. tab id) used to restart the
+           *  iframe when switching between different files with the same name.
+           *  Never sent to the iframe. */
+          fileScopeKey: string
+        }
+      | ({
+          type: "clientSurface"
+          slot: PluginClientSurfaceSlot
+        } & HostPluginSessionContext)
+    ))
   | {
-      type: "filePanel"
-      /** Bare file name exposed to the plugin iframe (never a directory or absolute path). */
-      fileName: string
-      /** Internal host-only scope identity (e.g. tab id) used to restart the
-       *  iframe when switching between different files with the same name.
-       *  Never sent to the iframe. */
-      fileScopeKey: string
+      type: "timelineItem"
+      kind: string
+      version: number
+      itemId: string
+      conversationId: number | null
+      data?: unknown
+      updatedAt?: string
     }
-  | ({
-      type: "clientSurface"
-      slot: PluginClientSurfaceSlot
-    } & HostPluginSessionContext)
-)
 
 export type PluginComposerInsertHandler = (
   text: string
@@ -74,6 +84,8 @@ export interface HostPluginSurfaceProps {
   autoResize?: boolean
   minHeight?: number
   maxHeight?: number
+  /** Optional callback invoked with the clamped height (px) on plugin resize. */
+  onHeightChange?: (height: number) => void
   className?: string
   /** Controlled plain-text insertion handler; honored ONLY for `composer` clientSurfaces. */
   onComposerInsertText?: PluginComposerInsertHandler
@@ -350,6 +362,7 @@ export function HostPluginSurface({
   autoResize = true,
   minHeight = DEFAULT_PLUGIN_MIN_HEIGHT,
   maxHeight = DEFAULT_PLUGIN_MAX_HEIGHT,
+  onHeightChange,
   className,
   onComposerInsertText,
   onFileReadText,
@@ -386,6 +399,7 @@ export function HostPluginSurface({
       autoResize={autoResize}
       minHeight={minHeight}
       maxHeight={maxHeight}
+      onHeightChange={onHeightChange}
       host={transport}
       hostGeneration={hostGeneration}
       className={className}
@@ -394,6 +408,15 @@ export function HostPluginSurface({
       onFileWriteText={onFileWriteText}
     />
   )
+}
+
+function safeSerializeContextData(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return undefined
+  }
 }
 
 function PluginFrame({
@@ -405,6 +428,7 @@ function PluginFrame({
   autoResize,
   minHeight,
   maxHeight,
+  onHeightChange,
   locale,
   html,
   host,
@@ -422,6 +446,7 @@ function PluginFrame({
   autoResize: boolean
   minHeight: number
   maxHeight: number
+  onHeightChange?: (height: number) => void
   locale: string
   html: string
   host: Transport
@@ -431,36 +456,64 @@ function PluginFrame({
   onFileReadText?: PluginFileReadTextHandler
   onFileWriteText?: PluginFileWriteTextHandler
 }) {
+  const effectiveContextData =
+    contextData !== undefined
+      ? contextData
+      : context.type === "timelineItem"
+        ? context.data
+        : undefined
+  const effectiveUpdatedAt =
+    updatedAt ??
+    (context.type === "timelineItem" ? context.updatedAt : undefined)
+  const effectiveDataJson = safeSerializeContextData(effectiveContextData)
+
   const frame = useRef<HTMLIFrameElement>(null)
   const portRef = useRef<MessagePort | null>(null)
   const connectedRef = useRef(false)
-  const latestUpdateRef = useRef<{ data: unknown; updatedAt?: string }>({
-    data: contextData,
-    updatedAt,
+  const latestUpdateRef = useRef<{
+    data: unknown
+    dataJson?: string
+    updatedAt?: string
+  }>({
+    data: effectiveContextData,
+    dataJson: effectiveDataJson,
+    updatedAt: effectiveUpdatedAt,
   })
-  const lastSentUpdateRef = useRef<{ data: unknown; updatedAt?: string }>({
-    data: contextData,
-    updatedAt,
+  const lastSentUpdateRef = useRef<{
+    data: unknown
+    dataJson?: string
+    updatedAt?: string
+  }>({
+    data: effectiveContextData,
+    dataJson: effectiveDataJson,
+    updatedAt: effectiveUpdatedAt,
   })
   const resizeConfigRef = useRef({ autoResize, minHeight, maxHeight })
+  const onHeightChangeRef = useRef(onHeightChange)
   const [frameHeight, setFrameHeight] = useState<{
     handshake: string
     height: number
   } | null>(null)
 
-  const { type, id } = context
+  const type = context.type
+  const id = context.type === "timelineItem" ? undefined : context.id
   const slot = context.type === "clientSurface" ? context.slot : undefined
   const folderId =
     context.type === "workspacePanel" || context.type === "clientSurface"
       ? context.folderId
       : undefined
   const conversationId =
-    context.type === "clientSurface" ? context.conversationId : undefined
+    context.type === "clientSurface" || context.type === "timelineItem"
+      ? context.conversationId
+      : undefined
   const sessionKey =
     context.type === "clientSurface" ? context.sessionKey : undefined
   const fileName = context.type === "filePanel" ? context.fileName : undefined
   const fileScopeKey =
     context.type === "filePanel" ? context.fileScopeKey : undefined
+  const kind = context.type === "timelineItem" ? context.kind : undefined
+  const version = context.type === "timelineItem" ? context.version : undefined
+  const itemId = context.type === "timelineItem" ? context.itemId : undefined
 
   const allowComposerInsert =
     type === "clientSurface" &&
@@ -475,7 +528,8 @@ function PluginFrame({
     composerInsertRef.current = onComposerInsertText
     fileReadTextRef.current = onFileReadText
     fileWriteTextRef.current = onFileWriteText
-  }, [onComposerInsertText, onFileReadText, onFileWriteText])
+    onHeightChangeRef.current = onHeightChange
+  }, [onComposerInsertText, onFileReadText, onFileWriteText, onHeightChange])
 
   const { handshake, doc } = useMemo(() => {
     const nextHandshake = Array.from(
@@ -490,8 +544,9 @@ function PluginFrame({
         fileWriteText: allowFileWriteText,
       }),
     }
-    // `contextData` and `updatedAt` are deliberately excluded so incremental
-    // data updates flow over the live MessagePort instead of remounting.
+    // `contextData`, `context.data`, and `updatedAt` are deliberately excluded
+    // so incremental data updates flow over the live MessagePort instead of
+    // remounting the iframe.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     html,
@@ -503,6 +558,9 @@ function PluginFrame({
     sessionKey,
     fileName,
     fileScopeKey,
+    kind,
+    version,
+    itemId,
     allowComposerInsert,
     allowFileReadText,
     allowFileWriteText,
@@ -518,21 +576,33 @@ function PluginFrame({
   }, [autoResize, minHeight, maxHeight])
 
   useEffect(() => {
-    latestUpdateRef.current = { data: contextData, updatedAt }
+    latestUpdateRef.current = {
+      data: effectiveContextData,
+      dataJson: effectiveDataJson,
+      updatedAt: effectiveUpdatedAt,
+    }
     if (!connectedRef.current || !portRef.current) return
+    const sameData =
+      lastSentUpdateRef.current.data === effectiveContextData ||
+      (effectiveDataJson !== undefined &&
+        lastSentUpdateRef.current.dataJson === effectiveDataJson)
     if (
-      lastSentUpdateRef.current.data === contextData &&
-      lastSentUpdateRef.current.updatedAt === updatedAt
+      sameData &&
+      lastSentUpdateRef.current.updatedAt === effectiveUpdatedAt
     ) {
       return
     }
-    lastSentUpdateRef.current = { data: contextData, updatedAt }
+    lastSentUpdateRef.current = {
+      data: effectiveContextData,
+      dataJson: effectiveDataJson,
+      updatedAt: effectiveUpdatedAt,
+    }
     portRef.current.postMessage({
       type: "context-update",
-      data: contextData,
-      updatedAt,
+      data: effectiveContextData,
+      updatedAt: effectiveUpdatedAt,
     })
-  }, [contextData, updatedAt])
+  }, [effectiveContextData, effectiveDataJson, effectiveUpdatedAt])
 
   useEffect(() => {
     let channel: MessageChannel | undefined
@@ -564,41 +634,63 @@ function PluginFrame({
           connectedRef.current = true
           portRef.current = port1
 
-          const baseContext =
-            type === "clientSurface"
-              ? {
-                  type,
-                  slot,
-                  id,
-                  folderId: folderId ?? null,
-                  conversationId: conversationId ?? null,
-                  sessionKey,
-                  locale,
-                }
-              : type === "filePanel"
-                ? {
-                    type,
-                    id,
-                    fileName,
-                    locale,
-                  }
-                : { type, id, folderId, locale }
-          const { data: initialData, updatedAt: initialUpdatedAt } =
-            latestUpdateRef.current
+          const {
+            data: initialData,
+            dataJson: initialDataJson,
+            updatedAt: initialUpdatedAt,
+          } = latestUpdateRef.current
           lastSentUpdateRef.current = {
             data: initialData,
+            dataJson: initialDataJson,
             updatedAt: initialUpdatedAt,
           }
           const initialContext =
-            initialData !== undefined || initialUpdatedAt !== undefined
+            type === "timelineItem"
               ? {
-                  ...baseContext,
-                  ...(initialData !== undefined ? { data: initialData } : {}),
+                  type: "timelineItem" as const,
+                  kind,
+                  version,
+                  itemId,
+                  conversationId: conversationId ?? null,
+                  data: initialData !== undefined ? initialData : null,
                   ...(initialUpdatedAt !== undefined
                     ? { updatedAt: initialUpdatedAt }
                     : {}),
+                  locale,
                 }
-              : baseContext
+              : (() => {
+                  const baseContext =
+                    type === "clientSurface"
+                      ? {
+                          type,
+                          slot,
+                          id,
+                          folderId: folderId ?? null,
+                          conversationId: conversationId ?? null,
+                          sessionKey,
+                          locale,
+                        }
+                      : type === "filePanel"
+                        ? {
+                            type,
+                            id,
+                            fileName,
+                            locale,
+                          }
+                        : { type, id, folderId, locale }
+                  return initialData !== undefined ||
+                    initialUpdatedAt !== undefined
+                    ? {
+                        ...baseContext,
+                        ...(initialData !== undefined
+                          ? { data: initialData }
+                          : {}),
+                        ...(initialUpdatedAt !== undefined
+                          ? { updatedAt: initialUpdatedAt }
+                          : {}),
+                      }
+                    : baseContext
+                })()
 
           port1.postMessage({
             type: "context",
@@ -617,6 +709,13 @@ function PluginFrame({
                   } else if (pluginEvent.folderId != null) {
                     return
                   }
+                  if (
+                    pluginEvent.conversationId != null &&
+                    pluginEvent.conversationId !== conversationId
+                  ) {
+                    return
+                  }
+                } else if (type === "timelineItem") {
                   if (
                     pluginEvent.conversationId != null &&
                     pluginEvent.conversationId !== conversationId
@@ -649,6 +748,7 @@ function PluginFrame({
               Math.max(cfg.minHeight, Math.round(data.height))
             )
             setFrameHeight({ handshake, height: clamped })
+            onHeightChangeRef.current?.(clamped)
           }
           return
         }
@@ -803,6 +903,9 @@ function PluginFrame({
     sessionKey,
     fileName,
     fileScopeKey,
+    kind,
+    version,
+    itemId,
     allowComposerInsert,
     allowFileReadText,
     allowFileWriteText,

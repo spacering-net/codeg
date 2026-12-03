@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "請先開啟一個工作區資料夾以使用此外掛面板。",
     "composerPills": "外掛輸入框操作",
     "sessionActions": "外掛會話操作",
-    "moreComposerPills": "更多外掛輸入操作"
+    "moreComposerPills": "更多外掛輸入操作",
+    "timelineItems": "外掛時間軸項目",
+    "timelineRendererUnavailable": "此時間軸項目對應的外掛渲染器無法使用，因此無法顯示。"
   },
   "AppearanceSettings": {
     "sectionTitle": "主題外觀",

@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "Abre una carpeta de espacio de trabajo para usar este panel del complemento.",
     "composerPills": "Acciones de complemento en el editor",
     "sessionActions": "Acciones de sesión del complemento",
-    "moreComposerPills": "Más acciones de complementos del editor"
+    "moreComposerPills": "Más acciones de complementos del editor",
+    "timelineItems": "Elementos de la línea de tiempo de complementos",
+    "timelineRendererUnavailable": "Este elemento de la línea de tiempo no se puede mostrar porque el renderizador del complemento no está disponible."
   },
   "AppearanceSettings": {
     "sectionTitle": "Apariencia del tema",

@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "افتح مجلد مساحة عمل لاستخدام لوحة الإضافة هذه.",
     "composerPills": "إجراءات الإضافة في المحرر",
     "sessionActions": "إجراءات الجلسة للإضافة",
-    "moreComposerPills": "المزيد من إجراءات الإضافات في المحرر"
+    "moreComposerPills": "المزيد من إجراءات الإضافات في المحرر",
+    "timelineItems": "عناصر الخط الزمني للإضافات",
+    "timelineRendererUnavailable": "يتعذر عرض عنصر الخط الزمني هذا لأن عارض الإضافة غير متاح."
   },
   "AppearanceSettings": {
     "sectionTitle": "مظهر السمة",

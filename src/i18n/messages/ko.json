@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "이 플러그인 패널을 사용하려면 작업 공간 폴더를 여세요.",
     "composerPills": "플러그인 입력 작업",
     "sessionActions": "플러그인 세션 작업",
-    "moreComposerPills": "더 많은 플러그인 입력 액션"
+    "moreComposerPills": "더 많은 플러그인 입력 액션",
+    "timelineItems": "플러그인 타임라인 항목",
+    "timelineRendererUnavailable": "이 타임라인 항목의 플러그인 렌더러를 사용할 수 없어 표시할 수 없습니다."
   },
   "AppearanceSettings": {
     "sectionTitle": "테마 모양",

@@ -9,7 +9,8 @@ use crate::app_state::AppState;
 use crate::host_plugins::source::Registry;
 use crate::host_plugins::{
     ExpectedPlugin, InstallPreview, InstalledPlugin, Mutation, PluginSettings, PluginUpdate,
-    SettingsRequest, TurnActivity, UsageQueryResult,
+    SettingsRequest, TimelineItem, TransformRequest, TransformResult, TurnActivity,
+    UsageQueryResult,
 };
 
 #[derive(Deserialize)]
@@ -156,10 +157,45 @@ pub async fn call(
 ) -> Result<Json<serde_json::Value>, AppCommandError> {
     crate::commands::host_plugins::call_core(
         &state.host_plugins,
+        &state.db,
+        &state.emitter,
         params.plugin_id,
         params.method,
         params.input,
         params.conversation_id,
+    )
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineListParams {
+    conversation_id: i32,
+}
+
+pub async fn timeline_list(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<TimelineListParams>,
+) -> Result<Json<Vec<TimelineItem>>, AppCommandError> {
+    crate::commands::host_plugins::timeline_list_core(
+        &state.host_plugins,
+        &state.db,
+        params.conversation_id,
+    )
+    .await
+    .map(Json)
+}
+
+pub async fn timeline_transform(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(request): Json<TransformRequest>,
+) -> Result<Json<TransformResult>, AppCommandError> {
+    crate::commands::host_plugins::timeline_transform_core(
+        &state.host_plugins,
+        &state.db,
+        &state.emitter,
+        request,
     )
     .await
     .map(Json)

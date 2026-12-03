@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "Öffne einen Arbeitsbereichsordner, um dieses Plugin-Panel zu verwenden.",
     "composerPills": "Plugin-Eingabeaktionen",
     "sessionActions": "Plugin-Sitzungsaktionen",
-    "moreComposerPills": "Weitere Plugin-Aktionen im Editor"
+    "moreComposerPills": "Weitere Plugin-Aktionen im Editor",
+    "timelineItems": "Plugin-Zeitleisteneinträge",
+    "timelineRendererUnavailable": "Dieser Zeitleisteneintrag kann nicht angezeigt werden, da der zugehörige Plugin-Renderer nicht verfügbar ist."
   },
   "AppearanceSettings": {
     "sectionTitle": "Design-Erscheinungsbild",

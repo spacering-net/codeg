@@ -11,26 +11,39 @@ type Surface = {
   readonly locale: string
 }
 
-export type ClientContext = Surface &
-  (
-    | { readonly type: "workspacePanel"; readonly folderId: number }
-    | {
-        readonly type:
-          | "settingsPanel"
-          | "pluginDetail"
-          | "activationPanel"
-          | "screen"
-          | "sidebarView"
-      }
-    | { readonly type: "filePanel"; readonly fileName: string }
-    | {
-        readonly type: "clientSurface"
-        readonly slot: "sessionHeader" | "composer"
-        readonly folderId: number | null
-        readonly conversationId: number | null
-        readonly sessionKey: string
-      }
-  )
+export interface TimelineItemContext {
+  readonly type: "timelineItem"
+  readonly kind: string
+  readonly version: number
+  readonly itemId: string
+  readonly conversationId: number | null
+  readonly data: Json
+  readonly updatedAt?: string
+  readonly locale: string
+}
+
+export type ClientContext =
+  | TimelineItemContext
+  | (Surface &
+      (
+        | { readonly type: "workspacePanel"; readonly folderId: number }
+        | {
+            readonly type:
+              | "settingsPanel"
+              | "pluginDetail"
+              | "activationPanel"
+              | "screen"
+              | "sidebarView"
+          }
+        | { readonly type: "filePanel"; readonly fileName: string }
+        | {
+            readonly type: "clientSurface"
+            readonly slot: "sessionHeader" | "composer"
+            readonly folderId: number | null
+            readonly conversationId: number | null
+            readonly sessionKey: string
+          }
+      ))
 
 export interface PluginSettingsSnapshot {
   readonly version: number

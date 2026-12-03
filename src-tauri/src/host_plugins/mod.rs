@@ -14,6 +14,8 @@ pub mod source;
 mod storage;
 mod text;
 mod theme;
+mod timeline;
+mod timeline_transform;
 mod usage;
 
 pub use catalog::{
@@ -28,4 +30,6 @@ pub use manifest::{
 };
 pub use runtime::{ByteBudget, ExecutionLane, ExecutionOutput, RuntimeCallSpec};
 pub use settings::PluginSettings;
+pub use timeline::{TimelineChangedEvent, TimelineItem, TIMELINE_CHANGED};
+pub use timeline_transform::{TransformRequest, TransformResult};
 pub use usage::UsageQueryResult;

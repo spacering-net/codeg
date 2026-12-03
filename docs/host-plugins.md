@@ -477,6 +477,118 @@ the surface, hiding the session or changing the session, workspace, or connected
 host revokes its access. It works for a conversation's composer and the
 composer within its canvas card.
 
+## Plugin timeline items
+
+Declare `contributes.timelineRenderers` with up to 16 entries. Each entry
+has a `kind` of 1 to 32 lowercase ASCII letters, digits, or hyphens, starting
+with a letter. Provide a positive `version`, a `title`, and optional
+`titleTranslations`. The `(kind, version)` pair must be unique within the
+plugin. The optional `dataSchema` uses the same JSON Schema rules as server
+RPC contracts. Every renderer uses the plugin's reviewed `client.entry`.
+
+Call a declared plugin method with a saved `conversationId` — or run a
+conversation lifecycle hook — to receive the frozen fourth argument
+`ctx` (`handle(method, input, settings, ctx)`). When a saved conversation is
+bound, `ctx.timeline.append({ id, kind, version, data })` queues a timeline
+item for that conversation. Methods called without a conversation omit
+`ctx.timeline`.
+
+An appended item must match a renderer declared by the calling plugin. It
+uses an `id` of up to 64 lowercase ASCII letters, digits, hyphens, or dots,
+starting with a letter. `data` may be any JSON value up to 64 KiB when
+serialized as UTF-8. Codeg rejects oversized data and enforces the matching
+renderer schema when present. The host assigns `pluginId`, `conversationId`,
+and `updatedAt`. A plugin can keep up to 64 items per conversation and submit
+up to 64 appends in one call. An existing `(conversationId, pluginId, id)`
+is replaced. Codeg commits the appends atomically after a successful method
+return and RPC output validation.
+
+`host_plugins_timeline_list` takes `{ conversationId }` and returns items
+from enabled plugins on that host, ordered by `updatedAt`, `pluginId`, and
+`id`. The `host-plugins://timeline` event carries incremental updates
+`{ conversationId, upserted?, removedIds?, fullReload? }` so clients merge
+changes locally without refetching the full list unless `fullReload: true`
+is set. Disabling a plugin hides its rows. Removing a plugin deletes its
+stored rows.
+
+The reviewed client receives `{ type: "timelineItem", kind, version, itemId,
+conversationId, data, updatedAt?, locale }` from `window.codeg.ready` when
+Codeg renders an item owned by that plugin, and receives subsequent data
+updates over `window.codeg.onContextUpdate` without remounting the iframe.
+Use a new renderer version when changing the shape of its stored data. See
+the [timeline author types](host-plugin-timeline.d.ts) for the manifest and
+method contracts.
+
+Install and enable the [Timeline Review example](../examples/plugins/timeline-review)
+on the connected host. Call `record-review` on `codeg.timeline-review` with a
+saved `conversationId` and input such as
+`{ "summary": "The review is ready.", "status": "passed" }`. The example
+calls `ctx.timeline.append(...)` to upsert a `review-result` timeline item for
+that conversation.
+
+### Transform native timeline items
+
+Declare `contributes.timelineTransformers` with up to 16 entries and unique
+slug IDs. An API version 2 plugin needs both `server.entry` and `client.entry`.
+Each entry has an `id`, an `itemType` of `tool_call` or `assistant_message`,
+a `method` declared in the same plugin's `server.methods`, and
+`rendererKind` and `rendererVersion` matching a renderer in that plugin.
+A `tool_call` transformer can specify `toolNames` (exact matches) and/or
+`toolNamePrefixes` (prefix matches), each selecting 1–16 distinct entries that
+are nonblank, control-free, and at most 128 UTF-8 bytes. Matching is
+case-sensitive. Leave both filters out to consider all tools.
+
+Invoke `host_plugins_timeline_transform` through the current host transport
+using the same flat request body on desktop and at
+`POST /api/host_plugins_timeline_transform`.
+
+```ts
+{
+  pluginId, transformerId, itemType, phase, conversationId?, locale?,
+  item: { id, toolName?, status?, rawInput?, rawOutput?, text? }
+}
+```
+
+Pass `phase: "streaming"` for an evolving source row and `"complete"` for
+finished output or fetched history. `item.id` is the native source row ID
+and must be nonblank and control-free. The serialized JSON `item` limit is
+64 KiB. A supplied conversation ID must identify an existing, non-deleted
+conversation on this host. Omit it or set it to `null` for an unsaved
+session. The locale defaults to `en` and accepts nonblank, control-free
+text up to 128 UTF-8 bytes.
+
+The host verifies plugin availability and registration. An item type or
+tool name that fails the selector returns `{ action: "keep" }` without
+running the method. The method receives `{ transformerId, itemType, phase,
+conversationId, locale, item }` and the plugin's saved settings through the
+usual `handle(method, input, settings, ctx)` contract. Fields missing from the
+source snapshot remain absent. When a saved conversation is bound, `ctx.timeline.append`
+is available to API version 2 plugins just like other conversation-scoped calls.
+Declared `server.rpc` schemas are enforced. JavaScript `undefined` is
+converted to JSON `null` before RPC output validation. When a matched plugin's
+settings change (`host-plugins://settings-changed`), Codeg automatically
+re-evaluates affected timeline transforms so completed rows refresh promptly.
+
+| Method result | Host result and rendering |
+| --- | --- |
+| `null`, `undefined` or `{ action: "keep" }` | `{ action: "keep" }` keeps the native source row. |
+| `{ action: "omit" }` | Hide the source row in the current view. |
+| `{ action: "replace", items: [...] }` | Render 1–4 replacements with the selected plugin's timeline renderer. |
+
+A replacement is `{ id?, kind, version, data }`. `kind` and `version` must
+match the transformer target exactly. Each `data` must fit within 64 KiB
+of JSON and satisfy the renderer's `dataSchema`, when present. Explicit
+IDs must be unique within the response and follow the timeline item slug
+rules. When an ID is omitted, the index identifies that replacement.
+
+The host returns a controlled error on timeout, exception, or invalid output.
+The UI falls back to the native row on errors and keeps the native row until
+a plugin returns `omit` or `replace`.
+
+Install and enable the [Tool Output Card example](../examples/plugins/tool-output-card)
+on the connected host to transform test runner output into a live-updating
+result card.
+
 ## Composer attachment sources
 
 Declare up to 16 entries in `contributes.attachmentSources` to add searchable

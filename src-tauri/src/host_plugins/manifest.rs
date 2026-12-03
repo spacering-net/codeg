@@ -12,7 +12,8 @@ use super::common::{
 use super::composer_pills::{self, ComposerPill, InputActivity, SessionAction};
 use super::text::{LocalizedText, Translations};
 use super::{
-    lifecycle, new_workspace, schema, settings, storage::safe_plugin_dir_name, theme, usage,
+    lifecycle, new_workspace, schema, settings, storage::safe_plugin_dir_name, theme, timeline,
+    timeline_transform, usage,
 };
 use crate::app_error::AppCommandError;
 
@@ -134,6 +135,10 @@ struct Contributions {
     session_actions: Vec<SessionAction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     input_activities: Vec<InputActivity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    timeline_renderers: Vec<timeline::Renderer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    timeline_transformers: Vec<timeline_transform::Transformer>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -626,6 +631,8 @@ impl Manifest {
         usage::validate_sources(usage_sources, self.server.as_ref())?;
         new_workspace::validate(new_workspace_items, self.server.as_ref())?;
         theme::validate(themes)?;
+        let renderers = self.compile_timeline_renderers()?;
+        timeline_transform::validate(self, &renderers)?;
         lifecycle::validate(lifecycle_hooks, self.server.as_ref())?;
         if self.settings.as_ref().is_some_and(|settings| {
             lifecycle_hooks
@@ -720,6 +727,16 @@ impl Manifest {
             || self.contributes.composer_pills != next.contributes.composer_pills
             || self.contributes.session_actions != next.contributes.session_actions
             || self.contributes.input_activities != next.contributes.input_activities
+            || self.contributes.timeline_renderers != next.contributes.timeline_renderers
+            || self.contributes.timeline_transformers != next.contributes.timeline_transformers
+    }
+
+    pub(super) fn compile_timeline_renderers(&self) -> Result<timeline::Renderers, String> {
+        timeline::compile(&self.contributes.timeline_renderers, self.client.is_some())
+    }
+
+    pub(super) fn timeline_transformers(&self) -> &[timeline_transform::Transformer] {
+        &self.contributes.timeline_transformers
     }
 
     pub(super) fn lifecycle_hooks(&self) -> &[lifecycle::Registration] {

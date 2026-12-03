@@ -172,7 +172,9 @@
     "composerWorkspaceRequired": "请先打开一个工作区文件夹以使用该插件面板。",
     "composerPills": "插件输入框操作",
     "sessionActions": "插件会话操作",
-    "moreComposerPills": "更多插件输入操作"
+    "moreComposerPills": "更多插件输入操作",
+    "timelineItems": "插件时间线条目",
+    "timelineRendererUnavailable": "该时间线条目对应的插件渲染器不可用，无法显示。"
   },
   "AppearanceSettings": {
     "sectionTitle": "主题外观",

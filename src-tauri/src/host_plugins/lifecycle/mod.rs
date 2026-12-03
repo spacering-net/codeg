@@ -273,7 +273,22 @@ impl HostPlugins {
                     .invoke_with_permit(hook.clone(), input.clone(), spec, slot.clone())
                     .await
                 {
-                    Ok(output) if !output.value.is_null() => {
+                    Ok(output) => {
+                        if let Err(error) = host
+                            .save_timeline_appends(
+                                hook.clone(),
+                                conversation_id,
+                                output.timeline_appends,
+                                Some(&emitter),
+                            )
+                            .await
+                        {
+                            tracing::debug!(%plugin_id, ?event, %error, "Plugin timeline append did not complete");
+                            continue;
+                        }
+                        if output.value.is_null() {
+                            continue;
+                        }
                         emit_event(
                             &emitter,
                             PLUGIN_EVENT,
@@ -286,7 +301,6 @@ impl HostPlugins {
                             }),
                         );
                     }
-                    Ok(_) => {}
                     Err(error) => {
                         tracing::debug!(%plugin_id, ?event, %error, "Plugin observer did not complete")
                     }

@@ -31,6 +31,14 @@ pub(super) struct PluginRecord {
     pub source: Option<InstalledSource>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "bundleId")]
     pub bundle_id: Option<Uuid>,
+    // A disable/removal retires this namespace permanently, including across processes.
+    #[serde(
+        default,
+        rename = "timelineKey",
+        alias = "timeline_key",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub timeline_key: Option<Uuid>,
     #[serde(skip)]
     pub assets: Arc<BundleAssets>,
     #[serde(skip)]
@@ -48,6 +56,7 @@ impl PluginRecord {
             && self.enabled == other.enabled
             && self.source == other.source
             && self.bundle_id == other.bundle_id
+            && self.timeline_key == other.timeline_key
             && self.assets.same_files(&other.assets)
             && self.inline_settings == other.inline_settings
     }
