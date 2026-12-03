@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "اختر خيارًا…",
     "newWorkspaceSearchPlaceholder": "بحث…",
     "newWorkspaceActionFailed": "فشل إجراء الإضافة.",
-    "newWorkspaceMetadata": "البيانات الوصفية للمسودة"
+    "newWorkspaceMetadata": "البيانات الوصفية للمسودة",
+    "headerActions": "إجراءات إضافات مساحة العمل",
+    "moreHeaderActions": "مزيد من إجراءات إضافات مساحة العمل",
+    "headerActionDone": "اكتمل {title}.",
+    "headerActionFailed": "فشل {title}",
+    "commandScopeGlobal": "عام",
+    "commandScopeWorkspace": "مساحة العمل",
+    "commandScopeSession": "الجلسة",
+    "commandDone": "اكتمل {title}.",
+    "commandFailed": "فشل {title}",
+    "attachmentSearchPlaceholder": "البحث عن عناصر…",
+    "attachmentSearchEmpty": "لم يتم العثور على عناصر مطابقة.",
+    "attachmentSearchFailed": "تعذر البحث في مصدر المرفقات.",
+    "removeAttachment": "إزالة {name}",
+    "composerActionFailed": "فشل إجراء الإضافة.",
+    "composerWorkspaceRequired": "افتح مجلد مساحة عمل لاستخدام لوحة الإضافة هذه.",
+    "composerPills": "إجراءات الإضافة في المحرر",
+    "sessionActions": "إجراءات الجلسة للإضافة",
+    "moreComposerPills": "المزيد من إجراءات الإضافات في المحرر"
   },
   "AppearanceSettings": {
     "sectionTitle": "مظهر السمة",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "اكتب للبحث في المحادثات",
       "typeToSearchFiles": "اكتب للبحث في الملفات أو المجلدات",
       "noResults": "لم يتم العثور على نتائج.",
-      "untitledConversation": "محادثة بدون عنوان"
+      "untitledConversation": "محادثة بدون عنوان",
+      "tabCommands": "الأوامر",
+      "commandPlaceholder": "البحث في أوامر الإضافات..."
     },
     "folderTitleBar": {
       "showSidebar": "إظهار الشريط الجانبي",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "عمليات الإيداع",
         "mentionGroupSkill": "المهارات",
         "mentionGroupAssistant": "المساعدون",
-        "mentionManageAssistants": "إدارة المساعدين…"
+        "mentionManageAssistants": "إدارة المساعدين…",
+        "pluginSlashCommandDismiss": "إغلاق رسالة الأمر",
+        "pluginSlashCommandPlainTextOnly": "يقبل /{name} النص العادي فقط — أزل المرفقات أو الإشارات أولاً.",
+        "pluginSlashCommandArgsTooLong": "تتجاوز وسائط /{name} حد 8 كيلوبايت.",
+        "pluginSlashCommandNotInQueueEdit": "أنهِ أو ألغِ تعديل الرسالة في قائمة الانتظار قبل تشغيل /{name}.",
+        "pluginSlashCommandWhileResponding": "انتظر حتى يكتمل الرد الحالي قبل تشغيل /{name}.",
+        "pluginSlashCommandCannotSteer": "يعمل /{name} محليًا ولا يمكن توجيهه إلى الدور الحالي.",
+        "pluginSlashCommandInvalidResponse": "أعاد /{name} استجابة غير صالحة.",
+        "pluginSlashCommandFailed": "فشل تنفيذ /{name}.",
+        "pluginSlashCommandFailedWithReason": "فشل تنفيذ /{name}: {message}"
       },
       "messageQueue": {
         "addToQueue": "إضافة للقائمة",

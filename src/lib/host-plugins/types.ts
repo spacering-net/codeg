@@ -29,6 +29,24 @@ export const MAX_NEW_WORKSPACE_METADATA_KEYS = 16
 export const MAX_NEW_WORKSPACE_METADATA_VALUE_BYTES = 512
 export const MAX_NEW_WORKSPACE_METADATA_BYTES = 4 * 1024
 export const MAX_PLUGIN_COMPOSER_INSERT_BYTES = 16 * 1024
+export const MAX_PLUGIN_SLASH_COMMANDS = 16
+export const MAX_PLUGIN_SLASH_COMMAND_NAME_LENGTH = 48
+export const MAX_PLUGIN_SLASH_COMMAND_ARGS_BYTES = 8 * 1024
+export const MAX_PLUGIN_SLASH_COMMAND_MESSAGE_CHARS = 512
+export const MAX_PLUGIN_HEADER_ACTIONS = 16
+export const MAX_PLUGIN_COMMANDS = 16
+export const MAX_PLUGIN_COMMAND_KEYWORDS = 8
+export const MAX_PLUGIN_COMMAND_KEYWORD_CHARS = 32
+export const MAX_PLUGIN_ATTACHMENT_SOURCES = 16
+export const MAX_PLUGIN_ATTACHMENT_ITEMS = 20
+export const MAX_PLUGIN_ATTACHMENT_TEXT_BYTES = 16 * 1024
+export const MAX_PLUGIN_COMPOSER_PILLS = 16
+export const MAX_PLUGIN_SESSION_ACTIONS = 16
+export const MAX_PLUGIN_INPUT_ACTIVITIES = 8
+export const MAX_COMPOSER_PILL_MENU_ITEMS = 16
+export const MAX_INPUT_ACTIVITY_TITLE_BYTES = 256
+export const MAX_INPUT_ACTIVITY_DETAIL_BYTES = 1024
+export const MAX_COMPOSER_ACTION_NOTICE_CHARS = 512
 
 export const WORKSPACE_ROW_BADGE_TONES = [
   "muted",
@@ -42,6 +60,7 @@ export type PluginWorkspaceRowBadgeTone =
   (typeof WORKSPACE_ROW_BADGE_TONES)[number]
 
 export type PluginTextTranslations = Record<string, string>
+export type PluginKeywordTranslations = Record<string, string[]>
 export type LocalizedText = PluginTextTranslations
 
 export type PluginSidebarItemPlacement = "header" | "footer"
@@ -458,8 +477,313 @@ export type PluginUiAction =
   | { type: "openWorkspacePanel"; panelId: string }
   | { type: "openScreen"; screenId: string }
   | { type: "callMethod"; method: string; input?: unknown }
-  | { type: "insertText"; text: string }
+  | {
+      type: "insertText"
+      text: string
+      textTranslations?: PluginTextTranslations
+    }
   | { type: "openClientSurface"; surfaceId: string }
+
+export type PluginSlashCommandScope = "workspace" | "session"
+
+export interface PluginSlashCommandContribution {
+  name: string
+  description: string
+  descriptionTranslations?: PluginTextTranslations
+  argumentHint?: string
+  scope: PluginSlashCommandScope
+  method: string
+}
+
+export interface ResolvedPluginSlashCommand {
+  key: string
+  pluginId: string
+  pluginName: string
+  name: string
+  description: string
+  argumentHint?: string
+  scope: PluginSlashCommandScope
+  method: string
+}
+
+export type PluginSlashCommandInput =
+  | {
+      name: string
+      args: string
+      folderId: number
+      conversationId: null
+    }
+  | {
+      name: string
+      args: string
+      folderId: number | null
+      conversationId: number
+    }
+
+export type PluginSlashCommandOutput = null | { message: string }
+
+export interface MatchedPluginSlashCommand {
+  command: ResolvedPluginSlashCommand
+  args: string
+}
+
+export type BuildPluginSlashCommandInputResult =
+  | { ok: true; input: PluginSlashCommandInput }
+  | { ok: false; reason: "outOfScope" | "argsTooLong" }
+
+export type ParsePluginSlashCommandOutputResult =
+  | { ok: true; message: string | null }
+  | { ok: false }
+
+export type PluginHeaderActionTarget =
+  | { type: "openWorkspacePanel"; panelId: string }
+  | { type: "openScreen"; screenId: string }
+  | { type: "callMethod"; method: string }
+
+export interface PluginHeaderActionContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  label?: string
+  labelTranslations?: PluginTextTranslations
+  action: PluginHeaderActionTarget
+}
+
+export interface ResolvedPluginHeaderAction {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  label?: string
+  action: PluginHeaderActionTarget
+}
+
+export type PluginCommandScope = "global" | "workspace" | "session"
+
+export type PluginCommandAction =
+  | { type: "openWorkspacePanel"; panelId: string }
+  | { type: "openScreen"; screenId: string }
+  | { type: "callMethod"; method: string }
+
+export interface PluginCommandContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+  keywords?: string[]
+  keywordsTranslations?: PluginKeywordTranslations
+  scope?: PluginCommandScope
+  action: PluginCommandAction
+}
+
+export interface ResolvedPluginCommand {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  description?: string
+  keywords: string[]
+  scope: PluginCommandScope
+  action: PluginCommandAction
+}
+
+export interface PluginCommandContext {
+  folderId: number | null
+  conversationId: number | null
+}
+
+export interface PluginAttachmentSourceContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  pickerTitle?: string
+  pickerTitleTranslations?: PluginTextTranslations
+  searchPlaceholder?: string
+  searchPlaceholderTranslations?: PluginTextTranslations
+  method: string
+}
+
+export interface ResolvedPluginAttachmentSource {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  pickerTitle?: string
+  searchPlaceholder?: string
+  method: string
+}
+
+export interface PluginAttachmentSourceItem {
+  id: string
+  identifier?: string
+  title: string
+  subtitle?: string
+  url?: string
+  text: string
+  resourceType?: string
+}
+
+export type ComposerContributionScope = "draft" | "session" | "all"
+export type ComposerRuntimeScope = Exclude<ComposerContributionScope, "all">
+
+export type ComposerPillLeafAction =
+  | { type: "openWorkspacePanel"; panelId: string }
+  | { type: "openClientSurface"; surfaceId: string }
+  | { type: "openScreen"; screenId: string }
+  | { type: "callMethod"; method: string }
+  | {
+      type: "insertText"
+      text: string
+      textTranslations?: PluginTextTranslations
+    }
+
+export type ResolvedComposerPillLeafAction =
+  | { type: "openWorkspacePanel"; panelId: string }
+  | {
+      type: "openClientSurface"
+      surfaceId: string
+      slot: PluginClientSurfaceSlot
+      surfaceTitle: string
+    }
+  | { type: "openScreen"; screenId: string }
+  | { type: "callMethod"; method: string }
+  | { type: "insertText"; text: string }
+
+export interface ComposerPillMenuItem {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  action: ComposerPillLeafAction
+}
+
+export interface ResolvedComposerPillMenuItem {
+  id: string
+  title: string
+  action: ResolvedComposerPillLeafAction
+}
+
+export type ComposerPillAction =
+  | ComposerPillLeafAction
+  | { type: "menu"; items: ComposerPillMenuItem[] }
+
+export type ResolvedComposerPillAction =
+  | ResolvedComposerPillLeafAction
+  | { type: "menu"; items: ResolvedComposerPillMenuItem[] }
+
+export interface ComposerPillContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  label?: string
+  labelTranslations?: PluginTextTranslations
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+  scope?: ComposerContributionScope
+  action: ComposerPillAction
+}
+
+export interface ResolvedPluginComposerPill {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  label?: string
+  description?: string
+  scope: ComposerContributionScope
+  action: ResolvedComposerPillAction
+}
+
+export interface SessionActionContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+  scope?: ComposerContributionScope
+  action: ComposerPillLeafAction
+}
+
+export interface ResolvedPluginSessionAction {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  description?: string
+  scope: ComposerContributionScope
+  action: ResolvedComposerPillLeafAction
+}
+
+export interface InputActivityContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  method: string
+  scope?: ComposerContributionScope
+}
+
+export interface ResolvedPluginInputActivity {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  method: string
+  scope: ComposerContributionScope
+}
+
+export type ComposerActionInput = {
+  scope: ComposerRuntimeScope
+  folderId: number | null
+  conversationId: number | null
+  locale: string
+  itemId: string
+} & (
+  | { source: "composerPill"; menuItemId?: string }
+  | { source: "sessionAction"; menuItemId?: never }
+)
+
+export interface ComposerActionResult {
+  insertText?: string
+  notice?: string
+}
+
+export interface InputActivityInput {
+  activityId: string
+  scope: ComposerRuntimeScope
+  folderId: number | null
+  conversationId: number | null
+  locale: string
+}
+
+export type InputActivityResult = {
+  visible: boolean
+  tone?: "muted" | "warning"
+  title: string
+  detail?: string
+} | null
+
+export interface ValidatedInputActivity {
+  visible: boolean
+  tone: "muted" | "warning"
+  title: string
+  detail?: string
+}
+
+export interface ActivePluginInputActivity {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  tone: "muted" | "warning"
+  title: string
+  detail?: string
+}
 
 export type PluginRiskLevel = "standard" | "elevated" | "native"
 
@@ -541,12 +865,7 @@ export interface PluginManifest {
   settings?: PluginSettingsDeclaration
   contributes: {
     workspacePanels: WorkspacePanel[]
-    commands: {
-      id: string
-      title: string
-      titleTranslations?: PluginTextTranslations
-      action: PluginUiAction
-    }[]
+    commands: PluginCommandContribution[]
     hooks: { event: "session.turnCompleted"; action: "recordTurnActivity" }[]
     lifecycleHooks?: PluginLifecycleHookContribution[]
     settingsPanel?: PluginHostSurfaceContribution
@@ -562,6 +881,12 @@ export interface PluginManifest {
     workspaceRowBadges?: PluginWorkspaceRowBadgeContribution[]
     usageSources?: PluginUsageSourceContribution[]
     newWorkspaceItems?: NewWorkspaceItemContribution[]
+    slashCommands?: PluginSlashCommandContribution[]
+    headerActions?: PluginHeaderActionContribution[]
+    attachmentSources?: PluginAttachmentSourceContribution[]
+    composerPills?: ComposerPillContribution[]
+    sessionActions?: SessionActionContribution[]
+    inputActivities?: InputActivityContribution[]
   }
 }
 

@@ -1,6 +1,9 @@
+mod attachments;
 mod bundle;
 mod catalog;
+mod commands_contrib;
 mod common;
+mod composer_pills;
 pub mod lifecycle;
 mod manifest;
 mod new_workspace;

@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "請選擇…",
     "newWorkspaceSearchPlaceholder": "搜尋…",
     "newWorkspaceActionFailed": "外掛操作失敗。",
-    "newWorkspaceMetadata": "草稿中繼資料"
+    "newWorkspaceMetadata": "草稿中繼資料",
+    "headerActions": "工作區外掛操作",
+    "moreHeaderActions": "更多工作區外掛操作",
+    "headerActionDone": "{title} 已完成。",
+    "headerActionFailed": "{title} 執行失敗",
+    "commandScopeGlobal": "全域",
+    "commandScopeWorkspace": "工作區",
+    "commandScopeSession": "會話",
+    "commandDone": "{title} 已完成。",
+    "commandFailed": "{title} 執行失敗",
+    "attachmentSearchPlaceholder": "搜尋項目…",
+    "attachmentSearchEmpty": "找不到符合的項目。",
+    "attachmentSearchFailed": "搜尋附件來源失敗。",
+    "removeAttachment": "移除 {name}",
+    "composerActionFailed": "外掛操作失敗。",
+    "composerWorkspaceRequired": "請先開啟一個工作區資料夾以使用此外掛面板。",
+    "composerPills": "外掛輸入框操作",
+    "sessionActions": "外掛會話操作",
+    "moreComposerPills": "更多外掛輸入操作"
   },
   "AppearanceSettings": {
     "sectionTitle": "主題外觀",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "輸入關鍵字搜尋會話",
       "typeToSearchFiles": "輸入關鍵字搜尋檔案或目錄",
       "noResults": "找不到結果。",
-      "untitledConversation": "未命名會話"
+      "untitledConversation": "未命名會話",
+      "tabCommands": "命令",
+      "commandPlaceholder": "搜尋外掛命令..."
     },
     "folderTitleBar": {
       "showSidebar": "顯示側邊欄",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "提交",
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
-        "mentionManageAssistants": "管理助手…"
+        "mentionManageAssistants": "管理助手…",
+        "pluginSlashCommandDismiss": "關閉命令訊息",
+        "pluginSlashCommandPlainTextOnly": "/{name} 僅支援純文字 — 請先移除附件或引用。",
+        "pluginSlashCommandArgsTooLong": "/{name} 的參數超過 8 KiB 限制。",
+        "pluginSlashCommandNotInQueueEdit": "請先完成或取消佇列訊息編輯，再執行 /{name}。",
+        "pluginSlashCommandWhileResponding": "請等待目前回覆完成後再執行 /{name}。",
+        "pluginSlashCommandCannotSteer": "/{name} 於本機執行，無法插入目前回合。",
+        "pluginSlashCommandInvalidResponse": "/{name} 回傳了無效回應。",
+        "pluginSlashCommandFailed": "/{name} 執行失敗。",
+        "pluginSlashCommandFailedWithReason": "/{name} 執行失敗：{message}"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",

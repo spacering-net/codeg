@@ -3,10 +3,13 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::attachments::{self, AttachmentSource};
+use super::commands_contrib::{self, HeaderAction, PluginCommand, SlashCommand};
 use super::common::{
     deserialize_id, deserialize_non_empty, deserialize_optional_non_empty, invalid, valid_id,
-    PluginUiAction, MAX_CONTRIBUTIONS, MAX_MANIFEST_BYTES,
+    PluginUiAction, UiActionTargets, MAX_CONTRIBUTIONS, MAX_MANIFEST_BYTES,
 };
+use super::composer_pills::{self, ComposerPill, InputActivity, SessionAction};
 use super::text::{LocalizedText, Translations};
 use super::{
     lifecycle, new_workspace, schema, settings, storage::safe_plugin_dir_name, theme, usage,
@@ -119,6 +122,18 @@ struct Contributions {
     usage_sources: Vec<usage::UsageSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     new_workspace_items: Vec<new_workspace::NewWorkspaceItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    slash_commands: Vec<SlashCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    header_actions: Vec<HeaderAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachment_sources: Vec<AttachmentSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    composer_pills: Vec<ComposerPill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    session_actions: Vec<SessionAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    input_activities: Vec<InputActivity>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -190,17 +205,6 @@ impl Contributions {
             return Err("Provide up to 16 sidebar items with unique IDs, valid titles and a screen from this plugin".into());
         }
         Ok(screen_ids)
-    }
-
-    fn screen_commands(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.commands
-            .iter()
-            .filter_map(|command| match &command.action {
-                PluginUiAction::OpenScreen { screen_id } => {
-                    Some((command.id.as_str(), screen_id.as_str()))
-                }
-                _ => None,
-            })
     }
 }
 
@@ -351,18 +355,6 @@ enum PanelView {
     Text,
     ServerText,
     Client,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PluginCommand {
-    #[serde(deserialize_with = "deserialize_id")]
-    id: String,
-    #[serde(deserialize_with = "deserialize_non_empty")]
-    title: String,
-    #[serde(default, skip_serializing_if = "Translations::is_empty")]
-    title_translations: Translations,
-    action: PluginUiAction,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -525,15 +517,23 @@ impl Manifest {
             workspace_badges,
             usage_sources,
             new_workspace_items,
+            slash_commands,
+            header_actions,
+            attachment_sources,
+            composer_pills,
+            session_actions,
+            input_activities,
             ..
         } = &self.contributes;
         if !bundled
             && workspace_panels.is_empty()
             && themes.is_empty()
             && new_workspace_items.is_empty()
+            && composer_pills.is_empty()
+            && session_actions.is_empty()
         {
             return Err(
-                "A declarative plugin needs a workspace panel, theme or new workspace item".into(),
+                "A declarative plugin needs a workspace panel, theme, new workspace item, composer pill or session action".into(),
             );
         }
         if workspace_panels.len() > MAX_CONTRIBUTIONS
@@ -566,24 +566,6 @@ impl Manifest {
             .validate_navigation(self.client.is_some())?;
         self.contributes
             .validate_client_panels(self.client.is_some())?;
-        let mut command_ids = BTreeSet::new();
-        for command in commands {
-            let target_exists = match &command.action {
-                PluginUiAction::OpenWorkspacePanel { panel_id } => {
-                    panels.contains(panel_id.as_str())
-                }
-                PluginUiAction::OpenScreen { screen_id } => screens.contains(screen_id.as_str()),
-            };
-            if !valid_id(&command.id)
-                || !LocalizedText::new(&command.title, &command.title_translations).valid_label()
-                || !command_ids.insert(&command.id)
-                || !target_exists
-            {
-                return Err(
-                    "Invalid or duplicate command, or unknown target panel or screen".into(),
-                );
-            }
-        }
         for (label, panel) in [
             ("settings panel", settings_panel),
             ("detail panel", plugin_detail),
@@ -601,21 +583,20 @@ impl Manifest {
             .iter()
             .chain(self.client.iter().flat_map(|client| &client.surfaces))
             .collect();
-        if !client_surfaces.is_empty() {
-            let mut surface_ids = BTreeSet::new();
-            if self.client.is_none()
+        let mut surface_ids = BTreeSet::new();
+        if !client_surfaces.is_empty()
+            && (self.client.is_none()
                 || client_surfaces.len() > MAX_CONTRIBUTIONS
                 || client_surfaces.iter().any(|surface| {
                     !valid_id(&surface.id)
                         || !LocalizedText::new(&surface.title, &surface.title_translations)
                             .valid_label()
-                        || !surface_ids.insert(&surface.id)
-                })
-            {
-                return Err(
-                    "Client surfaces need a client entry, unique IDs, and valid titles".to_owned(),
-                );
-            }
+                        || !surface_ids.insert(surface.id.as_str())
+                }))
+        {
+            return Err(
+                "Client surfaces need a client entry, unique IDs, and valid titles".to_owned(),
+            );
         }
         let mut badge_ids = BTreeSet::new();
         if workspace_badges.len() > MAX_CONTRIBUTIONS
@@ -631,6 +612,17 @@ impl Manifest {
         {
             return Err("Provide up to 16 workspace badges with unique IDs, valid titles and a declared server method".into());
         }
+        let targets = UiActionTargets {
+            workspace_panels: panels,
+            screens,
+            client_surfaces: surface_ids,
+            server: self.server.as_ref(),
+        };
+        commands_contrib::validate_commands(commands, &targets)?;
+        commands_contrib::validate_header_actions(header_actions, &targets)?;
+        commands_contrib::validate_slash_commands(slash_commands, targets.server)?;
+        attachments::validate(attachment_sources, targets.server)?;
+        composer_pills::validate(composer_pills, session_actions, input_activities, &targets)?;
         usage::validate_sources(usage_sources, self.server.as_ref())?;
         new_workspace::validate(new_workspace_items, self.server.as_ref())?;
         theme::validate(themes)?;
@@ -721,10 +713,13 @@ impl Manifest {
             || self.contributes.workspace_badges != next.contributes.workspace_badges
             || self.contributes.usage_sources != next.contributes.usage_sources
             || self.contributes.new_workspace_items != next.contributes.new_workspace_items
-            || self
-                .contributes
-                .screen_commands()
-                .ne(next.contributes.screen_commands())
+            || self.contributes.commands != next.contributes.commands
+            || self.contributes.slash_commands != next.contributes.slash_commands
+            || self.contributes.header_actions != next.contributes.header_actions
+            || self.contributes.attachment_sources != next.contributes.attachment_sources
+            || self.contributes.composer_pills != next.contributes.composer_pills
+            || self.contributes.session_actions != next.contributes.session_actions
+            || self.contributes.input_activities != next.contributes.input_activities
     }
 
     pub(super) fn lifecycle_hooks(&self) -> &[lifecycle::Registration] {
@@ -794,6 +789,43 @@ mod tests {
             "apiVersion": 2, "id": "test.panels", "name": "Panels", "version": "1.0.0",
             "client": {"entry": "panel.html"}, "contributes": contributes
         })
+    }
+
+    #[test]
+    fn wave_2c_contributions_trigger_update_review_without_changing_the_summary() {
+        let mut manifest = client_manifest(json!({}));
+        manifest["server"] = json!({"entry": "sample.mjs", "methods": ["run"]});
+        let baseline = parse(&manifest).unwrap();
+        let call =
+            json!({"id": "run", "title": "Run", "action": {"type": "callMethod", "method": "run"}});
+        for (key, entry) in [
+            ("commands", call.clone()),
+            ("headerActions", call.clone()),
+            ("composerPills", call.clone()),
+            ("sessionActions", call),
+            (
+                "slashCommands",
+                json!({"name": "run", "description": "Run", "scope": "session", "method": "run"}),
+            ),
+            (
+                "attachmentSources",
+                json!({"id": "run", "title": "Run", "method": "run"}),
+            ),
+            (
+                "inputActivities",
+                json!({"id": "run", "title": "Run", "method": "run"}),
+            ),
+        ] {
+            let mut next = manifest.clone();
+            next["contributes"][key] = json!([entry]);
+            let next = parse(&next).unwrap();
+            assert_eq!(
+                baseline.capability_summary(),
+                next.capability_summary(),
+                "{key}"
+            );
+            assert!(baseline.capability_changed(&next), "{key}");
+        }
     }
 
     #[test]

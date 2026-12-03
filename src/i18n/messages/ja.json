@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "オプションを選択…",
     "newWorkspaceSearchPlaceholder": "検索…",
     "newWorkspaceActionFailed": "プラグインアクションに失敗しました。",
-    "newWorkspaceMetadata": "下書きメタデータ"
+    "newWorkspaceMetadata": "下書きメタデータ",
+    "headerActions": "ワークスペースのプラグインアクション",
+    "moreHeaderActions": "その他のワークスペースのプラグインアクション",
+    "headerActionDone": "{title} が完了しました。",
+    "headerActionFailed": "{title} に失敗しました",
+    "commandScopeGlobal": "グローバル",
+    "commandScopeWorkspace": "ワークスペース",
+    "commandScopeSession": "セッション",
+    "commandDone": "{title} が完了しました。",
+    "commandFailed": "{title} に失敗しました",
+    "attachmentSearchPlaceholder": "項目を検索…",
+    "attachmentSearchEmpty": "一致する項目が見つかりません。",
+    "attachmentSearchFailed": "添付ソースの検索に失敗しました。",
+    "removeAttachment": "{name} を削除",
+    "composerActionFailed": "プラグインアクションに失敗しました。",
+    "composerWorkspaceRequired": "このプラグインパネルを使用するにはワークスペースフォルダーを開いてください。",
+    "composerPills": "プラグイン入力アクション",
+    "sessionActions": "プラグインセッションアクション",
+    "moreComposerPills": "その他のプラグイン入力アクション"
   },
   "AppearanceSettings": {
     "sectionTitle": "テーマ外観",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "入力して会話を検索",
       "typeToSearchFiles": "入力してファイルまたはディレクトリを検索",
       "noResults": "結果が見つかりません。",
-      "untitledConversation": "無題の会話"
+      "untitledConversation": "無題の会話",
+      "tabCommands": "コマンド",
+      "commandPlaceholder": "プラグインコマンドを検索..."
     },
     "folderTitleBar": {
       "showSidebar": "サイドバーを表示",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "コミット",
         "mentionGroupSkill": "スキル",
         "mentionGroupAssistant": "アシスタント",
-        "mentionManageAssistants": "アシスタントを管理…"
+        "mentionManageAssistants": "アシスタントを管理…",
+        "pluginSlashCommandDismiss": "コマンドメッセージを閉じる",
+        "pluginSlashCommandPlainTextOnly": "/{name} はプレーンテキストのみ対応しています。添付ファイルや参照を削除してください。",
+        "pluginSlashCommandArgsTooLong": "/{name} の引数が 8 KiB の上限を超えています。",
+        "pluginSlashCommandNotInQueueEdit": "/{name} を実行する前に、キュー内メッセージの編集を完了またはキャンセルしてください。",
+        "pluginSlashCommandWhileResponding": "/{name} を実行する前に、現在の応答が完了するまでお待ちください。",
+        "pluginSlashCommandCannotSteer": "/{name} はローカルで実行されるため、進行中のターンには挿入できません。",
+        "pluginSlashCommandInvalidResponse": "/{name} が無効な応答を返しました。",
+        "pluginSlashCommandFailed": "/{name} の実行に失敗しました。",
+        "pluginSlashCommandFailedWithReason": "/{name} の実行に失敗しました: {message}"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",

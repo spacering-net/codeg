@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "Sélectionner une option…",
     "newWorkspaceSearchPlaceholder": "Rechercher…",
     "newWorkspaceActionFailed": "Échec de l’action de l’extension.",
-    "newWorkspaceMetadata": "Métadonnées du brouillon"
+    "newWorkspaceMetadata": "Métadonnées du brouillon",
+    "headerActions": "Actions des extensions de l’espace de travail",
+    "moreHeaderActions": "Autres actions des extensions de l’espace de travail",
+    "headerActionDone": "{title} terminé.",
+    "headerActionFailed": "Échec de {title}",
+    "commandScopeGlobal": "Global",
+    "commandScopeWorkspace": "Espace de travail",
+    "commandScopeSession": "Session",
+    "commandDone": "{title} terminé.",
+    "commandFailed": "Échec de {title}",
+    "attachmentSearchPlaceholder": "Rechercher des éléments…",
+    "attachmentSearchEmpty": "Aucun élément correspondant trouvé.",
+    "attachmentSearchFailed": "Échec de la recherche dans la source de pièces jointes.",
+    "removeAttachment": "Retirer {name}",
+    "composerActionFailed": "Échec de l’action de l’extension.",
+    "composerWorkspaceRequired": "Ouvrez un dossier d’espace de travail pour utiliser ce panneau d’extension.",
+    "composerPills": "Actions d’extension dans l’éditeur",
+    "sessionActions": "Actions de session d’extension",
+    "moreComposerPills": "Plus d'actions d'extension dans l'éditeur"
   },
   "AppearanceSettings": {
     "sectionTitle": "Apparence du thème",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "Tapez pour rechercher des conversations",
       "typeToSearchFiles": "Tapez pour rechercher des fichiers ou répertoires",
       "noResults": "Aucun résultat trouvé.",
-      "untitledConversation": "Conversation sans titre"
+      "untitledConversation": "Conversation sans titre",
+      "tabCommands": "Commandes",
+      "commandPlaceholder": "Rechercher des commandes d’extensions..."
     },
     "folderTitleBar": {
       "showSidebar": "Afficher la barre latérale",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Compétences",
         "mentionGroupAssistant": "Assistants",
-        "mentionManageAssistants": "Gérer les assistants…"
+        "mentionManageAssistants": "Gérer les assistants…",
+        "pluginSlashCommandDismiss": "Fermer le message de commande",
+        "pluginSlashCommandPlainTextOnly": "/{name} accepte uniquement le texte brut — retirez d’abord les pièces jointes ou références.",
+        "pluginSlashCommandArgsTooLong": "Les arguments de /{name} dépassent la limite de 8 Kio.",
+        "pluginSlashCommandNotInQueueEdit": "Terminez ou annulez la modification du message en file d’attente avant d’exécuter /{name}.",
+        "pluginSlashCommandWhileResponding": "Attendez la fin de la réponse en cours avant d’exécuter /{name}.",
+        "pluginSlashCommandCannotSteer": "/{name} s’exécute localement et ne peut pas être injecté dans un tour en cours.",
+        "pluginSlashCommandInvalidResponse": "/{name} a renvoyé une réponse invalide.",
+        "pluginSlashCommandFailed": "Échec de /{name}.",
+        "pluginSlashCommandFailedWithReason": "Échec de /{name} : {message}"
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",

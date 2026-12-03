@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "Option auswählen…",
     "newWorkspaceSearchPlaceholder": "Suchen…",
     "newWorkspaceActionFailed": "Plugin-Aktion fehlgeschlagen.",
-    "newWorkspaceMetadata": "Entwurfs-Metadaten"
+    "newWorkspaceMetadata": "Entwurfs-Metadaten",
+    "headerActions": "Workspace-Plugin-Aktionen",
+    "moreHeaderActions": "Weitere Workspace-Plugin-Aktionen",
+    "headerActionDone": "{title} abgeschlossen.",
+    "headerActionFailed": "{title} fehlgeschlagen",
+    "commandScopeGlobal": "Global",
+    "commandScopeWorkspace": "Workspace",
+    "commandScopeSession": "Sitzung",
+    "commandDone": "{title} abgeschlossen.",
+    "commandFailed": "{title} fehlgeschlagen",
+    "attachmentSearchPlaceholder": "Einträge suchen…",
+    "attachmentSearchEmpty": "Keine passenden Einträge gefunden.",
+    "attachmentSearchFailed": "Fehler beim Durchsuchen der Anhangsquelle.",
+    "removeAttachment": "{name} entfernen",
+    "composerActionFailed": "Plugin-Aktion fehlgeschlagen.",
+    "composerWorkspaceRequired": "Öffne einen Arbeitsbereichsordner, um dieses Plugin-Panel zu verwenden.",
+    "composerPills": "Plugin-Eingabeaktionen",
+    "sessionActions": "Plugin-Sitzungsaktionen",
+    "moreComposerPills": "Weitere Plugin-Aktionen im Editor"
   },
   "AppearanceSettings": {
     "sectionTitle": "Design-Erscheinungsbild",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "Tippen, um Konversationen zu suchen",
       "typeToSearchFiles": "Tippen, um Dateien oder Verzeichnisse zu suchen",
       "noResults": "Keine Ergebnisse gefunden.",
-      "untitledConversation": "Unbenannte Konversation"
+      "untitledConversation": "Unbenannte Konversation",
+      "tabCommands": "Befehle",
+      "commandPlaceholder": "Plugin-Befehle suchen..."
     },
     "folderTitleBar": {
       "showSidebar": "Seitenleiste anzeigen",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Fähigkeiten",
         "mentionGroupAssistant": "Assistenten",
-        "mentionManageAssistants": "Assistenten verwalten…"
+        "mentionManageAssistants": "Assistenten verwalten…",
+        "pluginSlashCommandDismiss": "Befehlsmeldung schließen",
+        "pluginSlashCommandPlainTextOnly": "/{name} unterstützt nur Klartext — entferne zuerst Anhänge oder Referenzen.",
+        "pluginSlashCommandArgsTooLong": "Die Argumente für /{name} überschreiten das Limit von 8 KiB.",
+        "pluginSlashCommandNotInQueueEdit": "Beende oder brich die Bearbeitung der Warteschlangennachricht ab, bevor du /{name} ausführst.",
+        "pluginSlashCommandWhileResponding": "Warte, bis die aktuelle Antwort abgeschlossen ist, bevor du /{name} ausführst.",
+        "pluginSlashCommandCannotSteer": "/{name} wird lokal ausgeführt und kann nicht in einen laufenden Durchlauf eingefügt werden.",
+        "pluginSlashCommandInvalidResponse": "/{name} hat eine ungültige Antwort zurückgegeben.",
+        "pluginSlashCommandFailed": "/{name} ist fehlgeschlagen.",
+        "pluginSlashCommandFailedWithReason": "/{name} ist fehlgeschlagen: {message}"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",

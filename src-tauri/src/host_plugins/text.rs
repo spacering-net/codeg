@@ -40,3 +40,15 @@ impl<'a> LocalizedText<'a> {
                 .all(|(locale, value)| valid_locale(locale) && validate(value))
     }
 }
+
+pub(super) fn valid_optional_label(
+    fallback: Option<&str>,
+    translations: Option<&Translations>,
+) -> bool {
+    match (fallback, translations) {
+        (Some(value), Some(translations)) => LocalizedText::new(value, translations).valid_label(),
+        (Some(value), None) => valid_label(value),
+        (None, Some(_)) => false,
+        (None, None) => true,
+    }
+}

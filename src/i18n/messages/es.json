@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "Selecciona una opción…",
     "newWorkspaceSearchPlaceholder": "Buscar…",
     "newWorkspaceActionFailed": "Error en la acción del complemento.",
-    "newWorkspaceMetadata": "Metadatos del borrador"
+    "newWorkspaceMetadata": "Metadatos del borrador",
+    "headerActions": "Acciones de complementos del espacio de trabajo",
+    "moreHeaderActions": "Más acciones de complementos del espacio de trabajo",
+    "headerActionDone": "{title} completado.",
+    "headerActionFailed": "Error en {title}",
+    "commandScopeGlobal": "Global",
+    "commandScopeWorkspace": "Espacio de trabajo",
+    "commandScopeSession": "Sesión",
+    "commandDone": "{title} completado.",
+    "commandFailed": "Error en {title}",
+    "attachmentSearchPlaceholder": "Buscar elementos…",
+    "attachmentSearchEmpty": "No se encontraron elementos coincidentes.",
+    "attachmentSearchFailed": "No se pudo buscar en la fuente de adjuntos.",
+    "removeAttachment": "Quitar {name}",
+    "composerActionFailed": "Error en la acción del complemento.",
+    "composerWorkspaceRequired": "Abre una carpeta de espacio de trabajo para usar este panel del complemento.",
+    "composerPills": "Acciones de complemento en el editor",
+    "sessionActions": "Acciones de sesión del complemento",
+    "moreComposerPills": "Más acciones de complementos del editor"
   },
   "AppearanceSettings": {
     "sectionTitle": "Apariencia del tema",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "Escribe para buscar conversaciones",
       "typeToSearchFiles": "Escribe para buscar archivos o directorios",
       "noResults": "No se encontraron resultados.",
-      "untitledConversation": "Conversación sin título"
+      "untitledConversation": "Conversación sin título",
+      "tabCommands": "Comandos",
+      "commandPlaceholder": "Buscar comandos de complementos..."
     },
     "folderTitleBar": {
       "showSidebar": "Mostrar barra lateral",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Habilidades",
         "mentionGroupAssistant": "Asistentes",
-        "mentionManageAssistants": "Gestionar asistentes…"
+        "mentionManageAssistants": "Gestionar asistentes…",
+        "pluginSlashCommandDismiss": "Cerrar mensaje del comando",
+        "pluginSlashCommandPlainTextOnly": "/{name} solo admite texto sin formato; elimina primero los adjuntos o referencias.",
+        "pluginSlashCommandArgsTooLong": "Los argumentos de /{name} superan el límite de 8 KiB.",
+        "pluginSlashCommandNotInQueueEdit": "Termina o cancela la edición del mensaje en cola antes de ejecutar /{name}.",
+        "pluginSlashCommandWhileResponding": "Espera a que termine la respuesta actual antes de ejecutar /{name}.",
+        "pluginSlashCommandCannotSteer": "/{name} se ejecuta localmente y no se puede insertar en un turno activo.",
+        "pluginSlashCommandInvalidResponse": "/{name} devolvió una respuesta no válida.",
+        "pluginSlashCommandFailed": "Error al ejecutar /{name}.",
+        "pluginSlashCommandFailedWithReason": "Error al ejecutar /{name}: {message}"
       },
       "messageQueue": {
         "addToQueue": "Agregar a la cola",

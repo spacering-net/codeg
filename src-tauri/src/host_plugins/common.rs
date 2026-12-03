@@ -1,8 +1,13 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use serde::{de, Deserialize, Deserializer};
 
 use crate::app_error::{AppCommandError, AppErrorCode};
+
+use super::{
+    manifest::ServerModule,
+    text::{LocalizedText, Translations},
+};
 
 pub const SETTINGS_CHANGED: &str = "host-plugins://settings-changed";
 pub const CATALOG_CHANGED: &str = "host-plugins://changed";
@@ -10,6 +15,7 @@ pub(super) const ACTIVITY_CHANGED: &str = "host-plugins://activity";
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub(super) const MAX_PLUGINS: usize = 32;
 pub(super) const MAX_CONTRIBUTIONS: usize = 16;
+pub(super) const MAX_INSERT_BYTES: usize = 16 * 1024;
 pub(super) const MAX_TURNS: usize = 128;
 pub(super) const MAX_INSTALL_PREVIEWS: usize = 16;
 pub(super) const INSTALL_PREVIEW_LIFETIME: Duration = Duration::from_secs(300);
@@ -82,6 +88,62 @@ pub enum PluginUiAction {
         #[serde(deserialize_with = "deserialize_id")]
         screen_id: String,
     },
+    CallMethod {
+        method: String,
+    },
+    OpenClientSurface {
+        #[serde(deserialize_with = "deserialize_id")]
+        surface_id: String,
+    },
+    InsertText {
+        text: String,
+        #[serde(default, skip_serializing_if = "Translations::is_empty")]
+        text_translations: Translations,
+    },
+}
+
+pub(super) struct UiActionTargets<'a> {
+    pub workspace_panels: BTreeSet<&'a str>,
+    pub screens: BTreeSet<&'a str>,
+    pub client_surfaces: BTreeSet<&'a str>,
+    pub server: Option<&'a ServerModule>,
+}
+
+impl PluginUiAction {
+    pub(super) fn validate(&self, targets: &UiActionTargets<'_>) -> Result<(), &'static str> {
+        match self {
+            Self::OpenWorkspacePanel { panel_id }
+                if !targets.workspace_panels.contains(panel_id.as_str()) =>
+            {
+                Err("panelId must name a workspace panel in this plugin")
+            }
+            Self::OpenScreen { screen_id } if !targets.screens.contains(screen_id.as_str()) => {
+                Err("screenId must name a screen in this plugin")
+            }
+            Self::OpenClientSurface { surface_id }
+                if !targets.client_surfaces.contains(surface_id.as_str()) =>
+            {
+                Err("surfaceId must name a client surface in this plugin")
+            }
+            Self::CallMethod { method }
+                if !targets.server.is_some_and(|server| server.has_method(method)) =>
+            {
+                Err("method must be declared in this plugin's server.methods")
+            }
+            Self::InsertText { text, text_translations }
+                if !LocalizedText::new(text, text_translations).is_valid(valid_insert_text) =>
+            {
+                Err("insertText requires nonempty NUL-free text of up to 16 KiB after line ending normalization")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn valid_insert_text(text: &str) -> bool {
+    // A CRLF pair loses one byte. A bare CR becomes a one-byte LF.
+    let normalized_len = text.len() - text.matches("\r\n").count();
+    normalized_len > 0 && normalized_len <= MAX_INSERT_BYTES && !text.contains('\0')
 }
 
 pub(super) fn deserialize_schema<'de, D: Deserializer<'de>>(

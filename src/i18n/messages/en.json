@@ -154,7 +154,25 @@
     "newWorkspaceSelectPlaceholder": "Select an option…",
     "newWorkspaceSearchPlaceholder": "Search…",
     "newWorkspaceActionFailed": "Plugin action failed.",
-    "newWorkspaceMetadata": "Draft metadata"
+    "newWorkspaceMetadata": "Draft metadata",
+    "headerActions": "Workspace plugin actions",
+    "moreHeaderActions": "More workspace plugin actions",
+    "headerActionDone": "{title} completed.",
+    "headerActionFailed": "{title} failed",
+    "commandScopeGlobal": "Global",
+    "commandScopeWorkspace": "Workspace",
+    "commandScopeSession": "Session",
+    "commandDone": "{title} completed.",
+    "commandFailed": "{title} failed",
+    "attachmentSearchPlaceholder": "Search items…",
+    "attachmentSearchEmpty": "No matching items found.",
+    "attachmentSearchFailed": "Failed to search attachment source.",
+    "removeAttachment": "Remove {name}",
+    "composerActionFailed": "Plugin action failed.",
+    "composerWorkspaceRequired": "Open a workspace folder to use this plugin panel.",
+    "composerPills": "Plugin composer actions",
+    "sessionActions": "Plugin session actions",
+    "moreComposerPills": "More plugin composer actions"
   },
   "AppearanceSettings": {
     "sectionTitle": "Theme Appearance",
@@ -2667,7 +2685,9 @@
       "typeToSearch": "Type to search conversations",
       "typeToSearchFiles": "Type to search files or directories",
       "noResults": "No results found.",
-      "untitledConversation": "Untitled conversation"
+      "untitledConversation": "Untitled conversation",
+      "tabCommands": "Commands",
+      "commandPlaceholder": "Search plugin commands..."
     },
     "folderTitleBar": {
       "showSidebar": "Show Sidebar",
@@ -3779,7 +3799,16 @@
         "mentionGroupCommit": "Commits",
         "mentionGroupSkill": "Skills",
         "mentionGroupAssistant": "Assistants",
-        "mentionManageAssistants": "Manage assistants…"
+        "mentionManageAssistants": "Manage assistants…",
+        "pluginSlashCommandDismiss": "Dismiss command message",
+        "pluginSlashCommandPlainTextOnly": "/{name} only accepts plain text — remove attachments or references first.",
+        "pluginSlashCommandArgsTooLong": "/{name} arguments exceed the 8 KiB limit.",
+        "pluginSlashCommandNotInQueueEdit": "Finish or cancel editing the queued message before running /{name}.",
+        "pluginSlashCommandWhileResponding": "Wait for the current response to finish before running /{name}.",
+        "pluginSlashCommandCannotSteer": "/{name} runs locally and cannot be steered into a turn.",
+        "pluginSlashCommandInvalidResponse": "/{name} returned an invalid response.",
+        "pluginSlashCommandFailed": "/{name} failed.",
+        "pluginSlashCommandFailedWithReason": "/{name} failed: {message}"
       },
       "messageQueue": {
         "addToQueue": "Queue message",

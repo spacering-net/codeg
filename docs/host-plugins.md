@@ -10,10 +10,11 @@ server it is connected to.
 | Contribution | Placement | Contract |
 | --- | --- | --- |
 | `workspacePanels` | Plugins tab in the right workspace panel | Codeg renders a named view for the active workspace. Version 1 supports `text` with a plain `text` field and `turnActivity` with the turn hook. |
-| `commands` | Workspace quick actions | A user-selected command opens a panel owned by the same plugin. |
+| `commands` | Workspace quick actions & command palette | A scoped command opens a panel, opens a screen, or invokes a plugin method. |
 | `hooks` | Codeg-managed ACP sessions | `session.turnCompleted` can record completion metadata for a workspace panel. |
 | `themes` | Settings → Appearance | The user selects an installed color palette for light mode, dark mode, or both. |
 | `newWorkspaceItems` | New Workspace and New Worktree forms | Static select and toggle controls suggest edits to the current form draft. |
+| `composerPills`, `sessionActions` | Composer and session context menu | A user-selected item inserts text, opens a panel/surface/screen, or calls a plugin method. |
 
 The manifest is declarative. The host validates identifiers and panel
 references before installation. Plugins can use the views, actions and events
@@ -32,6 +33,77 @@ See the [turn activity manifest](../examples/plugins/turn-activity/codeg-plugin.
 for a complete example. Import it in **Settings → Plugins**, then enable it.
 Open a workspace in Codeg to use the panel and command.
 
+## Workspace header actions
+
+Declare `contributes.headerActions` to add up to 16 actions to the active
+workspace header. Each action needs a unique `id` within the array and a
+`title` for its accessible name and menu entry. An optional `label` provides
+short button text. Omit it for a compact button. `titleTranslations` and
+`labelTranslations` follow the localized label rules below. Provide `label`
+as the fallback when adding label translations.
+
+| `action.type` | Target | Behavior |
+| --- | --- | --- |
+| `openWorkspacePanel` | `panelId` from `contributes.workspacePanels` | Opens the panel in the workspace's right sidebar. |
+| `openScreen` | `screenId` from `contributes.screens` | Opens a full-page screen using the reviewed `client.entry`. |
+| `callMethod` | `method` from `server.methods` | Calls the reviewed server module on the connected host. |
+
+All targets must be declared by the same plugin. `openWorkspacePanel`
+supports declarative panels. `openScreen` requires `client.entry`, and
+`callMethod` requires `server.entry`.
+
+On desktop layouts, actions appear on the right side of the workspace header,
+with extra actions available in its overflow menu. On narrow layouts, the
+actions move into the menu. Selecting `callMethod` passes `{ folderId }` for
+the active workspace through `host_plugins_call`. Codeg shows feedback for the
+call's outcome. Disabling or removing the plugin withdraws its actions
+immediately. Switching workspaces withdraws the previous workspace's controls
+and binds the actions to the new workspace.
+
+Install and enable the [Workspace Header Actions example](../examples/plugins/header-actions)
+on the connected host. Open a workspace and select **Open Workspace Panel**,
+**Open Plugin Overview**, or **Check Workspace**. The [author types](host-plugin-header-actions.d.ts)
+describe the manifest entries and server input.
+
+## Scoped commands
+
+Declare up to 16 entries in `contributes.commands`. Each entry has a unique
+`id`, a `title`, and an `action`. Omitting `scope` gives the command
+`"workspace"` scope, so existing workspace quick actions keep working.
+Use `titleTranslations` and `descriptionTranslations` to localize command
+text. Titles, optional descriptions, and their translations follow the
+localized label rules below. A `description` is required as the fallback for
+description translations. Add up to eight unique, nonblank `keywords` of up
+to 32 characters each, and optional `keywordsTranslations` mapping BCP 47
+locale tags to localized keyword arrays with the same limits, to make a command
+easier to find in palette searches.
+
+| `scope` | Visibility |
+| --- | --- |
+| `global` | Whenever its host is connected |
+| `workspace` | With an active workspace and its `folderId` |
+| `session` | With a saved conversation and its `conversationId` |
+
+| `action.type` | Target | Allowed scopes |
+| --- | --- | --- |
+| `openWorkspacePanel` | `panelId` from `contributes.workspacePanels` | `workspace` and `session` with a workspace |
+| `openScreen` | `screenId` from `contributes.screens` with `client.entry` | All |
+| `callMethod` | `method` from `server.methods` with `server.entry` | All |
+
+Targets must be declared in the same manifest. Codeg dispatches these actions
+when the user selects a command from an enabled plugin. Method calls use the
+reviewed server module on the connected host and the declared RPC contract,
+when present. A `callMethod` action passes `{ scope, folderId, conversationId }`.
+The scope matches the command declaration. Each ID is `null` when its
+context is absent.
+
+Install and enable the [Command Palette example](../examples/plugins/command-palette)
+on the connected host. Use **Open Command Guide** in the global context.
+Open a workspace to see **Show Workspace Notes** and
+**Check Workspace Context**. Open a saved conversation to see
+**Check Session Context**. The [author types](host-plugin-commands.d.ts)
+describe the command entries and their method inputs.
+
 ## Localized names and labels
 
 Add optional `nameTranslations` beside the manifest `name`, `titleTranslations`
@@ -49,10 +121,10 @@ Codeg resolves these strings in each client using the current app language. It
 tries the exact locale, the base language, then the original string. Use locale keys
 such as `en`, `es`, `zh-CN`, or `zh-Hant-TW`, with a lowercase language, an
 optional title-case script, and an optional uppercase or numeric region. Use
-nonempty names and titles of up to 100 characters, and panel text of up to
-4,096 UTF-8 bytes per translation. Keep contribution IDs and references stable
-across languages. Custom HTML surfaces receive the app locale from
-`window.codeg.ready` and can present their own translated content.
+nonempty names, titles, and descriptions of up to 100 characters, and panel
+text of up to 4,096 UTF-8 bytes per translation. Keep contribution IDs and
+references stable across languages. Custom HTML surfaces receive the app locale
+from `window.codeg.ready` and can present their own translated content.
 
 Import the [Workspace Notes example](../examples/plugins/localized-notes/codeg-plugin.json)
 and enable it. Open **Show Workspace Notes** in an active workspace, then
@@ -345,6 +417,46 @@ Omit a folder to leave its row without this badge. See the
 Install and enable the [Workspace Row Badges example](../examples/plugins/workspace-row-badges)
 to display a badge on Git worktree rows.
 
+### Composer slash commands
+
+Declare `contributes.slashCommands` to run a plugin method from the composer.
+Each entry names a method in the same plugin's `server.methods`. This example
+registers a workspace command.
+
+```json
+{
+  "name": "workspace-check",
+  "description": "Show the workspace handling this command",
+  "argumentHint": "[label]",
+  "scope": "workspace",
+  "method": "show-context"
+}
+```
+
+Declare up to 16 commands with unique names in each plugin. Use 1–48 lowercase
+ASCII letters, digits and hyphens, starting with a letter. Codeg adds the leading
+slash. The optional `argumentHint` and `descriptionTranslations` appear in
+autocomplete. Codeg gives built-in commands priority, then enabled plugin
+commands in catalog order, then commands advertised by the agent.
+
+The `workspace` scope is available in workspace conversations, including drafts.
+The `session` scope requires a saved conversation and also supports folderless
+chats. Submitting a matching plain-text command calls the method on the current
+host, with `{ name, args, folderId, conversationId }`. `args` is the trimmed
+remainder of the text and accepts up to 8 KiB of UTF-8. For workspace commands,
+`conversationId` is `null`. For folderless sessions, `folderId` is `null`.
+Codeg displays a plain-text `message` of up to 512 characters when the method
+returns `{ message }`. Return `null` for silent success.
+
+Codeg handles the command locally and leaves a failed command in the draft for
+retry. Commands use plain-text drafts without attachments or reference badges.
+Disabling the plugin withdraws its commands from the composer.
+
+Install and enable the [Composer Commands example](../examples/plugins/composer-commands),
+then submit `/workspace-check hello` in a workspace or `/session-check hello`
+in a saved session. See the [author types](host-plugin-slash-commands.d.ts) for
+the manifest and method contracts.
+
 ### Insert text into the composer
 
 An open `composer` contribution can call
@@ -364,6 +476,115 @@ The method is available only to the active composer contribution. Closing
 the surface, hiding the session or changing the session, workspace, or connected
 host revokes its access. It works for a conversation's composer and the
 composer within its canvas card.
+
+## Composer attachment sources
+
+Declare up to 16 entries in `contributes.attachmentSources` to add searchable
+sources to the composer's attachment menu. Each entry has a unique `id`, a
+`title`, and a `method` declared in the same plugin's `server.methods`.
+Attachment sources require a reviewed `server.entry`.
+Optional `pickerTitle` and `searchPlaceholder` customize the picker. Use
+`titleTranslations`, `pickerTitleTranslations`, and
+`searchPlaceholderTranslations` to localize those fields. A picker title or
+search placeholder needs a nonempty fallback when its translations are
+present.
+
+Codeg searches through `host_plugins_call` with
+`{ query, folderId, conversationId, locale }`. The IDs are `null` when their
+workspace or saved conversation is absent. Return `{ items: [...] }` with
+`id`, `title`, and `text` on each item. Add `identifier`, `subtitle`, `url`,
+or `resourceType` as optional metadata.
+
+The picker accepts up to 20 results. Each `text` snapshot has a 16 KiB UTF-8
+limit and may not contain NUL characters. An optional `url` must use HTTP or
+HTTPS. Searches also use the server module's shared JSON message limit.
+Selecting a result attaches its text snapshot to the current composer draft.
+Disabling the plugin, switching conversations, or replacing the host Transport
+invalidates previous search results.
+
+Install and enable the [Issue Attachments example](../examples/plugins/issue-attachments),
+then open **Example Issues** from the composer's attachment menu and search
+for `DEMO-104` or `docs`. The [author types](host-plugin-attachment-sources.d.ts)
+describe the manifest, search input, and search output.
+
+## Composer pills, input activities, and session actions
+
+Declare `contributes.composerPills` for buttons in the active composer,
+`contributes.sessionActions` for entries in its session context menu, and
+`contributes.inputActivities` for status text beside the editor. A plugin can
+declare up to 16 pills, 16 session actions, and 8 input activities. Each entry
+has a slug `id`, a `title`, and optional `titleTranslations`. IDs are unique
+within each contribution array.
+
+Pills and session actions accept `description` and `descriptionTranslations`.
+A pill can also provide `label` and `labelTranslations` for its visible text.
+The localized title is the default visible label. Every nonempty translation
+map needs its corresponding fallback text. On desktop viewports, Codeg shows up
+to 3 pills inline and folds additional pills into an overflow menu; on narrow
+or mobile viewports, pills collapse into the overflow menu so the composer bar
+remains compact.
+
+Set `scope` to `draft`, `session`, or `all`. Pills and activities default to
+`all`. Session actions default to `session`. Default scopes may be omitted
+from the catalog. Match the scope to the current composer or context menu.
+The runtime scope is always `draft` or `session`. A draft or an unsaved
+session can have a `null` conversation ID.
+
+Pills and session actions declare `action` using the platform-wide `type`
+discriminator.
+
+| `action.type` | Fields and behavior |
+| --- | --- |
+| `openWorkspacePanel` | Open `panelId` in the active workspace. This needs an active folder. |
+| `openClientSurface` | Open `surfaceId` in its declared slot for the current context. |
+| `openScreen` | Open `screenId` on the connected host. |
+| `callMethod` | Call `method` and apply its result to the active composer. |
+| `insertText` | Insert `text` at the caret or replace the selection. Optional `textTranslations` localize the inserted text. |
+| `menu` | On a pill, show 1–16 `items` with unique slug IDs, titles, optional title translations, and one of the five leaf actions above. |
+
+Navigation targets must be declared in the same plugin's `workspacePanels`,
+`clientSurfaces`, or `screens`. Method targets must be declared in the same
+plugin's `server.methods`. A plugin with only static insertions or declarative
+workspace panels can use API version 1. Server methods and client surfaces
+require the corresponding API version 2 module.
+
+All dynamic calls use `{ pluginId, method, input }` through the connected
+host's `host_plugins_call` command or `POST /api/host_plugins_call` route.
+The host checks plugin availability and method registration, and applies
+any `server.rpc` contracts. For `callMethod`, send
+`{ source, itemId, menuItemId?, scope, folderId, conversationId, locale }`.
+Use `source: "composerPill"` for a pill or its menu item, and
+`source: "sessionAction"` for a session action. Include `menuItemId` only
+when a pill menu item is selected. Use `null` for unavailable IDs.
+
+The method returns `{ insertText?, notice? }`. For manifest text, translations,
+and returned `insertText`, clients normalize CRLF and CR line endings to LF
+and validate the result as nonempty, NUL-free text of at most 16 KiB in UTF-8.
+The host applies the same check to manifest text during installation. The
+editor handles insertion as a draft edit and leaves sending to the user.
+Show `notice` as plain text.
+
+Each input activity declares a `method`. Its input is
+`{ activityId, scope, folderId, conversationId, locale }`, using the same
+context rules. The result is `null` or
+`{ visible, tone?, title, detail? }`. Hide the activity if the result is
+`null` or `visible` is false. The optional `tone` is `muted` or `warning`.
+Display `title` and optional `detail` as plain text, with UTF-8 limits of
+256 and 1,024 bytes respectively and no control characters. Validate dynamic
+results before applying them, including when the plugin omits its RPC schema.
+
+Recompute contributions from the enabled catalog when the active workspace,
+session, composer scope, or connected transport changes. Withdraw items when
+their plugin is disabled, removed, or their context is left. Scope pending
+requests to the transport, plugin, and active composer or session identity.
+Discard superseded results and responses from an old context, including
+after a workspace or host switch, plugin update, or composer close. Apply
+activity results as display state and run actions only on user selection.
+
+See the [author types](host-plugin-composer-pills.d.ts). Install and enable
+the [Composer Review example](../examples/plugins/composer-pills) to try a
+localized Review tools menu, checklist and summary pills, a session review
+action, and an input activity that appears in a workspace.
 
 ## Persist plugin settings
 

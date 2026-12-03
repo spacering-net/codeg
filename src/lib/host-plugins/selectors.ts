@@ -95,7 +95,7 @@ export function selectPluginClientSurfaces(
   return items
 }
 
-function resolvePluginScreensForPlugin(
+export function resolvePluginScreensForPlugin(
   plugin: InstalledPlugin,
   locale?: string
 ): ResolvedPluginScreen[] {
