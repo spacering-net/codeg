@@ -3,18 +3,20 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { FolderDetail } from "@/lib/types"
 
-const h = vi.hoisted(() => ({
-  transportCall: vi.fn(),
-  tauriInvoke: vi.fn(),
-  openWorktreeFolder: vi.fn(),
-  openNewConversationTab: vi.fn(),
-  openConversations: vi.fn(),
-}))
+const h = vi.hoisted(() => {
+  const transportCall = vi.fn()
+  return {
+    transportCall,
+    transport: { call: transportCall },
+    tauriInvoke: vi.fn(),
+    openWorktreeFolder: vi.fn(),
+    openNewConversationTab: vi.fn(),
+    openConversations: vi.fn(),
+  }
+})
 
 vi.mock("@/lib/transport", () => ({
-  getTransport: () => ({
-    call: h.transportCall,
-  }),
+  getTransport: () => h.transport,
   getActiveRemoteConnectionId: () => null,
   isDesktop: () => false,
   isRemoteDesktopMode: () => false,
@@ -25,6 +27,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 vi.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: () => (key: string) => key,
 }))
 

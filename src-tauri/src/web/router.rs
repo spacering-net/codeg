@@ -2505,6 +2505,10 @@ pub fn build_router_with_srn(
         .route("/terminal_list", post(handlers::terminal::terminal_list))
         .route("/host_plugins_list", post(handlers::host_plugins::list))
         .route("/host_plugins_call", post(handlers::host_plugins::call))
+        .route(
+            "/host_plugins_usage_query",
+            post(handlers::host_plugins::usage_query),
+        )
         .route("/host_plugins_client_html", post(handlers::host_plugins::client_html))
         .route("/host_plugins_settings", post(handlers::host_plugins::settings))
         .route("/host_plugins_apply", post(handlers::host_plugins::apply))

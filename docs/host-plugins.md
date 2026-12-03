@@ -13,6 +13,7 @@ server it is connected to.
 | `commands` | Workspace quick actions | A user-selected command opens a panel owned by the same plugin. |
 | `hooks` | Codeg-managed ACP sessions | `session.turnCompleted` can record completion metadata for a workspace panel. |
 | `themes` | Settings → Appearance | The user selects an installed color palette for light mode, dark mode, or both. |
+| `newWorkspaceItems` | New Workspace and New Worktree forms | Static select and toggle controls suggest edits to the current form draft. |
 
 The manifest is declarative. The host validates identifiers and panel
 references before installation. Plugins can use the views, actions and events
@@ -113,6 +114,52 @@ no effect until an update. An update that changes the server entry, declared
 methods or module contents disables a running plugin. Review the new version
 before enabling it again.
 
+## Plugin usage sources
+
+Declare up to 16 entries in `contributes.usageSources`. Each source has a
+unique `id`, a `title`, optional `titleTranslations`, and a `method` from the
+same plugin's `server.methods`. A source requires `server.entry`. An optional
+`provider` identifies a provider group and uses up to 32 lowercase ASCII
+letters, digits, or hyphens, starting with a letter or digit.
+
+Invoke `host_plugins_usage_query` with `{ pluginId, sourceId, locale? }`
+through the desktop command or `POST /api/host_plugins_usage_query`. Codeg
+calls the declared method of the enabled plugin with `{ sourceId, locale }`.
+The locale follows the localized label rules and defaults to `en`. The
+query supplies no credentials or saved plugin settings.
+
+Return `{ accounts: [...] }` with up to 16 account snapshots. Give each account
+a stable, non-secret `key` of 1 to 128 ASCII letters, digits, dots,
+underscores, or hyphens. Account keys must be unique within the response.
+Each account has a `report` and can include `label` and `harness`. Render
+report strings as plain display text.
+
+| `report.status` | Display data |
+| --- | --- |
+| `available` | `windows`, optional `planLabel`, `balances`, and `details` |
+| `unavailable` | `problem` with `kind` set to `expired`, `rejected`, or `no_quota`, plus optional `detail`, `expiresAt`, and HTTP `status` |
+| `error` | An `error` message suitable for display |
+
+An available report can include up to eight windows, eight balances, and
+16 details. A window's `usedPercent` must be finite and within 0 to 100.
+Each window has `id` and `label`, with optional `resetsAt` and
+`durationSeconds`. A balance has `id`, `label`, `amount`, and optional
+`unit`. A detail has `label` and `value`. Window IDs must be unique among
+an account's windows, and balance IDs must be unique among its balances.
+Codeg checks ID uniqueness after removing control characters.
+
+The host rejects unknown fields and removes control characters from display
+strings. IDs can contain up to 128 characters. Labels and balance amounts
+can contain up to 120. Harness names, units, and timestamp strings can
+contain up to 64. Detail values, problem descriptions, and error messages
+can contain up to 512. Keep credentials and provider response bodies out of
+all report fields.
+
+Install and enable the [Usage Demo example](../examples/plugins/usage-demo)
+and query source `demo-quota` from `codeg.usage-demo`. It returns a five-hour
+window, a weekly window, a balance, and account details. The
+[author types](host-plugin-usage-sources.d.ts) describe the wire contract.
+
 ## Client modules
 
 Include [the browser bridge types](host-plugin-client.d.ts) in your plugin's
@@ -207,6 +254,35 @@ host.
 Install and enable the [Plugin Navigation example](../examples/plugins/plugin-navigation)
 to open its overview from the sidebar header and its help screen from the footer.
 
+### Workspace row badges
+
+Declare `contributes.workspaceBadges` (legacy alias `workspaceRowBadges` is
+also accepted on input) to put short status labels on
+workspace rows in the sidebar. Each plugin can declare up to 16 badges with
+unique IDs. `title` and optional `titleTranslations` name the badge. `method`
+names a method in the same plugin's `server.methods`.
+
+```json
+{
+  "workspaceBadges": [
+    { "id": "worktree", "title": "Git worktree", "method": "worktree-badges" }
+  ]
+}
+```
+
+Codeg calls the method with the app `locale` and a batch of `workspaces`.
+Each workspace has `folderId`, `parentFolderId`, and `branch`. A batch
+contains up to 64 workspaces and fits the 64 KiB JSON request limit.
+Treat a `null` branch as unavailable. Return an
+array with one entry per workspace that needs a badge. An entry contains the
+requested `folderId`, a nonempty plain-text `label` of up to 32 characters and
+an optional `tone` of `muted`, `success`, `warning`, `danger`, or `info`.
+Omit a folder to leave its row without this badge. See the
+[input and result types](host-plugin-workspace-badges.d.ts).
+
+Install and enable the [Workspace Row Badges example](../examples/plugins/workspace-row-badges)
+to display a badge on Git worktree rows.
+
 ### Insert text into the composer
 
 An open `composer` contribution can call
@@ -249,6 +325,84 @@ server entry. The method receives `{ fromVersion, toVersion, value }`. Return
 the replacement settings object. Codeg calls the migration when the user
 enables the update, then validates and stores the result together with
 enablement. If it fails, the original value stays available for a later retry.
+
+## New Workspace form items
+
+Declare `contributes.newWorkspaceItems` to add up to 16 controls per plugin.
+Each item has an `id` and `title`. IDs are unique within the plugin and use the
+usual manifest slug rules. `titleTranslations`, `descriptionTranslations`,
+`placeholderTranslations`, and static option `labelTranslations` follow the
+localized label rules above. A nonempty translation map needs its corresponding
+fallback text. Set `target` to `"workspace"` or `"worktree"` to show the
+control in one form. The default `"all"` shows it in both forms and may be
+omitted from the catalog.
+
+| `control.type` | Fields and behavior |
+| --- | --- |
+| `combobox` | `searchMethod` takes the current `query` and returns up to 20 matches. `placeholder` and `placeholderTranslations` are optional. Selecting a match applies its `patch`. |
+| `select` | Supply exactly one of `options` (1–32 static options) or `optionsMethod` (returns up to 32 options). Each static option has a unique slug `id`, `label`, and optional `labelTranslations`, `description`, `descriptionTranslations`, and `patch`. The control accepts the same placeholder fields as `combobox`. |
+| `toggle` | `defaultValue` defaults to `false`. On user change, use `enabledPatch` or `disabledPatch` for the new value and call `onChangeMethod` if declared. Supply a method or at least one nonempty patch. |
+| `action` | Call `method` when the user activates the control and apply its returned `patch`, if present. |
+
+A plugin with only static items can use `apiVersion: 1`. A dynamic control
+uses `apiVersion: 2` with a server module. All referenced methods must appear
+in the same plugin's `server.methods`.
+
+The form sends `{ pluginId, method, input }` through the connected host's
+transport, using the desktop command `host_plugins_call` or the server route
+`POST /api/host_plugins_call`. The host checks that the plugin is enabled and
+the method is declared, supplies that plugin's saved settings, and enforces
+any `server.rpc` schemas for the method. The input is
+`{ itemId, target, query?, value?, folderPath?, baseRef?, branch?, metadata?, locale }`.
+The runtime `target` is `"workspace"` or `"worktree"`. `query` carries
+combobox search text, including an empty string for an empty search. `value`
+carries the new boolean for a toggle. The host omits unavailable form fields.
+`metadata` contains only this plugin's metadata from the current draft.
+
+Search and options methods return `{ items: [{ id, label, description?, patch? }] }`
+with unique slug IDs within the result. An empty `items` array is valid.
+Return display text for the supplied `locale`. Toggle and action methods
+return `{ patch? }`, where `{}` leaves the draft as it is.
+
+A `patch` can include `branch`, `baseRef`, `rootPath`, and `metadata`. Omitted
+fields retain their draft values. An explicit `null` clears a branch, base ref,
+or root path suggestion.
+
+- `branch` and `baseRef` accept up to 256 UTF-8 bytes of nonempty Git ref text.
+  Git ref restrictions include `..`, `@{`, an initial `-`, and path
+  components beginning with `.` or ending with `.lock`.
+- `rootPath` accepts nonempty single-line text up to 1,024 UTF-8 bytes.
+  All three string fields reject control characters and Unicode line and
+  paragraph separators. The user can edit the suggested path, and submitting
+  the form runs the normal path, Git, and worktree validation.
+- `metadata` accepts up to 16 keys matching `[A-Za-z0-9._-]{1,64}`.
+  Values are strings, finite numbers, booleans, or `null`. Strings are limited
+  to 512 UTF-8 bytes and reject control characters. The compact JSON metadata
+  object is limited to 4 KiB. Merge entries by key, with `null` removing a
+  key. Keep metadata scoped to its contributing plugin and the current form
+  draft.
+
+Clients validate dynamic result shapes, limits, and patches before displaying
+or applying them, including for methods without RPC schemas. Render result
+labels and descriptions as plain text. When a toggle supplies both a static
+patch and a dynamic result, validate the result before applying the combined
+patch. The dynamic patch takes precedence for fields and metadata keys that it
+supplies.
+
+Debounce combobox searches and cancel or discard superseded requests. Mount
+items from the enabled catalog for the current host and form target. Invalidate
+pending results when the dialog closes, the selected repository, target, or
+transport changes, or a plugin is disabled, updated, or removed. Freeze the
+draft while submission is in progress. Withdraw disabled or removed controls
+and their pending results. Discard plugin metadata when the draft is
+discarded, its host or repository changes, or the contributing plugin is
+withdrawn.
+
+See the [author types](host-plugin-new-workspace-items.d.ts) and the
+[New Workspace Issues example](../examples/plugins/new-workspace-issues).
+Install the example from its directory and enable it. Search for `DEMO-12` in
+either form and select the issue to suggest a branch and attach its ID to the
+draft. The New Worktree form also offers a **Mark as draft** toggle.
 
 ## Workspace lifecycle hooks
 

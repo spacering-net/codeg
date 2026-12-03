@@ -97,6 +97,14 @@ pub(super) fn deserialize_schema<'de, D: Deserializer<'de>>(
     }
 }
 
+/// Deserialize a present field, leaving missing fields for `serde(default)`.
+/// An inner `Option` allows callers to distinguish explicit null from absence.
+pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
 pub(super) fn serde_non_null<'de, D: Deserializer<'de>>(
     input: D,
 ) -> Result<Option<serde_json::Value>, D::Error> {

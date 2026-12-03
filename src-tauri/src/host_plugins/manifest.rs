@@ -8,7 +8,9 @@ use super::common::{
     PluginUiAction, MAX_CONTRIBUTIONS, MAX_MANIFEST_BYTES,
 };
 use super::text::{LocalizedText, Translations};
-use super::{lifecycle, schema, settings, storage::safe_plugin_dir_name, theme};
+use super::{
+    lifecycle, new_workspace, schema, settings, storage::safe_plugin_dir_name, theme, usage,
+};
 use crate::app_error::AppCommandError;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -103,6 +105,26 @@ struct Contributions {
     screens: Vec<HostPanel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sidebar_items: Vec<SidebarItem>,
+    #[serde(
+        default,
+        alias = "workspaceRowBadges",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    workspace_badges: Vec<WorkspaceBadge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    usage_sources: Vec<usage::UsageSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    new_workspace_items: Vec<new_workspace::NewWorkspaceItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceBadge {
+    id: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Translations::is_empty")]
+    title_translations: Translations,
+    method: String,
 }
 
 impl Contributions {
@@ -427,10 +449,19 @@ impl Manifest {
             lifecycle_hooks,
             client_surfaces,
             themes,
+            workspace_badges,
+            usage_sources,
+            new_workspace_items,
             ..
         } = &self.contributes;
-        if !bundled && workspace_panels.is_empty() && themes.is_empty() {
-            return Err("A declarative plugin needs a workspace panel or theme".into());
+        if !bundled
+            && workspace_panels.is_empty()
+            && themes.is_empty()
+            && new_workspace_items.is_empty()
+        {
+            return Err(
+                "A declarative plugin needs a workspace panel, theme or new workspace item".into(),
+            );
         }
         if workspace_panels.len() > MAX_CONTRIBUTIONS
             || commands.len() > MAX_CONTRIBUTIONS
@@ -511,6 +542,22 @@ impl Manifest {
                 );
             }
         }
+        let mut badge_ids = BTreeSet::new();
+        if workspace_badges.len() > MAX_CONTRIBUTIONS
+            || workspace_badges.iter().any(|badge| {
+                !valid_id(&badge.id)
+                    || !LocalizedText::new(&badge.title, &badge.title_translations).valid_label()
+                    || !badge_ids.insert(&badge.id)
+                    || !self
+                        .server
+                        .as_ref()
+                        .is_some_and(|server| server.has_method(&badge.method))
+            })
+        {
+            return Err("Provide up to 16 workspace badges with unique IDs, valid titles and a declared server method".into());
+        }
+        usage::validate_sources(usage_sources, self.server.as_ref())?;
+        new_workspace::validate(new_workspace_items, self.server.as_ref())?;
         theme::validate(themes)?;
         lifecycle::validate(lifecycle_hooks, self.server.as_ref())?;
         if self.settings.as_ref().is_some_and(|settings| {
@@ -551,6 +598,7 @@ impl Manifest {
             .map(|method| method.name().to_owned())
             .collect();
         server_methods.sort();
+        // Badges, usage sources and dynamic workspace controls use declared server methods.
         let has_server_runtime = self.server.is_some();
         // Panels and screens that load plugin HTML require a client entry.
         let has_client_ui = self.client.is_some();
@@ -580,6 +628,9 @@ impl Manifest {
             || self.contributes.activation_panel != next.contributes.activation_panel
             || self.contributes.screens != next.contributes.screens
             || self.contributes.sidebar_items != next.contributes.sidebar_items
+            || self.contributes.workspace_badges != next.contributes.workspace_badges
+            || self.contributes.usage_sources != next.contributes.usage_sources
+            || self.contributes.new_workspace_items != next.contributes.new_workspace_items
             || self
                 .contributes
                 .screen_commands()
@@ -588,6 +639,14 @@ impl Manifest {
 
     pub(super) fn lifecycle_hooks(&self) -> &[lifecycle::Registration] {
         &self.contributes.lifecycle_hooks
+    }
+
+    pub(super) fn usage_source_method(&self, source_id: &str) -> Option<&str> {
+        self.contributes
+            .usage_sources
+            .iter()
+            .find(|source| source.id == source_id)
+            .map(|source| source.method.as_str())
     }
 
     pub(super) fn compile_rpc(&self) -> Result<RpcContracts, AppCommandError> {
@@ -638,6 +697,72 @@ mod tests {
 
     fn parse(manifest: &Value) -> Result<Manifest, AppCommandError> {
         Manifest::parse(&manifest.to_string())
+    }
+
+    #[test]
+    fn workspace_badges_validate_local_methods_and_keep_the_wave_wire_key() {
+        let input = json!({
+            "apiVersion": 2, "id": "test.badges", "name": "Badges", "version": "1.0.0",
+            "server": {"entry": "badge.mjs", "methods": ["badges"]},
+            "contributes": {"workspaceBadges": [{
+                "id": "status", "title": "Status", "titleTranslations": {"es": "Estado"},
+                "method": "badges"
+            }]}
+        });
+        let parsed = parse(&input).unwrap();
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["contributes"]["workspaceBadges"],
+            input["contributes"]["workspaceBadges"],
+        );
+        let mut original = input.clone();
+        let contributes = original["contributes"].as_object_mut().unwrap();
+        let badges = contributes.remove("workspaceBadges").unwrap();
+        contributes.insert("workspaceRowBadges".into(), badges);
+        assert_eq!(parse(&original).unwrap(), parsed);
+
+        let mut duplicate = input.clone();
+        let badges = duplicate["contributes"]["workspaceBadges"]
+            .as_array_mut()
+            .unwrap();
+        badges.push(badges[0].clone());
+        assert!(parse(&duplicate).is_err());
+        let mut unknown = input;
+        unknown["contributes"]["workspaceBadges"][0]["method"] = json!("missing");
+        assert!(parse(&unknown).is_err());
+    }
+
+    #[test]
+    fn contribution_changes_trigger_review_with_the_same_server_methods() {
+        let baseline = json!({
+            "apiVersion": 2, "id": "test.contributions", "name": "Contributions", "version": "1.0.0",
+            "server": {"entry": "plugin.mjs", "methods": ["read"]},
+            "contributes": {}
+        });
+        let current = parse(&baseline).unwrap();
+        for (name, value) in [
+            (
+                "workspaceBadges",
+                json!({"id": "badge", "title": "Badge", "method": "read"}),
+            ),
+            (
+                "usageSources",
+                json!({"id": "usage", "title": "Usage", "method": "read"}),
+            ),
+            (
+                "newWorkspaceItems",
+                json!({"id": "item", "title": "Item", "control": {"type": "action", "method": "read"}}),
+            ),
+        ] {
+            let mut next = baseline.clone();
+            next["contributes"][name] = json!([value]);
+            let next = parse(&next).unwrap();
+            assert_eq!(
+                current.capability_summary(),
+                next.capability_summary(),
+                "{name}"
+            );
+            assert!(current.capability_changed(&next), "{name}");
+        }
     }
 
     fn localized_notes() -> Value {

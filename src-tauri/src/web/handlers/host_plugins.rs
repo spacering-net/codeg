@@ -9,7 +9,7 @@ use crate::app_state::AppState;
 use crate::host_plugins::source::Registry;
 use crate::host_plugins::{
     ExpectedPlugin, InstallPreview, InstalledPlugin, Mutation, PluginSettings, PluginUpdate,
-    SettingsRequest, TurnActivity,
+    SettingsRequest, TurnActivity, UsageQueryResult,
 };
 
 #[derive(Deserialize)]
@@ -130,6 +130,14 @@ pub struct CallParams {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageQueryParams {
+    plugin_id: String,
+    source_id: String,
+    locale: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientHtmlParams {
     plugin_id: String,
@@ -166,6 +174,20 @@ pub async fn client_html(
         .map(Json)
 }
 
+pub async fn usage_query(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<UsageQueryParams>,
+) -> Result<Json<UsageQueryResult>, AppCommandError> {
+    crate::commands::host_plugins::usage_query_core(
+        &state.host_plugins,
+        &params.plugin_id,
+        &params.source_id,
+        params.locale.as_deref(),
+    )
+    .await
+    .map(Json)
+}
+
 pub async fn settings(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SettingsParams>,
@@ -184,6 +206,20 @@ pub async fn settings(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn usage_query_accepts_camel_case_and_an_optional_locale() {
+        let mut payload = json!({"pluginId": "test.plugin", "sourceId": "quota"});
+        let request: UsageQueryParams = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(request.plugin_id, "test.plugin");
+        assert_eq!(request.source_id, "quota");
+        assert_eq!(request.locale, None);
+        payload["locale"] = json!("zh-CN");
+        let request: UsageQueryParams = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(request.locale.as_deref(), Some("zh-CN"));
+        payload["method"] = json!("quota");
+        assert!(serde_json::from_value::<UsageQueryParams>(payload).is_err());
+    }
 
     #[test]
     fn call_wire_accepts_optional_conversation_id_and_settings_use_numeric_revisions() {

@@ -11,6 +11,10 @@ static LOCALE: LazyLock<Regex> = LazyLock::new(|| {
 
 pub(super) type Translations = BTreeMap<String, String>;
 
+pub(super) fn valid_locale(locale: &str) -> bool {
+    LOCALE.is_match(locale)
+}
+
 pub(super) struct LocalizedText<'a> {
     fallback: &'a str,
     translations: &'a Translations,
@@ -33,6 +37,6 @@ impl<'a> LocalizedText<'a> {
             && self
                 .translations
                 .iter()
-                .all(|(locale, value)| LOCALE.is_match(locale) && validate(value))
+                .all(|(locale, value)| valid_locale(locale) && validate(value))
     }
 }

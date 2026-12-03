@@ -8,12 +8,276 @@ export const SETTINGS_CHANGED = "host-plugins://settings-changed"
 
 export const MAX_PLUGIN_SCREENS = 16
 export const MAX_PLUGIN_SIDEBAR_ITEMS = 16
+export const MAX_PLUGIN_WORKSPACE_ROW_BADGES = 16
+export const MAX_WORKSPACE_ROW_BADGE_LABEL_CHARS = 32
+export const WORKSPACE_ROW_BADGE_BATCH_SIZE = 64
+export const MAX_WORKSPACE_ROW_BADGE_INPUT_BYTES = 64 * 1024
+export const WORKSPACE_ROW_BADGE_MAX_CONCURRENCY = 2
+export const WORKSPACE_ROW_BADGE_DEBOUNCE_MS = 150
+export const MAX_PLUGIN_USAGE_SOURCES = 16
+export const MAX_PLUGIN_NEW_WORKSPACE_ITEMS = 16
+export const MAX_NEW_WORKSPACE_COMBOBOX_OPTIONS = 20
+export const MAX_NEW_WORKSPACE_SELECT_OPTIONS = 32
+export const MAX_NEW_WORKSPACE_REF_BYTES = 256
+export const MAX_NEW_WORKSPACE_ROOT_PATH_BYTES = 1024
+export const MAX_NEW_WORKSPACE_METADATA_KEYS = 16
+export const MAX_NEW_WORKSPACE_METADATA_VALUE_BYTES = 512
+export const MAX_NEW_WORKSPACE_METADATA_BYTES = 4 * 1024
 export const MAX_PLUGIN_COMPOSER_INSERT_BYTES = 16 * 1024
+
+export const WORKSPACE_ROW_BADGE_TONES = [
+  "muted",
+  "success",
+  "warning",
+  "danger",
+  "info",
+] as const
+
+export type PluginWorkspaceRowBadgeTone =
+  (typeof WORKSPACE_ROW_BADGE_TONES)[number]
 
 export type PluginTextTranslations = Record<string, string>
 export type LocalizedText = PluginTextTranslations
 
 export type PluginSidebarItemPlacement = "header" | "footer"
+
+export interface PluginWorkspaceRowBadgeContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  method: string
+}
+
+export interface ResolvedPluginWorkspaceRowBadgeDeclaration {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  method: string
+}
+
+export interface WorkspaceRowBadgeFolderLike {
+  id: number
+  parent_id?: number | null
+  git_branch?: string | null
+  kind?: string | null
+}
+
+export interface WorkspaceRowBadgeInputItem {
+  folderId: number
+  parentFolderId: number | null
+  branch: string | null
+}
+
+export interface WorkspaceRowBadgeInput {
+  locale: string
+  workspaces: WorkspaceRowBadgeInputItem[]
+}
+
+export interface ParsedWorkspaceRowBadgeEntry {
+  label: string
+  tone: PluginWorkspaceRowBadgeTone
+}
+
+export interface ResolvedWorkspaceRowBadge {
+  key: string
+  pluginId: string
+  pluginName: string
+  badgeId: string
+  title: string
+  folderId: number
+  label: string
+  tone: PluginWorkspaceRowBadgeTone
+}
+
+export interface PluginUsageSourceContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  provider?: string
+  method: string
+}
+
+export interface ResolvedPluginUsageSource {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  provider?: string
+  method: string
+}
+
+export interface PluginUsageWindow {
+  id: string
+  label: string
+  usedPercent: number
+  resetsAt?: string
+  durationSeconds?: number
+}
+
+export interface PluginUsageBalance {
+  id: string
+  label: string
+  amount: string
+  unit?: string
+}
+
+export interface PluginUsageDetail {
+  label: string
+  value: string
+}
+
+export interface PluginUsageProblem {
+  kind: "expired" | "rejected" | "no_quota"
+  detail?: string
+  expiresAt?: string
+  status?: number
+}
+
+export type PluginUsageReport =
+  | {
+      status: "available"
+      planLabel?: string
+      windows: PluginUsageWindow[]
+      balances?: PluginUsageBalance[]
+      details?: PluginUsageDetail[]
+    }
+  | { status: "unavailable"; problem: PluginUsageProblem }
+  | { status: "error"; error: string }
+
+export interface PluginUsageAccount {
+  key: string
+  label?: string
+  harness?: string
+  report: PluginUsageReport
+}
+
+export interface PluginUsageQueryResult {
+  accounts: PluginUsageAccount[]
+}
+
+export interface PluginUsageSourceState {
+  loading: boolean
+  data?: PluginUsageQueryResult
+  error?: string
+}
+
+export type NewWorkspaceTarget = "workspace" | "worktree" | "all"
+export type NewWorkspaceFormTarget = Exclude<NewWorkspaceTarget, "all">
+export type NewWorkspaceMetadataValue = string | number | boolean | null
+
+export interface NewWorkspacePatch {
+  branch?: string | null
+  baseRef?: string | null
+  rootPath?: string | null
+  metadata?: Record<string, NewWorkspaceMetadataValue>
+}
+
+export interface NewWorkspaceOption {
+  id: string
+  label: string
+  labelTranslations?: PluginTextTranslations
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+  patch?: NewWorkspacePatch
+}
+
+export interface ResolvedNewWorkspaceOption {
+  id: string
+  label: string
+  description?: string
+  patch?: NewWorkspacePatch
+}
+
+type NewWorkspacePlaceholderFields = {
+  placeholder?: string
+  placeholderTranslations?: PluginTextTranslations
+}
+
+type NewWorkspaceToggleControl = {
+  type: "toggle"
+  defaultValue?: boolean
+  onChangeMethod?: string
+  enabledPatch?: NewWorkspacePatch
+  disabledPatch?: NewWorkspacePatch
+} & (
+  | { onChangeMethod: string }
+  | { enabledPatch: NewWorkspacePatch }
+  | { disabledPatch: NewWorkspacePatch }
+)
+
+export type NewWorkspaceItemControl =
+  | ({ type: "combobox"; searchMethod: string } & NewWorkspacePlaceholderFields)
+  | ({
+      type: "select"
+    } & NewWorkspacePlaceholderFields &
+      (
+        | { options: NewWorkspaceOption[]; optionsMethod?: never }
+        | { options?: never; optionsMethod: string }
+      ))
+  | NewWorkspaceToggleControl
+  | { type: "action"; method: string }
+
+export type NewWorkspaceControl = NewWorkspaceItemControl
+
+export interface NewWorkspaceItemContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  description?: string
+  descriptionTranslations?: PluginTextTranslations
+  target?: NewWorkspaceTarget
+  control: NewWorkspaceItemControl
+}
+
+export type ResolvedNewWorkspaceItemControl =
+  | { type: "combobox"; searchMethod: string; placeholder?: string }
+  | {
+      type: "select"
+      placeholder?: string
+      options?: ResolvedNewWorkspaceOption[]
+      optionsMethod?: string
+    }
+  | {
+      type: "toggle"
+      defaultValue: boolean
+      onChangeMethod?: string
+      enabledPatch?: NewWorkspacePatch
+      disabledPatch?: NewWorkspacePatch
+    }
+  | { type: "action"; method: string }
+
+export interface ResolvedPluginNewWorkspaceItem {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  description?: string
+  target: NewWorkspaceTarget
+  control: ResolvedNewWorkspaceItemControl
+}
+
+export interface NewWorkspaceMethodInput {
+  itemId: string
+  target: NewWorkspaceFormTarget
+  query?: string
+  value?: boolean
+  folderPath?: string
+  baseRef?: string
+  branch?: string
+  metadata?: Record<string, NewWorkspaceMetadataValue>
+  locale: string
+}
+
+export interface NewWorkspaceDraftState {
+  branch?: string
+  baseRef?: string
+  rootPath?: string
+  metadata: Record<string, Exclude<NewWorkspaceMetadataValue, null>>
+}
 
 export interface PluginThemeContribution {
   id: string
@@ -239,6 +503,10 @@ export interface PluginManifest {
     themes?: PluginThemeContribution[]
     screens?: PluginScreenContribution[]
     sidebarItems?: PluginSidebarItemContribution[]
+    workspaceBadges?: PluginWorkspaceRowBadgeContribution[]
+    workspaceRowBadges?: PluginWorkspaceRowBadgeContribution[]
+    usageSources?: PluginUsageSourceContribution[]
+    newWorkspaceItems?: NewWorkspaceItemContribution[]
   }
 }
 

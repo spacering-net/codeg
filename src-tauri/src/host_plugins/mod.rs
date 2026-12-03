@@ -3,6 +3,7 @@ mod catalog;
 mod common;
 pub mod lifecycle;
 mod manifest;
+mod new_workspace;
 mod runtime;
 mod schema;
 mod settings;
@@ -10,6 +11,7 @@ pub mod source;
 mod storage;
 mod text;
 mod theme;
+mod usage;
 
 pub use catalog::{
     ExpectedPlugin, HostPlugins, InstallPreview, InstalledPlugin, Mutation, PluginUpdate,
@@ -23,3 +25,4 @@ pub use manifest::{
 };
 pub use runtime::{ByteBudget, ExecutionLane, ExecutionOutput, RuntimeCallSpec};
 pub use settings::PluginSettings;
+pub use usage::UsageQueryResult;

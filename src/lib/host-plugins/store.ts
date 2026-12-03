@@ -17,6 +17,7 @@ const CATALOG_RESOURCE_KEY = "catalog"
 export interface ResourceSnapshot<T> {
   data?: T
   error?: unknown
+  version?: number
 }
 
 const EMPTY_SNAPSHOT: ResourceSnapshot<never> = Object.freeze({})
@@ -36,8 +37,10 @@ interface ResourceEntry<T = unknown, E = unknown> {
   listeners: Set<() => void>
   inFlight: Promise<void> | null
   pendingRefresh: boolean
+  pendingVersionBump: boolean
   hasAttempted: boolean
   requestSeq: number
+  version: number
   eventHandler: ((payload: unknown) => void) | null
   reconnectHandler: (() => void) | null
 }
@@ -134,13 +137,24 @@ function notifyEntry<T, E>(entry: ResourceEntry<T, E>) {
   }
 }
 
-function triggerFetch<T, E>(store: TransportStore, entry: ResourceEntry<T, E>) {
+function triggerFetch<T, E>(
+  store: TransportStore,
+  entry: ResourceEntry<T, E>,
+  bumpVersion = false
+) {
   if (typeof store.transport.call !== "function") return
   if (entry.inFlight) {
     entry.pendingRefresh = true
+    if (bumpVersion) {
+      entry.pendingVersionBump = true
+    }
     return
   }
   entry.hasAttempted = true
+  if (bumpVersion) {
+    entry.version += 1
+  }
+  const requestVersion = entry.version
   const seq = ++entry.requestSeq
   const promise = Promise.resolve()
     .then(() => entry.load(store.transport))
@@ -150,7 +164,7 @@ function triggerFetch<T, E>(store: TransportStore, entry: ResourceEntry<T, E>) {
           transportStores.get(store.transport) === store &&
           entry.requestSeq === seq
         ) {
-          entry.snapshot = { data }
+          entry.snapshot = { data, version: requestVersion }
           notifyEntry(entry)
         }
       },
@@ -159,7 +173,7 @@ function triggerFetch<T, E>(store: TransportStore, entry: ResourceEntry<T, E>) {
           transportStores.get(store.transport) === store &&
           entry.requestSeq === seq
         ) {
-          entry.snapshot = { error }
+          entry.snapshot = { error, version: requestVersion }
           notifyEntry(entry)
         }
       }
@@ -173,8 +187,10 @@ function triggerFetch<T, E>(store: TransportStore, entry: ResourceEntry<T, E>) {
         entry.listeners.size > 0 &&
         transportStores.get(store.transport) === store
       ) {
+        const shouldBump = entry.pendingVersionBump
         entry.pendingRefresh = false
-        triggerFetch(store, entry)
+        entry.pendingVersionBump = false
+        triggerFetch(store, entry, shouldBump)
       }
     })
   entry.inFlight = promise
@@ -279,8 +295,10 @@ function getOrCreateResourceEntry<T, E>(
     listeners: new Set(),
     inFlight: null,
     pendingRefresh: false,
+    pendingVersionBump: false,
     hasAttempted: false,
     requestSeq: 0,
+    version: 0,
     eventHandler: null,
     reconnectHandler: null,
   }
@@ -302,11 +320,11 @@ function subscribeResource<T, E>(
   if (wasEmpty) {
     const onEvent = (payload: unknown) => {
       if (!entry.matches || entry.matches(payload as E)) {
-        triggerFetch(store, entry)
+        triggerFetch(store, entry, true)
       }
     }
     const onReconnect = () => {
-      triggerFetch(store, entry)
+      triggerFetch(store, entry, true)
     }
     entry.eventHandler = onEvent
     entry.reconnectHandler = onReconnect
@@ -405,18 +423,27 @@ function useTransportResource<T, E>(
 
   const refresh = useCallback(() => {
     if (!activeStore || !entry) return
-    triggerFetch(activeStore, entry)
+    triggerFetch(activeStore, entry, true)
   }, [activeStore, entry])
 
   return useMemo(
     () => ({
       data: snapshot.data,
       error: snapshot.error,
+      version: snapshot.version ?? 0,
       refresh,
       transport: enabled ? transport : null,
       hostGeneration: generation,
     }),
-    [snapshot.data, snapshot.error, refresh, enabled, transport, generation]
+    [
+      snapshot.data,
+      snapshot.error,
+      snapshot.version,
+      refresh,
+      enabled,
+      transport,
+      generation,
+    ]
   )
 }
 
@@ -438,9 +465,11 @@ export function setHostPluginsCacheData(
     loadCatalog
   )
   entry.requestSeq += 1
-  entry.snapshot = { data }
+  entry.version += 1
+  entry.snapshot = { data, version: entry.version }
   entry.hasAttempted = true
   entry.pendingRefresh = false
+  entry.pendingVersionBump = false
   notifyEntry(entry)
 }
 
@@ -460,7 +489,7 @@ export function invalidateHostPluginsCache(
       continue
     }
     if (entry.listeners.size > 0) {
-      triggerFetch(store, entry)
+      triggerFetch(store, entry, true)
     } else {
       entry.hasAttempted = false
       entry.snapshot = EMPTY_SNAPSHOT

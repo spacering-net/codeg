@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { HostPluginSurface } from "@/components/host-plugin-surface"
+import { PluginUsageSourcesSection } from "@/components/settings/plugin-usage-sources"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -38,6 +39,7 @@ import {
   resolvePluginCapabilities,
   resolvePluginHostSurface,
   resolvePluginText,
+  selectPluginUsageSources,
   useHostPluginActions,
   useHostPlugins,
   type BoundHostTarget,
@@ -73,6 +75,10 @@ export function HostPluginSettings() {
     hostGeneration: number
   } | null>(null)
   const unavailable = isUnsupportedCommandError(error)
+  const hasUsageSources = useMemo(
+    () => selectPluginUsageSources(data, locale).length > 0,
+    [data, locale]
+  )
 
   useEffect(() => {
     const prev = prevHostRef.current
@@ -408,6 +414,7 @@ export function HostPluginSettings() {
           })}
         </ul>
       )}
+      {!unavailable && hasUsageSources && <PluginUsageSourcesSection />}
       {resolvedActiveSurface && (
         <PluginSettingsSurfaceDialog
           plugin={resolvedActiveSurface.plugin}

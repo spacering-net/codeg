@@ -21,6 +21,8 @@ use super::schema::RpcContract;
 use super::settings::{PluginSettings, StoredSettings};
 use super::source;
 use super::storage::{Access, Catalog, CatalogStorage, PluginRecord, Snapshot};
+use super::text::valid_locale;
+use super::usage::UsageQueryResult;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, EventEnvelope};
 use crate::app_error::{AppCommandError, AppErrorCode};
@@ -96,9 +98,24 @@ pub(super) struct Invocation {
     method: String,
     activation: Arc<()>,
     contract: Option<Arc<RpcContract>>,
+    include_settings: bool,
 }
 
 impl Invocation {
+    fn public_method(plugin: &PluginRecord, method: String) -> Result<Self, AppCommandError> {
+        let server = plugin
+            .manifest
+            .server
+            .as_ref()
+            .ok_or_else(plugin_not_found)?;
+        if !server.has_method(&method) {
+            return Err(AppCommandError::not_found(
+                "Plugin method is not registered",
+            ));
+        }
+        Self::new(plugin, method).ok_or_else(plugin_not_found)
+    }
+
     pub fn new(plugin: &PluginRecord, method: String) -> Option<Self> {
         Some(Self {
             id: plugin.manifest.id.clone(),
@@ -106,6 +123,7 @@ impl Invocation {
             bytecode: plugin.assets.bytecode.clone()?,
             activation: plugin.activation.clone(),
             contract: plugin.assets.rpc.get(&method).cloned(),
+            include_settings: true,
             method,
         })
     }
@@ -593,17 +611,7 @@ impl HostPlugins {
         let invocation = blocking(move || {
             host.with_state(Access::Read, |state| {
                 let plugin = enabled_plugin(&state.snapshot.catalog, &id)?;
-                let server = plugin
-                    .manifest
-                    .server
-                    .as_ref()
-                    .ok_or_else(plugin_not_found)?;
-                if !server.has_method(&method) {
-                    return Err(AppCommandError::not_found(
-                        "Plugin method is not registered",
-                    ));
-                }
-                Invocation::new(plugin, method).ok_or_else(plugin_not_found)
+                Invocation::public_method(plugin, method)
             })
         })
         .await?;
@@ -615,6 +623,45 @@ impl HostPlugins {
             )
             .await?;
         Ok(output.value)
+    }
+
+    pub(crate) async fn usage_query(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        source_id: &str,
+        locale: Option<&str>,
+    ) -> Result<UsageQueryResult, AppCommandError> {
+        let locale = locale.unwrap_or("en");
+        if !valid_locale(locale) {
+            return Err(invalid("Invalid usage query locale"));
+        }
+        let host = self.clone();
+        let id = plugin_id.to_owned();
+        let source = source_id.to_owned();
+        let invocation = blocking(move || {
+            host.with_state(Access::Read, |state| {
+                let plugin = enabled_plugin(&state.snapshot.catalog, &id)?;
+                let method = plugin
+                    .manifest
+                    .usage_source_method(&source)
+                    .ok_or_else(|| {
+                        AppCommandError::not_found("Plugin usage source is not registered")
+                    })?;
+                let mut invocation = Invocation::public_method(plugin, method.to_owned())?;
+                // Display-only usage reports receive no saved settings.
+                invocation.include_settings = false;
+                Ok(invocation)
+            })
+        })
+        .await?;
+        let output = self
+            .invoke(
+                invocation,
+                json!({ "sourceId": source_id, "locale": locale }),
+                RuntimeCallSpec::new(ExecutionLane::Rpc, None),
+            )
+            .await?;
+        UsageQueryResult::parse(output.value)
     }
 
     async fn acquire(&self, lane: ExecutionLane) -> Result<OwnedSemaphorePermit, AppCommandError> {
@@ -658,7 +705,7 @@ impl HostPlugins {
             let _permit = permit;
             let settings = host.with_state(Access::Read, |state| {
                 let plugin = invocation_plugin(&state.snapshot.catalog, &invocation)?;
-                if plugin.manifest.settings.is_some() {
+                if invocation.include_settings && plugin.manifest.settings.is_some() {
                     host.enabled_settings(plugin).map(Some)
                 } else {
                     Ok(None)

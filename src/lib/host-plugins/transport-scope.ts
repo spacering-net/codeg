@@ -262,6 +262,14 @@ export function isBoundHostCurrent(
   )
 }
 
+export function isCurrentReadyHostTransport(
+  transport: Transport | null
+): boolean {
+  if (!transport) return false
+  const current = getCurrentHostSnapshot()
+  return current.scope.transportReady && current.transport === transport
+}
+
 function getClientHostSnapshot(): HostSnapshot {
   return getCurrentHostSnapshot()
 }

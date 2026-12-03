@@ -15,6 +15,7 @@ import type {
   PluginMutation,
   PluginSettingsSnapshot,
   PluginUpdateResult,
+  PluginUsageQueryResult,
 } from "./types"
 
 export class StaleHostError extends Error {
@@ -165,6 +166,31 @@ export async function saveHostPluginSettings(
   )
 }
 
+export interface QueryHostPluginUsageOptions {
+  locale?: string
+  host?: BoundHostTarget
+}
+
+export async function queryHostPluginUsage(
+  pluginId: string,
+  sourceId: string,
+  options?: QueryHostPluginUsageOptions
+): Promise<PluginUsageQueryResult> {
+  const target = resolveBoundHost(options?.host)
+  const args: Record<string, unknown> = { pluginId, sourceId }
+  if (options?.locale !== undefined) {
+    args.locale = options.locale
+  }
+  const result = await target.transport.call<PluginUsageQueryResult>(
+    "host_plugins_usage_query",
+    args
+  )
+  if (!isBoundHostCurrent(target)) {
+    throw new StaleHostError()
+  }
+  return result
+}
+
 export function useHostPluginActions() {
   const host = useReadyHostTarget()
 
@@ -251,6 +277,19 @@ export function useHostPluginActions() {
     [requireHost]
   )
 
+  const queryUsage = useCallback(
+    (
+      pluginId: string,
+      sourceId: string,
+      options?: QueryHostPluginUsageOptions
+    ) =>
+      queryHostPluginUsage(pluginId, sourceId, {
+        ...options,
+        host: options?.host ?? requireHost(),
+      }),
+    [requireHost]
+  )
+
   return useMemo(
     () => ({
       host,
@@ -262,6 +301,7 @@ export function useHostPluginActions() {
       call,
       readSettings,
       saveSettings,
+      queryUsage,
     }),
     [
       host,
@@ -273,6 +313,7 @@ export function useHostPluginActions() {
       call,
       readSettings,
       saveSettings,
+      queryUsage,
     ]
   )
 }
