@@ -35,6 +35,9 @@ pub mod blocking {
 
     /// [`kill_tree`] with `config`: the signal sent (Unix; Windows has none)
     /// and whether `process_id` itself is ended too.
+    // The crate's own walk, which `clippy.toml` keeps everything else from
+    // calling, runs only here and in `tokio` below, and only on Unix.
+    #[allow(clippy::disallowed_methods)]
     pub fn kill_tree_with_config(process_id: u32, config: &Config) -> Result<Outputs> {
         #[cfg(windows)]
         {
@@ -58,6 +61,7 @@ pub mod tokio {
 
     /// [`kill_tree`] with `config`, as for
     /// [`super::blocking::kill_tree_with_config`].
+    #[allow(clippy::disallowed_methods)]
     pub async fn kill_tree_with_config(process_id: u32, config: &Config) -> Result<Outputs> {
         // On Windows `kill_tree::tokio` does this work synchronously as well:
         // a snapshot and a few calls per process.
