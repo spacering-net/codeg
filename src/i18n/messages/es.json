@@ -3977,6 +3977,7 @@
         "networkQuestion": "¿Permitir esta conexión?",
         "networkHost": "Host",
         "queuedCount": "+{count} en espera",
+        "requireHumanBadge": "Requiere confirmación humana (respaldo de política)",
         "kindFallbackTool": "herramienta",
         "kindNetwork": "red",
         "command": "Comando",

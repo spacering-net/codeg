@@ -521,6 +521,7 @@ async fn handle_acp_envelope(
             // The chat-channel bridge renders one card per event, so the
             // queued-behind count is not part of its message shape.
             queued: _,
+            require_human,
         } => {
             let mut guard = bridge.lock().await;
             if let Some(session) = guard.get_mut(connection_id) {
@@ -537,7 +538,7 @@ async fn handle_acp_envelope(
                 // Auto-approve answers one call at a time, with the allow-once
                 // option (see `allow_once_in`). A request without one goes to
                 // the chat like any other, for the sender to answer.
-                let auto_option = if auto_approve {
+                let auto_option = if auto_approve && !require_human {
                     PermissionOptionInfo::allow_once_in(options).map(|o| o.option_id.clone())
                 } else {
                     None
@@ -549,7 +550,7 @@ async fn handle_acp_envelope(
                             connection_id,
                             request_id,
                             &oid,
-                            PermissionAnswerOrigin::ChatChannel,
+                            PermissionAnswerOrigin::ChatChannelAutoApprove,
                         )
                         .await;
                     return;
@@ -2173,7 +2174,7 @@ mod error_terminal_gate_tests {
 }
 
 #[cfg(test)]
-mod auto_approve_tests {
+pub(crate) mod auto_approve_tests {
     //! A sender who turned on auto-approve (`/approve always`) has codeg answer
     //! each permission request for them. The answer is the allow-once option,
     //! found by its kind — never the first option, which an adapter may well
@@ -2257,6 +2258,7 @@ mod auto_approve_tests {
         bridge: &Arc<Mutex<SessionBridge>>,
         conn_mgr: &ConnectionManager,
         options: Vec<PermissionOptionInfo>,
+        require_human: bool,
     ) {
         let envelope = EventEnvelope {
             seq: 1,
@@ -2266,6 +2268,7 @@ mod auto_approve_tests {
                 tool_call: serde_json::json!({ "title": "Bash" }),
                 options,
                 queued: 0,
+                require_human,
             },
         };
         handle_acp_envelope(
@@ -2286,12 +2289,49 @@ mod auto_approve_tests {
                 option_id,
                 origin,
             }) => {
-                assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
+                assert_eq!(origin, PermissionAnswerOrigin::ChatChannelAutoApprove);
                 assert_eq!(request_id, "req-1");
                 Some(option_id)
             }
             Ok(_) => panic!("expected a permission response"),
             Err(_) => None,
+        }
+    }
+
+    pub(crate) async fn dispatch_auto_approving_chat(
+        payload: &AcpEvent,
+    ) -> Option<ConnectionCommand> {
+        let AcpEvent::PermissionRequest { request_id, .. } = payload else {
+            panic!("expected an ACP permission request");
+        };
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (bridge, conn_mgr, mut rx) = auto_approving_session(&db).await;
+        handle_acp_envelope(
+            &EventEnvelope {
+                seq: 1,
+                connection_id: "conn-auto".into(),
+                payload: payload.clone(),
+            },
+            &bridge,
+            &ChatChannelManager::new(),
+            &conn_mgr,
+            &db.conn,
+            &EventEmitter::Noop,
+        )
+        .await;
+        match rx.try_recv() {
+            Ok(command) => {
+                assert_eq!(pending_request_id(&bridge).await, None);
+                Some(command)
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                assert_eq!(
+                    pending_request_id(&bridge).await.as_deref(),
+                    Some(request_id.as_str())
+                );
+                None
+            }
+            Err(error) => panic!("chat command queue unexpectedly closed: {error}"),
         }
     }
 
@@ -2325,6 +2365,7 @@ mod auto_approve_tests {
                     "allow_always",
                 ),
             ],
+            false,
         )
         .await;
 
@@ -2352,9 +2393,26 @@ mod auto_approve_tests {
                 ),
                 permission_option("reject", "No", "reject_once"),
             ],
+            false,
         )
         .await;
 
+        assert_eq!(answered_option(&mut rx), None);
+        assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
+    }
+
+    #[tokio::test]
+    async fn auto_approve_sends_human_only_permission_to_chat() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (bridge, conn_mgr, mut rx) = auto_approving_session(&db).await;
+        request_permission(
+            &db,
+            &bridge,
+            &conn_mgr,
+            vec![permission_option("allow", "Allow", "allow_once")],
+            true,
+        )
+        .await;
         assert_eq!(answered_option(&mut rx), None);
         assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
     }

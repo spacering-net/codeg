@@ -13695,6 +13695,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         )
     }
@@ -13811,6 +13812,7 @@ mod tests {
             let state = engine.manager.get_state(CHILD_CONN).await.expect("state");
             let mut s = state.write().await;
             s.pending_permission = Some(PendingPermissionState {
+                require_human: false,
                 request_id: "r1".into(),
                 tool_call_id: "tc-1".into(),
                 tool_call: serde_json::json!({}),

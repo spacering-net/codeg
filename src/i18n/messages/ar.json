@@ -3977,6 +3977,7 @@
         "networkQuestion": "هل تسمح بهذا الاتصال؟",
         "networkHost": "المضيف",
         "queuedCount": "+{count} في الانتظار",
+        "requireHumanBadge": "يتطلب تأكيدًا بشريًا (تراجع السياسة)",
         "kindFallbackTool": "أداة",
         "kindNetwork": "شبكة",
         "command": "أمر",

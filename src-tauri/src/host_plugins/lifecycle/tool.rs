@@ -9,6 +9,14 @@ use crate::web::event_bridge::EventEmitter;
 
 pub(super) const TOOL_PREVIEW_BYTES: usize = 4 * 1024;
 
+pub(super) fn tool_preview(text: &str) -> &str {
+    let mut end = text.len().min(TOOL_PREVIEW_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 pub(crate) fn pending_tool_result<'a>(
     emitter: &EventEmitter,
     session: &SessionState,
@@ -63,13 +71,7 @@ pub(crate) fn tool_result_input(session: &SessionState, tool_call_id: &str) -> O
             tool.content.as_deref(),
         ),
     };
-    let preview = text.map(|text| {
-        let mut end = text.len().min(TOOL_PREVIEW_BYTES);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        &text[..end]
-    });
+    let preview = text.map(tool_preview);
     Some(json!({
         "folderId": session.folder_id,
         "conversationId": session.conversation_id,

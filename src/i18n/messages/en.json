@@ -3977,6 +3977,7 @@
         "networkQuestion": "Allow this connection?",
         "networkHost": "Host",
         "queuedCount": "+{count} waiting",
+        "requireHumanBadge": "Human review required (policy fallback)",
         "kindFallbackTool": "tool",
         "kindNetwork": "network",
         "command": "Command",

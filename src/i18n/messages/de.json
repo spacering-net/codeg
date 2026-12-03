@@ -3977,6 +3977,7 @@
         "networkQuestion": "Diese Verbindung zulassen?",
         "networkHost": "Host",
         "queuedCount": "+{count} wartend",
+        "requireHumanBadge": "Manuelle Bestätigung erforderlich (Richtlinien-Fallback)",
         "kindFallbackTool": "Tool",
         "kindNetwork": "Netzwerk",
         "command": "Befehl",

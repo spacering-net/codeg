@@ -3977,6 +3977,7 @@
         "networkQuestion": "この接続を許可しますか？",
         "networkHost": "ホスト",
         "queuedCount": "他 {count} 件待機中",
+        "requireHumanBadge": "人間による確認が必要（ポリシーフォールバック）",
         "kindFallbackTool": "ツール",
         "kindNetwork": "ネットワーク",
         "command": "コマンド",

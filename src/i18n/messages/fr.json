@@ -3977,6 +3977,7 @@
         "networkQuestion": "Autoriser cette connexion ?",
         "networkHost": "Hôte",
         "queuedCount": "+{count} en attente",
+        "requireHumanBadge": "Validation humaine requise (repli de politique)",
         "kindFallbackTool": "outil",
         "kindNetwork": "réseau",
         "command": "Commande",

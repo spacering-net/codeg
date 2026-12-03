@@ -66,6 +66,45 @@ describe("denormalizeSnapshot — active_delegations", () => {
   })
 })
 
+describe("denormalizeSnapshot — pending_permission requireHuman", () => {
+  const basePendingPermission = {
+    request_id: "req-1",
+    tool_call_id: "tc-1",
+    tool_call: { title: "rm -rf tmp", kind: "delete" },
+    options: [{ option_id: "reject", name: "Reject", kind: "reject_once" }],
+    created_at: "2026-12-03T10:00:00Z",
+  }
+
+  it("propagates require_human and requireHuman onto pendingPermission", () => {
+    const fromSnake = denormalizeSnapshot(
+      baseSnapshot({
+        pending_permission: {
+          ...basePendingPermission,
+          require_human: true,
+        },
+      })
+    )
+    expect(fromSnake.pendingPermission?.requireHuman).toBe(true)
+
+    const fromCamel = denormalizeSnapshot(
+      baseSnapshot({
+        pending_permission: {
+          ...basePendingPermission,
+          requireHuman: true,
+        },
+      })
+    )
+    expect(fromCamel.pendingPermission?.requireHuman).toBe(true)
+
+    const withoutFlag = denormalizeSnapshot(
+      baseSnapshot({
+        pending_permission: basePendingPermission,
+      })
+    )
+    expect(withoutFlag.pendingPermission?.requireHuman).toBeUndefined()
+  })
+})
+
 describe("denormalizeSnapshot — hasPrompted", () => {
   it("is false for a connection no prompt has linked yet", () => {
     // A new conversation's draft, or a reopened one before its first prompt:

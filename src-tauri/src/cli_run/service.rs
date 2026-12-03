@@ -1876,6 +1876,7 @@ impl CliRunService {
                 request_id,
                 tool_call,
                 options,
+                require_human,
                 ..
             } => {
                 self.on_permission_request(
@@ -1884,7 +1885,7 @@ impl CliRunService {
                     conversation_id,
                     request_id,
                     tool_call,
-                    options,
+                    (options, *require_human),
                 )
                 .await;
                 true
@@ -1918,7 +1919,7 @@ impl CliRunService {
         conversation_id: Option<i32>,
         request_id: &str,
         tool_call: &serde_json::Value,
-        options: &[PermissionOptionInfo],
+        (options, require_human): (&[PermissionOptionInfo], bool),
     ) {
         let tool = tool_call
             .get("title")
@@ -1945,7 +1946,11 @@ impl CliRunService {
         );
         let settled = inner.phase == Phase::Settled;
         let policy = inner.policy;
-        let decision = decide_permission(policy, options, tool_kind.as_deref());
+        let decision = if require_human {
+            PermissionDecision::Leave
+        } else {
+            decide_permission(policy, options, tool_kind.as_deref())
+        };
         let origin = PermissionAnswerOrigin::CliPolicy {
             run_id: run.id.clone(),
         };
@@ -2049,10 +2054,15 @@ impl CliRunService {
         };
         let decided_by = match origin {
             None => DecidedBy::Withdrawn,
-            Some(PermissionAnswerOrigin::CliPolicy { .. }) => DecidedBy::Policy,
+            Some(
+                PermissionAnswerOrigin::CliPolicy { .. }
+                | PermissionAnswerOrigin::HostPlugin { .. }
+                | PermissionAnswerOrigin::OneShotPolicy,
+            ) => DecidedBy::Policy,
             Some(
                 PermissionAnswerOrigin::User
                 | PermissionAnswerOrigin::ChatChannel
+                | PermissionAnswerOrigin::ChatChannelAutoApprove
                 | PermissionAnswerOrigin::Assistant { .. }
                 | PermissionAnswerOrigin::AssistantPage,
             ) => DecidedBy::User,
@@ -2289,7 +2299,7 @@ impl CliRunService {
                     conversation_id,
                     &p.request_id,
                     &p.tool_call,
-                    &p.options,
+                    (&p.options, p.require_human),
                 )
                 .await;
             }
@@ -3560,6 +3570,7 @@ mod tests {
                 },
             ],
             queued: 0,
+            require_human: false,
         }
     }
 

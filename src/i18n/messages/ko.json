@@ -3977,6 +3977,7 @@
         "networkQuestion": "이 연결을 허용할까요?",
         "networkHost": "호스트",
         "queuedCount": "{count}건 대기 중",
+        "requireHumanBadge": "수동 확인 필요 (정책 폴백)",
         "kindFallbackTool": "도구",
         "kindNetwork": "네트워크",
         "command": "명령",

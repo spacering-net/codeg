@@ -1,12 +1,17 @@
 mod agent;
+mod session;
 mod tool;
 mod workspace;
 mod worktree;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use agent::{observe_agent_close, observe_agent_created, prepare_agent_title};
+pub(crate) use session::{
+    prepare_session_prompt, PermissionHookAction, PermissionHookOutcome, PermissionHookRequest,
+    SessionHookScope, SessionPermissionHooks,
+};
 pub(crate) use tool::{pending_tool_result, tool_result_input};
 pub(crate) use worktree::{Worktree, WorktreeOrigin};
 
@@ -59,6 +64,10 @@ pub enum Event {
     TurnCompleted,
     #[serde(rename = "session.tool.completed")]
     ToolCompleted,
+    #[serde(rename = "session.prompt.before")]
+    PromptBefore,
+    #[serde(rename = "session.permission.before")]
+    PermissionBefore,
     #[serde(rename = "session.permission.requested")]
     PermissionRequested,
     #[serde(rename = "session.permission.resolved")]
@@ -91,6 +100,8 @@ impl Event {
             Self::TurnStarted => "session.turn.started",
             Self::TurnCompleted => "session.turn.completed",
             Self::ToolCompleted => "session.tool.completed",
+            Self::PromptBefore => "session.prompt.before",
+            Self::PermissionBefore => "session.permission.before",
             Self::PermissionRequested => "session.permission.requested",
             Self::PermissionResolved => "session.permission.resolved",
             Self::AgentClosed => "agent.close.after",
@@ -109,6 +120,8 @@ impl Event {
                 | Self::WorktreeCreateBefore
                 | Self::AgentOpenBefore
                 | Self::AgentCreateBefore
+                | Self::PromptBefore
+                | Self::PermissionBefore
         )
     }
 

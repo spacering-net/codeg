@@ -3977,6 +3977,7 @@
         "networkQuestion": "允许这个连接吗？",
         "networkHost": "主机",
         "queuedCount": "还有 {count} 项待审批",
+        "requireHumanBadge": "需人工确认（策略回退）",
         "kindFallbackTool": "工具",
         "kindNetwork": "网络",
         "command": "命令",

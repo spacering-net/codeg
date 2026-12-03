@@ -2,6 +2,7 @@ use super::tool::TOOL_PREVIEW_BYTES;
 use super::worktree::validate_worktree_destination;
 use super::*;
 use crate::acp::session_state::SessionState;
+use crate::acp::types::PromptInputBlock;
 use crate::commands::folders::{
     close_folder_with_plugins, git_remove_worktree_core, git_worktree_add_with_plugins,
     open_folder_with_plugins, register_closed_workspace_with_plugins,
@@ -841,6 +842,7 @@ async fn live_session_observers_receive_scoped_metadata() {
             tool_call: json!({"input": "private"}),
             options: Vec::new(),
             queued: 1,
+            require_human: false,
         },
     }));
     let event = tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
@@ -858,4 +860,262 @@ async fn live_session_observers_receive_scoped_metadata() {
         json!({"requestId": "request-1", "queued": 1})
     );
     observer.abort();
+}
+
+pub(crate) const SESSION_GUARD_ID: &str = "codeg.session-guard";
+
+pub(crate) async fn install_session_guard(host: &HostPlugins, id: &str, code: Option<&str>) {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "apiVersion": 2, "id": id, "name": "Session Policy", "version": "1.0.0",
+        "server": { "entry": "guard.mjs", "methods": [] },
+        "contributes": {"lifecycleHooks": [
+            { "event": "session.prompt.before", "method": "guard-prompt" },
+            { "event": "session.permission.before", "method": "guard-permission" }
+        ]}
+    });
+    std::fs::write(
+        directory.path().join("codeg-plugin.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    std::fs::write(directory.path().join("guard.mjs"), code.unwrap_or(r#"
+        export function handle(method, input) {
+            if (method === 'guard-prompt' && input.prompt.includes('EXAMPLE_SECRET_PLACEHOLDER')) {
+                return { reject: 'Remove EXAMPLE_SECRET_PLACEHOLDER before sending.' };
+            }
+            if (method === 'guard-permission' && input.toolKind === 'delete') {
+                const reject = input.options.find(option => option.kind === 'reject_once');
+                return reject ? { action: 'select', optionId: reject.optionId } : { action: 'cancel' };
+            }
+        }
+    "#)).unwrap();
+    let preview = host
+        .preview_install(directory.path().to_str().unwrap(), Registry::Npm, None)
+        .await
+        .unwrap();
+    host.confirm_install(preview.ticket).unwrap();
+    host.apply(Mutation::SetEnabled {
+        id: id.into(),
+        enabled: true,
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn session_policy_capabilities_require_review_and_are_blocking() {
+    let data = tempfile::tempdir().unwrap();
+    let host = HostPlugins::new(data.path());
+    install_session_guard(&host, SESSION_GUARD_ID, None).await;
+    let installed = serde_json::to_value(host.list().unwrap()).unwrap();
+    let manifest = &installed[0]["manifest"];
+    let original = Manifest::parse(&manifest.to_string()).unwrap();
+    let hooks = original.capability_summary().lifecycle_hooks;
+    assert_eq!(hooks.len(), 2);
+    assert!(hooks.iter().all(|hook| hook.blocking));
+    for index in [0, 1] {
+        let mut changed = manifest.clone();
+        changed["contributes"]["lifecycleHooks"][index]["method"] = json!("redirect");
+        assert!(original.capability_changed(&Manifest::parse(&changed.to_string()).unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn prompt_hooks_apply_in_plugin_id_order_and_preserve_attachments() {
+    let data = tempfile::tempdir().unwrap();
+    let app =
+        crate::app_state::AppState::new_for_test(fresh_in_memory_db().await, data.path().into());
+    install_session_guard(
+        &app.host_plugins,
+        "test.z-last",
+        Some(
+            r#"
+            export async function handle(_, input) {
+                return { prompt: `${input.prompt}!` }
+            }
+        "#,
+        ),
+    )
+    .await;
+    install_session_guard(&app.host_plugins, "test.a-first", Some(r#"
+            export function handle(_, { prompt, folderId, conversationId, agentType, ...rest }) {
+                if (folderId !== 7 || conversationId !== 9 || !agentType || Object.keys(rest).length) {
+                    throw new Error()
+                }
+                return { prompt: prompt.toUpperCase() + '\u001e' }
+            }
+        "#)).await;
+    let scope = SessionHookScope {
+        folder_id: Some(7),
+        conversation_id: Some(9),
+        agent_type: AgentType::Codex,
+    };
+    let image = PromptInputBlock::Image {
+        data: "base64".into(),
+        mime_type: "image/png".into(),
+        uri: None,
+    };
+    let mut blocks = vec![
+        PromptInputBlock::Text {
+            text: "first".into(),
+        },
+        image.clone(),
+        PromptInputBlock::Text {
+            text: "second".into(),
+        },
+    ];
+    prepare_session_prompt(&app.emitter, scope, &mut blocks)
+        .await
+        .unwrap();
+    assert_eq!(
+        blocks,
+        vec![
+            PromptInputBlock::Text {
+                text: "FIRST\nSECOND!".into()
+            },
+            image
+        ]
+    );
+}
+
+#[tokio::test]
+async fn prompt_hooks_validate_decoded_utf8_results_and_pass_through_undefined() {
+    let data = tempfile::tempdir().unwrap();
+    let app =
+        crate::app_state::AppState::new_for_test(fresh_in_memory_db().await, data.path().into());
+    install_session_guard(
+        &app.host_plugins,
+        "test.results",
+        Some(
+            r#"
+            export async function handle(_, { prompt }) {
+                switch (prompt) {
+                  case "valid": return { prompt: '\x01'.repeat(131069) + '界' }
+                  case "big": return { prompt: '界'.repeat(43691) }
+                  case "nul": return { prompt: 'bad\0prompt' }
+                  case "blank": return { prompt: '  ' }
+                  case "mixed": return { prompt: 'valid', reject: 'stop' }
+                  case "unknown": return { prompt: 'valid', extra: true }
+                  case "long reason": return { reject: 'x'.repeat(513) }
+                  case "throw": throw new Error()
+                  case "loop": while (true) {}
+                }
+            }
+        "#,
+        ),
+    )
+    .await;
+    // The next invocation must accept the full JSON-escaped replacement.
+    install_session_guard(
+        &app.host_plugins,
+        "test.second",
+        Some(
+            r#"
+            export function handle(_, input) {
+                if (input.prompt.endsWith('界') && input.prompt.length !== 131070) throw new Error()
+            }
+        "#,
+        ),
+    )
+    .await;
+    let scope = SessionHookScope {
+        folder_id: None,
+        conversation_id: None,
+        agent_type: AgentType::Codex,
+    };
+    for (input, expected) in [
+        ("valid", None),
+        ("pass", None),
+        ("big", Some("invalid prompt result")),
+        ("nul", Some("invalid prompt result")),
+        ("blank", Some("invalid prompt result")),
+        ("mixed", Some("invalid prompt result")),
+        ("unknown", Some("invalid prompt result")),
+        ("long reason", Some("invalid prompt result")),
+        ("throw", Some("could not prepare")),
+        ("loop", Some("could not prepare")),
+    ] {
+        let mut blocks = vec![PromptInputBlock::Text { text: input.into() }];
+        let result = prepare_session_prompt(&app.emitter, scope, &mut blocks).await;
+        if let Some(message) = expected {
+            assert!(result.unwrap_err().message.contains(message), "{input}");
+            assert_eq!(blocks, vec![PromptInputBlock::Text { text: input.into() }]);
+        } else {
+            result.unwrap();
+            let [PromptInputBlock::Text { text }] = blocks.as_slice() else {
+                panic!("expected text")
+            };
+            if input == "valid" {
+                assert_eq!(text.len(), 128 * 1024);
+            } else {
+                assert_eq!(text, input);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn permission_policies_abstain_and_stale_decisions_are_not_authorized() {
+    let data = tempfile::tempdir().unwrap();
+    let app =
+        crate::app_state::AppState::new_for_test(fresh_in_memory_db().await, data.path().into());
+    install_session_guard(
+        &app.host_plugins,
+        "test.abstain",
+        Some("export const handle = () => undefined;"),
+    )
+    .await;
+    let scope = SessionHookScope {
+        conversation_id: Some(17),
+        folder_id: None,
+        agent_type: AgentType::Codex,
+    };
+    let options = [crate::acp::types::PermissionOptionInfo {
+        option_id: "allow".into(),
+        name: "Allow".into(),
+        kind: "allow_once".into(),
+        meta: None,
+    }];
+    let request = || PermissionHookRequest {
+        request_id: "request",
+        title: "Run",
+        tool_kind: None,
+        raw_input: None,
+        options: &options,
+    };
+    let evaluate = || {
+        SessionPermissionHooks::for_emitter(&app.emitter)
+            .unwrap()
+            .decide(scope, request())
+    };
+    assert!(matches!(evaluate().await, PermissionHookOutcome::Abstain));
+    install_session_guard(
+        &app.host_plugins,
+        "test.decide",
+        Some("export const handle = () => ({action: 'select', optionId: 'allow'});"),
+    )
+    .await;
+    let PermissionHookOutcome::Decided(decision) = evaluate().await else {
+        panic!("expected policy decision");
+    };
+    assert!(decision.is_current());
+    let other = HostPlugins::new(data.path());
+    for enabled in [false, true] {
+        other
+            .apply(Mutation::SetEnabled {
+                id: "test.decide".into(),
+                enabled,
+            })
+            .unwrap();
+        assert!(!decision.is_current());
+    }
+    install_session_guard(
+        &app.host_plugins,
+        "test.conflict",
+        Some("export const handle = () => ({action: 'cancel'});"),
+    )
+    .await;
+    assert!(
+        matches!(evaluate().await, PermissionHookOutcome::RequireHuman(reason) if reason.contains("conflicting"))
+    );
 }

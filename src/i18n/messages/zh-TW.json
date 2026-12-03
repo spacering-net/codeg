@@ -3977,6 +3977,7 @@
         "networkQuestion": "允許這個連線嗎？",
         "networkHost": "主機",
         "queuedCount": "還有 {count} 項待審批",
+        "requireHumanBadge": "需人工確認（策略回退）",
         "kindFallbackTool": "工具",
         "kindNetwork": "網路",
         "command": "命令",

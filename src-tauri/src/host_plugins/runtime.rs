@@ -36,6 +36,7 @@ pub struct RuntimeCallSpec {
     pub null_on_undefined: bool,
     pub conversation_id: Option<i32>,
     pub(super) timeline_enabled: bool,
+    pub(super) reject_non_json_null: bool,
 }
 
 impl RuntimeCallSpec {
@@ -50,6 +51,7 @@ impl RuntimeCallSpec {
             null_on_undefined: lane != ExecutionLane::Rpc,
             conversation_id,
             timeline_enabled: false,
+            reject_non_json_null: false,
         }
     }
 }
@@ -171,9 +173,15 @@ impl Bytecode {
             if result.is_undefined() && spec.null_on_undefined {
                 return Ok("null".into());
             }
-            ctx.json_stringify(result)?
+            let explicit_null = result.is_null();
+            let output = ctx
+                .json_stringify(result)?
                 .ok_or_else(|| Error::new_from_js("undefined", "JSON"))?
-                .to_string()
+                .to_string()?;
+            if spec.reject_non_json_null && output == "null" && !explicit_null {
+                return Err(Error::new_from_js("plugin hook result", "JSON object"));
+            }
+            Ok(output)
         });
         if Instant::now() >= deadline {
             return Err(AppCommandError::new(
