@@ -3632,6 +3632,7 @@
         "liveFeedback": "ملاحظات مباشرة",
         "liveFeedbackDisabledHint": "متاح أثناء عمل الوكيل",
         "dropFilesToAttach": "أسقط الملفات لإرفاقها",
+        "dropSessionToReference": "أفلت للإشارة إلى الجلسة",
         "loadingSettings": "جارٍ تحميل الإعدادات...",
         "loadingMode": "جارٍ تحميل الوضع...",
         "modeLabel": "الوضع",

@@ -15,6 +15,7 @@ import type { Editor } from "@tiptap/core"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { RichComposerHandle } from "./composer/rich-composer"
+import { SessionDropActivationContext } from "./composer/session-drop-activation"
 import {
   serializeDocToDisplayText,
   serializeDocToText,
@@ -30,6 +31,11 @@ import {
   emitAttachPageToSession,
   emitAttachSessionToSession,
 } from "@/lib/session-attachment-events"
+import {
+  SESSION_DROP_COMPOSER_ATTR,
+  beginSessionDrag,
+  resetSessionDragForTests,
+} from "@/lib/session-drag"
 import type { DbConversationSummary } from "@/lib/types"
 
 // MessageInput holds its RichComposer handle internally and does not forward a
@@ -113,6 +119,7 @@ vi.mock("@/lib/platform", () => ({
   openUrl: platform.openUrl,
 }))
 vi.mock("@/lib/transport", () => ({
+  onActiveTransportChange: () => () => {},
   getActiveRemoteConnectionId: () => null,
   isDesktop: () => false,
   isRemoteDesktopMode: () => false,
@@ -250,11 +257,21 @@ function firePointer(
 }
 
 function renderInput(
-  props: Partial<React.ComponentProps<typeof MessageInput>>
+  props: Partial<React.ComponentProps<typeof MessageInput>>,
+  activateAfterDrop: (() => boolean) | null = null
 ) {
+  const input = (
+    <MessageInput onSend={vi.fn()} promptCapabilities={CAPS} {...props} />
+  )
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <MessageInput onSend={vi.fn()} promptCapabilities={CAPS} {...props} />
+      {activateAfterDrop ? (
+        <SessionDropActivationContext.Provider value={activateAfterDrop}>
+          {input}
+        </SessionDropActivationContext.Provider>
+      ) : (
+        input
+      )}
     </NextIntlClientProvider>
   )
 }
@@ -1229,6 +1246,281 @@ describe("MessageInput session-mention attach", () => {
     })
     const text = serializeDocToText(editor.state.doc)
     expect(text.indexOf(link)).toBe(text.lastIndexOf(link))
+  })
+})
+
+// A conversation dragged out of the sidebar lands on whichever composer is under
+// the pointer. `session-drag.ts` owns the gesture; what this checks is the
+// receiving end — the element is registered, the badge is the same one the `@`
+// panel builds, and the drop point decides where it goes.
+describe("MessageInput session-drag receiver", () => {
+  afterEach(() => {
+    cleanup()
+    resetSessionDragForTests()
+    composerHandle.current = null
+  })
+
+  function summary(id: number, title: string | null): DbConversationSummary {
+    return {
+      id,
+      folder_id: 1,
+      title,
+      title_locked: false,
+      agent_type: "claude_code",
+      status: "pending",
+      kind: "regular",
+      model: null,
+      git_branch: null,
+      external_id: null,
+      message_count: 0,
+      child_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      pinned_at: null,
+    }
+  }
+
+  async function mountWithComposer(activateAfterDrop?: () => boolean) {
+    const { container } = renderInput({}, activateAfterDrop)
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    const editor = composerHandle.current?.getEditor()
+    if (!editor) throw new Error("composer editor not mounted")
+    const composer = container.querySelector<HTMLElement>(
+      `[${SESSION_DROP_COMPOSER_ATTR}]`
+    )
+    if (!composer) throw new Error("composer root is not a drop receiver")
+    return { editor, composer }
+  }
+
+  /** Drives the real gesture, from the press the row would make to the release
+   *  over `composer`. jsdom has no hit-testing, so `elementFromPoint` is the one
+   *  thing faked — everything after it is the shipping code path. */
+  function dragOnto(
+    composer: HTMLElement,
+    conversation: DbConversationSummary,
+    hitElement: Element = composer
+  ) {
+    const hit = vi
+      .spyOn(document, "elementFromPoint")
+      .mockReturnValue(hitElement)
+    beginSessionDrag({
+      conversation,
+      press: { button: 0, pointerId: 1, clientX: 10, clientY: 10 },
+      label: conversation.title ?? "session",
+    })
+    const move = (type: string, x: number, y: number) => {
+      const event = new Event(type, { bubbles: true }) as PointerEvent
+      Object.defineProperties(event, {
+        pointerId: { value: 1 },
+        clientX: { value: x },
+        clientY: { value: y },
+      })
+      act(() => {
+        window.dispatchEvent(event)
+      })
+    }
+    move("pointermove", 60, 60)
+    return () => {
+      move("pointerup", 60, 60)
+      hit.mockRestore()
+    }
+  }
+
+  it("registers its root element as a receiver", async () => {
+    const { composer } = await mountWithComposer()
+    expect(composer.hasAttribute(SESSION_DROP_COMPOSER_ATTR)).toBe(true)
+  })
+
+  it("inserts the same badge the @ panel builds", async () => {
+    const { editor, composer } = await mountWithComposer()
+    act(() => {
+      editor.commands.setContent("hello world")
+    })
+    const release = dragOnto(composer, summary(42, "Fix auth"))
+    release()
+    const link = "[Fix auth](codeg://session/42)"
+    await waitFor(() =>
+      expect(serializeDocToText(editor.state.doc)).toContain(link)
+    )
+  })
+
+  it("inserts at the body hit and preserves the selected text", async () => {
+    const { editor, composer } = await mountWithComposer()
+    act(() => {
+      editor.commands.setContent("HelloWorld")
+      editor.commands.setTextSelection({ from: 2, to: 10 })
+    })
+    const hit = vi
+      .spyOn(editor.view, "posAtCoords")
+      .mockReturnValue({ pos: 6, inside: 0 })
+    try {
+      dragOnto(composer, summary(42, "Fix auth"), editor.view.dom)()
+      expect(serializeDocToText(editor.state.doc)).toBe(
+        "Hello[Fix auth](codeg://session/42) World"
+      )
+    } finally {
+      hit.mockRestore()
+    }
+  })
+
+  it("appends a border drop after the last line even if the point maps to the first line", async () => {
+    const { editor, composer } = await mountWithComposer()
+    act(() => {
+      editor.commands.setContent("<p>First line</p><p>Last line</p>")
+    })
+    const hit = vi
+      .spyOn(editor.view, "posAtCoords")
+      .mockReturnValue({ pos: 1, inside: 0 })
+    try {
+      dragOnto(composer, summary(42, "Fix auth"))()
+      expect(serializeDocToText(editor.state.doc)).toBe(
+        "First line\nLast line[Fix auth](codeg://session/42) "
+      )
+    } finally {
+      hit.mockRestore()
+    }
+  })
+
+  it("undoes a drop separately from typing on either side of it", async () => {
+    const { editor, composer } = await mountWithComposer()
+    act(() => {
+      editor.commands.insertContent("Before")
+    })
+    dragOnto(composer, summary(42, "Fix auth"))()
+    act(() => {
+      editor.commands.insertContent("After")
+    })
+
+    const text = () => serializeDocToText(editor.state.doc)
+    act(() => {
+      editor.commands.undo()
+    })
+    expect(text()).toBe("Before[Fix auth](codeg://session/42) ")
+    act(() => {
+      editor.commands.undo()
+    })
+    expect(text()).toBe("Before")
+  })
+
+  it("does not insert into a read-only editor or accept an invalid identity", async () => {
+    const { editor, composer } = await mountWithComposer()
+    act(() => {
+      editor.setEditable(false)
+    })
+    dragOnto(composer, summary(9, "Read only"))()
+    expect(editor.state.doc.textContent).toBe("")
+    expect(serializeDocToText(editor.state.doc)).toBe("")
+
+    act(() => {
+      editor.setEditable(true)
+    })
+    dragOnto(composer, summary(0, "Bad identity"))()
+    expect(serializeDocToText(editor.state.doc)).toBe("")
+  })
+
+  it("activates the receiving pane on release, including when the reference is already present", async () => {
+    const activateAfterDrop = vi.fn(() => false)
+    const { editor, composer } = await mountWithComposer(activateAfterDrop)
+    const conversation = summary(42, "Fix auth")
+    const link = "[Fix auth](codeg://session/42)"
+    const release = dragOnto(composer, conversation)
+    expect(activateAfterDrop).not.toHaveBeenCalled()
+    release()
+    const inserted = serializeDocToText(editor.state.doc)
+    expect(inserted).toContain(link)
+    expect(activateAfterDrop).toHaveBeenCalledTimes(1)
+
+    dragOnto(composer, conversation)()
+    expect(serializeDocToText(editor.state.doc)).toBe(inserted)
+    expect(activateAfterDrop).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps the drop caret when activating an inactive pane", async () => {
+    const activate = () => {
+      view.rerender(tree(true))
+      return true
+    }
+    const tree = (isActive: boolean) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SessionDropActivationContext.Provider value={activate}>
+          <MessageInput
+            onSend={vi.fn()}
+            isActive={isActive}
+            promptCapabilities={CAPS}
+          />
+        </SessionDropActivationContext.Provider>
+      </NextIntlClientProvider>
+    )
+    const view = render(tree(false))
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const editor = composerHandle.current!.getEditor()!
+    const composer = view.container.querySelector<HTMLElement>(
+      `[${SESSION_DROP_COMPOSER_ATTR}]`
+    )!
+    act(() => {
+      editor.commands.setContent("HelloWorld")
+    })
+    const hit = vi
+      .spyOn(editor.view, "posAtCoords")
+      .mockReturnValue({ pos: 6, inside: 0 })
+    try {
+      dragOnto(composer, summary(42, "Fix auth"), editor.view.dom)()
+      await nextFrame()
+      await nextFrame()
+      act(() => {
+        editor.commands.insertContent("!")
+      })
+      expect(serializeDocToText(editor.state.doc)).toBe(
+        "Hello[Fix auth](codeg://session/42) !World"
+      )
+    } finally {
+      hit.mockRestore()
+    }
+  })
+
+  it("does not accept a drop over the slash menu outside the composer", async () => {
+    const { container } = renderInput({ commandsLoading: true })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const editor = composerHandle.current!.getEditor()!
+    const composer = container.querySelector<HTMLElement>(
+      `[${SESSION_DROP_COMPOSER_ATTR}]`
+    )!
+    act(() => {
+      editor.commands.insertContent("/")
+    })
+    const slashMenu = await screen.findByTestId("slash-menu")
+
+    dragOnto(composer, summary(42, "Fix auth"), slashMenu)()
+    expect(serializeDocToText(editor.state.doc)).toBe("/")
+  })
+
+  it("accepts a drop even when Send is disabled", async () => {
+    // `disabled` gates sending and file intake; the editing surface stays
+    // editable, so a composer that cannot send yet must still take a reference.
+    const { container } = renderInput({ disabled: true })
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    const editor = composerHandle.current?.getEditor()
+    if (!editor) throw new Error("composer editor not mounted")
+    const composer = container.querySelector<HTMLElement>(
+      `[${SESSION_DROP_COMPOSER_ATTR}]`
+    )
+    if (!composer) throw new Error("composer root is not a drop receiver")
+    dragOnto(composer, summary(9, "Queued work"))()
+    await waitFor(() =>
+      expect(serializeDocToText(editor.state.doc)).toContain(
+        "codeg://session/9"
+      )
+    )
   })
 })
 

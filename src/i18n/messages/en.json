@@ -3634,6 +3634,7 @@
         "liveFeedback": "Live feedback",
         "liveFeedbackDisabledHint": "Available while the agent is working",
         "dropFilesToAttach": "Drop files to attach",
+        "dropSessionToReference": "Release to reference this session",
         "loadingSettings": "Loading settings...",
         "loadingMode": "Loading mode...",
         "modeLabel": "Mode",
