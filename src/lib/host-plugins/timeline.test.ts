@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 import {
   applyPluginTimelineChangeEvent,
+  createTimelineSeqState,
+  mergeTimelineListSnapshot,
   prepareTimelineTransformItem,
   resolvePluginTimelineRenderer,
   selectPluginTimelineRenderers,
@@ -222,6 +224,268 @@ describe("applyPluginTimelineChangeEvent (P1-6 incremental updates)", () => {
         42
       )
     ).toEqual({ action: "reload" })
+  })
+
+  it("ignores stale out-of-order upserts with a lower monotonic seq (P1-7)", () => {
+    const newer = makeItem({
+      id: "review-1",
+      data: { summary: "latest", status: "passed" },
+      updatedAt: "2026-12-03T10:05:00Z",
+      seq: 10,
+    })
+
+    // Out-of-order item with lower item-level seq must NOT overwrite newer data.
+    const staleItemRes = applyPluginTimelineChangeEvent(
+      [newer],
+      {
+        conversationId: 42,
+        upserted: [
+          makeItem({
+            id: "review-1",
+            data: { summary: "stale", status: "needs-changes" },
+            updatedAt: "2026-12-03T10:04:00Z",
+            seq: 8,
+          }),
+        ],
+      },
+      42
+    )
+    expect(staleItemRes.action).toBe("update")
+    if (staleItemRes.action === "update") {
+      expect(staleItemRes.data[0]?.data).toEqual({
+        summary: "latest",
+        status: "passed",
+      })
+      expect(staleItemRes.data[0]?.seq).toBe(10)
+    }
+
+    // Out-of-order batch with lower event-level seq must also be ignored.
+    const staleEventRes = applyPluginTimelineChangeEvent(
+      [newer],
+      {
+        conversationId: 42,
+        seq: 9,
+        upserted: [
+          makeItem({
+            id: "review-1",
+            data: { summary: "stale-event" },
+            updatedAt: "2026-12-03T10:04:30Z",
+          }),
+        ],
+      },
+      42
+    )
+    expect(staleEventRes.action).toBe("update")
+    if (staleEventRes.action === "update") {
+      expect(staleEventRes.data[0]?.data).toEqual({
+        summary: "latest",
+        status: "passed",
+      })
+    }
+
+    // Higher seq advances normally.
+    const nextRes = applyPluginTimelineChangeEvent(
+      [newer],
+      {
+        conversationId: 42,
+        seq: 11,
+        upserted: [
+          makeItem({
+            id: "review-1",
+            data: { summary: "v11", status: "passed" },
+            updatedAt: "2026-12-03T10:06:00Z",
+          }),
+        ],
+      },
+      42
+    )
+    expect(nextRes.action).toBe("update")
+    if (nextRes.action === "update") {
+      expect(nextRes.data[0]?.data).toEqual({
+        summary: "v11",
+        status: "passed",
+      })
+      expect(nextRes.data[0]?.seq).toBe(11)
+    }
+  })
+
+  it("raises minValidSeq barrier on fullReload: true so older out-of-order upserts cannot resurrect removed items (P1-7)", () => {
+    const seqState = createTimelineSeqState()
+    const reloadRes = applyPluginTimelineChangeEvent(
+      [makeItem({ id: "removed-1", seq: 8 })],
+      { conversationId: 42, fullReload: true, seq: 10 },
+      42,
+      seqState
+    )
+    expect(reloadRes).toEqual({ action: "reload" })
+    expect(seqState.minValidSeq).toBe(10)
+
+    // Out-of-order upsert with seq <= 10 MUST be dropped.
+    const staleUpsert = applyPluginTimelineChangeEvent(
+      [],
+      {
+        conversationId: 42,
+        seq: 10,
+        upserted: [
+          makeItem({ id: "removed-1", seq: 9, data: { summary: "zombie" } }),
+          makeItem({
+            id: "boundary-1",
+            seq: 10,
+            data: { summary: "at-barrier" },
+          }),
+        ],
+      },
+      42,
+      seqState
+    )
+    expect(staleUpsert).toEqual({ action: "update", data: [] })
+
+    // Newer upsert with seq > 10 is accepted.
+    const freshUpsert = applyPluginTimelineChangeEvent(
+      [],
+      {
+        conversationId: 42,
+        seq: 11,
+        upserted: [
+          makeItem({ id: "fresh-1", seq: 11, data: { summary: "fresh" } }),
+        ],
+      },
+      42,
+      seqState
+    )
+    expect(freshUpsert.action).toBe("update")
+    if (freshUpsert.action === "update") {
+      expect(freshUpsert.data).toHaveLength(1)
+      expect(freshUpsert.data[0]?.id).toBe("fresh-1")
+    }
+  })
+
+  it("preserves higher-seq upserts when a stale in-flight host_plugins_timeline_list snapshot resolves later (P1-7)", () => {
+    const seqState = createTimelineSeqState()
+    const initial = [
+      makeItem({ id: "card-1", seq: 15, data: { summary: "v15" } }),
+    ]
+
+    // While a list snapshot (at seq 15) is in-flight, a newer seq 20 upsert arrives.
+    const updated = applyPluginTimelineChangeEvent(
+      initial,
+      {
+        conversationId: 42,
+        seq: 20,
+        upserted: [
+          makeItem({ id: "card-1", seq: 20, data: { summary: "v20" } }),
+          makeItem({ id: "card-2", seq: 20, data: { summary: "brand-new" } }),
+        ],
+      },
+      42,
+      seqState
+    )
+    expect(updated.action).toBe("update")
+    const cachedAfterEvent = updated.action === "update" ? updated.data : []
+
+    // Now the older in-flight list snapshot resolves with stale v15 for card-1 (and without card-2).
+    const merged = mergeTimelineListSnapshot(
+      cachedAfterEvent,
+      [makeItem({ id: "card-1", seq: 15, data: { summary: "v15-stale" } })],
+      42,
+      seqState
+    )
+
+    expect(merged.map((item) => [item.id, item.seq, item.data])).toEqual([
+      ["card-1", 20, { summary: "v20" }],
+      ["card-2", 20, { summary: "brand-new" }],
+    ])
+  })
+
+  it("clears older upserts on authoritative empty snapshot { items: [], seq: 8 } and discards stale snapshots with lower seq (P1-7)", () => {
+    const seqState = createTimelineSeqState()
+
+    // Before leaving the conversation, an incremental upsert at seq=5 was cached.
+    const upserted = applyPluginTimelineChangeEvent(
+      [],
+      {
+        conversationId: 42,
+        seq: 5,
+        upserted: [
+          makeItem({ id: "orphan-card", seq: 5, data: { summary: "old" } }),
+        ],
+      },
+      42,
+      seqState
+    )
+    expect(upserted.action).toBe("update")
+    const cached = upserted.action === "update" ? upserted.data : []
+    expect(cached).toHaveLength(1)
+
+    // Plugin is removed while away; returning yields authoritative empty snapshot { items: [], seq: 8 }.
+    const afterEmptySnapshot = mergeTimelineListSnapshot(
+      cached,
+      { items: [], seq: 8 },
+      42,
+      seqState
+    )
+    expect(afterEmptySnapshot).toEqual([])
+    expect(seqState.lastSnapshotSeq).toBe(8)
+    expect(seqState.minValidSeq).toBe(8)
+
+    // A delayed stale snapshot { items: [...], seq: 4 } arriving AFTER seq=8 MUST be discarded.
+    const afterStaleSnapshot = mergeTimelineListSnapshot(
+      afterEmptySnapshot,
+      {
+        items: [
+          makeItem({ id: "stale-zombie", seq: 4, data: { summary: "zombie" } }),
+        ],
+        seq: 4,
+      },
+      42,
+      seqState
+    )
+    expect(afterStaleSnapshot).toEqual([])
+    expect(seqState.lastSnapshotSeq).toBe(8)
+  })
+
+  it("discards a delayed in-flight list snapshot whose seq is below fullReload minValidSeq (P1-7)", () => {
+    const seqState = createTimelineSeqState()
+
+    // Initial authoritative snapshot at seq=5.
+    const initial = mergeTimelineListSnapshot(
+      undefined,
+      {
+        items: [makeItem({ id: "card-5", seq: 5, data: { summary: "v5" } })],
+        seq: 5,
+      },
+      42,
+      seqState
+    )
+    expect(initial).toHaveLength(1)
+    expect(seqState.lastSnapshotSeq).toBe(5)
+
+    // fullReload(seq=8) advances minValidSeq=8 (e.g. plugin removed / reset at seq=8).
+    const reloadRes = applyPluginTimelineChangeEvent(
+      initial,
+      { conversationId: 42, fullReload: true, seq: 8 },
+      42,
+      seqState
+    )
+    expect(reloadRes).toEqual({ action: "reload" })
+    expect(seqState.minValidSeq).toBe(8)
+
+    // A delayed in-flight list(seq=7) arrives after fullReload(seq=8):
+    // 7 >= lastSnapshotSeq(5) BUT 7 < minValidSeq(8) -> MUST be discarded!
+    const afterDelayedOldList = mergeTimelineListSnapshot(
+      initial,
+      {
+        items: [
+          makeItem({ id: "stale-row-7", seq: 7, data: { summary: "stale-7" } }),
+        ],
+        seq: 7,
+      },
+      42,
+      seqState
+    )
+    expect(afterDelayedOldList).toEqual(initial)
+    expect(afterDelayedOldList.some((i) => i.id === "stale-row-7")).toBe(false)
+    expect(seqState.lastSnapshotSeq).toBe(5)
   })
 })
 

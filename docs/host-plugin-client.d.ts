@@ -48,8 +48,7 @@ export type ClientContext =
       ))
 
 export interface PluginSettingsSnapshot {
-  readonly version: number
-  readonly revision: string
+  readonly revision: number
   readonly value: { [key: string]: Json }
 }
 
@@ -80,7 +79,7 @@ export interface CodegClient {
   readonly settings: {
     read(): Promise<PluginSettingsSnapshot>
     save(
-      revision: string,
+      revision: number,
       value: PluginSettingsSnapshot["value"]
     ): Promise<PluginSettingsSnapshot>
   }

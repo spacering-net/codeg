@@ -179,12 +179,16 @@ pub(super) fn validate(
 #[derive(Default)]
 pub(super) struct HookRegistry {
     handlers: BTreeMap<Event, Vec<Invocation>>,
+    activations: BTreeMap<String, Arc<()>>,
 }
 
 impl HookRegistry {
     pub fn from_catalog(catalog: &Catalog) -> Self {
         let mut registry = Self::default();
         for plugin in catalog.values().filter(|plugin| plugin.enabled) {
+            registry
+                .activations
+                .insert(plugin.manifest.id.clone(), plugin.activation.clone());
             for hook in plugin.manifest.lifecycle_hooks() {
                 if let Some(invocation) = Invocation::new(plugin, hook.method.clone()) {
                     registry
@@ -198,12 +202,29 @@ impl HookRegistry {
         registry
     }
 
+    fn current_permission_policies(&self, count: usize, participants: &[Invocation]) -> bool {
+        self.handlers(Event::PermissionBefore).len() == count
+            && participants.iter().all(|policy| {
+                self.activations
+                    .get(&policy.id)
+                    .is_some_and(|active| Arc::ptr_eq(active, &policy.activation))
+            })
+    }
+
     fn handlers(&self, event: Event) -> &[Invocation] {
         self.handlers
             .get(&event)
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
+}
+
+// Lifecycle input is built by the host from saved workspace and session records.
+fn scope_id(input: &Value, field: &str) -> Option<i32> {
+    input
+        .get(field)
+        .and_then(Value::as_i64)
+        .and_then(|id| i32::try_from(id).ok())
 }
 
 impl HostPlugins {
@@ -225,19 +246,20 @@ impl HostPlugins {
             self.refresh_catalog().await?;
             let registry = self.hook_registry();
             for hook in registry.handlers(event) {
-                let output = self
-                    .invoke(
-                        hook.clone(),
-                        input(&value),
-                        RuntimeCallSpec::new(ExecutionLane::Critical, None),
-                    )
-                    .await;
+                let input = input(&value);
+                let spec = RuntimeCallSpec::new(
+                    ExecutionLane::Critical,
+                    scope_id(&input, "conversationId"),
+                )
+                .with_folder(scope_id(&input, "folderId"));
+                let conversation_id = spec.conversation_id;
+                let output = self.invoke(hook.clone(), input, spec).await;
                 match output {
                     Ok(output) => {
                         if !output.value.is_null() {
                             replace(&mut value, &hook.id, output.value.clone())?;
                         }
-                        self.commit_output(output, None, Some(emitter), None)
+                        self.commit_output(output, conversation_id, Some(emitter), None)
                             .await?;
                     }
                     Err(error)
@@ -281,11 +303,9 @@ impl HostPlugins {
         let emitter = emitter.clone();
         tokio::spawn(async move {
             let slot = Arc::new(slot);
-            let conversation_id = input
-                .get("conversationId")
-                .and_then(Value::as_i64)
-                .and_then(|id| i32::try_from(id).ok());
-            let spec = RuntimeCallSpec::new(ExecutionLane::Observer, conversation_id);
+            let conversation_id = scope_id(&input, "conversationId");
+            let spec = RuntimeCallSpec::new(ExecutionLane::Observer, conversation_id)
+                .with_folder(scope_id(&input, "folderId"));
             for hook in registry.handlers(event) {
                 let plugin_id = &hook.id;
                 match host

@@ -237,6 +237,8 @@ mod tests {
         host.apply_async(Mutation::SetEnabled {
             id: id.clone(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();
@@ -276,6 +278,8 @@ mod tests {
         host.apply_async(Mutation::SetEnabled {
             id: id.clone(),
             enabled: false,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();

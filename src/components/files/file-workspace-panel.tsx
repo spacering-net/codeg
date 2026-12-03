@@ -46,7 +46,10 @@ import {
 import { PdfPreview } from "@/components/files/pdf-preview"
 import { HostPluginSurface } from "@/components/host-plugin-surface"
 import {
+  MAX_PLUGIN_FILE_READ_TEXT_BYTES,
+  isCatalogSyncPending,
   isCurrentReadyHostTransport,
+  isHostPluginEnabledInStore,
   isPluginFileTextTruncated,
   validatePluginFileReadTextResult,
   validatePluginFileWriteRequest,
@@ -811,6 +814,7 @@ function FileWorkspacePanelBody() {
     openWorkingTreeDiff,
     saveActiveFile,
     setFileTabComposing,
+    tryUpdatePluginFileTabContent,
     updateFileTabContent,
   } = useWorkspaceActions()
   const filePluginPanels = useActiveFilePluginPanels(activeFileTab, {
@@ -824,6 +828,7 @@ function FileWorkspacePanelBody() {
   const filePluginHostHidden = filePluginPanels.hostHidden
   const expectedPluginTabId =
     activeFileTab && activePluginFilePanel ? activeFileTab.id : null
+  const expectedPluginPanelId = activePluginFilePanel?.pluginId ?? null
   const expectedPluginPanelKey = activePluginFilePanel?.key ?? null
   const expectedPluginPanelWritable = activePluginFilePanel?.writable === true
   const fallbackRevisionRef = useRef<{
@@ -888,6 +893,7 @@ function FileWorkspacePanelBody() {
       live.hostHidden ||
       !expectedPluginTabId ||
       !filePluginTransport ||
+      !expectedPluginPanelId ||
       !expectedPluginPanelKey ||
       activePluginFileSelectionId == null ||
       live.tab?.id !== expectedPluginTabId ||
@@ -895,7 +901,10 @@ function FileWorkspacePanelBody() {
       live.transport !== filePluginTransport ||
       live.activePanelKey !== expectedPluginPanelKey ||
       live.selectionId !== activePluginFileSelectionId ||
-      !isCurrentReadyHostTransport(filePluginTransport)
+      !isCurrentReadyHostTransport(filePluginTransport) ||
+      isCatalogSyncPending(filePluginTransport) ||
+      isHostPluginEnabledInStore(filePluginTransport, expectedPluginPanelId) ===
+        false
     ) {
       throw new Error("File snapshot is no longer active")
     }
@@ -912,6 +921,7 @@ function FileWorkspacePanelBody() {
     return validatePluginFileReadTextResult(live.tab.content, revision)
   }, [
     activePluginFileSelectionId,
+    expectedPluginPanelId,
     expectedPluginPanelKey,
     expectedPluginTabId,
     filePluginScopeKey,
@@ -927,6 +937,7 @@ function FileWorkspacePanelBody() {
         live.hostHidden ||
         !expectedPluginTabId ||
         !filePluginTransport ||
+        !expectedPluginPanelId ||
         !expectedPluginPanelKey ||
         !expectedPluginPanelWritable ||
         activePluginFileSelectionId == null ||
@@ -936,7 +947,12 @@ function FileWorkspacePanelBody() {
         live.activePanelKey !== expectedPluginPanelKey ||
         !live.activePanelWritable ||
         live.selectionId !== activePluginFileSelectionId ||
-        !isCurrentReadyHostTransport(filePluginTransport)
+        !isCurrentReadyHostTransport(filePluginTransport) ||
+        isCatalogSyncPending(filePluginTransport) ||
+        isHostPluginEnabledInStore(
+          filePluginTransport,
+          expectedPluginPanelId
+        ) === false
       ) {
         throw new Error("File editor is no longer active")
       }
@@ -957,8 +973,45 @@ function FileWorkspacePanelBody() {
             ? { expectedRevision: options.expectedRevision }
             : {}),
         })
-      // P1-4: Refuse overwriting a file whose live buffer exceeded the 64 KiB
-      // read truncation cap so truncated plugin views can never clobber data.
+      if (expectedRevision === undefined) {
+        throw new Error(
+          "Buffer revision conflict: file changed since it was last read"
+        )
+      }
+      // P1-4: Prefer the synchronous atomic CAS on authoritative `fileTabsRef.current`
+      // inside workspace-context so edits committed before React re-renders can
+      // never be clobbered by a stale revision.
+      if (typeof tryUpdatePluginFileTabContent === "function") {
+        const cas = tryUpdatePluginFileTabContent(live.tab.id, validated, {
+          expectedRevision,
+          maxReadableBytes: MAX_PLUGIN_FILE_READ_TEXT_BYTES,
+        })
+        if (!cas.ok) {
+          if (cas.reason === "truncated") {
+            throw new Error(
+              "Cannot overwrite a file exceeding the 64 KiB truncation limit"
+            )
+          }
+          if (cas.reason === "revision_conflict") {
+            throw new Error(
+              "Buffer revision conflict: file changed since it was last read"
+            )
+          }
+          if (cas.reason === "readonly") {
+            throw new Error("File is read-only")
+          }
+          if (cas.reason === "loading") {
+            throw new Error("File is currently loading")
+          }
+          throw new Error("File editor is no longer active")
+        }
+        return {
+          updated: true,
+          length: validated.length,
+          bufferRevision: cas.bufferRevision,
+        }
+      }
+      // Fallback for isolated test stubs that mock only `updateFileTabContent`.
       if (isPluginFileTextTruncated(live.tab.content)) {
         throw new Error(
           "Cannot overwrite a file exceeding the 64 KiB truncation limit"
@@ -968,10 +1021,7 @@ function FileWorkspacePanelBody() {
         typeof live.tab.bufferRevision === "number"
           ? live.tab.bufferRevision
           : fallbackRevisionRef.current.revision
-      if (
-        expectedRevision === undefined ||
-        expectedRevision !== currentRevision
-      ) {
+      if (expectedRevision !== currentRevision) {
         throw new Error(
           "Buffer revision conflict: file changed since it was last read"
         )
@@ -994,11 +1044,13 @@ function FileWorkspacePanelBody() {
     },
     [
       activePluginFileSelectionId,
+      expectedPluginPanelId,
       expectedPluginPanelKey,
       expectedPluginPanelWritable,
       expectedPluginTabId,
       filePluginScopeKey,
       filePluginTransport,
+      tryUpdatePluginFileTabContent,
       updateFileTabContent,
     ]
   )
@@ -2144,6 +2196,7 @@ function FileWorkspacePanelBody() {
             id: activePluginFilePanel.id,
             fileName: filePluginPanels.fileName,
             fileScopeKey,
+            folderId: activeFileTab.folderId ?? owningFolder?.folderId ?? null,
           }}
           autoResize={false}
           onFileReadText={handlePluginFileReadText}

@@ -7,11 +7,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::app_error::{AppCommandError, AppErrorCode};
-use crate::db::{entities::conversation, error::DbError, AppDatabase};
+use crate::db::{entities::conversation, error::DbError, service::folder_service, AppDatabase};
 use crate::host_plugins::source::{self, PluginIndex, Registry};
 use crate::host_plugins::{
     ExpectedPlugin, HostPlugins, InstallPreview, InstalledPlugin, Mutation, PluginSettings,
-    PluginUpdate, SettingsChangedEvent, SettingsRequest, TimelineItem, TransformRequest,
+    PluginUpdate, SettingsChangedEvent, SettingsRequest, TimelineSnapshot, TransformRequest,
     TransformResult, UsageQueryResult, CATALOG_CHANGED, SETTINGS_CHANGED,
 };
 use crate::web::event_bridge::{emit_event, EventEmitter};
@@ -34,6 +34,16 @@ pub async fn preview_install_core(
     expected: Option<ExpectedPlugin>,
 ) -> Result<InstallPreview, AppCommandError> {
     plugins.preview_install(input, registry, expected).await
+}
+
+pub async fn preview_manifest_core(
+    plugins: &Arc<HostPlugins>,
+    manifest: String,
+) -> Result<InstallPreview, AppCommandError> {
+    let plugins = plugins.clone();
+    tokio::task::spawn_blocking(move || plugins.preview_manifest(&manifest))
+        .await
+        .map_err(|_| AppCommandError::task_execution_failed("Plugin manifest preview stopped"))?
 }
 
 pub fn confirm_install_core(
@@ -140,6 +150,15 @@ pub async fn host_plugins_preview_install(
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
+pub async fn host_plugins_preview_manifest(
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    manifest: String,
+) -> Result<InstallPreview, AppCommandError> {
+    preview_manifest_core(&plugins, manifest).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
 pub async fn host_plugins_confirm_install(
     app: tauri::AppHandle,
     plugins: tauri::State<'_, Arc<HostPlugins>>,
@@ -148,6 +167,7 @@ pub async fn host_plugins_confirm_install(
     confirm_install_core(&plugins, &EventEmitter::from_app(&app), ticket)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn call_core(
     plugins: &Arc<HostPlugins>,
     db: &AppDatabase,
@@ -156,16 +176,39 @@ pub async fn call_core(
     method: String,
     input: Value,
     conversation_id: Option<i32>,
+    folder_id: Option<i32>,
 ) -> Result<Value, AppCommandError> {
-    if let Some(id) = conversation_id {
-        require_saved_conversation(db, id).await?;
-    }
+    let folder_id = match (conversation_id, folder_id) {
+        (Some(id), requested_folder) => {
+            let saved_folder = require_saved_conversation(db, id).await?;
+            if requested_folder.is_some_and(|id| id != saved_folder) {
+                return Err(AppCommandError::invalid_input(
+                    "Conversation belongs to a different workspace",
+                ));
+            }
+            Some(saved_folder)
+        }
+        (None, Some(id)) => {
+            folder_service::get_folder_by_id(&db.conn, id)
+                .await?
+                .ok_or_else(|| AppCommandError::not_found("Workspace not found"))?;
+            Some(id)
+        }
+        (None, None) => None,
+    };
     plugins
-        .call_with_timeline(&plugin_id, method, input, conversation_id, Some(emitter))
+        .call_with_timeline(
+            &plugin_id,
+            method,
+            input,
+            conversation_id,
+            folder_id,
+            Some(emitter),
+        )
         .await
 }
 
-async fn require_saved_conversation(db: &AppDatabase, id: i32) -> Result<(), AppCommandError> {
+async fn require_saved_conversation(db: &AppDatabase, id: i32) -> Result<i32, AppCommandError> {
     if id <= 0 {
         return Err(AppCommandError::invalid_input(
             "A positive conversation ID is required",
@@ -177,7 +220,7 @@ async fn require_saved_conversation(db: &AppDatabase, id: i32) -> Result<(), App
         .await
         .map_err(DbError::from)?;
     conversation
-        .map(|_| ())
+        .map(|record| record.folder_id)
         .ok_or_else(|| AppCommandError::not_found("Conversation not found"))
 }
 
@@ -185,7 +228,7 @@ pub async fn timeline_list_core(
     plugins: &Arc<HostPlugins>,
     db: &AppDatabase,
     conversation_id: i32,
-) -> Result<Vec<TimelineItem>, AppCommandError> {
+) -> Result<TimelineSnapshot, AppCommandError> {
     require_saved_conversation(db, conversation_id).await?;
     let plugins = plugins.clone();
     tokio::task::spawn_blocking(move || plugins.timeline_list(conversation_id))
@@ -205,10 +248,13 @@ pub async fn timeline_transform_core(
     request: TransformRequest,
 ) -> Result<TransformResult, AppCommandError> {
     request.validate()?;
-    if let Some(id) = request.conversation_id {
-        require_saved_conversation(db, id).await?;
-    }
-    plugins.timeline_transform(request, emitter).await
+    let folder_id = match request.conversation_id {
+        Some(id) => Some(require_saved_conversation(db, id).await?),
+        None => None,
+    };
+    plugins
+        .timeline_transform(request, folder_id, emitter)
+        .await
 }
 
 pub async fn client_html_core(
@@ -261,6 +307,7 @@ pub async fn settings_core(
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn host_plugins_call(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
@@ -269,6 +316,7 @@ pub async fn host_plugins_call(
     method: String,
     input: Value,
     conversation_id: Option<i32>,
+    folder_id: Option<i32>,
 ) -> Result<Value, AppCommandError> {
     call_core(
         &plugins,
@@ -278,6 +326,7 @@ pub async fn host_plugins_call(
         method,
         input,
         conversation_id,
+        folder_id,
     )
     .await
 }
@@ -288,7 +337,7 @@ pub async fn host_plugins_timeline_list(
     db: tauri::State<'_, AppDatabase>,
     plugins: tauri::State<'_, Arc<HostPlugins>>,
     conversation_id: i32,
-) -> Result<Vec<TimelineItem>, AppCommandError> {
+) -> Result<TimelineSnapshot, AppCommandError> {
     timeline_list_core(&plugins, &db, conversation_id).await
 }
 

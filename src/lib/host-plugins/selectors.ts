@@ -39,6 +39,46 @@ export function pluginSidebarItemKey(pluginId: string, itemId: string): string {
   return `${pluginId}:${itemId}`
 }
 
+export function extractPluginServerMethodName(entry: unknown): string | null {
+  if (typeof entry === "string") {
+    const trimmed = entry.trim()
+    return trimmed.length > 0 ? trimmed : null
+  }
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    const record = entry as Record<string, unknown>
+    for (const key of ["name", "method", "id"] as const) {
+      const value = record[key]
+      if (typeof value === "string") {
+        const trimmed = value.trim()
+        if (trimmed.length > 0) return trimmed
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Return the normalized declared server method names from a plugin manifest,
+ * supporting both plain string names and structured `{ name/method, inputSchema?, outputSchema? }`
+ * method declarations (P1-1).
+ */
+export function getPluginServerMethodNames(
+  manifest?: Partial<PluginManifest> | null
+): string[] {
+  const methods = manifest?.server?.methods
+  if (!Array.isArray(methods) || methods.length === 0) return []
+  const seen = new Set<string>()
+  const names: string[] = []
+  for (const entry of methods) {
+    const name = extractPluginServerMethodName(entry)
+    if (name && !seen.has(name)) {
+      seen.add(name)
+      names.push(name)
+    }
+  }
+  return names
+}
+
 export function resolvePluginHostSurface(
   plugin: InstalledPlugin,
   type: PluginSettingsSurfaceType,
@@ -383,7 +423,7 @@ export function resolvePluginCapabilities(
       capabilities?.hasServerRuntime ?? Boolean(manifest?.server?.entry),
     hasClientUi: capabilities?.hasClientUi ?? Boolean(manifest?.client?.entry),
     serverMethods:
-      capabilities?.serverMethods ?? manifest?.server?.methods ?? [],
+      capabilities?.serverMethods ?? getPluginServerMethodNames(manifest),
     lifecycleHooks: capabilities?.lifecycleHooks ?? [],
     writableFilePanels: capabilities?.writableFilePanels ?? [],
     modelTools:

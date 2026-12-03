@@ -23,10 +23,30 @@ const SERVER_FILE: &str = "server.mjs";
 const CLIENT_FILE: &str = "client.html";
 const BUNDLE_GENERATION_FILE: &str = ".generation";
 
+pub(super) fn default_activation_generation() -> u64 {
+    1
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct PluginRecord {
     pub manifest: Manifest,
     pub enabled: bool,
+    #[serde(default = "default_activation_generation", rename = "activationGeneration")]
+    pub activation_generation: u64,
+    #[serde(
+        default,
+        rename = "requiresReview",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub requires_review: Option<bool>,
+    #[serde(
+        default,
+        rename = "settingsId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub settings_id: Option<Uuid>,
+    #[serde(default, rename = "settingsRevision")]
+    pub settings_revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<InstalledSource>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "bundleId")]
@@ -51,9 +71,28 @@ pub(super) struct PluginRecord {
 }
 
 impl PluginRecord {
+    pub fn renew_activation(&mut self) {
+        self.activation = Arc::new(());
+    }
+
+    pub fn requires_review(&self) -> bool {
+        // A disabled native plugin in a legacy catalog has no recorded review.
+        self.requires_review
+            .unwrap_or_else(|| !self.enabled && !self.manifest.acp_providers().is_empty())
+    }
+
+    pub fn review_fingerprint(&self) -> Option<&str> {
+        self.requires_review()
+            .then_some(self.assets.review_fingerprint.as_str())
+    }
+
     pub fn same_persisted_state(&self, other: &Self) -> bool {
         self.manifest == other.manifest
             && self.enabled == other.enabled
+            && self.activation_generation == other.activation_generation
+            && self.requires_review == other.requires_review
+            && self.settings_id == other.settings_id
+            && self.settings_revision == other.settings_revision
             && self.source == other.source
             && self.bundle_id == other.bundle_id
             && self.timeline_key == other.timeline_key
@@ -374,10 +413,18 @@ impl CatalogStorage {
         }
     }
 
-    fn settings_path(&self, id: &str) -> Result<PathBuf, AppCommandError> {
+    pub(super) fn settings_path(
+        &self,
+        id: &str,
+        generation: Option<Uuid>,
+    ) -> Result<PathBuf, AppCommandError> {
         let id =
             safe_plugin_dir_name(id).ok_or_else(|| catalog_error("Unsafe plugin settings name"))?;
-        Ok(self.settings_dir().join(format!("{id}.json")))
+        let file = generation.map_or_else(
+            || format!("{id}.json"),
+            |generation| format!(".{id}.{generation}.json"),
+        );
+        Ok(self.settings_dir().join(file))
     }
 
     pub fn read_settings(
@@ -391,13 +438,21 @@ impl CatalogStorage {
         {
             return Ok(None);
         }
-        let path = self.settings_path(id)?;
+        let path = self.settings_path(id, plugin.settings_id)?;
         let read = || -> Result<Option<StoredSettings>, Box<dyn std::error::Error>> {
             if let Some(file) = open_catalog(&path)? {
                 let settings: StoredSettings =
                     serde_json::from_slice(&read_catalog_bytes(file, MAX_SETTINGS_BYTES + 1024)?)?;
                 settings::check_size(&settings.snapshot.value)?;
+                if plugin.settings_id.is_some()
+                    && plugin.settings_revision != settings.snapshot.revision
+                {
+                    return Err("Plugin settings revision differs from the catalog".into());
+                }
                 return Ok(Some(settings));
+            }
+            if plugin.settings_id.is_some() {
+                return Err("The committed plugin settings are missing".into());
             }
             Ok(plugin.inline_settings.clone().or_else(|| {
                 plugin
@@ -410,17 +465,19 @@ impl CatalogStorage {
         read().map_err(|error| catalog_error(&error.to_string()))
     }
 
-    pub fn write_settings(
+    pub fn stage_settings(
         &self,
         id: &str,
         settings: &StoredSettings,
-    ) -> Result<(), AppCommandError> {
-        let path = self.settings_path(id)?;
-        write_json(&path, settings, MAX_SETTINGS_BYTES + 1024)
+    ) -> Result<Uuid, AppCommandError> {
+        let generation = Uuid::new_v4();
+        let path = self.settings_path(id, Some(generation))?;
+        write_json(&path, settings, MAX_SETTINGS_BYTES + 1024)?;
+        Ok(generation)
     }
 
-    pub fn remove_settings(&self, id: &str) {
-        if let Ok(path) = self.settings_path(id) {
+    pub fn remove_settings(&self, id: &str, generation: Option<Uuid>) {
+        if let Ok(path) = self.settings_path(id, generation) {
             if let Err(error) = fs::remove_file(path) {
                 if error.kind() != io::ErrorKind::NotFound {
                     tracing::warn!(%error, %id, "Could not remove plugin settings");

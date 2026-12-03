@@ -144,14 +144,17 @@ impl ModelToolOffers {
         }
         let tool = self.tools.get(name).ok_or_else(plugin_not_found)?;
         let invocation = tool.invocation.clone();
-        let conversation_id = match &self.session {
-            Some((_, state)) => state.read().await.conversation_id,
-            None => None,
+        let (conversation_id, folder_id) = match &self.session {
+            Some((_, state)) => {
+                let state = state.read().await;
+                (state.conversation_id, state.folder_id)
+            }
+            None => (None, None),
         };
         let started = self.host.invoke(
             invocation,
             input,
-            RuntimeCallSpec::new(ExecutionLane::Critical, conversation_id),
+            RuntimeCallSpec::new(ExecutionLane::Critical, conversation_id).with_folder(folder_id),
         );
         let output = tokio::select! {
             biased;
@@ -220,6 +223,8 @@ pub(crate) mod tests {
         host.apply_async(Mutation::SetEnabled {
             id: ID.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();
@@ -298,6 +303,8 @@ pub(crate) mod tests {
         host.apply_async(Mutation::SetEnabled {
             id: ID.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();
@@ -335,7 +342,7 @@ pub(crate) mod tests {
             .finish(&revoked, output, conversation_id)
             .await
             .is_err());
-        assert!(host.timeline_list(9).unwrap().is_empty());
+        assert!(host.timeline_list(9).unwrap().items.is_empty());
         assert!(events.try_recv().is_err());
 
         let output = execute().await.unwrap();
@@ -344,13 +351,15 @@ pub(crate) mod tests {
             .apply(Mutation::SetEnabled {
                 id: ID.into(),
                 enabled: false,
+                review_acknowledged: false,
+                review_fingerprint: None,
             })
             .unwrap();
         assert!(offers
             .finish(&active, output, conversation_id)
             .await
             .is_err());
-        assert!(host.timeline_list(9).unwrap().is_empty());
+        assert!(host.timeline_list(9).unwrap().items.is_empty());
         assert!(events.try_recv().is_err());
         assert!(offers.list(&active).await.is_empty());
     }

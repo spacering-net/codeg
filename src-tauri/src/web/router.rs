@@ -2520,6 +2520,10 @@ pub fn build_router_with_srn(
             post(handlers::host_plugins::preview_install),
         )
         .route(
+            "/host_plugins_preview_manifest",
+            post(handlers::host_plugins::preview_manifest),
+        )
+        .route(
             "/host_plugins_confirm_install",
             post(handlers::host_plugins::confirm_install),
         )

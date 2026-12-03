@@ -906,6 +906,14 @@ export interface PluginTimelineItem {
   version: number
   data: unknown
   updatedAt: string
+  /** Monotonic host sequence number used to drop stale out-of-order upserts (P1-7). */
+  seq?: number
+}
+
+export interface TimelineSnapshot {
+  items: PluginTimelineItem[]
+  /** Authoritative monotonic host sequence number at which this list snapshot was taken (P1-7). */
+  seq: number
 }
 
 export interface PluginTimelineChangedEvent {
@@ -913,6 +921,8 @@ export interface PluginTimelineChangedEvent {
   upserted?: PluginTimelineItem[]
   removedIds?: string[]
   fullReload?: boolean
+  /** Monotonic host sequence number for this incremental batch (P1-7). */
+  seq?: number
 }
 
 export type PluginTimelineEvent =
@@ -966,21 +976,37 @@ export interface PluginRpcSchema {
   output?: Record<string, unknown>
 }
 
+export interface PluginServerMethodSpec {
+  name?: string
+  method?: string
+  id?: string
+  inputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>
+}
+
 export interface PluginServerDeclaration {
   entry: string
-  methods: string[]
+  methods: (string | PluginServerMethodSpec)[]
   rpc?: Record<string, PluginRpcSchema>
 }
 
 export interface PluginClientDeclaration {
   entry: string
+  surfaces?: PluginClientSurfaceContribution[]
+}
+
+export interface PluginSettingsMigration {
+  fromVersion: number
+  toVersion: number
+  method?: string
 }
 
 export interface PluginSettingsDeclaration {
-  version: number
+  version?: number
   schema: Record<string, unknown>
   defaults: Record<string, unknown>
   migrate?: boolean
+  migrations?: PluginSettingsMigration[]
 }
 
 export interface PluginLifecycleHookContribution {
@@ -1182,17 +1208,34 @@ export interface InstalledPlugin {
   source?: PluginSource
   manifest: PluginManifest
   capabilities?: PluginCapabilitySummary
+  /** True when the host requires explicit human capability review before enabling (P1-3). */
+  requiresReview?: boolean
+  /** Host-computed capability/manifest review fingerprint bound to `setEnabled` acknowledgment (P1-3). */
+  reviewFingerprint?: string
+  /** Optional host install timestamp used to detect plugin reinstalls across generations (P1-2). */
+  installedAt?: string
+  /** Persisted monotonic host generation incremented on every install/enable/disable/update (P1-2). */
+  activationGeneration?: number
 }
 
 export type PluginMutation =
   | { type: "install"; manifest: string }
-  | { type: "setEnabled"; id: string; enabled: boolean }
+  | {
+      type: "setEnabled"
+      id: string
+      enabled: boolean
+      /** Set true after the user confirms the capability review dialog (P1-3). */
+      reviewAcknowledged?: boolean
+      /** Review fingerprint observed in the dialog to bind approval to the reviewed manifest (P1-3). */
+      reviewFingerprint?: string
+    }
   | { type: "remove"; id: string }
 
 export interface PluginInstallPreview {
   ticket: string
   manifest: InstalledPlugin["manifest"]
-  source: NonNullable<InstalledPlugin["source"]>
+  /** Present for source installs; omitted or null for local JSON manifest previews (`host_plugins_preview_manifest`). */
+  source?: NonNullable<InstalledPlugin["source"]> | null
   capabilities?: PluginCapabilitySummary
 }
 

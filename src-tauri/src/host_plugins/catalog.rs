@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use super::bundle::PluginBundle;
 use super::common::{
-    catalog_error, invalid, ACTIVITY_CHANGED, INSTALL_PREVIEW_LIFETIME, MAX_INSTALL_PREVIEWS,
-    MAX_PLUGINS, MAX_TURNS,
+    catalog_error, invalid, ACTIVITY_CHANGED, CATALOG_CHANGED, INSTALL_PREVIEW_LIFETIME,
+    MAX_INSTALL_PREVIEWS, MAX_PLUGINS, MAX_TURNS, SETTINGS_CHANGED,
 };
 use super::lifecycle::{self, HookRegistry};
 use super::manifest::{Manifest, PluginCapabilitySummary};
@@ -21,9 +21,11 @@ use super::runtime::{Bytecode, ExecutionLane, ExecutionOutput, RuntimeCallSpec};
 use super::schema::RpcContract;
 use super::settings::{PluginSettings, StoredSettings};
 use super::source;
-use super::storage::{Access, Catalog, CatalogStorage, PluginRecord, Snapshot};
+use super::storage::{
+    default_activation_generation, Access, Catalog, CatalogStorage, PluginRecord, Snapshot,
+};
 use super::text::valid_locale;
-use super::timeline::{self, TimelineItem};
+use super::timeline::{self, TimelineSnapshot};
 use super::usage::UsageQueryResult;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, EventEnvelope};
@@ -34,6 +36,20 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 pub struct InstalledPlugin {
     manifest: Manifest,
     enabled: bool,
+    #[serde(default = "default_activation_generation", rename = "activationGeneration")]
+    pub activation_generation: u64,
+    #[serde(
+        default,
+        rename = "requiresReview",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub requires_review: bool,
+    #[serde(
+        default,
+        rename = "reviewFingerprint",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub review_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<source::InstalledSource>,
     #[serde(default)]
@@ -59,7 +75,8 @@ pub struct ExpectedPlugin {
 pub struct InstallPreview {
     pub(super) ticket: Uuid,
     manifest: Manifest,
-    source: source::InstalledSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<source::InstalledSource>,
     pub capabilities: PluginCapabilitySummary,
 }
 
@@ -67,15 +84,26 @@ struct PendingInstall {
     ticket: Uuid,
     created: Instant,
     bundle: PluginBundle,
-    source: source::InstalledSource,
+    source: Option<source::InstalledSource>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Mutation {
-    Install { manifest: String },
-    SetEnabled { id: String, enabled: bool },
-    Remove { id: String },
+    Install {
+        manifest: String,
+    },
+    SetEnabled {
+        id: String,
+        enabled: bool,
+        #[serde(default, rename = "reviewAcknowledged")]
+        review_acknowledged: bool,
+        #[serde(default, rename = "reviewFingerprint")]
+        review_fingerprint: Option<String>,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -98,7 +126,7 @@ pub(super) struct Invocation {
     api_version: u32,
     bytecode: Bytecode,
     method: String,
-    activation: Arc<()>,
+    pub(super) activation: Arc<()>,
     contract: Option<Arc<RpcContract>>,
     include_settings: bool,
 }
@@ -135,6 +163,7 @@ struct EnablePlan {
     plugin: PluginRecord,
     settings: Option<StoredSettings>,
     revision: u64,
+    review_fingerprint: Option<String>,
 }
 
 const RUNTIME_QUEUE_WAIT: Duration = Duration::from_millis(250);
@@ -149,9 +178,16 @@ pub struct TurnActivity {
 }
 
 #[derive(Default)]
+struct CatalogRefresh {
+    changed: bool,
+    settings: BTreeMap<String, u64>,
+}
+
+#[derive(Default)]
 struct PluginState {
     snapshot: Snapshot,
     hooks_valid: bool,
+    pending_refresh: CatalogRefresh,
     turns: BTreeMap<String, VecDeque<(i32, TurnActivity)>>,
     pending_installs: VecDeque<PendingInstall>,
 }
@@ -173,6 +209,24 @@ impl PluginState {
                         .is_some_and(|current| current.same_persisted_state(plugin))
                 }));
         if disk.revision > self.snapshot.revision || legacy_changed {
+            self.pending_refresh.changed = true;
+            self.pending_refresh.settings.retain(|id, revision| {
+                disk.catalog
+                    .get(id)
+                    .is_some_and(|plugin| plugin.settings_revision >= *revision)
+            });
+            for (id, plugin) in &disk.catalog {
+                let previous = self
+                    .snapshot
+                    .catalog
+                    .get(id)
+                    .map_or(0, |plugin| plugin.settings_revision);
+                if plugin.settings_revision > previous {
+                    self.pending_refresh
+                        .settings
+                        .insert(id.clone(), plugin.settings_revision);
+                }
+            }
             // Another process may have disabled then re-enabled a plugin between
             // reads. A disk refresh invalidates the previous activations and views.
             self.snapshot = disk;
@@ -189,6 +243,9 @@ impl PluginState {
             .map(|plugin| InstalledPlugin {
                 manifest: plugin.manifest.clone(),
                 enabled: plugin.enabled,
+                activation_generation: plugin.activation_generation,
+                requires_review: plugin.requires_review(),
+                review_fingerprint: plugin.review_fingerprint().map(str::to_owned),
                 source: plugin.source.clone(),
                 capabilities: plugin.manifest.capability_summary(),
             })
@@ -236,7 +293,10 @@ impl HostPlugins {
             rpc_slots: Arc::new(Semaphore::new(6)),
             observer_slots: Arc::new(Semaphore::new(3)),
         };
-        if let Err(error) = host.with_state(Access::Read, |_| Ok(())) {
+        if let Err(error) = host.with_state(Access::Read, |state| {
+            state.pending_refresh = CatalogRefresh::default();
+            Ok(())
+        }) {
             tracing::warn!(%error, "Could not load the host plugin catalog");
         }
         host.timeline.clean_on_startup(|| host.timeline_live_keys());
@@ -289,6 +349,37 @@ impl HostPlugins {
         blocking(move || host.with_state(Access::Read, |_| Ok(()))).await
     }
 
+    fn refresh_and_broadcast(&self, emitter: &EventEmitter) -> Result<(), AppCommandError> {
+        let refresh = self.with_state(Access::Read, |state| {
+            Ok(std::mem::take(&mut state.pending_refresh))
+        })?;
+        if refresh.changed {
+            emit_event(emitter, CATALOG_CHANGED, ());
+        }
+        for (plugin_id, revision) in refresh.settings {
+            emit_event(
+                emitter,
+                SETTINGS_CHANGED,
+                SettingsChangedEvent {
+                    plugin_id,
+                    revision,
+                },
+            );
+        }
+        self.emit_provider_changes(emitter);
+        if refresh.changed {
+            if let Err(error) = self.timeline.broadcast_reload_all(emitter) {
+                self.state
+                    .lock()
+                    .expect("host plugin state lock")
+                    .pending_refresh
+                    .changed = true;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn publish_hooks(&self, catalog: &Catalog) {
         if self.publish_acp_providers && super::providers::publish(catalog) {
             self.providers_changed.store(true, Ordering::Release);
@@ -303,29 +394,67 @@ impl HostPlugins {
         }
     }
 
-    fn commit(&self, state: &mut PluginState, mut catalog: Catalog) -> Result<(), AppCommandError> {
+    fn commit(&self, state: &mut PluginState, catalog: Catalog) -> Result<(), AppCommandError> {
+        self.commit_with_settings(state, catalog, None)
+    }
+
+    fn commit_with_settings(
+        &self,
+        state: &mut PluginState,
+        mut catalog: Catalog,
+        settings_update: Option<(&str, &StoredSettings)>,
+    ) -> Result<(), AppCommandError> {
+        // Legacy per-plugin generations can be ahead of the catalog revision.
+        let highest_generation = state
+            .snapshot
+            .catalog
+            .values()
+            .map(|plugin| plugin.activation_generation)
+            .max()
+            .unwrap_or_default();
         let revision = state
             .snapshot
             .revision
+            .max(highest_generation)
             .checked_add(1)
             .ok_or_else(|| catalog_error("The host plugin catalog revision is exhausted"))?;
-        for (id, plugin) in &mut catalog {
-            if plugin.assets.has_files() && plugin.bundle_id.is_none() {
-                let old = state
-                    .snapshot
-                    .catalog
-                    .get(id)
-                    .and_then(|previous| previous.bundle_id);
-                plugin.bundle_id = Some(self.storage.stage_bundle(id, &plugin.assets, old)?);
-            }
-            if plugin.inline_settings.is_some() {
-                if let Some(settings) = self.storage.read_settings(plugin)? {
-                    self.storage.write_settings(id, &settings)?;
+        let mut staged_settings = Vec::new();
+        let publish = (|| {
+            for (id, plugin) in &mut catalog {
+                let previous = state.snapshot.catalog.get(id);
+                if previous.is_none_or(|old| !Arc::ptr_eq(&old.activation, &plugin.activation)) {
+                    plugin.activation_generation = revision;
                 }
-                plugin.inline_settings = None;
+                if plugin.assets.has_files() && plugin.bundle_id.is_none() {
+                    let old = previous.and_then(|plugin| plugin.bundle_id);
+                    plugin.bundle_id = Some(self.storage.stage_bundle(id, &plugin.assets, old)?);
+                }
+                let settings = if let Some((_, settings)) =
+                    settings_update.filter(|(updated, _)| *updated == id)
+                {
+                    Some(settings.clone())
+                } else if plugin.inline_settings.is_some() {
+                    self.storage.read_settings(plugin)?
+                } else {
+                    None
+                };
+                if let Some(settings) = settings {
+                    let generation = self.storage.stage_settings(id, &settings)?;
+                    staged_settings.push((id.clone(), generation));
+                    plugin.settings_id = Some(generation);
+                    plugin.settings_revision = settings.snapshot.revision;
+                    plugin.inline_settings = None;
+                }
             }
+            // Only the atomic catalog replacement makes staged settings visible to readers.
+            self.storage.write(revision, &catalog)
+        })();
+        if let Err(error) = publish {
+            for (id, generation) in staged_settings {
+                self.storage.remove_settings(&id, Some(generation));
+            }
+            return Err(error);
         }
-        self.storage.write(revision, &catalog)?;
         let old = std::mem::replace(&mut state.snapshot, Snapshot { revision, catalog });
         self.publish_hooks(&state.snapshot.catalog);
         for (id, previous) in &old.catalog {
@@ -334,8 +463,8 @@ impl HostPlugins {
             if let Some(old) = previous.bundle_id.filter(|old| Some(*old) != bundle) {
                 self.storage.prune_bundle(id, old, bundle.is_none());
             }
-            if current.is_none() {
-                self.storage.remove_settings(id);
+            if current.is_none_or(|plugin| plugin.settings_id != previous.settings_id) {
+                self.storage.remove_settings(id, previous.settings_id);
             }
         }
         Ok(())
@@ -367,9 +496,18 @@ impl HostPlugins {
         emitter: Option<EventEmitter>,
     ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
         let host = self.clone();
-        if let Mutation::SetEnabled { id, enabled: true } = mutation {
+        if let Mutation::SetEnabled {
+            id,
+            enabled: true,
+            review_acknowledged,
+            review_fingerprint,
+        } = mutation
+        {
             let requested = id.clone();
-            let plan = blocking(move || host.enable_plan(&requested)).await?;
+            let plan = blocking(move || {
+                host.enable_plan(&requested, review_acknowledged, review_fingerprint)
+            })
+            .await?;
             let Some(plan) = plan else {
                 let host = self.clone();
                 return blocking(move || host.list()).await;
@@ -392,7 +530,22 @@ impl HostPlugins {
                 None
             };
             let host = self.clone();
-            return blocking(move || host.enable_commit(&id, plan, migrated)).await;
+            return blocking(move || {
+                let revision = migrated.as_ref().map(|settings| settings.snapshot.revision);
+                let catalog = host.enable_commit(&id, plan, migrated, review_acknowledged)?;
+                if let Some((emitter, revision)) = emitter.as_ref().zip(revision) {
+                    emit_event(
+                        emitter,
+                        SETTINGS_CHANGED,
+                        SettingsChangedEvent {
+                            plugin_id: id,
+                            revision,
+                        },
+                    );
+                }
+                Ok(catalog)
+            })
+            .await;
         }
         blocking(move || host.apply_sync(mutation, emitter.as_ref())).await
     }
@@ -429,16 +582,17 @@ impl HostPlugins {
             let mut next = state.snapshot.catalog.clone();
             let discard = match mutation {
                 Mutation::Install { manifest } => {
-                    insert_plugin(
-                        &mut next,
-                        PluginBundle::manifest_only(Manifest::parse(&manifest)?)?,
-                        None,
-                    )?;
+                    let manifest = Manifest::parse(&manifest)?;
+                    if !manifest.acp_providers().is_empty() {
+                        return Err(invalid("ACP provider manifests require review. Use host_plugins_preview_manifest followed by host_plugins_confirm_install."));
+                    }
+                    insert_plugin(&mut next, PluginBundle::manifest_only(manifest)?, None)?;
                     None
                 }
-                Mutation::SetEnabled { id, enabled } => {
+                Mutation::SetEnabled { id, enabled, review_acknowledged, review_fingerprint } => {
+                    let candidate = next.get(&id).ok_or_else(plugin_not_found)?;
+                    check_review(candidate, enabled, review_acknowledged, review_fingerprint.as_deref())?;
                     if enabled {
-                        let candidate = next.get(&id).ok_or_else(plugin_not_found)?;
                         super::services::check_enable(&next, candidate)?;
                     }
                     let plugin = next.get_mut(&id).ok_or_else(plugin_not_found)?;
@@ -459,8 +613,9 @@ impl HostPlugins {
                             return Err(invalid("The plugin requires a settings migration"));
                         }
                     }
+                    plugin.requires_review = Some(!enabled && plugin.requires_review());
                     plugin.enabled = enabled;
-                    plugin.activation = Arc::new(());
+                    plugin.renew_activation();
                     plugin.timeline_key = timeline_key(enabled, &plugin.assets);
                     (!enabled).then_some(id)
                 }
@@ -481,13 +636,19 @@ impl HostPlugins {
         })
     }
 
-    fn enable_plan(&self, id: &str) -> Result<Option<EnablePlan>, AppCommandError> {
+    fn enable_plan(
+        &self,
+        id: &str,
+        review_acknowledged: bool,
+        review_fingerprint: Option<String>,
+    ) -> Result<Option<EnablePlan>, AppCommandError> {
         self.with_state(Access::Read, |state| {
             let plugin = state
                 .snapshot
                 .catalog
                 .get(id)
                 .ok_or_else(plugin_not_found)?;
+            check_review(plugin, true, review_acknowledged, review_fingerprint.as_deref())?;
             if plugin.enabled {
                 return Ok(None);
             }
@@ -497,6 +658,7 @@ impl HostPlugins {
                 plugin: plugin.clone(),
                 settings,
                 revision: state.snapshot.revision,
+                review_fingerprint,
             }))
         })
     }
@@ -515,10 +677,12 @@ impl HostPlugins {
         id: &str,
         plan: EnablePlan,
         migrated: Option<StoredSettings>,
+        review_acknowledged: bool,
     ) -> Result<Vec<InstalledPlugin>, AppCommandError> {
         self.with_state(Access::Write, |state| {
             let mut next = state.snapshot.catalog.clone();
             let candidate = next.get(id).ok_or_else(plugin_not_found)?;
+            check_review(candidate, true, review_acknowledged, plan.review_fingerprint.as_deref())?;
             super::services::check_enable(&next, candidate)?;
             let plugin = next.get_mut(id).ok_or_else(plugin_not_found)?;
             if !Arc::ptr_eq(&plugin.activation, &plan.plugin.activation)
@@ -529,21 +693,24 @@ impl HostPlugins {
                     "Plugin or settings changed while enabling. Try again.",
                 ));
             }
-            if let Some(settings) = migrated {
-                self.storage.write_settings(id, &settings)?;
-                plugin.inline_settings = None;
-            } else if let Some((definition, settings)) = plugin
+            if let Some((definition, settings)) = plugin
                 .manifest
                 .settings
                 .as_ref()
                 .zip(plan.settings.as_ref())
+                .filter(|_| migrated.is_none())
             {
                 definition.check_value(&settings.snapshot.value)?;
             }
             plugin.enabled = true;
-            plugin.activation = Arc::new(());
+            plugin.requires_review = Some(false);
+            plugin.renew_activation();
             plugin.timeline_key = timeline_key(true, &plugin.assets);
-            self.commit(state, next)?;
+            self.commit_with_settings(
+                state,
+                next,
+                migrated.as_ref().map(|settings| (id, settings)),
+            )?;
             Ok(state.list())
         })
     }
@@ -555,15 +722,30 @@ impl HostPlugins {
         expected: Option<ExpectedPlugin>,
     ) -> Result<InstallPreview, AppCommandError> {
         let (bundle, source) = source::resolve(input, registry).await?;
-        let manifest = bundle.manifest.clone();
         if expected.is_some_and(|expected| {
-            expected.id != manifest.id || expected.version != manifest.version
+            expected.id != bundle.manifest.id || expected.version != bundle.manifest.version
         }) {
             return Err(invalid(
                 "The plugin manifest ID or version differs from the index entry",
             ));
         }
 
+        self.preview_bundle(bundle, Some(source))
+    }
+
+    pub fn preview_manifest(&self, manifest: &str) -> Result<InstallPreview, AppCommandError> {
+        self.preview_bundle(
+            PluginBundle::manifest_only(Manifest::parse(manifest)?)?,
+            None,
+        )
+    }
+
+    fn preview_bundle(
+        &self,
+        bundle: PluginBundle,
+        source: Option<source::InstalledSource>,
+    ) -> Result<InstallPreview, AppCommandError> {
+        let manifest = bundle.manifest.clone();
         self.with_state(Access::Read, |state| {
             check_install(&state.snapshot.catalog, &manifest.id)?;
             state.expire_previews();
@@ -598,11 +780,7 @@ impl HostPlugins {
                 })?;
             let pending = &state.pending_installs[index];
             let mut next = state.snapshot.catalog.clone();
-            insert_plugin(
-                &mut next,
-                pending.bundle.clone(),
-                Some(pending.source.clone()),
-            )?;
+            insert_plugin(&mut next, pending.bundle.clone(), pending.source.clone())?;
             self.commit(state, next)?;
             state.pending_installs.remove(index);
             Ok(state.list())
@@ -689,8 +867,12 @@ impl HostPlugins {
             let enabled = current.enabled && !needs_review;
             let mut next = state.snapshot.catalog.clone();
             next.insert(id.to_owned(), PluginRecord {
+                requires_review: Some(needs_review || current.requires_review()),
                 manifest,
                 enabled,
+                activation_generation: current.activation_generation,
+                settings_id: current.settings_id,
+                settings_revision: current.settings_revision,
                 source: Some(source),
                 bundle_id: current.bundle_id.filter(|_| same_files),
                 timeline_key: if enabled && !assets.timeline_renderers.is_empty() {
@@ -722,7 +904,7 @@ impl HostPlugins {
         input: Value,
         conversation_id: Option<i32>,
     ) -> Result<Value, AppCommandError> {
-        self.call_with_timeline(id, method, input, conversation_id, None)
+        self.call_with_timeline(id, method, input, conversation_id, None, None)
             .await
     }
 
@@ -732,6 +914,7 @@ impl HostPlugins {
         method: String,
         input: Value,
         conversation_id: Option<i32>,
+        folder_id: Option<i32>,
         emitter: Option<&EventEmitter>,
     ) -> Result<Value, AppCommandError> {
         let invocation = self
@@ -743,7 +926,7 @@ impl HostPlugins {
             .invoke(
                 invocation,
                 input,
-                RuntimeCallSpec::new(ExecutionLane::Rpc, conversation_id),
+                RuntimeCallSpec::new(ExecutionLane::Rpc, conversation_id).with_folder(folder_id),
             )
             .await?;
         self.commit_output(output, conversation_id, emitter, None)
@@ -790,9 +973,9 @@ impl HostPlugins {
     pub fn timeline_list(
         &self,
         conversation_id: i32,
-    ) -> Result<Vec<TimelineItem>, AppCommandError> {
+    ) -> Result<TimelineSnapshot, AppCommandError> {
         self.timeline
-            .sync_all(conversation_id, || self.timeline_live_keys())
+            .list(conversation_id, || self.timeline_live_keys())
     }
 
     pub(super) async fn commit_output(
@@ -809,6 +992,7 @@ impl HostPlugins {
                     &output.events,
                     self.db.as_ref(),
                     conversation_id,
+                    output.folder_id,
                 ),
             )
             .await
@@ -1026,7 +1210,8 @@ impl HostPlugins {
             }
             definition.check_value(&value)?;
             let settings = old.next(definition.version, value)?;
-            self.storage.write_settings(id, &settings)?;
+            let next = state.snapshot.catalog.clone();
+            self.commit_with_settings(state, next, Some((id, &settings)))?;
             Ok(settings.snapshot)
         })
     }
@@ -1122,10 +1307,11 @@ impl HostPlugins {
         loop {
             let received = tokio::select! {
                 _ = refresh.tick() => {
-                    if let Err(error) = self.refresh_catalog().await {
-                        tracing::debug!(%error, "Could not refresh host plugin hooks");
+                    let host = self.clone();
+                    let emitter = emitter.clone();
+                    if let Err(error) = blocking(move || host.refresh_and_broadcast(&emitter)).await {
+                        tracing::debug!(%error, "Could not refresh the host plugin catalog");
                     }
-                    self.emit_provider_changes(&emitter);
                     continue;
                 }
                 envelope = events.recv() => envelope,
@@ -1279,6 +1465,28 @@ fn check_install(catalog: &Catalog, id: &str) -> Result<(), AppCommandError> {
     Ok(())
 }
 
+fn check_review(
+    plugin: &PluginRecord,
+    enabling: bool,
+    acknowledged: bool,
+    fingerprint: Option<&str>,
+) -> Result<(), AppCommandError> {
+    let requires_review = enabling && plugin.requires_review();
+    if fingerprint.is_some_and(|fp| fp != plugin.assets.review_fingerprint)
+        || (requires_review && acknowledged && fingerprint.is_none())
+    {
+        return Err(invalid(
+            "The plugin review is missing or outdated. Review the current plugin capabilities again before enabling",
+        ));
+    }
+    if requires_review && !acknowledged {
+        return Err(invalid(
+            "Review and acknowledge the plugin capabilities before enabling",
+        ));
+    }
+    Ok(())
+}
+
 fn insert_plugin(
     catalog: &mut Catalog,
     bundle: PluginBundle,
@@ -1289,6 +1497,10 @@ fn insert_plugin(
     catalog.insert(
         manifest.id.clone(),
         PluginRecord {
+            requires_review: Some(!manifest.acp_providers().is_empty()),
+            activation_generation: default_activation_generation(),
+            settings_id: None,
+            settings_revision: 0,
             manifest,
             enabled: false,
             source,
@@ -1331,6 +1543,8 @@ mod tests {
         host.apply(Mutation::SetEnabled {
             id: ID.to_owned(),
             enabled,
+            review_acknowledged: true,
+            review_fingerprint: None,
         })
         .unwrap();
     }
@@ -1426,7 +1640,7 @@ mod tests {
 
         let installed = host.confirm_install(preview.ticket).unwrap();
         assert_eq!(installed[0].manifest, preview.manifest);
-        assert_eq!(installed[0].source.as_ref(), Some(&preview.source));
+        assert_eq!(installed[0].source.as_ref(), preview.source.as_ref());
         assert_eq!(installed[0].capabilities, preview.capabilities);
         assert_eq!(
             serde_json::to_value(&preview).unwrap()["capabilities"],
@@ -1444,6 +1658,12 @@ mod tests {
             })
         );
         assert!(!installed[0].enabled);
+        assert_eq!(installed[0].activation_generation, 1);
+        assert_eq!(
+            serde_json::to_value(&installed).unwrap()[0]["activationGeneration"],
+            1
+        );
+        assert_eq!(document(&host)["plugins"][0]["activationGeneration"], 1);
         let reopened = HostPlugins::new(data.path()).list().unwrap();
         assert_eq!(reopened[0].source, installed[0].source);
         assert_eq!(reopened[0].capabilities, installed[0].capabilities);
@@ -1467,7 +1687,9 @@ mod tests {
         assert!(host
             .apply(Mutation::SetEnabled {
                 id: ID.to_owned(),
-                enabled: false
+                enabled: false,
+                review_acknowledged: true,
+                review_fingerprint: None,
             })
             .is_err());
         assert!(host.list().is_err());
@@ -1479,6 +1701,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn activation_generation_survives_an_unobserved_same_version_toggle() {
+        let data = tempfile::tempdir().unwrap();
+        let manifest: Value = serde_json::from_str(SAMPLE).unwrap();
+        let legacy = json!([{"manifest":manifest,"enabled":true}]);
+        std::fs::write(data.path().join("host-plugins.json"), legacy.to_string()).unwrap();
+        let writer = Arc::new(HostPlugins::new(data.path()));
+        let observer = HostPlugins::new(data.path());
+        let initial = observer.list().unwrap().remove(0);
+        assert!(initial.enabled);
+        assert_eq!(initial.activation_generation, 1);
+
+        let toggle = |enabled| Mutation::SetEnabled {
+            id: ID.into(),
+            enabled,
+            review_acknowledged: false,
+            review_fingerprint: None,
+        };
+        for (enabled, generation) in [(false, 2), (true, 3), (true, 3)] {
+            let updated = writer
+                .apply_async(toggle(enabled))
+                .await
+                .unwrap()
+                .remove(0);
+            assert_eq!(updated.activation_generation, generation);
+            assert_eq!(
+                document(&writer)["plugins"][0]["activationGeneration"],
+                generation
+            );
+        }
+        let updated = observer.list().unwrap().remove(0);
+        assert!(updated.enabled);
+        assert_eq!(updated.manifest.version, initial.manifest.version);
+        assert_eq!(updated.activation_generation, 3);
+    }
+
+    #[tokio::test]
+    async fn activation_generation_advances_after_reinstalling_the_same_plugin_version() {
+        let data = tempfile::tempdir().unwrap();
+        let first = Arc::new(HostPlugins::new(data.path()));
+        let enable = || Mutation::SetEnabled {
+            id: ID.into(),
+            enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
+        };
+        install(&first, SAMPLE).unwrap();
+        let original = first.apply_async(enable()).await.unwrap().remove(0);
+
+        let second = Arc::new(HostPlugins::new(data.path()));
+        second
+            .apply_async(Mutation::Remove { id: ID.into() })
+            .await
+            .unwrap();
+        install(&second, SAMPLE).unwrap();
+        let reinstalled = second.apply_async(enable()).await.unwrap().remove(0);
+
+        assert_eq!(reinstalled.manifest, original.manifest);
+        assert!(reinstalled.activation_generation > original.activation_generation);
+        assert_eq!(
+            first.list().unwrap()[0].activation_generation,
+            reinstalled.activation_generation
+        );
+        assert_eq!(
+            document(&first)["revision"],
+            reinstalled.activation_generation
+        );
+    }
+
+    #[tokio::test]
     async fn directory_update_validates_before_replacing_the_enabled_plugin() {
         let data = tempfile::tempdir().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1487,8 +1778,10 @@ mod tests {
         let host = HostPlugins::new(data.path());
         install_directory(&host, directory.path()).await;
         set_enabled(&host, true);
+        let generation = host.list().unwrap()[0].activation_generation;
         assert!(host.record_turn(12, &turn()));
         assert!(!host.update(ID).await.unwrap().updated);
+        assert_eq!(host.list().unwrap()[0].activation_generation, generation);
 
         for invalid in [
             SAMPLE.replace(ID, "different-plugin"),
@@ -1508,13 +1801,23 @@ mod tests {
         assert_eq!(host.activity(ID, 12).unwrap().len(), 1);
         let reopened = HostPlugins::new(data.path());
         assert!(reopened.list().unwrap()[0].enabled);
+        assert_eq!(
+            reopened.list().unwrap()[0].activation_generation,
+            generation + 1
+        );
         assert!(!reopened.update(ID).await.unwrap().updated);
 
         let text_panel = r#"{"apiVersion":1,"id":"codeg.turn-activity","name":"Activity","version":"1.2.0","contributes":{"workspacePanels":[{"id":"activity","title":"Activity","view":"text","text":"Updated"}]}}"#;
         std::fs::write(&path, text_panel).unwrap();
         assert!(host.update(ID).await.unwrap().disabled_for_update);
         assert!(host.activity(ID, 12).is_err());
-        set_enabled(&host, true);
+        host.apply(Mutation::SetEnabled {
+            id: ID.into(),
+            enabled: true,
+            review_acknowledged: true,
+            review_fingerprint: host.list().unwrap()[0].review_fingerprint.clone(),
+        })
+        .unwrap();
         assert!(host.activity(ID, 12).unwrap().is_empty());
         assert!(host.list().unwrap()[0]
             .capabilities
@@ -1552,6 +1855,8 @@ mod tests {
         host.apply(Mutation::SetEnabled {
             id: id.into(),
             enabled: true,
+            review_acknowledged: true,
+            review_fingerprint: None,
         })
         .unwrap();
         let before = host.list().unwrap().remove(0);
@@ -1669,7 +1974,7 @@ mod tests {
                 ID,
                 &activation,
                 PluginBundle::manifest_only(update).unwrap(),
-                preview.source
+                preview.source.unwrap()
             )
             .is_err());
 
@@ -1736,12 +2041,16 @@ mod tests {
 
         let old_wire: InstalledPlugin = serde_json::from_value(plugin.clone()).unwrap();
         assert_eq!(old_wire.capabilities, PluginCapabilitySummary::default());
+        assert_eq!(old_wire.activation_generation, 1);
         install(&second, &SAMPLE.replace(ID, "second")).unwrap();
         let stored = document(&first);
         assert_eq!(stored["schemaVersion"], 2);
-        assert_eq!(stored["revision"], 1);
+        assert_eq!(stored["revision"], 2);
         assert_eq!(stored.as_object().unwrap().len(), 3);
-        assert_eq!(stored["plugins"][0], plugin);
+        let mut expected = plugin;
+        expected["settingsRevision"] = json!(0);
+        expected["activationGeneration"] = json!(1);
+        assert_eq!(stored["plugins"][0], expected);
         assert_eq!(std::fs::read(&legacy).unwrap(), old);
         let migrated = first.list().unwrap();
         assert_eq!(migrated.len(), 2);
@@ -1878,6 +2187,8 @@ mod tests {
             .apply(Mutation::SetEnabled {
                 id: id.into(),
                 enabled: true,
+                review_acknowledged: true,
+                review_fingerprint: None,
             })
             .unwrap();
         let reopened = Arc::new(HostPlugins::new(data.path()));
@@ -1943,6 +2254,8 @@ mod tests {
         host.apply(Mutation::SetEnabled {
             id: id.into(),
             enabled: true,
+            review_acknowledged: true,
+            review_fingerprint: None,
         })
         .unwrap();
 
@@ -1968,6 +2281,8 @@ mod tests {
             .apply(Mutation::SetEnabled {
                 id: id.into(),
                 enabled: true,
+                review_acknowledged: true,
+                review_fingerprint: reopened.list().unwrap()[0].review_fingerprint.clone(),
             })
             .unwrap();
         assert_eq!(
@@ -2015,6 +2330,8 @@ mod tests {
         host.apply(Mutation::SetEnabled {
             id: id.into(),
             enabled: true,
+            review_acknowledged: true,
+            review_fingerprint: None,
         })
         .unwrap();
 
@@ -2026,6 +2343,8 @@ mod tests {
             .apply(Mutation::SetEnabled {
                 id: id.into(),
                 enabled: true,
+                review_acknowledged: true,
+                review_fingerprint: reopened.list().unwrap()[0].review_fingerprint.clone(),
             })
             .unwrap();
         assert_eq!(
@@ -2043,9 +2362,11 @@ mod tests {
         let source = directory.path();
         let path = source.join("codeg-plugin.json");
         let module = source.join("inspector.mjs");
-        let enable = || Mutation::SetEnabled {
+        let enable = |host: &HostPlugins| Mutation::SetEnabled {
             id: id.into(),
             enabled: true,
+            review_acknowledged: true,
+            review_fingerprint: host.list().unwrap()[0].review_fingerprint.clone(),
         };
         let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/host_plugins/workspace-inspector/codeg-plugin.json"
@@ -2063,7 +2384,7 @@ mod tests {
             .await
             .unwrap();
         host.confirm_install(preview.ticket).unwrap();
-        host.apply_async(enable()).await.unwrap();
+        host.apply_async(enable(&host)).await.unwrap();
 
         let defaults = host.settings(id).unwrap();
         assert_eq!(defaults.value, serde_json::json!({"label":"Workspace"}));
@@ -2096,17 +2417,17 @@ mod tests {
         std::fs::write(&path, manifest.to_string()).unwrap();
         std::fs::write(&module, "export const handle = () => null").unwrap();
         assert!(host.update(id).await.unwrap().disabled_for_update);
-        assert!(host.apply_async(enable()).await.is_err());
+        assert!(host.apply_async(enable(&host)).await.is_err());
         assert!(!host.list().unwrap()[0].enabled);
 
         std::fs::write(&module, "export function handle(method, input, settings) { if (method === 'settings.migrate') return {name: input.value.label}; return settings.name; }").unwrap();
         assert!(host.update(id).await.unwrap().updated);
         let reopened = Arc::new(HostPlugins::new(data.path()));
-        reopened.apply_async(enable()).await.unwrap();
+        reopened.apply_async(enable(&reopened)).await.unwrap();
         let settings = reopened.settings(id).unwrap();
-        let settings_file = data
-            .path()
-            .join("host-plugins/settings/codeg.workspace-inspector.json");
+        let settings_file = reopened
+            .inspect_catalog(|catalog| reopened.storage.settings_path(id, catalog[id].settings_id))
+            .unwrap();
         let stored: Value = serde_json::from_slice(&std::fs::read(settings_file).unwrap()).unwrap();
         assert_eq!(stored["version"], 2);
         assert_eq!(settings.value, serde_json::json!({"name":"Project"}));
@@ -2126,6 +2447,104 @@ mod tests {
                 .await
                 .unwrap(),
             "Project"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_external_catalog_refresh_broadcasts_settings_and_timeline_even_after_an_early_read()
+    {
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        bundled_source(source.path());
+        let first = HostPlugins::new(data.path());
+        install_directory(&first, source.path()).await;
+        first.apply(enable_bundle()).unwrap();
+        let second = HostPlugins::new(data.path());
+        assert!(second.timeline_list(41).unwrap().items.is_empty());
+        assert!(second.client_html(BUNDLE_ID).is_ok());
+        let broadcaster = Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
+        let mut events = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        let settings = first
+            .save_settings(BUNDLE_ID, 0, json!({"label":"updated"}))
+            .unwrap();
+        assert_eq!(
+            second.settings(BUNDLE_ID).unwrap().revision,
+            settings.revision
+        );
+        second.refresh_and_broadcast(&emitter).unwrap();
+        assert_eq!(events.try_recv().unwrap().channel, CATALOG_CHANGED);
+        let settings_event = events.try_recv().unwrap();
+        assert_eq!(settings_event.channel, SETTINGS_CHANGED);
+        assert_eq!(
+            settings_event.payload.as_ref(),
+            &json!({"pluginId":BUNDLE_ID,"revision":settings.revision})
+        );
+        let reload = events.try_recv().unwrap();
+        assert_eq!(reload.channel, timeline::TIMELINE_CHANGED);
+        assert_eq!(reload.payload["conversationId"], 41);
+        assert_eq!(reload.payload["fullReload"], true);
+        assert_eq!(reload.payload["seq"], 0);
+        second.refresh_and_broadcast(&emitter).unwrap();
+        assert!(events.try_recv().is_err());
+
+        first
+            .apply(Mutation::SetEnabled {
+                id: BUNDLE_ID.into(),
+                enabled: false,
+                review_acknowledged: false,
+                review_fingerprint: None,
+            })
+            .unwrap();
+        second.refresh_and_broadcast(&emitter).unwrap();
+        assert_eq!(events.try_recv().unwrap().channel, CATALOG_CHANGED);
+        let reload = events.try_recv().unwrap();
+        assert_eq!(reload.channel, timeline::TIMELINE_CHANGED);
+        assert_eq!(reload.payload["seq"], 0);
+        assert!(second.client_html(BUNDLE_ID).is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_catalog_publish_leaves_the_previous_settings_generation_current() {
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        bundled_source(source.path());
+        let host = HostPlugins::new(data.path());
+        install_directory(&host, source.path()).await;
+        host.apply(enable_bundle()).unwrap();
+        let saved = host
+            .save_settings(BUNDLE_ID, 0, json!({"label":"old"}))
+            .unwrap();
+        let catalog_file = host.storage.catalog_path();
+        let backup = catalog_file.with_extension("backup");
+        host.with_state(Access::Write, |state| {
+            let plugin = &state.snapshot.catalog[BUNDLE_ID];
+            let old = host.storage.read_settings(plugin)?.unwrap();
+            let migrated = old.next(2, json!({"name":"migrated"}))?;
+            let next = state.snapshot.catalog.clone();
+            std::fs::rename(&catalog_file, &backup).unwrap();
+            std::fs::create_dir(&catalog_file).unwrap();
+            let failed = host.commit_with_settings(state, next, Some((BUNDLE_ID, &migrated)));
+            std::fs::remove_dir(&catalog_file).unwrap();
+            std::fs::rename(&backup, &catalog_file).unwrap();
+            assert!(failed.is_err());
+            assert_eq!(
+                std::fs::read_dir(host.storage.settings_dir())
+                    .unwrap()
+                    .count(),
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+        let reopened = HostPlugins::new(data.path());
+        assert_eq!(
+            reopened.settings(BUNDLE_ID).unwrap().revision,
+            saved.revision
+        );
+        assert_eq!(
+            reopened.settings(BUNDLE_ID).unwrap().value,
+            json!({"label":"old"})
         );
     }
 
@@ -2154,6 +2573,8 @@ mod tests {
         Mutation::SetEnabled {
             id: BUNDLE_ID.into(),
             enabled: true,
+            review_acknowledged: true,
+            review_fingerprint: None,
         }
     }
 
@@ -2264,8 +2685,7 @@ mod tests {
         first.apply_async(enable_bundle()).await.unwrap();
         let root = data.path().join("host-plugins");
         let bundle = root.join("bundles").join(BUNDLE_ID);
-        let settings_path = root.join("settings").join(format!("{BUNDLE_ID}.json"));
-        let catalog = std::fs::read(root.join("catalog.json")).unwrap();
+        let catalog_revision = document(&first)["revision"].as_u64().unwrap();
         let server = std::fs::metadata(bundle.join("server.mjs"))
             .unwrap()
             .modified()
@@ -2278,7 +2698,7 @@ mod tests {
             second.client_html(BUNDLE_ID).unwrap().as_ref(),
             "<p>Plugin</p>"
         );
-        assert!(!settings_path.exists());
+        assert!(!first.storage.settings_dir().exists());
         let initial = second.settings(BUNDLE_ID).unwrap();
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let emitter = EventEmitter::test_web_only(broadcaster.clone());
@@ -2301,8 +2721,17 @@ mod tests {
             &json!({"pluginId": BUNDLE_ID, "revision": saved.revision})
         );
         assert_eq!(second.settings(BUNDLE_ID).unwrap(), saved);
+        let settings_path = first
+            .inspect_catalog(|catalog| {
+                first
+                    .storage
+                    .settings_path(BUNDLE_ID, catalog[BUNDLE_ID].settings_id)
+            })
+            .unwrap();
         assert!(settings_path.is_file());
-        assert_eq!(std::fs::read(root.join("catalog.json")).unwrap(), catalog);
+        let updated = document(&first);
+        assert_eq!(updated["revision"], catalog_revision + 1);
+        assert_eq!(updated["plugins"][0]["settingsRevision"], saved.revision);
         assert_eq!(
             std::fs::metadata(bundle.join("server.mjs"))
                 .unwrap()
@@ -2333,6 +2762,8 @@ mod tests {
             .apply_async(Mutation::SetEnabled {
                 id: BUNDLE_ID.into(),
                 enabled: false,
+                review_acknowledged: true,
+                review_fingerprint: None,
             })
             .await
             .unwrap();
@@ -2454,7 +2885,15 @@ mod tests {
                 .unwrap()
                 .disabled_for_update
         );
-        recovered.apply_async(enable_bundle()).await.unwrap();
+        recovered
+            .apply_async(Mutation::SetEnabled {
+                id: BUNDLE_ID.into(),
+                enabled: true,
+                review_acknowledged: true,
+                review_fingerprint: recovered.list().unwrap()[0].review_fingerprint.clone(),
+            })
+            .await
+            .unwrap();
         assert_eq!(
             recovered.client_html(BUNDLE_ID).unwrap().as_ref(),
             "<p>Replacement</p>"

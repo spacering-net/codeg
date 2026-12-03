@@ -37,6 +37,7 @@ pub struct RuntimeCallSpec {
     pub timeout: Duration,
     pub null_on_undefined: bool,
     pub conversation_id: Option<i32>,
+    pub(super) folder_id: Option<i32>,
     pub(super) timeline_enabled: bool,
     pub(super) services_enabled: bool,
     pub(super) events_enabled: bool,
@@ -55,6 +56,7 @@ impl RuntimeCallSpec {
             timeout: Duration::from_millis(500),
             null_on_undefined: lane != ExecutionLane::Rpc,
             conversation_id,
+            folder_id: None,
             timeline_enabled: false,
             services_enabled: false,
             events_enabled: false,
@@ -62,11 +64,17 @@ impl RuntimeCallSpec {
             reject_non_json_null: false,
         }
     }
+
+    pub(super) fn with_folder(mut self, folder_id: Option<i32>) -> Self {
+        self.folder_id = folder_id;
+        self
+    }
 }
 
 #[derive(Debug)]
 pub struct ExecutionOutput {
     pub value: Json,
+    pub(super) folder_id: Option<i32>,
     pub(super) events: Vec<PublishedEvent>,
     pub(super) timeline_appends: Vec<TimelineAppendBatch>,
     pub(super) participants: Vec<Invocation>,

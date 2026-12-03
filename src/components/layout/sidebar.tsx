@@ -967,6 +967,7 @@ export function Sidebar() {
               context={{
                 type: "sidebarView",
                 id: activePluginSidebarView.id,
+                folderId: activeFolder?.id ?? null,
               }}
               autoResize={false}
               className="h-full min-h-0 flex-1 rounded-lg border-border/60"

@@ -291,6 +291,8 @@ async fn install(host: &HostPlugins, directory: &Path) {
     host.apply(Mutation::SetEnabled {
         id: PLUGIN_ID.into(),
         enabled: true,
+        review_acknowledged: false,
+        review_fingerprint: None,
     })
     .unwrap();
 }
@@ -332,6 +334,8 @@ async fn queries_the_installed_example_only_when_its_source_is_enabled() {
         .apply(Mutation::SetEnabled {
             id: PLUGIN_ID.into(),
             enabled: false,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .unwrap();
     assert!(usage_query_core(&host, PLUGIN_ID, SOURCE_ID, None)

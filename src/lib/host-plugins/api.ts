@@ -77,6 +77,17 @@ export async function previewHostPluginInstall(
   )
 }
 
+export async function previewHostPluginManifest(
+  manifest: string,
+  host?: BoundHostTarget
+): Promise<PluginInstallPreview> {
+  const target = resolveBoundHost(host)
+  return target.transport.call<PluginInstallPreview>(
+    "host_plugins_preview_manifest",
+    { manifest }
+  )
+}
+
 export async function confirmHostPluginInstall(
   ticket: string,
   host?: BoundHostTarget
@@ -120,6 +131,7 @@ export async function fetchHostPluginIndex(
 export interface CallHostPluginOptions {
   host?: BoundHostTarget
   conversationId?: number | null
+  folderId?: number | null
 }
 
 export async function callHostPlugin<T = unknown>(
@@ -132,6 +144,9 @@ export async function callHostPlugin<T = unknown>(
   const args: Record<string, unknown> = { pluginId, method, input }
   if (options?.conversationId != null) {
     args.conversationId = options.conversationId
+  }
+  if (options?.folderId != null) {
+    args.folderId = options.folderId
   }
   return target.transport.call<T>("host_plugins_call", args)
 }
@@ -223,6 +238,12 @@ export function useHostPluginActions() {
     [requireHost]
   )
 
+  const previewManifest = useCallback(
+    (manifest: string, target?: BoundHostTarget) =>
+      previewHostPluginManifest(manifest, target ?? requireHost()),
+    [requireHost]
+  )
+
   const confirmInstall = useCallback(
     (ticket: string, target?: BoundHostTarget) =>
       confirmHostPluginInstall(ticket, target ?? requireHost()),
@@ -295,6 +316,7 @@ export function useHostPluginActions() {
       host,
       apply,
       previewInstall,
+      previewManifest,
       confirmInstall,
       update,
       fetchIndex,
@@ -307,6 +329,7 @@ export function useHostPluginActions() {
       host,
       apply,
       previewInstall,
+      previewManifest,
       confirmInstall,
       update,
       fetchIndex,

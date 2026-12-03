@@ -583,6 +583,8 @@ mod tests {
         let enabled = |enabled| Mutation::SetEnabled {
             id: id.into(),
             enabled,
+            review_acknowledged: false,
+            review_fingerprint: None,
         };
         let catalog = apply_core(&host, &emitter, enabled(true)).await.unwrap();
         assert_eq!(serde_json::to_value(&catalog[0]).unwrap()["enabled"], true);

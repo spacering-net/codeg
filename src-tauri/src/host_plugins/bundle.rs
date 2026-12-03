@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::common::invalid;
+use sha2::{Digest, Sha256};
+
+use super::common::{catalog_error, invalid};
 use super::manifest::{Manifest, RpcContracts};
 use super::runtime::{Bytecode, MAX_MODULE_BYTES};
 use super::timeline;
@@ -16,6 +18,7 @@ pub(super) struct BundleAssets {
     pub rpc: RpcContracts,
     pub event_contracts: super::services::EventContracts,
     pub timeline_renderers: timeline::Renderers,
+    pub review_fingerprint: String,
 }
 
 impl BundleAssets {
@@ -40,6 +43,16 @@ impl BundleAssets {
         debug_assert!(server_code
             .as_ref()
             .is_none_or(|code| code.len() <= MAX_MODULE_BYTES));
+        // Hash the parsed definition, including launch recipes, together with
+        // the exact reviewed module contents. JSON frames the three fields.
+        let mut reviewed = serde_json::to_value((
+            manifest,
+            server_code.as_deref(),
+            client_html.as_deref(),
+        ))
+        .map_err(|error| catalog_error(&error.to_string()))?;
+        reviewed.sort_all_objects();
+        let review_fingerprint = format!("{:x}", Sha256::digest(reviewed.to_string().as_bytes()));
         Ok(Self {
             server_code,
             client_html,
@@ -47,6 +60,7 @@ impl BundleAssets {
             rpc: manifest.compile_rpc()?,
             event_contracts: super::services::compile_events(manifest).map_err(invalid)?,
             timeline_renderers: manifest.compile_timeline_renderers().map_err(invalid)?,
+            review_fingerprint,
         })
     }
 

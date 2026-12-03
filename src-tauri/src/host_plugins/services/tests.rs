@@ -71,6 +71,8 @@ fn enable(id: &str, enabled: bool) -> Mutation {
     Mutation::SetEnabled {
         id: id.into(),
         enabled,
+        review_acknowledged: false,
+        review_fingerprint: None,
     }
 }
 
@@ -204,6 +206,7 @@ async fn real_examples_validate_provider_and_publish_scoped_metrics() {
             "folderId": folder_id, "fileCount": 7
         }),
         None,
+        Some(folder_id),
     )
     .await
     .unwrap();
@@ -220,12 +223,23 @@ async fn real_examples_validate_provider_and_publish_scoped_metrics() {
         chrono::DateTime::parse_from_rfc3339(event.payload["emittedAt"].as_str().unwrap()).is_ok()
     );
 
+    let previous_generation = host
+        .list()
+        .unwrap()
+        .iter()
+        .map(|plugin| plugin.activation_generation)
+        .max()
+        .unwrap();
     let catalog = apply_core(&host, &emitter, enable(PROVIDER, false))
         .await
         .unwrap();
     assert!(catalog
         .iter()
         .all(|plugin| serde_json::to_value(plugin).unwrap()["enabled"] == false));
+    assert!(catalog.iter().all(|plugin| {
+        plugin.activation_generation > previous_generation
+            && plugin.activation_generation == catalog[0].activation_generation
+    }));
     assert_eq!(rx.try_recv().unwrap().channel, CATALOG_CHANGED);
     assert!(rx.try_recv().is_err());
     assert!(HostPlugins::new(data.path())
@@ -454,6 +468,7 @@ async fn event_batch_validates_scope_schema_limits_targets_and_handler_success()
                 "kind":kind,"folderId":folder_id,"conversationId":conversation_id
             }),
             None,
+            None,
         )
     };
     assert_eq!(invoke("good", folder, conversation).await.unwrap(), "ok");
@@ -599,6 +614,7 @@ async fn unified_context_composes_services_events_and_timeline_and_rolls_back_ca
             "run".into(),
             json!({"id":id,"fail":fail,"target":conversation}),
             Some(conversation),
+            None,
         )
         .await
         .unwrap();
@@ -616,7 +632,7 @@ async fn unified_context_composes_services_events_and_timeline_and_rolls_back_ca
             assert_eq!(event.payload["conversationId"], conversation);
         }
         assert!(rx.try_recv().is_err());
-        let rows = host.timeline_list(conversation).unwrap();
+        let rows = host.timeline_list(conversation).unwrap().items;
         assert_eq!(
             rows.iter()
                 .filter(|row| serde_json::to_value(row).unwrap()["id"] == id)
@@ -631,13 +647,14 @@ async fn unified_context_composes_services_events_and_timeline_and_rolls_back_ca
         "test.consumer".into(),
         "run".into(),
         json!({"id":"cross-session","target":other}),
-        Some(conversation)
+        Some(conversation),
+        None,
     )
     .await
     .is_err());
     assert!(rx.try_recv().is_err());
-    assert_eq!(host.timeline_list(conversation).unwrap().len(), 4);
-    assert!(host.timeline_list(other).unwrap().is_empty());
+    assert_eq!(host.timeline_list(conversation).unwrap().items.len(), 4);
+    assert!(host.timeline_list(other).unwrap().items.is_empty());
 }
 
 #[tokio::test]
@@ -759,4 +776,141 @@ async fn permission_decision_requires_its_optional_service_to_remain_active() {
     assert!(decision.is_current());
     set_enabled(host, "test.permission-service", false);
     assert!(!decision.is_current());
+}
+
+#[tokio::test]
+async fn a_session_cannot_publish_workspace_events_for_another_folder_via_a_service() {
+    let data = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, data.path().to_str().unwrap()).await;
+    let foreign_folder = seed_folder(&db, other.path().to_str().unwrap()).await;
+    let conversation = seed_conversation(&db, folder, AgentType::Codex).await;
+    let host = Arc::new(HostPlugins::new(data.path()).with_database(&db));
+    let mut provider = fixture(
+        "test.workspace-publisher",
+        "test.workspace-event",
+        json!([]),
+    );
+    provider["events"] = json!({"publishes":[{"name":"test.ready", "scope":"workspace"}]});
+    let consumer = fixture(
+        "test.workspace-caller",
+        "test.workspace-calls",
+        json!([{"service":"test.workspace-event"}]),
+    );
+    let provider = bundle(source.path(), &provider, "export function handle(m, input, settings, ctx) { ctx.events.emit('test.ready', {}, {folderId:input.folderId}); return true; }");
+    let consumer = bundle(source.path(), &consumer, "export function handle(m, input, settings, ctx) { return ctx.services.call('test.workspace-event', 'run', input); }");
+    install(&host, &provider).await;
+    install(&host, &consumer).await;
+    set_enabled(&host, "test.workspace-publisher", true);
+    set_enabled(&host, "test.workspace-caller", true);
+    let (emitter, mut rx) = broadcaster();
+    let call = |target| {
+        call_core(
+            &host,
+            &db,
+            &emitter,
+            "test.workspace-caller".into(),
+            "run".into(),
+            json!({"folderId":target}),
+            Some(conversation),
+            Some(folder),
+        )
+    };
+    assert!(call(foreign_folder).await.is_err());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(call(folder).await.unwrap(), true);
+    assert_eq!(rx.try_recv().unwrap().payload["folderId"], folder);
+}
+
+#[tokio::test]
+async fn workspace_only_calls_cannot_emit_into_another_workspace_or_its_sessions() {
+    let data = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, data.path().to_str().unwrap()).await;
+    let other_folder = seed_folder(&db, source.path().to_str().unwrap()).await;
+    let conversation = seed_conversation(&db, folder, AgentType::Codex).await;
+    let other_conversation = seed_conversation(&db, other_folder, AgentType::Codex).await;
+    let host = Arc::new(HostPlugins::new(data.path()).with_database(&db));
+    let id = "test.scoped-publisher";
+    let mut manifest = manifest(id);
+    manifest["events"] = json!({"publishes":[
+        {"name":"test.workspace", "scope":"workspace"},
+        {"name":"test.session", "scope":"session"}
+    ]});
+    let plugin = bundle(
+        source.path(),
+        &manifest,
+        r#"
+        export function handle(_method, {event, target}, _settings, {events}) {
+          events.emit(event, null, target)
+          return true
+        }
+        "#,
+    );
+    install(&host, &plugin).await;
+    set_enabled(&host, id, true);
+    let (emitter, mut rx) = broadcaster();
+    let call = |event, target, conversation_id, folder_id| {
+        call_core(
+            &host,
+            &db,
+            &emitter,
+            id.into(),
+            "run".into(),
+            json!({"event":event, "target":target}),
+            conversation_id,
+            folder_id,
+        )
+    };
+    let error = call(
+        "test.workspace",
+        json!({"folderId":other_folder}),
+        None,
+        Some(folder),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error.code, AppErrorCode::TaskExecutionFailed));
+    let error = call(
+        "test.session",
+        json!({"conversationId":other_conversation}),
+        None,
+        Some(folder),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("different workspace"));
+    let target = json!({"conversationId":conversation});
+    let mismatch = call(
+        "test.session",
+        target.clone(),
+        Some(conversation),
+        Some(other_folder),
+    )
+    .await
+    .unwrap_err();
+    assert!(mismatch.message.contains("different workspace"));
+    let missing = call("test.session", target.clone(), None, Some(i32::MAX))
+        .await
+        .unwrap_err();
+    assert!(matches!(missing.code, AppErrorCode::NotFound));
+    assert!(rx.try_recv().is_err());
+
+    assert_eq!(
+        call("test.workspace", json!({"folderId":folder}), None, Some(folder))
+            .await
+            .unwrap(),
+        true
+    );
+    assert_eq!(rx.try_recv().unwrap().payload["folderId"], folder);
+    assert_eq!(
+        call("test.session", target, None, Some(folder))
+            .await
+            .unwrap(),
+        true
+    );
+    assert_eq!(rx.try_recv().unwrap().payload["conversationId"], conversation);
 }

@@ -1,15 +1,28 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   executePluginUiAction,
+  getPluginServerMethodNames,
   hostPluginSessionScopeKey,
   pluginClientSurfaceKey,
+  resolvePluginCapabilities,
   resolvePluginHostSurface,
   resolvePluginScreen,
   resolvePluginText,
+  selectPluginAttachmentSources,
   selectPluginClientSurfaces,
+  selectPluginCommands,
+  selectPluginComposerPills,
+  selectPluginHeaderActions,
+  selectPluginInputActivities,
+  selectPluginNewWorkspaceItems,
   selectPluginScreens,
+  selectPluginSessionActions,
   selectPluginSidebarItems,
+  selectPluginSlashCommands,
   selectPluginThemes,
+  selectPluginTimelineTransformers,
+  selectPluginUsageSources,
+  selectPluginWorkspaceRowBadges,
   validatePluginComposerInsertPayload,
   type InstalledPlugin,
 } from "./index"
@@ -374,5 +387,201 @@ describe("Wave 1B localization, themes, screens, sidebar items & composer valida
         text: "a".repeat(16 * 1024 + 1),
       })
     ).toThrow(/16 KiB/)
+  })
+})
+
+describe("P1-1 structured server.methods object support across selectors", () => {
+  it("extracts method names from string, { name }, { method }, and { id } entries across all 10 selectors", () => {
+    const plugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        id: "acme.structured",
+        name: "Structured Methods Plugin",
+        version: "1.0.0",
+        client: { entry: "ui.html" },
+        server: {
+          entry: "server.js",
+          methods: [
+            "plain.method",
+            {
+              name: "timeline.transform",
+              inputSchema: { type: "object" },
+            },
+            {
+              method: "usage.query",
+              outputSchema: { type: "object" },
+            },
+            {
+              name: "workspace.item",
+              inputSchema: { type: "object" },
+            },
+            {
+              method: "workspace.options",
+            },
+            {
+              method: "composer.pill",
+            },
+            {
+              name: "composer.activity",
+            },
+            {
+              id: "session.act",
+            },
+            {
+              method: "badges.resolve",
+            },
+            {
+              name: "slash.run",
+            },
+            {
+              method: "header.run",
+            },
+            {
+              name: "cmd.run",
+            },
+            {
+              method: "attach.search",
+            },
+          ],
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [
+            {
+              id: "cmd1",
+              title: "Run Structured Cmd",
+              action: {
+                type: "callMethod",
+                method: "cmd.run",
+              },
+            },
+          ],
+          hooks: [],
+          timelineRenderers: [
+            {
+              kind: "structured-card",
+              version: 1,
+              title: "Structured Card",
+            },
+          ],
+          timelineTransformers: [
+            {
+              id: "tx1",
+              itemType: "tool_call",
+              rendererKind: "structured-card",
+              rendererVersion: 1,
+              method: "timeline.transform",
+            },
+          ],
+          usageSources: [
+            {
+              id: "u1",
+              title: "Structured Usage",
+              method: "usage.query",
+            },
+          ],
+          newWorkspaceItems: [
+            {
+              id: "nw1",
+              title: "Template",
+              control: {
+                type: "select",
+                optionsMethod: "workspace.options",
+              },
+            },
+          ],
+          composerPills: [
+            {
+              id: "pill1",
+              title: "Quick",
+              action: {
+                type: "callMethod",
+                method: "composer.pill",
+              },
+            },
+          ],
+          inputActivities: [
+            {
+              id: "act1",
+              title: "Activity",
+              method: "composer.activity",
+            },
+          ],
+          sessionActions: [
+            {
+              id: "sa1",
+              title: "Inspect",
+              action: {
+                type: "callMethod",
+                method: "session.act",
+              },
+            },
+          ],
+          workspaceRowBadges: [
+            {
+              id: "b1",
+              title: "Badges",
+              method: "badges.resolve",
+            },
+          ],
+          slashCommands: [
+            {
+              name: "struct",
+              description: "Structured slash",
+              scope: "session",
+              method: "slash.run",
+            },
+          ],
+          headerActions: [
+            {
+              id: "h1",
+              title: "Header Action",
+              action: {
+                type: "callMethod",
+                method: "header.run",
+              },
+            },
+          ],
+          attachmentSources: [
+            {
+              id: "a1",
+              title: "Attachments",
+              method: "attach.search",
+            },
+          ],
+        },
+      },
+    }
+
+    const methodNames = getPluginServerMethodNames(plugin.manifest)
+    expect(methodNames).toContain("plain.method")
+    expect(methodNames).toContain("timeline.transform")
+    expect(methodNames).toContain("usage.query")
+    expect(methodNames).toContain("session.act")
+
+    const capabilities = resolvePluginCapabilities(undefined, plugin.manifest)
+    expect(capabilities.serverMethods).toContain("timeline.transform")
+    expect(capabilities.serverMethods).toContain("usage.query")
+    expect(capabilities.serverMethods).toContain("session.act")
+
+    expect(selectPluginTimelineTransformers([plugin])).toHaveLength(1)
+    expect(selectPluginUsageSources([plugin])).toHaveLength(1)
+    expect(selectPluginNewWorkspaceItems([plugin], "workspace")).toHaveLength(1)
+    expect(selectPluginComposerPills([plugin], "session")).toHaveLength(1)
+    expect(selectPluginInputActivities([plugin], "session")).toHaveLength(1)
+    expect(selectPluginSessionActions([plugin], "session")).toHaveLength(1)
+    expect(selectPluginWorkspaceRowBadges([plugin])).toHaveLength(1)
+    expect(
+      selectPluginSlashCommands([plugin], {
+        folderId: 1,
+        conversationId: 2,
+        sessionKey: "s1",
+      })
+    ).toHaveLength(1)
+    expect(selectPluginHeaderActions([plugin])).toHaveLength(1)
+    expect(
+      selectPluginCommands([plugin], { folderId: 1, conversationId: 2 })
+    ).toHaveLength(1)
+    expect(selectPluginAttachmentSources([plugin])).toHaveLength(1)
   })
 })

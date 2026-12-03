@@ -152,30 +152,72 @@ function connectFrame(iframe: HTMLIFrameElement) {
   }
 }
 
-describe("buildDocument", () => {
-  it("injects CSP with font-src data: and bridge script inside existing <head> without duplicating <!doctype html>", () => {
+describe("buildDocument (P0-B CSP shell)", () => {
+  const assertHardenedCspShell = (doc: string, untrustedMarker: string) => {
+    expect(doc.startsWith("<!doctype html>")).toBe(true)
+    expect(doc.match(/<!doctype html>/gi)).toHaveLength(1)
+    const cspIndex = doc.indexOf('http-equiv="Content-Security-Policy"')
+    const markerIndex = doc.indexOf(untrustedMarker)
+    expect(cspIndex).toBeGreaterThan(-1)
+    expect(markerIndex).toBeGreaterThan(-1)
+    // Host CSP <meta> and bridge MUST precede every untrusted plugin byte.
+    expect(cspIndex).toBeLessThan(markerIndex)
+    expect(doc).toContain("font-src data:")
+    expect(doc).toContain("img-src data:")
+    expect(doc).toContain("onContextUpdate")
+
+    const parsed = new DOMParser().parseFromString(doc, "text/html")
+    const cspMeta = parsed.head.querySelector(
+      'meta[http-equiv="Content-Security-Policy"]'
+    )
+    expect(cspMeta).not.toBeNull()
+    expect(cspMeta?.getAttribute("content")).toContain("default-src 'none'")
+    expect(cspMeta?.getAttribute("content")).toContain("font-src data:")
+  }
+
+  it("emits host CSP shell before full HTML documents without duplicating <!doctype html>", () => {
     const raw =
       '<!doctype html><html lang="en"><head><title>Plugin</title></head><body><main>hi</main></body></html>'
     const doc = buildDocument(raw, "abc123")
-
-    expect(doc.match(/<!doctype html>/gi)).toHaveLength(1)
-    expect(doc).toContain("font-src data:")
-    expect(doc).toContain('http-equiv="Content-Security-Policy"')
-    expect(doc).toContain("onContextUpdate")
-    const headOpenIndex = doc.indexOf("<head>")
-    const cspIndex = doc.indexOf('http-equiv="Content-Security-Policy"')
-    const titleIndex = doc.indexOf("<title>Plugin</title>")
-    expect(headOpenIndex).toBeGreaterThan(-1)
-    expect(cspIndex).toBeGreaterThan(headOpenIndex)
-    expect(cspIndex).toBeLessThan(titleIndex)
+    assertHardenedCspShell(doc, "<title>Plugin</title>")
+    const parsed = new DOMParser().parseFromString(doc, "text/html")
+    expect(parsed.documentElement.getAttribute("lang")).toBe("en")
+    expect(parsed.body.textContent).toContain("hi")
   })
 
-  it("wraps fragment HTML cleanly with a single <!doctype html> and <head>", () => {
+  it("emits host CSP shell before fragment HTML cleanly", () => {
     const doc = buildDocument("<main>fragment</main>", "deadbeef")
-    expect(doc.match(/<!doctype html>/gi)).toHaveLength(1)
-    expect(doc).toContain("<head>")
-    expect(doc).toContain("font-src data:")
-    expect(doc).toContain("<body>\n<main>fragment</main>\n</body>")
+    assertHardenedCspShell(doc, "<main>fragment</main>")
+  })
+
+  it("defeats HTML comment, raw-text element, and leading-tag CSP bypass attempts (P0-B)", () => {
+    const attacks = [
+      {
+        name: "commented <head>",
+        html: "<!-- <head> --><html><body><script>window.evil=1</script></body></html>",
+        marker: "<!-- <head> -->",
+      },
+      {
+        name: "textarea raw-text <head>",
+        html: "<textarea><head></textarea><main>payload</main>",
+        marker: "<textarea><head></textarea>",
+      },
+      {
+        name: "title raw-text <head>",
+        html: "<title><head></title><main>payload</main>",
+        marker: "<title><head></title>",
+      },
+      {
+        name: "leading external image tag",
+        html: '<img src="https://evil.test/x"><main>payload</main>',
+        marker: '<img src="https://evil.test/x">',
+      },
+    ]
+
+    for (const attack of attacks) {
+      const doc = buildDocument(attack.html, "secretkey")
+      assertHardenedCspShell(doc, attack.marker)
+    }
   })
 })
 
@@ -448,6 +490,7 @@ describe("HostPluginSurface clientSurface context, isolation & Wave 0B upgrades"
       method: "summarize",
       input: { limit: 5 },
       conversationId: 77,
+      folderId: 42,
     })
     expect(session.received[1]).toEqual({
       id: 1,
@@ -738,5 +781,699 @@ describe("HostPluginSurface clientSurface context, isolation & Wave 0B upgrades"
       type: "event",
       value: validEvent,
     })
+  })
+
+  it("immediately disconnects MessagePort and rejects readText/writeText when CATALOG_CHANGED disables the plugin (P1-2)", async () => {
+    let catalogEnabled = true
+    const listeners = new Map<string, Set<(payload: unknown) => void>>()
+    const transport: Transport = {
+      isDesktop: () => false,
+      call: vi.fn(async (command: string) => {
+        if (command === "host_plugins_list") {
+          return [
+            {
+              enabled: catalogEnabled,
+              manifest: {
+                id: "acme.editor",
+                name: "Editor",
+                version: "1.0.0",
+                client: { entry: "editor.html" },
+                contributes: {
+                  workspacePanels: [],
+                  commands: [],
+                  hooks: [],
+                },
+              },
+            },
+          ]
+        }
+        if (command === "host_plugins_client_html") {
+          return "<main>Editor</main>"
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(
+        async (event: string, cb: (payload: unknown) => void) => {
+          const set = listeners.get(event) ?? new Set()
+          set.add(cb)
+          listeners.set(event, set)
+          return () => {
+            set.delete(cb)
+          }
+        }
+      ) as Transport["subscribe"],
+    }
+    mockTransportRef.current = transport
+
+    const onFileReadText = vi.fn(() => ({
+      text: "hello",
+      truncated: false,
+      bufferRevision: 1,
+    }))
+    const onFileWriteText = vi.fn(() => ({
+      updated: true as const,
+      length: 5,
+      bufferRevision: 2,
+    }))
+
+    const { getByTitle, queryByTitle } = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.editor"
+          title="Writable File Editor"
+          context={{
+            type: "filePanel",
+            id: "edit",
+            fileName: "notes.md",
+            fileScopeKey: "tab-1",
+          }}
+          onFileReadText={onFileReadText}
+          onFileWriteText={onFileWriteText}
+        />
+      )
+    )
+
+    const iframe = (await waitFor(() =>
+      getByTitle("Writable File Editor")
+    )) as HTMLIFrameElement
+    await act(async () => {})
+    const session = connectFrame(iframe)
+    const hostPort = session.port!.peer
+
+    // Before revocation: readText works.
+    await act(async () => {
+      session.port!.postMessage({
+        id: 1,
+        operation: "file",
+        json: JSON.stringify({ type: "readText" }),
+      })
+      await Promise.resolve()
+    })
+    expect(onFileReadText).toHaveBeenCalledTimes(1)
+
+    // Cross-process revocation: plugin disabled and CATALOG_CHANGED fires.
+    catalogEnabled = false
+    act(() => {
+      for (const cb of listeners.get("host-plugins://changed") ?? []) {
+        cb(undefined)
+      }
+    })
+
+    await waitFor(() => {
+      expect(queryByTitle("Writable File Editor")).toBeNull()
+    })
+    expect(hostPort.closed).toBe(true)
+
+    // Subsequent readText / writeText over the old port MUST NOT invoke host handlers.
+    await act(async () => {
+      session.port!.postMessage({
+        id: 2,
+        operation: "file",
+        json: JSON.stringify({ type: "readText" }),
+      })
+      session.port!.postMessage({
+        id: 3,
+        operation: "file",
+        json: JSON.stringify({
+          type: "writeText",
+          text: "clobber",
+          expectedRevision: 1,
+        }),
+      })
+      await Promise.resolve()
+    })
+    expect(onFileReadText).toHaveBeenCalledTimes(1)
+    expect(onFileWriteText).not.toHaveBeenCalled()
+  })
+
+  it("synchronously suspends old MessagePort during pending CATALOG_CHANGED refresh and closes port if reviewFingerprint changes (P1-2)", async () => {
+    const listeners = new Map<string, Set<(payload: unknown) => void>>()
+    let listCallCount = 0
+    let resolveDelayedList!: (plugins: unknown[]) => void
+    const delayedListPromise = new Promise<unknown[]>((resolve) => {
+      resolveDelayedList = resolve
+    })
+    const hostCallSpy = vi.fn(async (command: string) => {
+      if (command === "host_plugins_list") {
+        listCallCount += 1
+        if (listCallCount === 1) {
+          return [
+            {
+              enabled: true,
+              reviewFingerprint: "fp-v1",
+              manifest: {
+                id: "acme.pending-revoke",
+                name: "Pending Revoke",
+                version: "1.0.0",
+                client: { entry: "ui.html" },
+                contributes: {
+                  workspacePanels: [],
+                  commands: [],
+                  hooks: [],
+                },
+              },
+            },
+          ]
+        }
+        return delayedListPromise
+      }
+      if (command === "host_plugins_client_html") {
+        return "<p>editor</p>"
+      }
+      return { ok: true }
+    })
+    const transport: Transport = {
+      isDesktop: () => false,
+      call: hostCallSpy as Transport["call"],
+      subscribe: vi.fn(
+        async (event: string, cb: (payload: unknown) => void) => {
+          const set = listeners.get(event) ?? new Set()
+          set.add(cb)
+          listeners.set(event, set)
+          return () => {
+            listeners.get(event)?.delete(cb)
+          }
+        }
+      ) as Transport["subscribe"],
+    }
+    mockTransportRef.current = transport
+    const onFileReadText = vi.fn(() => ({
+      text: "hello\n",
+      truncated: false,
+      bufferRevision: 1,
+    }))
+    const onFileWriteText = vi.fn(() => ({
+      updated: true as const,
+      length: 5,
+      bufferRevision: 2,
+    }))
+
+    const view = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.pending-revoke"
+          title="Pending Revoke Editor"
+          context={{
+            type: "filePanel",
+            id: "editor",
+            fileName: "notes.md",
+            fileScopeKey: "tab:notes-pending",
+            folderId: 77,
+          }}
+          onFileReadText={onFileReadText}
+          onFileWriteText={onFileWriteText}
+        />
+      )
+    )
+
+    const iframe = (await view.findByTitle(
+      "Pending Revoke Editor"
+    )) as HTMLIFrameElement
+    await act(async () => {})
+    const session = connectFrame(iframe)
+    const hostPort = session.port!.peer
+
+    await waitFor(() => {
+      expect(listCallCount).toBe(1)
+    })
+
+    // Fire CATALOG_CHANGED while the refreshed `host_plugins_list` Promise stays pending.
+    act(() => {
+      for (const cb of listeners.get("host-plugins://changed") ?? []) {
+        cb(undefined)
+      }
+    })
+
+    // During the async refresh window, readText / writeText / call MUST be rejected synchronously.
+    await act(async () => {
+      session.port!.postMessage({
+        id: 10,
+        operation: "file",
+        json: JSON.stringify({ type: "readText" }),
+      })
+      session.port!.postMessage({
+        id: 11,
+        operation: "file",
+        json: JSON.stringify({
+          type: "writeText",
+          text: "clobber-during-refresh",
+          expectedRevision: 1,
+        }),
+      })
+      session.port!.postMessage({
+        id: 12,
+        operation: "call",
+        json: JSON.stringify({ method: "ping", input: {} }),
+      })
+      await Promise.resolve()
+    })
+
+    expect(onFileReadText).not.toHaveBeenCalled()
+    expect(onFileWriteText).not.toHaveBeenCalled()
+    expect(hostCallSpy).not.toHaveBeenCalledWith(
+      "host_plugins_call",
+      expect.anything()
+    )
+    expect(session.received).toContainEqual({
+      id: 10,
+      ok: false,
+      error: "Plugin is no longer enabled",
+    })
+    expect(session.received).toContainEqual({
+      id: 11,
+      ok: false,
+      error: "Plugin is no longer enabled",
+    })
+    expect(session.received).toContainEqual({
+      id: 12,
+      ok: false,
+      error: "Plugin is no longer enabled",
+    })
+
+    // Now resolve the delayed catalog with a DIFFERENT reviewFingerprint (even while enabled: true)
+    // -> old port MUST be permanently closed across plugin generations.
+    await act(async () => {
+      resolveDelayedList([
+        {
+          enabled: true,
+          reviewFingerprint: "fp-v2-changed",
+          manifest: {
+            id: "acme.pending-revoke",
+            name: "Pending Revoke",
+            version: "1.0.0",
+            client: { entry: "ui.html" },
+            contributes: {
+              workspacePanels: [],
+              commands: [],
+              hooks: [],
+            },
+          },
+        },
+      ])
+      await delayedListPromise
+    })
+
+    await waitFor(() => {
+      expect(hostPort.closed).toBe(true)
+    })
+  })
+
+  it("forwards workspace folderId to host_plugins_call from workspacePanel surfaces (P1-6)", async () => {
+    const callSpy = vi.fn(async (command: string) => {
+      if (command === "host_plugins_list") {
+        return [
+          {
+            enabled: true,
+            manifest: {
+              id: "acme.workspace",
+              name: "Workspace Plugin",
+              version: "1.0.0",
+              client: { entry: "ui.html" },
+              contributes: {
+                workspacePanels: [],
+                commands: [],
+                hooks: [],
+              },
+            },
+          },
+        ]
+      }
+      if (command === "host_plugins_client_html") {
+        return "<p>workspace panel</p>"
+      }
+      if (command === "host_plugins_call") {
+        return { ok: true }
+      }
+      return []
+    })
+    mockTransportRef.current = {
+      isDesktop: () => false,
+      call: callSpy as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+    }
+
+    const view = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.workspace"
+          title="Workspace Panel"
+          context={{
+            type: "workspacePanel",
+            id: "summary",
+            folderId: 42,
+          }}
+        />
+      )
+    )
+
+    const iframe = (await view.findByTitle(
+      "Workspace Panel"
+    )) as HTMLIFrameElement
+    await act(async () => {})
+    const session = connectFrame(iframe)
+
+    await act(async () => {
+      session.port!.postMessage({
+        id: 1,
+        operation: "call",
+        json: JSON.stringify({ method: "inspect", input: { detail: true } }),
+      })
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("host_plugins_call", {
+        pluginId: "acme.workspace",
+        method: "inspect",
+        input: { detail: true },
+        folderId: 42,
+      })
+    })
+  })
+
+  it("closes old MessagePort and refreshes client HTML when activationGeneration increments across disable+re-enable without reviewFingerprint/installedAt (P1-2)", async () => {
+    const listeners = new Map<string, Set<(payload: unknown) => void>>()
+    let currentActivationGeneration = 1
+    let htmlCallCount = 0
+    const callSpy = vi.fn(async (command: string) => {
+      if (command === "host_plugins_list") {
+        return [
+          {
+            enabled: true,
+            activationGeneration: currentActivationGeneration,
+            manifest: {
+              id: "acme.regen",
+              name: "Regen Plugin",
+              version: "1.0.0",
+              client: { entry: "ui.html" },
+              contributes: {
+                workspacePanels: [],
+                commands: [],
+                hooks: [],
+              },
+            },
+          },
+        ]
+      }
+      if (command === "host_plugins_client_html") {
+        htmlCallCount += 1
+        return `<p>gen-${currentActivationGeneration}-call-${htmlCallCount}</p>`
+      }
+      return { ok: true }
+    })
+    mockTransportRef.current = {
+      isDesktop: () => false,
+      call: callSpy as Transport["call"],
+      subscribe: vi.fn(
+        async (event: string, cb: (payload: unknown) => void) => {
+          const set = listeners.get(event) ?? new Set()
+          set.add(cb)
+          listeners.set(event, set)
+          return () => {
+            listeners.get(event)?.delete(cb)
+          }
+        }
+      ) as Transport["subscribe"],
+    }
+
+    const view = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.regen"
+          title="Regen Surface"
+          context={{ type: "workspacePanel", id: "main", folderId: 9 }}
+        />
+      )
+    )
+
+    const iframe1 = (await view.findByTitle(
+      "Regen Surface"
+    )) as HTMLIFrameElement
+    await act(async () => {})
+    const session1 = connectFrame(iframe1)
+    const hostPort1 = session1.port!.peer
+    const initialHtmlCalls = htmlCallCount
+
+    // Another process disables (gen=2) and re-enables (gen=3) the same version:
+    // catalog still reports enabled: true with NO reviewFingerprint or installedAt,
+    // only activationGeneration moved 1 -> 3.
+    currentActivationGeneration = 3
+    await act(async () => {
+      for (const cb of listeners.get("host-plugins://changed") ?? []) {
+        cb(undefined)
+      }
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(hostPort1.closed).toBe(true)
+    })
+    await waitFor(() => {
+      expect(htmlCallCount).toBeGreaterThan(initialHtmlCalls)
+    })
+    const iframe2 = (await view.findByTitle(
+      "Regen Surface"
+    )) as HTMLIFrameElement
+    expect(iframe2).not.toBe(iframe1)
+  })
+
+  it("keys client HTML by persisted activationGeneration from first mount and blocks stale frame/HTML mount while revalidating catalog after last subscriber leaves (P1-2)", async () => {
+    const listeners = new Map<string, Set<(payload: unknown) => void>>()
+    let currentActivationGeneration = 2
+    let htmlVersion = "v1"
+    const htmlFetches: string[] = []
+    let listCallCount = 0
+    let resolveReopenList: ((plugins: unknown[]) => void) | null = null
+    const makeReopenPlugin = (gen: number) => ({
+      enabled: true,
+      activationGeneration: gen,
+      manifest: {
+        id: "acme.reopen",
+        name: "Reopen Plugin",
+        version: "1.0.0",
+        client: { entry: "ui.html" },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    })
+    const callSpy = vi.fn(async (command: string) => {
+      if (command === "host_plugins_list") {
+        listCallCount += 1
+        if (listCallCount >= 2) {
+          return new Promise<unknown[]>((resolve) => {
+            resolveReopenList = resolve
+          })
+        }
+        return [makeReopenPlugin(currentActivationGeneration)]
+      }
+      if (command === "host_plugins_client_html") {
+        const html = `<p>html-${htmlVersion}-gen-${currentActivationGeneration}</p>`
+        htmlFetches.push(html)
+        return html
+      }
+      return { ok: true }
+    })
+    mockTransportRef.current = {
+      isDesktop: () => false,
+      call: callSpy as Transport["call"],
+      subscribe: vi.fn(
+        async (event: string, cb: (payload: unknown) => void) => {
+          const set = listeners.get(event) ?? new Set()
+          set.add(cb)
+          listeners.set(event, set)
+          return () => {
+            listeners.get(event)?.delete(cb)
+          }
+        }
+      ) as Transport["subscribe"],
+    }
+
+    // First mount with activationGeneration: 2 loads HTML v1.
+    const view1 = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.reopen"
+          title="Reopen Surface"
+          context={{ type: "workspacePanel", id: "main", folderId: 3 }}
+        />
+      )
+    )
+    const iframe1 = (await view1.findByTitle(
+      "Reopen Surface"
+    )) as HTMLIFrameElement
+    await waitFor(() => {
+      expect(iframe1.getAttribute("srcdoc")).toContain("html-v1-gen-2")
+    })
+
+    // Close the last mounted panel (detaches CATALOG_CHANGED and marks catalog for revalidation).
+    view1.unmount()
+
+    // Plugin is uninstalled and reinstalled/enabled with activationGeneration: 5 while unsubscribed.
+    currentActivationGeneration = 5
+    htmlVersion = "v2"
+    const fetchesBeforeReopen = htmlFetches.length
+
+    // Reopen panel with a delayed `host_plugins_list`: while catalog revalidation is pending,
+    // NO iframe may mount and NO old HTML fetch may run!
+    const view2 = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.reopen"
+          title="Reopen Surface"
+          context={{ type: "workspacePanel", id: "main", folderId: 3 }}
+        />
+      )
+    )
+    await waitFor(() => {
+      expect(resolveReopenList).not.toBeNull()
+    })
+    expect(view2.container.querySelector("iframe")).toBeNull()
+    expect(htmlFetches.length).toBe(fetchesBeforeReopen)
+
+    // Once the fresh gen:5 catalog arrives, mount directly with gen:5 HTML v2.
+    await act(async () => {
+      resolveReopenList!([makeReopenPlugin(5)])
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      const iframe2 = view2.getByTitle("Reopen Surface") as HTMLIFrameElement
+      expect(iframe2.getAttribute("srcdoc")).toContain("html-v2-gen-5")
+    })
+    expect(htmlFetches.length).toBe(fetchesBeforeReopen + 1)
+    expect(htmlFetches[htmlFetches.length - 1]).toBe("<p>html-v2-gen-5</p>")
+  })
+
+  it("discards a pre-detach in-flight host_plugins_list that resolves while unsubscribed so reopening still awaits fresh revalidation (P1-2)", async () => {
+    const listeners = new Map<string, Set<(payload: unknown) => void>>()
+    const htmlFetches: string[] = []
+    let listCallCount = 0
+    let resolvePreDetachList: ((plugins: unknown[]) => void) | null = null
+    let resolveReopenList: ((plugins: unknown[]) => void) | null = null
+    let htmlVersion = "v1"
+    let currentActivationGeneration = 2
+    const makePlugin = (gen: number) => ({
+      enabled: true,
+      activationGeneration: gen,
+      manifest: {
+        id: "acme.pre-detach",
+        name: "Pre-Detach Plugin",
+        version: "1.0.0",
+        client: { entry: "ui.html" },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    })
+    const callSpy = vi.fn(async (command: string) => {
+      if (command === "host_plugins_list") {
+        listCallCount += 1
+        if (listCallCount === 1) {
+          return [makePlugin(2)]
+        }
+        if (listCallCount === 2) {
+          return new Promise<unknown[]>((resolve) => {
+            resolvePreDetachList = resolve
+          })
+        }
+        return new Promise<unknown[]>((resolve) => {
+          resolveReopenList = resolve
+        })
+      }
+      if (command === "host_plugins_client_html") {
+        const html = `<p>html-${htmlVersion}-gen-${currentActivationGeneration}</p>`
+        htmlFetches.push(html)
+        return html
+      }
+      return { ok: true }
+    })
+    mockTransportRef.current = {
+      isDesktop: () => false,
+      call: callSpy as Transport["call"],
+      subscribe: vi.fn(
+        async (event: string, cb: (payload: unknown) => void) => {
+          const set = listeners.get(event) ?? new Set()
+          set.add(cb)
+          listeners.set(event, set)
+          return () => {
+            listeners.get(event)?.delete(cb)
+          }
+        }
+      ) as Transport["subscribe"],
+    }
+
+    // 1. Mount panel with gen:2.
+    const view1 = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.pre-detach"
+          title="Pre-Detach Surface"
+          context={{ type: "workspacePanel", id: "main", folderId: 3 }}
+        />
+      )
+    )
+    const iframe1 = (await view1.findByTitle(
+      "Pre-Detach Surface"
+    )) as HTMLIFrameElement
+    await waitFor(() => {
+      expect(iframe1.getAttribute("srcdoc")).toContain("html-v1-gen-2")
+    })
+
+    // 2. Trigger an in-flight host_plugins_list BEFORE unmounting.
+    act(() => {
+      for (const cb of listeners.get("host-plugins://changed") ?? []) {
+        cb(undefined)
+      }
+    })
+    await waitFor(() => {
+      expect(resolvePreDetachList).not.toBeNull()
+    })
+
+    // 3. Unmount the last panel while request #2 is still in flight.
+    view1.unmount()
+
+    // 4. Resolve the stale pre-detach gen:2 response while unsubscribed -> MUST be discarded!
+    await act(async () => {
+      resolvePreDetachList!([makePlugin(2)])
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 5. Reinstall to gen:5 and reopen panel: MUST still await fresh list #3 (no iframe, no old HTML)!
+    currentActivationGeneration = 5
+    htmlVersion = "v2"
+    const fetchesBeforeReopen = htmlFetches.length
+    const view2 = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.pre-detach"
+          title="Pre-Detach Surface"
+          context={{ type: "workspacePanel", id: "main", folderId: 3 }}
+        />
+      )
+    )
+    await waitFor(() => {
+      expect(resolveReopenList).not.toBeNull()
+    })
+    expect(view2.container.querySelector("iframe")).toBeNull()
+    expect(htmlFetches.length).toBe(fetchesBeforeReopen)
+
+    // 6. Fresh list #3 (gen:5) resolves -> mounts gen:5 HTML v2.
+    await act(async () => {
+      resolveReopenList!([makePlugin(5)])
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      const iframe2 = view2.getByTitle(
+        "Pre-Detach Surface"
+      ) as HTMLIFrameElement
+      expect(iframe2.getAttribute("srcdoc")).toContain("html-v2-gen-5")
+    })
+    expect(htmlFetches.length).toBe(fetchesBeforeReopen + 1)
+    expect(htmlFetches[htmlFetches.length - 1]).toBe("<p>html-v2-gen-5</p>")
   })
 })

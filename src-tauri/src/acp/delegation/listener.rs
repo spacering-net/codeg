@@ -4849,7 +4849,12 @@ mod tests {
         let host = Arc::new(HostPlugins::new(data.path()));
         let _source = install_fixture(&host, true).await;
         let set_enabled = |enabled| {
-            host.apply_async(Mutation::SetEnabled { id: ID.into(), enabled })
+            host.apply_async(Mutation::SetEnabled {
+                id: ID.into(),
+                enabled,
+                review_acknowledged: false,
+                review_fingerprint: None,
+            })
         };
         let tokens = Arc::new(TokenRegistry::default());
         let entry = |parent: &str| TokenEntry {

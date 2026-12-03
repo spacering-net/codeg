@@ -8,9 +8,15 @@ import {
   MAX_PLUGIN_FILE_WRITE_TEXT_BYTES,
   PLUGIN_LIFECYCLE_EVENT_CHANNEL,
   PLUGIN_PUBLISHED_EVENT_CHANNEL,
+  getHostPluginIdentityInStore,
+  isCatalogRevalidating,
+  isCatalogSyncPending,
   isCurrentReadyHostTransport,
   matchesPluginPublishedEventScope,
   parsePluginPublishedEvent,
+  subscribeCatalogInvalidated,
+  subscribeHostCatalogChange,
+  useHostPlugins,
   usePluginClientHtml,
   validatePluginComposerInsertPayload,
   validatePluginFileReadRequest,
@@ -37,7 +43,7 @@ export type SurfaceContext =
       | { type: "pluginDetail" }
       | { type: "activationPanel" }
       | { type: "screen" }
-      | { type: "sidebarView" }
+      | { type: "sidebarView"; folderId?: number | null }
       | {
           type: "filePanel"
           /** Bare file name exposed to the plugin iframe (never a directory or absolute path). */
@@ -46,6 +52,9 @@ export type SurfaceContext =
            *  iframe when switching between different files with the same name.
            *  Never sent to the iframe. */
           fileScopeKey: string
+          /** Internal host-only workspace folder id forwarded to `host_plugins_call`.
+           *  Never exposed in iframe `initialContext`. */
+          folderId?: number | null
         }
       | ({
           type: "clientSurface"
@@ -58,6 +67,7 @@ export type SurfaceContext =
       version: number
       itemId: string
       conversationId: number | null
+      folderId?: number | null
       data?: unknown
       updatedAt?: string
     }
@@ -110,10 +120,10 @@ export const DEFAULT_PLUGIN_MAX_HEIGHT = 480
 
 const CLIENT_POLICY = [
   "default-src 'none'",
-  "script-src 'unsafe-inline'",
   "style-src 'unsafe-inline'",
-  "img-src data: blob:",
+  "img-src data:",
   "font-src data:",
+  "script-src 'unsafe-inline'",
   "base-uri 'none'",
   "form-action 'none'",
 ].join("; ")
@@ -317,10 +327,18 @@ function buildInjectedHead(
 </script>`
 }
 
+const LEADING_DOCTYPE_RE = /^(?:\uFEFF)?[ \t\r\n]*<!doctype\s+html\s*>/i
+
 /**
- * Inject the sandbox CSP `<meta>` and `window.codeg` bridge `<script>` cleanly
- * right after `<head>` when present (avoiding duplicate `<!doctype html>`),
- * falling back to wrapping fragment HTML cleanly.
+ * Emit a host-controlled security shell (UTF-8 charset, strict CSP `<meta>`,
+ * and `window.codeg` bridge `<script>`) strictly BEFORE any untrusted plugin
+ * HTML bytes (P0-B).
+ *
+ * Strips only an optional leading UTF-8 BOM/ASCII whitespace and a single
+ * literal `<!doctype html>` declaration at index 0 — never scanning past
+ * comments, raw-text elements (`<textarea>`, `<title>`), or tags inside the
+ * plugin HTML — so the HTML5 parser always places our CSP `<meta>` as the
+ * first node of `document.head` and no comment/tag trick can neutralize it.
  */
 export function buildDocument(
   html: string,
@@ -336,24 +354,8 @@ export function buildDocument(
     fileReadText: Boolean(options.fileReadText),
     fileWriteText: Boolean(options.fileWriteText),
   })
-  if (/<head\b[^>]*>/i.test(html)) {
-    return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n${injected}\n`)
-  }
-  if (/<html\b[^>]*>/i.test(html)) {
-    return html.replace(
-      /<html\b[^>]*>/i,
-      (match) => `${match}\n<head>\n${injected}\n</head>\n`
-    )
-  }
-  return `<!doctype html>
-<html>
-<head>
-${injected}
-</head>
-<body>
-${html}
-</body>
-</html>`
+  const untrustedBody = html.replace(LEADING_DOCTYPE_RE, "")
+  return `<!doctype html>${injected}\n${untrustedBody}`
 }
 
 export function HostPluginSurface({
@@ -373,8 +375,74 @@ export function HostPluginSurface({
 }: HostPluginSurfaceProps) {
   const t = useTranslations("HostPlugins")
   const locale = useLocale()
+  const {
+    data: catalog,
+    transport: catalogTransport,
+    hostGeneration: catalogHostGeneration,
+  } = useHostPlugins(true)
+  const catalogActivePlugin = Array.isArray(catalog)
+    ? catalog.find(
+        (plugin) => plugin.manifest.id === pluginId && plugin.enabled
+      )
+    : undefined
+  const storeIdentity = getHostPluginIdentityInStore(
+    catalogTransport,
+    pluginId,
+    catalogHostGeneration
+  )
+  const activePluginIdentity = catalogActivePlugin
+    ? typeof catalogActivePlugin.activationGeneration === "number" &&
+      Number.isSafeInteger(catalogActivePlugin.activationGeneration)
+      ? `gen:${catalogActivePlugin.activationGeneration}`
+      : `${catalogActivePlugin.manifest.version}|${catalogActivePlugin.reviewFingerprint ?? ""}|${catalogActivePlugin.installedAt ?? ""}`
+    : typeof storeIdentity === "string"
+      ? storeIdentity
+      : null
+  const catalogRevalidating = isCatalogRevalidating(
+    catalogTransport,
+    catalogHostGeneration
+  )
+  const catalogSyncPending = isCatalogSyncPending(
+    catalogTransport,
+    catalogHostGeneration
+  )
+  const frameMountScope = `${catalogHostGeneration}:${pluginId}:${activePluginIdentity ?? ""}`
+  const [mountedFrameScope, setMountedFrameScope] = useState<string | null>(
+    null
+  )
+  const deferUntilCatalogSynced =
+    catalogRevalidating ||
+    (catalogSyncPending && mountedFrameScope !== frameMountScope)
+  const htmlEnabled =
+    !deferUntilCatalogSynced &&
+    (!Array.isArray(catalog) || Boolean(catalogActivePlugin))
   const { data, error, refresh, transport, hostGeneration } =
-    usePluginClientHtml(pluginId)
+    usePluginClientHtml(pluginId, htmlEnabled, activePluginIdentity)
+  if (
+    !deferUntilCatalogSynced &&
+    data &&
+    transport &&
+    mountedFrameScope !== frameMountScope
+  ) {
+    setMountedFrameScope(frameMountScope)
+  }
+  // P1-2: immediately unmount the iframe (and close its MessagePort) when the
+  // shared catalog reports that this plugin was disabled or uninstalled, and
+  // bind both HTML cache and frame identity directly to the persisted
+  // activationGeneration from first mount.
+  const catalogLoadedForHost =
+    Array.isArray(catalog) &&
+    catalogTransport != null &&
+    catalogTransport === transport
+  const activePlugin = catalogLoadedForHost ? catalogActivePlugin : undefined
+  const pluginRevoked =
+    !deferUntilCatalogSynced && catalogLoadedForHost && !activePlugin
+  if (pluginRevoked) {
+    return null
+  }
+  if (deferUntilCatalogSynced) {
+    return <p className="text-xs text-muted-foreground">{t("loading")}</p>
+  }
   if (error) {
     return (
       <div className="space-y-2">
@@ -392,6 +460,7 @@ export function HostPluginSurface({
   }
   return (
     <PluginFrame
+      key={activePluginIdentity ?? "pending"}
       pluginId={pluginId}
       title={title}
       html={data}
@@ -505,6 +574,14 @@ function PluginFrame({
     context.type === "workspacePanel" || context.type === "clientSurface"
       ? context.folderId
       : undefined
+  const callFolderId =
+    context.type === "workspacePanel" ||
+    context.type === "clientSurface" ||
+    context.type === "sidebarView" ||
+    context.type === "filePanel" ||
+    context.type === "timelineItem"
+      ? context.folderId
+      : undefined
   const conversationId =
     context.type === "clientSurface" || context.type === "timelineItem"
       ? context.conversationId
@@ -527,12 +604,20 @@ function PluginFrame({
   const composerInsertRef = useRef(onComposerInsertText)
   const fileReadTextRef = useRef(onFileReadText)
   const fileWriteTextRef = useRef(onFileWriteText)
+  const callFolderIdRef = useRef(callFolderId)
   useIsomorphicLayoutEffect(() => {
     composerInsertRef.current = onComposerInsertText
     fileReadTextRef.current = onFileReadText
     fileWriteTextRef.current = onFileWriteText
     onHeightChangeRef.current = onHeightChange
-  }, [onComposerInsertText, onFileReadText, onFileWriteText, onHeightChange])
+    callFolderIdRef.current = callFolderId
+  }, [
+    onComposerInsertText,
+    onFileReadText,
+    onFileWriteText,
+    onHeightChange,
+    callFolderId,
+  ])
 
   const { handshake, doc } = useMemo(() => {
     const nextHandshake = Array.from(
@@ -612,6 +697,97 @@ function PluginFrame({
     let unsubscribeLifecycle: (() => void) | undefined
     let unsubscribePublished: (() => void) | undefined
     let closed = false
+    let catalogPending = isCatalogSyncPending(host, hostGeneration)
+    let baselineIdentity = getHostPluginIdentityInStore(
+      host,
+      pluginId,
+      hostGeneration
+    )
+
+    const disconnectPort = () => {
+      closed = true
+      connectedRef.current = false
+      portRef.current = null
+      if (channel) {
+        channel.port1.onmessage = null
+        channel.port1.close()
+      }
+    }
+
+    const isPluginRevokedOrSuspended = () => {
+      if (catalogPending || isCatalogSyncPending(host, hostGeneration)) {
+        return true
+      }
+      const currentIdentity = getHostPluginIdentityInStore(
+        host,
+        pluginId,
+        hostGeneration
+      )
+      if (currentIdentity === false) {
+        disconnectPort()
+        return true
+      }
+      if (typeof currentIdentity === "string") {
+        if (
+          typeof baselineIdentity === "string" &&
+          currentIdentity !== baselineIdentity
+        ) {
+          disconnectPort()
+          return true
+        }
+        if (baselineIdentity === null) {
+          baselineIdentity = currentIdentity
+        }
+      }
+      return false
+    }
+
+    const isPluginActive = () =>
+      !closed &&
+      isCurrentReadyHostTransport(host) &&
+      !isPluginRevokedOrSuspended()
+
+    // P1-2: Synchronously suspend the port the instant CATALOG_CHANGED fires
+    // (before async `host_plugins_list` resolves), and permanently close the
+    // port if the refreshed catalog disables, removes, or replaces the plugin
+    // (version / reviewFingerprint / installedAt change).
+    const unsubscribeCatalogInvalidated = subscribeCatalogInvalidated(
+      host,
+      hostGeneration,
+      () => {
+        if (closed) return
+        catalogPending = true
+      }
+    )
+    const unsubscribeCatalogChange = subscribeHostCatalogChange(
+      host,
+      hostGeneration,
+      () => {
+        if (closed) return
+        const currentIdentity = getHostPluginIdentityInStore(
+          host,
+          pluginId,
+          hostGeneration
+        )
+        if (currentIdentity === false) {
+          disconnectPort()
+          return
+        }
+        if (typeof currentIdentity === "string") {
+          if (
+            typeof baselineIdentity === "string" &&
+            currentIdentity !== baselineIdentity
+          ) {
+            disconnectPort()
+            return
+          }
+          baselineIdentity = currentIdentity
+        }
+        if (!isCatalogSyncPending(host, hostGeneration)) {
+          catalogPending = false
+        }
+      }
+    )
 
     function connect(event: MessageEvent) {
       if (
@@ -811,17 +987,30 @@ function PluginFrame({
         }
         activeCalls += 1
         try {
+          if (isPluginRevokedOrSuspended()) {
+            throw new Error("Plugin is no longer enabled")
+          }
+          if (!isPluginActive()) {
+            throw new Error(
+              data.operation === "composer"
+                ? "Plugin composer surface is no longer active"
+                : "Plugin is no longer enabled"
+            )
+          }
           const input: unknown = JSON.parse(data.json)
           let value: unknown
           if (data.operation === "composer") {
             const insertHandler = allowComposerInsert
               ? composerInsertRef.current
               : undefined
-            if (!insertHandler || closed) {
+            if (!insertHandler || !isPluginActive()) {
               throw new Error("Composer insertion is unavailable")
             }
             const text = validatePluginComposerInsertPayload(input)
             value = await insertHandler(text)
+            if (!isPluginActive()) {
+              throw new Error("Composer insertion is unavailable")
+            }
           } else if (data.operation === "file") {
             const opType =
               input &&
@@ -834,11 +1023,7 @@ function PluginFrame({
               const writeTextHandler = allowFileWriteText
                 ? fileWriteTextRef.current
                 : undefined
-              if (
-                !writeTextHandler ||
-                closed ||
-                !isCurrentReadyHostTransport(host)
-              ) {
+              if (!writeTextHandler || !isPluginActive()) {
                 throw new Error("File write is unavailable")
               }
               const parsed = validatePluginFileWriteRequest(input)
@@ -847,7 +1032,7 @@ function PluginFrame({
               const result = await writeTextHandler(parsed.text, {
                 ...(expectedRevision !== undefined ? { expectedRevision } : {}),
               })
-              if (closed || !isCurrentReadyHostTransport(host)) {
+              if (!isPluginActive()) {
                 throw new Error("File editor is no longer active")
               }
               if (Number.isSafeInteger(result.bufferRevision)) {
@@ -858,16 +1043,12 @@ function PluginFrame({
               const readTextHandler = allowFileReadText
                 ? fileReadTextRef.current
                 : undefined
-              if (
-                !readTextHandler ||
-                closed ||
-                !isCurrentReadyHostTransport(host)
-              ) {
+              if (!readTextHandler || !isPluginActive()) {
                 throw new Error("File snapshot is unavailable")
               }
               validatePluginFileReadRequest(input)
               const snapshot = await readTextHandler()
-              if (closed || !isCurrentReadyHostTransport(host)) {
+              if (!isPluginActive()) {
                 throw new Error("File snapshot is no longer active")
               }
               const validated = validatePluginFileReadTextResult(
@@ -887,8 +1068,12 @@ function PluginFrame({
               pluginId,
               data.operation,
               input,
-              conversationId
+              conversationId,
+              callFolderIdRef.current
             )
+            if (!isPluginActive()) {
+              throw new Error("Plugin is no longer enabled")
+            }
           }
           if (!closed) {
             port1.postMessage({ id: requestId, ok: true, value })
@@ -915,16 +1100,12 @@ function PluginFrame({
 
     window.addEventListener("message", connect)
     return () => {
-      closed = true
-      connectedRef.current = false
-      portRef.current = null
+      disconnectPort()
       unsubscribeLifecycle?.()
       unsubscribePublished?.()
+      unsubscribeCatalogInvalidated?.()
+      unsubscribeCatalogChange?.()
       window.removeEventListener("message", connect)
-      if (channel) {
-        channel.port1.onmessage = null
-        channel.port1.close()
-      }
     }
   }, [
     handshake,
@@ -978,7 +1159,8 @@ function handleRequest(
   pluginId: string,
   operation: "call" | "settings",
   payload: unknown,
-  conversationId?: number | null
+  conversationId?: number | null,
+  folderId?: number | null
 ) {
   if (operation === "settings") {
     return host.call<unknown>("host_plugins_settings", {
@@ -1003,6 +1185,9 @@ function handleRequest(
   }
   if (conversationId != null) {
     args.conversationId = conversationId
+  }
+  if (folderId != null) {
+    args.folderId = folderId
   }
   return host.call<unknown>("host_plugins_call", args)
 }

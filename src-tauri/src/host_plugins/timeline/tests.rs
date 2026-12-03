@@ -67,6 +67,8 @@ async fn install(host: &Arc<HostPlugins>, id: &str) -> TempDir {
     host.apply_async(Mutation::SetEnabled {
         id: id.into(),
         enabled: true,
+        review_acknowledged: false,
+        review_fingerprint: None,
     })
     .await
     .unwrap();
@@ -122,13 +124,14 @@ async fn timeline_batches_are_atomic_and_cleaned_on_disable_or_update() {
         item("second", "last")
     ]);
     let value = host
-        .call_with_timeline(ID, "record".into(), input, Some(17), Some(&emitter))
+        .call_with_timeline(ID, "record".into(), input, Some(17), None, Some(&emitter))
         .await
         .unwrap();
     assert_eq!(value, json!([17, true, true]));
     let event = events.try_recv().unwrap();
     assert_eq!(event.channel, TIMELINE_CHANGED);
     assert_eq!(event.payload["conversationId"], 17);
+    assert_eq!(event.payload["seq"], 1);
     assert_eq!(event.payload["fullReload"], false);
     assert!(event.payload.get("removedIds").is_none());
     assert_eq!(event.payload["upserted"].as_array().unwrap().len(), 2);
@@ -138,12 +141,12 @@ async fn timeline_batches_are_atomic_and_cleaned_on_disable_or_update() {
     let invalid =
         json!([item("third", "discarded"), {"id":"bad", "kind":"note", "version":1, "data":42}]);
     assert!(host
-        .call_with_timeline(ID, "record".into(), invalid, Some(17), Some(&emitter))
+        .call_with_timeline(ID, "record".into(), invalid, Some(17), None, Some(&emitter))
         .await
         .is_err());
     let reopened = Arc::new(HostPlugins::new(directory.path()));
-    assert_eq!(reopened.timeline_list(17).unwrap().len(), 2);
-    assert!(reopened.timeline_list(18).unwrap().is_empty());
+    assert_eq!(reopened.timeline_list(17).unwrap().items.len(), 2);
+    assert!(reopened.timeline_list(18).unwrap().items.is_empty());
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
 
     reopened
@@ -151,6 +154,8 @@ async fn timeline_batches_are_atomic_and_cleaned_on_disable_or_update() {
             Mutation::SetEnabled {
                 id: ID.into(),
                 enabled: false,
+                review_acknowledged: false,
+                review_fingerprint: None,
             },
             &emitter,
         )
@@ -158,28 +163,33 @@ async fn timeline_batches_are_atomic_and_cleaned_on_disable_or_update() {
         .unwrap();
     assert_eq!(
         *events.try_recv().unwrap().payload,
-        json!({"conversationId":17,"fullReload":true})
+        json!({"conversationId":17,"fullReload":true,"seq":2})
     );
-    assert!(host.timeline_list(17).unwrap().is_empty());
+    assert!(host.timeline_list(17).unwrap().items.is_empty());
     reopened
         .apply_async(Mutation::SetEnabled {
             id: ID.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();
-    assert!(host.timeline_list(17).unwrap().is_empty());
+    assert!(host.timeline_list(17).unwrap().items.is_empty());
 
     host.call_with_timeline(
         ID,
         "record".into(),
         json!([item("again", "new")]),
         Some(17),
+        None,
         Some(&emitter),
     )
     .await
     .unwrap();
-    assert_eq!(events.try_recv().unwrap().payload["fullReload"], false);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.payload["fullReload"], false);
+    assert_eq!(event.payload["seq"], 3);
     let mut updated = manifest(ID);
     updated["version"] = json!("1.1.0");
     updated["contributes"]["timelineTransformers"][0]["toolNamePrefixes"] = json!(["changed"]);
@@ -193,9 +203,9 @@ async fn timeline_batches_are_atomic_and_cleaned_on_disable_or_update() {
     );
     assert_eq!(
         *events.try_recv().unwrap().payload,
-        json!({"conversationId":17,"fullReload":true})
+        json!({"conversationId":17,"fullReload":true,"seq":4})
     );
-    assert!(host.timeline_list(17).unwrap().is_empty());
+    assert!(host.timeline_list(17).unwrap().items.is_empty());
 }
 
 #[tokio::test]
@@ -223,6 +233,8 @@ async fn timeline_revocation_rechecks_activation_and_cleanup_keeps_new_installat
         .apply_async(Mutation::SetEnabled {
             id: ID.into(),
             enabled: false,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();
@@ -230,6 +242,8 @@ async fn timeline_revocation_rechecks_activation_and_cleanup_keeps_new_installat
         .apply_async(Mutation::SetEnabled {
             id: ID.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .await
         .unwrap();
@@ -253,7 +267,7 @@ async fn timeline_revocation_rechecks_activation_and_cleanup_keeps_new_installat
         .apply_async(Mutation::Remove { id: ID.into() })
         .await
         .unwrap();
-    let rows = second.timeline_list(9).unwrap();
+    let rows = second.timeline_list(9).unwrap().items;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].plugin_id, another);
 }
@@ -292,6 +306,57 @@ async fn timeline_routes_match_exact_names_and_prefixes_with_a_saved_conversatio
         .json(&json!({"conversationId":conversation_id + 1}))
         .await;
     assert_eq!(response.status_code(), 404);
+}
+
+#[tokio::test]
+async fn timeline_list_preserves_a_newer_sequence_after_the_last_item_is_removed() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, directory.path().to_str().unwrap()).await;
+    let conversation_id = seed_conversation(&db, folder, AgentType::Codex).await;
+    let state = Arc::new(AppState::new_for_test(db, directory.path().to_path_buf()));
+    let _source = install(&state.host_plugins, ID).await;
+    state
+        .host_plugins
+        .call(
+            ID,
+            "record".into(),
+            json!([item("last", "data")]),
+            Some(conversation_id),
+        )
+        .await
+        .unwrap();
+
+    let token = "timeline-test-token";
+    let router = build_router(
+        state,
+        token.into(),
+        directory.path().to_path_buf(),
+        Arc::new(ShutdownSignal::new()),
+    );
+    let server = TestServer::new(router).unwrap();
+    let list = || {
+        server
+            .post("/api/host_plugins_timeline_list")
+            .add_header("authorization", format!("Bearer {token}"))
+            .json(&json!({"conversationId":conversation_id}))
+    };
+    let before = list().await;
+    assert_eq!(before.status_code(), 200);
+    let before = before.json::<TimelineSnapshot>();
+    assert_eq!(before.items.len(), 1);
+    assert_eq!(before.seq, before.items[0].seq);
+
+    let remover = Arc::new(HostPlugins::new(directory.path()));
+    remover
+        .apply_async(Mutation::Remove { id: ID.into() })
+        .await
+        .unwrap();
+    let after = list().await;
+    assert_eq!(after.status_code(), 200);
+    let after = after.json::<TimelineSnapshot>();
+    assert!(after.items.is_empty());
+    assert!(after.seq > before.items[0].seq);
 }
 
 #[test]
@@ -333,7 +398,52 @@ fn revoked_commit_restores_timeline_rows_before_publishing() {
         || panic!("a revoked invocation published events"),
     );
     assert!(result.is_err());
-    let rows = store.sync_all(9, live).unwrap();
+    let rows = store.list(9, live).unwrap().items;
     assert_eq!(rows[0].data, json!("original"));
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[test]
+fn concurrent_store_handles_publish_monotonic_conversation_sequences() {
+    let data = tempfile::tempdir().unwrap();
+    let key = Uuid::new_v4();
+    let (emitter, mut events) = emitter();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for text in ["first writer", "second writer"] {
+            let store = Store::new(data.path());
+            let emitter = &emitter;
+            let start = &start;
+            scope.spawn(move || {
+                let batch = Batch {
+                    key,
+                    plugin_id: ID.into(),
+                    entries: vec![serde_json::from_value(item("row", text)).unwrap()],
+                };
+                start.wait();
+                store
+                    .commit_batches(Some(8), vec![batch], Some(emitter), false, || Ok(()), || {})
+                    .unwrap();
+            });
+        }
+    });
+    let mut next_event = || -> TimelineChangedEvent {
+        serde_json::from_value(events.try_recv().unwrap().payload.as_ref().clone()).unwrap()
+    };
+    let first = next_event();
+    let second = next_event();
+    assert_eq!((first.seq, second.seq), (1, 2));
+    assert_eq!(first.upserted[0].seq, first.seq);
+    assert_eq!(second.upserted[0].seq, second.seq);
+    let reopened = Store::new(data.path());
+    let snapshot = reopened
+        .list(8, || Ok(BTreeMap::from([(ID.into(), key)])))
+        .unwrap();
+    assert_eq!(snapshot.seq, second.seq);
+    assert_eq!(snapshot.items[0].seq, second.seq);
+    assert_eq!(snapshot.items[0].data, second.upserted[0].data);
+    reopened.broadcast_reload_all(&emitter).unwrap();
+    let reload = next_event();
+    assert!(reload.full_reload);
+    assert_eq!(reload.seq, second.seq);
 }

@@ -44,6 +44,8 @@ async fn install_lifecycle_example(plugins: &HostPlugins, path: &Path) {
         .apply(Mutation::SetEnabled {
             id: EXAMPLE_ID.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .unwrap();
 }
@@ -141,6 +143,8 @@ async fn user_folder_operations_use_the_hooks_and_publish_scoped_events() {
         .apply(Mutation::SetEnabled {
             id: EXAMPLE_ID.into(),
             enabled: false,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .unwrap();
     let alias = path.join("workspace-alias").to_string_lossy().into_owned();
@@ -543,6 +547,8 @@ async fn agent_creation_validates_the_title_before_insert_and_observes_the_saved
         .apply(Mutation::SetEnabled {
             id: "test.agent-creation".into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .unwrap();
 
@@ -727,6 +733,8 @@ async fn agent_launch_runs_the_enabled_environment_hook_before_spawning() {
         .apply(Mutation::SetEnabled {
             id: EXAMPLE_ID.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .unwrap();
     let error = state
@@ -811,6 +819,8 @@ async fn live_session_observers_receive_scoped_metadata() {
         .apply(Mutation::SetEnabled {
             id: id.into(),
             enabled: true,
+            review_acknowledged: false,
+            review_fingerprint: None,
         })
         .unwrap();
 
@@ -898,6 +908,8 @@ pub(crate) async fn install_session_guard(host: &HostPlugins, id: &str, code: Op
     host.apply(Mutation::SetEnabled {
         id: id.into(),
         enabled: true,
+        review_acknowledged: false,
+        review_fingerprint: None,
     })
     .unwrap();
 }
@@ -1105,8 +1117,11 @@ async fn permission_policies_abstain_and_stale_decisions_are_not_authorized() {
             .apply(Mutation::SetEnabled {
                 id: "test.decide".into(),
                 enabled,
+                review_acknowledged: false,
+                review_fingerprint: None,
             })
             .unwrap();
+        assert!(!decision.refresh_current().await);
         assert!(!decision.is_current());
     }
     install_session_guard(

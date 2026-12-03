@@ -2,7 +2,6 @@ mod events;
 mod execution;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -298,7 +297,7 @@ pub(super) fn disable_unsatisfied(catalog: &mut Catalog) -> Vec<String> {
             let plugin = catalog.get_mut(id).expect("catalog entry");
             plugin.enabled = false;
             plugin.timeline_key = None;
-            plugin.activation = Arc::new(());
+            plugin.renew_activation();
         }
         disabled.extend(batch);
     }

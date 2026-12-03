@@ -3,7 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { Transport } from "@/lib/transport"
 import { resolvePluginText } from "./localization"
-import { useTransportResource, type ResourceEventResolution } from "./store"
+import { getPluginServerMethodNames } from "./selectors"
+import {
+  subscribeCatalogInvalidated,
+  useTransportResource,
+  type ResourceEventResolution,
+} from "./store"
 import { isCurrentReadyHostTransport, useHostSnapshot } from "./transport-scope"
 import {
   CATALOG_CHANGED,
@@ -21,6 +26,7 @@ import {
   type ResolvedPluginTimelineRenderer,
   type ResolvedPluginTimelineTransformer,
   type TimelineReplacement,
+  type TimelineSnapshot,
   type TimelineSourceItem,
   type TimelineSourceType,
   type TimelineTransformPhase,
@@ -56,6 +62,13 @@ function validTimelinePlainText(
 
 function isPluginTimelineItem(value: unknown): value is PluginTimelineItem {
   if (!isPlainRecord(value)) return false
+  if (
+    "seq" in value &&
+    value.seq !== undefined &&
+    (typeof value.seq !== "number" || !Number.isSafeInteger(value.seq))
+  ) {
+    return false
+  }
   return (
     typeof value.id === "string" &&
     typeof value.pluginId === "string" &&
@@ -86,11 +99,84 @@ function compareTimelineItems(
   return 0
 }
 
+export interface TimelineSeqState {
+  /** Monotonic barrier raised by `fullReload: true` events and authoritative
+   *  `host_plugins_timeline_list` snapshots carrying `seq`. Any subsequent
+   *  upsert with `seq <= minValidSeq` is dropped so removed items cannot
+   *  resurrect out of order. */
+  minValidSeq: number
+  /** Highest authoritative `TimelineSnapshot.seq` applied for this conversation.
+   *  Any later-arriving snapshot with `seq < lastSnapshotSeq` is discarded. */
+  lastSnapshotSeq: number
+  /** Incremental upserts observed with a monotonic `seq` so an in-flight
+   *  `host_plugins_timeline_list` snapshot cannot clobber newer updates. */
+  latestUpsertByKey: Map<string, PluginTimelineItem>
+  /** Monotonic `seq` of explicit `removedIds` so a stale list snapshot cannot
+   *  re-introduce a recently removed item. */
+  removedSeqByKey: Map<string, number>
+}
+
+export function createTimelineSeqState(): TimelineSeqState {
+  return {
+    minValidSeq: 0,
+    lastSnapshotSeq: 0,
+    latestUpsertByKey: new Map(),
+    removedSeqByKey: new Map(),
+  }
+}
+
+export function normalizeTimelineListResponse(raw: unknown): {
+  items: PluginTimelineItem[]
+  seq?: number
+} {
+  if (Array.isArray(raw)) {
+    return { items: raw as PluginTimelineItem[] }
+  }
+  if (isPlainRecord(raw) && Array.isArray(raw.items)) {
+    const seq =
+      typeof raw.seq === "number" && Number.isSafeInteger(raw.seq)
+        ? raw.seq
+        : undefined
+    return { items: raw.items as PluginTimelineItem[], seq }
+  }
+  return { items: [] }
+}
+
+const loadedTimelineSnapshotSeqs = new WeakMap<
+  readonly PluginTimelineItem[],
+  number
+>()
+
+const timelineSeqStores = new WeakMap<
+  Transport,
+  { generation: number; byConversation: Map<number, TimelineSeqState> }
+>()
+
+function getTimelineSeqState(
+  transport: Transport,
+  generation: number,
+  conversationId: number
+): TimelineSeqState {
+  let bucket = timelineSeqStores.get(transport)
+  if (!bucket || bucket.generation !== generation) {
+    bucket = { generation, byConversation: new Map() }
+    timelineSeqStores.set(transport, bucket)
+  }
+  let state = bucket.byConversation.get(conversationId)
+  if (!state) {
+    state = createTimelineSeqState()
+    bucket.byConversation.set(conversationId, state)
+  }
+  return state
+}
+
 function mergeTimelineItems(
   current: readonly PluginTimelineItem[],
   upserted: readonly PluginTimelineItem[],
   removedIds: readonly string[],
-  conversationId: number
+  conversationId: number,
+  eventSeq?: number,
+  seqState?: TimelineSeqState
 ): PluginTimelineItem[] {
   const removed = new Set(removedIds)
   const byKey = new Map<string, PluginTimelineItem>()
@@ -102,11 +188,79 @@ function mergeTimelineItems(
     byKey.set(compositeKey, item)
   }
 
-  for (const item of upserted) {
-    if (!isPluginTimelineItem(item) || item.conversationId !== conversationId) {
+  if (seqState && removedIds.length > 0) {
+    for (const removedId of removedIds) {
+      for (const key of [...seqState.latestUpsertByKey.keys()]) {
+        const entry = seqState.latestUpsertByKey.get(key)
+        if (key === removedId || entry?.id === removedId) {
+          if (
+            eventSeq === undefined ||
+            entry?.seq === undefined ||
+            eventSeq >= entry.seq
+          ) {
+            seqState.latestUpsertByKey.delete(key)
+          }
+        }
+      }
+      if (eventSeq !== undefined) {
+        const prevRemovedSeq = seqState.removedSeqByKey.get(removedId) ?? 0
+        if (eventSeq > prevRemovedSeq) {
+          seqState.removedSeqByKey.set(removedId, eventSeq)
+        }
+      }
+    }
+  }
+
+  for (const rawItem of upserted) {
+    if (
+      !isPluginTimelineItem(rawItem) ||
+      rawItem.conversationId !== conversationId
+    ) {
       continue
     }
+    const incomingSeq =
+      rawItem.seq !== undefined
+        ? rawItem.seq
+        : eventSeq !== undefined
+          ? eventSeq
+          : undefined
+    // P1-7: Drop stale out-of-order upserts at or below the latest fullReload barrier.
+    if (
+      seqState &&
+      seqState.minValidSeq > 0 &&
+      incomingSeq !== undefined &&
+      incomingSeq <= seqState.minValidSeq
+    ) {
+      continue
+    }
+    const item: PluginTimelineItem =
+      incomingSeq !== undefined && rawItem.seq === undefined
+        ? { ...rawItem, seq: incomingSeq }
+        : rawItem
     const compositeKey = `${item.pluginId}:${item.id}`
+    if (seqState && incomingSeq !== undefined) {
+      const removedCompositeSeq = seqState.removedSeqByKey.get(compositeKey)
+      const removedBareSeq = seqState.removedSeqByKey.get(item.id)
+      const removedSeq = Math.max(removedCompositeSeq ?? 0, removedBareSeq ?? 0)
+      if (removedSeq > 0 && incomingSeq <= removedSeq) {
+        continue
+      }
+    }
+    const existing = byKey.get(compositeKey)
+    // P1-7: Drop stale out-of-order incremental upserts with a lower monotonic seq.
+    if (
+      existing?.seq !== undefined &&
+      incomingSeq !== undefined &&
+      incomingSeq < existing.seq
+    ) {
+      continue
+    }
+    if (seqState && incomingSeq !== undefined) {
+      const recorded = seqState.latestUpsertByKey.get(compositeKey)
+      if (recorded?.seq === undefined || incomingSeq >= recorded.seq) {
+        seqState.latestUpsertByKey.set(compositeKey, item)
+      }
+    }
     byKey.set(compositeKey, item)
   }
 
@@ -114,10 +268,235 @@ function mergeTimelineItems(
 }
 
 /**
- * Pure P1-6 incremental event resolver for `host-plugins://timeline`.
+ * Merge an in-flight `host_plugins_timeline_list` snapshot against newer
+ * monotonic `seq` incremental updates observed while the request was in flight
+ * so an older snapshot can never clobber a newer upsert or resurrect a newer
+ * removal (P1-7).
+ */
+export function mergeTimelineListSnapshot(
+  current: readonly PluginTimelineItem[] | undefined,
+  loaded: TimelineSnapshot | readonly PluginTimelineItem[],
+  conversationId: number,
+  seqState?: TimelineSeqState
+): PluginTimelineItem[] {
+  const normalized = normalizeTimelineListResponse(loaded)
+  const snapshotSeq = normalized.seq
+
+  // Authoritative snapshot path (`{ items, seq }` from P1-7 backend):
+  if (snapshotSeq !== undefined) {
+    const barrierSeq = seqState
+      ? Math.max(seqState.lastSnapshotSeq, seqState.minValidSeq)
+      : 0
+    if (seqState && snapshotSeq < barrierSeq) {
+      // Stale snapshot arrived after a newer authoritative snapshot or fullReload barrier: discard it.
+      return current ? [...current] : []
+    }
+    if (seqState) {
+      seqState.lastSnapshotSeq = snapshotSeq
+      seqState.minValidSeq = Math.max(seqState.minValidSeq, snapshotSeq)
+      for (const [key, item] of seqState.latestUpsertByKey.entries()) {
+        if (item.seq === undefined || item.seq <= snapshotSeq) {
+          seqState.latestUpsertByKey.delete(key)
+        }
+      }
+      for (const [key, rSeq] of seqState.removedSeqByKey.entries()) {
+        if (rSeq <= snapshotSeq) {
+          seqState.removedSeqByKey.delete(key)
+        }
+      }
+    }
+
+    const byKey = new Map<string, PluginTimelineItem>()
+    for (const rawItem of normalized.items) {
+      if (
+        !isPluginTimelineItem(rawItem) ||
+        rawItem.conversationId !== conversationId
+      ) {
+        continue
+      }
+      const compositeKey = `${rawItem.pluginId}:${rawItem.id}`
+      if (seqState) {
+        const removedSeq = Math.max(
+          seqState.removedSeqByKey.get(compositeKey) ?? 0,
+          seqState.removedSeqByKey.get(rawItem.id) ?? 0
+        )
+        const effectiveItemSeq = rawItem.seq ?? snapshotSeq
+        if (removedSeq > 0 && effectiveItemSeq <= removedSeq) {
+          continue
+        }
+      }
+      byKey.set(compositeKey, rawItem)
+    }
+
+    // Only replay incremental upserts strictly newer than `snapshotSeq`.
+    const replayCandidates = new Map<string, PluginTimelineItem>()
+    if (current) {
+      for (const item of current) {
+        if (
+          item.conversationId !== conversationId ||
+          item.seq === undefined ||
+          item.seq <= snapshotSeq
+        ) {
+          continue
+        }
+        replayCandidates.set(`${item.pluginId}:${item.id}`, item)
+      }
+    }
+    if (seqState) {
+      for (const [key, item] of seqState.latestUpsertByKey.entries()) {
+        if (
+          item.conversationId !== conversationId ||
+          item.seq === undefined ||
+          item.seq <= snapshotSeq
+        ) {
+          continue
+        }
+        const existing = replayCandidates.get(key)
+        if (
+          !existing ||
+          existing.seq === undefined ||
+          item.seq >= existing.seq
+        ) {
+          replayCandidates.set(key, item)
+        }
+      }
+    }
+
+    for (const [key, item] of replayCandidates.entries()) {
+      const candidateSeq = item.seq
+      if (candidateSeq === undefined || candidateSeq <= snapshotSeq) continue
+      if (seqState) {
+        const removedSeq = Math.max(
+          seqState.removedSeqByKey.get(key) ?? 0,
+          seqState.removedSeqByKey.get(item.id) ?? 0
+        )
+        if (removedSeq > 0 && candidateSeq <= removedSeq) {
+          continue
+        }
+      }
+      const snapshotItem = byKey.get(key)
+      if (
+        !snapshotItem ||
+        snapshotItem.seq === undefined ||
+        candidateSeq > snapshotItem.seq
+      ) {
+        byKey.set(key, item)
+      }
+    }
+
+    return [...byKey.values()].sort(compareTimelineItems)
+  }
+
+  // Legacy bare-array fallback (`PluginTimelineItem[]`):
+  const byKey = new Map<string, PluginTimelineItem>()
+  let maxLoadedSeq: number | undefined
+
+  for (const rawItem of normalized.items) {
+    if (
+      !isPluginTimelineItem(rawItem) ||
+      rawItem.conversationId !== conversationId
+    ) {
+      continue
+    }
+    const compositeKey = `${rawItem.pluginId}:${rawItem.id}`
+    if (rawItem.seq !== undefined) {
+      if (maxLoadedSeq === undefined || rawItem.seq > maxLoadedSeq) {
+        maxLoadedSeq = rawItem.seq
+      }
+      if (seqState) {
+        const removedSeq = Math.max(
+          seqState.removedSeqByKey.get(compositeKey) ?? 0,
+          seqState.removedSeqByKey.get(rawItem.id) ?? 0
+        )
+        if (removedSeq > 0 && rawItem.seq <= removedSeq) {
+          continue
+        }
+      }
+    }
+    byKey.set(compositeKey, rawItem)
+  }
+
+  const candidates = new Map<
+    string,
+    { item: PluginTimelineItem; fromUpsertBuffer: boolean }
+  >()
+  if (current) {
+    for (const item of current) {
+      if (item.conversationId !== conversationId || item.seq === undefined) {
+        continue
+      }
+      const key = `${item.pluginId}:${item.id}`
+      candidates.set(key, { item, fromUpsertBuffer: false })
+    }
+  }
+  if (seqState) {
+    for (const [key, item] of seqState.latestUpsertByKey.entries()) {
+      if (item.conversationId !== conversationId || item.seq === undefined) {
+        continue
+      }
+      const existing = candidates.get(key)
+      if (
+        !existing ||
+        existing.item.seq === undefined ||
+        item.seq >= existing.item.seq
+      ) {
+        candidates.set(key, { item, fromUpsertBuffer: true })
+      }
+    }
+  }
+
+  for (const [key, { item, fromUpsertBuffer }] of candidates.entries()) {
+    const candidateSeq = item.seq
+    if (candidateSeq === undefined) continue
+    if (
+      seqState &&
+      seqState.minValidSeq > 0 &&
+      candidateSeq <= seqState.minValidSeq
+    ) {
+      continue
+    }
+    if (seqState) {
+      const removedSeq = Math.max(
+        seqState.removedSeqByKey.get(key) ?? 0,
+        seqState.removedSeqByKey.get(item.id) ?? 0
+      )
+      if (removedSeq > 0 && candidateSeq <= removedSeq) {
+        continue
+      }
+    }
+    const loadedItem = byKey.get(key)
+    if (loadedItem) {
+      if (
+        loadedItem.seq !== undefined
+          ? candidateSeq > loadedItem.seq
+          : fromUpsertBuffer &&
+            (maxLoadedSeq === undefined || candidateSeq > maxLoadedSeq)
+      ) {
+        byKey.set(key, item)
+      } else if (
+        seqState &&
+        loadedItem.seq !== undefined &&
+        loadedItem.seq >= candidateSeq
+      ) {
+        seqState.latestUpsertByKey.delete(key)
+      }
+    } else if (
+      fromUpsertBuffer &&
+      (maxLoadedSeq === undefined || candidateSeq > maxLoadedSeq)
+    ) {
+      byKey.set(key, item)
+    }
+  }
+
+  return [...byKey.values()].sort(compareTimelineItems)
+}
+
+/**
+ * Pure P1-6/P1-7 incremental event resolver for `host-plugins://timeline`.
  *
  * - Numeric `conversationId` or `{ fullReload: true }` or `{ conversationId: null }`
- *   falls back to a full `host_plugins_timeline_list` reload.
+ *   falls back to a full `host_plugins_timeline_list` reload and updates `minValidSeq`
+ *   when `seq` is present.
  * - `{ conversationId, upserted?, removedIds? }` (with `fullReload !== true`)
  *   and legacy single-item `{ conversationId, pluginId, item }` payloads update
  *   the cached timeline list incrementally without triggering a full re-list.
@@ -125,7 +504,8 @@ function mergeTimelineItems(
 export function applyPluginTimelineChangeEvent(
   current: PluginTimelineItem[] | undefined,
   payload: PluginTimelineEvent,
-  conversationId: number
+  conversationId: number,
+  seqState?: TimelineSeqState
 ): ResourceEventResolution<PluginTimelineItem[]> {
   if (typeof payload === "number") {
     return payload === conversationId
@@ -136,22 +516,48 @@ export function applyPluginTimelineChangeEvent(
     return { action: "ignore" }
   }
   const record = payload as Record<string, unknown>
+  const eventSeq =
+    typeof record.seq === "number" && Number.isSafeInteger(record.seq)
+      ? record.seq
+      : undefined
   if (record.conversationId === null) {
+    if (seqState) {
+      if (eventSeq !== undefined && eventSeq > seqState.minValidSeq) {
+        seqState.minValidSeq = eventSeq
+      }
+      seqState.latestUpsertByKey.clear()
+      seqState.removedSeqByKey.clear()
+    }
     return { action: "reload" }
   }
   if (record.conversationId !== conversationId) {
     return { action: "ignore" }
   }
   if (record.fullReload === true) {
+    if (seqState) {
+      if (eventSeq !== undefined) {
+        seqState.minValidSeq = Math.max(seqState.minValidSeq, eventSeq)
+        for (const [key, item] of seqState.latestUpsertByKey.entries()) {
+          if (item.seq === undefined || item.seq <= seqState.minValidSeq) {
+            seqState.latestUpsertByKey.delete(key)
+          }
+        }
+        for (const [key, rSeq] of seqState.removedSeqByKey.entries()) {
+          if (rSeq <= seqState.minValidSeq) {
+            seqState.removedSeqByKey.delete(key)
+          }
+        }
+      } else {
+        seqState.latestUpsertByKey.clear()
+        seqState.removedSeqByKey.clear()
+      }
+    }
     return { action: "reload" }
   }
 
   const hasUpserted = Array.isArray(record.upserted)
   const hasRemovedIds = Array.isArray(record.removedIds)
   if (hasUpserted || hasRemovedIds) {
-    if (current === undefined) {
-      return { action: "reload" }
-    }
     const upserted = hasUpserted
       ? (record.upserted as unknown[]).filter(isPluginTimelineItem)
       : []
@@ -160,9 +566,31 @@ export function applyPluginTimelineChangeEvent(
           (id): id is string => typeof id === "string"
         )
       : []
+    if (current === undefined) {
+      // Buffer valid seq-tagged updates so an in-flight initial list cannot
+      // lose newer upserts or resurrect newer removals.
+      if (seqState) {
+        mergeTimelineItems(
+          [],
+          upserted,
+          removedIds,
+          conversationId,
+          eventSeq,
+          seqState
+        )
+      }
+      return { action: "reload" }
+    }
     return {
       action: "update",
-      data: mergeTimelineItems(current, upserted, removedIds, conversationId),
+      data: mergeTimelineItems(
+        current,
+        upserted,
+        removedIds,
+        conversationId,
+        eventSeq,
+        seqState
+      ),
     }
   }
 
@@ -172,11 +600,28 @@ export function applyPluginTimelineChangeEvent(
     }
     if (isPluginTimelineItem(record.item)) {
       if (current === undefined) {
+        if (seqState) {
+          mergeTimelineItems(
+            [],
+            [record.item],
+            [],
+            conversationId,
+            eventSeq,
+            seqState
+          )
+        }
         return { action: "reload" }
       }
       return {
         action: "update",
-        data: mergeTimelineItems(current, [record.item], [], conversationId),
+        data: mergeTimelineItems(
+          current,
+          [record.item],
+          [],
+          conversationId,
+          eventSeq,
+          seqState
+        ),
       }
     }
   }
@@ -191,12 +636,39 @@ export function usePluginTimelineItems(
   const activeEnabled = enabled && conversationId != null
   const hostSnapshot = useHostSnapshot(activeEnabled)
   const transport = activeEnabled ? hostSnapshot.transport : null
+  const hostGeneration = hostSnapshot.generation
+
+  const seqState = useMemo(
+    () =>
+      transport && conversationId != null
+        ? getTimelineSeqState(transport, hostGeneration, conversationId)
+        : undefined,
+    [transport, hostGeneration, conversationId]
+  )
+
+  useEffect(() => {
+    if (!transport || !seqState) return
+    return subscribeCatalogInvalidated(transport, hostGeneration, () => {
+      seqState.latestUpsertByKey.clear()
+      seqState.removedSeqByKey.clear()
+    })
+  }, [transport, hostGeneration, seqState])
 
   const load = useCallback(
-    (host: Transport) =>
-      host.call<PluginTimelineItem[]>("host_plugins_timeline_list", {
-        conversationId: conversationId as number,
-      }),
+    async (host: Transport): Promise<PluginTimelineItem[]> => {
+      const raw = await host.call<TimelineSnapshot | PluginTimelineItem[]>(
+        "host_plugins_timeline_list",
+        {
+          conversationId: conversationId as number,
+        }
+      )
+      const normalized = normalizeTimelineListResponse(raw)
+      const items = [...normalized.items]
+      if (normalized.seq !== undefined) {
+        loadedTimelineSnapshotSeqs.set(items, normalized.seq)
+      }
+      return items
+    },
     [conversationId]
   )
 
@@ -206,21 +678,46 @@ export function usePluginTimelineItems(
       payload: PluginTimelineEvent
     ): ResourceEventResolution<PluginTimelineItem[]> => {
       if (conversationId == null) return { action: "ignore" }
-      return applyPluginTimelineChangeEvent(current, payload, conversationId)
+      return applyPluginTimelineChangeEvent(
+        current,
+        payload,
+        conversationId,
+        seqState
+      )
     },
-    [conversationId]
+    [conversationId, seqState]
+  )
+
+  const mergeLoaded = useCallback(
+    (
+      current: PluginTimelineItem[] | undefined,
+      loaded: PluginTimelineItem[]
+    ): PluginTimelineItem[] => {
+      if (conversationId == null) return loaded
+      const snapshotSeq = loadedTimelineSnapshotSeqs.get(loaded)
+      return mergeTimelineListSnapshot(
+        current,
+        snapshotSeq !== undefined
+          ? { items: loaded, seq: snapshotSeq }
+          : loaded,
+        conversationId,
+        seqState
+      )
+    },
+    [conversationId, seqState]
   )
 
   return useTransportResource<PluginTimelineItem[], PluginTimelineEvent>(
     transport,
-    hostSnapshot.generation,
+    hostGeneration,
     activeEnabled,
     conversationId != null ? `timeline:${conversationId}` : "timeline:none",
     TIMELINE_CHANGED,
     load,
     undefined,
     applyEvent,
-    TIMELINE_SECONDARY_EVENTS
+    TIMELINE_SECONDARY_EVENTS,
+    mergeLoaded
   )
 }
 
@@ -385,11 +882,7 @@ export function selectPluginTimelineTransformers(
     const transformers = plugin.manifest.contributes?.timelineTransformers
     if (!transformers?.length) continue
 
-    const declaredMethods = new Set(
-      server.methods
-        .map((method) => (typeof method === "string" ? method.trim() : ""))
-        .filter(Boolean)
-    )
+    const declaredMethods = new Set(getPluginServerMethodNames(plugin.manifest))
     if (declaredMethods.size === 0) continue
 
     const renderersByPair = new Map<string, ResolvedPluginTimelineRenderer>()

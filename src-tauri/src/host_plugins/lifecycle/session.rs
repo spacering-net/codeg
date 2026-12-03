@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent_client_protocol::schema::v1::ToolKind;
 use serde::Deserialize;
@@ -10,7 +11,7 @@ use crate::acp::agent_mentions::ROUTE_FRAME_SEPARATOR;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::{PermissionOptionInfo, PromptInputBlock};
 use crate::app_error::{AppCommandError, AppErrorCode};
-use crate::host_plugins::catalog::{invocation_plugin, Invocation};
+use crate::host_plugins::catalog::Invocation;
 use crate::host_plugins::common::invalid;
 use crate::host_plugins::{ByteBudget, ExecutionLane, RuntimeCallSpec};
 use crate::models::agent::AgentType;
@@ -68,7 +69,8 @@ pub(crate) async fn prepare_session_prompt(
             .collect::<Vec<_>>()
             .join("\n");
         let mut replacement = None;
-        let mut call = RuntimeCallSpec::new(ExecutionLane::Critical, scope.conversation_id);
+        let mut call = RuntimeCallSpec::new(ExecutionLane::Critical, scope.conversation_id)
+            .with_folder(scope.folder_id);
         call.budget = ByteBudget {
             input: MAX_PROMPT_JSON_BYTES,
             output: MAX_PROMPT_JSON_BYTES,
@@ -181,7 +183,16 @@ pub(crate) struct PermissionHookDecision {
 
 impl PermissionHookDecision {
     pub(crate) fn is_current(&self) -> bool {
-        permission_policies_current(&self.host, self.policy_count, &self.participants)
+        self.host
+            .hook_registry()
+            .current_permission_policies(self.policy_count, &self.participants)
+    }
+
+    pub(crate) async fn refresh_current(&self) -> bool {
+        matches!(
+            tokio::time::timeout(Duration::from_millis(500), self.host.refresh_catalog()).await,
+            Ok(Ok(()))
+        ) && self.is_current()
     }
 }
 
@@ -225,7 +236,8 @@ impl SessionPermissionHooks {
             return Ok(PermissionHookOutcome::Abstain);
         }
         let (input, raw_input_truncated) = permission_input(scope, &request);
-        let mut spec = RuntimeCallSpec::new(ExecutionLane::Critical, scope.conversation_id);
+        let mut spec = RuntimeCallSpec::new(ExecutionLane::Critical, scope.conversation_id)
+            .with_folder(scope.folder_id);
         spec.reject_non_json_null = true;
         let mut decision: Option<(String, PermissionHookAction)> = None;
         let mut participants = Vec::new();
@@ -284,17 +296,15 @@ impl SessionPermissionHooks {
             }
         }
         let policy_count = policies.len();
-        let participants = crate::host_plugins::catalog::blocking({
-            let host = host.clone();
-            move || {
-                if !permission_policies_current(&host, policy_count, &participants) {
-                    return Err(invalid("Permission policies changed during evaluation"));
-                }
-                Ok(participants)
-            }
-        })
-        .await
-        .map_err(|error| error.message)?;
+        host.refresh_catalog()
+            .await
+            .map_err(|error| error.message)?;
+        if !host
+            .hook_registry()
+            .current_permission_policies(policy_count, &participants)
+        {
+            return Err("Permission policies changed during evaluation".into());
+        }
         Ok(match decision {
             Some((plugin_id, action)) => PermissionHookOutcome::Decided(PermissionHookDecision {
                 plugin_id,
@@ -306,22 +316,6 @@ impl SessionPermissionHooks {
             None => PermissionHookOutcome::Abstain,
         })
     }
-}
-
-fn permission_policies_current(
-    host: &HostPlugins,
-    policy_count: usize,
-    participants: &[Invocation],
-) -> bool {
-    host.inspect_catalog(|catalog| {
-        let current = host.hook_registry();
-        let current = current.handlers(Event::PermissionBefore);
-        Ok(current.len() == policy_count
-            && participants
-                .iter()
-                .all(|policy| invocation_plugin(catalog, policy).is_ok()))
-    })
-    .unwrap_or(false)
 }
 
 fn permission_input(scope: SessionHookScope, request: &PermissionHookRequest<'_>) -> (Value, bool) {

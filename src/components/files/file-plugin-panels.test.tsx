@@ -32,6 +32,24 @@ const mocks = vi.hoisted(() => ({
   toggleFileTabPreview: vi.fn(),
   consumePendingFileReveal: vi.fn(),
   updateFileTabContent: vi.fn(),
+  tryUpdatePluginFileTabContent: undefined as
+    | ((
+        tabId: string,
+        content: string,
+        options: { expectedRevision?: number; maxReadableBytes: number }
+      ) =>
+        | { ok: true; bufferRevision: number }
+        | {
+            ok: false
+            reason:
+              | "not_found"
+              | "loading"
+              | "readonly"
+              | "truncated"
+              | "revision_conflict"
+            currentRevision?: number
+          })
+    | undefined,
   saveActiveFile: vi.fn(),
   setFileTabComposing: vi.fn(),
   openFilePreview: vi.fn(),
@@ -73,6 +91,9 @@ vi.mock("@/contexts/workspace-context", () => ({
     toggleFileTabPreview: mocks.toggleFileTabPreview,
     consumePendingFileReveal: mocks.consumePendingFileReveal,
     updateFileTabContent: mocks.updateFileTabContent,
+    ...(mocks.tryUpdatePluginFileTabContent
+      ? { tryUpdatePluginFileTabContent: mocks.tryUpdatePluginFileTabContent }
+      : {}),
     saveActiveFile: mocks.saveActiveFile,
     setFileTabComposing: mocks.setFileTabComposing,
     openFilePreview: mocks.openFilePreview,
@@ -516,6 +537,7 @@ describe("FileWorkspace plugin filePanels integration", () => {
     })
     mocks.consumePendingFileReveal.mockReset()
     mocks.updateFileTabContent.mockReset()
+    mocks.tryUpdatePluginFileTabContent = undefined
     mocks.saveActiveFile.mockReset()
     mocks.saveActiveFile.mockResolvedValue(true)
     mocks.readFileForEditSpy.mockReset()
@@ -2129,5 +2151,151 @@ describe("FileWorkspace plugin filePanels integration", () => {
       callsBeforeConflict
     )
     expect(currentTab.content).toBe(bigContent)
+  })
+
+  it("atomically rejects stale plugin writes via tryUpdatePluginFileTabContent when authoritative fileTabsRef advanced before React commits (P1-4)", async () => {
+    const host = makeMockTransport({
+      getPlugins: () => [
+        makeCsvViewerPlugin({
+          filePanels: [
+            {
+              id: "csv-editor",
+              title: "CSV Editor",
+              extensions: ["csv"],
+              writable: true,
+            },
+          ],
+        }),
+      ],
+    })
+    mocks.transport = host.transport
+
+    const authoritativeTab = makeFileTab({
+      id: "file:/repo/notes.csv",
+      title: "notes.csv",
+      path: "/repo/notes.csv",
+      content: "initial\n",
+      savedContent: "initial\n",
+      isDirty: false,
+      readonly: false,
+      bufferRevision: 10,
+    })
+    mocks.activeFileTab = { ...authoritativeTab }
+    mocks.fileTabs = [mocks.activeFileTab]
+    mocks.tryUpdatePluginFileTabContent = vi.fn((tabId, content, options) => {
+      if (tabId !== authoritativeTab.id) {
+        return { ok: false as const, reason: "not_found" as const }
+      }
+      if (
+        options.expectedRevision !== undefined &&
+        authoritativeTab.bufferRevision !== options.expectedRevision
+      ) {
+        return {
+          ok: false as const,
+          reason: "revision_conflict" as const,
+          currentRevision: authoritativeTab.bufferRevision,
+        }
+      }
+      authoritativeTab.content = content
+      authoritativeTab.bufferRevision =
+        (authoritativeTab.bufferRevision ?? 0) + 1
+      return {
+        ok: true as const,
+        bufferRevision: authoritativeTab.bufferRevision,
+      }
+    })
+
+    try {
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <div className="flex h-[480px] w-[420px] flex-col">
+            <FileWorkspaceHeader />
+            <div className="flex-1 min-h-0">
+              <FileWorkspacePanel />
+            </div>
+          </div>
+        </NextIntlClientProvider>
+      )
+
+      await openDropdown(
+        await screen.findByRole("button", { name: "File view" })
+      )
+      await act(async () => {
+        screen.getByRole("menuitemradio", { name: "CSV Editor" }).click()
+      })
+      const session = await connectPluginIframe(
+        (await screen.findByTitle("CSV Editor")) as HTMLIFrameElement
+      )
+
+      // Plugin reads revision 10.
+      const readRes = await session.sendOperation("file", { type: "readText" })
+      expect(readRes?.ok).toBe(true)
+
+      // User types synchronously advancing authoritative fileTabsRef to rev 11
+      // WITHOUT waiting for React to re-render FileWorkspacePanel!
+      authoritativeTab.content = "newer user edit\n"
+      authoritativeTab.bufferRevision = 11
+
+      // Plugin attempts write with stale revision 10 -> MUST be rejected atomically.
+      const staleWrite = await session.sendOperation("file", {
+        type: "writeText",
+        text: "stale plugin clobber\n",
+        expectedRevision: 10,
+      })
+      expect(staleWrite?.ok).toBe(false)
+      expect(staleWrite?.error).toMatch(/conflict|revision/i)
+      expect(authoritativeTab.content).toBe("newer user edit\n")
+      expect(authoritativeTab.bufferRevision).toBe(11)
+    } finally {
+      mocks.tryUpdatePluginFileTabContent = undefined
+    }
+  })
+
+  it("forwards owning workspace folderId to host_plugins_call for plain file preview tabs without explicit tab.folderId (P1-6)", async () => {
+    const host = makeMockTransport({
+      getPlugins: () => [makeCsvViewerPlugin()],
+    })
+    const callSpy = vi.spyOn(host.transport, "call")
+    mocks.transport = host.transport
+    const tab = makeFileTab({
+      id: "file:/repo/plain-preview.csv",
+      title: "plain-preview.csv",
+      path: "/repo/plain-preview.csv",
+      content: "a,b\n1,2\n",
+      folderId: undefined,
+    })
+    mocks.activeFileTab = tab
+    mocks.fileTabs = [tab]
+
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <div className="flex h-[480px] w-[420px] flex-col">
+          <FileWorkspaceHeader />
+          <div className="flex-1 min-h-0">
+            <FileWorkspacePanel />
+          </div>
+        </div>
+      </NextIntlClientProvider>
+    )
+
+    await openDropdown(await screen.findByRole("button", { name: "File view" }))
+    await act(async () => {
+      screen.getByRole("menuitemradio", { name: "Table View" }).click()
+    })
+    const session = await connectPluginIframe(
+      (await screen.findByTitle("Table View")) as HTMLIFrameElement
+    )
+
+    await session.sendOperation("call", {
+      method: "summarize",
+      input: { rows: 2 },
+    })
+
+    expect(callSpy).toHaveBeenCalledWith("host_plugins_call", {
+      pluginId: "codeg.csv-viewer",
+      method: "summarize",
+      input: { rows: 2 },
+      folderId: 1,
+    })
   })
 })

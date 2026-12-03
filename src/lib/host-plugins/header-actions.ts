@@ -1,5 +1,8 @@
 import { resolvePluginText } from "./localization"
-import { resolvePluginScreensForPlugin } from "./selectors"
+import {
+  getPluginServerMethodNames,
+  resolvePluginScreensForPlugin,
+} from "./selectors"
 import {
   MAX_PLUGIN_HEADER_ACTIONS,
   type InstalledPlugin,
@@ -56,14 +59,9 @@ export function selectPluginHeaderActions(
       resolvePluginScreensForPlugin(plugin, locale).map((screen) => screen.id)
     )
 
-    const validMethods = new Set<string>()
-    if (hasServerEntry && Array.isArray(plugin.manifest.server?.methods)) {
-      for (const rawMethod of plugin.manifest.server.methods) {
-        if (typeof rawMethod !== "string") continue
-        const method = rawMethod.trim()
-        if (method) validMethods.add(method)
-      }
-    }
+    const validMethods = new Set<string>(
+      hasServerEntry ? getPluginServerMethodNames(plugin.manifest) : []
+    )
 
     const seenIds = new Set<string>()
     let pluginValidCount = 0

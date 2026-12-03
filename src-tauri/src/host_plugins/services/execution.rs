@@ -36,6 +36,7 @@ pub(in crate::host_plugins) struct Execution {
     progress: Mutex<Progress>,
     encoding: Mutex<()>,
     conversation_id: Option<i32>,
+    folder_id: Option<i32>,
     lane: ExecutionLane,
     pub deadline: Instant,
 }
@@ -53,6 +54,7 @@ impl Execution {
             encoding: Mutex::default(),
             deadline: Instant::now() + spec.timeout.min(Duration::from_millis(500)),
             conversation_id: spec.conversation_id,
+            folder_id: spec.folder_id,
             lane: spec.lane,
         });
         let value = execution.invoke(invocation, input, spec)?;
@@ -62,6 +64,7 @@ impl Execution {
             .expect("plugin execution progress");
         let output = ExecutionOutput {
             value,
+            folder_id: execution.folder_id,
             events: std::mem::take(&mut progress.events),
             timeline_appends: std::mem::take(&mut progress.timeline_appends),
             deadline: execution.deadline,
@@ -172,7 +175,8 @@ impl Execution {
             }
             Invocation::new(owner, method).ok_or_else(plugin_not_found)
         })?;
-        let mut spec = RuntimeCallSpec::new(self.lane, self.conversation_id);
+        let mut spec =
+            RuntimeCallSpec::new(self.lane, self.conversation_id).with_folder(self.folder_id);
         spec.null_on_undefined = false;
         self.invoke(invocation, input, spec)
     }
@@ -235,7 +239,7 @@ impl Execution {
                 .ok_or_else(|| invalid("Plugin event is not declared"))
         })?;
         let event = contract.prepare(&active.id, name, payload, target)?;
-        event.check_conversation(self.conversation_id)?;
+        event.check_scope(self.conversation_id, self.folder_id)?;
         let mut progress = self.progress.lock().expect("plugin execution progress");
         if progress.event_count >= MAX_EVENTS {
             return Err(invalid("A plugin invocation can publish up to 16 events"));

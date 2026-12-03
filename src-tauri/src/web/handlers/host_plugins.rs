@@ -9,7 +9,7 @@ use crate::app_state::AppState;
 use crate::host_plugins::source::Registry;
 use crate::host_plugins::{
     ExpectedPlugin, InstallPreview, InstalledPlugin, Mutation, PluginSettings, PluginUpdate,
-    SettingsRequest, TimelineItem, TransformRequest, TransformResult, TurnActivity,
+    SettingsRequest, TimelineSnapshot, TransformRequest, TransformResult, TurnActivity,
     UsageQueryResult,
 };
 
@@ -23,6 +23,12 @@ pub struct PreviewInstallParams {
     input: String,
     registry: Registry,
     expected: Option<ExpectedPlugin>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewManifestParams {
+    manifest: String,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +114,15 @@ pub async fn preview_install(
     .map(Json)
 }
 
+pub async fn preview_manifest(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<PreviewManifestParams>,
+) -> Result<Json<InstallPreview>, AppCommandError> {
+    crate::commands::host_plugins::preview_manifest_core(&state.host_plugins, params.manifest)
+        .await
+        .map(Json)
+}
+
 pub async fn confirm_install(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<ConfirmInstallParams>,
@@ -128,6 +143,8 @@ pub struct CallParams {
     input: serde_json::Value,
     #[serde(default)]
     conversation_id: Option<i32>,
+    #[serde(default)]
+    folder_id: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +180,7 @@ pub async fn call(
         params.method,
         params.input,
         params.conversation_id,
+        params.folder_id,
     )
     .await
     .map(Json)
@@ -177,7 +195,7 @@ pub struct TimelineListParams {
 pub async fn timeline_list(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<TimelineListParams>,
-) -> Result<Json<Vec<TimelineItem>>, AppCommandError> {
+) -> Result<Json<TimelineSnapshot>, AppCommandError> {
     crate::commands::host_plugins::timeline_list_core(
         &state.host_plugins,
         &state.db,
@@ -258,13 +276,16 @@ mod tests {
     }
 
     #[test]
-    fn call_wire_accepts_optional_conversation_id_and_settings_use_numeric_revisions() {
+    fn call_wire_accepts_optional_scope_and_settings_use_numeric_revisions() {
         let mut payload = json!({"pluginId":"test.plugin","method":"echo","input":null});
         let request: CallParams = serde_json::from_value(payload.clone()).unwrap();
         assert_eq!(request.conversation_id, None);
+        assert_eq!(request.folder_id, None);
         payload["conversationId"] = json!(42);
+        payload["folderId"] = json!(7);
         let request: CallParams = serde_json::from_value(payload).unwrap();
         assert_eq!(request.conversation_id, Some(42));
+        assert_eq!(request.folder_id, Some(7));
         let request: SettingsParams = serde_json::from_value(json!({
             "pluginId":"test.plugin","request":{"type":"save","revision":1,"value":{}}
         }))

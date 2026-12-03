@@ -613,12 +613,75 @@ describe("InstallReview capability summaries", () => {
     ).toBeVisible()
   })
 
-  it("requires native InstallReview confirmation before applying a pure acpProviders JSON manifest import (P0-2)", async () => {
+  it("routes local JSON manifest import through host_plugins_preview_manifest -> InstallReview -> host_plugins_confirm_install (P1-3)", async () => {
     const user = userEvent.setup()
+    const previewCalls: unknown[] = []
+    const confirmCalls: unknown[] = []
     const applyCalls: unknown[] = []
+    const pureProviderManifestObj = {
+      apiVersion: 1,
+      id: "codeg.acp-provider-example",
+      name: "ACP Provider Example",
+      version: "0.109.0",
+      contributes: {
+        workspacePanels: [],
+        commands: [],
+        hooks: [],
+        acpProviders: [
+          {
+            id: "example-claude-adapter",
+            name: "Claude Code ACP Adapter Example",
+            distributionKind: "npx" as const,
+            spec: {
+              npx: {
+                package: "@agentclientprotocol/claude-agent-acp@0.109.0",
+                cmd: "claude-agent-acp",
+                args: ["--acp"],
+                env: { CODEG_PLUGIN_MODE: "strict" },
+              },
+            },
+          },
+        ],
+      },
+    }
+    const pureProviderManifest = JSON.stringify(pureProviderManifestObj)
+
     const transport: Transport = {
       call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
         if (command === "host_plugins_list") return []
+        if (command === "host_plugins_preview_manifest") {
+          previewCalls.push(args)
+          return {
+            ticket: "ticket-manifest-123",
+            manifest: pureProviderManifestObj,
+            capabilities: {
+              riskLevel: "native",
+              hasServerRuntime: false,
+              hasClientUi: false,
+              serverMethods: [],
+              lifecycleHooks: [],
+              writableFilePanels: [],
+              modelTools: [],
+              acpProviders: [
+                {
+                  id: "example-claude-adapter",
+                  name: "Claude Code ACP Adapter Example",
+                  distribution: "npx",
+                  specSummary:
+                    "@agentclientprotocol/claude-agent-acp@0.109.0 (claude-agent-acp)",
+                  args: ["--acp"],
+                  envKeys: ["CODEG_PLUGIN_MODE"],
+                },
+              ],
+              servicesProvided: [],
+              servicesRequired: [],
+            },
+          }
+        }
+        if (command === "host_plugins_confirm_install") {
+          confirmCalls.push(args)
+          return []
+        }
         if (command === "host_plugins_apply") {
           applyCalls.push(args)
           return []
@@ -635,29 +698,12 @@ describe("InstallReview capability summaries", () => {
       expect(screen.getByText("No plugins installed.")).toBeInTheDocument()
     })
 
-    const pureProviderManifest = JSON.stringify({
-      apiVersion: 1,
-      id: "codeg.acp-provider-example",
-      name: "ACP Provider Example",
-      version: "0.109.0",
-      contributes: {
-        acpProviders: [
-          {
-            id: "example-claude-adapter",
-            name: "Claude Code ACP Adapter Example",
-            distributionKind: "npx",
-            spec: {
-              npx: {
-                package: "@agentclientprotocol/claude-agent-acp@0.109.0",
-                cmd: "claude-agent-acp",
-                args: ["--acp"],
-                env: { CODEG_PLUGIN_MODE: "strict" },
-              },
-            },
-          },
-        ],
-      },
-    })
+    // QA P1: root scroll container has h-full min-h-0 overflow-y-auto for narrow viewports.
+    const scrollRoot = container.querySelector(
+      '[data-slot="host-plugin-settings-scroll"]'
+    )
+    expect(scrollRoot?.className).toContain("overflow-y-auto")
+    expect(scrollRoot?.className).toContain("min-h-0")
 
     const input = container.querySelector(
       'input[type="file"]'
@@ -671,8 +717,9 @@ describe("InstallReview capability summaries", () => {
 
     await user.upload(input, file)
 
-    // Must NOT install immediately; must show native risk review dialog first.
+    // Calls host_plugins_preview_manifest and shows native InstallReview before confirming.
     const alert = await screen.findByRole("alert")
+    expect(previewCalls).toEqual([{ manifest: pureProviderManifest }])
     expect(alert).toHaveAttribute("data-risk-warning", "native")
     expect(
       within(alert).getByText("Claude Code ACP Adapter Example")
@@ -683,12 +730,337 @@ describe("InstallReview capability summaries", () => {
       )
     ).toBeVisible()
     expect(within(alert).getByText("CODEG_PLUGIN_MODE")).toBeVisible()
+    expect(confirmCalls).toHaveLength(0)
     expect(applyCalls).toHaveLength(0)
 
     await user.click(screen.getByRole("button", { name: "Install" }))
     await waitFor(() => {
-      expect(applyCalls).toHaveLength(1)
+      expect(confirmCalls).toEqual([{ ticket: "ticket-manifest-123" }])
     })
+    expect(applyCalls).toHaveLength(0)
+  })
+
+  it("requires capability review with reviewAcknowledged: true before enabling a requiresReview plugin (P1-3)", async () => {
+    const user = userEvent.setup()
+    const applyCalls: unknown[] = []
+    const reviewPlugin: InstalledPlugin = {
+      enabled: false,
+      requiresReview: true,
+      reviewFingerprint: "sha256:review-fp-999",
+      manifest: {
+        apiVersion: 2,
+        id: "acme.review-needed",
+        name: "Review Needed Plugin",
+        version: "2.0.0",
+        server: {
+          entry: "server.mjs",
+          methods: [{ name: "run", inputSchema: { type: "object" } }],
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+      capabilities: {
+        riskLevel: "elevated",
+        hasServerRuntime: true,
+        hasClientUi: false,
+        serverMethods: ["run"],
+        lifecycleHooks: [],
+        writableFilePanels: [],
+        modelTools: [],
+        acpProviders: [],
+        servicesProvided: [],
+        servicesRequired: [],
+      },
+    }
+
+    const transport: Transport = {
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "host_plugins_list") return [reviewPlugin]
+        if (command === "host_plugins_apply") {
+          applyCalls.push(args)
+          return [{ ...reviewPlugin, enabled: true, requiresReview: false }]
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+      isDesktop: () => false,
+    }
+    transportHarness.switchTransport(transport)
+
+    renderWithIntl(<HostPluginSettings />)
+    const toggle = await screen.findByRole("switch", {
+      name: "Enable Review Needed Plugin",
+    })
+    await user.click(toggle)
+
+    // Must open review dialog and NOT call host_plugins_apply yet.
+    expect(
+      await screen.findByText("Review plugin capabilities")
+    ).toBeInTheDocument()
+    expect(applyCalls).toHaveLength(0)
+
+    await user.click(screen.getByRole("button", { name: "Enable Plugin" }))
+    await waitFor(() => {
+      expect(applyCalls).toEqual([
+        {
+          mutation: {
+            type: "setEnabled",
+            id: "acme.review-needed",
+            enabled: true,
+            reviewAcknowledged: true,
+            reviewFingerprint: "sha256:review-fp-999",
+          },
+        },
+      ])
+    })
+  })
+
+  it("blocks saving declarative Schema settings when a JSON textarea field contains invalid JSON (P2)", async () => {
+    const user = userEvent.setup()
+    const saveCalls: unknown[] = []
+    const jsonFieldPlugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        apiVersion: 2,
+        id: "acme.json-schema",
+        name: "JSON Schema Plugin",
+        version: "1.0.0",
+        settings: {
+          version: 1,
+          defaults: {
+            enabled: true,
+            filters: { include: ["*.ts"] },
+          },
+          schema: {
+            type: "object",
+            properties: {
+              enabled: { type: "boolean", title: "Enabled" },
+              filters: { type: "object", title: "Filters" },
+            },
+          },
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    }
+
+    const transport: Transport = {
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "host_plugins_list") return [jsonFieldPlugin]
+        if (command === "host_plugins_settings") {
+          const req = args?.request as {
+            type: string
+            value?: unknown
+          }
+          if (req.type === "read") {
+            return {
+              revision: 2,
+              value: { enabled: true, filters: { include: ["*.ts"] } },
+            }
+          }
+          if (req.type === "save") {
+            saveCalls.push(args)
+            return { revision: 3, value: req.value }
+          }
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+      isDesktop: () => false,
+    }
+    transportHarness.switchTransport(transport)
+
+    renderWithIntl(<HostPluginSettings />)
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Settings for JSON Schema Plugin",
+      })
+    )
+
+    const filtersInput = await screen.findByLabelText("Filters")
+    await user.clear(filtersInput)
+    fireEvent.change(filtersInput, { target: { value: "{invalid json" } })
+
+    // Clicking Save directly (even without blurring) MUST re-parse, block save,
+    // highlight invalid textarea, and surface invalidJson error.
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(saveCalls).toHaveLength(0)
+    expect(filtersInput).toHaveAttribute("aria-invalid", "true")
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      enMessages.HostPlugins.invalidJson
+    )
+  })
+
+  it("omits unset optional object/array schema fields instead of serializing null when saving (P2)", async () => {
+    const user = userEvent.setup()
+    const saveCalls: unknown[] = []
+    const optionalObjPlugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        apiVersion: 2,
+        id: "acme.optional-obj",
+        name: "Optional Object Plugin",
+        version: "1.0.0",
+        settings: {
+          version: 1,
+          defaults: { showEmptySuites: false },
+          schema: {
+            type: "object",
+            properties: {
+              showEmptySuites: { type: "boolean", title: "Show Empty Suites" },
+              extraFilters: { type: "object", title: "Extra Filters" },
+            },
+            required: ["showEmptySuites"],
+            additionalProperties: false,
+          },
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    }
+
+    const transport: Transport = {
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "host_plugins_list") return [optionalObjPlugin]
+        if (command === "host_plugins_settings") {
+          const req = args?.request as {
+            type: string
+            value?: unknown
+          }
+          if (req.type === "read") {
+            return { revision: 1, value: { showEmptySuites: false } }
+          }
+          if (req.type === "save") {
+            saveCalls.push(args)
+            return { revision: 2, value: req.value }
+          }
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+      isDesktop: () => false,
+    }
+    transportHarness.switchTransport(transport)
+
+    renderWithIntl(<HostPluginSettings />)
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Settings for Optional Object Plugin",
+      })
+    )
+
+    const filtersInput = await screen.findByLabelText("Extra Filters")
+    expect(filtersInput).toHaveValue("")
+
+    const toggle = screen.getByRole("switch", { name: "Show Empty Suites" })
+    await user.click(toggle)
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => {
+      expect(saveCalls).toEqual([
+        {
+          pluginId: "acme.optional-obj",
+          request: {
+            type: "save",
+            revision: 1,
+            value: { showEmptySuites: true },
+          },
+        },
+      ])
+    })
+  })
+
+  it("opens built-in declarative Schema settings dialog for enabled plugins without settingsPanel (QA P2)", async () => {
+    const user = userEvent.setup()
+    const saveCalls: unknown[] = []
+    const schemaOnlyPlugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        apiVersion: 2,
+        id: "codeg.tool-output-card",
+        name: "Tool Output Card",
+        version: "1.0.0",
+        settings: {
+          version: 1,
+          defaults: { showEmptySuites: false },
+          schema: {
+            type: "object",
+            properties: {
+              showEmptySuites: { type: "boolean" },
+            },
+            required: ["showEmptySuites"],
+            additionalProperties: false,
+          },
+        },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+        },
+      },
+    }
+
+    const transport: Transport = {
+      call: vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "host_plugins_list") return [schemaOnlyPlugin]
+        if (command === "host_plugins_settings") {
+          const req = args?.request as {
+            type: string
+            revision?: number
+            value?: unknown
+          }
+          if (req.type === "read") {
+            return { revision: 3, value: { showEmptySuites: false } }
+          }
+          if (req.type === "save") {
+            saveCalls.push(args)
+            return { revision: 4, value: req.value }
+          }
+        }
+        return null
+      }) as Transport["call"],
+      subscribe: vi.fn(async () => () => {}) as Transport["subscribe"],
+      isDesktop: () => false,
+    }
+    transportHarness.switchTransport(transport)
+
+    renderWithIntl(<HostPluginSettings />)
+    const settingsBtn = await screen.findByRole("button", {
+      name: "Settings for Tool Output Card",
+    })
+    await user.click(settingsBtn)
+
+    const toggle = await screen.findByRole("switch", {
+      name: "showEmptySuites",
+    })
+    expect(toggle).toHaveAttribute("aria-checked", "false")
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => {
+      expect(saveCalls).toEqual([
+        {
+          pluginId: "codeg.tool-output-card",
+          request: {
+            type: "save",
+            revision: 3,
+            value: { showEmptySuites: true },
+          },
+        },
+      ])
+    })
+    expect(await screen.findByText("Settings saved.")).toBeInTheDocument()
   })
 
   it("renders PluginContractsSummary with provides, requires (including P1-5 providerPluginId), and publishes in InstallReview and installed list, and shows cascade disable notice", async () => {

@@ -13,6 +13,7 @@ import {
 } from "./types"
 
 const CATALOG_RESOURCE_KEY = "catalog"
+export const MAX_IDLE_STORE_ENTRIES = 64
 
 export interface ResourceSnapshot<T> {
   data?: T
@@ -42,6 +43,7 @@ interface ResourceEntry<T = unknown, E = unknown> {
     current: T | undefined,
     payload: E
   ) => ResourceEventResolution<T>
+  mergeLoaded?: (current: T | undefined, loaded: T) => T
   secondaryEvents?: readonly string[]
   snapshot: ResourceSnapshot<T>
   listeners: Set<() => void>
@@ -51,6 +53,7 @@ interface ResourceEntry<T = unknown, E = unknown> {
   hasAttempted: boolean
   requestSeq: number
   version: number
+  lastUsedAt: number
   eventHandler: ((payload: unknown) => void) | null
   reconnectHandler: (() => void) | null
 }
@@ -65,6 +68,13 @@ interface SettingsTracking {
 interface TransportStore {
   transport: Transport
   generation: number
+  accessSeq: number
+  catalogInvalidationEpoch: number
+  catalogSyncPending: boolean
+  catalogNeedsRevalidation: boolean
+  catalogInvalidatedListeners: Set<(epoch: number) => void>
+  catalogInvalidatedDetach: (() => void) | null
+  catalogChangeListeners: Set<(catalog: InstalledPlugin[] | undefined) => void>
   resources: Map<string, ResourceEntry>
   eventChannels: Map<string, EventChannel>
   reconnectHandlers: Set<() => void>
@@ -81,6 +91,13 @@ function createTransportStore(
   return {
     transport,
     generation,
+    accessSeq: 0,
+    catalogInvalidationEpoch: 0,
+    catalogSyncPending: false,
+    catalogNeedsRevalidation: false,
+    catalogInvalidatedListeners: new Set(),
+    catalogInvalidatedDetach: null,
+    catalogChangeListeners: new Set(),
     resources: new Map(),
     eventChannels: new Map(),
     reconnectHandlers: new Set(),
@@ -94,7 +111,71 @@ function createTransportStore(
   }
 }
 
+function notifyCatalogInvalidated(store: TransportStore): void {
+  store.catalogInvalidationEpoch += 1
+  store.catalogSyncPending = true
+  const epoch = store.catalogInvalidationEpoch
+  for (const listener of [...store.catalogInvalidatedListeners]) {
+    try {
+      listener(epoch)
+    } catch {
+      // Keep notifying other listeners.
+    }
+  }
+}
+
+function notifyCatalogChange(
+  store: TransportStore,
+  catalog: InstalledPlugin[] | undefined
+): void {
+  for (const listener of [...store.catalogChangeListeners]) {
+    try {
+      listener(catalog)
+    } catch {
+      // Keep notifying other listeners.
+    }
+  }
+}
+
+function touchEntry(store: TransportStore, entry: ResourceEntry): void {
+  store.accessSeq += 1
+  entry.lastUsedAt = store.accessSeq
+}
+
+/**
+ * P2 bounded idle-cache eviction: keep at most `MAX_IDLE_STORE_ENTRIES`
+ * unsubscribed (`listeners.size === 0 && inFlight === null`) entries per
+ * transport, evicting the least-recently-used idle entries first.
+ */
+function evictIdleResourceEntries(
+  store: TransportStore,
+  excludeKey?: string
+): void {
+  const idle: ResourceEntry[] = []
+  for (const entry of store.resources.values()) {
+    if (
+      entry.key !== excludeKey &&
+      entry.listeners.size === 0 &&
+      entry.inFlight === null
+    ) {
+      idle.push(entry)
+    }
+  }
+  const excess = idle.length - MAX_IDLE_STORE_ENTRIES
+  if (excess <= 0) return
+  idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+  for (let i = 0; i < excess; i += 1) {
+    store.resources.delete(idle[i]!.key)
+  }
+}
+
 function teardownTransportStore(store: TransportStore) {
+  store.catalogInvalidatedDetach?.()
+  store.catalogInvalidatedDetach = null
+  store.catalogInvalidatedListeners.clear()
+  store.catalogChangeListeners.clear()
+  store.catalogSyncPending = false
+  store.catalogNeedsRevalidation = false
   store.settings.detachEvent?.()
   store.settings.detachEvent = null
   store.settings.listeners.clear()
@@ -166,6 +247,8 @@ function triggerFetch<T, E>(
   }
   const requestVersion = entry.version
   const seq = ++entry.requestSeq
+  const invalidationEpochAtStart =
+    entry.key === CATALOG_RESOURCE_KEY ? store.catalogInvalidationEpoch : 0
   const promise = Promise.resolve()
     .then(() => entry.load(store.transport))
     .then(
@@ -174,8 +257,27 @@ function triggerFetch<T, E>(
           transportStores.get(store.transport) === store &&
           entry.requestSeq === seq
         ) {
-          entry.snapshot = { data, version: requestVersion }
+          const nextData = entry.mergeLoaded
+            ? entry.mergeLoaded(entry.snapshot.data, data)
+            : data
+          if (
+            entry.key === CATALOG_RESOURCE_KEY &&
+            store.catalogInvalidationEpoch === invalidationEpochAtStart &&
+            !entry.pendingRefresh
+          ) {
+            store.catalogSyncPending = false
+            store.catalogNeedsRevalidation = false
+          }
+          entry.snapshot = { data: nextData, version: requestVersion }
           notifyEntry(entry)
+          if (entry.key === CATALOG_RESOURCE_KEY) {
+            notifyCatalogChange(
+              store,
+              Array.isArray(nextData)
+                ? (nextData as InstalledPlugin[])
+                : undefined
+            )
+          }
         }
       },
       (error: unknown) => {
@@ -201,6 +303,12 @@ function triggerFetch<T, E>(
         entry.pendingRefresh = false
         entry.pendingVersionBump = false
         triggerFetch(store, entry, shouldBump)
+      } else if (
+        entry.listeners.size === 0 &&
+        transportStores.get(store.transport) === store
+      ) {
+        touchEntry(store, entry as ResourceEntry)
+        evictIdleResourceEntries(store)
       }
     })
   entry.inFlight = promise
@@ -226,6 +334,12 @@ function attachEventHandler(
     void Promise.resolve()
       .then(() =>
         store.transport.subscribe<unknown>(event, (payload) => {
+          if (
+            event === CATALOG_CHANGED &&
+            transportStores.get(store.transport) === store
+          ) {
+            notifyCatalogInvalidated(store)
+          }
           for (const listener of [...currentChannel.handlers]) {
             listener(payload)
           }
@@ -293,22 +407,27 @@ function getOrCreateResourceEntry<T, E>(
     current: T | undefined,
     payload: E
   ) => ResourceEventResolution<T>,
-  secondaryEvents?: readonly string[]
+  secondaryEvents?: readonly string[],
+  mergeLoaded?: (current: T | undefined, loaded: T) => T
 ): ResourceEntry<T, E> {
   const existing = store.resources.get(key) as ResourceEntry<T, E> | undefined
   if (existing) {
     existing.load = load
     existing.matches = matches
     existing.applyEvent = applyEvent
+    existing.mergeLoaded = mergeLoaded
     existing.secondaryEvents = secondaryEvents
+    touchEntry(store, existing as ResourceEntry)
     return existing
   }
+  store.accessSeq += 1
   const created: ResourceEntry<T, E> = {
     key,
     event,
     load,
     matches,
     applyEvent,
+    mergeLoaded,
     secondaryEvents,
     snapshot: EMPTY_SNAPSHOT as ResourceSnapshot<T>,
     listeners: new Set(),
@@ -318,10 +437,12 @@ function getOrCreateResourceEntry<T, E>(
     hasAttempted: false,
     requestSeq: 0,
     version: 0,
+    lastUsedAt: store.accessSeq,
     eventHandler: null,
     reconnectHandler: null,
   }
   store.resources.set(key, created as ResourceEntry)
+  evictIdleResourceEntries(store, key)
   return created
 }
 
@@ -332,6 +453,7 @@ function subscribeResource<T, E>(
 ): () => void {
   const wasEmpty = entry.listeners.size === 0
   entry.listeners.add(listener)
+  touchEntry(store, entry as ResourceEntry)
 
   let detachEvent: (() => void) | null = null
   let detachSecondaryEvents: (() => void)[] = []
@@ -419,8 +541,143 @@ function subscribeResource<T, E>(
       entry.reconnectHandler = null
       entry.hasAttempted = false
       entry.pendingRefresh = false
+      if (
+        entry.key === CATALOG_RESOURCE_KEY &&
+        typeof store.transport.call === "function"
+      ) {
+        // P1-2: Detaching the last CATALOG_CHANGED listener can miss
+        // cross-process revocations or reinstalls; invalidate any pre-detach
+        // in-flight `host_plugins_list` so it can never clear revalidation or
+        // write stale catalog data after disconnect.
+        entry.requestSeq += 1
+        entry.inFlight = null
+        store.catalogInvalidationEpoch += 1
+        store.catalogNeedsRevalidation = true
+        store.catalogSyncPending = true
+      }
+      touchEntry(store, entry as ResourceEntry)
+      evictIdleResourceEntries(store)
     }
   }
+}
+
+/**
+ * Synchronously inspect the shared catalog snapshot for `transport` to check
+ * whether `pluginId` is still enabled (P1-2 live revocation guard).
+ *
+ * Returns `true` when loaded & enabled, `false` when loaded & disabled/removed,
+ * or `null` when no catalog array snapshot is available yet for this transport.
+ */
+export function getHostPluginIdentityInStore(
+  transport: Transport | null | undefined,
+  pluginId: string,
+  generation?: number
+): string | false | null {
+  if (!transport) return false
+  const store = transportStores.get(transport)
+  if (!store) return null
+  if (generation !== undefined && store.generation !== generation) {
+    return false
+  }
+  const entry = store.resources.get(CATALOG_RESOURCE_KEY)
+  if (!entry || !Array.isArray(entry.snapshot.data)) return null
+  const catalog = entry.snapshot.data as InstalledPlugin[]
+  const match = catalog.find(
+    (plugin) => plugin.manifest.id === pluginId && plugin.enabled
+  )
+  if (!match) return false
+  if (
+    typeof match.activationGeneration === "number" &&
+    Number.isSafeInteger(match.activationGeneration)
+  ) {
+    return `gen:${match.activationGeneration}`
+  }
+  return `${match.manifest.version}|${match.reviewFingerprint ?? ""}|${match.installedAt ?? ""}`
+}
+
+export function isHostPluginEnabledInStore(
+  transport: Transport | null | undefined,
+  pluginId: string,
+  generation?: number
+): boolean | null {
+  const identity = getHostPluginIdentityInStore(transport, pluginId, generation)
+  if (identity === null) return null
+  return identity !== false
+}
+
+export function getCatalogInvalidationEpoch(
+  transport: Transport | null | undefined,
+  generation?: number
+): number {
+  if (!transport) return 0
+  const store = transportStores.get(transport)
+  if (!store) return 0
+  if (generation !== undefined && store.generation !== generation) return 0
+  return store.catalogInvalidationEpoch
+}
+
+export function isCatalogSyncPending(
+  transport: Transport | null | undefined,
+  generation?: number
+): boolean {
+  if (!transport) return false
+  const store = transportStores.get(transport)
+  if (!store) return false
+  if (generation !== undefined && store.generation !== generation) return false
+  return store.catalogSyncPending || store.catalogNeedsRevalidation
+}
+
+export function isCatalogRevalidating(
+  transport: Transport | null | undefined,
+  generation?: number
+): boolean {
+  if (!transport) return false
+  const store = transportStores.get(transport)
+  if (!store) return false
+  if (generation !== undefined && store.generation !== generation) return false
+  return store.catalogNeedsRevalidation
+}
+
+const noopCatalogHandler = () => {}
+
+export function subscribeCatalogInvalidated(
+  transport: Transport,
+  generation: number,
+  listener: (epoch: number) => void
+): () => void {
+  const store = getOrCreateTransportStore(transport, generation)
+  const wasEmpty = store.catalogInvalidatedListeners.size === 0
+  store.catalogInvalidatedListeners.add(listener)
+  if (wasEmpty) {
+    store.catalogInvalidatedDetach = attachEventHandler(
+      store,
+      CATALOG_CHANGED,
+      noopCatalogHandler
+    )
+  }
+  return () => {
+    store.catalogInvalidatedListeners.delete(listener)
+    if (store.catalogInvalidatedListeners.size === 0) {
+      store.catalogInvalidatedDetach?.()
+      store.catalogInvalidatedDetach = null
+    }
+  }
+}
+
+export function subscribeHostCatalogChange(
+  transport: Transport,
+  generation: number,
+  listener: (catalog: InstalledPlugin[] | undefined) => void
+): () => void {
+  const store = getOrCreateTransportStore(transport, generation)
+  store.catalogChangeListeners.add(listener)
+  return () => {
+    store.catalogChangeListeners.delete(listener)
+  }
+}
+
+export function __getResourceCacheSizeForTests(transport: Transport): number {
+  return transportStores.get(transport)?.resources.size ?? 0
 }
 
 function loadCatalog(transport: Transport): Promise<InstalledPlugin[]> {
@@ -447,7 +704,8 @@ export function useTransportResource<T, E>(
     current: T | undefined,
     payload: E
   ) => ResourceEventResolution<T>,
-  secondaryEvents?: readonly string[]
+  secondaryEvents?: readonly string[],
+  mergeLoaded?: (current: T | undefined, loaded: T) => T
 ) {
   const activeStore =
     enabled && transport
@@ -461,7 +719,8 @@ export function useTransportResource<T, E>(
         load,
         matches,
         applyEvent,
-        secondaryEvents
+        secondaryEvents,
+        mergeLoaded
       )
     : null
 
@@ -533,7 +792,10 @@ export function setHostPluginsCacheData(
   entry.hasAttempted = true
   entry.pendingRefresh = false
   entry.pendingVersionBump = false
+  store.catalogSyncPending = false
+  store.catalogNeedsRevalidation = false
   notifyEntry(entry)
+  notifyCatalogChange(store, data)
 }
 
 export function invalidateHostPluginsCache(
@@ -543,6 +805,7 @@ export function invalidateHostPluginsCache(
   const store = transportStores.get(transport)
   if (!store) return
   if (generation !== undefined && store.generation !== generation) return
+  notifyCatalogInvalidated(store)
   for (const [key, entry] of store.resources.entries()) {
     if (
       key !== CATALOG_RESOURCE_KEY &&
@@ -751,6 +1014,7 @@ export function usePluginPanelText(
       const value = await host.call<unknown>("host_plugins_call", {
         pluginId,
         method,
+        folderId,
         input: { folderId },
       })
       if (typeof value !== "string") {
@@ -770,7 +1034,11 @@ export function usePluginPanelText(
   )
 }
 
-export function usePluginClientHtml(pluginId: string, enabled = true) {
+export function usePluginClientHtml(
+  pluginId: string,
+  enabled = true,
+  activationKey?: string | number | null
+) {
   const hostSnapshot = useHostSnapshot(enabled)
   const transport = enabled ? hostSnapshot.transport : null
   const load = useCallback(
@@ -778,11 +1046,20 @@ export function usePluginClientHtml(pluginId: string, enabled = true) {
       host.call<string>("host_plugins_client_html", { pluginId }),
     [pluginId]
   )
+  const resolvedKey =
+    typeof activationKey === "number" && Number.isSafeInteger(activationKey)
+      ? `gen:${activationKey}`
+      : typeof activationKey === "string" && activationKey.length > 0
+        ? activationKey
+        : undefined
+  const key = resolvedKey
+    ? `client-html:${pluginId}:${resolvedKey}`
+    : `client-html:${pluginId}`
   return useTransportResource<string, unknown>(
     transport,
     hostSnapshot.generation,
     enabled,
-    `client-html:${pluginId}`,
+    key,
     CATALOG_CHANGED,
     load
   )

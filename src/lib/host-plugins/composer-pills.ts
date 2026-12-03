@@ -3,7 +3,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { Transport } from "@/lib/transport"
 import { resolvePluginText } from "./localization"
-import { resolvePluginScreensForPlugin } from "./selectors"
+import {
+  getPluginServerMethodNames,
+  resolvePluginScreensForPlugin,
+} from "./selectors"
 import { useHostPlugins } from "./store"
 import {
   isCurrentReadyHostTransport,
@@ -205,11 +208,8 @@ function buildPluginTargetIndex(plugin: InstalledPlugin, locale?: string) {
       : []
   )
   const declaredMethods = new Set(
-    plugin.manifest.server?.entry?.trim() &&
-      Array.isArray(plugin.manifest.server.methods)
-      ? plugin.manifest.server.methods
-          .map((method) => (typeof method === "string" ? method.trim() : ""))
-          .filter(Boolean)
+    plugin.manifest.server?.entry?.trim()
+      ? getPluginServerMethodNames(plugin.manifest)
       : []
   )
   return {
@@ -466,11 +466,7 @@ export function selectPluginInputActivities(
     if (!plugin.enabled) continue
     const server = plugin.manifest.server
     if (!server?.entry?.trim() || !Array.isArray(server.methods)) continue
-    const declaredMethods = new Set(
-      server.methods
-        .map((method) => (typeof method === "string" ? method.trim() : ""))
-        .filter(Boolean)
-    )
+    const declaredMethods = new Set(getPluginServerMethodNames(plugin.manifest))
     if (declaredMethods.size === 0) continue
     const activities = plugin.manifest.contributes?.inputActivities
     if (!activities?.length) continue

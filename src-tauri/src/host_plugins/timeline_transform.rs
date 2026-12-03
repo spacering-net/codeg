@@ -306,6 +306,7 @@ impl HostPlugins {
     pub(crate) async fn timeline_transform(
         self: &Arc<Self>,
         request: TransformRequest,
+        folder_id: Option<i32>,
         emitter: &EventEmitter,
     ) -> Result<TransformResult, AppCommandError> {
         let TransformRequest {
@@ -358,7 +359,8 @@ impl HostPlugins {
             "locale": locale.as_deref().unwrap_or("en"),
             "item": item,
         });
-        let mut spec = RuntimeCallSpec::new(ExecutionLane::Rpc, conversation_id);
+        let mut spec =
+            RuntimeCallSpec::new(ExecutionLane::Rpc, conversation_id).with_folder(folder_id);
         spec.budget = ByteBudget {
             input: MAX_INPUT_BYTES,
             output: MAX_OUTPUT_BYTES,

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -100,7 +101,7 @@ fn uv_archive_url() -> Option<String> {
 /// system `uv` is available, so Python ACP agents work with zero prerequisites.
 /// Idempotent: returns the cached `uvx` path immediately if already present.
 pub async fn ensure_uv_tool(on_progress: impl Fn(&str)) -> Result<PathBuf, AcpError> {
-    if let Some(uvx) = find_cached_uv_tool("uvx") {
+    if let Some(uvx) = find_cached_uv_tool("uvx").filter(|_| find_cached_uv_tool("uv").is_some()) {
         on_progress("uv already cached, skipping download");
         return Ok(uvx);
     }
@@ -113,69 +114,39 @@ pub async fn ensure_uv_tool(on_progress: impl Fn(&str)) -> Result<PathBuf, AcpEr
     })?;
 
     let dir = uv_tool_dir()?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to create uv cache dir: {e}")))?;
-    let tmp_dir = dir.join(".tmp");
-    if tmp_dir.exists() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-    }
-    std::fs::create_dir_all(&tmp_dir)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to create tmp dir: {e}")))?;
-
+    let install = StagedInstall::new(&cache_dir()?, dir)?;
     let (uv_name, uvx_name) = if cfg!(windows) {
         ("uv.exe", "uvx.exe")
     } else {
         ("uv", "uvx")
     };
-
-    let result: Result<PathBuf, AcpError> = async {
-        let archive_path = tmp_dir.join("archive");
-        on_progress(&format!("Downloading uv {UV_TOOL_VERSION}..."));
-        download_file_with_progress(&url, &archive_path, &on_progress).await?;
-
-        let extract_dir = tmp_dir.join("extracted");
-        std::fs::create_dir_all(&extract_dir)
-            .map_err(|e| AcpError::DownloadFailed(format!("failed to create extract dir: {e}")))?;
-
-        on_progress("Extracting uv...");
-        if url.ends_with(".tar.gz") {
-            extract_tar_gz(&archive_path, &extract_dir)?;
-        } else if url.ends_with(".zip") {
-            extract_zip(&archive_path, &extract_dir)?;
-        } else {
-            return Err(AcpError::DownloadFailed(format!(
-                "unsupported uv archive format: {url}"
-            )));
-        }
-
-        // The uv archive ships both `uv` and `uvx`; cache both so the resolver
-        // and any direct `uv` invocation find them.
-        let mut uvx_path: Option<PathBuf> = None;
-        for name in [uv_name, uvx_name] {
-            let extracted = find_binary_recursive(&extract_dir, name).ok_or_else(|| {
-                AcpError::DownloadFailed(format!("'{name}' not found in uv archive"))
-            })?;
-            let final_path = dir.join(name);
-            std::fs::copy(&extracted, &final_path)
-                .map_err(|e| AcpError::DownloadFailed(format!("failed to copy {name}: {e}")))?;
-            set_executable_permissions(&final_path)?;
-            if name == uvx_name {
-                uvx_path = Some(final_path);
-            }
-        }
-        on_progress("uv installed successfully");
-        uvx_path.ok_or_else(|| AcpError::DownloadFailed("uvx missing after install".into()))
+    on_progress(&format!("Downloading uv {UV_TOOL_VERSION}..."));
+    let mut archive = download_archive(
+        &reqwest::Client::new(),
+        &url,
+        &install.staging.path().join("archive"),
+        &on_progress,
+    )
+    .await?;
+    verify_archive_sha256(&mut archive, None)?;
+    unpack_download(&url, archive, &install.extracted, uvx_name, &on_progress)?;
+    for name in [uv_name, uvx_name] {
+        let extracted = find_binary_recursive(&install.extracted, name)
+            .ok_or_else(|| AcpError::DownloadFailed(format!("'{name}' not found in uv archive")))?;
+        stage_executable(&extracted, &install.ready.join(name))?;
     }
-    .await;
-
-    // Only clean the temp extraction dir. Unlike per-agent binary caches,
-    // `uv_tool_dir` is shared across all Uvx agents, so removing it on failure
-    // could delete a `uv`/`uvx` that a concurrent install (or a live connect)
-    // just wrote. A half-written binary is harmless — the next attempt
-    // overwrites it, and `find_cached_uv_tool` only reports ready when `uvx` is
-    // actually present.
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    result
+    let (path, _) = tokio::task::spawn_blocking(move || {
+        install.publish(Path::new(uvx_name), |dir| {
+            Ok(
+                (dir.join(uv_name).is_file() && dir.join(uvx_name).is_file())
+                    .then(|| dir.join(uvx_name)),
+            )
+        })
+    })
+    .await
+    .map_err(install_error)??;
+    on_progress("uv installed successfully");
+    Ok(path)
 }
 
 /// Marker recording that a `Uvx` agent's package has been pre-fetched into
@@ -653,22 +624,27 @@ fn installed_binary_path_in(
         .join(normalized)
         .join(registry::current_platform());
 
-    let plugin = crate::models::agent::is_plugin_provider_id(agent_id);
-    if let Some(entry) = dir_entry_for_agent_id(agent_id) {
-        return complete_dir_tree_install(&platform_dir, entry)
-            .filter(|path| !plugin || path_within(&platform_dir, path));
-    }
+    installed_in_platform(
+        &platform_dir,
+        dir_entry_for_agent_id(agent_id),
+        &executable_file_name(cmd_name),
+        crate::models::agent::is_plugin_provider_id(agent_id),
+    )
+}
 
-    let path = platform_dir.join(executable_file_name(cmd_name));
-
-    if !path.exists() || (plugin && !path_within(&platform_dir, &path)) {
-        return None;
+fn installed_in_platform(
+    platform_dir: &Path,
+    entry: Option<registry::BinaryDirEntry>,
+    bin_name: &str,
+    plugin: bool,
+) -> Option<PathBuf> {
+    if let Some(entry) = entry {
+        return complete_dir_tree_install(platform_dir, entry)
+            .filter(|path| !plugin || path_within(platform_dir, path));
     }
-    if is_binary_file_compatible(path.as_path()) {
-        return Some(path);
-    }
-    let _ = std::fs::remove_file(path);
-    None
+    let path = platform_dir.join(bin_name);
+    ((!plugin || path_within(platform_dir, &path)) && is_binary_file_compatible(&path))
+        .then_some(path)
 }
 
 fn installed_version_labels(agent_id: &str, cmd_name: &str) -> Result<Vec<String>, AcpError> {
@@ -912,14 +888,14 @@ pub(crate) fn tool_binary_path(tool_id: &str, version: &str, cmd_name: &str) -> 
 }
 
 /// Hex SHA-256 of a file, streamed so a large archive never lands in memory.
-fn file_sha256(path: &std::path::Path) -> Result<String, AcpError> {
+fn file_sha256(file: &mut File) -> Result<String, AcpError> {
     use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to open archive for hashing: {e}")))?;
+    file.seek(SeekFrom::Start(0)).map_err(install_error)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = std::io::Read::read(&mut file, &mut buf)
+        let n = file
+            .read(&mut buf)
             .map_err(|e| AcpError::DownloadFailed(format!("failed to read archive: {e}")))?;
         if n == 0 {
             break;
@@ -935,17 +911,111 @@ fn file_sha256(path: &std::path::Path) -> Result<String, AcpError> {
 
 /// Fail unless the downloaded archive matches `expected`. Comparison is
 /// case-insensitive hex; a blank expectation is treated as "not published".
-fn verify_archive_sha256(path: &std::path::Path, expected: Option<&str>) -> Result<(), AcpError> {
-    let Some(expected) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(());
-    };
-    let actual = file_sha256(path)?;
-    if actual.eq_ignore_ascii_case(expected) {
-        return Ok(());
+fn verify_archive_sha256(file: &mut File, expected: Option<&str>) -> Result<(), AcpError> {
+    if let Some(expected) = expected.map(str::trim).filter(|s| !s.is_empty()) {
+        let actual = file_sha256(file)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(AcpError::DownloadFailed(format!(
+                "archive checksum mismatch: expected sha256 {expected}, got {actual}"
+            )));
+        }
     }
-    Err(AcpError::DownloadFailed(format!(
-        "archive checksum mismatch: expected sha256 {expected}, got {actual}"
-    )))
+    // The decoder consumes this very handle, even if a path is changed after verification.
+    file.seek(SeekFrom::Start(0)).map_err(install_error)?;
+    Ok(())
+}
+
+fn install_error(error: impl std::fmt::Display) -> AcpError {
+    AcpError::DownloadFailed(error.to_string())
+}
+
+struct StagedInstall {
+    destination: PathBuf,
+    lock_path: PathBuf,
+    staging: tempfile::TempDir,
+    extracted: PathBuf,
+    ready: PathBuf,
+}
+
+impl StagedInstall {
+    fn new(root: &Path, destination: PathBuf) -> Result<Self, AcpError> {
+        use sha2::{Digest, Sha256};
+        let parent = destination
+            .parent()
+            .expect("binary cache destination has a parent");
+        fs::create_dir_all(parent).map_err(install_error)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".staging-")
+            .tempdir_in(parent)
+            .map_err(install_error)?;
+        let extracted = staging.path().join("extracted");
+        let ready = staging.path().join("ready");
+        fs::create_dir(&extracted).map_err(install_error)?;
+        fs::create_dir(&ready).map_err(install_error)?;
+        // The destination already includes provider recipe, version and platform. Keep the
+        // lock outside the removable version/agent directories so it has a stable inode.
+        let lock_root = root.join(".install-locks");
+        fs::create_dir_all(&lock_root).map_err(install_error)?;
+        let key = Sha256::digest(
+            destination
+                .strip_prefix(root)
+                .expect("cache destination is below root")
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
+        let lock_path = lock_root.join(format!("{key:x}.lock"));
+        Ok(Self {
+            destination,
+            lock_path,
+            staging,
+            extracted,
+            ready,
+        })
+    }
+
+    fn publish(
+        self,
+        entry: &Path,
+        cached: impl FnOnce(&Path) -> Result<Option<PathBuf>, AcpError>,
+    ) -> Result<(PathBuf, bool), AcpError> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&self.lock_path)
+            .map_err(install_error)?;
+        lock.lock().map_err(install_error)?;
+        if let Some(path) = cached(&self.destination)? {
+            return Ok((path, false));
+        }
+        let old = self.staging.path().join("incomplete");
+        let moved_old = match fs::rename(&self.destination, &old) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(install_error(error)),
+        };
+        if let Err(error) = fs::rename(&self.ready, &self.destination) {
+            if moved_old {
+                if let Err(restore) = fs::rename(&old, &self.destination) {
+                    let preserved = self.staging.keep();
+                    tracing::error!(%restore, ?preserved, "Could not restore incomplete ACP binary cache");
+                }
+            }
+            return Err(install_error(error));
+        }
+        Ok((self.destination.join(entry), true))
+    }
+}
+
+fn stage_executable(source: &Path, destination: &Path) -> Result<(), AcpError> {
+    fs::copy(source, destination).map_err(install_error)?;
+    if !is_binary_file_compatible(destination) {
+        return Err(install_error(
+            "downloaded binary format is invalid for current platform",
+        ));
+    }
+    set_executable_permissions(destination)
 }
 
 async fn ensure_binary_with_progress(
@@ -960,101 +1030,80 @@ async fn ensure_binary_with_progress(
         apply_cursor_acp_retry_compat(agent_id, version);
         return Ok(path);
     }
-
     let plugin = crate::models::agent::is_plugin_provider_id(agent_id);
-    let dir = binary_dir(agent_id, version)?;
-    // The same name `installed_binary_path_in` looks up, so what this install
-    // writes is what the cache check, connect and preflight then find.
+    let dir_entry = dir_entry_for_agent_id(agent_id);
+    let install = StagedInstall::new(&cache_dir()?, binary_dir(agent_id, version)?)?;
     let bin_name = executable_file_name(cmd_name);
-
-    // Download and extract
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to create cache dir: {e}")))?;
-
-    let tmp_dir = dir.join(".tmp");
-    if tmp_dir.exists() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-    }
-    std::fs::create_dir_all(&tmp_dir)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to create tmp dir: {e}")))?;
-
-    let result: Result<PathBuf, AcpError> = async {
-        let archive_path = tmp_dir.join("archive");
-        on_progress(&format!("Downloading {archive_url}"));
-        if plugin {
-            use crate::host_plugins::source::{is_provider_archive_url, provider_archive_client};
-            if !is_provider_archive_url(archive_url) || expected_sha256.is_none_or(|digest| {
+    let client = if plugin {
+        use crate::host_plugins::source::{is_provider_archive_url, provider_archive_client};
+        if !is_provider_archive_url(archive_url)
+            || expected_sha256.is_none_or(|digest| {
                 digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            }) {
-                return Err(AcpError::DownloadFailed("ACP provider archives require public HTTPS and SHA-256".into()));
-            }
-            let client = provider_archive_client()
-                .map_err(|error| AcpError::DownloadFailed(error.to_string()))?;
-            download_archive(client, archive_url, &archive_path, &on_progress).await?;
-        } else {
-            download_file_with_progress(archive_url, &archive_path, &on_progress).await?;
+            })
+        {
+            return Err(install_error(
+                "ACP provider archives require public HTTPS and SHA-256",
+            ));
         }
-
-        // Verify BEFORE extracting: a tampered archive must never have its
-        // contents written anywhere but the temp dir this closure cleans up.
-        if expected_sha256.is_some() {
-            on_progress("Verifying checksum...");
-        }
-        verify_archive_sha256(&archive_path, expected_sha256)?;
-
-        let extract_dir = tmp_dir.join("extracted");
-        std::fs::create_dir_all(&extract_dir)
-            .map_err(|e| AcpError::DownloadFailed(format!("failed to create extract dir: {e}")))?;
-
-        unpack_download(
-            archive_url,
-            &archive_path,
-            &extract_dir,
-            &bin_name,
+        provider_archive_client().map_err(install_error)?.clone()
+    } else {
+        reqwest::Client::new()
+    };
+    on_progress(&format!("Downloading {archive_url}"));
+    let mut archive = download_archive(
+        &client,
+        archive_url,
+        &install.staging.path().join("archive"),
+        &on_progress,
+    )
+    .await?;
+    if expected_sha256.is_some() {
+        on_progress("Verifying checksum...");
+    }
+    verify_archive_sha256(&mut archive, expected_sha256)?;
+    unpack_download(
+        archive_url,
+        archive,
+        &install.extracted,
+        &bin_name,
+        &on_progress,
+    )?;
+    let entry = if let Some(entry) = dir_entry {
+        install_extracted_tree(
+            &install.extracted,
+            &install.ready,
+            entry,
+            plugin,
             &on_progress,
         )?;
-
-        if plugin && registry::from_registry_id(agent_id).is_none() {
-            return Err(AcpError::DownloadFailed(
-                "ACP plugin provider was withdrawn during installation".into(),
-            ));
-        }
-        if let Some(entry) = dir_entry_for_agent_id(agent_id) {
-            return install_extracted_tree(&extract_dir, &dir, entry, plugin, &on_progress);
-        }
-
-        // Find the binary in extracted files and move to final location.
-        on_progress("Locating binary...");
-        let extracted_bin = find_binary_recursive(&extract_dir, &bin_name).ok_or_else(|| {
-            AcpError::DownloadFailed(format!("binary '{bin_name}' not found in archive"))
-        })?;
-
-        let final_path = dir.join(&bin_name);
-        std::fs::copy(&extracted_bin, &final_path)
-            .map_err(|e| AcpError::DownloadFailed(format!("failed to copy binary: {e}")))?;
-
-        if !is_binary_file_compatible(&final_path) {
-            let _ = std::fs::remove_file(&final_path);
-            return Err(AcpError::DownloadFailed(
-                "downloaded binary format is invalid for current platform".into(),
-            ));
-        }
-        set_executable_permissions(&final_path)?;
-        on_progress("Binary installed successfully");
-        Ok(final_path)
-    }
-    .await;
-
-    // Always clean up temp extraction artifacts.
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    if result.is_err() {
-        // Avoid leaving empty version/platform directories on failed downloads.
-        let _ = std::fs::remove_dir_all(&dir);
+        PathBuf::from(entry.for_current_platform())
     } else {
+        on_progress("Locating binary...");
+        let extracted = find_binary_recursive(&install.extracted, &bin_name)
+            .ok_or_else(|| install_error(format!("binary '{bin_name}' not found in archive")))?;
+        stage_executable(&extracted, &install.ready.join(&bin_name))?;
+        PathBuf::from(&bin_name)
+    };
+    let issuer = agent_id.to_owned();
+    let (path, fresh) = tokio::task::spawn_blocking(move || {
+        install.publish(&entry, |dir| {
+            if plugin && registry::from_registry_id(&issuer).is_none() {
+                return Err(install_error(
+                    "ACP plugin provider was withdrawn during installation",
+                ));
+            }
+            Ok(installed_in_platform(dir, dir_entry, &bin_name, plugin))
+        })
+    })
+    .await
+    .map_err(install_error)??;
+    if fresh {
         apply_cursor_acp_retry_compat_after_install(agent_id, version);
+    } else {
+        apply_cursor_acp_retry_compat(agent_id, version);
     }
-
-    result
+    on_progress("Binary installed successfully");
+    Ok(path)
 }
 
 /// Hook for a cache HIT: the install was already on disk, so the compat layer
@@ -1221,20 +1270,12 @@ pub(crate) fn download_progress_message(current_mb: u64, total_bytes: Option<u64
     }
 }
 
-async fn download_file_with_progress(
-    url: &str,
-    dest: &PathBuf,
-    on_progress: &impl Fn(&str),
-) -> Result<(), AcpError> {
-    download_archive(&reqwest::Client::new(), url, dest, on_progress).await
-}
-
 async fn download_archive(
     client: &reqwest::Client,
     url: &str,
-    dest: &PathBuf,
+    dest: &Path,
     on_progress: &impl Fn(&str),
-) -> Result<(), AcpError> {
+) -> Result<File, AcpError> {
     use futures_util::StreamExt;
 
     let response = client.get(url)
@@ -1253,10 +1294,13 @@ async fn download_archive(
     let mut downloaded: u64 = 0;
     let mut last_reported_mb: u64 = 0;
     let mut stream = response.bytes_stream();
-    let mut file = std::fs::File::create(dest)
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(dest)
         .map_err(|e| AcpError::DownloadFailed(format!("failed to create archive file: {e}")))?;
 
-    use std::io::Write;
     while let Some(chunk) = stream.next().await {
         let chunk =
             chunk.map_err(|e| AcpError::DownloadFailed(format!("failed to read chunk: {e}")))?;
@@ -1280,7 +1324,7 @@ async fn download_archive(
         on_progress(&format!("Download complete ({final_mb:.1} MB)"));
     }
 
-    Ok(())
+    Ok(file)
 }
 
 /// Unpack a verified download into `extract_dir`.
@@ -1295,8 +1339,8 @@ async fn download_archive(
 /// `.pkg`, `.deb`, `.rpm` and `.msi` installers, builds for another platform.
 fn unpack_download(
     archive_url: &str,
-    archive_path: &PathBuf,
-    extract_dir: &PathBuf,
+    mut archive: File,
+    extract_dir: &Path,
     bin_name: &str,
     on_progress: &impl Fn(&str),
 ) -> Result<(), AcpError> {
@@ -1309,21 +1353,21 @@ fn unpack_download(
         extract_tar_bz2
     } else if archive_path_suffix.ends_with(".zip") {
         extract_zip
-    } else if is_binary_file_compatible(archive_path) {
-        return std::fs::rename(archive_path, extract_dir.join(bin_name))
-            .map_err(|e| AcpError::DownloadFailed(format!("failed to stage binary: {e}")));
+    } else if compatible_header(&mut archive) {
+        archive.seek(SeekFrom::Start(0)).map_err(install_error)?;
+        let mut target = File::create_new(extract_dir.join(bin_name)).map_err(install_error)?;
+        io::copy(&mut archive, &mut target).map_err(install_error)?;
+        return Ok(());
     } else {
         return Err(AcpError::DownloadFailed(format!(
             "unsupported archive format: {archive_url}"
         )));
     };
     on_progress("Extracting archive...");
-    extract(archive_path, extract_dir)
+    extract(archive, extract_dir)
 }
 
-fn extract_tar_gz(archive: &PathBuf, dest: &PathBuf) -> Result<(), AcpError> {
-    let file = std::fs::File::open(archive)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to open archive: {e}")))?;
+fn extract_tar_gz(file: File, dest: &Path) -> Result<(), AcpError> {
     let gz = flate2::read::GzDecoder::new(file);
     let mut tar = tar::Archive::new(gz);
     tar.unpack(dest)
@@ -1331,9 +1375,7 @@ fn extract_tar_gz(archive: &PathBuf, dest: &PathBuf) -> Result<(), AcpError> {
     Ok(())
 }
 
-fn extract_tar_bz2(archive: &PathBuf, dest: &PathBuf) -> Result<(), AcpError> {
-    let file = std::fs::File::open(archive)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to open archive: {e}")))?;
+fn extract_tar_bz2(file: File, dest: &Path) -> Result<(), AcpError> {
     let bz = bzip2::read::BzDecoder::new(file);
     let mut tar = tar::Archive::new(bz);
     tar.unpack(dest)
@@ -1341,9 +1383,7 @@ fn extract_tar_bz2(archive: &PathBuf, dest: &PathBuf) -> Result<(), AcpError> {
     Ok(())
 }
 
-fn extract_zip(archive: &PathBuf, dest: &PathBuf) -> Result<(), AcpError> {
-    let file = std::fs::File::open(archive)
-        .map_err(|e| AcpError::DownloadFailed(format!("failed to open archive: {e}")))?;
+fn extract_zip(file: File, dest: &Path) -> Result<(), AcpError> {
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| AcpError::DownloadFailed(format!("failed to read zip: {e}")))?;
     zip.extract(dest)
@@ -1369,10 +1409,10 @@ fn set_executable_permissions(path: &Path) -> Result<(), AcpError> {
 }
 
 pub(crate) fn is_binary_file_compatible(path: &Path) -> bool {
-    let mut file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return false,
-    };
+    File::open(path).is_ok_and(|mut file| compatible_header(&mut file))
+}
+
+fn compatible_header(file: &mut File) -> bool {
     let mut header = [0_u8; 4];
     if file.read_exact(&mut header).is_err() {
         return false;
@@ -1880,16 +1920,76 @@ mod tests {
         // sha256("hello")
         let good = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
-        assert_eq!(file_sha256(&archive).unwrap(), good);
-        verify_archive_sha256(&archive, Some(good)).expect("matching digest passes");
+        let mut archive = File::open(&archive).unwrap();
+        assert_eq!(file_sha256(&mut archive).unwrap(), good);
+        verify_archive_sha256(&mut archive, Some(good)).expect("matching digest passes");
         // Registries publish lowercase hex, but accept either case.
-        verify_archive_sha256(&archive, Some(&good.to_uppercase())).expect("case-insensitive");
+        verify_archive_sha256(&mut archive, Some(&good.to_uppercase())).expect("case-insensitive");
         // No published digest → nothing to enforce (built-in agents).
-        verify_archive_sha256(&archive, None).expect("absent digest is not an error");
-        verify_archive_sha256(&archive, Some("   ")).expect("blank digest is not an error");
+        verify_archive_sha256(&mut archive, None).expect("absent digest is not an error");
+        verify_archive_sha256(&mut archive, Some("   ")).expect("blank digest is not an error");
 
-        let err = verify_archive_sha256(&archive, Some("deadbeef")).unwrap_err();
+        let err = verify_archive_sha256(&mut archive, Some("deadbeef")).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
+    }
+
+    #[test]
+    fn verified_download_survives_a_concurrent_invalid_install() {
+        fn archive(install: &StagedInstall, body: &[u8]) -> File {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(install.staging.path().join("archive"))
+                .unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("adapter", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body).unwrap();
+            zip.finish().unwrap()
+        }
+
+        let cache = tempfile::tempdir().unwrap();
+        let dest = cache.path().join("fixture-provider/1.0.0/fixture-platform");
+        let good = StagedInstall::new(cache.path(), dest.clone()).unwrap();
+        let bad = StagedInstall::new(cache.path(), dest.clone()).unwrap();
+        assert_ne!(good.staging.path(), bad.staging.path());
+        assert_eq!(good.lock_path, bad.lock_path);
+        let mut verified = archive(&good, b"reviewed sample");
+        let mut invalid = archive(&bad, b"different sample");
+        let digest = file_sha256(&mut verified).unwrap();
+        let (checked, wait_for_check) = std::sync::mpsc::channel();
+        let (resume, wait_for_resume) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let expected = &digest;
+            let good_install = scope.spawn(move || {
+                verify_archive_sha256(&mut verified, Some(expected)).unwrap();
+                checked.send(()).unwrap();
+                wait_for_resume
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                unpack_download(
+                    "https://example.com/fixture.zip",
+                    verified,
+                    &good.ready,
+                    "adapter",
+                    &|_| {},
+                )
+                .unwrap();
+                good.publish(Path::new("adapter"), |_| Ok(None)).unwrap();
+            });
+            wait_for_check
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let error = verify_archive_sha256(&mut invalid, Some(&digest)).unwrap_err();
+            assert!(error.to_string().contains("checksum mismatch"));
+            assert!(!dest.exists());
+            resume.send(()).unwrap();
+            good_install.join().unwrap();
+        });
+        drop(invalid);
+        drop(bad);
+        assert_eq!(fs::read(dest.join("adapter")).unwrap(), b"reviewed sample");
     }
 
     /// The `cmd` of every single-file `windows-x86_64` entry the public ACP
@@ -2010,7 +2110,14 @@ mod tests {
             ),
         ] {
             std::fs::write(&download, host_executable_header()).unwrap();
-            unpack_download(url, &download, &extract_dir, bin_name, &|_| {}).unwrap();
+            unpack_download(
+                url,
+                File::open(&download).unwrap(),
+                &extract_dir,
+                bin_name,
+                &|_| {},
+            )
+            .unwrap();
             assert_eq!(
                 find_binary_recursive(&extract_dir, bin_name),
                 Some(extract_dir.join(bin_name)),
@@ -2022,7 +2129,7 @@ mod tests {
         std::fs::write(&download, b"\xFD7zXZ\0 not an executable").unwrap();
         let err = unpack_download(
             "https://example.com/agent.tar.xz",
-            &download,
+            File::open(&download).unwrap(),
             &extract_dir,
             "agent",
             &|_| {},
@@ -2037,7 +2144,7 @@ mod tests {
         std::fs::write(&download, host_executable_header()).unwrap();
         let err = unpack_download(
             "https://example.com/agent.zip",
-            &download,
+            File::open(&download).unwrap(),
             &extract_dir,
             "agent",
             &|_| {},

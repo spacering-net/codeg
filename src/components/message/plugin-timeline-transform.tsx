@@ -40,10 +40,16 @@ function useFallbackLocale(): string {
   return "en"
 }
 
-const useOptionalLocale =
-  typeof (nextIntl as { useLocale?: () => string }).useLocale === "function"
-    ? (nextIntl as { useLocale: () => string }).useLocale
-    : useFallbackLocale
+const useOptionalLocale: () => string = (() => {
+  try {
+    const candidate = (nextIntl as { useLocale?: unknown }).useLocale
+    return typeof candidate === "function"
+      ? (candidate as () => string)
+      : useFallbackLocale
+  } catch {
+    return useFallbackLocale
+  }
+})()
 
 export interface PluginTimelineTransformContextValue {
   conversationId: number | null

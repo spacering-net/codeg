@@ -137,11 +137,13 @@ export {
   type PluginScreen,
   type PluginScreenContribution,
   type PluginServerDeclaration,
+  type PluginServerMethodSpec,
   type PluginServiceContract,
   type PluginServiceDependency,
   type PluginServicesManifest,
   type PluginSettingsChangedEvent,
   type PluginSettingsDeclaration,
+  type PluginSettingsMigration,
   type PluginSettingsPanelContribution,
   type PluginSettingsRequest,
   type PluginSettingsSnapshot,
@@ -205,6 +207,7 @@ export {
   type ResolvedWorkspaceRowBadge,
   type SessionActionContribution,
   type TimelineReplacement,
+  type TimelineSnapshot,
   type TimelineSourceItem,
   type TimelineSourceType,
   type TimelineTransformPhase,
@@ -248,8 +251,17 @@ export {
 } from "./transport-scope"
 
 export {
+  MAX_IDLE_STORE_ENTRIES,
+  __getResourceCacheSizeForTests,
+  getCatalogInvalidationEpoch,
+  getHostPluginIdentityInStore,
   invalidateHostPluginsCache,
+  isCatalogRevalidating,
+  isCatalogSyncPending,
+  isHostPluginEnabledInStore,
   setHostPluginsCacheData,
+  subscribeCatalogInvalidated,
+  subscribeHostCatalogChange,
   subscribePluginSettingsChanged,
   useHostPlugins,
   usePluginActivity,
@@ -268,6 +280,7 @@ export {
   fetchHostPluginIndex,
   isStaleHostError,
   previewHostPluginInstall,
+  previewHostPluginManifest,
   queryHostPluginUsage,
   readHostPluginSettings,
   saveHostPluginSettings,
@@ -279,8 +292,10 @@ export {
 
 export {
   extractAcpProviderCapabilities,
+  extractPluginServerMethodName,
   getEnabledHostPlugins,
   getPluginCommands,
+  getPluginServerMethodNames,
   getWorkspacePluginPanels,
   hasExtendedCapabilities,
   hostPluginSessionScopeKey,
@@ -388,6 +403,9 @@ export { executePluginUiAction, type PluginUiActionHandlers } from "./actions"
 
 export {
   applyPluginTimelineChangeEvent,
+  createTimelineSeqState,
+  mergeTimelineListSnapshot,
+  normalizeTimelineListResponse,
   pluginTimelineRendererKey,
   pluginTimelineTransformerKey,
   prepareTimelineTransformItem,
@@ -399,6 +417,7 @@ export {
   usePluginTimelineTransform,
   validateTimelineTransformResult,
   type RunPluginTimelineTransformsOptions,
+  type TimelineSeqState,
   type UsePluginTimelineTransformOptions,
 } from "./timeline"
 

@@ -1,5 +1,5 @@
 import { createElement, Fragment } from "react"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Transport } from "@/lib/transport"
 
@@ -96,6 +96,8 @@ vi.mock("@/lib/transport", () => ({
 }))
 
 import {
+  MAX_IDLE_STORE_ENTRIES,
+  __getResourceCacheSizeForTests,
   __resetHostScopeForTests,
   invalidateHostPluginsCache,
   resolvePluginHostScope,
@@ -611,6 +613,7 @@ describe("host-plugins store & transport scope", () => {
     expect(transportA.call).toHaveBeenCalledWith("host_plugins_call", {
       pluginId: "acme.summary",
       method: "summary",
+      folderId: 7,
       input: { folderId: 7 },
     })
 
@@ -624,5 +627,110 @@ describe("host-plugins store & transport scope", () => {
       await bPanel.promise
     })
     expect(screen.getByTestId("panel-text")).toHaveTextContent("Summary B")
+  })
+
+  it("evicts idle resource cache entries beyond MAX_IDLE_STORE_ENTRIES while retaining active subscribers", async () => {
+    const transport = createMockTransport("lru-eviction")
+    transport.call.mockImplementation(async (cmd: string, args: unknown) => {
+      if (cmd === "host_plugins_call") {
+        const input = (args as { input?: { folderId?: number } })?.input
+        return `Summary #${input?.folderId ?? 0}`
+      }
+      return []
+    })
+    transportHarness.switchTransport(transport, null)
+
+    const pinned = render(
+      createElement(PanelTextSubscriber, {
+        pluginId: "acme.lru",
+        method: "summary",
+        folderId: 9999,
+      })
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId("panel-text")).toHaveTextContent(
+        "Summary #9999"
+      )
+    })
+
+    const totalTransient = MAX_IDLE_STORE_ENTRIES + 12
+    for (let i = 1; i <= totalTransient; i += 1) {
+      const view = render(
+        createElement(PanelTextSubscriber, {
+          pluginId: "acme.lru",
+          method: "summary",
+          folderId: i,
+        })
+      )
+      await waitFor(() => {
+        expect(
+          within(view.container).getByTestId("panel-text")
+        ).toHaveTextContent(`Summary #${i}`)
+      })
+      view.unmount()
+    }
+
+    // Active entry + at most MAX_IDLE_STORE_ENTRIES idle entries remain cached.
+    expect(__getResourceCacheSizeForTests(transport)).toBeLessThanOrEqual(
+      MAX_IDLE_STORE_ENTRIES + 1
+    )
+
+    pinned.unmount()
+  })
+
+  it("evicts idle resource cache entries after delayed in-flight fetches settle (P2)", async () => {
+    const transport = createMockTransport("lru-delayed-eviction")
+    const pending: Array<{
+      folderId: number
+      resolve: (value: string) => void
+    }> = []
+    transport.call.mockImplementation((cmd: string, args: unknown) => {
+      if (cmd === "host_plugins_call") {
+        const folderId =
+          (args as { input?: { folderId?: number } })?.input?.folderId ?? 0
+        return new Promise<string>((resolve) => {
+          pending.push({ folderId, resolve })
+        })
+      }
+      return Promise.resolve([])
+    })
+    transportHarness.switchTransport(transport, null)
+
+    const totalDelayed = MAX_IDLE_STORE_ENTRIES + 14
+    const mountedViews: Array<ReturnType<typeof render>> = []
+    for (let i = 1; i <= totalDelayed; i += 1) {
+      mountedViews.push(
+        render(
+          createElement(PanelTextSubscriber, {
+            pluginId: "acme.delayed-lru",
+            method: "summary",
+            folderId: i,
+          })
+        )
+      )
+    }
+
+    await waitFor(() => {
+      expect(pending).toHaveLength(totalDelayed)
+    })
+
+    // Unmount all subscribers BEFORE any in-flight request resolves so eviction
+    // MUST run in `.finally()` when the delayed fetches settle.
+    for (const view of mountedViews) {
+      view.unmount()
+    }
+    expect(__getResourceCacheSizeForTests(transport)).toBe(totalDelayed)
+
+    await act(async () => {
+      for (const req of pending) {
+        req.resolve(`Delayed #${req.folderId}`)
+      }
+    })
+
+    await waitFor(() => {
+      expect(__getResourceCacheSizeForTests(transport)).toBeLessThanOrEqual(
+        MAX_IDLE_STORE_ENTRIES
+      )
+    })
   })
 })

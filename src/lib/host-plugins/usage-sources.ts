@@ -11,6 +11,7 @@ import {
 import type { Transport } from "@/lib/transport"
 import { queryHostPluginUsage } from "./api"
 import { resolvePluginText } from "./localization"
+import { getPluginServerMethodNames } from "./selectors"
 import { useHostPlugins } from "./store"
 import {
   isBoundHostCurrent,
@@ -49,11 +50,7 @@ export function selectPluginUsageSources(
     if (!plugin.enabled) continue
     const server = plugin.manifest.server
     if (!server?.entry?.trim() || !Array.isArray(server.methods)) continue
-    const declaredMethods = new Set(
-      server.methods
-        .map((method) => (typeof method === "string" ? method.trim() : ""))
-        .filter(Boolean)
-    )
+    const declaredMethods = new Set(getPluginServerMethodNames(plugin.manifest))
     if (declaredMethods.size === 0) continue
     const usageSources = plugin.manifest.contributes?.usageSources
     if (!usageSources?.length) continue

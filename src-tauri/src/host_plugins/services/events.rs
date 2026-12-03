@@ -186,10 +186,17 @@ pub(in crate::host_plugins) struct PublishedEvent {
 }
 
 impl PublishedEvent {
-    pub(super) fn check_conversation(
+    pub(super) fn check_scope(
         &self,
         conversation_id: Option<i32>,
+        folder_id: Option<i32>,
     ) -> Result<(), AppCommandError> {
+        if folder_id
+            .zip(self.target.folder_id)
+            .is_some_and(|(caller, target)| caller != target)
+        {
+            return Err(invalid("Plugin event targets a different workspace"));
+        }
         if conversation_id
             .zip(self.target.conversation_id)
             .is_some_and(|(current, target)| current != target)
@@ -226,11 +233,12 @@ impl PublishedEvent {
         events: &[Self],
         db: Option<&DatabaseConnection>,
         conversation_id: Option<i32>,
+        caller_folder_id: Option<i32>,
     ) -> Result<(), AppCommandError> {
         let mut folders = BTreeSet::new();
         let mut conversations = BTreeMap::new();
         for event in events.iter().filter(|event| event.scope != Scope::Host) {
-            event.check_conversation(conversation_id)?;
+            event.check_scope(conversation_id, caller_folder_id)?;
             let db = db.ok_or_else(|| {
                 AppCommandError::new(
                     AppErrorCode::TaskExecutionFailed,
@@ -266,7 +274,11 @@ impl PublishedEvent {
                         )
                     }
                 };
-                if event.target.folder_id.is_some_and(|id| id != folder_id) {
+                if caller_folder_id
+                    .into_iter()
+                    .chain(event.target.folder_id)
+                    .any(|id| id != folder_id)
+                {
                     return Err(invalid(
                         "Plugin event conversation belongs to a different workspace",
                     ));

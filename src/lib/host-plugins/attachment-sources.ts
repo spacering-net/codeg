@@ -1,4 +1,5 @@
 import { resolvePluginText } from "./localization"
+import { getPluginServerMethodNames } from "./selectors"
 import {
   MAX_PLUGIN_ATTACHMENT_ITEMS,
   MAX_PLUGIN_ATTACHMENT_SOURCES,
@@ -54,11 +55,7 @@ export function selectPluginAttachmentSources(
     if (!plugin.enabled) continue
     const server = plugin.manifest.server
     if (!server?.entry?.trim() || !Array.isArray(server.methods)) continue
-    const declaredMethods = new Set(
-      server.methods
-        .map((method) => (typeof method === "string" ? method.trim() : ""))
-        .filter(Boolean)
-    )
+    const declaredMethods = new Set(getPluginServerMethodNames(plugin.manifest))
     if (declaredMethods.size === 0) continue
     const sources = plugin.manifest.contributes?.attachmentSources
     if (!sources?.length) continue

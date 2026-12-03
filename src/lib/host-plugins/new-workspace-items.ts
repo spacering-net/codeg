@@ -1,4 +1,5 @@
 import { resolvePluginText } from "./localization"
+import { getPluginServerMethodNames } from "./selectors"
 import {
   MAX_NEW_WORKSPACE_COMBOBOX_OPTIONS,
   MAX_NEW_WORKSPACE_METADATA_BYTES,
@@ -381,11 +382,7 @@ export function selectPluginNewWorkspaceItems(
     const server = plugin.manifest.server
     const hasServerEntry = Boolean(server?.entry?.trim())
     const declaredMethods = new Set(
-      hasServerEntry && Array.isArray(server?.methods)
-        ? server.methods
-            .map((method) => (typeof method === "string" ? method.trim() : ""))
-            .filter(Boolean)
-        : []
+      hasServerEntry ? getPluginServerMethodNames(plugin.manifest) : []
     )
     const hasMethod = (method: unknown): method is string =>
       typeof method === "string" &&

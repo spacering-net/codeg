@@ -646,6 +646,8 @@ mod tests {
         let set_enabled = |enabled| Mutation::SetEnabled {
             id: id.into(),
             enabled,
+            review_acknowledged: false,
+            review_fingerprint: None,
         };
         let request = json!({
             "itemId": "issue",

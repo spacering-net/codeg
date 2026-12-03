@@ -36,6 +36,6 @@ pub use runtime::{ByteBudget, ExecutionLane, ExecutionOutput, RuntimeCallSpec};
 pub use schema_export::codeg_plugin_manifest_json_schema;
 pub use services::PLUGIN_PUBLISHED_EVENT;
 pub use settings::PluginSettings;
-pub use timeline::{TimelineChangedEvent, TimelineItem, TIMELINE_CHANGED};
+pub use timeline::{TimelineChangedEvent, TimelineItem, TimelineSnapshot, TIMELINE_CHANGED};
 pub use timeline_transform::{TransformRequest, TransformResult};
 pub use usage::UsageQueryResult;

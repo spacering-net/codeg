@@ -3653,6 +3653,27 @@ async fn admit_permission(
     policy: Option<(CancellationToken, PermissionHookOutcome)>,
 ) {
     let cancellation = reply.cancellation();
+    let policy = match policy {
+        Some((epoch, PermissionHookOutcome::Decided(decision))) => {
+            // Disk synchronization can wait on another process. The permission queue
+            // stays available for manual approvals, withdrawals and turn cancellation.
+            let current = tokio::select! {
+                biased;
+                () = epoch.cancelled() => false,
+                () = cancellation.cancelled() => false,
+                current = decision.refresh_current() => current,
+            };
+            let outcome = if current {
+                PermissionHookOutcome::Decided(decision)
+            } else {
+                PermissionHookOutcome::RequireHuman(
+                    "Permission policies could not be revalidated before resolution".into(),
+                )
+            };
+            Some((epoch, outcome))
+        }
+        other => other,
+    };
     let (settled_tx, settled_rx) = oneshot::channel();
     let request_id = card.request_id.clone();
     let mut responder = PendingPermission {
@@ -30770,6 +30791,219 @@ mod tests {
             }).await.unwrap();
             client.abort();
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn permission_catalog_lock_does_not_block_manual_answers_or_withdrawals() {
+        use crate::host_plugins::lifecycle::tests::{install_session_guard, SESSION_GUARD_ID};
+        use crate::host_plugins::{HostPlugins, Mutation};
+        use agent_client_protocol::schema::v1::{
+            PermissionOption, ToolCallUpdate, ToolCallUpdateFields,
+        };
+        use agent_client_protocol::Channel;
+        use tokio::sync::Notify;
+
+        let data = tempfile::tempdir().unwrap();
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let app = crate::app_state::AppState::new_for_test(db, data.path().into());
+        install_session_guard(
+            &app.host_plugins,
+            SESSION_GUARD_ID,
+            Some("export const handle = () => ({action:'select', optionId:'allow'});"),
+        )
+        .await;
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "wave4-permissions".into(),
+            AgentType::Codex,
+            None,
+            "win".into(),
+            None,
+        )));
+        let option = PermissionOptionInfo {
+            option_id: "allow".into(),
+            name: "Allow".into(),
+            kind: "allow_once".into(),
+            meta: None,
+        };
+        let policy = SessionPermissionHooks::for_emitter(&app.emitter)
+            .unwrap()
+            .decide(
+                SessionHookScope::from(&*state.read().await),
+                PermissionHookRequest {
+                    request_id: "policy",
+                    title: "Policy",
+                    tool_kind: None,
+                    raw_input: None,
+                    options: std::slice::from_ref(&option),
+                },
+            )
+            .await;
+        assert!(matches!(policy, PermissionHookOutcome::Decided(_)));
+        // The originating host has not refreshed since the other handle revoked the policy.
+        let other = Arc::new(HostPlugins::new(data.path()));
+        other
+            .apply_async(Mutation::SetEnabled {
+                id: SESSION_GUARD_ID.into(),
+                enabled: false,
+                review_acknowledged: false,
+                review_fingerprint: None,
+            })
+            .await
+            .unwrap();
+
+        let perms = PendingPermissions::default();
+        let start_policy = Arc::new(Notify::new());
+        let policy_started = Arc::new(Notify::new());
+        let mut events = app.acp_event_bus.subscribe();
+        let (client_end, agent_end) = Channel::duplex();
+        let agent = tokio::spawn({
+            let start_policy = start_policy.clone();
+            Agent
+                .builder()
+                .connect_with(agent_end, async move |cx: ConnectionTo<Client>| {
+                    let send = |id| {
+                        cx.send_request_to(
+                            Client,
+                            RequestPermissionRequest::new(
+                                SessionId::new(id),
+                                ToolCallUpdate::new(id, ToolCallUpdateFields::new().title(id)),
+                                vec![PermissionOption::new(
+                                    "allow",
+                                    "Allow",
+                                    PermissionOptionKind::AllowOnce,
+                                )],
+                            ),
+                        )
+                        .block_task()
+                    };
+                    let (approve, withdraw, guarded) =
+                        tokio::join!(send("manual"), send("withdraw"), async {
+                            start_policy.notified().await;
+                            send("policy").await
+                        });
+                    Ok((approve?, withdraw?, guarded?))
+                })
+        });
+        let client = tokio::spawn({
+            let perms = perms.clone();
+            let state = state.clone();
+            let emitter = app.emitter.clone();
+            let policy_started = policy_started.clone();
+            let policy = tokio::sync::Mutex::new(Some(policy));
+            Client
+                .builder()
+                .on_receive_request(
+                    async move |request: RequestPermissionRequest,
+                                responder: Responder<RequestPermissionResponse>,
+                                cx: ConnectionTo<Agent>| {
+                        let id = request.session_id.0.to_string();
+                        let policy = if id == "policy" {
+                            let epoch = perms.lock().await.policy_epoch.clone();
+                            let policy = policy.lock().await.take().unwrap();
+                            policy_started.notify_one();
+                            Some((epoch, policy))
+                        } else {
+                            None
+                        };
+                        let card = QueuedPermission {
+                            tool_call: serde_json::json!({"toolCallId":id}),
+                            request_id: id,
+                            require_human: false,
+                            options: vec![option.clone()],
+                        };
+                        admit_permission(
+                            &cx,
+                            &perms,
+                            &state,
+                            &emitter,
+                            PermissionReply::Acp(responder),
+                            card,
+                            policy,
+                        )
+                        .await;
+                        Ok(())
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+        });
+        let limit = std::time::Duration::from_secs(5);
+        tokio::time::timeout(limit, async {
+            loop {
+                if perms.lock().await.responders.len() == 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let catalog_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(data.path().join("host-plugins/.catalog.lock"))
+            .unwrap();
+        catalog_lock.lock().unwrap();
+        start_policy.notify_one();
+        tokio::time::timeout(limit, policy_started.notified())
+            .await
+            .unwrap();
+        let ordinary = tokio::time::timeout(limit, async {
+            resolve_permission(
+                &perms,
+                &state,
+                &app.emitter,
+                "manual".into(),
+                "allow".into(),
+                PermissionAnswerOrigin::User,
+            )
+            .await;
+            withdraw_permission(&perms, &state, &app.emitter, "withdraw".into()).await;
+        })
+        .await;
+        drop(catalog_lock);
+        ordinary.expect("ordinary permissions must progress while the catalog is locked");
+        tokio::time::timeout(limit, async {
+            loop {
+                match &events.recv().await.unwrap().payload {
+                    AcpEvent::PermissionRequest {
+                        request_id,
+                        require_human,
+                        ..
+                    } if request_id == "policy" => {
+                        assert!(*require_human);
+                        break;
+                    }
+                    AcpEvent::PermissionResolved { request_id, .. } if request_id == "policy" => {
+                        panic!("revoked policy already answered the request")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        withdraw_permission(&perms, &state, &app.emitter, "policy".into()).await;
+        let (approved, withdrawn, guarded) = tokio::time::timeout(limit, agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            approved.outcome,
+            RequestPermissionOutcome::Selected(_)
+        ));
+        assert!(matches!(
+            withdrawn.outcome,
+            RequestPermissionOutcome::Cancelled
+        ));
+        assert!(matches!(
+            guarded.outcome,
+            RequestPermissionOutcome::Cancelled
+        ));
+        client.abort();
     }
 
     #[test]

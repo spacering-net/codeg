@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 import type { Transport } from "@/lib/transport"
 import { resolvePluginText } from "./localization"
+import { getPluginServerMethodNames } from "./selectors"
 import { useHostPlugins } from "./store"
 import {
   MAX_PLUGIN_WORKSPACE_ROW_BADGES,
@@ -96,14 +97,7 @@ export function selectPluginWorkspaceRowBadges(
     if (seenPlugins.has(plugin.manifest.id)) continue
     seenPlugins.add(plugin.manifest.id)
     if (!plugin.enabled) continue
-    const rawMethods = plugin.manifest.server?.methods
-    if (!Array.isArray(rawMethods) || rawMethods.length === 0) continue
-    const declaredMethods = new Set(
-      rawMethods.filter(
-        (method): method is string =>
-          typeof method === "string" && method.trim().length > 0
-      )
-    )
+    const declaredMethods = new Set(getPluginServerMethodNames(plugin.manifest))
     if (declaredMethods.size === 0) continue
     const badges =
       plugin.manifest.contributes?.workspaceBadges ??

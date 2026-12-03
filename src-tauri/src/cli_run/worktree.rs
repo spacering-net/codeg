@@ -583,6 +583,8 @@ mod tests {
             .apply_async(Mutation::SetEnabled {
                 id: "test.cli-placement".into(),
                 enabled: true,
+                review_acknowledged: false,
+                review_fingerprint: None,
             })
             .await
             .unwrap();

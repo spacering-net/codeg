@@ -37,17 +37,30 @@ pub(super) struct AcpProvider {
 
 impl AcpProvider {
     pub(super) fn capability(&self) -> AcpProviderCapabilitySummary {
+        let recipe = |package: &str, command: Option<&str>| {
+            let cmd = command.map_or_else(
+                || custom_registry::derive_command_name(package),
+                str::to_owned,
+            );
+            format!("{} {package} (cmd: {cmd})", self.distribution_kind.as_str())
+        };
         let (spec_summary, args, env, sha256) = match self.distribution_kind {
-            CustomDistributionKind::Npx => self
-                .spec
-                .npx
-                .as_ref()
-                .map(|spec| (spec.package.clone(), &spec.args, &spec.env, None)),
-            CustomDistributionKind::Uvx => self
-                .spec
-                .uvx
-                .as_ref()
-                .map(|spec| (spec.package.clone(), &spec.args, &spec.env, None)),
+            CustomDistributionKind::Npx => self.spec.npx.as_ref().map(|spec| {
+                (
+                    recipe(&spec.package, spec.cmd.as_deref()),
+                    &spec.args,
+                    &spec.env,
+                    None,
+                )
+            }),
+            CustomDistributionKind::Uvx => self.spec.uvx.as_ref().map(|spec| {
+                (
+                    recipe(&spec.package, spec.cmd.as_deref()),
+                    &spec.args,
+                    &spec.env,
+                    None,
+                )
+            }),
             CustomDistributionKind::Binary => self
                 .spec
                 .binary
@@ -370,6 +383,26 @@ mod tests {
     }
 
     #[test]
+    fn capability_summaries_show_derived_npx_and_uvx_commands() {
+        let mut npx = recipe();
+        npx["spec"] = json!({"npx":{"package":"@scope/claude-agent-acp@1.0.0"}});
+        let mut uvx = recipe();
+        uvx["id"] = json!("example-uvx");
+        uvx["distributionKind"] = json!("uvx");
+        uvx["spec"] = json!({"uvx":{"package":"fast-agent-acp[extra]==0.9.24"}});
+        let manifest = Manifest::parse(&with_providers(vec![npx, uvx])).unwrap();
+        let capabilities = manifest.capability_summary();
+        assert_eq!(
+            capabilities.acp_providers[0].spec_summary,
+            "npx @scope/claude-agent-acp@1.0.0 (cmd: claude-agent-acp)"
+        );
+        assert_eq!(
+            capabilities.acp_providers[1].spec_summary,
+            "uvx fast-agent-acp[extra]==0.9.24 (cmd: fast-agent-acp)"
+        );
+    }
+
+    #[test]
     fn rejects_reserved_invalid_and_duplicate_provider_ids() {
         for id in ["", "../example", "space id", "@plugin-scope", "trailing."] {
             let mut provider = recipe();
@@ -580,9 +613,14 @@ mod tests {
     }
 
     fn toggle(host: &HostPlugins, id: &str, enabled: bool) {
+        let review_fingerprint = host
+            .inspect_catalog(|catalog| Ok(catalog[id].review_fingerprint().map(str::to_owned)))
+            .unwrap();
         host.apply(Mutation::SetEnabled {
             id: id.into(),
             enabled,
+            review_acknowledged: true,
+            review_fingerprint,
         })
         .unwrap();
     }
@@ -602,7 +640,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(preview.capabilities.acp_providers.len(), 1);
-        host.confirm_install(preview.ticket).unwrap();
+        let installed = host.confirm_install(preview.ticket).unwrap();
         assert!(registry::from_registry_id(EXAMPLE_ID).is_none());
         let broadcaster = std::sync::Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
         let mut events = broadcaster.subscribe();
@@ -613,6 +651,8 @@ mod tests {
             Mutation::SetEnabled {
                 id: EXAMPLE_PLUGIN.into(),
                 enabled: true,
+                review_acknowledged: true,
+                review_fingerprint: installed[0].review_fingerprint.clone(),
             },
         )
         .await
@@ -745,6 +785,149 @@ mod tests {
         assert!(AgentType::from_wire(&replacement.as_wire()).is_some());
     }
 
+    #[tokio::test]
+    async fn native_manifest_ticket_and_review_are_required_until_acknowledged() {
+        let data = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(HostPlugins::new(data.path()));
+        let denied = host
+            .apply(Mutation::Install {
+                manifest: EXAMPLE.into(),
+            })
+            .unwrap_err();
+        assert!(denied.message.contains("host_plugins_preview_manifest"));
+        assert!(host.list().unwrap().is_empty());
+
+        let preview = host.preview_manifest(EXAMPLE).unwrap();
+        let wire = serde_json::to_value(&preview).unwrap();
+        assert!(wire.get("source").is_none());
+        assert_eq!(wire["capabilities"]["riskLevel"], "native");
+        assert!(wire["capabilities"]["acpProviders"][0]["specSummary"]
+            .as_str()
+            .unwrap()
+            .contains("(cmd: claude-agent-acp)"));
+        let installed = host.confirm_install(preview.ticket).unwrap();
+        assert!(installed[0].requires_review);
+        assert_eq!(
+            serde_json::to_value(&installed).unwrap()[0]["requiresReview"],
+            true
+        );
+        assert!(host.confirm_install(preview.ticket).is_err());
+        let legacy_enable =
+            serde_json::from_value(json!({"type":"setEnabled","id":EXAMPLE_PLUGIN,"enabled":true}))
+                .unwrap();
+        assert!(host.apply_async(legacy_enable).await.is_err());
+        let fingerprint = installed[0].review_fingerprint.as_deref().unwrap();
+        assert_eq!(fingerprint.len(), 64);
+        assert_eq!(serde_json::to_value(&installed).unwrap()[0]["reviewFingerprint"], fingerprint);
+        let enable = |review_acknowledged, review_fingerprint| Mutation::SetEnabled {
+            id: EXAMPLE_PLUGIN.into(),
+            enabled: true,
+            review_acknowledged,
+            review_fingerprint,
+        };
+        assert!(host
+            .apply_async(enable(false, Some(fingerprint.to_owned())))
+            .await
+            .unwrap_err()
+            .message
+            .contains("acknowledge"));
+        assert!(host.apply_async(enable(true, None)).await.is_err());
+        let reviewed = serde_json::from_value(json!({"type":"setEnabled","id":EXAMPLE_PLUGIN,"enabled":true,"reviewAcknowledged":true,"reviewFingerprint":fingerprint})).unwrap();
+        assert!(!host.apply_async(reviewed).await.unwrap()[0].requires_review);
+        let wire = serde_json::to_value(host.list().unwrap()).unwrap();
+        assert!(wire[0].get("requiresReview").is_none());
+        assert!(wire[0].get("reviewFingerprint").is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_review_cannot_enable_a_different_recipe_after_another_host_updates_it() {
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("codeg-plugin.json");
+        std::fs::write(&path, EXAMPLE).unwrap();
+        let host = std::sync::Arc::new(HostPlugins::new(data.path()));
+        let preview = host
+            .preview_install(source.path().to_str().unwrap(), Registry::Npm, None)
+            .await
+            .unwrap();
+        assert!(serde_json::to_value(&preview)
+            .unwrap()
+            .get("source")
+            .is_some());
+        let original = host.confirm_install(preview.ticket).unwrap()[0]
+            .review_fingerprint
+            .clone();
+        let updater = HostPlugins::new(data.path());
+        assert!(original.is_some());
+        assert_eq!(updater.list().unwrap()[0].review_fingerprint, original);
+        let mut recipe: Value = serde_json::from_str(EXAMPLE).unwrap();
+        recipe["contributes"]["acpProviders"][0]["spec"]["npx"]["cmd"] = json!("revised-adapter");
+        std::fs::write(&path, recipe.to_string()).unwrap();
+        assert!(updater.update(EXAMPLE_PLUGIN).await.unwrap().updated);
+        let enable = |review_fingerprint| Mutation::SetEnabled {
+            id: EXAMPLE_PLUGIN.into(),
+            enabled: true,
+            review_acknowledged: true,
+            review_fingerprint,
+        };
+        let error = host.apply_async(enable(original.clone())).await.unwrap_err();
+        assert!(error.message.contains("Review the current plugin capabilities again"));
+
+        let updated = host.list().unwrap()[0].review_fingerprint.clone();
+        assert!(updated.is_some());
+        assert_ne!(updated, original);
+        let enabled = host.apply_async(enable(updated)).await.unwrap();
+        assert!(!enabled[0].requires_review);
+        assert!(enabled[0].review_fingerprint.is_none());
+    }
+
+    #[tokio::test]
+    async fn obsolete_native_review_cannot_enable_an_unreviewed_replacement() {
+        let data = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(HostPlugins::new(data.path()));
+        let preview = host.preview_manifest(EXAMPLE).unwrap();
+        let fingerprint = host.confirm_install(preview.ticket).unwrap()[0]
+            .review_fingerprint
+            .clone()
+            .unwrap();
+
+        let other = HostPlugins::new(data.path());
+        other
+            .apply(Mutation::Remove { id: EXAMPLE_PLUGIN.into() })
+            .unwrap();
+        let mut plain: Value = serde_json::from_str(EXAMPLE).unwrap();
+        plain["contributes"] = json!({
+            "workspacePanels": [{
+                "id": "status", "title": "Status", "view": "text", "text": "Replacement"
+            }]
+        });
+        let installed = other
+            .apply(Mutation::Install {
+                manifest: plain.to_string(),
+            })
+            .unwrap();
+        assert!(!installed[0].requires_review);
+        let toggle = |enabled, review_fingerprint| Mutation::SetEnabled {
+            id: EXAMPLE_PLUGIN.into(),
+            enabled,
+            review_acknowledged: true,
+            review_fingerprint,
+        };
+        for enabled in [true, false] {
+            let error = host
+                .apply_async(toggle(enabled, Some(fingerprint.clone())))
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("Review the current plugin capabilities again"));
+        }
+        assert_eq!(
+            serde_json::to_value(host.list().unwrap()).unwrap()[0]["enabled"],
+            false
+        );
+        let enabled = host.apply_async(toggle(true, None)).await.unwrap();
+        assert_eq!(serde_json::to_value(enabled).unwrap()[0]["enabled"], true);
+    }
+
     #[test]
     fn plugin_collisions_are_resolved_in_plugin_id_order() {
         let _guard = custom_registry::hydrate_test_guard();
@@ -755,10 +938,8 @@ mod tests {
             let mut manifest: Value = serde_json::from_str(EXAMPLE).unwrap();
             manifest["id"] = json!(plugin_id);
             manifest["contributes"]["acpProviders"][0]["name"] = json!(label);
-            host.apply(Mutation::Install {
-                manifest: manifest.to_string(),
-            })
-            .unwrap();
+            let preview = host.preview_manifest(&manifest.to_string()).unwrap();
+            host.confirm_install(preview.ticket).unwrap();
             toggle(&host, plugin_id, true);
         }
         let first = registry::from_registry_id(EXAMPLE_ID).unwrap();

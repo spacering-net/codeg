@@ -2020,7 +2020,10 @@ function ApplyEditRaceProbe({
     openFilePreview,
     fileTabs,
     applyExternalReload,
+    reloadOpenFileBackground,
+    tryUpdatePluginFileTabContent,
     updateActiveFileContent,
+    closeFileTab,
     closeAllFileTabs,
   } = useWorkspaceContext()
   onCapture({
@@ -2073,6 +2076,79 @@ function ApplyEditRaceProbe({
         apply-a
       </button>
       <button onClick={closeAllFileTabs}>close-all</button>
+      <button
+        onClick={() => {
+          const targetTab = fileTabs.find(
+            (tab) => tab.id === fileTabId("/repo/a.ts")
+          )
+          const oldRevision = targetTab?.bufferRevision ?? 0
+          void applyExternalReload("/repo/a.ts", {
+            path: "a.ts",
+            content: "ext-reloaded-content",
+            etag: "ext-reloaded-etag",
+            mtime_ms: 123,
+            readonly: false,
+            line_ending: "lf",
+          })
+          // Same synchronous turn before React commits: plugin attempts a write
+          // using the pre-reload revision -> MUST be atomically rejected!
+          const casResult = tryUpdatePluginFileTabContent(
+            fileTabId("/repo/a.ts"),
+            "stale-plugin-overwrite",
+            { expectedRevision: oldRevision, maxReadableBytes: 64 * 1024 }
+          )
+          ;(
+            window as unknown as {
+              __lastPluginCasResult?: unknown
+            }
+          ).__lastPluginCasResult = casResult
+        }}
+      >
+        reload-then-stale-plugin-write
+      </button>
+      <button
+        onClick={() => {
+          const targetTab = fileTabs.find(
+            (tab) => tab.id === fileTabId("/repo/a.ts")
+          )
+          const currentRevision = targetTab?.bufferRevision ?? 0
+          // Triggers markTabRefreshing synchronously before readFileForEdit resolves.
+          void reloadOpenFileBackground("/repo/a.ts")
+          const casResult = tryUpdatePluginFileTabContent(
+            fileTabId("/repo/a.ts"),
+            "write-during-refresh",
+            { expectedRevision: currentRevision, maxReadableBytes: 64 * 1024 }
+          )
+          ;(
+            window as unknown as {
+              __lastPluginCasResult?: unknown
+            }
+          ).__lastPluginCasResult = casResult
+        }}
+      >
+        refreshing-then-plugin-write
+      </button>
+      <button
+        onClick={() => {
+          const targetTab = fileTabs.find(
+            (tab) => tab.id === fileTabId("/repo/a.ts")
+          )
+          const currentRevision = targetTab?.bufferRevision ?? 0
+          closeFileTab(fileTabId("/repo/a.ts"))
+          const casResult = tryUpdatePluginFileTabContent(
+            fileTabId("/repo/a.ts"),
+            "write-after-close",
+            { expectedRevision: currentRevision, maxReadableBytes: 64 * 1024 }
+          )
+          ;(
+            window as unknown as {
+              __lastPluginCasResult?: unknown
+            }
+          ).__lastPluginCasResult = casResult
+        }}
+      >
+        close-then-plugin-write
+      </button>
     </div>
   )
 }
@@ -2153,6 +2229,169 @@ describe("atomic dirty guard in functional updaters", () => {
     // etag stays at the pre-apply value — proof that the apply was
     // refused as a whole, not partially.
     expect(tabA?.etag).toBe("e1")
+  })
+
+  it("applyExternalReload synchronously advances fileTabsRef so a same-batch stale tryUpdatePluginFileTabContent is atomically rejected (P1-4)", async () => {
+    mockedApi.readFileForEdit.mockResolvedValueOnce({
+      path: "a.ts",
+      content: "v1",
+      etag: "e1",
+      mtime_ms: 1,
+      readonly: false,
+      line_ending: "lf",
+    })
+
+    let snap: AtomicGuardSnapshot = { tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <ApplyEditRaceProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    expect(
+      snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))?.content
+    ).toBe("v1")
+
+    await act(async () => {
+      screen.getByText("reload-then-stale-plugin-write").click()
+    })
+
+    const casResult = (
+      window as unknown as {
+        __lastPluginCasResult?: {
+          ok: boolean
+          reason?: string
+          currentRevision?: number
+        }
+      }
+    ).__lastPluginCasResult
+    expect(casResult).toEqual({
+      ok: false,
+      reason: "revision_conflict",
+      currentRevision: 2,
+    })
+
+    const tabA = snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
+    expect(tabA?.content).toBe("ext-reloaded-content")
+    expect(tabA?.etag).toBe("ext-reloaded-etag")
+    expect(tabA?.isDirty).toBe(false)
+  })
+
+  it("markTabRefreshing synchronously sets loading in fileTabsRef so same-batch tryUpdatePluginFileTabContent is rejected (P1-4)", async () => {
+    mockedApi.readFileForEdit.mockResolvedValueOnce({
+      path: "a.ts",
+      content: "v1",
+      etag: "e1",
+      mtime_ms: 1,
+      readonly: false,
+      line_ending: "lf",
+    })
+    let resolveReload!: (value: {
+      path: string
+      content: string
+      etag: string
+      mtime_ms: number
+      readonly: boolean
+      line_ending: "lf" | "crlf"
+    }) => void
+    mockedApi.readFileForEdit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReload = resolve
+        })
+    )
+
+    let snap: AtomicGuardSnapshot = { tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <ApplyEditRaceProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+
+    await act(async () => {
+      screen.getByText("refreshing-then-plugin-write").click()
+    })
+
+    const casResult = (
+      window as unknown as {
+        __lastPluginCasResult?: {
+          ok: boolean
+          reason?: string
+          currentRevision?: number
+        }
+      }
+    ).__lastPluginCasResult
+    expect(casResult).toEqual({
+      ok: false,
+      reason: "revision_conflict",
+      currentRevision: 1,
+    })
+
+    await act(async () => {
+      resolveReload({
+        path: "a.ts",
+        content: "v2-from-disk",
+        etag: "e2",
+        mtime_ms: 2,
+        readonly: false,
+        line_ending: "lf",
+      })
+    })
+    const tabA = snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
+    expect(tabA?.content).toBe("v2-from-disk")
+    expect(tabA?.isDirty).toBe(false)
+  })
+
+  it("closeFileTab synchronously removes tab from fileTabsRef so same-batch tryUpdatePluginFileTabContent returns not_found (P1-4)", async () => {
+    mockedApi.readFileForEdit.mockResolvedValueOnce({
+      path: "a.ts",
+      content: "v1",
+      etag: "e1",
+      mtime_ms: 1,
+      readonly: false,
+      line_ending: "lf",
+    })
+
+    let snap: AtomicGuardSnapshot = { tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <ApplyEditRaceProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    expect(
+      snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
+    ).toBeDefined()
+
+    await act(async () => {
+      screen.getByText("close-then-plugin-write").click()
+    })
+
+    const casResult = (
+      window as unknown as {
+        __lastPluginCasResult?: {
+          ok: boolean
+          reason?: string
+        }
+      }
+    ).__lastPluginCasResult
+    expect(casResult).toEqual({
+      ok: false,
+      reason: "not_found",
+    })
+    expect(
+      snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
+    ).toBeUndefined()
   })
 
   it("rejectFileTab refuses to clobber a dirty edit enqueued in the same React batch", async () => {

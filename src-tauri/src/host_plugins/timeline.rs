@@ -127,6 +127,8 @@ impl Append {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TimelineItem {
+    #[serde(default)]
+    pub seq: u64,
     id: String,
     plugin_id: String,
     conversation_id: i32,
@@ -134,6 +136,13 @@ pub struct TimelineItem {
     version: u32,
     data: Value,
     updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineSnapshot {
+    pub items: Vec<TimelineItem>,
+    pub seq: u64,
 }
 
 pub(super) fn sort(items: &mut [TimelineItem]) {
@@ -145,6 +154,8 @@ pub(super) fn sort(items: &mut [TimelineItem]) {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineChangedEvent {
+    #[serde(default)]
+    pub seq: u64,
     pub conversation_id: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upserted: Vec<TimelineItem>,
@@ -167,7 +178,6 @@ struct StagedRows {
     file: tempfile::NamedTempFile,
     previous: Option<tempfile::NamedTempFile>,
     upserted: Vec<TimelineItem>,
-    _rows: File,
 }
 
 fn stage_rows(
@@ -213,18 +223,119 @@ impl Store {
         Ok(file)
     }
 
-    pub(super) fn sync_all(
+    pub(super) fn list(
         &self,
         conversation_id: i32,
         live_keys: impl FnOnce() -> Result<LiveKeys, AppCommandError>,
-    ) -> Result<Vec<TimelineItem>, AppCommandError> {
+    ) -> Result<TimelineSnapshot, AppCommandError> {
         let _timeline = self.lock(false)?;
+        let _conversation = self.lock_conversation(conversation_id, false)?;
         let mut items = Vec::new();
         for (id, key) in live_keys()? {
             items.extend(self.load(key, &id, conversation_id)?);
         }
         sort(&mut items);
-        Ok(items)
+        Ok(TimelineSnapshot {
+            items,
+            seq: self.read_seq(conversation_id)?,
+        })
+    }
+
+    fn conversations_dir(&self) -> PathBuf {
+        self.root.join(".conversations")
+    }
+
+    fn lock_conversation(&self, id: i32, exclusive: bool) -> Result<File, AppCommandError> {
+        let dir = self.conversations_dir();
+        fs::create_dir_all(&dir).map_err(store_error)?;
+        Self::lock_file(&dir.join(format!("{id}.lock")), exclusive)
+    }
+
+    fn read_seq(&self, id: i32) -> Result<u64, AppCommandError> {
+        match File::open(self.conversations_dir().join(format!("{id}.seq"))) {
+            Ok(file) => {
+                let mut value = String::new();
+                file.take(21)
+                    .read_to_string(&mut value)
+                    .map_err(store_error)?;
+                value.parse::<u64>().map_err(store_error)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(store_error(error)),
+        }
+    }
+
+    /// Reserve a sequence under the conversation lock. A failed write may leave a gap.
+    fn next_seq(&self, id: i32) -> Result<u64, AppCommandError> {
+        let dir = self.conversations_dir();
+        let path = dir.join(format!("{id}.seq"));
+        let seq = self
+            .read_seq(id)?
+            .checked_add(1)
+            .ok_or_else(|| store_error("Timeline sequence is exhausted"))?;
+        stage_rows(&dir, seq)?.persist(path).map_err(store_error)?;
+        Ok(seq)
+    }
+
+    pub(super) fn broadcast_reload_all(
+        &self,
+        emitter: &EventEmitter,
+    ) -> Result<(), AppCommandError> {
+        let _timeline = self.lock(false)?;
+        let mut conversations = Self::stored_conversations(&self.conversations_dir(), ".lock")?;
+        for entry in fs::read_dir(&self.root).map_err(store_error)? {
+            let entry = entry.map_err(store_error)?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| Uuid::parse_str(name).is_ok())
+            {
+                conversations.extend(Self::stored_conversations(&entry.path(), ".json")?);
+            }
+        }
+        for id in conversations {
+            self.broadcast_reload(id, emitter)?;
+        }
+        Ok(())
+    }
+
+    fn stored_conversations(dir: &Path, suffix: &str) -> Result<BTreeSet<i32>, AppCommandError> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(error) => return Err(store_error(error)),
+        };
+        Ok(entries
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name();
+                let id = name.to_str()?.strip_suffix(suffix)?.parse::<i32>().ok()?;
+                (id > 0).then_some(id)
+            })
+            .collect())
+    }
+
+    fn broadcast_reload(
+        &self,
+        conversation_id: i32,
+        emitter: &EventEmitter,
+    ) -> Result<(), AppCommandError> {
+        let _conversation = self.lock_conversation(conversation_id, false)?;
+        Self::emit_reload(conversation_id, self.read_seq(conversation_id)?, emitter);
+        Ok(())
+    }
+
+    fn emit_reload(conversation_id: i32, seq: u64, emitter: &EventEmitter) {
+        emit_event(
+            emitter,
+            TIMELINE_CHANGED,
+            TimelineChangedEvent {
+                seq,
+                conversation_id,
+                upserted: Vec::new(),
+                removed_ids: Vec::new(),
+                full_reload: true,
+            },
+        );
     }
 
     fn path(&self, key: Uuid, conversation_id: i32) -> PathBuf {
@@ -275,17 +386,20 @@ impl Store {
         check_active: impl Fn() -> Result<(), AppCommandError>,
         publish: impl FnOnce(),
     ) -> Result<(), AppCommandError> {
-        // Keep tentative rows invisible while a launch can still be cancelled.
-        let exclusive = batches.len() > 1 || (revocable && !batches.is_empty());
-        let _timeline = self.lock(exclusive)?;
+        let _timeline = self.lock(false)?;
         check_active()?;
         let mut staged = Vec::with_capacity(batches.len());
+        let mut conversation = None;
+        let mut seq = 0;
         if !batches.is_empty() {
             let id = conversation_id.filter(|id| *id > 0).ok_or_else(|| {
                 invalid("A saved conversation is required to append timeline items")
             })?;
+            conversation = Some(self.lock_conversation(id, true)?);
+            seq = self.next_seq(id)?;
+            let backup = revocable || batches.len() > 1;
             for batch in batches {
-                staged.push(self.prepare_rows(id, batch, exclusive)?);
+                staged.push(self.prepare_rows(id, batch, seq, backup)?);
             }
         }
         // Scope and activation are checked after file preparation, with no catalog lock held during I/O.
@@ -323,6 +437,7 @@ impl Store {
                     TIMELINE_CHANGED,
                     TimelineChangedEvent {
                         conversation_id,
+                        seq,
                         upserted,
                         removed_ids: Vec::new(),
                         full_reload: false,
@@ -331,6 +446,7 @@ impl Store {
             }
         }
         publish();
+        drop(conversation);
         Ok(())
     }
 
@@ -338,12 +454,12 @@ impl Store {
         &self,
         conversation_id: i32,
         batch: Batch,
+        seq: u64,
         backup: bool,
     ) -> Result<StagedRows, AppCommandError> {
         let path = self.path(batch.key, conversation_id);
         let dir = path.parent().expect("timeline path has a directory");
         fs::create_dir_all(dir).map_err(store_error)?;
-        let row_lock = Self::lock_file(&path.with_extension("lock"), true)?;
         let previous = self.load(batch.key, &batch.plugin_id, conversation_id)?;
         let backup = (backup && path.is_file())
             .then(|| stage_rows(dir, &previous))
@@ -356,6 +472,7 @@ impl Store {
         let updated_at = Utc::now();
         for entry in batch.entries {
             let item = TimelineItem {
+                seq,
                 id: entry.id,
                 plugin_id: batch.plugin_id.clone(),
                 conversation_id,
@@ -382,7 +499,6 @@ impl Store {
             file,
             previous: backup,
             upserted,
-            _rows: row_lock,
         })
     }
 
@@ -422,6 +538,7 @@ impl Store {
         // namespaces are never assigned to a newly enabled plugin.
         let live = live_keys()?.into_values().collect::<BTreeSet<_>>();
         let mut conversations = BTreeSet::new();
+        let mut retired = Vec::new();
         for dir in dirs {
             let dir = dir.map_err(store_error)?;
             let name = dir.file_name();
@@ -432,18 +549,17 @@ impl Store {
                 continue;
             }
             let path = dir.path();
-            if emitter.is_some() {
-                match fs::read_dir(&path) {
-                    Ok(rows) => conversations.extend(rows.filter_map(|row| {
-                        let name = row.ok()?.file_name();
-                        name.to_str()?.strip_suffix(".json")?.parse::<i32>().ok()
-                    })),
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) => {
-                        tracing::warn!(%key, %error, "Could not enumerate host plugin timeline files")
-                    }
-                }
-            }
+            conversations.extend(Self::stored_conversations(&path, ".json")?);
+            retired.push((key, path));
+        }
+        // Advance on removal even when there is no listener or no live item left.
+        // Keep the retired files available for retry if a counter write fails.
+        let mut reloads = Vec::with_capacity(conversations.len());
+        for id in conversations {
+            let _conversation = self.lock_conversation(id, true)?;
+            reloads.push((id, self.next_seq(id)?));
+        }
+        for (key, path) in retired {
             if let Err(error) = fs::remove_dir_all(path) {
                 if error.kind() != ErrorKind::NotFound {
                     tracing::warn!(%key, %error, "Could not remove host plugin timeline files");
@@ -451,17 +567,8 @@ impl Store {
             }
         }
         if let Some(emitter) = emitter {
-            for conversation_id in conversations {
-                emit_event(
-                    emitter,
-                    TIMELINE_CHANGED,
-                    TimelineChangedEvent {
-                        conversation_id,
-                        upserted: Vec::new(),
-                        removed_ids: Vec::new(),
-                        full_reload: true,
-                    },
-                );
+            for (id, seq) in reloads {
+                Self::emit_reload(id, seq, emitter);
             }
         }
         Ok(())

@@ -7782,6 +7782,8 @@ mod tests {
             Mutation::SetEnabled {
                 id: SESSION_GUARD_ID.into(),
                 enabled: false,
+                review_acknowledged: false,
+                review_fingerprint: None,
             },
             Mutation::Remove {
                 id: SESSION_GUARD_ID.into(),
