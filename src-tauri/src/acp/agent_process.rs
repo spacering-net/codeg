@@ -8,9 +8,9 @@
 //! child in its own process group and kills the group on drop — but it has no
 //! room for the rest of what codeg depends on:
 //!
-//! * the whole process TREE is killed on drop (`kill_tree`), on every platform
-//!   and including descendants that left the child's process group, so an
-//!   `npx`/`node` launcher cannot leave the real agent behind;
+//! * the whole process TREE is killed on drop (`crate::process_tree`), on
+//!   every platform and including descendants that left the child's process
+//!   group, so an `npx`/`node` launcher cannot leave the real agent behind;
 //! * [`AcpAgent::with_current_dir`] sets the child's cwd (Hermes derives its
 //!   working directory from the process cwd, not from `session/new`);
 //! * an EMPTY env value means "remove the inherited variable" rather than "set
@@ -507,7 +507,7 @@ impl Drop for ChildGuard {
             return;
         };
 
-        let _ = kill_tree::blocking::kill_tree(pid);
+        let _ = crate::process_tree::blocking::kill_tree(pid);
 
         // `kill_tree` only signals (SIGTERM on Unix) and does not wait, so the
         // process may well outlive this call. Keep OWNING the child until it is

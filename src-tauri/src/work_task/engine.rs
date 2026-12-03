@@ -9378,7 +9378,7 @@ async fn write_setup_marker(wt_path: &str) {
 /// `commands::office_tools::stream_install_or_kill_tree`.
 async fn kill_process_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
-    if let Err(e) = kill_tree::tokio::kill_tree(pid).await {
+    if let Err(e) = crate::process_tree::tokio::kill_tree(pid).await {
         tracing::warn!("[work_task] kill_tree failed for setup pid {pid}: {e}");
     }
 }
