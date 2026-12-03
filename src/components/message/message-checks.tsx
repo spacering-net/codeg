@@ -14,6 +14,7 @@
  *   its last conclusion, with [Check again] there.
  */
 
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
   createContext,
   useCallback,
@@ -137,6 +138,7 @@ function ChecksOf({
   openInDrawer: boolean
   children: ReactNode
 }) {
+  const workbenchRoute = useOptionalWorkbenchRoute()
   const t = useTranslations("MessageCheck")
   const tAsk = useTranslations("Folder.askConversations")
   const [held, setHeld] = useState<{ of: number; checks: MessageCheck[] }>({
@@ -283,7 +285,7 @@ function ChecksOf({
           conversation_id: id,
           folder_id: null,
         })
-      if (!openInDrawer) {
+      if (!openInDrawer || workbenchRoute?.isConversations === false) {
         inTab()
         return
       }
@@ -319,7 +321,7 @@ function ChecksOf({
         })
         .catch(inTab)
     },
-    [checkRows, openInDrawer, tAsk]
+    [checkRows, openInDrawer, tAsk, workbenchRoute?.isConversations]
   )
 
   const value = useMemo<MessageChecksValue>(

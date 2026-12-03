@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { DEFAULT_SHORTCUTS } from "@/lib/keyboard-shortcuts"
 import {
+  clearAskPanelFocusElement,
   CLOSE_SHORTCUT_EVENT,
   type CloseShortcutPayload,
 } from "@/lib/menu-close-shortcut"
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
 }))
 
 const spies = vi.hoisted(() => ({
+  setAuxOpen: vi.fn(),
   closeTab: vi.fn(),
   closeFileTab: vi.fn(),
   switchTab: vi.fn(),
@@ -49,7 +51,7 @@ vi.mock("@/contexts/sidebar-context", () => ({
   useSidebarContext: () => ({ toggle: vi.fn() }),
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
-  useAuxPanelContext: () => ({ toggle: vi.fn() }),
+  useAuxPanelContext: () => ({ toggle: vi.fn(), setOpen: spies.setAuxOpen }),
 }))
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ toggle: vi.fn() }),
@@ -163,6 +165,7 @@ beforeEach(() => {
   spies.switchFileTab.mockClear()
   spies.closeAllFileTabs.mockClear()
   spies.setActivePane.mockClear()
+  spies.setAuxOpen.mockClear()
   spies.closeCurrentWindow.mockClear()
   spies.subscribe.mockReset()
   spies.subscribe.mockImplementation(
@@ -174,6 +177,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearAskPanelFocusElement()
   vi.restoreAllMocks()
   document.body.innerHTML = ""
 })
@@ -369,4 +373,32 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
     expect(spies.closeFileTab).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
   })
+})
+
+it("collapses the auxiliary ask editor on keyboard and native menu close without closing a main tab", async () => {
+  mount(
+    '<aside data-aux-panel><div data-ask-panel><input id="ask-input" /></div></aside>'
+  )
+  const press = await renderController()
+  const input = document.getElementById("ask-input")!
+  input.focus()
+  fireEvent.keyDown(input, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.setAuxOpen).toHaveBeenCalledWith(false)
+  expect(spies.closeTab).not.toHaveBeenCalled()
+  vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  press({ window: "main", surfaceTabId: null })
+  expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+  expect(spies.closeTab).not.toHaveBeenCalled()
+})
+
+it("keeps Cmd-W closing the active workspace tab when focus is inside non-ask aux tabs", async () => {
+  mount(
+    '<aside data-aux-panel><div data-testid="file-tree"><input id="file-input" /></div></aside>'
+  )
+  await renderController()
+  const input = document.getElementById("file-input")!
+  input.focus()
+  fireEvent.keyDown(input, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.closeTab).toHaveBeenCalledWith("conv-1")
+  expect(spies.setAuxOpen).not.toHaveBeenCalled()
 })

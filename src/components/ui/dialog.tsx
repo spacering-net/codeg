@@ -1,5 +1,6 @@
 "use client"
 
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { XIcon } from "lucide-react"
@@ -205,6 +206,8 @@ function DialogContent({
     if (!node) return
     return attachOverlayScrollbars(node) ?? undefined
   }, [node, className])
+  const hostHidden = useOverlayHostHidden()
+  if (hostHidden) return null
   return (
     <DialogPortal>
       <DialogOverlay />

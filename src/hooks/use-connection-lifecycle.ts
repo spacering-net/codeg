@@ -23,6 +23,8 @@ interface UseConnectionLifecycleOptions {
   contextKey: string
   agentType: AgentType
   isActive: boolean
+  /** Continue a queued first send while hidden, without taking activeKey. */
+  autoConnect?: boolean
   workingDir?: string
   sessionId?: string
   /**
@@ -157,6 +159,7 @@ export function useConnectionLifecycle({
   contextKey,
   agentType,
   isActive,
+  autoConnect = isActive,
   workingDir,
   sessionId,
   conversationId,
@@ -281,7 +284,7 @@ export function useConnectionLifecycle({
   // agentType differs. Status changes must NOT re-trigger this to avoid
   // infinite reconnect loops on transient errors.
   useEffect(() => {
-    if (!isActive) return
+    if (!autoConnect) return
     if (!workingDir) return
     let cancelled = false
     connConnectRef
@@ -311,7 +314,7 @@ export function useConnectionLifecycle({
     return () => {
       cancelled = true
     }
-  }, [isActive, workingDir, agentType])
+  }, [autoConnect, workingDir, agentType])
 
   // Status-bar task for the two legs that precede a usable session:
   //   "preparing"  — the caller is resolving what to connect to (see `preparing`)
@@ -484,7 +487,7 @@ export function useConnectionLifecycle({
     // Respect the caller's readiness gate — e.g. historical conversations
     // set isActive=false until the session's external_id resolves, to
     // avoid connecting with sessionId=undefined and orphaning context.
-    if (!isActive) return
+    if (!autoConnect) return
     touchActivity(contextKey)
     if (!status || status === "disconnected" || status === "error") {
       setLastAutoConnectError(null)
@@ -497,7 +500,7 @@ export function useConnectionLifecycle({
       )
     }
   }, [
-    isActive,
+    autoConnect,
     agentType,
     workingDir,
     sessionId,

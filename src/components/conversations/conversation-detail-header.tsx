@@ -23,6 +23,7 @@ import {
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-context-bar"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { AskRecallButton } from "./ask-recall-button"
 import { useTabActions } from "@/contexts/tab-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
 import type { ConversationStatus } from "@/lib/types"
@@ -298,6 +299,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        <AskRecallButton conversationId={conversationId} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button

@@ -2504,14 +2504,18 @@
       "cancel": "إلغاء",
       "converted": "تم التحويل إلى محادثة عادية",
       "convertFailed": "تعذر تحويل المحادثة",
-      "drawerTitle": "محادثة سؤال",
-      "drawerDescription": "محادثة جانبية فُتحت من تحديد في هذه المحادثة",
-      "pendingFirstMessage": "سؤالك بانتظار جاهزية الوكيل. كرّر الإجراء لتجاهله."
+      "pendingFirstMessage": "سؤالك بانتظار جاهزية الوكيل. كرّر الإجراء لتجاهله.",
+      "switchQuestion": "تبديل السؤال",
+      "newQuestion": "سؤال جديد",
+      "openInTab": "فتح في علامة تبويب مساحة العمل",
+      "collapse": "طي اللوحة",
+      "emptyPanel": "اختر سؤالًا أو ابدأ سؤالًا جديدًا.",
+      "persistParentFirst": "أرسل رسالة في المحادثة الرئيسية لإنشاء سؤال مرتبط.",
+      "recall": "الأسئلة ({count})"
     },
     "checkConversations": {
       "title": "محادثات التحقق",
-      "untitled": "تحقق",
-      "drawerDescription": "عمليات تحقق الوكيل الشخصي من رسائل هذه المحادثة"
+      "untitled": "تحقق"
     },
     "conversationCard": {
       "untitledConversation": "محادثة بدون عنوان",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "الملفات",
         "changes": "التغييرات",
-        "commits": "الالتزامات"
+        "commits": "الالتزامات",
+        "ask": "الأسئلة"
       },
       "noFolderTitle": "لا يوجد مجلد مفتوح",
       "noFolderHint": "افتح مجلدا لعرض محتواه هنا",

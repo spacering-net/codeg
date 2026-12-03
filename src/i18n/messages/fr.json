@@ -2504,14 +2504,18 @@
       "cancel": "Annuler",
       "converted": "Convertie en conversation normale",
       "convertFailed": "Impossible de convertir la conversation",
-      "drawerTitle": "Conversation de question",
-      "drawerDescription": "Une conversation annexe ouverte depuis une sélection de cette conversation",
-      "pendingFirstMessage": "Votre question attend que l’agent soit prêt. Recommencez pour l’abandonner."
+      "pendingFirstMessage": "Votre question attend que l’agent soit prêt. Recommencez pour l’abandonner.",
+      "switchQuestion": "Changer de question",
+      "newQuestion": "Nouvelle question",
+      "openInTab": "Ouvrir dans un onglet de l’espace de travail",
+      "collapse": "Replier le panneau",
+      "emptyPanel": "Choisissez une question ou commencez-en une nouvelle.",
+      "persistParentFirst": "Envoyez un message dans la conversation principale pour créer une question liée.",
+      "recall": "Questions ({count})"
     },
     "checkConversations": {
       "title": "Conversations de vérification",
-      "untitled": "Vérification",
-      "drawerDescription": "Les vérifications de l’agent personnel sur des messages de cette conversation"
+      "untitled": "Vérification"
     },
     "conversationCard": {
       "untitledConversation": "Conversation sans titre",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "Fichiers",
         "changes": "Changements",
-        "commits": "Validations"
+        "commits": "Validations",
+        "ask": "Questions"
       },
       "noFolderTitle": "Aucun dossier ouvert",
       "noFolderHint": "Ouvrez un dossier pour voir son contenu ici",

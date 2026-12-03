@@ -2504,14 +2504,18 @@
       "cancel": "キャンセル",
       "converted": "通常の会話に変換しました",
       "convertFailed": "通常の会話に変換できませんでした",
-      "drawerTitle": "質問の会話",
-      "drawerDescription": "この会話の選択内容から始めた質問の会話",
-      "pendingFirstMessage": "質問はエージェントの準備ができ次第送信されます。もう一度操作すると破棄されます。"
+      "pendingFirstMessage": "質問はエージェントの準備ができ次第送信されます。もう一度操作すると破棄されます。",
+      "switchQuestion": "質問を切り替え",
+      "newQuestion": "新しい質問",
+      "openInTab": "ワークスペースのタブで開く",
+      "collapse": "パネルを折りたたむ",
+      "emptyPanel": "質問を選択するか、新しい質問を始めてください。",
+      "persistParentFirst": "関連する質問を作成するには、まずメインの会話でメッセージを送信してください。",
+      "recall": "質問（{count}）"
     },
     "checkConversations": {
       "title": "確認会話",
-      "untitled": "確認",
-      "drawerDescription": "この会話のメッセージをパーソナルエージェントが確認した過程"
+      "untitled": "確認"
     },
     "conversationCard": {
       "untitledConversation": "無題の会話",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "ファイル",
         "changes": "変更",
-        "commits": "コミット"
+        "commits": "コミット",
+        "ask": "質問"
       },
       "noFolderTitle": "開いているフォルダがありません",
       "noFolderHint": "フォルダを開くとここに表示されます",

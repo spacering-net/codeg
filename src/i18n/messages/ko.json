@@ -2504,14 +2504,18 @@
       "cancel": "취소",
       "converted": "일반 대화로 전환했습니다",
       "convertFailed": "일반 대화로 전환하지 못했습니다",
-      "drawerTitle": "질문 대화",
-      "drawerDescription": "이 대화에서 선택한 내용으로 시작한 질문 대화",
-      "pendingFirstMessage": "질문이 에이전트가 준비되면 전송됩니다. 한 번 더 하면 질문이 삭제됩니다."
+      "pendingFirstMessage": "질문이 에이전트가 준비되면 전송됩니다. 한 번 더 하면 질문이 삭제됩니다.",
+      "switchQuestion": "질문 전환",
+      "newQuestion": "새 질문",
+      "openInTab": "작업 공간 탭에서 열기",
+      "collapse": "패널 접기",
+      "emptyPanel": "질문을 선택하거나 새 질문을 시작하세요.",
+      "persistParentFirst": "연결된 질문을 만들려면 먼저 기본 대화에서 메시지를 보내세요.",
+      "recall": "질문 ({count})"
     },
     "checkConversations": {
       "title": "확인 대화",
-      "untitled": "확인",
-      "drawerDescription": "이 대화의 메시지를 개인 에이전트가 확인한 과정"
+      "untitled": "확인"
     },
     "conversationCard": {
       "untitledConversation": "제목 없는 대화",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "파일",
         "changes": "변경사항",
-        "commits": "커밋"
+        "commits": "커밋",
+        "ask": "질문"
       },
       "noFolderTitle": "열린 폴더 없음",
       "noFolderHint": "폴더를 열면 여기에 표시됩니다",

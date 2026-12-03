@@ -2504,14 +2504,18 @@
       "cancel": "Cancel",
       "converted": "Converted to a normal conversation",
       "convertFailed": "Couldn't convert the conversation",
-      "drawerTitle": "Ask conversation",
-      "drawerDescription": "A side conversation opened from a selection in this conversation",
-      "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it."
+      "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it.",
+      "switchQuestion": "Switch question",
+      "newQuestion": "New question",
+      "openInTab": "Open in workspace tab",
+      "collapse": "Collapse panel",
+      "emptyPanel": "Choose a question or start a new one.",
+      "persistParentFirst": "Send a message in the main conversation to start a linked question.",
+      "recall": "Questions ({count})"
     },
     "checkConversations": {
       "title": "Check conversations",
-      "untitled": "Check",
-      "drawerDescription": "The personal agent's checks of messages in this conversation"
+      "untitled": "Check"
     },
     "conversationCard": {
       "untitledConversation": "Untitled conversation",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "Files",
         "changes": "Changes",
-        "commits": "Commits"
+        "commits": "Commits",
+        "ask": "Questions"
       },
       "noFolderTitle": "No folder open",
       "noFolderHint": "Open a folder to see its contents here",

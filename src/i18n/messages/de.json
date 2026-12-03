@@ -2504,14 +2504,18 @@
       "cancel": "Abbrechen",
       "converted": "In eine normale Unterhaltung umgewandelt",
       "convertFailed": "Unterhaltung konnte nicht umgewandelt werden",
-      "drawerTitle": "Fragen-Unterhaltung",
-      "drawerDescription": "Eine Nebenunterhaltung, gestartet aus einer Auswahl in dieser Unterhaltung",
-      "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen."
+      "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen.",
+      "switchQuestion": "Frage wechseln",
+      "newQuestion": "Neue Frage",
+      "openInTab": "In einem Arbeitsbereich-Tab öffnen",
+      "collapse": "Panel einklappen",
+      "emptyPanel": "Wähle eine Frage oder starte eine neue.",
+      "persistParentFirst": "Sende zuerst eine Nachricht im Hauptgespräch, um eine verknüpfte Frage zu erstellen.",
+      "recall": "Fragen ({count})"
     },
     "checkConversations": {
       "title": "Prüfungsunterhaltungen",
-      "untitled": "Prüfung",
-      "drawerDescription": "Die Prüfungen des persönlichen Agenten zu Nachrichten dieser Unterhaltung"
+      "untitled": "Prüfung"
     },
     "conversationCard": {
       "untitledConversation": "Unbenannte Konversation",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "Dateien",
         "changes": "Änderungen",
-        "commits": "Einträge"
+        "commits": "Einträge",
+        "ask": "Fragen"
       },
       "noFolderTitle": "Kein Ordner geöffnet",
       "noFolderHint": "Öffnen Sie einen Ordner, um seinen Inhalt hier zu sehen",

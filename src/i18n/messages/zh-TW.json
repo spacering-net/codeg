@@ -2504,14 +2504,18 @@
       "cancel": "取消",
       "converted": "已轉為一般會話",
       "convertFailed": "轉為一般會話失敗",
-      "drawerTitle": "提問會話",
-      "drawerDescription": "從此會話選取內容發起的提問會話",
-      "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。"
+      "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。",
+      "switchQuestion": "切換提問",
+      "newQuestion": "新增提問",
+      "openInTab": "在主標籤頁開啟",
+      "collapse": "收合面板",
+      "emptyPanel": "選擇歷史提問，或新增一個提問。",
+      "persistParentFirst": "請先在主對話傳送訊息，再建立關聯提問。",
+      "recall": "提問（{count}）"
     },
     "checkConversations": {
       "title": "核查會話",
-      "untitled": "核查",
-      "drawerDescription": "個人助手核查此會話中訊息的過程"
+      "untitled": "核查"
     },
     "conversationCard": {
       "untitledConversation": "未命名會話",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "檔案",
         "changes": "變更",
-        "commits": "提交"
+        "commits": "提交",
+        "ask": "提問"
       },
       "noFolderTitle": "尚無開啟的資料夾",
       "noFolderHint": "開啟一個資料夾後可在此查看",

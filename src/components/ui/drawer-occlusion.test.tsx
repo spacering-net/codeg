@@ -1,4 +1,4 @@
-import { act, render, waitFor } from "@testing-library/react"
+import { act, render, waitFor, screen, fireEvent } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
@@ -153,4 +153,46 @@ describe("drawer occlusion leases", () => {
     await waitFor(() => expect(isNativeSurfaceOccluded()).toBe(false))
     expect(nativeSurfaceOcclusionHolders()).toEqual({})
   })
+})
+
+it("retains a mobile question draft while releasing the closed drawer's occlusion lease", async () => {
+  const panel = (open: boolean) => (
+    <Drawer open={open}>
+      <DrawerContent keepMounted>
+        <DrawerTitle>Questions</DrawerTitle>
+        <input aria-label="Draft" />
+      </DrawerContent>
+    </Drawer>
+  )
+  const { rerender } = render(panel(true))
+  const draft = screen.getByRole("textbox")
+  fireEvent.change(draft, { target: { value: "keep me" } })
+  expect(isNativeSurfaceOccluded()).toBe(true)
+  rerender(panel(false))
+  await settle()
+  expect(isNativeSurfaceOccluded()).toBe(false)
+  expect(draft).toBeInTheDocument()
+  expect(draft.closest("[inert]")).not.toBeNull()
+  expect(draft.closest(".conversation-tab-hidden")).toBeNull()
+  rerender(panel(true))
+  expect(screen.getByRole("textbox")).toBe(draft)
+  expect(draft).toHaveValue("keep me")
+})
+
+it("releases a nested drawer's lease when its retained host is hidden", async () => {
+  const { OverlayHostHiddenProvider } = await import("./overlay-host-hidden")
+  const panel = (hidden: boolean) => (
+    <OverlayHostHiddenProvider hidden={hidden}>
+      <Drawer open>
+        <DrawerContent>
+          <DrawerTitle>Nested session</DrawerTitle>
+        </DrawerContent>
+      </Drawer>
+    </OverlayHostHiddenProvider>
+  )
+  const { rerender } = render(panel(false))
+  expect(isNativeSurfaceOccluded()).toBe(true)
+  rerender(panel(true))
+  await settle()
+  expect(isNativeSurfaceOccluded()).toBe(false)
 })

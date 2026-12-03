@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import {
+  MessageCircle,
   CircleDot,
   Folder,
   FolderPen,
@@ -27,9 +28,17 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { useAuxTabOrder, type AuxTabOrder } from "@/lib/aux-panel-tab-order"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import { isDesktop } from "@/lib/platform"
+import {
+  clearAskPanelFocusElement,
+  setAskPanelFocusElement,
+} from "@/lib/menu-close-shortcut"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
+import {
+  AuxPanelAskTab,
+  useAskPanelIndicator,
+} from "@/components/conversations/aux-panel-ask-tab"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
@@ -58,6 +67,7 @@ const LAZY_TABS: AuxPanelTab[] = [
 // issue and an open pull request.
 const TAB_ICONS: Record<AuxPanelTab, LucideIcon> = {
   session_details: ReceiptText,
+  ask: MessageCircle,
   file_tree: Folder,
   changes: FolderPen,
   git_log: GitCommit,
@@ -80,15 +90,15 @@ const FOLDER_TAB_LABEL_KEY: Record<
 }
 
 /** What the tab switchers list while the folder tabs are hidden. */
-const SESSION_DETAILS_ONLY: AuxTabOrder = ["session_details"]
+const CHAT_MODE_TABS: AuxTabOrder = ["session_details", "ask"]
 
 /**
  * Decide which aux-panel tabs are available and which to actually show.
  *
  * The folder-scoped tabs (files/changes/commits, and the project's automations,
  * tasks, issues and pull requests) only make sense with a real folder
- * workspace open, so chat sessions and the folderless state collapse to just
- * the Session Details tab. `effectiveTab` keeps the rendered selection
+ * workspace open, so chat sessions and the folderless state collapse to the
+ * Session Details and Questions tabs. `effectiveTab` keeps the rendered selection
  * valid even when the stored `activeTab` is a now-hidden folder tab, avoiding a
  * one-frame flash before the reconciling effect corrects the stored value.
  */
@@ -100,11 +110,15 @@ export function resolveAuxTabView(
   const showFolderTabs = activeFolderId != null && !isChatMode
   return {
     showFolderTabs,
-    effectiveTab: showFolderTabs ? activeTab : "session_details",
+    effectiveTab:
+      showFolderTabs || CHAT_MODE_TABS.includes(activeTab)
+        ? activeTab
+        : "session_details",
   }
 }
 
 export function AuxPanel() {
+  const askIndicator = useAskPanelIndicator()
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
   const tAutomations = useTranslations("Automations")
@@ -147,7 +161,7 @@ export function AuxPanel() {
   // chat session), so other consumers of `activeTab` stay in sync with what's
   // shown. Done in an effect — never a render-time setState on the provider.
   useEffect(() => {
-    if (!showFolderTabs && activeTab !== "session_details") {
+    if (!showFolderTabs && !CHAT_MODE_TABS.includes(activeTab)) {
       setActiveTab("session_details")
     }
   }, [showFolderTabs, activeTab, setActiveTab])
@@ -173,6 +187,8 @@ export function AuxPanel() {
   const tabLabel = useCallback(
     (tab: AuxPanelTab) => {
       switch (tab) {
+        case "ask":
+          return t("ask")
         case "session_details":
           return tDetails("menuLabel")
         case "automations":
@@ -194,11 +210,11 @@ export function AuxPanel() {
     [t, tDetails, tAutomations, tTasks, tForge, forgeProvider]
   )
 
-  const shownTabs = showFolderTabs ? tabOrder : SESSION_DETAILS_ONLY
+  const shownTabs = showFolderTabs
+    ? tabOrder
+    : tabOrder.filter((tab) => CHAT_MODE_TABS.includes(tab))
 
-  if (!isOpen) return null
-
-  const panels = (
+  const panels = isOpen ? (
     <>
       <TabsContent
         value="session_details"
@@ -261,6 +277,28 @@ export function AuxPanel() {
         ) : null}
       </TabsContent>
     </>
+  ) : null
+
+  const askVisible = isOpen && effectiveTab === "ask"
+  useEffect(() => {
+    if (!askVisible) clearAskPanelFocusElement()
+  }, [askVisible])
+  useEffect(() => () => clearAskPanelFocusElement(), [])
+
+  const askPanel = (
+    <TabsContent
+      value="ask"
+      forceMount
+      onFocusCapture={(event) => setAskPanelFocusElement(event.target)}
+      onBlurCapture={(event) => clearAskPanelFocusElement(event.target)}
+      className={cn(
+        "relative mt-0 flex min-h-0 flex-1 flex-col select-text data-[state=inactive]:flex",
+        !askVisible && "conversation-tab-hidden invisible absolute inset-0"
+      )}
+      inert={!askVisible || undefined}
+    >
+      <AuxPanelAskTab visible={askVisible} />
+    </TabsContent>
   )
 
   return (
@@ -268,11 +306,14 @@ export function AuxPanel() {
     // darker sidebar shade, so the right column reads as one surface with it.
     // Mobile (Drawer) is unchanged — keep the sidebar shade.
     <aside
+      data-aux-panel
+      inert={!isOpen || undefined}
       className={cn(
-        "group/aux-panel flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none",
+        "group/aux-panel relative flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none",
         // 桌面态背景交给 workspace 的 ws-surface wrapper，让背景图透出（未启用时
         // wrapper 等价 bg-background，零回归）；移动态是抽屉，保持不透明。
-        isMobile ? "bg-sidebar" : ""
+        isMobile ? "bg-sidebar" : "",
+        !isOpen && "conversation-tab-hidden invisible"
       )}
     >
       <Tabs
@@ -288,24 +329,30 @@ export function AuxPanel() {
             {/* Mobile (Drawer): full-width underline tabs + a divider, in the
                 stored order. Not draggable — a sideways drag in the row would
                 fight the drawer's own swipe-to-close. */}
-            <TabsList
-              variant="line"
-              className="h-10 w-full shrink-0 justify-start border-b border-border ws-chrome-border px-3 group-data-horizontal/tabs:h-10"
-            >
-              {shownTabs.map((tab) => (
-                <MobileAuxTabTrigger
-                  key={tab}
-                  tab={tab}
-                  label={tabLabel(tab)}
-                  selected={tab === effectiveTab}
-                  onReselect={closePanel}
-                />
-              ))}
-              {/* Trailing drag region lets the empty part of the tab row move
+            {isOpen && (
+              <TabsList
+                variant="line"
+                className="h-10 w-full shrink-0 justify-start overflow-x-auto border-b border-border ws-chrome-border px-3 group-data-horizontal/tabs:h-10"
+              >
+                {shownTabs.map((tab) => (
+                  <MobileAuxTabTrigger
+                    key={tab}
+                    tab={tab}
+                    label={tabLabel(tab)}
+                    indicator={tab === "ask" ? askIndicator : undefined}
+                    selected={tab === effectiveTab}
+                    onReselect={closePanel}
+                  />
+                ))}
+                {/* Trailing drag region lets the empty part of the tab row move
                   the window. */}
-              <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-            </TabsList>
-            {panels}
+                <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+              </TabsList>
+            )}
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              {panels}
+              {askPanel}
+            </div>
           </>
         ) : (
           <>
@@ -323,26 +370,34 @@ export function AuxPanel() {
                 draws a hairline bottom border to separate it from the tab
                 content — both are `[data-workspace-bg="on"]`-gated, so
                 off-image is unchanged. */}
-            <div className="flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3">
-              <h2
-                data-tauri-drag-region
-                className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"
-              >
-                {tabLabel(effectiveTab)}
-              </h2>
-              <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-              <ChromeReserve width={rightReserve} line={false} />
-            </div>
+            {isOpen && (
+              <div className="flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3">
+                <h2
+                  data-tauri-drag-region
+                  className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"
+                >
+                  {tabLabel(effectiveTab)}
+                </h2>
+                <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+                <ChromeReserve width={rightReserve} line={false} />
+              </div>
+            )}
             <div className="flex min-h-0 flex-1">
-              <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
-              <AuxPanelTabRail
-                tabs={shownTabs}
-                visible={showFolderTabs}
-                icons={TAB_ICONS}
-                labelOf={tabLabel}
-                activeTab={effectiveTab}
-                onReselect={closePanel}
-              />
+              <div className="relative flex min-w-0 flex-1 flex-col">
+                {panels}
+                {askPanel}
+              </div>
+              {isOpen && (
+                <AuxPanelTabRail
+                  tabs={shownTabs}
+                  visible
+                  indicators={{ ask: askIndicator }}
+                  icons={TAB_ICONS}
+                  labelOf={tabLabel}
+                  activeTab={effectiveTab}
+                  onReselect={closePanel}
+                />
+              )}
             </div>
           </>
         )}
@@ -357,11 +412,13 @@ function MobileAuxTabTrigger({
   tab,
   label,
   selected,
+  indicator,
   onReselect,
 }: {
   tab: AuxPanelTab
   label: string
   selected: boolean
+  indicator?: "present" | "running"
   onReselect: () => void
 }) {
   const { triggerProps } = useTabReselect(selected, onReselect)
@@ -369,6 +426,15 @@ function MobileAuxTabTrigger({
   return (
     <TabsTrigger value={tab} title={label} aria-label={label} {...triggerProps}>
       <Icon className="h-3.5 w-3.5" />
+      {indicator && (
+        <span
+          data-ask-indicator={indicator}
+          className={cn(
+            "size-1.5 rounded-full bg-primary",
+            indicator === "running" && "motion-safe:animate-pulse"
+          )}
+        />
+      )}
     </TabsTrigger>
   )
 }

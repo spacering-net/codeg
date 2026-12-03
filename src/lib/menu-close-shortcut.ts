@@ -54,7 +54,8 @@ export function closeShortcutOrigin(
   // nested browsing contexts, and `activeElement` is then the iframe.
   if (!doc.hasFocus()) return { kind: "window" }
   const active = doc.activeElement
-  return active instanceof HTMLIFrameElement
+  return active &&
+    (active instanceof HTMLIFrameElement || isAuxPanelElement(active))
     ? { kind: "element", element: active }
     : { kind: "page" }
 }
@@ -109,4 +110,28 @@ export function tabShortcutTarget(
       (mode === "fusion" && target === "conversation"),
     files: mode === "fusion" && target === "files",
   }
+}
+
+let askPanelFocusedElement: Element | null = null
+
+export function setAskPanelFocusElement(element: Element | null): void {
+  askPanelFocusedElement = element
+}
+
+export function clearAskPanelFocusElement(element?: Element | null): void {
+  if (!element || askPanelFocusedElement === element) {
+    askPanelFocusedElement = null
+  }
+}
+
+/** Auxiliary ask editors own close; never route it to the main conversation. */
+export function isAuxPanelElement(element: Element | null): boolean {
+  if (!element) return false
+  if (element.closest("[data-ask-panel]") != null) return true
+  return (
+    askPanelFocusedElement != null &&
+    askPanelFocusedElement.isConnected &&
+    (askPanelFocusedElement === element ||
+      askPanelFocusedElement.contains(element))
+  )
 }

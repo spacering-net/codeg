@@ -2504,14 +2504,18 @@
       "cancel": "取消",
       "converted": "已转为普通会话",
       "convertFailed": "转为普通会话失败",
-      "drawerTitle": "提问会话",
-      "drawerDescription": "从此会话选中内容发起的提问会话",
-      "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。"
+      "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。",
+      "switchQuestion": "切换提问",
+      "newQuestion": "新建提问",
+      "openInTab": "在主标签页打开",
+      "collapse": "收起面板",
+      "emptyPanel": "选择历史提问，或新建一个提问。",
+      "persistParentFirst": "请先在主会话发送消息，再创建关联提问。",
+      "recall": "提问（{count}）"
     },
     "checkConversations": {
       "title": "核查会话",
-      "untitled": "核查",
-      "drawerDescription": "个人助手核查此会话中消息的过程"
+      "untitled": "核查"
     },
     "conversationCard": {
       "untitledConversation": "未命名会话",
@@ -2694,7 +2698,8 @@
       "tabs": {
         "files": "文件",
         "changes": "变更",
-        "commits": "提交"
+        "commits": "提交",
+        "ask": "提问"
       },
       "noFolderTitle": "暂无打开的文件夹",
       "noFolderHint": "打开一个文件夹后在这里查看",
