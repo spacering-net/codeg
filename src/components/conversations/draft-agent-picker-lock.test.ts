@@ -36,7 +36,13 @@ describe("ConversationTabView agent pickers", () => {
 
   it("ignores a pick once the tab is bound, whatever the picker shows", () => {
     expect(panel).toMatch(
-      /const handleAgentSelect = useCallback\(\s+\(nextAgentType: AgentType\) => \{\s+if \(nextAgentType === selectedAgentRef\.current\) return\s+if \(dbConvIdRef\.current\) return/
+      /const handleAgentSelect = useCallback\(\s+\(nextAgentType: AgentType\) => \{\s+if \(dbConvIdRef\.current\) return\s+if \(nextAgentType === selectedAgentRef\.current\) \{/
+    )
+  })
+
+  it("records a click on the agent already shown as a pick", () => {
+    expect(panel).toMatch(
+      /if \(nextAgentType === selectedAgentRef\.current\) \{(?:\s*\/\/[^\n]*)*\s+confirmDraftAgent\(tabId, nextAgentType\)\s+return\s+\}/
     )
   })
 })
