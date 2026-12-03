@@ -13,6 +13,7 @@ import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { DispatchInfo, TimelineRow } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { mockClampLayout } from "@/test-layout"
 
 const api = vi.hoisted(() => ({
   // What a card's local Markdown images are read with.
@@ -1651,6 +1652,42 @@ describe("the bubbles", () => {
     )
     expect(read.container.querySelector("[data-pa-aside]")).toBeNull()
     expect(read.container.textContent).not.toContain("Read")
+  })
+
+  it("cuts a long message at the conversation page's height, with the way to show all of it", () => {
+    const short = draw(
+      <OwnerBubble
+        item={ownerItem(row(14, "owner", { body: "hi", status: "answered" }))}
+      />
+    )
+    expect(short.container.querySelector("[data-pa-show-text]")).toBeNull()
+    expect(
+      short.container.querySelector("[data-pa-owner-text]")
+    ).not.toHaveClass("collapsed-content-fade")
+    cleanup()
+    const restore = mockClampLayout(600, 240)
+    try {
+      const { container } = draw(
+        <OwnerBubble
+          item={ownerItem(
+            row(15, "owner", { body: "a long ask", status: "answered" })
+          )}
+        />
+      )
+      const text = container.querySelector("[data-pa-owner-text]")!
+      expect(text).toHaveClass("max-h-60", "collapsed-content-fade")
+      const toggle = screen.getByRole("button", { name: /Show more/ })
+      expect(toggle).toHaveAttribute("aria-expanded", "false")
+      expect(toggle).toHaveAttribute("aria-controls", text.id)
+      fireEvent.click(toggle)
+      expect(text).not.toHaveClass("max-h-60")
+      expect(screen.getByRole("button", { name: /Show less/ })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      )
+    } finally {
+      restore()
+    }
   })
 
   it("says a message never finished on a line under it, with the way to send it again", () => {

@@ -11327,7 +11327,9 @@
       "resent": "أُرسلت مجددًا",
       "merged": "أُدمجت في الرد الجاري",
       "received": "وصلت",
-      "mentioned": "ذكرتَ «{keyword}» — تذكير: {text}"
+      "mentioned": "ذكرتَ «{keyword}» — تذكير: {text}",
+      "showMore": "عرض المزيد",
+      "showLess": "طي"
     },
     "quote": {
       "you": "أنت",

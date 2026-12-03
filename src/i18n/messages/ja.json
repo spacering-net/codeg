@@ -11327,7 +11327,9 @@
       "resent": "再送信済み",
       "merged": "進行中の返信に取り込まれました",
       "received": "受け取り済み",
-      "mentioned": "「{keyword}」と言いました — リマインダー：{text}"
+      "mentioned": "「{keyword}」と言いました — リマインダー：{text}",
+      "showMore": "もっと見る",
+      "showLess": "折りたたむ"
     },
     "quote": {
       "you": "あなた",

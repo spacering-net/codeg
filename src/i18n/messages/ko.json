@@ -11327,7 +11327,9 @@
       "resent": "다시 보냄",
       "merged": "진행 중인 답장에 합쳐졌습니다",
       "received": "받음",
-      "mentioned": "“{keyword}”을(를) 언급했어요 — 알림: {text}"
+      "mentioned": "“{keyword}”을(를) 언급했어요 — 알림: {text}",
+      "showMore": "더보기",
+      "showLess": "접기"
     },
     "quote": {
       "you": "나",

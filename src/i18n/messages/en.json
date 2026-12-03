@@ -11327,7 +11327,9 @@
       "resent": "Sent again",
       "merged": "Folded into the reply in progress",
       "received": "Received",
-      "mentioned": "You mentioned “{keyword}” — reminder: {text}"
+      "mentioned": "You mentioned “{keyword}” — reminder: {text}",
+      "showMore": "Show more",
+      "showLess": "Show less"
     },
     "quote": {
       "you": "You",

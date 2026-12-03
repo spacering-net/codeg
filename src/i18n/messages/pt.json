@@ -11327,7 +11327,9 @@
       "resent": "Enviada de novo",
       "merged": "Incorporada à resposta em andamento",
       "received": "Recebida",
-      "mentioned": "Você mencionou “{keyword}” — lembrete: {text}"
+      "mentioned": "Você mencionou “{keyword}” — lembrete: {text}",
+      "showMore": "Mostrar mais",
+      "showLess": "Mostrar menos"
     },
     "quote": {
       "you": "Você",

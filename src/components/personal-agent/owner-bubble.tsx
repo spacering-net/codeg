@@ -13,18 +13,26 @@
  * about events giving way. A message whose turn never ended says so on a
  * line under it, with the way to send it again. A reminder the message
  * brought up — the owner mentioned what one waits for (6.8) — shows under
- * it too.
+ * it too. A long message is cut at the height the conversation page cuts
+ * the owner's messages at, with the way to show all of it.
  */
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { Bell, CornerDownRight, RotateCcw } from "lucide-react"
+import {
+  Bell,
+  ChevronDown,
+  ChevronUp,
+  CornerDownRight,
+  RotateCcw,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { PlainTextWithBadges } from "@/components/message/plain-text-with-badges"
 import { personalAgentResend } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { useBotId, usePersonalAgent } from "@/contexts/personal-agent-context"
+import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
 import type { MentionHit } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -83,6 +91,50 @@ function MentionNote({ hit }: { hit: MentionHit }) {
         {t("mentioned", { keyword: hit.keyword, text: hit.text })}
       </span>
     </div>
+  )
+}
+
+/** The message's words, cut at the height the conversation page cuts the
+ *  owner's messages at (`CollapsibleUserMessage`) until asked for all. */
+function OwnerText({ text }: { text: string }) {
+  const t = useTranslations("PersonalAgent.owner")
+  const { contentRef, contentId, isOverflowing, expanded, toggle } =
+    useCollapsibleOverflow<HTMLDivElement>(text)
+  const clipped = !expanded
+  return (
+    <>
+      <div
+        ref={contentRef}
+        id={contentId}
+        data-pa-owner-text
+        className={cn(
+          "min-w-0",
+          clipped && "max-h-60 overflow-hidden",
+          clipped && isOverflowing && "collapsed-content-fade"
+        )}
+      >
+        {/* As in any conversation: what they @-mentioned is a pill — an
+            assistant's opens its conversation (D8). */}
+        <PlainTextWithBadges text={text} />
+      </div>
+      {isOverflowing ? (
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          data-pa-show-text
+          className="mt-1 flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {expanded ? t("showLess") : t("showMore")}
+          {expanded ? (
+            <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+          ) : (
+            <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          )}
+        </button>
+      ) : null}
+    </>
   )
 }
 
@@ -233,11 +285,7 @@ export function OwnerBubble({ item }: { item: OwnerItem }) {
         {row.reply_to != null ? (
           <QuoteBar targetId={row.reply_to} tone="light" className="mb-1.5" />
         ) : null}
-        {row.body ? (
-          // As in any conversation: what they @-mentioned is a pill — an
-          // assistant's opens its conversation (D8).
-          <PlainTextWithBadges text={row.body} />
-        ) : null}
+        {row.body ? <OwnerText text={row.body} /> : null}
         {images.length > 0 ? (
           <div
             className={cn(
