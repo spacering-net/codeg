@@ -3317,12 +3317,19 @@ impl PersonalAgentEngine {
         batches.sort_unstable();
         batches.dedup();
         let mut dispatched = Vec::new();
+        // Every turn behind it gave way to the owner's message — none
+        // failed, and no message of the owner's is sent again: what it was
+        // handling is to be carried on.
+        let mut gave_way = resent_from.is_empty();
         for b in &batches {
             for d in svc::dispatches_of_batch(&self.db.conn, *b).await.unwrap_or_default() {
                 dispatched.push(format!("d{} \"{}\" ({:?}, {:?})", d.id, d.title, d.mode, d.state));
             }
+            if gave_way && !self.gave_way(*b).await {
+                gave_way = false;
+            }
         }
-        Some(cards::interrupted_note(&dispatched))
+        Some(cards::interrupted_note(&dispatched, gave_way))
     }
 
     /// Whether any of `events` was put back by a turn that gave way to the
@@ -3334,16 +3341,22 @@ impl PersonalAgentEngine {
                 continue;
             }
             seen.push(b);
-            let why = svc::get_batch(&self.db.conn, b)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|batch| svc::batch_why(&batch));
-            if why.as_deref() == Some("preempted") {
+            if self.gave_way(b).await {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether batch `b` ended by giving way to the owner's message.
+    async fn gave_way(&self, b: i32) -> bool {
+        svc::get_batch(&self.db.conn, b)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|batch| svc::batch_why(&batch))
+            .as_deref()
+            == Some("preempted")
     }
 
     /// The batches whose ledger a delivery re-delivering `direct` inherits:

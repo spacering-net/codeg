@@ -679,6 +679,9 @@ async fn a_put_back_event_lists_what_the_interrupted_turn_dispatched() {
     let note = engine.interrupted_note(&pending, &[]).await.expect("a note");
     assert!(note.contains("Fix the login"), "{note}");
     assert!(!note.contains("dispatched nothing"), "{note}");
+    // A restart broke it off: not a turn that gave way.
+    assert!(note.contains("interrupted before it finished"), "{note}");
+    assert!(!note.contains("carry on"), "{note}");
 }
 
 #[tokio::test]
@@ -4493,7 +4496,12 @@ async fn the_owners_message_cuts_into_a_turn_that_carries_none_of_theirs() {
     assert_eq!(pending[0].requeues, 0, "giving way is not a failure");
     assert_eq!(pending[0].requeued_from, Some(batch));
     assert!(engine.any_yielded(&pending).await);
-    assert!(engine.interrupted_note(&pending, &[]).await.is_some(), "the next turn is told");
+    // The next turn is told it gave way — not that it failed — and to carry
+    // on with what it was handling.
+    let note = engine.interrupted_note(&pending, &[]).await.expect("the next turn is told");
+    assert!(note.contains("so the owner's message could go first"), "{note}");
+    assert!(note.contains("carry on with it"), "{note}");
+    assert!(!note.contains("interrupted before it finished"), "{note}");
     // The reply is settled as having given way, not as an error.
     let r = svc::get_row(&engine.db.conn, reply).await.unwrap().unwrap();
     assert_eq!(data_of(&r)["state"], "interrupted");
