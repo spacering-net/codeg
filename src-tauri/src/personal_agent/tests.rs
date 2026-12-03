@@ -602,9 +602,14 @@ async fn dispatch_state(engine: &PersonalAgentEngine, id: i32) -> crate::db::ent
 /// Work that failed a while ago: its assistant's moment to pick it up
 /// first (B6) is over.
 async fn age_failure(engine: &PersonalAgentEngine, id: i32) {
+    age_failure_by(engine, id, 10).await;
+}
+
+/// Dispatch `id` as failed `minutes` ago.
+async fn age_failure_by(engine: &PersonalAgentEngine, id: i32, minutes: i64) {
     use sea_orm::{ActiveModelTrait, Set};
     let mut am: crate::db::entities::personal_agent_dispatch::ActiveModel = dispatch_state(engine, id).await.into();
-    let then = chrono::Utc::now() - chrono::Duration::minutes(10);
+    let then = chrono::Utc::now() - chrono::Duration::minutes(minutes);
     am.finished_at = Set(Some(then));
     am.updated_at = Set(then);
     am.update(&engine.db.conn).await.unwrap();
@@ -17428,11 +17433,14 @@ async fn the_morning_brief_comes_when_the_owner_shows_up_and_is_brought_to_them_
     )
     .await
     .unwrap();
+    // The failure waited a while: the brief lists only what has. Aged, not
+    // `now` moved on: the brief is brought at the real clock, and a `now`
+    // past the owner's day break (04:00) would file it under a day the
+    // real clock has not reached — an earlier day's brief, let go quietly.
+    age_failure_by(&worker, failed, super::brief::NEEDS_SETTLE_MINUTES + 5).await;
     let seg = open_segment(&primary).await;
     let (mut rx, state) = live_connection(&primary, seg, "pa-27a").await;
-    // The failure waited a while: the brief lists only what has.
-    let now = super::clock::now()
-        + chrono::Duration::minutes(super::brief::NEEDS_SETTLE_MINUTES + 5);
+    let now = super::clock::now();
 
     // Away, nothing learned of their hours: it waits for them.
     host.brief_tick_at(now).await;
@@ -17514,8 +17522,10 @@ async fn the_morning_brief_comes_when_the_owner_shows_up_and_is_brought_to_them_
     );
     assert_eq!(sent[0].level, Level::Normal);
 
-    // Once a day.
-    host.brief_tick_at(now + chrono::Duration::minutes(5)).await;
+    // Once a day: a look later the same day (still before its break).
+    let day_end = super::today::day_of(now, primary.owner_tz().await).1;
+    let later = (now + chrono::Duration::minutes(5)).min(day_end - chrono::Duration::seconds(1));
+    host.brief_tick_at(later).await;
     assert_eq!(briefs_of(&host, "brief", now).await.len(), 1);
     assert!(host.reach.take_sent().is_empty());
     assert!(super::today::today(&host.db, &host.manager, now)
@@ -17741,12 +17751,12 @@ async fn a_brief_goes_after_the_owners_message_in_a_turn_of_its_own() {
     let (host, w, _tmp) = briefing(owner_here(None)).await;
     let primary = host.primary();
     let worker = host.engine_for(Some(w)).await.unwrap();
-    session_dispatch(&worker, DispatchState::Failed, "pa-27o").await;
+    let failed = session_dispatch(&worker, DispatchState::Failed, "pa-27o").await;
+    // The failure waited a while: the brief lists only what has.
+    age_failure_by(&worker, failed, super::brief::NEEDS_SETTLE_MINUTES + 5).await;
     let seg = open_segment(&primary).await;
     let (mut rx, state) = live_connection(&primary, seg, "pa-27b").await;
-    // The failure waited a while: the brief lists only what has.
-    let now = super::clock::now()
-        + chrono::Duration::minutes(super::brief::NEEDS_SETTLE_MINUTES + 5);
+    let now = super::clock::now();
     host.brief_tick_at(now).await;
     let msg = primary
         .send_owner_message("what's up?".into(), Vec::new(), None)
