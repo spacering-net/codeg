@@ -1,6 +1,9 @@
 export {
   ACTIVITY_CHANGED,
   CATALOG_CHANGED,
+  MAX_PLUGIN_COMPOSER_INSERT_BYTES,
+  MAX_PLUGIN_SCREENS,
+  MAX_PLUGIN_SIDEBAR_ITEMS,
   PLUGIN_EVENT,
   SETTINGS_CHANGED,
   type AcpProviderCapabilitySummary,
@@ -8,11 +11,14 @@ export {
   type HostPluginSessionContext,
   type InstalledPlugin,
   type LifecycleHookSummary,
+  type LocalizedText,
   type PluginCapabilitySummary,
   type PluginClientDeclaration,
   type PluginClientSurfaceContribution,
   type PluginClientSurfaceSlot,
+  type PluginComposerInsertResult,
   type PluginHostScope,
+  type PluginHostSurfaceContribution,
   type PluginIndex,
   type PluginIndexEntry,
   type PluginIndexVersion,
@@ -23,19 +29,45 @@ export {
   type PluginMutation,
   type PluginRiskLevel,
   type PluginRpcSchema,
+  type PluginScreen,
+  type PluginScreenContribution,
   type PluginServerDeclaration,
   type PluginSettingsChangedEvent,
   type PluginSettingsDeclaration,
   type PluginSettingsPanelContribution,
   type PluginSettingsRequest,
   type PluginSettingsSnapshot,
+  type PluginSettingsSurfaceType,
+  type PluginSidebarItem,
+  type PluginSidebarItemContribution,
+  type PluginSidebarItemPlacement,
   type PluginSource,
+  type PluginTextTranslations,
+  type PluginTheme,
+  type PluginThemeContribution,
   type PluginTurn,
   type PluginUiAction,
   type PluginUpdateResult,
   type ResolvedPluginClientSurface,
+  type ResolvedPluginHostSurface,
+  type ResolvedPluginScreen,
+  type ResolvedPluginSidebarItem,
+  type ResolvedPluginTheme,
   type WorkspacePanel,
 } from "./types"
+
+export {
+  canonicalizeLocaleTag,
+  resolveLocalizedText,
+  resolvePluginText,
+} from "./localization"
+
+export {
+  pluginThemeKey,
+  readScopedPluginThemeSelection,
+  selectPluginThemes,
+  updateScopedPluginThemeMap,
+} from "./themes"
 
 export {
   __resetHostScopeForTests,
@@ -87,8 +119,15 @@ export {
   hostPluginSessionScopeKey,
   pluginClientSurfaceKey,
   pluginPanelKey,
+  pluginScreenKey,
+  pluginSidebarItemKey,
   resolvePluginCapabilities,
+  resolvePluginHostSurface,
+  resolvePluginScreen,
   selectPluginClientSurfaces,
+  selectPluginScreens,
+  selectPluginSidebarItems,
+  validatePluginComposerInsertPayload,
 } from "./selectors"
 
 export { executePluginUiAction, type PluginUiActionHandlers } from "./actions"

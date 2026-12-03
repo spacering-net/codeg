@@ -564,7 +564,7 @@ export function usePluginSettingsRevision(pluginId?: string): number {
 }
 
 export function useHostPlugins(enabled = true) {
-  const hostSnapshot = useHostSnapshot()
+  const hostSnapshot = useHostSnapshot(enabled)
   const transport = enabled ? hostSnapshot.transport : null
   return useTransportResource<InstalledPlugin[], unknown>(
     transport,
@@ -629,7 +629,7 @@ export function usePluginPanelText(
 }
 
 export function usePluginClientHtml(pluginId: string, enabled = true) {
-  const hostSnapshot = useHostSnapshot()
+  const hostSnapshot = useHostSnapshot(enabled)
   const transport = enabled ? hostSnapshot.transport : null
   const load = useCallback(
     (host: Transport) =>

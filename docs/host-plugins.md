@@ -12,6 +12,7 @@ server it is connected to.
 | `workspacePanels` | Plugins tab in the right workspace panel | Codeg renders a named view for the active workspace. Version 1 supports `text` with a plain `text` field and `turnActivity` with the turn hook. |
 | `commands` | Workspace quick actions | A user-selected command opens a panel owned by the same plugin. |
 | `hooks` | Codeg-managed ACP sessions | `session.turnCompleted` can record completion metadata for a workspace panel. |
+| `themes` | Settings → Appearance | The user selects an installed color palette for light mode, dark mode, or both. |
 
 The manifest is declarative. The host validates identifiers and panel
 references before installation. Plugins can use the views, actions and events
@@ -29,6 +30,51 @@ only when selected by the user.
 See the [turn activity manifest](../examples/plugins/turn-activity/codeg-plugin.json)
 for a complete example. Import it in **Settings → Plugins**, then enable it.
 Open a workspace in Codeg to use the panel and command.
+
+## Localized names and labels
+
+Add optional `nameTranslations` beside the manifest `name`, `titleTranslations`
+beside a contribution `title`, or `textTranslations` beside `text` for a
+workspace panel with `view: "text"`. Keep the original string as the fallback.
+
+```json
+{
+  "name": "Workspace Notes",
+  "nameTranslations": { "es": "Notas del espacio de trabajo", "zh-CN": "工作区备注" }
+}
+```
+
+Codeg resolves these strings in each client using the current app language. It
+tries the exact locale, the base language, then the original string. Use locale keys
+such as `en`, `es`, `zh-CN`, or `zh-Hant-TW`, with a lowercase language, an
+optional title-case script, and an optional uppercase or numeric region. Use
+nonempty names and titles of up to 100 characters, and panel text of up to
+4,096 UTF-8 bytes per translation. Keep contribution IDs and references stable
+across languages. Custom HTML surfaces receive the app locale from
+`window.codeg.ready` and can present their own translated content.
+
+Import the [Workspace Notes example](../examples/plugins/localized-notes/codeg-plugin.json)
+and enable it. Open **Show Workspace Notes** in an active workspace, then
+change the app language to Spanish or Chinese to see the translated labels and
+panel text.
+
+## Plugin themes
+
+Declare `contributes.themes` to offer up to 16 themes in **Settings →
+Appearance**. Each theme has a unique `id`, a `title`, optional
+`titleTranslations`, and at least one nonempty `light` or `dark` palette.
+Palettes map Codeg's semantic color tokens to six-digit `#RRGGBB` colors.
+Use token names such as `background`, `foreground`, `primary`,
+`primary-foreground`, `card`, `sidebar`, `accent`, and `ring`.
+
+Codeg applies a selected palette for the active light or dark mode. Missing
+tokens use the current appearance. The user's custom token overrides take
+precedence. Switching hosts uses the selection for the connected host, and
+disabling or removing the plugin returns the client to its usual appearance.
+
+Import the [Juniper example](../examples/plugins/juniper-theme/codeg-plugin.json),
+enable it in Plugins, and select Juniper under the plugin themes in Appearance.
+A manifest with just a theme can use `apiVersion: 1`.
 
 ## Version 2 server modules
 
@@ -69,6 +115,10 @@ before enabling it again.
 
 ## Client modules
 
+Include [the browser bridge types](host-plugin-client.d.ts) in your plugin's
+TypeScript project to type-check calls to `window.codeg`. Codeg provides this
+object when it opens the reviewed HTML.
+
 The [Workspace Inspector example](../examples/plugins/workspace-inspector)
 provides its own workspace and plugin settings panels. Install the example
 directory on the connected host and enable it. Use **Show Workspace Inspector**
@@ -108,6 +158,74 @@ composer. Each entry has a unique `id`, a `title`, and `slot` set to
 `folderId` if the session belongs to a workspace, and `conversationId` once
 the conversation has been saved. The Workspace Inspector example declares one
 entry in each slot.
+
+### Plugin details and setup
+
+A client bundle can contribute `contributes.pluginDetail` for its enabled
+plugin details and `contributes.activationPanel` for setup after enablement.
+Each contribution has an `id` and a `title`, and uses the reviewed
+`client.entry`.
+
+```json
+{
+  "pluginDetail": { "id": "details", "title": "About this plugin" },
+  "activationPanel": { "id": "setup", "title": "Set up this plugin" }
+}
+```
+
+Both contributions open on demand from Settings. The frame receives
+`type: "pluginDetail"` or `type: "activationPanel"` from `window.codeg.ready`
+and can use the same settings, server call, and event APIs as `settingsPanel`.
+
+### Plugin screens and sidebar navigation
+
+Declare `contributes.screens` for full-page client surfaces and
+`contributes.sidebarItems` for entries at the top or bottom of Codeg's sidebar.
+Each item opens a screen declared by the same plugin.
+
+```json
+{
+  "screens": [{ "id": "overview", "title": "Overview" }],
+  "sidebarItems": [
+    {
+      "id": "overview",
+      "title": "Open Overview",
+      "placement": "header",
+      "screenId": "overview"
+    }
+  ]
+}
+```
+
+Each array accepts up to 16 entries with unique IDs within that array.
+`placement` accepts `header` or `footer`. Use `titleTranslations` to translate
+either title. The screen body uses the reviewed `client.entry`, and
+`window.codeg.ready` resolves with `type: "screen"`, its `id`, and the
+app `locale`. Settings, declared server methods, and events use the connected
+host.
+
+Install and enable the [Plugin Navigation example](../examples/plugins/plugin-navigation)
+to open its overview from the sidebar header and its help screen from the footer.
+
+### Insert text into the composer
+
+An open `composer` contribution can call
+`await window.codeg.composer.insertText(text)` to insert plain text at the
+caret or replace the current selection. Codeg updates the draft through its
+usual editor path and leaves sending to the user. The API accepts up to 16 KiB
+of UTF-8 text after normalizing line endings to `\n`. Empty text and NUL
+characters are rejected. On success it returns `{ inserted: true, length }`,
+where `length` is the normalized JavaScript string length.
+
+```js
+await window.codeg.ready
+await window.codeg.composer.insertText("Summarize the changes in this workspace.")
+```
+
+The method is available only to the active composer contribution. Closing
+the surface, hiding the session or changing the session, workspace, or connected
+host revokes its access. It works for a conversation's composer and the
+composer within its canvas card.
 
 ## Persist plugin settings
 

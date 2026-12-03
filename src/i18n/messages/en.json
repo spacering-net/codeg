@@ -133,7 +133,9 @@
     "serverTrustWarning": "When enabled, this plugin can run JavaScript on the connected host. Only install modules you trust.",
     "updatedServerDisabled": "{name} was updated to {version} and disabled. Enable it again when you trust the new version.",
     "pluginSurfaces": "Plugin actions",
-    "morePluginSurfaces": "More plugin actions"
+    "morePluginSurfaces": "More plugin actions",
+    "pluginDetail": "Plugin details",
+    "activationPanel": "Activation guide"
   },
   "AppearanceSettings": {
     "sectionTitle": "Theme Appearance",

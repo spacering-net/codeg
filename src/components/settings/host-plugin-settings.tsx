@@ -1,18 +1,20 @@
 "use client"
 
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import {
   AlertTriangle,
   FilePlus,
   Globe2,
+  Info,
   Plus,
   RefreshCw,
   Settings2,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { HostPluginSurface } from "@/components/host-plugin-surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -34,6 +36,8 @@ import {
   isBoundHostCurrent,
   isStaleHostError,
   resolvePluginCapabilities,
+  resolvePluginHostSurface,
+  resolvePluginText,
   useHostPluginActions,
   useHostPlugins,
   type BoundHostTarget,
@@ -43,11 +47,13 @@ import {
   type PluginInstallPreview,
   type PluginMutation,
   type PluginRiskLevel,
+  type PluginSettingsSurfaceType,
 } from "@/lib/host-plugins"
 import type { Transport } from "@/lib/transport"
 
 export function HostPluginSettings() {
   const t = useTranslations("HostPlugins")
+  const locale = useLocale()
   const { data, error, refresh, transport, hostGeneration } = useHostPlugins()
   const actions = useHostPluginActions()
   const fileInput = useRef<HTMLInputElement>(null)
@@ -59,6 +65,13 @@ export function HostPluginSettings() {
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
   const [notice, setNotice] = useState<string>()
+  const [activeSurface, setActiveSurface] = useState<{
+    pluginId: string
+    type: PluginSettingsSurfaceType
+    panelId: string
+    transport: Transport | null
+    hostGeneration: number
+  } | null>(null)
   const unavailable = isUnsupportedCommandError(error)
 
   useEffect(() => {
@@ -69,8 +82,33 @@ export function HostPluginSettings() {
       setBusy(false)
       setFailure(undefined)
       setNotice(undefined)
+      setActiveSurface(null)
     }
   }, [transport, hostGeneration])
+
+  const resolvedActiveSurface = useMemo(() => {
+    if (
+      !activeSurface ||
+      activeSurface.transport !== transport ||
+      activeSurface.hostGeneration !== hostGeneration ||
+      !data
+    ) {
+      return null
+    }
+    const plugin = data.find(
+      (item) => item.manifest.id === activeSurface.pluginId
+    )
+    if (!plugin) return null
+    const panel = resolvePluginHostSurface(plugin, activeSurface.type, locale)
+    if (!panel || panel.id !== activeSurface.panelId) return null
+    return { plugin, type: activeSurface.type, panel }
+  }, [activeSurface, data, hostGeneration, locale, transport])
+
+  // Permanently clear open state on withdrawal (disable, remove, manifest update,
+  // or host switch) so re-enabling a plugin never auto-reopens an old modal.
+  if (activeSurface !== null && !resolvedActiveSurface) {
+    setActiveSurface(null)
+  }
 
   const runBound = async (
     boundTarget: BoundHostTarget | null,
@@ -191,160 +229,255 @@ export function HostPluginSettings() {
         </p>
       ) : (
         <ul className="divide-y border-y">
-          {data.map(({ manifest, enabled, source, capabilities }) => (
-            <li key={manifest.id} className="flex items-start gap-3 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="break-words text-sm font-medium">
-                    {manifest.name}
-                  </span>
+          {data.map((plugin) => {
+            const { manifest, enabled, source, capabilities } = plugin
+            const pluginName = resolvePluginText(
+              manifest.name,
+              manifest.nameTranslations,
+              locale
+            )
+            const detailSurface = resolvePluginHostSurface(
+              plugin,
+              "pluginDetail",
+              locale
+            )
+            const activationSurface = resolvePluginHostSurface(
+              plugin,
+              "activationPanel",
+              locale
+            )
+            const settingsSurface = resolvePluginHostSurface(
+              plugin,
+              "settingsPanel",
+              locale
+            )
+            return (
+              <li key={manifest.id} className="flex items-start gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="break-words text-sm font-medium">
+                      {pluginName}
+                    </span>
+                    {capabilities && (
+                      <RiskBadge
+                        riskLevel={
+                          resolvePluginCapabilities(capabilities).riskLevel
+                        }
+                      />
+                    )}
+                  </div>
+                  <div className="break-all text-xs text-muted-foreground">
+                    {manifest.id} · {manifest.version}
+                  </div>
+                  {source && (
+                    <div
+                      className="break-all text-xs text-muted-foreground"
+                      title={sourceText(source)}
+                    >
+                      {sourceText(source)}
+                    </div>
+                  )}
                   {capabilities && (
-                    <RiskBadge
-                      riskLevel={
-                        resolvePluginCapabilities(capabilities).riskLevel
-                      }
-                    />
+                    <InstalledCapabilityChips capabilities={capabilities} />
                   )}
                 </div>
-                <div className="break-all text-xs text-muted-foreground">
-                  {manifest.id} · {manifest.version}
-                </div>
-                {source && (
-                  <div
-                    className="break-all text-xs text-muted-foreground"
-                    title={sourceText(source)}
-                  >
-                    {sourceText(source)}
-                  </div>
-                )}
-                {capabilities && (
-                  <InstalledCapabilityChips capabilities={capabilities} />
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {enabled && manifest.contributes.settingsPanel && (
-                  <PluginSettingsPanel
-                    pluginId={manifest.id}
-                    title={manifest.contributes.settingsPanel.title}
-                    panelId={manifest.contributes.settingsPanel.id}
-                    transport={transport}
-                    hostGeneration={hostGeneration}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {detailSurface && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      title={detailSurface.title}
+                      aria-label={detailSurface.title}
+                      onClick={() =>
+                        setActiveSurface({
+                          pluginId: manifest.id,
+                          type: "pluginDetail",
+                          panelId: detailSurface.id,
+                          transport,
+                          hostGeneration,
+                        })
+                      }
+                    >
+                      <Info />
+                    </Button>
+                  )}
+                  {activationSurface && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      title={activationSurface.title}
+                      aria-label={activationSurface.title}
+                      onClick={() =>
+                        setActiveSurface({
+                          pluginId: manifest.id,
+                          type: "activationPanel",
+                          panelId: activationSurface.id,
+                          transport,
+                          hostGeneration,
+                        })
+                      }
+                    >
+                      <Sparkles />
+                    </Button>
+                  )}
+                  {settingsSurface && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      title={settingsSurface.title}
+                      aria-label={settingsSurface.title}
+                      onClick={() =>
+                        setActiveSurface({
+                          pluginId: manifest.id,
+                          type: "settingsPanel",
+                          panelId: settingsSurface.id,
+                          transport,
+                          hostGeneration,
+                        })
+                      }
+                    >
+                      <Settings2 />
+                    </Button>
+                  )}
+                  {source && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-muted-foreground"
+                      title={t("update", { name: pluginName })}
+                      aria-label={t("update", { name: pluginName })}
+                      disabled={busy || !actions.host}
+                      onClick={() => {
+                        const boundTarget = actions.host
+                        void runBound(boundTarget, async (target, opId) => {
+                          const { updated, version, disabledForUpdate } =
+                            await actions.update(manifest.id, target)
+                          if (
+                            activeOpRef.current === opId &&
+                            isBoundHostCurrent(target)
+                          ) {
+                            setNotice(
+                              disabledForUpdate
+                                ? t("updatedServerDisabled", {
+                                    name: pluginName,
+                                    version,
+                                  })
+                                : t(updated ? "updated" : "upToDate", {
+                                    name: pluginName,
+                                    version,
+                                  })
+                            )
+                          }
+                        })
+                      }}
+                    >
+                      <RefreshCw />
+                    </Button>
+                  )}
+                  <Switch
+                    aria-label={t("enable", { name: pluginName })}
+                    checked={enabled}
+                    disabled={busy || !actions.host}
+                    onCheckedChange={(next) =>
+                      void apply(actions.host, () => ({
+                        type: "setEnabled",
+                        id: manifest.id,
+                        enabled: next,
+                      }))
+                    }
                   />
-                )}
-                {source && (
                   <Button
                     size="icon-sm"
                     variant="ghost"
-                    className="text-muted-foreground"
-                    title={t("update", { name: manifest.name })}
-                    aria-label={t("update", { name: manifest.name })}
+                    className="text-muted-foreground hover:text-destructive"
+                    title={t("remove", { name: pluginName })}
+                    aria-label={t("remove", { name: pluginName })}
                     disabled={busy || !actions.host}
-                    onClick={() => {
-                      const boundTarget = actions.host
-                      void runBound(boundTarget, async (target, opId) => {
-                        const { updated, version, disabledForUpdate } =
-                          await actions.update(manifest.id, target)
-                        if (
-                          activeOpRef.current === opId &&
-                          isBoundHostCurrent(target)
-                        ) {
-                          setNotice(
-                            disabledForUpdate
-                              ? t("updatedServerDisabled", {
-                                  name: manifest.name,
-                                  version,
-                                })
-                              : t(updated ? "updated" : "upToDate", {
-                                  name: manifest.name,
-                                  version,
-                                })
-                          )
-                        }
-                      })
-                    }}
+                    onClick={() =>
+                      void apply(actions.host, () => ({
+                        type: "remove",
+                        id: manifest.id,
+                      }))
+                    }
                   >
-                    <RefreshCw />
+                    <Trash2 />
                   </Button>
-                )}
-                <Switch
-                  aria-label={t("enable", { name: manifest.name })}
-                  checked={enabled}
-                  disabled={busy || !actions.host}
-                  onCheckedChange={(next) =>
-                    void apply(actions.host, () => ({
-                      type: "setEnabled",
-                      id: manifest.id,
-                      enabled: next,
-                    }))
-                  }
-                />
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  className="text-muted-foreground hover:text-destructive"
-                  title={t("remove", { name: manifest.name })}
-                  aria-label={t("remove", { name: manifest.name })}
-                  disabled={busy || !actions.host}
-                  onClick={() =>
-                    void apply(actions.host, () => ({
-                      type: "remove",
-                      id: manifest.id,
-                    }))
-                  }
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-            </li>
-          ))}
+                </div>
+              </li>
+            )
+          })}
         </ul>
+      )}
+      {resolvedActiveSurface && (
+        <PluginSettingsSurfaceDialog
+          plugin={resolvedActiveSurface.plugin}
+          type={resolvedActiveSurface.type}
+          panel={resolvedActiveSurface.panel}
+          onClose={() => setActiveSurface(null)}
+        />
       )}
     </div>
   )
 }
 
-function PluginSettingsPanel({
-  pluginId,
-  title,
-  panelId,
-  transport,
-  hostGeneration,
+function PluginSettingsSurfaceDialog({
+  plugin,
+  type,
+  panel,
+  onClose,
 }: {
-  pluginId: string
-  title: string
-  panelId: string
-  transport: Transport | null
-  hostGeneration: number
+  plugin: InstalledPlugin
+  type: PluginSettingsSurfaceType
+  panel: { id: string; title: string }
+  onClose: () => void
 }) {
-  const [open, setOpen] = useState(false)
-  const prevHostRef = useRef<{
-    transport: Transport | null
-    generation: number
-  }>({ transport, generation: hostGeneration })
-
-  useEffect(() => {
-    const prev = prevHostRef.current
-    if (prev.transport !== transport || prev.generation !== hostGeneration) {
-      prevHostRef.current = { transport, generation: hostGeneration }
-      setOpen(false)
-    }
-  }, [transport, hostGeneration])
-
+  const t = useTranslations("HostPlugins")
+  const locale = useLocale()
+  const { manifest, source } = plugin
+  const pluginName = resolvePluginText(
+    manifest.name,
+    manifest.nameTranslations,
+    locale
+  )
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button size="icon-sm" variant="ghost" title={title} aria-label={title}>
-          <Settings2 />
-        </Button>
-      </DialogTrigger>
-      <DialogContent aria-describedby={undefined}>
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose()
+      }}
+    >
+      <DialogContent
+        {...(type === "settingsPanel"
+          ? { "aria-describedby": undefined }
+          : undefined)}
+      >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>{panel.title}</DialogTitle>
+          {type !== "settingsPanel" && (
+            <DialogDescription>
+              {pluginName} ·{" "}
+              {t(type === "pluginDetail" ? "pluginDetail" : "activationPanel")}
+            </DialogDescription>
+          )}
         </DialogHeader>
+        {type === "pluginDetail" && (
+          <div className="grid gap-1 rounded-lg border p-3 text-xs text-muted-foreground">
+            <p className="break-all">
+              {manifest.id} · {manifest.version}
+            </p>
+            {source && <p className="break-all">{sourceText(source)}</p>}
+            {manifest.client && (
+              <p className="break-all">
+                {t("clientEntry", { entry: manifest.client.entry })}
+              </p>
+            )}
+          </div>
+        )}
         <HostPluginSurface
-          pluginId={pluginId}
-          title={title}
-          context={{ type: "settingsPanel", id: panelId }}
+          key={`${manifest.id}:${type}:${panel.id}`}
+          pluginId={manifest.id}
+          title={panel.title}
+          context={{ type, id: panel.id }}
         />
       </DialogContent>
     </Dialog>
@@ -993,7 +1126,13 @@ export function InstallReview({
   onConfirm: () => void
 }) {
   const t = useTranslations("HostPlugins")
+  const locale = useLocale()
   const { manifest, source } = preview
+  const pluginName = resolvePluginText(
+    manifest.name,
+    manifest.nameTranslations,
+    locale
+  )
   const capabilities = resolvePluginCapabilities(preview.capabilities)
   const isNative = capabilities.riskLevel === "native"
   const isElevated = capabilities.riskLevel === "elevated"
@@ -1004,7 +1143,7 @@ export function InstallReview({
       <div className="grid max-h-[min(55vh,28rem)] min-w-0 gap-3 overflow-auto pr-0.5">
         <div className="grid gap-1 rounded-lg border p-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="break-words font-medium">{manifest.name}</p>
+            <p className="break-words font-medium">{pluginName}</p>
             <RiskBadge riskLevel={capabilities.riskLevel} />
           </div>
           <p className="break-all text-muted-foreground">

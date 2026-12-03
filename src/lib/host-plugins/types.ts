@@ -1,3 +1,4 @@
+import type { PluginThemePalette } from "@/lib/custom-style"
 import type { Transport } from "@/lib/transport"
 
 export const CATALOG_CHANGED = "host-plugins://changed"
@@ -5,9 +6,84 @@ export const ACTIVITY_CHANGED = "host-plugins://activity"
 export const PLUGIN_EVENT = "host-plugins://event"
 export const SETTINGS_CHANGED = "host-plugins://settings-changed"
 
-export type WorkspacePanel = { id: string; title: string } & (
+export const MAX_PLUGIN_SCREENS = 16
+export const MAX_PLUGIN_SIDEBAR_ITEMS = 16
+export const MAX_PLUGIN_COMPOSER_INSERT_BYTES = 16 * 1024
+
+export type PluginTextTranslations = Record<string, string>
+export type LocalizedText = PluginTextTranslations
+
+export type PluginSidebarItemPlacement = "header" | "footer"
+
+export interface PluginThemeContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  light?: PluginThemePalette
+  dark?: PluginThemePalette
+}
+
+export type PluginTheme = PluginThemeContribution
+
+export interface ResolvedPluginTheme {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  light?: PluginThemePalette
+  dark?: PluginThemePalette
+}
+
+export interface PluginScreenContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+}
+
+export type PluginScreen = PluginScreenContribution
+
+export interface PluginSidebarItemContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+  placement: PluginSidebarItemPlacement
+  screenId: string
+}
+
+export type PluginSidebarItem = PluginSidebarItemContribution
+
+export interface ResolvedPluginScreen {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+}
+
+export interface ResolvedPluginSidebarItem {
+  key: string
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  placement: PluginSidebarItemPlacement
+  screenId: string
+  screenKey: string
+  screenTitle: string
+}
+
+export type WorkspacePanel = {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+} & (
   | { view: "turnActivity" }
-  | { view: "text"; text: string }
+  | {
+      view: "text"
+      text: string
+      textTranslations?: PluginTextTranslations
+    }
   | { view: "serverText"; method: string }
   | { view: "client" }
 )
@@ -17,8 +93,25 @@ export type PluginClientSurfaceSlot = "sessionHeader" | "composer"
 export interface PluginClientSurfaceContribution {
   id: string
   title: string
+  titleTranslations?: PluginTextTranslations
   slot: PluginClientSurfaceSlot
 }
+
+export interface PluginHostSurfaceContribution {
+  id: string
+  title: string
+  titleTranslations?: PluginTextTranslations
+}
+
+export interface ResolvedPluginHostSurface {
+  id: string
+  title: string
+}
+
+export type PluginSettingsSurfaceType =
+  | "settingsPanel"
+  | "pluginDetail"
+  | "activationPanel"
 
 export interface ResolvedPluginClientSurface {
   key: string
@@ -37,6 +130,11 @@ export interface HostPluginSessionContext {
   /** Stable UI session identifier (e.g. tab ID or canvas context key) used to
    *  isolate drafts and sibling sessions. */
   sessionKey: string
+}
+
+export interface PluginComposerInsertResult {
+  inserted: true
+  length: number
 }
 
 export type PluginUiAction =
@@ -113,15 +211,13 @@ export interface PluginLifecycleHookContribution {
   method: string
 }
 
-export interface PluginSettingsPanelContribution {
-  id: string
-  title: string
-}
+export type PluginSettingsPanelContribution = PluginHostSurfaceContribution
 
 export interface PluginManifest {
   apiVersion?: number
   id: string
   name: string
+  nameTranslations?: PluginTextTranslations
   version: string
   server?: PluginServerDeclaration
   client?: PluginClientDeclaration
@@ -131,12 +227,18 @@ export interface PluginManifest {
     commands: {
       id: string
       title: string
+      titleTranslations?: PluginTextTranslations
       action: PluginUiAction
     }[]
     hooks: { event: "session.turnCompleted"; action: "recordTurnActivity" }[]
     lifecycleHooks?: PluginLifecycleHookContribution[]
-    settingsPanel?: PluginSettingsPanelContribution
+    settingsPanel?: PluginHostSurfaceContribution
+    pluginDetail?: PluginHostSurfaceContribution
+    activationPanel?: PluginHostSurfaceContribution
     clientSurfaces?: PluginClientSurfaceContribution[]
+    themes?: PluginThemeContribution[]
+    screens?: PluginScreenContribution[]
+    sidebarItems?: PluginSidebarItemContribution[]
   }
 }
 

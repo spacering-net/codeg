@@ -29,6 +29,9 @@ let activeUnsub: (() => void) | null = null
 let passiveUnsub: (() => void) | null = null
 let hostGeneration = 0
 let cachedSnapshot: HostSnapshot | null = null
+let cachedScopeKey: string | null = null
+let cachedScope: PluginHostScope = SERVER_SCOPE
+let cachedDisabledSnapshot: HostSnapshot = SERVER_SNAPSHOT
 
 function safeGetTransport(): Transport | null {
   if (typeof window === "undefined") return null
@@ -153,27 +156,44 @@ function handlePopState() {
   }
 }
 
+function readOptionalTransportSubscribe():
+  | ((listener: () => void) => () => void)
+  | null {
+  try {
+    const fn = (
+      transportModule as {
+        onActiveTransportChange?: (listener: () => void) => () => void
+      }
+    ).onActiveTransportChange
+    if (typeof fn === "function") return fn
+  } catch {
+    // Mock may only expose subscribeTransportChange.
+  }
+  try {
+    const fn = (
+      transportModule as {
+        subscribeTransportChange?: (listener: () => void) => () => void
+      }
+    ).subscribeTransportChange
+    if (typeof fn === "function") return fn
+  } catch {
+    // Partial mock in unit tests without transport change subscription.
+  }
+  return null
+}
+
 function attachTransportSource(
   onTransportSwap: () => void,
   onPopState: () => void
 ): () => void {
   let unsubTransport = () => {}
-  try {
-    const mod = transportModule as {
-      onActiveTransportChange?: (listener: () => void) => () => void
-      subscribeTransportChange?: (listener: () => void) => () => void
-    }
-    const subscribe =
-      typeof mod.onActiveTransportChange === "function"
-        ? mod.onActiveTransportChange
-        : typeof mod.subscribeTransportChange === "function"
-          ? mod.subscribeTransportChange
-          : null
-    if (subscribe) {
+  const subscribe = readOptionalTransportSubscribe()
+  if (subscribe) {
+    try {
       unsubTransport = subscribe(onTransportSwap)
+    } catch {
+      // Partial mock failed to subscribe.
     }
-  } catch {
-    // Partial mock in unit tests without transport change subscription.
   }
   if (typeof window !== "undefined") {
     window.addEventListener("popstate", onPopState)
@@ -246,33 +266,65 @@ function getClientHostSnapshot(): HostSnapshot {
   return getCurrentHostSnapshot()
 }
 
+function getClientScopeSnapshot(): PluginHostScope {
+  if (typeof window === "undefined") return SERVER_SCOPE
+  const search = window.location.search
+  const remoteId = readActiveRemoteConnectionId()
+  const key = `${search}::${remoteId ?? "local"}`
+  if (cachedScopeKey !== key) {
+    cachedScopeKey = key
+    cachedScope = resolvePluginHostScope(search, remoteId)
+  }
+  return cachedScope
+}
+
+function getServerScopeSnapshot(): PluginHostScope {
+  return SERVER_SCOPE
+}
+
+function getDisabledHostSnapshot(): HostSnapshot {
+  if (typeof window === "undefined") return SERVER_SNAPSHOT
+  const scope = getClientScopeSnapshot()
+  if (
+    cachedDisabledSnapshot.scope !== scope ||
+    cachedDisabledSnapshot.generation !== hostGeneration
+  ) {
+    cachedDisabledSnapshot = buildSnapshot(scope, null, hostGeneration)
+  }
+  return cachedDisabledSnapshot
+}
+
 function getServerHostSnapshot(): HostSnapshot {
   return SERVER_SNAPSHOT
 }
 
-export function useHostSnapshot(): HostSnapshot {
+export function useHostSnapshot(enabled = true): HostSnapshot {
   return useSyncExternalStore(
     subscribeHostTransportChange,
-    getClientHostSnapshot,
+    enabled ? getClientHostSnapshot : getDisabledHostSnapshot,
     getServerHostSnapshot
   )
 }
 
 export function usePluginHostScope(): PluginHostScope {
-  return useHostSnapshot().scope
+  return useSyncExternalStore(
+    subscribeHostTransportChange,
+    getClientScopeSnapshot,
+    getServerScopeSnapshot
+  )
 }
 
 export function useReadyHostTransport(enabled = true): Transport | null {
-  const snapshot = useHostSnapshot()
+  const snapshot = useHostSnapshot(enabled)
   return enabled ? snapshot.transport : null
 }
 
 export function useHostGeneration(): number {
-  return useHostSnapshot().generation
+  return useHostSnapshot(false).generation
 }
 
 export function useReadyHostTarget(enabled = true): BoundHostTarget | null {
-  const snapshot = useHostSnapshot()
+  const snapshot = useHostSnapshot(enabled)
   return enabled ? snapshot.boundTarget : null
 }
 
@@ -289,4 +341,7 @@ export function __resetHostScopeForTests(): void {
   listeners.clear()
   hostGeneration = 0
   cachedSnapshot = null
+  cachedScopeKey = null
+  cachedScope = SERVER_SCOPE
+  cachedDisabledSnapshot = SERVER_SNAPSHOT
 }

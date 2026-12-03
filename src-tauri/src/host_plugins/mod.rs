@@ -8,6 +8,8 @@ mod schema;
 mod settings;
 pub mod source;
 mod storage;
+mod text;
+mod theme;
 
 pub use catalog::{
     ExpectedPlugin, HostPlugins, InstallPreview, InstalledPlugin, Mutation, PluginUpdate,

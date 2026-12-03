@@ -563,4 +563,106 @@ describe("HostPluginSurface clientSurface context, isolation & Wave 0B upgrades"
 
     expect(session.received).toHaveLength(1)
   })
+
+  it("exposes window.codeg.composer.insertText only for composer surfaces with a handler and rejects invalid payloads", async () => {
+    const mock = createMockTransport()
+    mockTransportRef.current = mock.transport
+    const onComposerInsertText = vi.fn((text: string) => ({
+      inserted: true as const,
+      length: text.length,
+    }))
+
+    const { getByTitle } = render(
+      withIntl(
+        <HostPluginSurface
+          pluginId="acme.composer"
+          title="Composer Helper"
+          context={{
+            type: "clientSurface",
+            slot: "composer",
+            id: "draft",
+            folderId: 5,
+            conversationId: null,
+            sessionKey: "tab-5",
+          }}
+          onComposerInsertText={onComposerInsertText}
+        />
+      )
+    )
+
+    const iframe = (await waitFor(() =>
+      getByTitle("Composer Helper")
+    )) as HTMLIFrameElement
+    expect(iframe.getAttribute("srcdoc")).toContain("api.composer =")
+
+    await act(async () => {})
+    const session = connectFrame(iframe)
+
+    await act(async () => {
+      session.port!.postMessage({
+        id: 1,
+        operation: "composer",
+        json: JSON.stringify({ type: "insertText", text: "Line 1\r\nLine 2" }),
+      })
+      await Promise.resolve()
+    })
+    expect(onComposerInsertText).toHaveBeenCalledWith("Line 1\nLine 2")
+    expect(session.received[1]).toEqual({
+      id: 1,
+      ok: true,
+      value: { inserted: true, length: 13 },
+    })
+
+    // Empty text must be rejected.
+    await act(async () => {
+      session.port!.postMessage({
+        id: 2,
+        operation: "composer",
+        json: JSON.stringify({ type: "insertText", text: "" }),
+      })
+      await Promise.resolve()
+    })
+    expect(session.received[2]).toEqual({
+      id: 2,
+      ok: false,
+      error: "Composer text must be non-empty",
+    })
+  })
+
+  it("delivers pluginDetail, activationPanel, and screen contexts without exposing composer insert", async () => {
+    const mock = createMockTransport()
+    mockTransportRef.current = mock.transport
+
+    for (const surfaceType of [
+      "pluginDetail",
+      "activationPanel",
+      "screen",
+    ] as const) {
+      const { getByTitle, unmount } = render(
+        withIntl(
+          <HostPluginSurface
+            pluginId="acme.nav"
+            title={`Surface ${surfaceType}`}
+            context={{ type: surfaceType, id: `${surfaceType}-id` }}
+          />
+        )
+      )
+      const iframe = (await waitFor(() =>
+        getByTitle(`Surface ${surfaceType}`)
+      )) as HTMLIFrameElement
+      expect(iframe.getAttribute("srcdoc")).not.toContain("api.composer =")
+      await act(async () => {})
+      const session = connectFrame(iframe)
+      expect(session.received[0]).toEqual({
+        type: "context",
+        context: {
+          type: surfaceType,
+          id: `${surfaceType}-id`,
+          folderId: undefined,
+          locale: "en",
+        },
+      })
+      unmount()
+    }
+  })
 })

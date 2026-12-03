@@ -133,7 +133,9 @@
     "serverTrustWarning": "Ao ativar, este plugin pode executar JavaScript no host conectado. Instale apenas módulos de confiança.",
     "updatedServerDisabled": "{name} foi atualizado para {version} e desativado. Ative-o novamente se confiar na nova versão.",
     "pluginSurfaces": "Ações de plugins",
-    "morePluginSurfaces": "Mais ações de plugins"
+    "morePluginSurfaces": "Mais ações de plugins",
+    "pluginDetail": "Detalhes do plugin",
+    "activationPanel": "Guia de ativação"
   },
   "AppearanceSettings": {
     "sectionTitle": "Aparência do tema",

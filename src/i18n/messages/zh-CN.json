@@ -133,7 +133,9 @@
     "serverTrustWarning": "启用后，此插件可以在已连接的主机上运行 JavaScript。请仅安装你信任的模块。",
     "updatedServerDisabled": "{name} 已更新至 {version} 并停用。确认信任新版本后可重新启用。",
     "pluginSurfaces": "插件入口",
-    "morePluginSurfaces": "更多插件入口"
+    "morePluginSurfaces": "更多插件入口",
+    "pluginDetail": "插件详情",
+    "activationPanel": "启用引导"
   },
   "AppearanceSettings": {
     "sectionTitle": "主题外观",

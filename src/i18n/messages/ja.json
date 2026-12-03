@@ -133,7 +133,9 @@
     "serverTrustWarning": "有効にすると、プラグインは接続先ホストで JavaScript を実行できます。信頼できるモジュールだけをインストールしてください。",
     "updatedServerDisabled": "{name} を {version} に更新し、無効にしました。新しいバージョンを信頼できる場合は再度有効にしてください。",
     "pluginSurfaces": "プラグインアクション",
-    "morePluginSurfaces": "その他のプラグインアクション"
+    "morePluginSurfaces": "その他のプラグインアクション",
+    "pluginDetail": "プラグイン詳細",
+    "activationPanel": "有効化ガイド"
   },
   "AppearanceSettings": {
     "sectionTitle": "テーマ外観",

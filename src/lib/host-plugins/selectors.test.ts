@@ -3,7 +3,14 @@ import {
   executePluginUiAction,
   hostPluginSessionScopeKey,
   pluginClientSurfaceKey,
+  resolvePluginHostSurface,
+  resolvePluginScreen,
+  resolvePluginText,
   selectPluginClientSurfaces,
+  selectPluginScreens,
+  selectPluginSidebarItems,
+  selectPluginThemes,
+  validatePluginComposerInsertPayload,
   type InstalledPlugin,
 } from "./index"
 
@@ -230,5 +237,142 @@ describe("executePluginUiAction", () => {
       )
     ).toBe(true)
     expect(openClientSurface).toHaveBeenCalledWith("acme.demo:draft")
+  })
+})
+
+describe("Wave 1B localization, themes, screens, sidebar items & composer validation", () => {
+  it("resolves exact locale > base language > fallback in resolvePluginText", () => {
+    const translations = { es: "Notas", "zh-CN": "工作区备注", zh: "中文" }
+    expect(resolvePluginText("Notes", translations, "zh-CN")).toBe("工作区备注")
+    expect(resolvePluginText("Notes", translations, "zh_cn")).toBe("工作区备注")
+    expect(resolvePluginText("Notes", translations, "zh-TW")).toBe("中文")
+    expect(resolvePluginText("Notes", translations, "es-MX")).toBe("Notas")
+    expect(resolvePluginText("Notes", translations, "fr")).toBe("Notes")
+  })
+
+  it("selects valid plugin themes and rejects invalid hex colors or empty palettes", () => {
+    const plugins: InstalledPlugin[] = [
+      {
+        enabled: true,
+        manifest: {
+          id: "acme.theme",
+          name: "Juniper",
+          nameTranslations: { "zh-CN": "杜松" },
+          version: "1.0.0",
+          contributes: {
+            workspacePanels: [],
+            commands: [],
+            hooks: [],
+            themes: [
+              {
+                id: "juniper",
+                title: "Juniper",
+                titleTranslations: { "zh-CN": "杜松主题" },
+                light: { primary: "#2f6f4e" },
+                dark: { primary: "#4ca678" },
+              },
+              {
+                id: "bad-color",
+                title: "Broken",
+                light: { primary: "red" },
+              },
+              {
+                id: "empty",
+                title: "Empty",
+              },
+            ],
+          },
+        },
+      },
+    ]
+
+    expect(selectPluginThemes(plugins, "zh-CN")).toEqual([
+      {
+        key: "acme.theme:juniper",
+        pluginId: "acme.theme",
+        pluginName: "杜松",
+        id: "juniper",
+        title: "杜松主题",
+        light: { primary: "#2f6f4e" },
+        dark: { primary: "#4ca678" },
+      },
+    ])
+  })
+
+  it("selects plugin screens, sidebar items scoped to same-plugin screens, and host surfaces", () => {
+    const plugin: InstalledPlugin = {
+      enabled: true,
+      manifest: {
+        id: "acme.nav",
+        name: "Navigation",
+        version: "1.0.0",
+        client: { entry: "nav.html" },
+        contributes: {
+          workspacePanels: [],
+          commands: [],
+          hooks: [],
+          pluginDetail: { id: "about", title: "About Nav" },
+          screens: [
+            { id: "overview", title: "Overview" },
+            { id: "help", title: "Help" },
+          ],
+          sidebarItems: [
+            {
+              id: "open-overview",
+              title: "Open Overview",
+              placement: "header",
+              screenId: "overview",
+            },
+            {
+              id: "open-help",
+              title: "Open Help",
+              placement: "footer",
+              screenId: "help",
+            },
+            {
+              id: "broken-target",
+              title: "Broken",
+              placement: "header",
+              screenId: "missing",
+            },
+          ],
+        },
+      },
+    }
+
+    expect(selectPluginScreens([plugin])).toHaveLength(2)
+    expect(resolvePluginScreen([plugin], "acme.nav", "overview")?.title).toBe(
+      "Overview"
+    )
+    expect(selectPluginSidebarItems([plugin], "header")).toHaveLength(1)
+    expect(selectPluginSidebarItems([plugin], "footer")).toHaveLength(1)
+    expect(resolvePluginHostSurface(plugin, "pluginDetail")).toEqual({
+      id: "about",
+      title: "About Nav",
+    })
+  })
+
+  it("validates composer insert payloads (CRLF normalization, non-empty, no NUL, 16 KiB limit)", () => {
+    expect(
+      validatePluginComposerInsertPayload({
+        type: "insertText",
+        text: "a\r\nb\rc",
+      })
+    ).toBe("a\nb\nc")
+    expect(() =>
+      validatePluginComposerInsertPayload({ type: "insertText", text: "" })
+    ).toThrow(/non-empty/)
+    expect(() =>
+      validatePluginComposerInsertPayload({
+        type: "insertText",
+        text: "bad\0text",
+      })
+    ).toThrow(/control/)
+    expect(() =>
+      validatePluginComposerInsertPayload({
+        type: "insertText",
+        text: "a".repeat(16 * 1024 + 1),
+      })
+    ).toThrow(/16 KiB/)
   })
 })

@@ -1,27 +1,39 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   PLUGIN_EVENT,
   usePluginClientHtml,
+  validatePluginComposerInsertPayload,
   type HostPluginSessionContext,
   type PluginClientSurfaceSlot,
+  type PluginComposerInsertResult,
   type PluginLifecycleEvent,
 } from "@/lib/host-plugins"
 import type { Transport } from "@/lib/transport"
 import { cn } from "@/lib/utils"
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect
+
 export type SurfaceContext = { id: string } & (
   | { type: "workspacePanel"; folderId: number }
   | { type: "settingsPanel" }
+  | { type: "pluginDetail" }
+  | { type: "activationPanel" }
+  | { type: "screen" }
   | ({
       type: "clientSurface"
       slot: PluginClientSurfaceSlot
     } & HostPluginSessionContext)
 )
+
+export type PluginComposerInsertHandler = (
+  text: string
+) => PluginComposerInsertResult | Promise<PluginComposerInsertResult>
 
 export interface HostPluginSurfaceProps {
   pluginId: string
@@ -36,6 +48,8 @@ export interface HostPluginSurfaceProps {
   minHeight?: number
   maxHeight?: number
   className?: string
+  /** Controlled plain-text insertion handler; honored ONLY for `composer` clientSurfaces. */
+  onComposerInsertText?: PluginComposerInsertHandler
 }
 
 const CLIENT_TIMEOUT_MS = 12_000
@@ -54,7 +68,15 @@ const CLIENT_POLICY = [
   "form-action 'none'",
 ].join("; ")
 
-function buildInjectedHead(key: string): string {
+function buildInjectedHead(
+  key: string,
+  options: { composerInsert: boolean }
+): string {
+  const composerSnippet = options.composerInsert
+    ? `api.composer = Object.freeze({
+    insertText: (text) => request("composer", { type: "insertText", text }),
+  });`
+    : ""
   return `<meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${CLIENT_POLICY}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -183,6 +205,7 @@ function buildInjectedHead(key: string): string {
     return () => contextListeners.delete(listener);
   };
   const api = { ready, call, settings, events, onContextUpdate };
+  ${composerSnippet}
   Object.defineProperty(api, "context", {
     enumerable: true,
     get: () => currentContext,
@@ -197,8 +220,14 @@ function buildInjectedHead(key: string): string {
  * right after `<head>` when present (avoiding duplicate `<!doctype html>`),
  * falling back to wrapping fragment HTML cleanly.
  */
-export function buildDocument(html: string, key: string): string {
-  const injected = buildInjectedHead(key)
+export function buildDocument(
+  html: string,
+  key: string,
+  options: { composerInsert?: boolean } = {}
+): string {
+  const injected = buildInjectedHead(key, {
+    composerInsert: Boolean(options.composerInsert),
+  })
   if (/<head\b[^>]*>/i.test(html)) {
     return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n${injected}\n`)
   }
@@ -229,6 +258,7 @@ export function HostPluginSurface({
   minHeight = DEFAULT_PLUGIN_MIN_HEIGHT,
   maxHeight = DEFAULT_PLUGIN_MAX_HEIGHT,
   className,
+  onComposerInsertText,
 }: HostPluginSurfaceProps) {
   const t = useTranslations("HostPlugins")
   const locale = useLocale()
@@ -264,6 +294,7 @@ export function HostPluginSurface({
       host={transport}
       hostGeneration={hostGeneration}
       className={className}
+      onComposerInsertText={onComposerInsertText}
     />
   )
 }
@@ -282,6 +313,7 @@ function PluginFrame({
   host,
   hostGeneration,
   className,
+  onComposerInsertText,
 }: {
   pluginId: string
   title: string
@@ -296,6 +328,7 @@ function PluginFrame({
   host: Transport
   hostGeneration: number
   className?: string
+  onComposerInsertText?: PluginComposerInsertHandler
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const portRef = useRef<MessagePort | null>(null)
@@ -325,12 +358,26 @@ function PluginFrame({
   const sessionKey =
     context.type === "clientSurface" ? context.sessionKey : undefined
 
+  const allowComposerInsert =
+    type === "clientSurface" &&
+    slot === "composer" &&
+    Boolean(onComposerInsertText)
+  const composerInsertRef = useRef(onComposerInsertText)
+  useIsomorphicLayoutEffect(() => {
+    composerInsertRef.current = onComposerInsertText
+  }, [onComposerInsertText])
+
   const { handshake, doc } = useMemo(() => {
     const nextHandshake = Array.from(
       crypto.getRandomValues(new Uint8Array(16)),
       (byte) => byte.toString(16).padStart(2, "0")
     ).join("")
-    return { handshake: nextHandshake, doc: buildDocument(html, nextHandshake) }
+    return {
+      handshake: nextHandshake,
+      doc: buildDocument(html, nextHandshake, {
+        composerInsert: allowComposerInsert,
+      }),
+    }
     // `contextData` and `updatedAt` are deliberately excluded so incremental
     // data updates flow over the live MessagePort instead of remounting.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -342,6 +389,7 @@ function PluginFrame({
     folderId,
     conversationId,
     sessionKey,
+    allowComposerInsert,
     locale,
     host,
     hostGeneration,
@@ -377,6 +425,7 @@ function PluginFrame({
 
     function connect(event: MessageEvent) {
       if (
+        closed ||
         channel ||
         event.origin !== "null" ||
         event.source !== frame.current?.contentWindow ||
@@ -391,6 +440,7 @@ function PluginFrame({
       let connected = false
 
       port1.onmessage = async ({ data }) => {
+        if (closed) return
         if (!connected) {
           if (data?.type !== "authenticate" || data.key !== handshake) return
           connected = true
@@ -434,7 +484,7 @@ function PluginFrame({
           if (typeof host.subscribe === "function") {
             void host
               .subscribe<PluginLifecycleEvent>(PLUGIN_EVENT, (pluginEvent) => {
-                if (pluginEvent.pluginId !== pluginId) return
+                if (closed || pluginEvent.pluginId !== pluginId) return
                 if (type === "workspacePanel") {
                   if (pluginEvent.folderId !== folderId) return
                 } else if (type === "clientSurface") {
@@ -481,7 +531,9 @@ function PluginFrame({
 
         if (
           !Number.isSafeInteger(data?.id) ||
-          (data.operation !== "call" && data.operation !== "settings") ||
+          (data.operation !== "call" &&
+            data.operation !== "settings" &&
+            data.operation !== "composer") ||
           typeof data.json !== "string"
         ) {
           return
@@ -501,13 +553,25 @@ function PluginFrame({
         activeCalls += 1
         try {
           const input: unknown = JSON.parse(data.json)
-          const value = await handleRequest(
-            host,
-            pluginId,
-            data.operation,
-            input,
-            conversationId
-          )
+          let value: unknown
+          if (data.operation === "composer") {
+            const insertHandler = allowComposerInsert
+              ? composerInsertRef.current
+              : undefined
+            if (!insertHandler || closed) {
+              throw new Error("Composer insertion is unavailable")
+            }
+            const text = validatePluginComposerInsertPayload(input)
+            value = await insertHandler(text)
+          } else {
+            value = await handleRequest(
+              host,
+              pluginId,
+              data.operation,
+              input,
+              conversationId
+            )
+          }
           if (!closed) {
             port1.postMessage({ id: requestId, ok: true, value })
           }
@@ -538,7 +602,10 @@ function PluginFrame({
       portRef.current = null
       unsubscribe?.()
       window.removeEventListener("message", connect)
-      channel?.port1.close()
+      if (channel) {
+        channel.port1.onmessage = null
+        channel.port1.close()
+      }
     }
   }, [
     handshake,
@@ -546,6 +613,7 @@ function PluginFrame({
     folderId,
     conversationId,
     sessionKey,
+    allowComposerInsert,
     host,
     hostGeneration,
     id,

@@ -370,6 +370,73 @@ describe("HostPluginSettings", () => {
       )
     })
   })
+
+  it("opens pluginDetail and activationPanel surfaces from Settings and withdraws them on host switch", async () => {
+    const user = userEvent.setup()
+    const transportA = createMockTransport("A")
+    const transportB = createMockTransport("B")
+    const installed: InstalledPlugin[] = [
+      {
+        enabled: true,
+        source: { type: "directory", path: "/plugins/inspector" },
+        manifest: {
+          apiVersion: 2,
+          id: "codeg.workspace-inspector",
+          name: "Workspace Inspector",
+          version: "1.0.0",
+          client: { entry: "inspector.html" },
+          contributes: {
+            workspacePanels: [],
+            commands: [],
+            hooks: [],
+            pluginDetail: { id: "details", title: "Inspector Details" },
+            activationPanel: { id: "setup", title: "Inspector Setup" },
+          },
+        },
+      },
+    ]
+
+    transportA.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "host_plugins_list") return installed
+      if (cmd === "host_plugins_client_html") return "<p>surface-ui</p>"
+      return []
+    })
+    transportB.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "host_plugins_list") return []
+      return []
+    })
+    transportHarness.current = transportA
+
+    renderWithIntl(<HostPluginSettings />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Inspector Details" })
+    )
+    let dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Plugin details")
+    await waitFor(() => {
+      expect(within(dialog).getByTitle("Inspector Details")).toBeVisible()
+    })
+
+    await user.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+
+    await user.click(screen.getByRole("button", { name: "Inspector Setup" }))
+    dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Activation guide")
+    await waitFor(() => {
+      expect(within(dialog).getByTitle("Inspector Setup")).toBeVisible()
+    })
+
+    act(() => {
+      transportHarness.switchTransport(transportB, 22)
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+  })
 })
 
 describe("InstallReview capability summaries", () => {

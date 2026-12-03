@@ -133,7 +133,9 @@
     "serverTrustWarning": "عند تفعيل هذه الإضافة، يمكنها تشغيل JavaScript على المضيف المتصل. ثبّت الوحدات التي تثق بها فقط.",
     "updatedServerDisabled": "تم تحديث {name} إلى {version} وتعطيله. أعد تفعيله عندما تثق بالإصدار الجديد.",
     "pluginSurfaces": "إجراءات الإضافات",
-    "morePluginSurfaces": "مزيد من إجراءات الإضافات"
+    "morePluginSurfaces": "مزيد من إجراءات الإضافات",
+    "pluginDetail": "تفاصيل الإضافة",
+    "activationPanel": "دليل التفعيل"
   },
   "AppearanceSettings": {
     "sectionTitle": "مظهر السمة",

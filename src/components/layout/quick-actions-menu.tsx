@@ -56,7 +56,7 @@ import {
   Settings,
   Zap,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
 import { UserRoundStar } from "@/components/icons/user-round-star"
@@ -79,7 +79,11 @@ import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { openProjectBootWindow } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
-import { executePluginUiAction, useHostPlugins } from "@/lib/host-plugins"
+import {
+  executePluginUiAction,
+  resolvePluginText,
+  useHostPlugins,
+} from "@/lib/host-plugins"
 import { useBrowserCapabilities } from "@/lib/browser/use-browser-capabilities"
 import { openPetWindow } from "@/lib/pet/api"
 import { isRemoteDesktopWindow } from "@/lib/platform"
@@ -378,9 +382,10 @@ export function QuickActionsItems({ actions }: { actions: QuickActions }) {
 }
 
 function PluginCommandRows() {
+  const locale = useLocale()
   const { activeFolderId } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
-  const { openConversations } = useWorkbenchRoute()
+  const { openConversations, openPluginScreen } = useWorkbenchRoute()
   const openPanel = useOptionalAuxPanelContext()?.openPluginPanel
   const { data } = useHostPlugins(
     activeFolderId !== null && !isChatMode && Boolean(openPanel)
@@ -389,6 +394,11 @@ function PluginCommandRows() {
     enabled
       ? manifest.contributes.commands.map((command) => ({
           pluginId: manifest.id,
+          title: resolvePluginText(
+            command.title,
+            command.titleTranslations,
+            locale
+          ),
           command,
         }))
       : []
@@ -398,17 +408,21 @@ function PluginCommandRows() {
   return (
     <>
       <DropdownMenuSeparator />
-      {commands.map(({ pluginId, command }) => (
+      {commands.map(({ pluginId, title, command }) => (
         <MenuRow
           key={`${pluginId}:${command.id}`}
           icon={<Puzzle />}
-          label={command.title}
+          label={title}
           onSelect={() => {
             void executePluginUiAction(command.action, {
               pluginId,
               openWorkspacePanel: (panelKey) => {
                 openConversations()
                 openPanel(panelKey)
+              },
+              openScreen: (screenKey) => {
+                const screenId = screenKey.slice(pluginId.length + 1)
+                openPluginScreen?.({ pluginId, screenId })
               },
             })
           }}

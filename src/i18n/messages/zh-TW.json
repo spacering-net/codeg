@@ -133,7 +133,9 @@
     "serverTrustWarning": "啟用後，此外掛可以在已連線的主機上執行 JavaScript。請只安裝你信任的模組。",
     "updatedServerDisabled": "{name} 已更新至 {version} 並停用。確認信任新版本後可重新啟用。",
     "pluginSurfaces": "外掛入口",
-    "morePluginSurfaces": "更多外掛入口"
+    "morePluginSurfaces": "更多外掛入口",
+    "pluginDetail": "外掛詳情",
+    "activationPanel": "啟用引導"
   },
   "AppearanceSettings": {
     "sectionTitle": "主題外觀",

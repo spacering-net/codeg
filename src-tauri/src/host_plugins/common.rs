@@ -78,6 +78,10 @@ pub enum PluginUiAction {
         #[serde(deserialize_with = "deserialize_id")]
         panel_id: String,
     },
+    OpenScreen {
+        #[serde(deserialize_with = "deserialize_id")]
+        screen_id: String,
+    },
 }
 
 pub(super) fn deserialize_schema<'de, D: Deserializer<'de>>(
