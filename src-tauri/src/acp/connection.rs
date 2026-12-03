@@ -2258,6 +2258,9 @@ async fn build_agent(
             let bridge_command = resolved_command
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| {
+                    // Never the bare `qoder` outside Windows: on PATH it can
+                    // be Qoder IDE (see `npx_command_name`).
+                    let cmd = crate::commands::acp::npx_command_name(agent_type, cmd);
                     crate::process::normalized_program(cmd)
                         .to_string_lossy()
                         .to_string()

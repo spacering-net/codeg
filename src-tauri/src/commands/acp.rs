@@ -496,10 +496,33 @@ pub(crate) async fn resolve_npx_command(cmd: &str) -> Option<PathBuf> {
 /// Ordered last, so anything on PATH, an official-installer copy in
 /// `~/.local/bin` and the npm copy codeg manages all still win.
 pub(crate) async fn resolve_npx_command_for(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
+    let cmd = npx_command_name(agent_type, cmd);
     if let Some(path) = resolve_npx_command(cmd).await {
         return Some(path);
     }
     npx_native_install(agent_type, cmd)
+}
+
+/// The CLI Qoder's own `qoder` dispatchers run outside Windows.
+pub(crate) const QODER_CLI_CMD: &str = "qodercli";
+
+/// The command codeg resolves for an npx agent: the registry's `cmd`, except
+/// for Qoder outside Windows, which resolves `qodercli`.
+///
+/// There `qoder` is a shared name. The npm package and the official installer
+/// each put a dispatcher under it that runs `qodercli` for flag arguments, but
+/// Qoder IDE's Linux packages link `/usr/bin/qoder` to the Electron binary and
+/// its macOS shell command is the IDE's `bin/code`, and either opens the IDE
+/// window for `--version` or `--acp`. Both dispatchers run `qodercli` from
+/// PATH, `~/.local/bin` or the official install directory, so resolving
+/// `qodercli` directly launches the same CLI and never the IDE. Windows keeps
+/// `qoder`, which [`crate::acp::qoder`] resolves behind its launchers.
+pub(crate) fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
+    if agent_type == AgentType::Qoder && !cfg!(windows) {
+        QODER_CLI_CMD
+    } else {
+        cmd
+    }
 }
 
 /// The native-installer copy of an npx agent's command, for the agents whose
@@ -508,8 +531,17 @@ pub(crate) async fn resolve_npx_command_for(agent_type: AgentType, cmd: &str) ->
 fn npx_native_install(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
     match agent_type {
         AgentType::Grok => grok_native_install(&home_dir_or_default(), cmd),
+        AgentType::Qoder if !cfg!(windows) => qoder_native_install(&home_dir_or_default()),
         _ => None,
     }
+}
+
+/// `qodercli` where Qoder's official installer may keep it off PATH: the last
+/// place its `qoder` dispatcher (`~/.qoder/entry/qoder`) looks, after PATH and
+/// `~/.local/bin`.
+fn qoder_native_install(home: &Path) -> Option<PathBuf> {
+    let cli = home.join(".qoder/bin/qodercli").join(QODER_CLI_CMD);
+    cli.is_file().then_some(cli)
 }
 
 /// `grok` as Grok's own installers leave it: `x.ai/cli/install.sh` and
@@ -606,6 +638,7 @@ impl NpxCommandResolver {
     /// npx agent at once: the npm prefix is probed at most once per request,
     /// and each command is resolved at most once.
     async fn resolve_for_list(&mut self, agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
+        let cmd = npx_command_name(agent_type, cmd);
         // Outside the per-command cache, which is keyed by the command alone:
         // whether a native-installer copy counts depends on the agent asking.
         self.resolve_cmd(cmd)
@@ -10799,13 +10832,20 @@ fn persist_qoder_settings(text: &str) -> Result<(), AcpError> {
 
 /// The `qoder` binary codeg would launch: managed cache first, then the user's
 /// own install (PATH / ~/.local/bin) — the same order as `build_agent`.
-fn resolve_qoder_binary() -> Option<PathBuf> {
+/// Outside Windows that install is the `qodercli` a launch resolves (see
+/// [`npx_command_name`]): a `qoder` there can be Qoder IDE, which `status`
+/// would open.
+async fn resolve_qoder_binary() -> Option<PathBuf> {
     if let Ok(Some((path, _))) =
         binary_cache::find_best_cached_binary_for_agent(AgentType::Qoder, "qoder")
     {
         return Some(path);
     }
-    resolve_system_agent_binary("qoder")
+    if cfg!(windows) {
+        resolve_system_agent_binary("qoder")
+    } else {
+        resolve_npx_command_for(AgentType::Qoder, "qoder").await
+    }
 }
 
 /// The Qoder agent's effective probe env: the saved env with the settings
@@ -10841,7 +10881,9 @@ async fn run_qoder_probe(
     timeout_secs: u64,
     extra_env: &BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let bin = resolve_qoder_binary().ok_or_else(|| "qoder is not installed".to_string())?;
+    let bin = resolve_qoder_binary()
+        .await
+        .ok_or_else(|| "qoder is not installed".to_string())?;
     let mut cmd = crate::process::tokio_command(&bin);
     cmd.args(args);
     for (key, value) in extra_env {
@@ -10876,7 +10918,9 @@ pub(crate) async fn acp_qoder_auth_status_core(
     db: &AppDatabase,
     personal_access_token: Option<String>,
 ) -> crate::acp::types::QoderAuthStatus {
-    let binary_path = resolve_qoder_binary().map(|p| p.to_string_lossy().to_string());
+    let binary_path = resolve_qoder_binary()
+        .await
+        .map(|p| p.to_string_lossy().to_string());
     if binary_path.is_none() {
         return crate::acp::types::QoderAuthStatus {
             installed: false,
@@ -22099,6 +22143,31 @@ wire_api = "chat"
             listed_prefix_only.as_deref(),
             Some(prefix_only_path.as_path())
         );
+    }
+
+    /// Outside Windows a `qoder` on PATH can be Qoder IDE, which opens its
+    /// window for `--version`, so Qoder resolves `qodercli` there; every other
+    /// agent, and Qoder on Windows, keeps the registry's command.
+    #[test]
+    fn qoder_resolves_qodercli_outside_windows() {
+        let expected = if cfg!(windows) { "qoder" } else { "qodercli" };
+        assert_eq!(npx_command_name(AgentType::Qoder, "qoder"), expected);
+        assert_eq!(npx_command_name(AgentType::Grok, "grok"), "grok");
+        assert_eq!(npx_command_name(AgentType::ZCode, "zcode-acp"), "zcode-acp");
+    }
+
+    /// The official installer's own directory, the last place its `qoder`
+    /// dispatcher looks for `qodercli`.
+    #[test]
+    fn qoder_native_install_is_the_official_install_directory() {
+        let home = tempfile::tempdir().expect("tempdir");
+        assert_eq!(qoder_native_install(home.path()), None);
+        let cli = home.path().join(".qoder/bin/qodercli/qodercli");
+        std::fs::create_dir_all(&cli).expect("dir in its place");
+        assert_eq!(qoder_native_install(home.path()), None, "a directory is no CLI");
+        std::fs::remove_dir(&cli).expect("remove dir");
+        std::fs::write(&cli, "#!/bin/sh\n").expect("write cli");
+        assert_eq!(qoder_native_install(home.path()), Some(cli));
     }
 
     /// A `grok` in `~/.grok/bin` (`grok.exe` on Windows) counts as Grok's
