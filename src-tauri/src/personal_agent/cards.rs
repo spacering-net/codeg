@@ -861,7 +861,10 @@ pub fn intro_card_due(words: Option<&str>, copied_from: Option<&str>) -> bool {
 /// A note for a delivery that carries events an interrupted turn had already
 /// been handed: that turn may have acted on them. With `gave_way`, every
 /// such turn stopped only so the owner's message could go first: nothing
-/// failed, and what it was doing is to be carried on, not let go.
+/// failed, and what it was doing is to be carried on, not let go. Said the
+/// same with or without the owner's message in this delivery (a brief that
+/// gave way comes alone, after it): where the events stand against that
+/// message is the events' own lead line ([`delivery_text`]).
 pub fn interrupted_note(dispatched: &[String], gave_way: bool) -> String {
     let list = if dispatched.is_empty() {
         "It dispatched nothing that codeg recorded.".to_string()
@@ -880,9 +883,8 @@ pub fn interrupted_note(dispatched: &[String], gave_way: bool) -> String {
             "<codeg-context kind=\"interrupted\">\n\
 Your previous turn stopped partway so the owner's message could go first; it did not fail. \
 It may have partly completed. {list}\n\
-What it was handling comes to you again in this turn: once you have answered the owner, carry \
-on with it from where it stopped, unless the owner's message changes that. Check `item_list` \
-before repeating anything.\n\
+What it was handling comes to you again in this turn: carry on with it from where it stopped. \
+Check `item_list` before repeating anything.\n\
 </codeg-context>"
         );
     }
@@ -1034,16 +1036,27 @@ pub fn owner_message(m: &OwnerLine) -> String {
     out
 }
 
+/// How many of a delivery's events a turn that gave way to the owner's
+/// message had been handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Yielded {
+    No,
+    /// The rest came in since, or were put back by a turn that failed.
+    Partly,
+    All,
+}
+
 /// The text of one delivery: the cards first (context before the request),
-/// then the events, then what the owner wrote — the newest ask last. With
-/// `owner_first`, the owner's messages come before the events: they cut
-/// into the turn that was handling those events, which now follow them.
+/// then the events, then what the owner wrote — the newest ask last. When
+/// events gave way to the owner's messages, those come before the events:
+/// they cut into the turn that was handling them, which now follow them.
 pub fn delivery_text(
     cards: &[String],
     events: Option<&str>,
     owner_messages: &[OwnerLine],
-    owner_first: bool,
+    yielded: Yielded,
 ) -> String {
+    let owner_first = yielded != Yielded::No;
     let mut parts: Vec<String> = cards.iter().map(|c| c.trim().to_string()).collect();
     let owner_part = match owner_messages.len() {
         0 => None,
@@ -1061,15 +1074,16 @@ pub fn delivery_text(
     };
     let events_part = events.map(|e| {
         let e = e.trim().to_string();
-        if owner_first && owner_part.is_some() {
-            format!(
-                "(Your previous turn was handling these when it stopped so the owner's message \
-could go first. Answer the owner, then carry on with these from where it stopped, unless the \
-owner's message changes that.)\n\n{e}"
-            )
-        } else {
-            e
-        }
+        let which = match yielded {
+            _ if owner_part.is_none() => return e,
+            Yielded::No => return e,
+            Yielded::Partly => "some of these, not all",
+            Yielded::All => "these",
+        };
+        format!(
+            "(Your previous turn was handling {which}. It stopped so the owner's message could go \
+first: answer the owner, then see to these, unless their message changes that.)\n\n{e}"
+        )
     });
     if owner_first {
         parts.extend(owner_part);
@@ -1404,7 +1418,7 @@ mod tests {
             &["<card/>".into()],
             Some("<codeg-events/>"),
             &[owner(7, "first"), owner(8, "second")],
-            false,
+            Yielded::No,
         );
         let card = text.find("<card/>").unwrap();
         let events = text.find("<codeg-events/>").unwrap();
@@ -1412,7 +1426,7 @@ mod tests {
         assert!(card < events && events < ask, "{text}");
         assert!(text.contains("The owner sent 2 messages"));
         assert!(text.contains("[#7] first"));
-        assert_eq!(delivery_text(&[], None, &[owner(3, "only")], false), "[#3] only");
+        assert_eq!(delivery_text(&[], None, &[owner(3, "only")], Yielded::No), "[#3] only");
     }
 
     /// The owner's message cut into a turn handling events: it goes first,
@@ -1423,21 +1437,45 @@ mod tests {
             &["<card/>".into()],
             Some("<codeg-events/>"),
             &[owner(9, "now this")],
-            true,
+            Yielded::All,
         );
         let card = text.find("<card/>").unwrap();
         let ask = text.find("[#9] now this").unwrap();
         let events = text.find("<codeg-events/>").unwrap();
         assert!(card < ask && ask < events, "{text}");
-        assert!(text.contains("it stopped so the owner's message could go first"));
-        // What the stopped turn was handling, to carry on with — not news
-        // that merely arrived meanwhile.
-        assert!(text.contains("was handling these"), "{text}");
-        assert!(text.contains("carry on with these"), "{text}");
+        assert!(text.contains("It stopped so the owner's message could go first"));
+        // What the stopped turn was handling, to see to after the owner —
+        // not news that merely arrived meanwhile.
+        assert!(text.contains("was handling these."), "{text}");
+        assert!(text.contains("answer the owner, then see to these"), "{text}");
         assert!(!text.contains("came in while"), "{text}");
+        // Only some of them were: not said of all.
+        let partly = delivery_text(
+            &[],
+            Some("<codeg-events/>"),
+            &[owner(9, "now this")],
+            Yielded::Partly,
+        );
+        assert!(partly.contains("was handling some of these, not all."), "{partly}");
+        assert!(partly.find("[#9]").unwrap() < partly.find("<codeg-events/>").unwrap());
         // Without a message there is nothing to put first: the events alone.
-        let alone = delivery_text(&[], Some("<codeg-events/>"), &[], true);
+        let alone = delivery_text(&[], Some("<codeg-events/>"), &[], Yielded::All);
         assert_eq!(alone, "<codeg-events/>");
+    }
+
+    /// A turn that gave way is told so, and to carry on — said once, and
+    /// true with the owner's message in the delivery or without (a brief
+    /// that gave way comes alone, after it): no "answer the owner" in it.
+    #[test]
+    fn the_note_of_a_turn_that_gave_way_says_carry_on_and_nothing_of_the_owner_now() {
+        let note = interrupted_note(&[], true);
+        assert!(note.contains("it did not fail"), "{note}");
+        assert!(note.contains("carry on with it from where it stopped"), "{note}");
+        assert!(!note.contains("answer"), "{note}");
+        assert!(!note.contains("unless"), "{note}");
+        let failed = interrupted_note(&[], false);
+        assert!(failed.contains("interrupted before it finished"), "{failed}");
+        assert!(!failed.contains("carry on"), "{failed}");
     }
 
     /// A message replying to an earlier row carries what that row says: the
@@ -1452,7 +1490,7 @@ mod tests {
             notes: Vec::new(),
         };
         assert_eq!(
-            delivery_text(&[], None, &[line], false),
+            delivery_text(&[], None, &[line], Yielded::No),
             "[#58, replying to #55 — \"the build is red\"] why?"
         );
     }

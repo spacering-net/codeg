@@ -4500,13 +4500,14 @@ async fn the_owners_message_cuts_into_a_turn_that_carries_none_of_theirs() {
     assert_eq!(pending[0].id, event);
     assert_eq!(pending[0].requeues, 0, "giving way is not a failure");
     assert_eq!(pending[0].requeued_from, Some(batch));
-    assert!(engine.any_yielded(&pending).await);
+    assert_eq!(engine.yielded(&pending).await, super::cards::Yielded::All);
     // The next turn is told it gave way — not that it failed — and to carry
     // on with what it was handling.
     let note = engine.interrupted_note(&pending, &[]).await.expect("the next turn is told");
     assert!(note.contains("so the owner's message could go first"), "{note}");
     assert!(note.contains("carry on with it"), "{note}");
     assert!(!note.contains("interrupted before it finished"), "{note}");
+    assert!(!note.contains("answer the owner"), "the order is the events' lead line's: {note}");
     // The reply is settled as having given way, not as an error.
     let r = svc::get_row(&engine.db.conn, reply).await.unwrap().unwrap();
     assert_eq!(data_of(&r)["state"], "interrupted");
@@ -4529,6 +4530,101 @@ async fn the_owners_message_cuts_into_a_turn_that_carries_none_of_theirs() {
     assert_eq!(back, vec![event]);
     let again = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
     assert_eq!(again[0].requeues, 1);
+}
+
+/// News of dispatch `d` (its updates coalesce under `dispatch:<d>`), queued
+/// under `key`; handed to a new batch when `batch` says so.
+async fn dispatch_news(
+    engine: &PersonalAgentEngine,
+    seg: i32,
+    d: i32,
+    key: &str,
+    batch: bool,
+) -> Option<i32> {
+    assert!(svc::insert_event(
+        &engine.db.conn,
+        engine.bot().await,
+        "dispatch_status",
+        key,
+        Some(format!("dispatch:{d}")),
+        format!("Dispatch #{d}: {key}"),
+        None,
+        true,
+    )
+    .await
+    .unwrap());
+    if !batch {
+        return None;
+    }
+    let b = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+        .await
+        .unwrap();
+    let events = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
+    let id = events.iter().find(|e| e.source_key.ends_with(key)).unwrap().id;
+    svc::mark_events_delivered(&engine.db.conn, &[id], b.id).await.unwrap();
+    Some(b.id)
+}
+
+/// Events of a turn that gave way, with others beside them: those put
+/// back by a turn that failed make the note the plain one (not all of it
+/// gave way), and fresh ones make the events only partly yielded — counted
+/// as the delivery shows them, one line per dispatch.
+#[tokio::test]
+async fn events_that_gave_way_beside_others_are_not_said_to_be_all_that() {
+    use super::cards::Yielded;
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    // News of dispatch 4 that gave way to the owner's message.
+    let yielded_batch = dispatch_news(&engine, seg, 4, "dispatch:4:0:running:turn", true)
+        .await
+        .unwrap();
+    svc::set_batch_why(&engine.db.conn, yielded_batch, "preempted").await.unwrap();
+    svc::yield_batch_events(&engine.db.conn, yielded_batch).await.unwrap();
+    let only_yielded = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
+    assert_eq!(engine.yielded(&only_yielded).await, Yielded::All);
+    let note = engine.interrupted_note(&only_yielded, &[]).await.unwrap();
+    assert!(note.contains("it did not fail"), "{note}");
+
+    // A newer update of the same dispatch came in since: the delivery shows
+    // only it, for the dispatch that turn was handling — all of it still.
+    dispatch_news(&engine, seg, 4, "dispatch:4:1:completed:turn", false).await;
+    let superseded = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
+    assert_eq!(superseded.len(), 2);
+    assert_eq!(engine.event_lines(&superseded).await.len(), 1, "one line per dispatch");
+    assert_eq!(engine.yielded(&superseded).await, Yielded::All);
+
+    // News of another dispatch came in since: never handed to that turn.
+    dispatch_news(&engine, seg, 5, "dispatch:5:0:completed:turn", false).await;
+    let with_fresh = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
+    assert_eq!(with_fresh.len(), 3);
+    assert_eq!(engine.yielded(&with_fresh).await, Yielded::Partly);
+    // The fresh ones have no turn behind them: the note is still of one
+    // that gave way.
+    let note = engine.interrupted_note(&with_fresh, &[]).await.unwrap();
+    assert!(note.contains("it did not fail"), "{note}");
+
+    // News of a third a failed turn put back.
+    let failed_batch = dispatch_news(&engine, seg, 6, "dispatch:6:0:completed:turn", true)
+        .await
+        .unwrap();
+    svc::requeue_batch_events(&engine.db.conn, failed_batch).await.unwrap();
+    let mixed = svc::pending_events(&engine.db.conn, engine.bot().await).await.unwrap();
+    assert_eq!(mixed.len(), 4);
+    assert_eq!(engine.yielded(&mixed).await, Yielded::Partly);
+    let note = engine.interrupted_note(&mixed, &[]).await.unwrap();
+    assert!(note.contains("interrupted before it finished"), "{note}");
+    assert!(!note.contains("did not fail"), "{note}");
+    assert!(!note.contains("carry on"), "{note}");
+
+    // Nothing put back by a turn that gave way: none yielded.
+    let failed_only: Vec<_> = mixed
+        .iter()
+        .filter(|e| e.requeued_from == Some(failed_batch))
+        .cloned()
+        .collect();
+    assert_eq!(failed_only.len(), 1);
+    assert_eq!(engine.yielded(&failed_only).await, Yielded::No);
+    assert_eq!(engine.yielded(&[]).await, Yielded::No);
 }
 
 #[tokio::test]
