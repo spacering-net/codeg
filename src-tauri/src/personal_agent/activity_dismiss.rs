@@ -45,6 +45,62 @@ pub fn card_mark(notice_id: i32, updated_at: DateTime<Utc>) -> String {
     format!("notice:{notice_id}@{}", updated_at.timestamp_millis())
 }
 
+/// A piece of the assistant's work the owner ignored as it stands — its
+/// row waiting on them, or its news card in the conversation (the two one
+/// ignore): its board task as it read it, so the task moving on shows it
+/// again. What the roster says the assistant has on its hands leaves it out
+/// ([`crate::models::personal_agent_roster::HandWork::ignored`]).
+pub fn hand_mark(dispatch_id: i32, task_updated_at: DateTime<Utc>) -> String {
+    format!("hand:{dispatch_id}@{}", task_updated_at.timestamp_millis())
+}
+
+/// The work ignored as it stands now ([`hand_mark`]): its board task, else
+/// the work itself, as it was when the owner ignored it.
+pub async fn ignored_work<C: ConnectionTrait>(conn: &C, marks: &HashSet<String>) -> Vec<i32> {
+    use crate::db::entities::{personal_agent_dispatch as dispatch, work_task};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let mut ignored_at: HashMap<i32, HashSet<i64>> = HashMap::new();
+    for mark in marks {
+        let Some((id, at)) = mark.strip_prefix("hand:").and_then(|m| m.split_once('@')) else {
+            continue;
+        };
+        if let (Ok(id), Ok(at)) = (id.parse::<i32>(), at.parse::<i64>()) {
+            ignored_at.entry(id).or_default().insert(at);
+        }
+    }
+    if ignored_at.is_empty() {
+        return Vec::new();
+    }
+    let works = dispatch::Entity::find()
+        .filter(dispatch::Column::Id.is_in(ignored_at.keys().copied()))
+        .all(conn)
+        .await
+        .unwrap_or_default();
+    let task_ids: Vec<i32> = works.iter().filter_map(|d| d.work_task_id).collect();
+    let tasks: HashMap<i32, DateTime<Utc>> = if task_ids.is_empty() {
+        HashMap::new()
+    } else {
+        work_task::Entity::find()
+            .filter(work_task::Column::Id.is_in(task_ids))
+            .all(conn)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| (t.id, t.updated_at))
+            .collect()
+    };
+    let mut ids: Vec<i32> = works
+        .into_iter()
+        .filter(|d| {
+            let at = d.work_task_id.and_then(|t| tasks.get(&t).copied()).unwrap_or(d.updated_at);
+            ignored_at.get(&d.id).is_some_and(|set| set.contains(&at.timestamp_millis()))
+        })
+        .map(|d| d.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// The timeline rows of the open cards ignored as they stand.
 pub async fn ignored_card_rows<C: ConnectionTrait>(conn: &C, marks: &HashSet<String>) -> Vec<i32> {
     use crate::db::entities::personal_agent_notice::{self as notice, NoticeState};

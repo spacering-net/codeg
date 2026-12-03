@@ -18,6 +18,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
+  ArrowUpRight,
   ChevronRight,
   CircleAlert,
   CircleCheck,
@@ -194,6 +195,8 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
     result && typeof result.url === "string" && result.url ? result.url : null
   const targetUrl = typeof target.url === "string" ? target.url : null
   const link = resultUrl ?? targetUrl
+  // Where the link opens, named on its button: the forge it is on.
+  const site = target.provider || target.host || "web"
 
   const answer = async (a: NoticeAction) => {
     if (!Number.isFinite(noticeId) || busy) return
@@ -292,7 +295,8 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
               onClick={() => void openUrl(link)}
               data-pa-forge-act="open"
             >
-              {t("open")}
+              {t("open", { site })}
+              <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
             </Button>
           ) : null}
           <Button
@@ -367,7 +371,8 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           onClick={() => void openUrl(link)}
           data-pa-forge-act="open"
         >
-          {t("open")}
+          {t("open", { site })}
+          <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
         </Button>
       ) : null}
     </>

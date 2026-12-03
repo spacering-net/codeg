@@ -331,6 +331,21 @@ describe("the roster", () => {
     expect(line.textContent).toBe("#234 ready to merge: Task 234")
     expect(line.getAttribute("data-pa-roster-line")).toBe("ready")
     expect(line.className).toContain("text-teal-700")
+    cleanup()
+    // Ignored as it stands (its row, or its card): not a line that waits
+    // on the owner.
+    api.personalAgentBots.mockResolvedValue([
+      entry(1, "Nova"),
+      entry(2, "Dev", {
+        work_on_hand: [{ ...hand(234, "mergeable"), ignored: true }],
+      }),
+    ])
+    wrap(<PersonalAgentRoster variant="sidebar" readOnly={false} />)
+    await screen.findByText("Dev")
+    expect(
+      document.querySelector("[data-pa-roster-bot='2'] [data-pa-roster-line]")
+        ?.textContent ?? ""
+    ).not.toContain("ready to merge")
   })
 
   it("follows each one's state as it is pushed, and lets a stale one rest", async () => {

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,11 +13,14 @@ import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { DispatchInfo, TaskFacts, TimelineRow } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 
 const api = vi.hoisted(() => ({
   // What a card's local Markdown images are read with.
   readWorkspaceFileBase64: vi.fn(),
   readFileBase64: vi.fn(),
+  personalAgentActivityDismiss: vi.fn(async () => {}),
+  personalAgentNoticeIgnore: vi.fn(async () => {}),
   personalAgentDispatchStop: vi.fn(
     async (): Promise<{
       outcome: string
@@ -35,7 +39,8 @@ const toasts = vi.hoisted(() => ({ message: vi.fn(), error: vi.fn() }))
 vi.mock("@/lib/api", () => api)
 vi.mock("@/lib/link-open", () => opener)
 vi.mock("sonner", () => ({ toast: toasts }))
-vi.mock("@/stores/personal-agent-roster-store", () => ({
+vi.mock("@/stores/personal-agent-roster-store", async (original) => ({
+  ...(await original<object>()),
   useRoster: () => null,
 }))
 vi.mock("@/contexts/personal-agent-context", () => ({
@@ -761,7 +766,7 @@ describe("the acceptance on its work's head (A4)", () => {
     expect(document.querySelector("[data-pa-acceptance-next]")).toBeNull()
   })
 
-  it("puts the way to the whole result on the acceptance's line, its text under it once open", () => {
+  it("says what the work reported as a row of its own, cut at a few lines, the acceptance's line apart", () => {
     usePersonalAgentUi.setState({ openResults: {} })
     pa.dispatchById = new Map([
       [234, dispatch({ ladder: "mergeable", state: "review" })],
@@ -785,21 +790,120 @@ describe("the acceptance on its work's head (A4)", () => {
       />
     )
     const fold = container.querySelector("[data-pa-acceptance-fold]")!
-    const toggles = container.querySelectorAll("[data-pa-show-text]")
-    expect(toggles).toHaveLength(1)
-    const toggle = toggles[0] as HTMLElement
-    expect(fold.contains(toggle)).toBe(true)
-    expect(toggle.textContent).toBe("Full result")
-    expect(toggle.getAttribute("aria-expanded")).toBe("false")
-    expect(toggle.querySelector(".lucide-chevron-right")).toBeTruthy()
-    expect(container.textContent).not.toContain("The cache now warms first")
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute("aria-expanded")).toBe("true")
-    expect(toggle.querySelector(".lucide-chevron-down")).toBeTruthy()
-    expect(container.textContent).toContain("The cache now warms first")
+    const report = container.querySelector<HTMLElement>(
+      "[data-pa-labeled-rows] [data-pa-result-text]"
+    )!
+    expect(report.textContent).toContain("Work report")
+    // The whole of it, cut at a few lines: the way to the rest once cut.
+    const text = report.querySelector("[data-pa-report]")!
+    expect(text.textContent).toContain("The cache now warms first")
+    expect(text.className).toContain("max-h-")
+    expect(fold.querySelector("[data-pa-show-text]")).toBeNull()
+    // The evidence opens in place: a chevron to the side, down once open.
+    const evidence = fold.querySelector("[data-pa-acceptance-evidence]")!
+    expect(evidence.querySelector(".lucide-chevron-right")).toBeTruthy()
+    fireEvent.click(evidence)
+    expect(evidence.querySelector(".lucide-chevron-down")).toBeTruthy()
     // The check's session opens elsewhere: an arrow out, not a chevron.
     const session = fold.querySelector("[data-pa-acceptance-session]")!
     expect(session.querySelector(".lucide-arrow-up-right")).toBeTruthy()
+  })
+
+  it("lets go of the work as its row waiting on the owner does: [Ignore] at the band's end is that row's", async () => {
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "mergeable",
+          state: "review",
+          task: facts({ status: "review", next: "merge_ready" }),
+        }),
+      ],
+    ])
+    const waiting = {
+      key: "task:7",
+      bot_id: 4,
+      thing: "task:7",
+      today: null,
+      item: null,
+      routine: null,
+      card_row_id: null,
+      task: {
+        id: 7,
+        run_seq: 1,
+        updated_at: "2026-11-10T10:05:00Z",
+        dispatch_id: 234,
+      },
+      dismiss: "task:7@1762769100000",
+    }
+    const groups = (needs: unknown[]) => ({
+      needs,
+      suggestions: [],
+      running: [],
+      watch: [],
+      next: [],
+      done: [],
+    })
+    const read = (needs: unknown[]) =>
+      usePersonalAgentActivity.setState({
+        reads: {
+          "4": { bot: 4, view: { groups: groups(needs) } as never, at: 1 },
+        },
+      })
+    read([waiting])
+    const { container } = draw(<EventCard item={chain(true)} />)
+    const ignore = container.querySelector<HTMLElement>(
+      "[data-pa-work-ignore]"
+    )!
+    // At the band's end, after the board's step.
+    const band = ignore.closest("[data-pa-sheet-actions]")!
+    expect(band.querySelector("button")?.textContent).toBe("Merge…")
+    expect(ignore.textContent).toBe("Ignore")
+    fireEvent.click(ignore)
+    await waitFor(() =>
+      expect(api.personalAgentActivityDismiss).toHaveBeenCalledWith(
+        "task:7@1762769100000",
+        { dispatchId: 234, watchId: null, at: "2026-11-10T10:05:00Z" }
+      )
+    )
+    // Read again without it: nothing waits, no [Ignore].
+    act(() => read([]))
+    expect(container.querySelector("[data-pa-work-ignore]")).toBeNull()
+    // The activity says the work was ignored as it stands: the buttons
+    // folded under a line that says so, a click from showing again — and
+    // folding again.
+    act(() =>
+      usePersonalAgentActivity.setState({
+        reads: {
+          "4": {
+            bot: 4,
+            view: { groups: groups([]), ignored_work: [234] } as never,
+            at: 2,
+          },
+        },
+      })
+    )
+    const folded = container.querySelector("[data-pa-ignored]")!
+    expect(folded.querySelector("[data-pa-actions-unfold]")?.textContent).toBe(
+      "IgnoredShow actions"
+    )
+    const merge = () =>
+      container.querySelector('[data-pa-acceptance-go="merge"]')
+    // Held, not shown: the task's details it opened stay open.
+    expect(merge()?.closest(".hidden")).not.toBeNull()
+    const held = merge()
+    fireEvent.click(folded.querySelector("[data-pa-actions-unfold]")!)
+    expect(merge()?.closest(".hidden")).toBeNull()
+    // The same button, not drawn anew.
+    expect(merge()).toBe(held)
+    fireEvent.click(container.querySelector("[data-pa-actions-fold]")!)
+    expect(container.querySelector("[data-pa-ignored]")).not.toBeNull()
+    cleanup()
+    // Read-only: none.
+    read([waiting])
+    draw(<EventCard item={chain(true)} />, { readOnly: true })
+    expect(document.querySelector("[data-pa-work-ignore]")).toBeNull()
+    usePersonalAgentActivity.setState({ reads: {} })
   })
 
   it("says what a round was accepted on from its card when its check is on another page", () => {

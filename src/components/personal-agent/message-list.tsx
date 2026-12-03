@@ -698,6 +698,9 @@ const ENTER_SETTLE_MS = 1500
 /** How long after older messages came in the row the reader was looking
  *  at is kept where it was. */
 const KEEP_PLACE_MS = 1000
+/** How soon after the reader opened something in place the list growing is
+ *  that, not something new coming in. */
+const TOGGLE_HOLD_MS = 500
 /** How near the top (px) the reader scrolls before older messages load on
  *  their own: a little before it, so they are mostly in by the time the
  *  reader gets there. */
@@ -839,6 +842,11 @@ export function MessageList({
   // bottom they asked for is under way (see `afterScroll`).
   const userAt = useRef(-Infinity)
   const gliding = useRef(false)
+  // When the reader last opened or closed something in place (a control
+  // with `aria-expanded`): what grows right after is theirs, opened under
+  // where they are reading — the list lets go of its bottom rather than
+  // carry the card they opened up out of their view.
+  const toggledAt = useRef(-Infinity)
   // Older messages, loaded once the reader is near the top (set below):
   // asked on each scroll, as the list changes, and as a jump lets go of
   // the view — one that left it at the very top gets no scroll after.
@@ -991,6 +999,16 @@ export function MessageList({
         })
       )
     const follow = () => {
+      // What the reader opened reaching past the view: theirs to scroll to.
+      // Still within it (a list that fits), the list goes on following.
+      if (
+        atBottom.current &&
+        performance.now() - toggledAt.current < TOGGLE_HOLD_MS &&
+        el.scrollHeight - el.scrollTop - el.clientHeight >= STICK_PX
+      ) {
+        atBottom.current = false
+        setBottomed(false)
+      }
       if (atBottom.current) toEnd(el)
       else {
         keepPlace()
@@ -1018,6 +1036,14 @@ export function MessageList({
     for (const type of inputs) {
       frame?.addEventListener(type, input, { passive: true, capture: true })
     }
+    const toggled = (e: Event) => {
+      const at = e.target instanceof Element ? e.target : null
+      // Not a menu's trigger: what it opens floats over the list.
+      if (at?.closest("[aria-expanded]:not([aria-haspopup])")) {
+        toggledAt.current = performance.now()
+      }
+    }
+    content.addEventListener("click", toggled, { capture: true })
     const onScroll = () => {
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight
       const user = performance.now() - userAt.current < USER_SCROLL_MS
@@ -1052,6 +1078,7 @@ export function MessageList({
     return () => {
       ro.disconnect()
       el.removeEventListener("scroll", onScroll)
+      content.removeEventListener("click", toggled, { capture: true })
       for (const type of inputs) {
         frame?.removeEventListener(type, input, { capture: true })
       }

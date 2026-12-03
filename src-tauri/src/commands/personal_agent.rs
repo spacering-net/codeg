@@ -1009,6 +1009,8 @@ async fn activity_in(
     view.dispatches = dispatch_infos(db, rows).await?;
     view.ignored_cards =
         crate::personal_agent::activity_dismiss::ignored_card_rows(&db.conn, &dismissed).await;
+    view.ignored_work =
+        crate::personal_agent::activity_dismiss::ignored_work(&db.conn, &dismissed).await;
     Ok(view)
 }
 
@@ -1578,17 +1580,95 @@ pub async fn personal_agent_message_nudge_core(
 /// [Ignore] on a row waiting on the owner (the activity): `mark`, the row
 /// as it stood ([`crate::personal_agent::activity_view::dismiss_mark`]),
 /// left out of every list until it moves on.
+///
+/// `hand`: the row is of a piece of the assistant's work (its board task as
+/// the row read it) — that work, ignored as it stands, in the same write:
+/// what the roster says its assistant has on its hands leaves it out too
+/// ([`crate::personal_agent::activity_dismiss::hand_mark`]).
 pub async fn personal_agent_activity_dismiss_core(
     db: &AppDatabase,
     mark: String,
+    hand: Option<HandIgnore>,
 ) -> Result<(), AppCommandError> {
     let mark = mark.trim();
     if mark.is_empty() {
         return Err(AppCommandError::invalid_input("nothing to ignore"));
     }
-    crate::personal_agent::activity_dismiss::dismiss(&db.conn, mark)
+    let hand = hand_ignore_mark(db, hand.as_ref()).await?;
+    let mut marks = vec![mark];
+    marks.extend(hand.as_ref().map(|(m, _)| m.as_str()));
+    crate::personal_agent::activity_dismiss::dismiss_all(&db.conn, &marks)
         .await
-        .map_err(AppCommandError::from)
+        .map_err(AppCommandError::from)?;
+    // What its assistant's roster line says: without it now.
+    if let (Some((_, Some(bot))), Some(host)) = (hand, crate::personal_agent::host::host()) {
+        host.touch(bot);
+    }
+    Ok(())
+}
+
+/// The mark of the work an ignored row or card is of, as it stands
+/// ([`crate::personal_agent::activity_dismiss::hand_mark`]), with its
+/// assistant: its board task as the row read it (`at`) — else as it is now
+/// — or, work that is no board task's, the work itself as it is now.
+/// `None`: no such work.
+async fn hand_ignore_mark(
+    db: &AppDatabase,
+    hand: Option<&HandIgnore>,
+) -> Result<Option<(String, Option<i32>)>, AppCommandError> {
+    let Some(hand) = hand else {
+        return Ok(None);
+    };
+    // A watched pull request's row names its watch: the work it watches.
+    let dispatch_id = match (hand.dispatch_id, hand.watch_id) {
+        (Some(id), _) => Some(id),
+        (None, Some(watch)) => crate::db::entities::personal_agent_watch::Entity::find_by_id(watch)
+            .one(&db.conn)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+            .and_then(|w| w.dispatch_id),
+        (None, None) => None,
+    };
+    let Some(dispatch_id) = dispatch_id else {
+        return Ok(None);
+    };
+    let Some(dispatch) =
+        crate::db::entities::personal_agent_dispatch::Entity::find_by_id(dispatch_id)
+            .one(&db.conn)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let at = match (hand.at, dispatch.work_task_id) {
+        (Some(at), _) => at,
+        (None, Some(task)) => crate::db::entities::work_task::Entity::find_by_id(task)
+            .one(&db.conn)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+            .map_or(dispatch.updated_at, |t| t.updated_at),
+        (None, None) => dispatch.updated_at,
+    };
+    Ok(Some((
+        crate::personal_agent::activity_dismiss::hand_mark(dispatch.id, at),
+        dispatch.bot_id,
+    )))
+}
+
+/// The work an ignored row is of: the dispatch (or, a watched pull
+/// request's row, its watch), and its board task's `updated_at` as the row
+/// read it (`None`: the row did not read it, or the work is no board
+/// task's).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandIgnore {
+    #[serde(default)]
+    pub dispatch_id: Option<i32>,
+    /// A watched pull request's row, which names only its watch.
+    #[serde(default)]
+    pub watch_id: Option<i32>,
+    #[serde(default)]
+    pub at: Option<chrono::DateTime<Utc>>,
 }
 
 /// [Ignore] on a card waiting on the owner — on the card in the
@@ -1614,8 +1694,9 @@ pub async fn personal_agent_notice_ignore_core(
         phase: expect_phase,
         updated_at: expect_updated_at,
         row_mark,
+        hand,
     } = expect;
-    use crate::db::entities::personal_agent_notice::{self as notice, NoticeState};
+    use crate::db::entities::personal_agent_notice::{self as notice, NoticeKind, NoticeState};
     let card = notice::Entity::find_by_id(notice_id)
         .one(&db.conn)
         .await
@@ -1644,14 +1725,47 @@ pub async fn personal_agent_notice_ignore_core(
     }
     let mark = crate::personal_agent::activity_dismiss::card_mark(card.id, card.updated_at);
     let row_mark = row_mark.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    // The work the card's row is of, ignored with it: its roster line too —
+    // the work the card itself is of, as its timeline row records it (a pull
+    // request's card: the work its watch was of when it was raised), not
+    // whatever its watch or a matter on its row is of now. A pull request's
+    // card that records none was raised for none. Any other card whose row
+    // records no work (a merge's approval): the work the activity row named
+    // — by its dispatch, never by a watch, which may have moved on.
+    let named = match card.timeline_id {
+        Some(row) => svc::get_row(&db.conn, row)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+            .and_then(|r| r.dispatch_id),
+        None => None,
+    };
+    let hand = match (hand, named) {
+        (Some(h), Some(id)) => Some(HandIgnore {
+            dispatch_id: Some(id),
+            watch_id: None,
+            at: if h.dispatch_id == Some(id) { h.at } else { None },
+        }),
+        (Some(_), None) if card.kind == NoticeKind::Pr => None,
+        (Some(h), None) => h.dispatch_id.map(|id| HandIgnore {
+            dispatch_id: Some(id),
+            watch_id: None,
+            at: h.at,
+        }),
+        (None, _) => None,
+    };
+    let hand = hand_ignore_mark(db, hand.as_ref()).await?;
     let mut marks = vec![mark.as_str()];
     marks.extend(row_mark.as_deref());
+    marks.extend(hand.as_ref().map(|(m, _)| m.as_str()));
     crate::personal_agent::activity_dismiss::dismiss_all(&db.conn, &marks)
         .await
         .map_err(AppCommandError::from)?;
     // What its assistant's face and the roster say: without it now.
-    if let (Some(bot), Some(host)) = (card.bot_id, crate::personal_agent::host::host()) {
-        host.touch(bot);
+    if let Some(host) = crate::personal_agent::host::host() {
+        let work_bot = hand.and_then(|(_, bot)| bot);
+        for bot in card.bot_id.into_iter().chain(work_bot.filter(|b| Some(*b) != card.bot_id)) {
+            host.touch(bot);
+        }
     }
     Ok(())
 }
@@ -1670,6 +1784,9 @@ pub struct NoticeIgnoreExpect {
     /// The row's own mark, kept with the card's.
     #[serde(default)]
     pub row_mark: Option<String>,
+    /// The work the row is of, ignored with the card as it stands.
+    #[serde(default)]
+    pub hand: Option<HandIgnore>,
 }
 
 /// "Stop everything": all the assistant has going.
@@ -2318,8 +2435,9 @@ pub async fn personal_agent_activity(
 pub async fn personal_agent_activity_dismiss(
     db: State<'_, AppDatabase>,
     mark: String,
+    hand: Option<HandIgnore>,
 ) -> Result<(), AppCommandError> {
-    personal_agent_activity_dismiss_core(&db, mark).await
+    personal_agent_activity_dismiss_core(&db, mark, hand).await
 }
 
 #[cfg(feature = "tauri-runtime")]

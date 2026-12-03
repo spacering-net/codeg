@@ -1346,7 +1346,11 @@ describe("the bubbles", () => {
       head
     )
     expect(head.parentElement?.hasAttribute("data-pa-surface")).toBe(true)
-    expect(result.textContent).toBe("Added it.")
+    // What the work reported, under its label.
+    expect(result.textContent).toBe("Work reportAdded it.")
+    expect(result.querySelector("[data-pa-report]")?.textContent).toBe(
+      "Added it."
+    )
     expect(result.querySelector("[data-pa-show-text]")).toBeNull()
   })
 
@@ -1503,9 +1507,7 @@ describe("the bubbles", () => {
     ) as Extract<MessageItem, { kind: "event" }>
     const { container } = draw(<EventCard item={item} />)
     const bubble = container.querySelector("[data-bubble]")!
-    // Folded to its gist (none here), opened to the whole of it.
-    expect(bubble.querySelector("h2")).toBeNull()
-    fireEvent.click(bubble.querySelector("[data-pa-show-text]")!)
+    // What the work reported, drawn as it reads (cut at a height).
     expect(bubble.querySelector("h2")?.textContent).toBe("Build: ok")
     expect(
       bubble.querySelector('[data-streamdown="strong"]')?.textContent
@@ -1966,16 +1968,14 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
   const eventOf = (rows: TimelineRow[]) =>
     itemOf(rows, "event") as Extract<MessageItem, { kind: "event" }>
 
-  it("says its gist and why it failed until a reply reports it, the whole a click away", () => {
+  it("says why it failed and what it reported, cut at a few lines", () => {
     const { container } = draw(<EventCard item={eventOf([card()])} />)
-    expect(container.querySelector("[data-pa-gist]")?.textContent).toBe(
-      "my-app is a demo."
-    )
-    expect(container.textContent).toContain("the model ran out of credit")
-    expect(container.querySelector("h2")).toBeNull()
-    fireEvent.click(container.querySelector("[data-pa-show-text]")!)
-    expect(container.querySelector("h2")?.textContent).toBe("Overview")
-    expect(container.querySelector("[data-pa-gist]")).toBeNull()
+    const report = container.querySelector("[data-pa-result-text]")!
+    expect(report.textContent).toContain("Work report")
+    expect(report.textContent).toContain("the model ran out of credit")
+    const text = report.querySelector("[data-pa-report]")!
+    expect(text.querySelector("h2")?.textContent).toBe("Overview")
+    expect(text.className).toContain("max-h-")
   })
 
   it("folds to a line once reported (D8), opened to the whole card and back, as left after a remount", () => {
@@ -2056,26 +2056,26 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
     expect(container.querySelector("[data-pa-work]")).not.toBeNull()
   })
 
-  it("never cuts a gist that is all there is", () => {
+  it("shows no way to more of a report that is not cut", () => {
     const short = draw(
       <EventCard
         item={eventOf([card({ excerpt: "my-app is a demo.", note: null })])}
       />
     )
-    const gist = short.container.querySelector("[data-pa-gist]")!
-    expect(gist.className).not.toContain("line-clamp")
+    expect(short.container.querySelector("[data-pa-report]")?.textContent).toBe(
+      "my-app is a demo."
+    )
     expect(short.container.querySelector("[data-pa-show-text]")).toBeNull()
   })
 
-  it("opens to the whole text, not a preview cut again", () => {
+  it("keeps the whole report under its cut, the rest a click away once cut", () => {
     const long = Array.from({ length: 40 }, (_, i) => `Line ${i}.`).join("\n\n")
     const { container } = draw(
       <EventCard item={eventOf([card({ excerpt: long, gist: "Line 0." })])} />
     )
-    fireEvent.click(container.querySelector("[data-pa-show-text]")!)
-    const whole = container.querySelector("[data-pa-result]")!
-    expect(whole.className).not.toContain("max-h-")
-    expect(whole.textContent).toContain("Line 39.")
+    const report = container.querySelector("[data-pa-report]")!
+    expect(report.className).toContain("max-h-")
+    expect(report.textContent).toContain("Line 39.")
   })
 
   it("leads a check's evidence until a reply reports it", () => {
@@ -2140,7 +2140,7 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
     expect(plain.container.querySelector("[data-pa-work-source]")).toBeNull()
   })
 
-  it("draws the news of a merge as the work's head with its commit, its text a click away (A5)", () => {
+  it("draws the news of a merge as the work's head with its commit, and what it reported (A5)", () => {
     const { container } = draw(
       <EventCard
         item={eventOf([
@@ -2159,10 +2159,9 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
       "Work session · a325330"
     )
     expect(container.textContent).not.toContain("a325330e1f")
-    expect(container.querySelector("[data-pa-gist]")).toBeNull()
-    expect(container.textContent).not.toContain("And the test.")
-    fireEvent.click(container.querySelector("[data-pa-show-text]")!)
-    expect(container.textContent).toContain("And the test.")
+    expect(container.querySelector("[data-pa-report]")?.textContent).toContain(
+      "And the test."
+    )
   })
 
   it("puts making it a routine in its head's menu, not a button under it (D1)", () => {

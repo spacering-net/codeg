@@ -510,9 +510,21 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
             dispatches.iter().collect();
         super::acceptance::views_of(db, &refs, &tasks).await
     };
+    // Work the owner ignored as it stands: its board task as it was then,
+    // or — no board task's — the work itself.
+    let dismissed = if dispatches.is_empty() {
+        Default::default()
+    } else {
+        super::activity_dismiss::load(&db.conn).await
+    };
     let mut hand: Vec<HandWork> = dispatches
         .into_iter()
         .map(|d| {
+            let at = d
+                .work_task_id
+                .and_then(|id| tasks.get(&id))
+                .map_or(d.updated_at, |t| t.updated_at);
+            let ignored = dismissed.contains(&super::activity_dismiss::hand_mark(d.id, at));
             let pr = d.work_task_id.and_then(|id| prs.get(&id)).cloned();
             let ladder = super::acceptance::ladder_with(
                 super::watch::with_pr(
@@ -534,6 +546,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
                 conversation_id: d.conversation_id,
                 ladder,
                 is_check: d.is_check,
+                ignored,
             }
         })
         .collect();

@@ -11421,7 +11421,9 @@
       "more": "Show all",
       "less": "Show less",
       "source": "Source",
-      "showText": "Full result",
+      "report": "Work report",
+      "ignored": "Ignored",
+      "showActions": "Show actions",
       "fold": "Collapse",
       "makeRoutine": "Make it a routine…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "Suggestion: make a new assistant",
         "dismissed": "Not made",
         "undone": "Undone",
-        "open": "Open",
+        "open": "Open its chat",
         "undoOne": "Undo",
         "undoneOne": "Undone",
         "quote": "You said: “{quote}”",
@@ -12545,7 +12547,7 @@
       "look": "Look",
       "again": "Do it again",
       "letBe": "Let it be",
-      "open": "Open",
+      "open": "View on {site}",
       "ignored": "Ignored",
       "showActions": "Show its buttons",
       "hideActions": "Hide its buttons"

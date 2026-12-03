@@ -11421,7 +11421,9 @@
       "more": "すべて表示",
       "less": "折りたたむ",
       "source": "元のメッセージ",
-      "showText": "結果の全文",
+      "report": "作業報告",
+      "ignored": "無視済み",
+      "showActions": "操作を表示",
       "fold": "折りたたむ",
       "makeRoutine": "ルーティンにする…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "提案：新しいアシスタントを作る",
         "dismissed": "作成しませんでした",
         "undone": "元に戻しました",
-        "open": "開く",
+        "open": "会話を開く",
         "undoOne": "元に戻す",
         "undoneOne": "元に戻しました",
         "quote": "あなたの発言：「{quote}」",
@@ -12545,7 +12547,7 @@
       "look": "確認する",
       "again": "もう一度実行",
       "letBe": "そのままにする",
-      "open": "開く",
+      "open": "{site} で見る",
       "ignored": "無視済み",
       "showActions": "ボタンを表示",
       "hideActions": "ボタンを隠す"

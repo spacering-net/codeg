@@ -17,7 +17,13 @@
 
 import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDown, ChevronUp, MoreHorizontal, Repeat } from "lucide-react"
+import {
+  ChevronDown,
+  ChevronUp,
+  EyeOff,
+  MoreHorizontal,
+  Repeat,
+} from "lucide-react"
 
 import { JsonRenderScope } from "@/components/ai-elements/json-render-pre"
 import { MessageResponse } from "@/components/ai-elements/message"
@@ -40,7 +46,10 @@ import {
   asHandoff,
   asVerdict,
   CheckLabel,
+  handoffShows,
   HandoffSummary,
+  LabeledRow,
+  LabeledRows,
   VerdictChip,
 } from "./acceptance-bits"
 import {
@@ -82,6 +91,11 @@ import {
   WorkStopButton,
 } from "./task-strip"
 import { StateIcon, WorkRow } from "./work-card"
+import {
+  useWorkIgnored,
+  useWorkWaitRows,
+  WorkIgnoreButton,
+} from "./aux-parts/activity/row-dismiss"
 
 type EventItem = Extract<MessageItem, { kind: "event" }>
 
@@ -252,28 +266,102 @@ function EventActions({
   strip,
   live,
   next,
+  work = null,
 }: {
   strip: DispatchInfo | null
   /** The work as it is now, on its latest news: [Stop] while it moves. */
   live: DispatchInfo | null
   /** The work accepted, as it is now: the board's next step. */
   next?: DispatchInfo | null
+  /** The work as it is now, on the card that says where it stands: [Ignore]
+   *  while it waits on the owner — the same as its rows' on the activity —
+   *  and, ignored as it stands, its buttons folded away. */
+  work?: DispatchInfo | null
 }) {
+  const t = useTranslations("PersonalAgent.event")
   const { readOnly } = usePageScope()
+  const { botId } = usePersonalAgent()
   const stoppable = useWorkStoppable(live)
+  const waiting = useWorkWaitRows(botId, readOnly ? null : (work?.id ?? null))
+  // Ignored as it stands: its buttons folded away under a line that says
+  // so, a click from showing again.
+  const ignored = useWorkIgnored(botId, work?.id ?? null) && !waiting
+  const [unfolded, setUnfolded] = useState(false)
+  // Ignored afresh (it waited again, and was ignored again): folded again.
+  if (!ignored && unfolded) setUnfolded(false)
   const showsNext = next != null && boardNextShown(next, readOnly)
-  if (!(strip && hasTaskActions(strip)) && !stoppable && !showsNext) {
+  const buttons =
+    (strip != null && hasTaskActions(strip)) || stoppable || showsNext
+  if (!buttons && !waiting && !ignored) {
     // Nothing to show: the board's step still holds the task's details it
     // opened while the work moves on.
     return next ? <BoardNext now={next} /> : null
   }
+  const folded = ignored && !(buttons && unfolded)
+  const ignoredLine = (
+    <>
+      <EyeOff aria-hidden className="size-3.5" />
+      {t("ignored")}
+    </>
+  )
   return (
-    <SheetActions data-pa-event-actions>
-      {next ? <BoardNext now={next} /> : null}
-      {strip ? <TaskActions d={strip} /> : null}
-      {live && stoppable ? (
-        <WorkStopButton d={live} className="ms-auto" />
+    <SheetActions
+      data-pa-event-actions
+      data-pa-ignored={folded ? "" : undefined}
+      className={folded ? "py-2" : undefined}
+    >
+      {/* The board's step first, in the same place folded or not: folded,
+          held, not shown — the task's details it opened stay open. */}
+      {next ? (
+        <div className={folded ? "hidden" : "contents"}>
+          <BoardNext now={next} />
+        </div>
       ) : null}
+      {folded ? (
+        buttons ? (
+          <button
+            type="button"
+            aria-expanded={false}
+            onClick={() => setUnfolded(true)}
+            data-pa-actions-unfold
+            className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {ignoredLine}
+            <span className="ms-auto inline-flex items-center gap-0.5">
+              {t("showActions")}
+              <ChevronDown aria-hidden className="size-3.5" />
+            </span>
+          </button>
+        ) : (
+          <p className="flex min-h-7 items-center gap-1.5 text-xs text-muted-foreground">
+            {ignoredLine}
+          </p>
+        )
+      ) : (
+        <>
+          {strip ? <TaskActions d={strip} /> : null}
+          {/* At the end: [Stop] while it moves, [Ignore] while it waits on
+              the owner — or, ignored and opened, the way to fold it again. */}
+          {(live && stoppable) || waiting || ignored ? (
+            <span className="ms-auto flex items-center gap-2">
+              {live && stoppable ? <WorkStopButton d={live} /> : null}
+              <WorkIgnoreButton bot={botId} waiting={waiting} />
+              {ignored ? (
+                <button
+                  type="button"
+                  aria-expanded
+                  onClick={() => setUnfolded(false)}
+                  data-pa-actions-fold
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {ignoredLine}
+                  <ChevronUp aria-hidden className="size-3.5" />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+        </>
+      )}
     </SheetActions>
   )
 }
@@ -354,15 +442,17 @@ type ResultFoldIn = {
   whole?: boolean
 }
 
-function useResultFold({
-  rowId,
-  gist,
-  text,
-  covered,
-  note,
-  whole = false,
-}: ResultFoldIn) {
-  const asked = usePersonalAgentUi((s) => s.openResults[rowId] === true)
+function useResultFold(fold: ResultFoldIn) {
+  const asked = usePersonalAgentUi((s) => s.openResults[fold.rowId] === true)
+  return resultFoldOf(fold, asked)
+}
+
+/** {@link useResultFold}, with whether the owner opened it (`asked`) read
+ *  already. */
+function resultFoldOf(
+  { gist, text, covered, note, whole = false }: ResultFoldIn,
+  asked: boolean
+) {
   const leads = whole && !covered
   const open = asked || leads
   const folded = covered && !open
@@ -373,8 +463,8 @@ function useResultFold({
 }
 
 /** The way to a result's whole text: a chevron to the side, down once
- *  open — on the card's line of facts when it has one, else under the
- *  text. */
+ *  open — on a check's line when its news has one (its evidence), else
+ *  under the text. */
 function ResultToggle(props: ResultFoldIn) {
   const t = useTranslations("PersonalAgent.event")
   const setOpen = usePersonalAgentUi((s) => s.setResultOpen)
@@ -388,9 +478,73 @@ function ResultToggle(props: ResultFoldIn) {
       data-pa-show-text
       className={cn(FACT_LINK, "self-start text-xs")}
     >
-      {t("showText")}
+      {props.whole ? t("acceptanceEvidence") : t("report")}
       <Disclosure open={open} />
     </button>
+  )
+}
+
+/** What the work reported, a row of the card's `LabeledRows` under what it
+ *  was handed: the note it ended with, then its text — cut at a few lines,
+ *  faded, with the way to the rest under it once it is cut, as the handoff's
+ *  words above it are. */
+function ReportRow({ note, text }: { note: string | null; text: string }) {
+  const t = useTranslations("PersonalAgent.event")
+  const { contentRef, contentId, isOverflowing, expanded, toggle } =
+    useCollapsibleOverflow<HTMLDivElement>(text)
+  const clipped = !expanded
+  return (
+    <LabeledRow label={t("report")} data-pa-result-text>
+      {note ? (
+        <p className="leading-5 break-words text-muted-foreground">{note}</p>
+      ) : null}
+      {text ? (
+        <div
+          ref={contentRef}
+          id={contentId}
+          data-pa-report
+          className={cn(
+            "w-full min-w-0 break-words",
+            MARKDOWN_LIST_ROOM,
+            clipped && "max-h-[6.25rem] overflow-hidden",
+            clipped && isOverflowing && "collapsed-content-fade"
+          )}
+        >
+          <JsonRenderScope>
+            <ElsewhereImages>
+              {/* Cut at a height, not at a block: close what the cut left
+                  open (a fence, a list) as a stream would. */}
+              <MessageResponse
+                parseIncompleteMarkdown
+                className={cn(
+                  "text-xs leading-5 text-foreground/85",
+                  BUBBLE_MARKDOWN
+                )}
+              >
+                {text}
+              </MessageResponse>
+            </ElsewhereImages>
+          </JsonRenderScope>
+        </div>
+      ) : null}
+      {isOverflowing ? (
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          data-pa-show-text
+          className="inline-flex items-center gap-0.5 rounded-sm leading-5 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {expanded ? t("less") : t("more")}
+          {expanded ? (
+            <ChevronUp className="size-3.5" aria-hidden />
+          ) : (
+            <ChevronDown className="size-3.5" aria-hidden />
+          )}
+        </button>
+      ) : null}
+    </LabeledRow>
   )
 }
 
@@ -547,9 +701,11 @@ export function EventCard({ item }: { item: EventItem }) {
   // The pills of its work that made way for it (P6.3 5): what done looks
   // like, as the work's own pill said it (not a follow-up's).
   const origin = item.pills.find((p) => p.data?.followup !== true) ?? null
-  const handoff = origin
+  const handed = origin
     ? (info?.handoff ?? asHandoff(origin.data?.handoff))
     : null
+  // Only one with something to show: no empty row to hold the band open.
+  const handoff = handed && handoffShows(handed) ? handed : null
   // A result made on what the work had then, when the owner has added to
   // it since.
   const resultVersion = num(data, "result_version")
@@ -638,10 +794,18 @@ export function EventCard({ item }: { item: EventItem }) {
     covered: item.covered || newsLadder === "merged",
     whole: checkFor != null,
   }
-  const toggleOnLine = acceptance != null || checkFor != null
+  // What the work reported is a row under what it was handed; a check's
+  // evidence leads as its text, the way to it — once a reply said it — on
+  // the check's line.
+  // What it reported, whole — cut at a few lines on the card — or, with
+  // no text kept, its gist.
+  const reportText = shown?.trim() || gist?.trim() || ""
+  const reported = checkFor == null && !foldable && (!!note || !!reportText)
+  const toggleOnLine = checkFor != null
   const resultToggle = toggleOnLine ? <ResultToggle {...resultFold} /> : null
   const facts =
     !!handoff ||
+    reported ||
     staleResult ||
     strip != null ||
     answered > 0 ||
@@ -733,7 +897,14 @@ export function EventCard({ item }: { item: EventItem }) {
               className="flex min-w-0 flex-col gap-2.5 empty:hidden"
               data-pa-event-facts
             >
-              {handoff ? <HandoffSummary handoff={handoff} /> : null}
+              {handoff || reported ? (
+                <LabeledRows>
+                  {handoff ? <HandoffSummary handoff={handoff} inRows /> : null}
+                  {reported ? (
+                    <ReportRow note={note} text={reportText} />
+                  ) : null}
+                </LabeledRows>
+              ) : null}
               {staleResult ? (
                 <p
                   className="text-xs break-words text-amber-700 dark:text-amber-300"
@@ -784,21 +955,21 @@ export function EventCard({ item }: { item: EventItem }) {
                       <VerdictChip verdict={verdict} />
                     ) : null}
                   </div>
-                  {acceptance ? null : resultToggle}
+                  {resultToggle}
                 </div>
               ) : null}
-              {acceptance ? (
-                <AcceptanceFacts fold={acceptance} more={resultToggle} />
-              ) : null}
+              {acceptance ? <AcceptanceFacts fold={acceptance} /> : null}
             </div>
           ) : null}
           {/* What came of it: its gist, the note it ended with, the way to
               the whole text. */}
-          <ResultText
-            {...resultFold}
-            unfolded={foldable}
-            toggle={!toggleOnLine}
-          />
+          {reported ? null : (
+            <ResultText
+              {...resultFold}
+              unfolded={foldable}
+              toggle={!toggleOnLine}
+            />
+          )}
         </SheetPart>
         {/* The board's next step for accepted work, the task card's
             buttons, and [Stop] while the work is under way — on its latest
@@ -807,6 +978,7 @@ export function EventCard({ item }: { item: EventItem }) {
           strip={strip}
           live={now}
           next={acceptance?.card != null ? now : null}
+          work={item.latest && !item.behind ? (info ?? null) : null}
         />
       </CardMessage>
     </MessageRow>
@@ -909,7 +1081,7 @@ export function WorkCard({ item }: { item: WorkItem }) {
             </p>
           ) : null}
         </SheetPart>
-        <EventActions strip={strip} live={info ?? null} />
+        <EventActions strip={strip} live={info ?? null} work={info ?? null} />
       </CardMessage>
     </MessageRow>
   )

@@ -2818,12 +2818,28 @@ export async function personalAgentActivity(
   return getTransport().call("personal_agent_activity", { botId: bot ?? null })
 }
 
+/** The work an ignored row is of: its dispatch — or, a watched pull
+ *  request's row, its watch — and its board task's `updated_at` as the row
+ *  read it (`at` null: as it is now). */
+export interface WorkIgnoreHand {
+  dispatchId: number | null
+  watchId?: number | null
+  at: string | null
+}
+
 /** [Ignore] on a row waiting on the owner: `mark` (`ActivityRow.dismiss`),
- *  the row as it stood, out of every list until it moves on. */
+ *  the row as it stood, out of every list until it moves on. `hand`: the
+ *  row is of a piece of the assistant's work, ignored with it as its board
+ *  task stands — as the row read it (`RowTask.updated_at`), or `at` null:
+ *  as it is now — so its assistant's roster line lets it go too. */
 export async function personalAgentActivityDismiss(
-  mark: string
+  mark: string,
+  hand?: WorkIgnoreHand | null
 ): Promise<void> {
-  return getTransport().call("personal_agent_activity_dismiss", { mark })
+  return getTransport().call("personal_agent_activity_dismiss", {
+    mark,
+    hand: hand ?? null,
+  })
 }
 
 /** [Ignore] on a card waiting on the owner — in the conversation, or its
@@ -2840,6 +2856,8 @@ export async function personalAgentNoticeIgnore(
     phase?: string | null
     updatedAt?: string | null
     rowMark?: string | null
+    /** The work the row is of, ignored with the card as it stands. */
+    hand?: WorkIgnoreHand | null
   }
 ): Promise<void> {
   return getTransport().call("personal_agent_notice_ignore", {

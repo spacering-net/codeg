@@ -11421,7 +11421,9 @@
       "more": "展开",
       "less": "收起",
       "source": "来源",
-      "showText": "完整结果",
+      "report": "工作汇报",
+      "ignored": "已忽略",
+      "showActions": "显示操作",
       "fold": "收起",
       "makeRoutine": "设成例程…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "建议：新建一个助手",
         "dismissed": "没建",
         "undone": "已撤销",
-        "open": "打开",
+        "open": "打开它的对话",
         "undoOne": "撤销",
         "undoneOne": "已撤销",
         "quote": "你说：「{quote}」",
@@ -12545,7 +12547,7 @@
       "look": "查看",
       "again": "再做一次",
       "letBe": "不用了",
-      "open": "打开",
+      "open": "在 {site} 上查看",
       "ignored": "已忽略",
       "showActions": "展开按钮",
       "hideActions": "收起按钮"

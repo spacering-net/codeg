@@ -11421,7 +11421,9 @@
       "more": "Tout afficher",
       "less": "Réduire",
       "source": "Source",
-      "showText": "Résultat complet",
+      "report": "Compte rendu",
+      "ignored": "Ignoré",
+      "showActions": "Afficher les actions",
       "fold": "Réduire",
       "makeRoutine": "En faire une routine…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "Suggestion : créer un nouvel assistant",
         "dismissed": "Non créé",
         "undone": "Annulé",
-        "open": "Ouvrir",
+        "open": "Ouvrir sa conversation",
         "undoOne": "Annuler",
         "undoneOne": "Annulé",
         "quote": "Vous avez dit : « {quote} »",
@@ -12545,7 +12547,7 @@
       "look": "Voir",
       "again": "Refaire",
       "letBe": "Laisser tel quel",
-      "open": "Ouvrir",
+      "open": "Voir sur {site}",
       "ignored": "Ignoré",
       "showActions": "Afficher ses boutons",
       "hideActions": "Masquer ses boutons"

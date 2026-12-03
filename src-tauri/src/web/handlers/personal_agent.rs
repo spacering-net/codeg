@@ -562,13 +562,16 @@ pub async fn personal_agent_activity(
 #[derive(Debug, Deserialize)]
 pub struct ActivityDismissParams {
     pub mark: String,
+    /// The work the row is of, ignored with it.
+    #[serde(default)]
+    pub hand: Option<pa::HandIgnore>,
 }
 
 pub async fn personal_agent_activity_dismiss(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<ActivityDismissParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    pa::personal_agent_activity_dismiss_core(&state.db, params.mark).await?;
+    pa::personal_agent_activity_dismiss_core(&state.db, params.mark, params.hand).await?;
     Ok(Json(()))
 }
 

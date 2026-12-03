@@ -11421,7 +11421,9 @@
       "more": "전체 보기",
       "less": "접기",
       "source": "출처",
-      "showText": "전체 결과",
+      "report": "작업 보고",
+      "ignored": "무시함",
+      "showActions": "작업 표시",
       "fold": "접기",
       "makeRoutine": "루틴으로 만들기…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "제안: 새 어시스턴트 만들기",
         "dismissed": "만들지 않음",
         "undone": "되돌림",
-        "open": "열기",
+        "open": "대화 열기",
         "undoOne": "되돌리기",
         "undoneOne": "되돌림",
         "quote": "말씀하신 내용: “{quote}”",
@@ -12545,7 +12547,7 @@
       "look": "확인",
       "again": "다시 하기",
       "letBe": "그대로 두기",
-      "open": "열기",
+      "open": "{site}에서 보기",
       "ignored": "무시함",
       "showActions": "버튼 펼치기",
       "hideActions": "버튼 접기"

@@ -229,7 +229,7 @@ export function rowLine(
   if (live.attention === "needs_you" && needs?.kind === "mergeable") {
     // Shown by its board task's number, as the board shows it.
     const work = live.work_on_hand.find(
-      (w) => w.ladder === "mergeable" && w.work_task_id != null
+      (w) => w.ladder === "mergeable" && w.work_task_id != null && !w.ignored
     )
     return {
       text: work
@@ -263,9 +263,9 @@ export function rowLine(
     }
   }
   // The piece of its work the owner most needs to know of next: one they
-  // can merge (8.5).
+  // can merge (8.5) — not one they ignored as it stands.
   const ready = live.work_on_hand.find(
-    (w) => w.ladder === "mergeable" && w.work_task_id != null
+    (w) => w.ladder === "mergeable" && w.work_task_id != null && !w.ignored
   )
   if (ready) {
     return {
@@ -280,7 +280,8 @@ export function rowLine(
   const red = live.work_on_hand.find(
     (w) =>
       (w.ladder === "checks_failed" || w.ladder === "stuck") &&
-      w.work_task_id != null
+      w.work_task_id != null &&
+      !w.ignored
   )
   if (red) {
     return {

@@ -165,7 +165,7 @@ describe("a forge card", () => {
     expect(screen.getByText("Comment on acme/app#7")).toBeInTheDocument()
     expect(screen.getByText("Fixed in abc.")).toBeInTheDocument()
     expect(screen.getByText("GitHub · codeg-bot")).toBeInTheDocument()
-    const open = screen.getByRole("button", { name: "Open" })
+    const open = screen.getByRole("button", { name: "View on GitHub" })
     // Alone on the card: a button that looks one, on its last band.
     expect(open.getAttribute("data-variant")).toBe("secondary")
     expect(open.closest("[data-pa-sheet-actions]")).not.toBeNull()

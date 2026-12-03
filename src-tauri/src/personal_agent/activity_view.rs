@@ -546,6 +546,10 @@ pub struct ActivityView {
     /// ([`super::activity_dismiss::card_mark`]): waiting on nobody. Filled
     /// by the command.
     pub ignored_cards: Vec<i32>,
+    /// The work the owner ignored that still stands as it did then
+    /// ([`super::activity_dismiss::ignored_work`]): its card says it was.
+    /// Filled by the command.
+    pub ignored_work: Vec<i32>,
     /// The handed-out work its rows point at. Filled by the command.
     pub dispatches: Vec<DispatchInfo>,
     pub day_start: DateTime<Utc>,
@@ -1446,9 +1450,10 @@ pub fn merge(inp: Inputs) -> ActivityView {
         put(row, p, &mut next);
     }
     // What blocks something first, then what asks the owner to decide,
-    // then reminders; within each, the longest waiting first (6.3).
+    // then reminders; within each, the newest first — what just came to the
+    // owner on top, as every other group has it.
     needs.extend(promoted);
-    needs.sort_by_key(|r| (needs_rank(r), moved(r)));
+    needs.sort_by_key(|r| (needs_rank(r), std::cmp::Reverse(moved(r))));
     running.sort_by_key(|r| std::cmp::Reverse(moved(r)));
     watch.sort_by_key(|r| std::cmp::Reverse(moved(r)));
 
@@ -1533,6 +1538,7 @@ pub fn merge(inp: Inputs) -> ActivityView {
         brief: today.brief,
         stale_acceptance: today.stale_acceptance,
         ignored_cards: Vec::new(),
+        ignored_work: Vec::new(),
         dispatches: Vec::new(),
         day_start: today.day_start,
         day_end: today.day_end,
@@ -2577,6 +2583,19 @@ mod tests {
         invariants(&v);
         let keys: Vec<&str> = v.groups.needs.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys.last(), Some(&"card:2:1"), "{keys:?}");
+    }
+
+    /// Within what waits alike, what came to the owner last is first.
+    #[test]
+    fn what_waits_alike_comes_newest_first() {
+        let mut older = trow("card:2:1", "confirm");
+        older.at = Utc::now() - chrono::Duration::hours(3);
+        let mut newer = trow("card:3:1", "confirm");
+        newer.at = Utc::now() - chrono::Duration::minutes(5);
+        let v = with(TodayView { needs: vec![older, newer], ..TodayView::default() }, vec![], Facts::default());
+        invariants(&v);
+        let keys: Vec<&str> = v.groups.needs.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["card:3:1", "card:2:1"]);
     }
 
     #[test]

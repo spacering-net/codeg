@@ -9,6 +9,7 @@
  *   of another — which round.
  */
 
+import type { ComponentProps, ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDown, ChevronUp } from "lucide-react"
 
@@ -58,22 +59,34 @@ export function VerdictChip({ verdict }: { verdict: CheckVerdict | null }) {
 export function HandoffSummary({
   handoff,
   className,
+  inRows = false,
 }: {
   handoff: DispatchHandoff | null | undefined
   className?: string
+  /** In a card's `LabeledRows`: its labels in the rows' column, so the rows
+   *  after it line up with it. */
+  inRows?: boolean
 }) {
   const t = useTranslations("PersonalAgent.dispatchCard")
   const owner = handoff?.owner_excerpt?.trim() ?? ""
   const notes = handoff?.notes?.trim() ?? ""
-  if (!handoff || (!owner && !notes && !handoff.pending)) return null
+  if (!handoff || !handoffShows(handoff)) return null
   return (
     <div
       data-pa-handoff
-      className={cn("flex min-w-0 flex-col gap-1.5 text-xs", className)}
+      className={cn(
+        inRows
+          ? "col-span-2 grid min-w-0 grid-cols-subgrid gap-y-1.5"
+          : "flex min-w-0 flex-col gap-1.5",
+        "text-xs",
+        className
+      )}
     >
-      {owner || notes ? <HandoffWords owner={owner} notes={notes} /> : null}
+      {owner || notes ? (
+        <HandoffWords owner={owner} notes={notes} inRows={inRows} />
+      ) : null}
       {handoff.pending ? (
-        <p className="flex">
+        <p className="col-span-2 flex">
           <span
             data-pa-handoff-pending
             className="inline-flex h-5 items-center rounded-full bg-amber-500/15 px-2 font-medium text-amber-700 dark:text-amber-300"
@@ -86,16 +99,40 @@ export function HandoffSummary({
   )
 }
 
+/** Whether `HandoffSummary` draws anything of `handoff`. */
+export function handoffShows(handoff: DispatchHandoff): boolean {
+  return (
+    !!handoff.owner_excerpt?.trim() ||
+    !!handoff.notes?.trim() ||
+    handoff.pending
+  )
+}
+
 /** The owner's words and the notes, a label before each, cut at a few
  *  lines with the way to the rest under them — under the words, not the
  *  labels. */
-function HandoffWords({ owner, notes }: { owner: string; notes: string }) {
+function HandoffWords({
+  owner,
+  notes,
+  inRows,
+}: {
+  owner: string
+  notes: string
+  inRows: boolean
+}) {
   const t = useTranslations("PersonalAgent")
   const { contentRef, contentId, isOverflowing, expanded, toggle } =
     useCollapsibleOverflow<HTMLDListElement>(`${owner}\u0000${notes}`)
   const clipped = !expanded
   return (
-    <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+    <div
+      className={cn(
+        "grid min-w-0 gap-y-1",
+        inRows
+          ? "col-span-2 grid-cols-subgrid"
+          : "grid-cols-[auto_minmax(0,1fr)] gap-x-3"
+      )}
+    >
       <dl
         ref={contentRef}
         id={contentId}
@@ -146,6 +183,37 @@ function HandoffWords({ owner, notes }: { owner: string; notes: string }) {
           )}
         </button>
       ) : null}
+    </div>
+  )
+}
+
+/** A card's rows of a label and its words — what the work was handed,
+ *  what it reported — the labels in a column of their own, every row's
+ *  words lined up. */
+export function LabeledRows({ children }: { children: ReactNode }) {
+  return (
+    <div
+      data-pa-labeled-rows
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs empty:hidden"
+    >
+      {children}
+    </div>
+  )
+}
+
+/** A row of `LabeledRows`: its label, and its words under the rows'. */
+export function LabeledRow({
+  label,
+  children,
+  ...rest
+}: {
+  label: ReactNode
+  children: ReactNode
+} & Omit<ComponentProps<"div">, "children">) {
+  return (
+    <div className="col-span-2 grid min-w-0 grid-cols-subgrid" {...rest}>
+      <div className="leading-5 text-muted-foreground">{label}</div>
+      <div className="flex min-w-0 flex-col items-start gap-1">{children}</div>
     </div>
   )
 }

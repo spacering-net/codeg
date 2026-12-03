@@ -11421,7 +11421,9 @@
       "more": "展開",
       "less": "收合",
       "source": "來源",
-      "showText": "完整結果",
+      "report": "工作匯報",
+      "ignored": "已忽略",
+      "showActions": "顯示操作",
       "fold": "收合",
       "makeRoutine": "設成例程…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "建議：新增一個助手",
         "dismissed": "沒建立",
         "undone": "已復原",
-        "open": "開啟",
+        "open": "開啟它的對話",
         "undoOne": "復原",
         "undoneOne": "已復原",
         "quote": "你說：「{quote}」",
@@ -12545,7 +12547,7 @@
       "look": "查看",
       "again": "再做一次",
       "letBe": "不用了",
-      "open": "打開",
+      "open": "在 {site} 上查看",
       "ignored": "已忽略",
       "showActions": "展開按鈕",
       "hideActions": "收起按鈕"

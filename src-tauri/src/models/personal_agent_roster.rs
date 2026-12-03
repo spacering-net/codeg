@@ -222,6 +222,11 @@ pub struct HandWork {
     /// check or a fact check), under that work's title: not new work.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_check: bool,
+    /// The owner ignored it as it stands (its board task as it was then,
+    /// [`crate::personal_agent::activity_dismiss::hand_mark`]): still on its
+    /// hands, but not a line that waits on them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
 }
 
 /// A message of its another assistant has not answered yet.

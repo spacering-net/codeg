@@ -319,6 +319,14 @@ export function useActivityRead(
   return active && read != null ? read : null
 }
 
+/** `bot`'s activity as last read, without holding a read of its own (the
+ *  page's list holds one). */
+export function usePersonalAgentActivityView(
+  bot: number | null
+): PersonalAgentActivity | null {
+  return usePersonalAgentActivity((s) => s.reads[botKey(bot)]?.view ?? null)
+}
+
 /** Whether the card on timeline row `rowId` can be ignored as it stands —
  *  `"open"` — or was (`"ignored"`), as the last read of `bot`'s activity
  *  says; `"unsupported"` before one is read, or from a codeg that cannot.

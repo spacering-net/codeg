@@ -11421,7 +11421,9 @@
       "more": "Alles anzeigen",
       "less": "Weniger anzeigen",
       "source": "Quelle",
-      "showText": "Vollständiges Ergebnis",
+      "report": "Arbeitsbericht",
+      "ignored": "Ignoriert",
+      "showActions": "Aktionen anzeigen",
       "fold": "Einklappen",
       "makeRoutine": "Als Routine einrichten…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "Vorschlag: einen neuen Assistenten anlegen",
         "dismissed": "Nicht erstellt",
         "undone": "Rückgängig gemacht",
-        "open": "Öffnen",
+        "open": "Chat öffnen",
         "undoOne": "Rückgängig",
         "undoneOne": "Rückgängig gemacht",
         "quote": "Du hast gesagt: „{quote}“",
@@ -12545,7 +12547,7 @@
       "look": "Ansehen",
       "again": "Nochmal ausführen",
       "letBe": "So lassen",
-      "open": "Öffnen",
+      "open": "Auf {site} ansehen",
       "ignored": "Ignoriert",
       "showActions": "Schaltflächen einblenden",
       "hideActions": "Schaltflächen ausblenden"

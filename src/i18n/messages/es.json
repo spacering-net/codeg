@@ -11421,7 +11421,9 @@
       "more": "Ver todo",
       "less": "Ver menos",
       "source": "Origen",
-      "showText": "Resultado completo",
+      "report": "Informe del trabajo",
+      "ignored": "Ignorado",
+      "showActions": "Mostrar acciones",
       "fold": "Contraer",
       "makeRoutine": "Convertir en rutina…",
       "note": {
@@ -11749,7 +11751,7 @@
         "suggested": "Sugerencia: crear un nuevo asistente",
         "dismissed": "No creado",
         "undone": "Deshecho",
-        "open": "Abrir",
+        "open": "Abrir su chat",
         "undoOne": "Deshacer",
         "undoneOne": "Deshecho",
         "quote": "Dijiste: «{quote}»",
@@ -12545,7 +12547,7 @@
       "look": "Ver",
       "again": "Hacerlo de nuevo",
       "letBe": "Dejarlo así",
-      "open": "Abrir",
+      "open": "Ver en {site}",
       "ignored": "Ignorado",
       "showActions": "Mostrar sus botones",
       "hideActions": "Ocultar sus botones"

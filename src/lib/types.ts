@@ -3616,6 +3616,9 @@ export interface PersonalAgentActivity {
   /** Open cards on the timeline the owner ignored as they stand: waiting
    *  on nobody. Left out by an older codeg. */
   ignored_cards?: number[]
+  /** The work (dispatch ids) the owner ignored that still stands as it did
+   *  then: its card says it was. Left out by an older codeg. */
+  ignored_work?: number[]
   dispatches: DispatchInfo[]
   day_start: string
   day_end: string
@@ -4144,6 +4147,9 @@ export interface BotHandWork {
   ladder: Ladder
   /** Its pull request, watched. */
   pr: PrFacts | null
+  /** The owner ignored it as it stands (its row waiting on them, or its
+   *  card): still on its hands, not a line that waits on them. */
+  ignored?: boolean
 }
 
 export interface BotAwaitedReply {

@@ -7918,6 +7918,105 @@ async fn task_dispatch(
     d
 }
 
+/// The owner's [Ignore] on a piece of work (its row waiting on them, or
+/// its card): the roster's hand work says so while the task stands as it
+/// was, and lets it go once the task moves on.
+#[tokio::test]
+async fn work_ignored_as_it_stands_is_not_a_line_until_its_task_moves() {
+    use sea_orm::{ActiveModelTrait, Set};
+    let (host, _w, tmp) = hosted().await;
+    let engine = host.primary();
+    set_pref(&engine, "auto_accept", serde_json::json!("off")).await;
+    let coder = role_assistant(&engine, "Coder", true).await;
+    let project = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("my-app").to_string_lossy()).await;
+    let task = board_task(&engine, project, "Fix cold start", WorkTaskStatus::Review, |_| {}).await;
+    let d = task_dispatch(&engine, coder, project, task.id, "Fix cold start", DispatchState::Review).await;
+    let row = engine.agent_row().await.unwrap();
+    let ignored = || async {
+        super::live::db_facts(&engine.db, &row)
+            .await
+            .hand
+            .iter()
+            .find(|h| h.dispatch_id == d.id)
+            .map(|h| h.ignored)
+    };
+    assert_eq!(ignored().await, Some(false));
+    let task = crate::db::service::work_task_service::get_model(&engine.db.conn, task.id).await.unwrap();
+    crate::commands::personal_agent::personal_agent_activity_dismiss_core(
+        &engine.db,
+        format!("task:{}@{}", task.id, task.updated_at.timestamp_millis()),
+        Some(crate::commands::personal_agent::HandIgnore { dispatch_id: Some(d.id), watch_id: None, at: Some(task.updated_at) }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ignored().await, Some(true));
+    // The task moves on: a line again.
+    let mut am: work_task_entity::ActiveModel = task.clone().into();
+    am.updated_at = Set(task.updated_at + chrono::Duration::seconds(5));
+    am.update(&engine.db.conn).await.unwrap();
+    assert_eq!(ignored().await, Some(false));
+    // A row that did not read the task (a pull request's): as it is now.
+    crate::commands::personal_agent::personal_agent_activity_dismiss_core(
+        &engine.db,
+        format!("pr:1@{}", chrono::Utc::now().timestamp_millis()),
+        Some(crate::commands::personal_agent::HandIgnore { dispatch_id: Some(d.id), watch_id: None, at: None }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ignored().await, Some(true));
+    // Its card reads it from the activity: ignored as it stands now.
+    let marks = super::activity_dismiss::load(&engine.db.conn).await;
+    assert_eq!(super::activity_dismiss::ignored_work(&engine.db.conn, &marks).await, vec![d.id]);
+}
+
+/// [Ignore] on a pull request's card holds to the work the card is of, as
+/// its row records it — not the work its watch went on to (a follow-up that
+/// took the pull request over), whatever the activity row said.
+#[tokio::test]
+async fn an_ignored_pr_card_holds_to_the_work_it_was_raised_for() {
+    let (host, _w, tmp) = hosted().await;
+    let engine = host.primary();
+    let coder = role_assistant(&engine, "Coder", true).await;
+    let project = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("my-app").to_string_lossy()).await;
+    let first = board_task(&engine, project, "Fix", WorkTaskStatus::Review, |_| {}).await;
+    let a = task_dispatch(&engine, coder, project, first.id, "Fix", DispatchState::Review).await;
+    let second = board_task(&engine, project, "Fix more", WorkTaskStatus::Review, |_| {}).await;
+    let b = task_dispatch(&engine, coder, project, second.id, "Fix more", DispatchState::Review).await;
+    let mut row = NewRow::new(TimelineKind::Notice, "acme/app#7 can be merged");
+    row.dispatch_id = Some(a.id);
+    let (notice, _) = svc::create_notice_with_row(
+        &engine.db.conn,
+        engine.bot().await,
+        svc::NewNotice {
+            kind: NoticeKind::Pr,
+            subject_key: None,
+            level: NoticeLevel::Normal,
+            batch_id: None,
+            payload: serde_json::json!({ "watch_id": 1, "event": "mergeable" }),
+        },
+        row,
+    )
+    .await
+    .unwrap();
+    // The activity row named the follow-up: the card's own work is ignored.
+    crate::commands::personal_agent::personal_agent_notice_ignore_core(
+        &engine.db,
+        notice.id,
+        crate::commands::personal_agent::NoticeIgnoreExpect {
+            hand: Some(crate::commands::personal_agent::HandIgnore {
+                dispatch_id: Some(b.id),
+                watch_id: None,
+                at: None,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let marks = super::activity_dismiss::load(&engine.db.conn).await;
+    assert_eq!(super::activity_dismiss::ignored_work(&engine.db.conn, &marks).await, vec![a.id]);
+}
+
 #[tokio::test]
 async fn codegs_own_checks_are_told_apart_from_the_work_they_check() {
     // #1391: a check carries the title of the work it checks; listed, it
