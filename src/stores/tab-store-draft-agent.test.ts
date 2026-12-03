@@ -121,6 +121,19 @@ describe("an agent picked by hand in a draft", () => {
     ).toBe("codex")
   })
 
+  it("outranks its folder's default even when opened from another conversation", async () => {
+    // The conversation's agent would lose to the folder default, so it does not
+    // displace the pick either: the pick outranks that default.
+    setFolders({ 1: "open_code", 2: null })
+    const draft = pickThenLeave()
+    expect(
+      store().openNewConversationTab(1, "/repo1", { inheritFromActive: true })
+        .agentType
+    ).toBe(PICK)
+    await settle()
+    expect(tab(draft)?.agentType).toBe(PICK)
+  })
+
   it("is kept when a new chat reuses the draft", () => {
     const draft = pickThenLeave()
     const opened = store().openChatModeTab()

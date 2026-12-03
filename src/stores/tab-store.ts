@@ -2389,11 +2389,17 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // An agent picked by hand in this draft outranks every default, except the
     // one pinned on a folder the draft is only now moving to. It still yields
     // to a forced agent, and to "new conversation" asked for from inside
-    // another conversation (continue with THAT agent).
+    // another conversation (continue with THAT agent) — when that agent is
+    // what resolution chose; a folder default that outranks it does not
+    // outrank the pick.
     const keepPicked =
       options?.forceAgent == null &&
       keepsPickedAgent(existingTab) &&
-      (inheritedFromId == null || inheritedFromId === existingTab.id) &&
+      !(
+        resolved.source === "inherit" &&
+        inheritedFromId != null &&
+        inheritedFromId !== existingTab.id
+      ) &&
       !(folderChanged && resolved.source === "folderDefault")
     const targetAgent = keepPicked ? existingTab.agentType : resolved.agentType
     const provisional = keepPicked ? false : resolved.provisional
