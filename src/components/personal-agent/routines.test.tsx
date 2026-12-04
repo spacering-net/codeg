@@ -423,6 +423,10 @@ describe("a routine in routines and reminders (C4)", () => {
     expect(
       row.querySelector('[data-pa-state] [data-pa-routine-status="next"]')
     ).toBeTruthy()
+    // On: its word green.
+    expect(row.querySelector("[data-pa-state-badge]")!.className).toContain(
+      "text-emerald-600"
+    )
     expect(row.querySelector("[data-pa-routine-wrong]")).toBeNull()
     // Its last run among its panel's facts, in quiet words.
     const last = row.querySelector<HTMLElement>("[data-pa-routine-last]")!
@@ -480,9 +484,19 @@ describe("a routine in routines and reminders (C4)", () => {
         r={routine({ last: [{ ...run, ended_at: null, outcome: "running" }] })}
       />
     )
+    const running = document.querySelector<HTMLElement>(
+      '[data-pa-routine-status="running"]'
+    )!
+    expect(running.textContent).toBe("Running")
+    // Its word and its beating dot green; its card's tone still moving.
+    const badge = running.closest<HTMLElement>("[data-pa-state-badge]")!
+    expect(badge.className).toContain("text-emerald-600")
     expect(
-      document.querySelector('[data-pa-routine-status="running"]')!.textContent
-    ).toBe("Running")
+      badge.querySelector("[data-pa-state-live] span")!.className
+    ).toContain("bg-emerald-500")
+    expect(
+      running.closest("[data-pa-state]")!.getAttribute("data-pa-state")
+    ).toBe("sky")
     cleanup()
     wrap(
       <RowUnder
@@ -522,11 +536,11 @@ describe("a routine in routines and reminders (C4)", () => {
     expect(wrong.textContent).toBe("连续失败了 3 次。")
     const pill = document.querySelector<HTMLElement>("[data-pa-routine-state]")!
     expect(pill.textContent).toBe("已暂停")
-    // Its word and its icon in the caution's colour.
+    // Paused: its word and its icon red; its card the caution's.
     const badge = pill.closest<HTMLElement>("[data-pa-state-badge]")!
-    expect(badge.className).toContain("text-amber-600")
+    expect(badge.className).toContain("text-red-600")
     expect(badge.querySelector("svg")!.getAttribute("class")).toContain(
-      "text-amber-600"
+      "text-red-600"
     )
     expect(pill.closest("[data-pa-state]")!.getAttribute("data-pa-state")).toBe(
       "amber"

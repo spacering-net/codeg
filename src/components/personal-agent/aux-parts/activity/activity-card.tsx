@@ -144,6 +144,9 @@ export interface CardState {
   tone: StateTone
   /** Still moving: a dot beats before its word. */
   live?: boolean
+  /** Its word's own colour and icon, where they say more than its box's
+   *  tone (a routine on in green, paused in red, its box still grey). */
+  mark?: { tone?: StateTone; icon?: LucideIcon }
   /** Its state's word, as a badge — a `StatusPill` (its chip) drawn as its
    *  word. */
   word?: ReactNode
@@ -348,11 +351,11 @@ function FullTime({
 }
 
 function StateBadge({ state }: { state: CardState }) {
-  const tone = TONES[state.tone]
+  const tone = TONES[state.mark?.tone ?? state.tone]
   return (
     <FullTime at={state.at}>
       <TagBadge
-        icon={state.live ? undefined : tone.icon}
+        icon={state.live ? undefined : (state.mark?.icon ?? tone.icon)}
         iconClassName={tone.ink}
         lead={
           state.live ? (

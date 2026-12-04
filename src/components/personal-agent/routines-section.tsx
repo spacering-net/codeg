@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl"
 import {
   CalendarClock,
   Check,
+  CirclePause,
   CirclePlay,
   History,
   Pause,
@@ -198,9 +199,13 @@ export function RoutineRow({
   )
   // Where it stands: paused (why, when codeg paused it — a run still under
   // way said after it), running, or its next run.
+  // Its word coloured by whether it runs: on or running green, paused red
+  // (its box grey, codeg's pause amber).
+  const on = { tone: "green", icon: CirclePlay } as const
   const state: CardState = !r.enabled
     ? {
         tone: codegPaused ? "amber" : "muted",
+        mark: { tone: "red", icon: CirclePause },
         live: running,
         word: <span data-pa-routine-state>{t("paused.owner")}</span>,
         what: running ? runningWord : undefined,
@@ -219,17 +224,23 @@ export function RoutineRow({
           : null,
       }
     : running
-      ? { tone: "sky", live: true, word: runningWord }
+      ? {
+          tone: "sky",
+          mark: { tone: "green" },
+          live: true,
+          word: runningWord,
+        }
       : r.trigger === "schedule" && r.next_run_at
         ? {
             tone: "muted",
+            mark: on,
             word: t("row.next"),
             time: (
               <span data-pa-routine-status="next">{when(r.next_run_at)}</span>
             ),
             at: r.next_run_at,
           }
-        : { tone: "muted", word: ta("routineOn") }
+        : { tone: "muted", mark: on, word: ta("routineOn") }
   // Its last run: "Last run: " and what follows it, in its words' order —
   // among its facts, its icon in the panel's icon column.
   const [lastHead, lastTail = ""] = ta("routineLast", {

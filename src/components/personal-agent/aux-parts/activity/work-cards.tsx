@@ -18,8 +18,11 @@ import {
   ClipboardCheck,
   ChevronDown,
   ChevronUp,
+  CirclePause,
+  CircleSlash,
   Folder,
   GitPullRequest,
+  GitPullRequestClosed,
   MessagesSquare,
   SquareKanban,
   Undo2,
@@ -38,6 +41,7 @@ import type {
   DispatchInfo,
   ItemInfo,
   ItemKind,
+  Ladder,
   TodayRow,
   WorkTask,
 } from "@/lib/types"
@@ -126,6 +130,15 @@ export const ROW_AVATAR_SIZE = 24
 /** The face of the assistant a card is of, before its name in its badge
  *  under the title, in px at 100% zoom. */
 const BADGE_SIZE = 14
+
+/** Rungs whose word says more in a colour or an icon of its own than in
+ *  its box's tone: work set aside or a pull request closed red, as a
+ *  routine paused; work canceled its own icon. */
+const LADDER_MARK: Partial<Record<Ladder, CardState["mark"]>> = {
+  paused: { tone: "red", icon: CirclePause },
+  pr_closed: { tone: "red", icon: GitPullRequestClosed },
+  canceled: { icon: CircleSlash },
+}
 
 /** A group's tone, for a card that says nothing of its own of where it
  *  stands: waiting on the owner amber, under way sky, done green. */
@@ -645,6 +658,8 @@ interface CardBase {
   time?: ReactNode
   /** Its time's timestamp, in full on its state's badge. */
   at?: string | null
+  /** Its word's own colour and icon (`LADDER_MARK`). */
+  mark?: CardState["mark"]
   say?: CardState["say"]
   notes?: ReactNode[]
   /** Facts of its own (a watched pull request's number). */
@@ -793,6 +808,7 @@ function finish(base: CardBase, p: ShellProps): ActivityCardProps {
       // Not again after a why that says for how long.
       time: why && whySaysTime(why) ? undefined : base.time,
       at: base.at,
+      mark: why ? undefined : base.mark,
       say: base.say,
       notes: base.notes,
       answer: p.ask?.info ?? undefined,
@@ -961,6 +977,7 @@ function TodayRowShell({ today, ...p }: ShellProps & { today: TodayRow }) {
         : GROUP_TONE[p.group],
     live: ladder ? MOVING_LADDERS.has(ladder) : p.group === "running",
     word,
+    mark: ladder ? LADDER_MARK[ladder] : undefined,
     what,
     time: line ? undefined : props.time,
     // In full on its state's badge, even where its line says when.
@@ -1095,6 +1112,7 @@ function DispatchRowShell(p: ShellProps) {
     tone: ladderPillTone(d.ladder),
     live: MOVING_LADDERS.has(d.ladder),
     word: <LadderChip ladder={d.ladder ?? null} pr={d.task?.pr ?? null} />,
+    mark: d.ladder ? LADDER_MARK[d.ladder] : undefined,
     time: formatRelative(d.updated_at, p.scope.now),
     at: d.updated_at,
     // Why it failed, its first line; the whole of it in its details.

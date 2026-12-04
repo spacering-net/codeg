@@ -1263,6 +1263,39 @@ describe("the activity", () => {
 })
 
 describe("an activity card of a task", () => {
+  it("says work set aside in red, a pause before it, its box still grey", async () => {
+    show({
+      watching: [
+        matter(
+          item({
+            id: 13,
+            dispatch_id: 3,
+            waits_for: "external",
+            status: "waiting",
+            dispatch_state: "review",
+          })
+        ),
+      ],
+      dispatches: [
+        dispatch({ id: 3, title: "Set it aside", ladder: "paused" }),
+      ],
+    })
+    draw()
+    await screen.findByText("Set it aside")
+    const card = screen
+      .getByText("Set it aside")
+      .closest<HTMLElement>("[data-pa-activity-row]")!
+    const badge = card.querySelector<HTMLElement>("[data-pa-state-badge]")!
+    expect(badge.querySelector("[data-pa-ladder]")?.textContent).toBe(
+      "Set aside"
+    )
+    expect(badge.className).toContain("text-red-600")
+    expect(badge.querySelector("svg")!.getAttribute("class")).toContain(
+      "lucide-circle-pause"
+    )
+    expect(card.getAttribute("data-pa-state")).toBe("muted")
+  })
+
   it("says where it stands once, what moves it on on its row, the rest in its “More” at the row's end, its details under it", async () => {
     const task = {
       run_seq: 1,
