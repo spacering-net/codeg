@@ -19,6 +19,7 @@ const uncommittedMock = vi.fn()
 const prSettingsMock = vi.fn()
 const generateMock = vi.fn()
 const generateCancelMock = vi.fn().mockResolvedValue(undefined)
+const openSettingsMock = vi.fn().mockResolvedValue(undefined)
 
 vi.mock("@/lib/api", () => ({
   workTaskGet: vi.fn().mockRejectedValue(new Error("not in this test")),
@@ -31,6 +32,7 @@ vi.mock("@/lib/api", () => ({
   workTaskGeneratePrText: (...args: unknown[]) => generateMock(...args),
   workTaskGeneratePrTextCancel: (...args: unknown[]) =>
     generateCancelMock(...args),
+  openSettingsWindow: (...args: unknown[]) => openSettingsMock(...args),
 }))
 
 vi.mock("sonner", () => ({
@@ -150,6 +152,7 @@ beforeEach(() => {
   prSettingsMock.mockResolvedValue(null)
   generateMock.mockReset()
   generateCancelMock.mockClear()
+  openSettingsMock.mockClear()
   resetPrTextKeptForTests()
   resetForgeProviderCacheForTests()
 })
@@ -672,15 +675,37 @@ describe("TaskDeliverPrDialog", () => {
     expect(remoteMock).toHaveBeenCalledWith(1)
   })
 
-  it("refuses to send where the fresh read finds no forge to deliver to", async () => {
+  it("refuses to send where the fresh read finds no forge, and says what fixes it", async () => {
     settingsMock.mockResolvedValue(settings())
-    remoteMock.mockResolvedValue(remote({ supported: false }))
+    remoteMock.mockResolvedValue(
+      remote({ server_host: "git.corp.example", supported: false })
+    )
     const first = renderDialog(localTask())
     expect(
-      await screen.findByText(/is not on GitHub, GitLab or Gitea/)
+      await screen.findByText(
+        /origin \(git\.corp\.example\) is not on GitHub, GitLab or Gitea/
+      )
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Push and open" })).toBeDisabled()
+    // A self-hosted host is recognized once it has an account.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Version Control settings" })
+    )
+    expect(openSettingsMock).toHaveBeenCalledWith("version-control")
     first.unmount()
+
+    // No origin at all: no account would help, so only checking again is on
+    // offer.
+    remoteMock.mockResolvedValue(null)
+    const second = renderDialog(localTask())
+    expect(
+      await screen.findByText(/has no origin pointing at a repository/)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Version Control settings" })
+    ).toBeNull()
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
+    second.unmount()
 
     remoteMock.mockRejectedValue(new Error("offline"))
     renderDialog(localTask())
@@ -691,6 +716,46 @@ describe("TaskDeliverPrDialog", () => {
     expect(send).toBeDisabled()
     await userEvent.click(send)
     expect(deliverMock).not.toHaveBeenCalled()
+  })
+
+  it("reads the remote again when asked, and when the window is back in focus", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(null)
+    renderDialog(localTask())
+    await screen.findByText(/has no origin pointing at a repository/)
+    expect(remoteMock).toHaveBeenCalledTimes(1)
+
+    // The origin was added meanwhile: checking again lets the delivery go.
+    remoteMock.mockResolvedValue(remote())
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }))
+    expect(
+      await screen.findByText(
+        "Pushes this task's branch to acme/site and opens a pull request against main."
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Push and open" })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull()
+    expect(remoteMock).toHaveBeenCalledTimes(2)
+    // Settled on a forge: coming back to the window asks nothing more.
+    window.dispatchEvent(new Event("focus"))
+    expect(remoteMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("checks again on its own when the user comes back to the window", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(remote({ supported: false }))
+    renderDialog(localTask())
+    await screen.findByText(/is not on GitHub, GitLab or Gitea/)
+
+    // An account for the host was added in the settings window.
+    remoteMock.mockResolvedValue(remote())
+    window.dispatchEvent(new Event("focus"))
+    expect(
+      await screen.findByText(
+        "Pushes this task's branch to acme/site and opens a pull request against main."
+      )
+    ).toBeInTheDocument()
+    expect(remoteMock).toHaveBeenCalledTimes(2)
   })
 
   it("still writes the text where the origin cannot take a pull request", async () => {

@@ -160,4 +160,26 @@ describe("fresh forge remote", () => {
     await waitFor(() => expect(result.current.status).toBe("failed"))
     expect(folderForgeRemote).toHaveBeenCalledTimes(2)
   })
+
+  it("reads again on a new attempt, never answering it with the last one", async () => {
+    vi.mocked(folderForgeRemote).mockResolvedValueOnce(null)
+    const { result, rerender } = renderHook(
+      ({ attempt }: { attempt: number }) =>
+        useFreshFolderForgeRemote(8, attempt),
+      { initialProps: { attempt: 0 } }
+    )
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    expect(result.current.status === "ready" && result.current.remote).toBe(
+      null
+    )
+
+    vi.mocked(folderForgeRemote).mockResolvedValueOnce(remote("gitea"))
+    rerender({ attempt: 1 })
+    expect(result.current.status).toBe("loading")
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    expect(
+      result.current.status === "ready" && result.current.remote?.provider
+    ).toBe("gitea")
+    expect(folderForgeRemote).toHaveBeenCalledTimes(2)
+  })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { ForgeRemote, WorkTask } from "@/lib/types"
+import type { WorkTask } from "@/lib/types"
 import {
   canDefer,
   canDeliverToPr,
@@ -248,18 +248,6 @@ describe("canRemoveWorktree", () => {
   })
 })
 
-/** The folder's `origin` as the backend reads it. */
-function remote(overrides?: Partial<ForgeRemote>): ForgeRemote {
-  return {
-    server_host: "github.com",
-    owner_repo: "acme/app",
-    remote_url: "https://github.com/acme/app.git",
-    provider: "github",
-    supported: true,
-    ...overrides,
-  }
-}
-
 /** What an ordinary task records once a delivery reached a pull request. */
 const delivered = {
   provider: "gitlab",
@@ -284,26 +272,19 @@ describe("canDeliverToPr", () => {
     expect(canDeliverToPr(task({ ...issue, status: "done" }))).toBe(false)
   })
 
-  it("offers it for an ordinary task exactly where its project lives on a forge", () => {
-    const local = task({ files_changed: 3 })
-    // GitHub, GitLab and Gitea / Forgejo alike — the backend's `supported`.
-    for (const provider of ["github", "gitlab", "gitea"] as const) {
-      expect(canDeliverToPr(local, remote({ provider }))).toBe(true)
-    }
-    // A remote codeg cannot read (Bitbucket, Gitee …) offers nothing to push
-    // to, and neither does a folder whose remote is unknown or missing.
-    expect(canDeliverToPr(local, remote({ supported: false }))).toBe(false)
-    expect(canDeliverToPr(local, null)).toBe(false)
-    expect(canDeliverToPr(local)).toBe(false)
-    // Once delivered, its record says where it goes, whatever the folder says.
+  it("offers it for an ordinary task whatever its project's remote says now", () => {
+    // The dialog reads the remote fresh and explains a missing or unknown one;
+    // hiding the button would explain nothing.
+    expect(canDeliverToPr(task({ files_changed: 3 }))).toBe(true)
+    // Once delivered, its record says where it goes.
     expect(
       canDeliverToPr(task({ files_changed: 3, delivery: delivered }))
     ).toBe(true)
     // The rest of the gate is the forge task's.
-    expect(canDeliverToPr(task({ files_changed: 0 }), remote())).toBe(false)
-    expect(
-      canDeliverToPr(task({ files_changed: 3, status: "done" }), remote())
-    ).toBe(false)
+    expect(canDeliverToPr(task({ files_changed: 0 }))).toBe(false)
+    expect(canDeliverToPr(task({ files_changed: 3, status: "done" }))).toBe(
+      false
+    )
   })
 
   it("withholds it when there is nothing to put in a pull request", () => {

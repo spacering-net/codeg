@@ -505,10 +505,13 @@ export function TaskDetailSheet({
   }, [task, agentType, conversationSelection])
 
   // The project's forge remote, for an ordinary reviewed task that could be
-  // delivered to a pull request. Read again whenever the sheet opens on one:
-  // what decides it — an account added for the host, a changed `origin` — can
-  // move while the app is open. A task that already knows where it delivers
-  // (its provenance, or a pull request it reached) does not ask.
+  // delivered to a pull request: it only words the button (pull vs merge
+  // request) — the button is offered either way, and the dialog reads the
+  // remote fresh and explains one it cannot deliver to. Read again whenever
+  // the sheet opens on one: an account added for the host or a changed
+  // `origin` can move it while the app is open. A task that already knows
+  // where it delivers (its provenance, or a pull request it reached) does not
+  // ask.
   const remoteFolderId =
     open &&
     task != null &&
@@ -651,14 +654,15 @@ export function TaskDetailSheet({
         })
       }
       // A second way to accept, not a replacement: a task that came from an
-      // issue — or from nowhere, in a project whose `origin` lives on a forge —
-      // can still legitimately be landed locally, so both stay on offer and
+      // issue — or from nowhere, whatever its project's `origin` (the dialog
+      // explains one it cannot deliver to) — can still legitimately be landed
+      // locally, so both stay on offer and
       // the merge keeps the filled slot. Once a delivery opened a pull request
       // the task stayed in review after, the next one pushes into it, and the
       // button says so — beside "complete" too, when the round left nothing
       // new: finishing on that pull request is still the way it lands. A
       // pull-request task's own push back is its primary, above.
-      if (!mustDeliverToPr(task) && canDeliverToPr(task, folderRemote)) {
+      if (!mustDeliverToPr(task) && canDeliverToPr(task)) {
         const into = deliversIntoOpenPr(task)
         zoneActions.push({
           icon: GitPullRequestArrow,

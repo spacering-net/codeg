@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { Settings2 } from "lucide-react"
+import { RefreshCw, Settings2 } from "lucide-react"
 import {
   getPrTextSettings,
+  openSettingsWindow,
   workTaskDeliverPr,
   workTaskSettingsEffective,
   workTaskUncommittedFiles,
@@ -195,11 +196,24 @@ export function TaskDeliverPrDialog({
   // repository while the push went to another.
   const firstLocal =
     task != null && task.source_kind == null && task.delivery == null
+  // Bumped by "check again" — and by coming back to the window, which is
+  // where a user returns after adding the `origin` or the host's account.
+  const [remoteAttempt, setRemoteAttempt] = useState(0)
   const fresh = useFreshFolderForgeRemote(
-    open && firstLocal ? task.folder_id : null
+    open && firstLocal ? task.folder_id : null,
+    remoteAttempt
   )
   const freshRemote = fresh.status === "ready" ? fresh.remote : null
   const remoteBlocked = firstLocal && freshRemote?.supported !== true
+  // Settled on a remote it cannot deliver to: what the dialog explains, with
+  // the way out beside it.
+  const remoteStuck = remoteBlocked && fresh.status !== "loading"
+  useEffect(() => {
+    if (!open || !remoteStuck) return
+    const recheck = () => setRemoteAttempt((n) => n + 1)
+    window.addEventListener("focus", recheck)
+    return () => window.removeEventListener("focus", recheck)
+  }, [open, remoteStuck])
 
   useEffect(() => {
     if (!open || !task) return
@@ -474,9 +488,13 @@ export function TaskDeliverPrDialog({
           : remoteBlocked
             ? fresh.status === "failed"
               ? t("deliverPrRemoteFailed")
-              : fresh.status === "ready"
-                ? t("deliverPrRemoteUnsupported")
-                : t("deliverPrRemoteLoading")
+              : fresh.status !== "ready"
+                ? t("deliverPrRemoteLoading")
+                : freshRemote == null
+                  ? t("deliverPrRemoteMissing")
+                  : t("deliverPrRemoteUnsupported", {
+                      host: freshRemote.server_host,
+                    })
             : mr
               ? t("deliverPrDescriptionLocalMr", { repo, base })
               : t("deliverPrDescriptionLocal", { repo, base })
@@ -495,6 +513,34 @@ export function TaskDeliverPrDialog({
         <DialogHeader>
           <DialogTitle>{heading}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
+          {remoteStuck ? (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {freshRemote != null ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void openSettingsWindow("version-control").catch((e) =>
+                      toast.error(toErrorMessage(e))
+                    )
+                  }}
+                >
+                  <Settings2 />
+                  {t("deliverPrRemoteOpenSettings")}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRemoteAttempt((n) => n + 1)}
+              >
+                <RefreshCw />
+                {t("deliverPrRemoteRecheck")}
+              </Button>
+            </div>
+          ) : null}
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
