@@ -46,16 +46,17 @@ import { cn } from "@/lib/utils"
 import { BotAvatar } from "./bot-avatar"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
+import { IgnoredFold, useCardIgnored } from "./ignored-actions"
 import {
   canOpenWork,
   CardMessage,
   SHEET_TITLE,
-  SheetActions,
   SheetLabel,
   SheetNote,
   SheetPart,
   useOpenWork,
   usePageScope,
+  SheetActions,
 } from "./shared"
 
 type NoticeItem = Extract<MessageItem, { kind: "notice" }>
@@ -176,6 +177,11 @@ export function PlanCard({ item }: { item: NoticeItem }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set())
+  // Ignored as it stands: its buttons — the card's and its steps' — folded
+  // away until the owner unfolds them; folded again once ignored anew.
+  const ignored = useCardIgnored(row.id)
+  const [unfoldedIgnored, setUnfoldedIgnored] = useState(false)
+  if (!ignored && unfoldedIgnored) setUnfoldedIgnored(false)
   if (!plan) return null
   const noticeId = Number(row.ref_id)
   const act = async (action: NoticeAction) => {
@@ -202,6 +208,8 @@ export function PlanCard({ item }: { item: NoticeItem }) {
     plan.state === "running" ||
     plan.state === "stuck" ||
     plan.state === "stopped"
+  const folded = ignored && live
+  const buttonsHidden = folded && !unfoldedIgnored
   const stuckOn = plan.steps.find(
     (s) => s.state === "failed" || s.state === "canceled"
   )
@@ -426,7 +434,7 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                         {t("act.open")}
                       </button>
                     ) : null}
-                    {!readOnly && word === "confirm" && live
+                    {!readOnly && word === "confirm" && live && !buttonsHidden
                       ? button(
                           `confirm:${s.seq}` as NoticeAction,
                           t("act.confirm"),
@@ -435,6 +443,7 @@ export function PlanCard({ item }: { item: NoticeItem }) {
                         )
                       : null}
                     {!readOnly &&
+                    !buttonsHidden &&
                     s.state === "running" &&
                     plan.state === "stopped"
                       ? button(
@@ -486,7 +495,13 @@ export function PlanCard({ item }: { item: NoticeItem }) {
             onUndo={(i) => void act(`undo:${i}` as NoticeAction)}
           />
         ) : null}
-        {actions.length > 0 ? <SheetActions>{actions}</SheetActions> : null}
+        {actions.length === 0 ? null : folded ? (
+          <IgnoredFold open={unfoldedIgnored} onOpenChange={setUnfoldedIgnored}>
+            {actions}
+          </IgnoredFold>
+        ) : (
+          <SheetActions>{actions}</SheetActions>
+        )}
         {failed ? (
           <SheetNote>
             <p role="alert" className="break-words text-destructive">

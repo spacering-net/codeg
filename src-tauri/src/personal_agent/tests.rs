@@ -8995,6 +8995,52 @@ async fn an_unanswered_question_goes_to_the_owner_and_shows_where_the_work_began
     assert_eq!(mirrors[0].reply_to, Some(owner.id));
     let primary_needs = super::live::db_facts(&primary.db, &primary.agent_row().await.unwrap()).await.needs;
     assert!(primary_needs.iter().any(|n| n.mirror && n.kind == "question"));
+    // Ignored on its row in Dev's activity: the card as it stands — its copy
+    // where the work began reads ignored too, on either page, and neither
+    // face waits on it.
+    let read = |bot: Option<i32>| {
+        let worker = worker.clone();
+        async move {
+            crate::commands::personal_agent::personal_agent_activity_core(&worker.db, &worker.manager, bot)
+                .await
+                .unwrap()
+        }
+    };
+    let own_row = svc::get_notice(&worker.db.conn, ask.ask_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .timeline_id
+        .unwrap();
+    let view = read(Some(w)).await;
+    let notice = view
+        .groups
+        .needs
+        .iter()
+        .find(|r| r.today.as_ref().and_then(|t| t.row_id) == Some(own_row))
+        .and_then(|r| r.notice.clone())
+        .expect("its row is its card");
+    assert_eq!(notice.id, ask.ask_id);
+    crate::commands::personal_agent::personal_agent_notice_ignore_core(
+        &worker.db,
+        notice.id,
+        crate::commands::personal_agent::NoticeIgnoreExpect {
+            phase: notice.phase.clone(),
+            updated_at: notice.updated_at,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for bot in [Some(w), None] {
+        let view = read(bot).await;
+        assert!(view.ignored_cards.contains(&own_row) && view.ignored_cards.contains(&mirrors[0].id), "{:?}", view.ignored_cards);
+        assert!(!view.groups.needs.iter().any(|r| r.today.as_ref().and_then(|t| t.row_id) == Some(own_row)));
+    }
+    let worker_needs = super::live::db_facts(&worker.db, &worker.agent_row().await.unwrap()).await.needs;
+    assert!(!worker_needs.iter().any(|n| n.forwarded), "{worker_needs:?}");
+    let primary_needs = super::live::db_facts(&primary.db, &primary.agent_row().await.unwrap()).await.needs;
+    assert!(!primary_needs.iter().any(|n| n.mirror), "{primary_needs:?}");
     // The owner answers on the primary's page: both cards settle.
     let reply = worker
         .answer_ask(ask.ask_id, AskAnswer::Question(pick("m1", "Token")), Answerer::OwnerPage, None)

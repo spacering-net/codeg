@@ -50,6 +50,7 @@ import { cn } from "@/lib/utils"
 import { CollapsedText, ElsewhereImages } from "./event-card"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
+import { IgnoredFold, useCardIgnored } from "./ignored-actions"
 import {
   asMode,
   canOpenWork,
@@ -255,6 +256,42 @@ export function AskCard({ item }: { item: NoticeItem }) {
       ? answeredLine(data.answered_by, answerText(data))
       : null
 
+  // What it asks: to answer here, or as it was asked.
+  const request = (
+    <ElsewhereImages>
+      {answerable && question ? (
+        <AskQuestionCard
+          question={{
+            question_id: data.request_id ?? String(askId),
+            questions,
+            created_at: data.asked_at ?? row.created_at,
+          }}
+          onAnswer={(_, answer) => send({ answer })}
+        />
+      ) : answerable ? (
+        <PlanApprovalCard
+          approval={{
+            approval_id: data.request_id ?? String(askId),
+            tool_call_id: "",
+            plan_markdown: plan ?? "",
+            created_at: data.asked_at ?? row.created_at,
+          }}
+          onAnswer={(_, answer) =>
+            send({
+              decision: askDecision(answer.decision),
+              feedback: answer.feedback ?? null,
+            })
+          }
+        />
+      ) : question ? (
+        <QuestionList questions={questions} />
+      ) : (
+        <CollapsedText text={plan ?? ""} />
+      )}
+    </ElsewhereImages>
+  )
+  // Ignored as it stands (its work let go of, or its row).
+  const ignored = useCardIgnored(row.id)
   return (
     <MessageRow
       rowId={row.id}
@@ -340,41 +377,17 @@ export function AskCard({ item }: { item: NoticeItem }) {
             </div>
           ) : null}
         </SheetPart>
-        {/* What it asks: to answer here, or as it was asked. */}
-        {answerable || question || plan ? (
+        {answerable && ignored ? (
+          // Ignored as it stands: what it asks folded away, answered once
+          // unfolded.
+          <IgnoredFold
+            contentClassName={cn("-mx-3 -mb-3 min-w-0", FLAT_REQUEST)}
+          >
+            {request}
+          </IgnoredFold>
+        ) : answerable || question || plan ? (
           <SheetPart className={cn(answerable && FLAT_REQUEST)}>
-            {/* Asked by work that runs in a folder of its own. */}
-            <ElsewhereImages>
-              {answerable && question ? (
-                <AskQuestionCard
-                  question={{
-                    question_id: data.request_id ?? String(askId),
-                    questions,
-                    created_at: data.asked_at ?? row.created_at,
-                  }}
-                  onAnswer={(_, answer) => send({ answer })}
-                />
-              ) : answerable ? (
-                <PlanApprovalCard
-                  approval={{
-                    approval_id: data.request_id ?? String(askId),
-                    tool_call_id: "",
-                    plan_markdown: plan ?? "",
-                    created_at: data.asked_at ?? row.created_at,
-                  }}
-                  onAnswer={(_, answer) =>
-                    send({
-                      decision: askDecision(answer.decision),
-                      feedback: answer.feedback ?? null,
-                    })
-                  }
-                />
-              ) : question ? (
-                <QuestionList questions={questions} />
-              ) : (
-                <CollapsedText text={plan ?? ""} />
-              )}
-            </ElsewhereImages>
+            {request}
           </SheetPart>
         ) : null}
         {openable && state !== "answered" && state !== "withdrawn" ? (

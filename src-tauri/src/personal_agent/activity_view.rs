@@ -543,9 +543,13 @@ pub struct ActivityView {
     /// Acceptance cards on the timeline nothing can be done on any more.
     pub stale_acceptance: Vec<i32>,
     /// Open cards on the timeline the owner ignored as they stand
-    /// ([`super::activity_dismiss::card_mark`]): waiting on nobody. Filled
-    /// by the command.
+    /// ([`super::activity_dismiss::card_mark`], or their rows' own marks):
+    /// waiting on nobody. The command adds those of other pages.
     pub ignored_cards: Vec<i32>,
+    /// What the assistant's own prompts among `ignored_cards` were asked
+    /// under ([`super::activity_dismiss::IgnoredCards::prompts`]). Filled by
+    /// the command.
+    pub ignored_prompts: Vec<String>,
     /// The work the owner ignored that still stands as it did then
     /// ([`super::activity_dismiss::ignored_work`]): its card says it was.
     /// Filled by the command.
@@ -1475,6 +1479,15 @@ pub fn merge(inp: Inputs) -> ActivityView {
             && !(r.today.as_ref().is_some_and(|t| t.ignored)
                 && !matches!(r.why, Some(RowWhy::ReadFailed { .. })))
     };
+    // The cards on the timeline whose rows are out so: ignored there too,
+    // whichever mark let them go — a card's own, a reminder's matter (its
+    // card from another day too), an ask's work.
+    let ignored_cards: Vec<i32> = needs
+        .iter()
+        .chain(&suggestions)
+        .filter(|&r| !kept(r))
+        .filter_map(|r| r.today.as_ref().and_then(|t| t.row_id).or(r.card_row_id))
+        .collect();
     needs.retain(kept);
     suggestions.retain(kept);
 
@@ -1537,7 +1550,8 @@ pub fn merge(inp: Inputs) -> ActivityView {
         groups,
         brief: today.brief,
         stale_acceptance: today.stale_acceptance,
-        ignored_cards: Vec::new(),
+        ignored_cards,
+        ignored_prompts: Vec::new(),
         ignored_work: Vec::new(),
         dispatches: Vec::new(),
         day_start: today.day_start,
@@ -1845,6 +1859,37 @@ mod tests {
             "handed, its turn not known: watched"
         );
         assert_eq!(v.groups.waiting, 0);
+    }
+
+    /// A reminder from another day ignored as its matter stands: its card in
+    /// the conversation reads ignored too.
+    #[test]
+    fn an_ignored_matter_names_its_reminder_card() {
+        // The same matter, as it stands, read twice.
+        let matter = item(1, Some(WaitsFor::Owner), None);
+        let read = |dismissed: Option<String>| {
+            let mut inp = inputs(2, false, TodayView::default(), vec![(matter.clone(), 2)]);
+            inp.item_cards.insert(
+                1,
+                ItemCard {
+                    row_id: 40,
+                    notice_id: 41,
+                    open: true,
+                    handed: false,
+                    woke: false,
+                    hand_row: None,
+                },
+            );
+            inp.dismissed.extend(dismissed);
+            merge(inp)
+        };
+        let v = read(None);
+        assert_eq!(v.groups.needs[0].card_row_id, Some(40));
+        assert!(v.ignored_cards.is_empty());
+        let mark = v.groups.needs[0].dismiss.clone().expect("it waits on the owner");
+        let v = read(Some(mark));
+        assert!(v.groups.needs.is_empty());
+        assert_eq!(v.ignored_cards, vec![40]);
     }
 
     // ── M1: the groups (5.2) ────────────────────────────────────────────
@@ -2371,16 +2416,24 @@ mod tests {
             r.at = t0;
             r
         };
-        let today = || TodayView {
-            needs: vec![
+        let today = || {
+            // Each on a card of its own in the conversation.
+            let mut needs = vec![
                 at("approval:1", "approval"),
                 at("session:2", "session"),
                 at("proposal:9", "proposal"),
-            ],
-            watching: vec![at("dispatch:3", "dispatch")],
-            ..TodayView::default()
+            ];
+            for (i, r) in needs.iter_mut().enumerate() {
+                r.row_id = Some(40 + i as i32);
+            }
+            TodayView {
+                needs,
+                watching: vec![at("dispatch:3", "dispatch")],
+                ..TodayView::default()
+            }
         };
         let v = with(today(), vec![], Facts::default());
+        assert!(v.ignored_cards.is_empty());
         invariants(&v);
         let (_, row) = find(&v, "approval:1");
         let mark = row.dismiss.clone().expect("a row waiting on the owner");
@@ -2400,6 +2453,8 @@ mod tests {
         assert_eq!(keys, vec!["session:2"]);
         assert!(v.groups.suggestions.is_empty());
         assert_eq!((v.groups.waiting, v.waiting), (1, 1));
+        // Their cards read ignored too, whichever row let them go.
+        assert_eq!(v.ignored_cards, vec![40, 42]);
 
         // Moved on since: shown again.
         let mut moved = today();
@@ -2409,6 +2464,7 @@ mod tests {
         let v = merge(inp);
         invariants(&v);
         assert_eq!(find(&v, "approval:1").0, "needs");
+        assert!(v.ignored_cards.is_empty());
     }
 
     /// A reminder ignored on the day it came due stays ignored once that day

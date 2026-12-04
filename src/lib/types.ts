@@ -3616,6 +3616,10 @@ export interface PersonalAgentActivity {
   /** Open cards on the timeline the owner ignored as they stand: waiting
    *  on nobody. Left out by an older codeg. */
   ignored_cards?: number[]
+  /** What the assistant's own prompts among `ignored_cards` were asked
+   *  under (a permission's request id, a question's, a plan approval's).
+   *  Left out by an older codeg. */
+  ignored_prompts?: string[]
   /** The work (dispatch ids) the owner ignored that still stands as it did
    *  then: its card says it was. Left out by an older codeg. */
   ignored_work?: number[]

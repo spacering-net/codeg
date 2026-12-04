@@ -40,12 +40,12 @@ import { splitLine } from "./list-row"
 import { CollapsedText } from "./event-card"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
+import { CardActions } from "./ignored-actions"
 import {
   canOpenWork,
   num,
   CardMessage,
   SHEET_TITLE,
-  SheetActions,
   SheetField,
   SheetFields,
   SheetLabel,
@@ -454,7 +454,7 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
           </SheetPart>
         ) : null}
         {asked || recheck || canOpen ? (
-          <SheetActions>
+          <CardActions rowId={row.id} waiting={asked || recheck}>
             {asked && message ? (
               <Button
                 size="sm"
@@ -499,7 +499,7 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
                 {t("openTask")}
               </Button>
             ) : null}
-          </SheetActions>
+          </CardActions>
         ) : null}
         {/* The rounds before this one, each its round and how it went. */}
         {history.length > 0 ? (

@@ -3,9 +3,10 @@
 /** A card's buttons while the owner has it ignored as it stands — from its
  *  row in the activity, or its own [Ignore] — folded away under a line
  *  that says so and unfolds them: the card reads as its row does, in
- *  "Needs you" and in "Suggestions" alike. */
+ *  "Needs you" and in "Suggestions" alike. A card answered in place (a
+ *  question, a choice) folds what it is answered with. */
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronRight, EyeOff } from "lucide-react"
 
@@ -16,7 +17,11 @@ import {
 } from "@/components/ui/collapsible"
 import { useBotId } from "@/contexts/personal-agent-context"
 import { cn } from "@/lib/utils"
-import { useCardIgnore } from "@/stores/personal-agent-activity-store"
+import {
+  botKey,
+  useCardIgnore,
+  usePersonalAgentActivity,
+} from "@/stores/personal-agent-activity-store"
 
 import { SHEET_PART, SheetActions } from "./shared"
 
@@ -27,21 +32,43 @@ export function useCardIgnored(rowId: number): boolean {
   return useCardIgnore(botId, rowId) === "ignored"
 }
 
+/** What the assistant's own prompts the owner ignored as they stand were
+ *  asked under (a permission's request, a question's, a plan approval's):
+ *  how a prompt drawn from its session, not its row, knows it. */
+export function useIgnoredPrompts(): ReadonlySet<string> {
+  const botId = useBotId()
+  const ids = usePersonalAgentActivity(
+    (s) => s.reads[botKey(botId)]?.view?.ignored_prompts
+  )
+  return useMemo(() => new Set(ids ?? []), [ids])
+}
+
 /** Buttons folded under "Ignored", a click away. Its own state, so every
  *  time the card is ignored anew — answered, back open, ignored again —
  *  they start folded. `band`: a card's last band (`SheetActions`); else a
- *  line inside a part (an entry of a grouped card). */
+ *  line inside a part (an entry of a grouped card). `contentClassName`:
+ *  what it folds is laid out so — a row of buttons unless said. `open` /
+ *  `onOpenChange`: held by the card, when unfolding it shows more of it
+ *  than what it folds (a plan's steps' own buttons). */
 export function IgnoredFold({
   children,
   band = true,
   className,
+  contentClassName = "flex flex-wrap items-center gap-2",
+  open: heldOpen,
+  onOpenChange,
 }: {
   children: React.ReactNode
   band?: boolean
   className?: string
+  contentClassName?: string
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
   const t = useTranslations("PersonalAgent.feed")
-  const [open, setOpen] = useState(false)
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = heldOpen ?? ownOpen
+  const setOpen = onOpenChange ?? setOwnOpen
   return (
     <Collapsible
       open={open}
@@ -61,10 +88,7 @@ export function IgnoredFold({
           className="size-3.5 transition-transform group-data-[state=open]/fold:rotate-90 rtl:-scale-x-100"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent
-        data-pa-sheet-actions
-        className="flex flex-wrap items-center gap-2"
-      >
+      <CollapsibleContent data-pa-sheet-actions className={contentClassName}>
         {children}
       </CollapsibleContent>
     </Collapsible>

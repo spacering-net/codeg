@@ -1007,8 +1007,15 @@ async fn activity_in(
         as_of: now,
     });
     view.dispatches = dispatch_infos(db, rows).await?;
-    view.ignored_cards =
-        crate::personal_agent::activity_dismiss::ignored_card_rows(&db.conn, &dismissed).await;
+    view.ignored_cards
+        .extend(crate::personal_agent::activity_dismiss::ignored_card_rows(&db.conn, &dismissed).await);
+    let ignored = crate::personal_agent::activity_dismiss::read_ignored(
+        &db.conn,
+        std::mem::take(&mut view.ignored_cards),
+    )
+    .await;
+    view.ignored_cards = ignored.rows;
+    view.ignored_prompts = ignored.prompts;
     view.ignored_work =
         crate::personal_agent::activity_dismiss::ignored_work(&db.conn, &dismissed).await;
     Ok(view)
@@ -1760,10 +1767,22 @@ pub async fn personal_agent_notice_ignore_core(
     crate::personal_agent::activity_dismiss::dismiss_all(&db.conn, &marks)
         .await
         .map_err(AppCommandError::from)?;
-    // What its assistant's face and the roster say: without it now.
+    // What its assistant's face and the roster say: without it now — and
+    // those of the assistants it is shown to where its work came from (a
+    // forwarded ask's copies), which waited on it too.
     if let Some(host) = crate::personal_agent::host::host() {
         let work_bot = hand.and_then(|(_, bot)| bot);
-        for bot in card.bot_id.into_iter().chain(work_bot.filter(|b| Some(*b) != card.bot_id)) {
+        let payload: serde_json::Value = serde_json::from_str(&card.payload).unwrap_or_default();
+        let mirrored = payload["mirrors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["bot_id"].as_i64())
+            .filter_map(|b| i32::try_from(b).ok());
+        let mut touched: Vec<i32> = card.bot_id.into_iter().chain(work_bot).chain(mirrored).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        for bot in touched {
             host.touch(bot);
         }
     }

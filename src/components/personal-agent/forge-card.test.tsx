@@ -247,8 +247,13 @@ describe("a forge card", () => {
         .getAttribute("aria-expanded")
     ).toBe("false")
     cleanup()
-    // Once it moves on, nothing is folded.
+    // In doubt and ignored as it stands so, it still waits: folded too.
     draw(forge({ state: "unknown", error: "no answer" }))
+    expect(screen.queryByRole("button", { name: "Do it again" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Ignored" })).toBeTruthy()
+    cleanup()
+    // Once it is settled, nothing is folded.
+    draw(forge({ state: "done" }))
     expect(screen.queryByRole("button", { name: "Ignored" })).toBeNull()
     cleanup()
     // A codeg that cannot ignore a card: no button.

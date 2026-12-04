@@ -264,9 +264,10 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const detail =
     state === "refused" && code && error && error !== problem ? error : null
   const shownError = failed ?? (state === "open" ? error : null)
-  // Ignored while it waits: its buttons folded away, under a line that
-  // says so and unfolds them.
-  const folded = state === "open" && ignoreState === "ignored"
+  // Ignored while it waits — to approve, or in doubt: its buttons folded
+  // away, under a line that says so and unfolds them.
+  const folded =
+    (state === "open" || state === "unknown") && ignoreState === "ignored"
 
   const buttons = (
     <>
