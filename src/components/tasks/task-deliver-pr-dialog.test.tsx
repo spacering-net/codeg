@@ -646,7 +646,7 @@ describe("TaskDeliverPrDialog", () => {
   // The backend resolves a first local delivery's target from the project's
   // `origin` when it runs, so the dialog reads that remote fresh — never from
   // the board's memory — names what it read, and sends nothing before.
-  it("reads the project's remote fresh and sends nothing until it has", async () => {
+  it("reads the project's remote fresh and shows no form until it has", async () => {
     settingsMock.mockResolvedValue(settings())
     // What the board remembered: a repository the origin no longer names.
     rememberForgeRemote(1, remote({ owner_repo: "old/place" }))
@@ -662,8 +662,10 @@ describe("TaskDeliverPrDialog", () => {
       screen.getByText("Reading the project's remote…")
     ).toBeInTheDocument()
     expect(screen.queryByText(/old\/place/)).toBeNull()
-    const send = screen.getByRole("button", { name: "Push and open" })
-    expect(send).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Push and open" })).toBeNull()
+    expect(
+      screen.queryByRole("textbox", { name: "Pull request title" })
+    ).toBeNull()
 
     resolve(remote())
     expect(
@@ -671,35 +673,57 @@ describe("TaskDeliverPrDialog", () => {
         "Pushes this task's branch to acme/site and opens a pull request against main."
       )
     ).toBeInTheDocument()
-    expect(send).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Push and open" })).toBeEnabled()
     expect(remoteMock).toHaveBeenCalledWith(1)
   })
 
-  it("refuses to send where the fresh read finds no forge, and says what fixes it", async () => {
+  it("shows only what is wrong and the way out where the check fails", async () => {
     settingsMock.mockResolvedValue(settings())
     remoteMock.mockResolvedValue(
-      remote({ server_host: "git.corp.example", supported: false })
+      remote({
+        server_host: "git.corp.example",
+        remote_url: "https://git.corp.example/acme/site.git",
+        supported: false,
+      })
     )
     const first = renderDialog(localTask())
     expect(
-      await screen.findByText(
-        /origin \(git\.corp\.example\) is not on GitHub, GitLab or Gitea/
-      )
+      await screen.findByText("codeg does not recognise git.corp.example")
     ).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Push and open" })).toBeDisabled()
-    // A self-hosted host is recognized once it has an account.
+    expect(
+      screen.getByText("https://git.corp.example/acme/site.git")
+    ).toBeInTheDocument()
+    // No form, no text settings, nothing to send.
+    expect(screen.queryByRole("button", { name: "Push and open" })).toBeNull()
+    expect(
+      screen.queryByRole("textbox", { name: "Pull request title" })
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", {
+        name: "Generate the pull request title and description",
+      })
+    ).toBeNull()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    // The footer's close beside the dialog's own ✕.
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(2)
+    // A self-hosted host is recognised once it has an account.
     await userEvent.click(
       screen.getByRole("button", { name: "Version Control settings" })
     )
     expect(openSettingsMock).toHaveBeenCalledWith("version-control")
     first.unmount()
 
-    // No origin at all: no account would help, so only checking again is on
-    // offer.
+    // No origin at all: the commands that add one, no settings to open.
     remoteMock.mockResolvedValue(null)
     const second = renderDialog(localTask())
     expect(
-      await screen.findByText(/has no origin pointing at a repository/)
+      await screen.findByText("This project has no remote yet")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("git remote add origin <repository-url>")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("git remote set-url origin <repository-url>")
     ).toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: "Version Control settings" })
@@ -710,24 +734,33 @@ describe("TaskDeliverPrDialog", () => {
     remoteMock.mockRejectedValue(new Error("offline"))
     renderDialog(localTask())
     expect(
-      await screen.findByText(/Could not read the project's remote/)
+      await screen.findByText("Could not read the project's remote")
     ).toBeInTheDocument()
-    const send = screen.getByRole("button", { name: "Push and open" })
-    expect(send).toBeDisabled()
-    await userEvent.click(send)
+    expect(screen.queryByRole("button", { name: "Push and open" })).toBeNull()
     expect(deliverMock).not.toHaveBeenCalled()
   })
 
-  it("reads the remote again when asked, and when the window is back in focus", async () => {
+  it("keeps the problem on screen while it checks again, then shows the form", async () => {
     settingsMock.mockResolvedValue(settings())
     remoteMock.mockResolvedValue(null)
     renderDialog(localTask())
-    await screen.findByText(/has no origin pointing at a repository/)
+    await screen.findByText("This project has no remote yet")
     expect(remoteMock).toHaveBeenCalledTimes(1)
 
-    // The origin was added meanwhile: checking again lets the delivery go.
-    remoteMock.mockResolvedValue(remote())
+    // The origin was added meanwhile.
+    let resolve: (r: ForgeRemote) => void = () => {}
+    remoteMock.mockReturnValue(
+      new Promise<ForgeRemote>((r) => {
+        resolve = r
+      })
+    )
     await userEvent.click(screen.getByRole("button", { name: "Check again" }))
+    expect(
+      screen.getByText("This project has no remote yet")
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled()
+
+    resolve(remote())
     expect(
       await screen.findByText(
         "Pushes this task's branch to acme/site and opens a pull request against main."
@@ -745,7 +778,7 @@ describe("TaskDeliverPrDialog", () => {
     settingsMock.mockResolvedValue(settings())
     remoteMock.mockResolvedValue(remote({ supported: false }))
     renderDialog(localTask())
-    await screen.findByText(/is not on GitHub, GitLab or Gitea/)
+    await screen.findByText("codeg does not recognise github.com")
 
     // An account for the host was added in the settings window.
     remoteMock.mockResolvedValue(remote())
@@ -756,31 +789,6 @@ describe("TaskDeliverPrDialog", () => {
       )
     ).toBeInTheDocument()
     expect(remoteMock).toHaveBeenCalledTimes(2)
-  })
-
-  it("still writes the text where the origin cannot take a pull request", async () => {
-    settingsMock.mockResolvedValue(settings())
-    remoteMock.mockResolvedValue(remote({ supported: false }))
-    generateMock.mockResolvedValue({
-      title: "feat: add a select page",
-      body: "Adds it.",
-      agent_type: "codex",
-      notes: [],
-    })
-    renderDialog(localTask())
-
-    await screen.findByText(/is not on GitHub, GitLab or Gitea/)
-    const generate = screen.getByRole("button", {
-      name: "Generate the pull request title and description",
-    })
-    expect(generate).toBeEnabled()
-    await userEvent.click(generate)
-    await waitFor(() =>
-      expect(
-        screen.getByRole("textbox", { name: "Pull request title" })
-      ).toHaveValue("feat: add a select page")
-    )
-    expect(screen.getByRole("button", { name: "Push and open" })).toBeDisabled()
   })
 
   it("speaks GitLab's language for a project on GitLab", async () => {

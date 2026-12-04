@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { RefreshCw, Settings2 } from "lucide-react"
+import { Loader2, RefreshCw, Settings2 } from "lucide-react"
 import {
   getPrTextSettings,
   openSettingsWindow,
@@ -45,6 +45,11 @@ import type {
   WorkTaskUncommittedFile,
 } from "@/lib/types"
 import { ThreadCommentSection, useThreadComment } from "./task-thread-comment"
+import {
+  DeliverRemoteBlocked,
+  sameRemoteProblem,
+  type DeliverRemoteProblem,
+} from "./task-deliver-pr-remote-blocked"
 
 interface TaskDeliverPrDialogProps {
   open: boolean
@@ -205,9 +210,48 @@ export function TaskDeliverPrDialog({
   )
   const freshRemote = fresh.status === "ready" ? fresh.remote : null
   const remoteBlocked = firstLocal && freshRemote?.supported !== true
-  // Settled on a remote it cannot deliver to: what the dialog explains, with
-  // the way out beside it.
-  const remoteStuck = remoteBlocked && fresh.status !== "loading"
+  // Settled on a remote it cannot deliver to: the dialog shows only what is
+  // wrong and the way out — no form, nothing to send — until a check passes.
+  const settledProblem: DeliverRemoteProblem | null = !remoteBlocked
+    ? null
+    : fresh.status === "failed"
+      ? { kind: "failed" }
+      : fresh.status !== "ready"
+        ? null
+        : fresh.remote == null
+          ? { kind: "missing" }
+          : {
+              kind: "unsupported",
+              host: fresh.remote.server_host,
+              remoteUrl: fresh.remote.remote_url,
+            }
+  const remoteStuck = settledProblem != null
+  // The problem on screen stays while "check again" reads, so the panel does
+  // not blink back to the loading state; it goes with the dialog, the task,
+  // or a check that passed.
+  const [shown, setShown] = useState<{
+    folderId: number
+    problem: DeliverRemoteProblem
+  } | null>(null)
+  if (settledProblem && task) {
+    if (
+      shown?.folderId !== task.folder_id ||
+      !sameRemoteProblem(shown.problem, settledProblem)
+    ) {
+      setShown({ folderId: task.folder_id, problem: settledProblem })
+    }
+  } else if (shown && (!open || !remoteBlocked)) {
+    setShown(null)
+  }
+  const remoteProblem =
+    settledProblem ??
+    (shown && task && shown.folderId === task.folder_id ? shown.problem : null)
+  const remoteView: "form" | "loading" | "blocked" = !remoteBlocked
+    ? "form"
+    : remoteProblem
+      ? "blocked"
+      : "loading"
+  const rechecking = remoteView === "blocked" && fresh.status === "loading"
   useEffect(() => {
     if (!open || !remoteStuck) return
     const recheck = () => setRemoteAttempt((n) => n + 1)
@@ -485,355 +529,381 @@ export function TaskDeliverPrDialog({
           ? mr
             ? t("deliverPrDescriptionMr", { repo, base })
             : t("deliverPrDescription", { repo, base })
-          : remoteBlocked
-            ? fresh.status === "failed"
-              ? t("deliverPrRemoteFailed")
-              : fresh.status !== "ready"
-                ? t("deliverPrRemoteLoading")
-                : freshRemote == null
-                  ? t("deliverPrRemoteMissing")
-                  : t("deliverPrRemoteUnsupported", {
-                      host: freshRemote.server_host,
-                    })
-            : mr
-              ? t("deliverPrDescriptionLocalMr", { repo, base })
-              : t("deliverPrDescriptionLocal", { repo, base })
+          : remoteView === "blocked"
+            ? t("deliverPrRemoteBlockedDescription")
+            : remoteView === "loading"
+              ? t("deliverPrRemoteLoading")
+              : mr
+                ? t("deliverPrDescriptionLocalMr", { repo, base })
+                : t("deliverPrDescriptionLocal", { repo, base })
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={
-          opensOne
-            ? "sm:max-w-[40rem]"
-            : comment.applies
-              ? "sm:max-w-[34rem]"
-              : "sm:max-w-[30rem]"
+          remoteView !== "form"
+            ? "sm:max-w-[34rem]"
+            : opensOne
+              ? "sm:max-w-[40rem]"
+              : comment.applies
+                ? "sm:max-w-[34rem]"
+                : "sm:max-w-[30rem]"
         }
       >
         <DialogHeader>
           <DialogTitle>{heading}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
-          {remoteStuck ? (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {freshRemote != null ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    void openSettingsWindow("version-control").catch((e) =>
-                      toast.error(toErrorMessage(e))
-                    )
-                  }}
-                >
-                  <Settings2 />
-                  {t("deliverPrRemoteOpenSettings")}
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setRemoteAttempt((n) => n + 1)}
-              >
-                <RefreshCw />
-                {t("deliverPrRemoteRecheck")}
-              </Button>
-            </div>
-          ) : null}
         </DialogHeader>
 
-        <div className="flex flex-col gap-3">
-          {opensOne ? (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <Label
-                    htmlFor="deliver-pr-title"
-                    className="text-sm font-normal"
-                  >
-                    {t(mr ? "deliverPrTitleLabelMr" : "deliverPrTitleLabel")}
-                  </Label>
-                  <div className="flex items-center gap-0.5">
-                    <CommitMessageGenerateButton
-                      generating={prText.generating}
-                      elapsedSeconds={prText.elapsedSeconds}
-                      // Writing the text needs no forge: the backend reads
-                      // the remote itself and does without one, so a project
-                      // whose origin cannot take the pull request yet can
-                      // still have its text written and kept for later.
-                      disabledReason={submitting ? tp("unavailable") : null}
-                      onGenerate={askGeneration}
-                      onStop={prText.stop}
-                      generateLabel={tp(mr ? "generateMr" : "generate")}
-                      stopLabel={tp("stop", {
-                        seconds: prText.elapsedSeconds,
-                      })}
-                      className="size-7"
+        {remoteView === "form" ? (
+          <>
+            <div className="flex flex-col gap-3">
+              {opensOne ? (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label
+                        htmlFor="deliver-pr-title"
+                        className="text-sm font-normal"
+                      >
+                        {t(
+                          mr ? "deliverPrTitleLabelMr" : "deliverPrTitleLabel"
+                        )}
+                      </Label>
+                      <div className="flex items-center gap-0.5">
+                        <CommitMessageGenerateButton
+                          generating={prText.generating}
+                          elapsedSeconds={prText.elapsedSeconds}
+                          disabledReason={submitting ? tp("unavailable") : null}
+                          onGenerate={askGeneration}
+                          onStop={prText.stop}
+                          generateLabel={tp(mr ? "generateMr" : "generate")}
+                          stopLabel={tp("stop", {
+                            seconds: prText.elapsedSeconds,
+                          })}
+                          className="size-7"
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-7"
+                          title={tp("settings")}
+                          aria-label={tp("settings")}
+                          onClick={() => prText.setSettingsOpen(true)}
+                        >
+                          <Settings2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <Input
+                      id="deliver-pr-title"
+                      value={title}
+                      onChange={(e) => {
+                        setTitle(e.target.value)
+                        keep(e.target.value, body)
+                      }}
+                      disabled={submitting}
+                      readOnly={prText.generating}
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      title={tp("settings")}
-                      aria-label={tp("settings")}
-                      onClick={() => prText.setSettingsOpen(true)}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label
+                      htmlFor="deliver-pr-body"
+                      className="text-sm font-normal"
                     >
-                      <Settings2 className="size-3.5" />
-                    </Button>
-                  </div>
-                </div>
-                <Input
-                  id="deliver-pr-title"
-                  value={title}
-                  onChange={(e) => {
-                    setTitle(e.target.value)
-                    keep(e.target.value, body)
-                  }}
-                  disabled={submitting}
-                  readOnly={prText.generating}
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label
-                  htmlFor="deliver-pr-body"
-                  className="text-sm font-normal"
-                >
-                  {t(mr ? "deliverPrBodyLabelMr" : "deliverPrBodyLabel")}
-                </Label>
-                <Textarea
-                  id="deliver-pr-body"
-                  dir="auto"
-                  value={body}
-                  onChange={(e) => {
-                    setBody(e.target.value)
-                    keep(title, e.target.value)
-                  }}
-                  placeholder={t("deliverPrBodyPlaceholder")}
-                  disabled={submitting}
-                  readOnly={prText.generating}
-                  className="field-scrollbar max-h-72 min-h-32 text-sm"
-                />
-                {confirmReplace ? (
-                  <div
-                    className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
-                    role="alert"
-                  >
-                    <span>{tp("replaceConfirm")}</span>
-                    <span className="flex shrink-0 gap-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-6 px-2 text-xs"
-                        onClick={() => setConfirmReplace(false)}
-                      >
-                        {t("cancel")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-6 px-2 text-xs"
-                        onClick={() => void runGeneration()}
-                      >
-                        {tp("replace")}
-                      </Button>
-                    </span>
-                  </div>
-                ) : null}
-                {generatedBy && !edited ? (
-                  <p className="text-xs text-muted-foreground">
-                    {tp("generatedBy", { agent: getAgentLabel(generatedBy) })}
-                    {notes.map((note) => (
-                      <span key={note}>
-                        {" · "}
-                        {tp(`notes.${note}`)}
-                      </span>
-                    ))}
-                  </p>
-                ) : null}
-                <details className="text-xs">
-                  <summary className="cursor-pointer text-muted-foreground select-none">
-                    {t(mr ? "deliverPrBodyPreviewMr" : "deliverPrBodyPreview")}
-                  </summary>
-                  <pre className="mt-1.5 max-h-48 overflow-y-auto rounded-md bg-muted/50 px-2.5 py-2 font-mono text-xs whitespace-pre-wrap">
-                    {task
-                      ? prBodyPreview({
-                          description: body,
-                          taskId: task.id,
-                          issues: fromIssue
-                            ? items.map(({ number, url }) => ({ number, url }))
-                            : null,
-                          closes: several
-                            ? new Set(fixedCloses ?? pickedCloses)
-                            : new Set(items.map((item) => item.number)),
-                        })
-                      : null}
-                  </pre>
-                </details>
-              </div>
-              <Label className="text-sm font-normal">
-                <Checkbox
-                  checked={draft}
-                  onCheckedChange={(v) => setDraft(v === true)}
-                  disabled={submitting}
-                />
-                {t("deliverPrDraft")}
-              </Label>
-            </>
-          ) : null}
-          {several ? (
-            <fieldset className="flex min-w-0 flex-col gap-1.5">
-              <legend className="mb-1.5 text-sm">
-                {t("deliverPrClosesLabel")}
-              </legend>
-              <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
-                {items.map((item) => (
-                  <Label
-                    key={item.number}
-                    className="min-w-0 text-sm font-normal"
-                  >
-                    <Checkbox
-                      checked={closes.has(item.number)}
-                      onCheckedChange={(v) =>
-                        setCloses((held) => {
-                          const next = new Set(held)
-                          if (v === true) next.add(item.number)
-                          else next.delete(item.number)
-                          return next
-                        })
-                      }
-                      disabled={submitting || !closesEditable}
+                      {t(mr ? "deliverPrBodyLabelMr" : "deliverPrBodyLabel")}
+                    </Label>
+                    <Textarea
+                      id="deliver-pr-body"
+                      dir="auto"
+                      value={body}
+                      onChange={(e) => {
+                        setBody(e.target.value)
+                        keep(title, e.target.value)
+                      }}
+                      placeholder={t("deliverPrBodyPlaceholder")}
+                      disabled={submitting}
+                      readOnly={prText.generating}
+                      className="field-scrollbar max-h-72 min-h-32 text-sm"
                     />
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                      #{item.number}
-                    </span>
-                    <span className="min-w-0 truncate" title={item.title}>
-                      {item.title}
-                    </span>
+                    {confirmReplace ? (
+                      <div
+                        className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                        role="alert"
+                      >
+                        <span>{tp("replaceConfirm")}</span>
+                        <span className="flex shrink-0 gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => setConfirmReplace(false)}
+                          >
+                            {t("cancel")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => void runGeneration()}
+                          >
+                            {tp("replace")}
+                          </Button>
+                        </span>
+                      </div>
+                    ) : null}
+                    {generatedBy && !edited ? (
+                      <p className="text-xs text-muted-foreground">
+                        {tp("generatedBy", {
+                          agent: getAgentLabel(generatedBy),
+                        })}
+                        {notes.map((note) => (
+                          <span key={note}>
+                            {" · "}
+                            {tp(`notes.${note}`)}
+                          </span>
+                        ))}
+                      </p>
+                    ) : null}
+                    <details className="text-xs">
+                      <summary className="cursor-pointer text-muted-foreground select-none">
+                        {t(
+                          mr ? "deliverPrBodyPreviewMr" : "deliverPrBodyPreview"
+                        )}
+                      </summary>
+                      <pre className="mt-1.5 max-h-48 overflow-y-auto rounded-md bg-muted/50 px-2.5 py-2 font-mono text-xs whitespace-pre-wrap">
+                        {task
+                          ? prBodyPreview({
+                              description: body,
+                              taskId: task.id,
+                              issues: fromIssue
+                                ? items.map(({ number, url }) => ({
+                                    number,
+                                    url,
+                                  }))
+                                : null,
+                              closes: several
+                                ? new Set(fixedCloses ?? pickedCloses)
+                                : new Set(items.map((item) => item.number)),
+                            })
+                          : null}
+                      </pre>
+                    </details>
+                  </div>
+                  <Label className="text-sm font-normal">
+                    <Checkbox
+                      checked={draft}
+                      onCheckedChange={(v) => setDraft(v === true)}
+                      disabled={submitting}
+                    />
+                    {t("deliverPrDraft")}
                   </Label>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {closesEditable
-                  ? t("deliverPrClosesHint")
-                  : t(mr ? "deliverPrClosesFixedMr" : "deliverPrClosesFixed")}
-              </p>
-            </fieldset>
-          ) : null}
-          <div className="flex flex-col gap-2">
-            <Label className="text-sm font-normal">
-              <Checkbox
-                checked={markDone}
-                onCheckedChange={(v) => setMarkDone(v === true)}
-                disabled={submitting}
-              />
-              {t(pushBack ? "deliverPrBackMarkDone" : "deliverPrMarkDone")}
-            </Label>
-            {/* Depends on the box above, and reads that way: indented under
+                </>
+              ) : null}
+              {several ? (
+                <fieldset className="flex min-w-0 flex-col gap-1.5">
+                  <legend className="mb-1.5 text-sm">
+                    {t("deliverPrClosesLabel")}
+                  </legend>
+                  <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+                    {items.map((item) => (
+                      <Label
+                        key={item.number}
+                        className="min-w-0 text-sm font-normal"
+                      >
+                        <Checkbox
+                          checked={closes.has(item.number)}
+                          onCheckedChange={(v) =>
+                            setCloses((held) => {
+                              const next = new Set(held)
+                              if (v === true) next.add(item.number)
+                              else next.delete(item.number)
+                              return next
+                            })
+                          }
+                          disabled={submitting || !closesEditable}
+                        />
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                          #{item.number}
+                        </span>
+                        <span className="min-w-0 truncate" title={item.title}>
+                          {item.title}
+                        </span>
+                      </Label>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {closesEditable
+                      ? t("deliverPrClosesHint")
+                      : t(
+                          mr ? "deliverPrClosesFixedMr" : "deliverPrClosesFixed"
+                        )}
+                  </p>
+                </fieldset>
+              ) : null}
+              <div className="flex flex-col gap-2">
+                <Label className="text-sm font-normal">
+                  <Checkbox
+                    checked={markDone}
+                    onCheckedChange={(v) => setMarkDone(v === true)}
+                    disabled={submitting}
+                  />
+                  {t(pushBack ? "deliverPrBackMarkDone" : "deliverPrMarkDone")}
+                </Label>
+                {/* Depends on the box above, and reads that way: indented under
                 it, and greyed out with it — a task kept in review keeps the
                 checkout its next round runs in. Unticking above remembers the
                 answer here for when it is ticked again. */}
-            {hasWorktree ? (
-              <div
-                className="group pl-6"
-                data-disabled={markDone ? undefined : "true"}
-              >
-                <Label className="text-sm font-normal">
-                  <Checkbox
-                    checked={markDone && deleteWorktree}
-                    onCheckedChange={(v) => {
-                      worktreeChoiceMade.current = true
-                      setDeleteWorktree(v === true)
-                    }}
-                    disabled={submitting || !markDone}
-                  />
-                  {t(
-                    pushBack
-                      ? "deliverPrBackDeleteWorktree"
-                      : "deliverPrDeleteWorktree"
-                  )}
-                </Label>
+                {hasWorktree ? (
+                  <div
+                    className="group pl-6"
+                    data-disabled={markDone ? undefined : "true"}
+                  >
+                    <Label className="text-sm font-normal">
+                      <Checkbox
+                        checked={markDone && deleteWorktree}
+                        onCheckedChange={(v) => {
+                          worktreeChoiceMade.current = true
+                          setDeleteWorktree(v === true)
+                        }}
+                        disabled={submitting || !markDone}
+                      />
+                      {t(
+                        pushBack
+                          ? "deliverPrBackDeleteWorktree"
+                          : "deliverPrDeleteWorktree"
+                      )}
+                    </Label>
+                  </div>
+                ) : null}
+                {markDone ? null : (
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      mr ? "deliverPrKeepOpenHintMr" : "deliverPrKeepOpenHint"
+                    )}
+                  </p>
+                )}
               </div>
-            ) : null}
-            {markDone ? null : (
-              <p className="text-xs text-muted-foreground">
-                {t(mr ? "deliverPrKeepOpenHintMr" : "deliverPrKeepOpenHint")}
-              </p>
-            )}
-          </div>
-          {commits ? (
-            <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
-              <p className="text-sm">
-                {t("deliverPrUncommitted", {
-                  count: leftovers.length,
-                  branch: workBranch,
-                })}
-              </p>
-              <details className="text-xs">
-                <summary className="cursor-pointer text-muted-foreground select-none">
-                  {t("deliverPrUncommittedFiles")}
-                </summary>
-                <ul className="mt-1.5 flex max-h-32 flex-col gap-0.5 overflow-y-auto">
-                  {leftovers.map((f) => (
-                    <li key={f.file} className="flex min-w-0 gap-2">
-                      <span className="w-3 shrink-0 font-mono text-muted-foreground">
-                        {f.status}
-                      </span>
-                      <span
-                        className="min-w-0 truncate font-mono"
-                        title={f.file}
-                      >
-                        {f.file}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-              <Label className="flex flex-col items-start gap-1.5 text-sm font-normal">
-                {t("deliverPrCommitMessageLabel")}
-                <Input
-                  value={commitMessage}
-                  onChange={(e) => setCommitMessage(e.target.value)}
-                  disabled={submitting}
-                />
-              </Label>
-              <p className="text-xs text-muted-foreground">
-                {t("deliverPrUncommittedHint")}
-              </p>
+              {commits ? (
+                <div className="flex flex-col gap-2 rounded-md border px-3 py-2.5">
+                  <p className="text-sm">
+                    {t("deliverPrUncommitted", {
+                      count: leftovers.length,
+                      branch: workBranch,
+                    })}
+                  </p>
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-muted-foreground select-none">
+                      {t("deliverPrUncommittedFiles")}
+                    </summary>
+                    <ul className="mt-1.5 flex max-h-32 flex-col gap-0.5 overflow-y-auto">
+                      {leftovers.map((f) => (
+                        <li key={f.file} className="flex min-w-0 gap-2">
+                          <span className="w-3 shrink-0 font-mono text-muted-foreground">
+                            {f.status}
+                          </span>
+                          <span
+                            className="min-w-0 truncate font-mono"
+                            title={f.file}
+                          >
+                            {f.file}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                  <Label className="flex flex-col items-start gap-1.5 text-sm font-normal">
+                    {t("deliverPrCommitMessageLabel")}
+                    <Input
+                      value={commitMessage}
+                      onChange={(e) => setCommitMessage(e.target.value)}
+                      disabled={submitting}
+                    />
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    {t("deliverPrUncommittedHint")}
+                  </p>
+                </div>
+              ) : null}
+              <ThreadCommentSection comment={comment} disabled={submitting} />
             </div>
-          ) : null}
-          <ThreadCommentSection comment={comment} disabled={submitting} />
-        </div>
 
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => onOpenChange(false)}
-            disabled={submitting}
-          >
-            {t("cancel")}
-          </Button>
-          <Button
-            type="button"
-            onClick={submit}
-            disabled={submitting || remoteBlocked || messageMissing}
-          >
-            {submitting
-              ? t("deliverPrSubmitting")
-              : commits
-                ? opensOne
-                  ? t("deliverPrCommitSubmit")
-                  : t("deliverPrCommitPushSubmit")
-                : pushBack
-                  ? t("deliverPrBackSubmit")
-                  : intoOpen
-                    ? t("deliverPrUpdateSubmit")
-                    : t("deliverPrSubmit")}
-          </Button>
-        </DialogFooter>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => onOpenChange(false)}
+                disabled={submitting}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                type="button"
+                onClick={submit}
+                disabled={submitting || remoteBlocked || messageMissing}
+              >
+                {submitting
+                  ? t("deliverPrSubmitting")
+                  : commits
+                    ? opensOne
+                      ? t("deliverPrCommitSubmit")
+                      : t("deliverPrCommitPushSubmit")
+                    : pushBack
+                      ? t("deliverPrBackSubmit")
+                      : intoOpen
+                        ? t("deliverPrUpdateSubmit")
+                        : t("deliverPrSubmit")}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            {remoteProblem ? (
+              <DeliverRemoteBlocked
+                problem={remoteProblem}
+                onOpenSettings={() => {
+                  void openSettingsWindow("version-control").catch((e) =>
+                    toast.error(toErrorMessage(e))
+                  )
+                }}
+              />
+            ) : (
+              <div className="flex justify-center py-6" role="status">
+                <Loader2
+                  className="size-5 animate-spin text-muted-foreground"
+                  aria-label={t("deliverPrRemoteLoading")}
+                />
+              </div>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => onOpenChange(false)}
+              >
+                {t("deliverPrClose")}
+              </Button>
+              {remoteProblem ? (
+                <Button
+                  type="button"
+                  onClick={() => setRemoteAttempt((n) => n + 1)}
+                  disabled={rechecking}
+                >
+                  {rechecking ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <RefreshCw />
+                  )}
+                  {rechecking
+                    ? t("deliverPrRemoteChecking")
+                    : t("deliverPrRemoteRecheck")}
+                </Button>
+              ) : null}
+            </DialogFooter>
+          </>
+        )}
         {/* Inside the content, so it stacks over this dialog as a nested
             layer instead of reading as a click outside it. */}
         {task ? (
