@@ -7856,6 +7856,34 @@ export interface GeneratedCommitMessage {
   auto_commit: boolean
 }
 
+/** How a task's pull request title and description are written
+ *  (`work_task::pr_text` on the backend): globally, or for one project
+ *  folder, whose own settings replace the global ones whole. */
+export interface PrTextSettings {
+  /** The agent that writes them, with every option it offers picked. `null`
+   *  follows the agent the task ran with. */
+  agent: AssistantAgentConfig | null
+  /** Standing instructions, e.g. "write in Chinese". */
+  instructions: string
+  /** Read the latest comments of the issues the task came from. */
+  include_issue_comments: boolean
+  /** Write one as a delivery dialog opens with an empty description. */
+  auto_generate: boolean
+}
+
+/** Something the generation's context could not include in full. */
+export type PrTextNote =
+  | "commentsUnavailable"
+  | "diffTrimmed"
+  | "contextTrimmed"
+
+export interface GeneratedPrText {
+  title: string
+  body: string
+  agent_type: AgentType
+  notes: PrTextNote[]
+}
+
 export interface GitRemote {
   name: string
   url: string

@@ -2127,6 +2127,59 @@
       "loadFailed": "Couldn't load the settings"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Generate the pull request title and description",
+    "generateMr": "Generate the merge request title and description",
+    "stop": "Stop generating ({seconds}s)",
+    "unavailable": "Not available right now",
+    "settings": "Title and description generation settings",
+    "replaceConfirm": "Replace what you wrote with a generated title and description?",
+    "replace": "Replace",
+    "generatedBy": "Written by {agent}",
+    "notes": {
+      "commentsUnavailable": "the issues' comments could not be read",
+      "diffTrimmed": "the diff was shortened to fit",
+      "contextTrimmed": "some comments or rounds were left out to fit"
+    },
+    "toasts": {
+      "failed": "Couldn't generate the title and description",
+      "openSettings": "Settings"
+    },
+    "errors": {
+      "noChanges": "There are no changes to describe.",
+      "noAgent": "No agent to write it. Pick one in the generation settings.",
+      "emptyAnswer": "The agent's answer had no title in it.",
+      "cancelled": "Generation was stopped.",
+      "notInReview": "The task is no longer in review.",
+      "ranAgain": "The task ran again since this dialog opened. Close it and open it again.",
+      "worktreeGone": "The task's worktree is gone, so there is nothing to read the changes from."
+    },
+    "dialog": {
+      "title": "Pull request text generation",
+      "description": "The generate button in a task's delivery dialog has an agent write the pull request's title and description from the task, the issues it came from, how its rounds went and its changes. It runs in a separate session that never appears in your session list; you review the result before anything is published.",
+      "scope": "Scope",
+      "scopeGlobal": "All folders (global defaults)",
+      "scopeGlobalHint": "Folders without their own settings use these global defaults.",
+      "source": "Configuration",
+      "sourceGlobal": "Global defaults",
+      "sourceCustom": "Custom",
+      "sourceGlobalFollow": "Follows the global settings — changes there apply here automatically.",
+      "sourceCustomHint": "Saves this folder's own settings; it stops following the global defaults.",
+      "pinAgent": "Use a specific agent",
+      "pinAgentHint": "This agent writes every title and description, with the options below.",
+      "followSessionHint": "Off: the agent the task ran with writes it, with the same options, else the folder's default agent.",
+      "includeIssueComments": "Read the issues' comments",
+      "includeIssueCommentsHint": "For a task made from issues, also reads their latest comments from the forge, with the task's account.",
+      "autoGenerate": "Generate when the dialog opens",
+      "autoGenerateHint": "Writes the title and description as soon as a delivery dialog that opens a pull request appears with an empty description.",
+      "instructions": "Instructions",
+      "instructionsHint": "Added to every request, and followed over the built-in rules (such as following the repository's template).",
+      "instructionsPlaceholder": "e.g. Write in Chinese. Put the ticket number in the title. List migration steps.",
+      "save": "Save",
+      "cancel": "Cancel",
+      "loadFailed": "Couldn't load the settings"
+    }
+  },
   "MergePage": {
     "title": "Resolve Conflicts",
     "invalidFolderId": "Invalid folder ID",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "This project's origin is not on GitHub, GitLab or Gitea, so there is nowhere to open a pull request.",
     "deliverPrTitleLabel": "Pull request title",
     "deliverPrTitleLabelMr": "Merge request title",
+    "deliverPrBodyLabel": "Pull request description",
+    "deliverPrBodyLabelMr": "Merge request description",
+    "deliverPrBodyPlaceholder": "What changed, why, and how it was verified. Leave empty to use only the references codeg adds.",
+    "deliverPrBodyPreview": "Preview the full description",
+    "deliverPrBodyPreviewMr": "Preview the full description",
     "deliverPrDraft": "Open as a draft",
     "deliverPrMarkDone": "Mark the task as done after delivering",
     "deliverPrKeepOpenHint": "The task stays in review. After another round, delivering again pushes to the same pull request.",

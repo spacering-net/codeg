@@ -2127,6 +2127,59 @@
       "loadFailed": "無法讀取設定"
     }
   },
+  "PrTextGeneration": {
+    "generate": "產生拉取請求標題與描述",
+    "generateMr": "產生合併請求標題與描述",
+    "stop": "停止產生（{seconds} 秒）",
+    "unavailable": "目前無法使用",
+    "settings": "標題與描述產生設定",
+    "replaceConfirm": "以產生的標題與描述取代你寫的內容？",
+    "replace": "取代",
+    "generatedBy": "由 {agent} 撰寫",
+    "notes": {
+      "commentsUnavailable": "無法讀取 issue 留言",
+      "diffTrimmed": "diff 過長，已截短",
+      "contextTrimmed": "部分留言或輪次因篇幅省略"
+    },
+    "toasts": {
+      "failed": "無法產生標題與描述",
+      "openSettings": "設定"
+    },
+    "errors": {
+      "noChanges": "沒有可描述的變更。",
+      "noAgent": "沒有可用的智慧體，請在產生設定中選擇一個。",
+      "emptyAnswer": "智慧體的回答中沒有標題。",
+      "cancelled": "已停止產生。",
+      "notInReview": "任務已不在待驗收狀態。",
+      "ranAgain": "開啟此對話框後任務又執行了一輪，請關閉後重新開啟。",
+      "worktreeGone": "任務的工作樹已不存在，無法讀取變更。"
+    },
+    "dialog": {
+      "title": "拉取請求文字產生",
+      "description": "任務交付對話框中的產生按鈕會讓智慧體根據任務、來源 issue、各輪往返與程式碼變更撰寫拉取請求的標題與描述。它在獨立工作階段中執行，不會出現在工作階段清單中；發布前你會先審閱結果。",
+      "scope": "範圍",
+      "scopeGlobal": "所有資料夾（全域預設）",
+      "scopeGlobalHint": "沒有個別設定的資料夾使用這些全域預設值。",
+      "source": "設定方式",
+      "sourceGlobal": "全域預設",
+      "sourceCustom": "自訂",
+      "sourceGlobalFollow": "跟隨全域設定，全域的修改會自動生效。",
+      "sourceCustomHint": "儲存此資料夾自己的設定，不再跟隨全域預設。",
+      "pinAgent": "使用指定智慧體",
+      "pinAgentHint": "由該智慧體依下方選項撰寫所有標題與描述。",
+      "followSessionHint": "關閉時：由執行該任務的智慧體以相同選項撰寫，否則使用資料夾的預設智慧體。",
+      "includeIssueComments": "讀取 issue 留言",
+      "includeIssueCommentsHint": "對來自 issue 的任務，同時以任務的帳號從 forge 讀取最新留言。",
+      "autoGenerate": "開啟對話框時自動產生",
+      "autoGenerateHint": "會新開拉取請求的交付對話框開啟且描述為空時，立即撰寫標題與描述。",
+      "instructions": "撰寫要求",
+      "instructionsHint": "附加到每次請求中，優先於內建規則（例如遵循儲存庫範本）。",
+      "instructionsPlaceholder": "例如：以中文撰寫。標題加上工單號。列出遷移步驟。",
+      "save": "儲存",
+      "cancel": "取消",
+      "loadFailed": "無法載入設定"
+    }
+  },
   "MergePage": {
     "title": "解決衝突",
     "invalidFolderId": "無效的 folderId",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "該專案的 origin 不在 GitHub、GitLab 或 Gitea 上，無法建立 PR。",
     "deliverPrTitleLabel": "PR 標題",
     "deliverPrTitleLabelMr": "合併請求標題",
+    "deliverPrBodyLabel": "拉取請求描述",
+    "deliverPrBodyLabelMr": "合併請求描述",
+    "deliverPrBodyPlaceholder": "改了什麼、為什麼改、如何驗證。留空則只保留 codeg 自動加入的關聯資訊。",
+    "deliverPrBodyPreview": "預覽完整描述",
+    "deliverPrBodyPreviewMr": "預覽完整描述",
     "deliverPrDraft": "建立為草稿",
     "deliverPrMarkDone": "交付後將任務標記為已完成",
     "deliverPrKeepOpenHint": "任務會留在待驗收。繼續處理後再次交付，會推送到同一個 PR。",

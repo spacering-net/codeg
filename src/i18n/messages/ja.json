@@ -2127,6 +2127,59 @@
       "loadFailed": "設定を読み込めませんでした"
     }
   },
+  "PrTextGeneration": {
+    "generate": "プルリクエストのタイトルと説明を生成",
+    "generateMr": "マージリクエストのタイトルと説明を生成",
+    "stop": "生成を停止（{seconds} 秒）",
+    "unavailable": "現在は利用できません",
+    "settings": "タイトルと説明の生成設定",
+    "replaceConfirm": "入力した内容を生成したタイトルと説明で置き換えますか？",
+    "replace": "置き換える",
+    "generatedBy": "{agent} が作成",
+    "notes": {
+      "commentsUnavailable": "issue のコメントを読み取れませんでした",
+      "diffTrimmed": "diff は収まるよう短縮されました",
+      "contextTrimmed": "一部のコメントやラウンドを省略しました"
+    },
+    "toasts": {
+      "failed": "タイトルと説明を生成できませんでした",
+      "openSettings": "設定"
+    },
+    "errors": {
+      "noChanges": "説明する変更がありません。",
+      "noAgent": "書けるエージェントがありません。生成設定で選択してください。",
+      "emptyAnswer": "エージェントの回答にタイトルがありませんでした。",
+      "cancelled": "生成を停止しました。",
+      "notInReview": "タスクはもうレビュー中ではありません。",
+      "ranAgain": "このダイアログを開いた後にタスクが再実行されました。閉じてから開き直してください。",
+      "worktreeGone": "タスクのワークツリーがないため、変更を読み取れません。"
+    },
+    "dialog": {
+      "title": "プルリクエストのテキスト生成",
+      "description": "タスクの納品ダイアログの生成ボタンは、タスク、元の issue、各ラウンドの経過と変更内容から、エージェントにプルリクエストのタイトルと説明を書かせます。セッション一覧に表示されない別セッションで実行され、公開前に結果を確認できます。",
+      "scope": "範囲",
+      "scopeGlobal": "すべてのフォルダー（グローバル既定）",
+      "scopeGlobalHint": "個別の設定がないフォルダーはこのグローバル既定を使います。",
+      "source": "構成",
+      "sourceGlobal": "グローバル既定",
+      "sourceCustom": "カスタム",
+      "sourceGlobalFollow": "グローバル設定に従います。そちらの変更は自動で反映されます。",
+      "sourceCustomHint": "このフォルダー独自の設定を保存し、グローバル既定には従わなくなります。",
+      "pinAgent": "特定のエージェントを使う",
+      "pinAgentHint": "このエージェントが下のオプションですべてのタイトルと説明を書きます。",
+      "followSessionHint": "オフ：タスクを実行したエージェントが同じオプションで書きます。なければフォルダーの既定エージェント。",
+      "includeIssueComments": "issue のコメントを読む",
+      "includeIssueCommentsHint": "issue から作られたタスクでは、タスクのアカウントで forge から最新のコメントも読み取ります。",
+      "autoGenerate": "ダイアログを開いたときに生成",
+      "autoGenerateHint": "プルリクエストを開く納品ダイアログが説明空欄で開いたら、すぐにタイトルと説明を書きます。",
+      "instructions": "指示",
+      "instructionsHint": "すべてのリクエストに追加され、組み込みのルール（リポジトリのテンプレートに従うなど）より優先されます。",
+      "instructionsPlaceholder": "例：日本語で書く。タイトルにチケット番号を入れる。移行手順を列挙する。",
+      "save": "保存",
+      "cancel": "キャンセル",
+      "loadFailed": "設定を読み込めませんでした"
+    }
+  },
   "MergePage": {
     "title": "コンフリクトの解決",
     "invalidFolderId": "無効なフォルダID",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "このプロジェクトの origin は GitHub・GitLab・Gitea のいずれでもないため、プルリクエストを作成できません。",
     "deliverPrTitleLabel": "プルリクエストのタイトル",
     "deliverPrTitleLabelMr": "マージリクエストのタイトル",
+    "deliverPrBodyLabel": "プルリクエストの説明",
+    "deliverPrBodyLabelMr": "マージリクエストの説明",
+    "deliverPrBodyPlaceholder": "何を、なぜ変更し、どう検証したか。空のままにすると codeg が追加する参照だけになります。",
+    "deliverPrBodyPreview": "説明全体をプレビュー",
+    "deliverPrBodyPreviewMr": "説明全体をプレビュー",
     "deliverPrDraft": "ドラフトとして作成",
     "deliverPrMarkDone": "デリバリー後にタスクを完了にする",
     "deliverPrKeepOpenHint": "タスクはレビュー待ちのまま残ります。追加指示のあと再度デリバリーすると、同じプルリクエストにプッシュされます。",

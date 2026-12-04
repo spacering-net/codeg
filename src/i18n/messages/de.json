@@ -2127,6 +2127,59 @@
       "loadFailed": "Einstellungen konnten nicht geladen werden"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Titel und Beschreibung des Pull Requests erzeugen",
+    "generateMr": "Titel und Beschreibung des Merge Requests erzeugen",
+    "stop": "Erzeugung stoppen ({seconds} s)",
+    "unavailable": "Gerade nicht verfügbar",
+    "settings": "Einstellungen für Titel und Beschreibung",
+    "replaceConfirm": "Deinen Text durch einen erzeugten Titel und eine erzeugte Beschreibung ersetzen?",
+    "replace": "Ersetzen",
+    "generatedBy": "Geschrieben von {agent}",
+    "notes": {
+      "commentsUnavailable": "die Kommentare der Issues konnten nicht gelesen werden",
+      "diffTrimmed": "der Diff wurde gekürzt",
+      "contextTrimmed": "einige Kommentare oder Runden wurden weggelassen"
+    },
+    "toasts": {
+      "failed": "Titel und Beschreibung konnten nicht erzeugt werden",
+      "openSettings": "Einstellungen"
+    },
+    "errors": {
+      "noChanges": "Es gibt keine Änderungen zu beschreiben.",
+      "noAgent": "Kein Agent, der sie schreibt. Wähle einen in den Einstellungen.",
+      "emptyAnswer": "Die Antwort des Agenten enthielt keinen Titel.",
+      "cancelled": "Die Erzeugung wurde gestoppt.",
+      "notInReview": "Die Aufgabe ist nicht mehr in Prüfung.",
+      "ranAgain": "Die Aufgabe lief erneut, seit dieser Dialog geöffnet wurde. Schließe ihn und öffne ihn wieder.",
+      "worktreeGone": "Der Worktree der Aufgabe existiert nicht mehr, daher gibt es keine Änderungen zu lesen."
+    },
+    "dialog": {
+      "title": "Text für Pull Requests erzeugen",
+      "description": "Die Schaltfläche zum Erzeugen im Lieferdialog einer Aufgabe lässt einen Agenten Titel und Beschreibung des Pull Requests schreiben – aus der Aufgabe, den Ursprungs-Issues, dem Verlauf ihrer Runden und ihren Änderungen. Er läuft in einer eigenen Sitzung, die nie in deiner Sitzungsliste erscheint; du prüfst das Ergebnis, bevor etwas veröffentlicht wird.",
+      "scope": "Bereich",
+      "scopeGlobal": "Alle Ordner (globale Standardwerte)",
+      "scopeGlobalHint": "Ordner ohne eigene Einstellungen verwenden diese globalen Standardwerte.",
+      "source": "Konfiguration",
+      "sourceGlobal": "Globale Standardwerte",
+      "sourceCustom": "Benutzerdefiniert",
+      "sourceGlobalFollow": "Folgt den globalen Einstellungen – Änderungen dort gelten hier automatisch.",
+      "sourceCustomHint": "Speichert eigene Einstellungen für diesen Ordner; er folgt den globalen nicht mehr.",
+      "pinAgent": "Bestimmten Agenten verwenden",
+      "pinAgentHint": "Dieser Agent schreibt alle Titel und Beschreibungen mit den Optionen unten.",
+      "followSessionHint": "Aus: Der Agent, mit dem die Aufgabe lief, schreibt sie mit denselben Optionen, sonst der Standardagent des Ordners.",
+      "includeIssueComments": "Kommentare der Issues lesen",
+      "includeIssueCommentsHint": "Bei einer aus Issues erstellten Aufgabe werden auch deren neueste Kommentare mit dem Konto der Aufgabe von der Forge gelesen.",
+      "autoGenerate": "Beim Öffnen des Dialogs erzeugen",
+      "autoGenerateHint": "Schreibt Titel und Beschreibung, sobald ein Lieferdialog, der einen Pull Request öffnet, mit leerer Beschreibung erscheint.",
+      "instructions": "Anweisungen",
+      "instructionsHint": "Werden jeder Anfrage hinzugefügt und gehen den eingebauten Regeln vor (etwa der Vorlage des Repositorys zu folgen).",
+      "instructionsPlaceholder": "z. B. Auf Deutsch schreiben. Ticketnummer in den Titel. Migrationsschritte auflisten.",
+      "save": "Speichern",
+      "cancel": "Abbrechen",
+      "loadFailed": "Die Einstellungen konnten nicht geladen werden"
+    }
+  },
   "MergePage": {
     "title": "Konflikte lösen",
     "invalidFolderId": "Ungültige Ordner-ID",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "Der origin dieses Projekts liegt nicht auf GitHub, GitLab oder Gitea, daher kann kein Pull Request geöffnet werden.",
     "deliverPrTitleLabel": "Titel des Pull Requests",
     "deliverPrTitleLabelMr": "Titel des Merge Requests",
+    "deliverPrBodyLabel": "Beschreibung des Pull Requests",
+    "deliverPrBodyLabelMr": "Beschreibung des Merge Requests",
+    "deliverPrBodyPlaceholder": "Was sich geändert hat, warum und wie es geprüft wurde. Leer lassen, um nur die Verweise zu verwenden, die codeg hinzufügt.",
+    "deliverPrBodyPreview": "Vollständige Beschreibung anzeigen",
+    "deliverPrBodyPreviewMr": "Vollständige Beschreibung anzeigen",
     "deliverPrDraft": "Als Entwurf öffnen",
     "deliverPrMarkDone": "Aufgabe nach der Übergabe als erledigt markieren",
     "deliverPrKeepOpenHint": "Die Aufgabe bleibt zur Prüfung. Nach einer weiteren Runde pusht eine erneute Übergabe in denselben Pull Request.",

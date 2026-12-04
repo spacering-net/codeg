@@ -162,6 +162,21 @@ fn shell_holds_entries(path: &str) -> bool {
     }
 }
 
+/// What the delivery dialog named the pull request a delivery opens. Both
+/// halves are the user's — typed, or generated and then left as it was on
+/// screen (see `work_task::pr_text`): nothing an agent wrote reaches a forge
+/// unless it came back through here. Ignored by a delivery that pushes into a
+/// pull request that already exists.
+#[derive(Debug, Clone, Default)]
+pub struct PrText {
+    /// `None` (or blank) = the task title.
+    pub title: Option<String>,
+    /// The description, which goes in front of the references and the
+    /// provenance line codeg writes itself. `None` (or blank) = only those —
+    /// the body every delivery had before there was a description.
+    pub body: Option<String>,
+}
+
 /// Why [`TaskEngine::cleanup_task`] did not remove a worktree.
 ///
 /// The two answers are not interchangeable to `work_task_delete_core`, which
@@ -5378,7 +5393,10 @@ impl TaskEngine {
         self.deliver_pr_seen(
             task_id,
             None,
-            pr_title,
+            PrText {
+                title: pr_title,
+                body: None,
+            },
             draft,
             delete_worktree,
             mark_done,
@@ -5390,13 +5408,15 @@ impl TaskEngine {
 
     /// [`Self::deliver_pr_closing`] of run `expect_run_seq` only — the one
     /// the dialog asking for it showed: the delivery's claim binds to the
-    /// run read here.
+    /// run read here. `text` is what the dialog named the pull request it
+    /// opens — the title, and the description the user approved (see
+    /// [`PrText`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn deliver_pr_seen(
         self: &Arc<Self>,
         task_id: i32,
         expect_run_seq: Option<i32>,
-        pr_title: Option<String>,
+        text: PrText,
         draft: bool,
         delete_worktree: bool,
         mark_done: bool,
@@ -5576,16 +5596,23 @@ impl TaskEngine {
                 return Err(e);
             }
         };
-        let title = pr_title
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
+        let title = text
+            .title
+            .as_deref()
+            .and_then(crate::forge::deliver::normalize_pr_title)
+            .or_else(|| crate::forge::deliver::normalize_pr_title(&task.title))
             .unwrap_or_else(|| task.title.clone());
+        let pr_body = text
+            .body
+            .as_deref()
+            .and_then(crate::forge::deliver::normalize_pr_body);
 
         let state = WorkTaskMergeState {
             op: WorkTaskMergeOp::DeliverPr,
             remote_branch: Some(remote_branch.clone()),
             expected_head: Some(expected_head.clone()),
             pr_title: Some(title.clone()),
+            pr_body,
             draft,
             delete_worktree: delete_worktree && mark_done,
             keep_in_review: !mark_done,
@@ -5855,7 +5882,7 @@ impl TaskEngine {
                 &expected_head,
                 &title,
                 state.draft,
-                source.pull_request_body(task_id),
+                source.pull_request_body(task_id, state.pr_body.as_deref()),
             )
         };
         let attempt = match into {
@@ -8179,8 +8206,10 @@ impl DeliverySource {
         }
     }
 
-    /// Body of the pull request a delivery of this task opens.
-    fn pull_request_body(&self, task_id: i32) -> String {
+    /// Body of the pull request a delivery of this task opens: the
+    /// description the user approved (`free`), then the references and the
+    /// provenance line codeg always writes.
+    fn pull_request_body(&self, task_id: i32, free: Option<&str>) -> String {
         match self {
             // Several issues: the closing list fixed at the first delivery,
             // which `closing_list` has always filled in by the time a body is
@@ -8192,13 +8221,15 @@ impl DeliverySource {
                     .map(|item| (item.number, item.url.as_str()))
                     .collect();
                 let closes = meta.pr_closes.clone().unwrap_or_else(|| meta.item_numbers());
-                issues_pull_request_body(&items, &closes, task_id)
+                issues_pull_request_body(&items, &closes, task_id, free)
             }
-            DeliverySource::Issue(meta) => pull_request_body(&meta.url, meta.number, task_id),
+            DeliverySource::Issue(meta) => {
+                pull_request_body(&meta.url, meta.number, task_id, free)
+            }
             // A pull-request task never opens one; the local body is the one
             // that claims nothing.
             DeliverySource::Pull(_) | DeliverySource::Local { .. } => {
-                local_pull_request_body(task_id)
+                local_pull_request_body(task_id, free)
             }
         }
     }
@@ -14221,6 +14252,59 @@ mod tests {
         assert!(f.worktree.exists());
         // Nothing is left in the in-flight set for the reconcile tick to trip on.
         assert!(f.engine.merging.lock().await.is_empty());
+    }
+
+    /// The description the dialog sends is what the pull request opens with,
+    /// codeg's references and provenance after it — and the title goes on one
+    /// line. Without one, the body is the fixed one, byte for byte.
+    #[tokio::test]
+    async fn a_delivery_opens_the_pull_request_with_the_description_the_user_approved() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        f.engine
+            .deliver_pr_seen(
+                f.task_id,
+                None,
+                PrText {
+                    title: Some("Fix\nlogin ".into()),
+                    body: Some("\r\nThe login loop is gone.\r\n".into()),
+                },
+                false,
+                false,
+                true,
+                None,
+                None,
+            )
+            .await
+            .expect("delivery");
+        assert_eq!(f.forge.created.lock().await[0].0, "Fix login");
+        let body = f.forge.bodies.lock().await[0].clone();
+        assert!(
+            body.starts_with("The login loop is gone.\n\nCloses #"),
+            "the description leads, the closing reference follows: {body}"
+        );
+        assert!(body.contains("\n\n---\n\nPrepared by [codeg]"), "{body}");
+
+        let plain = delivery_fixture(FakeForge::default()).await;
+        plain
+            .engine
+            .deliver_pr_seen(
+                plain.task_id,
+                None,
+                PrText {
+                    title: None,
+                    body: Some("  \n ".into()),
+                },
+                false,
+                false,
+                true,
+                None,
+                None,
+            )
+            .await
+            .expect("delivery");
+        let body = plain.forge.bodies.lock().await[0].clone();
+        assert!(body.starts_with("Closes #"), "a blank description is none: {body}");
+        assert!(!body.contains("---"), "{body}");
     }
 
     /// The delivery's own version of the offer both other acceptances make:

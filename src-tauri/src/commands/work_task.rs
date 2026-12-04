@@ -748,6 +748,11 @@ pub async fn work_task_merge_unqueue_core(
 /// `commit_message` commits what the agent left uncommitted in the worktree
 /// (see [`work_task_uncommitted_files_core`]) before the push; `None` refuses
 /// a dirty worktree, which is what every client did before the choice existed.
+///
+/// `pr_body` is the description the user approved in the delivery dialog; the
+/// engine puts its own closing references and provenance line after it. `None`
+/// (or blank) opens the pull request with the fixed body every delivery had
+/// before the field existed.
 #[allow(clippy::too_many_arguments)]
 pub async fn work_task_deliver_pr_core(
     id: i32,
@@ -758,12 +763,16 @@ pub async fn work_task_deliver_pr_core(
     closes: Option<Vec<i64>>,
     commit_message: Option<String>,
     expect_run_seq: Option<i32>,
+    pr_body: Option<String>,
 ) -> Result<String, DbError> {
     engine()?
         .deliver_pr_seen(
             id,
             expect_run_seq,
-            pr_title,
+            crate::work_task::engine::PrText {
+                title: pr_title,
+                body: pr_body,
+            },
             draft,
             delete_worktree,
             mark_done.unwrap_or(true),
@@ -1283,6 +1292,7 @@ pub async fn work_task_deliver_pr(
     closes: Option<Vec<i64>>,
     commit_message: Option<String>,
     expect_run_seq: Option<i32>,
+    pr_body: Option<String>,
 ) -> Result<String, DbError> {
     work_task_deliver_pr_core(
         id,
@@ -1293,6 +1303,7 @@ pub async fn work_task_deliver_pr(
         closes,
         commit_message,
         expect_run_seq,
+        pr_body,
     )
     .await
 }

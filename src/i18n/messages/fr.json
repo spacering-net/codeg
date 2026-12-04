@@ -2127,6 +2127,59 @@
       "loadFailed": "Impossible de charger les paramètres"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Générer le titre et la description de la pull request",
+    "generateMr": "Générer le titre et la description de la merge request",
+    "stop": "Arrêter la génération ({seconds} s)",
+    "unavailable": "Indisponible pour le moment",
+    "settings": "Paramètres de génération du titre et de la description",
+    "replaceConfirm": "Remplacer ce que vous avez écrit par un titre et une description générés ?",
+    "replace": "Remplacer",
+    "generatedBy": "Rédigé par {agent}",
+    "notes": {
+      "commentsUnavailable": "les commentaires des issues n'ont pas pu être lus",
+      "diffTrimmed": "le diff a été raccourci",
+      "contextTrimmed": "certains commentaires ou tours ont été omis"
+    },
+    "toasts": {
+      "failed": "Impossible de générer le titre et la description",
+      "openSettings": "Paramètres"
+    },
+    "errors": {
+      "noChanges": "Aucune modification à décrire.",
+      "noAgent": "Aucun agent pour la rédiger. Choisissez-en un dans les paramètres de génération.",
+      "emptyAnswer": "La réponse de l'agent ne contenait pas de titre.",
+      "cancelled": "La génération a été arrêtée.",
+      "notInReview": "La tâche n'est plus en revue.",
+      "ranAgain": "La tâche s'est relancée depuis l'ouverture de cette boîte de dialogue. Fermez-la puis rouvrez-la.",
+      "worktreeGone": "Le worktree de la tâche n'existe plus, il n'y a donc aucune modification à lire."
+    },
+    "dialog": {
+      "title": "Génération du texte de pull request",
+      "description": "Le bouton de génération de la boîte de livraison d'une tâche fait rédiger par un agent le titre et la description de la pull request à partir de la tâche, des issues d'origine, du déroulé de ses tours et de ses modifications. Il s'exécute dans une session à part qui n'apparaît jamais dans votre liste de sessions ; vous relisez le résultat avant toute publication.",
+      "scope": "Portée",
+      "scopeGlobal": "Tous les dossiers (valeurs globales)",
+      "scopeGlobalHint": "Les dossiers sans paramètres propres utilisent ces valeurs globales.",
+      "source": "Configuration",
+      "sourceGlobal": "Valeurs globales",
+      "sourceCustom": "Personnalisée",
+      "sourceGlobalFollow": "Suit les paramètres globaux : leurs changements s'appliquent ici automatiquement.",
+      "sourceCustomHint": "Enregistre les paramètres propres à ce dossier ; il ne suit plus les valeurs globales.",
+      "pinAgent": "Utiliser un agent précis",
+      "pinAgentHint": "Cet agent rédige tous les titres et descriptions, avec les options ci-dessous.",
+      "followSessionHint": "Désactivé : l'agent qui a exécuté la tâche les rédige avec les mêmes options, sinon l'agent par défaut du dossier.",
+      "includeIssueComments": "Lire les commentaires des issues",
+      "includeIssueCommentsHint": "Pour une tâche créée à partir d'issues, lit aussi leurs derniers commentaires sur la forge, avec le compte de la tâche.",
+      "autoGenerate": "Générer à l'ouverture",
+      "autoGenerateHint": "Rédige le titre et la description dès qu'une boîte de livraison qui ouvre une pull request s'affiche avec une description vide.",
+      "instructions": "Instructions",
+      "instructionsHint": "Ajoutées à chaque demande, et prioritaires sur les règles intégrées (comme suivre le modèle du dépôt).",
+      "instructionsPlaceholder": "p. ex. Écrire en français. Mettre le numéro de ticket dans le titre. Lister les étapes de migration.",
+      "save": "Enregistrer",
+      "cancel": "Annuler",
+      "loadFailed": "Impossible de charger les paramètres"
+    }
+  },
   "MergePage": {
     "title": "Résoudre les conflits",
     "invalidFolderId": "ID de dossier invalide",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "L'origin de ce projet n'est pas sur GitHub, GitLab ou Gitea : il n'y a nulle part où ouvrir une pull request.",
     "deliverPrTitleLabel": "Titre de la pull request",
     "deliverPrTitleLabelMr": "Titre de la merge request",
+    "deliverPrBodyLabel": "Description de la pull request",
+    "deliverPrBodyLabelMr": "Description de la merge request",
+    "deliverPrBodyPlaceholder": "Ce qui a changé, pourquoi, et comment c'est vérifié. Laissez vide pour n'utiliser que les références ajoutées par codeg.",
+    "deliverPrBodyPreview": "Aperçu de la description complète",
+    "deliverPrBodyPreviewMr": "Aperçu de la description complète",
     "deliverPrDraft": "Ouvrir en brouillon",
     "deliverPrMarkDone": "Marquer la tâche comme terminée après la livraison",
     "deliverPrKeepOpenHint": "La tâche reste à valider. Après un nouveau tour, livrer à nouveau pousse vers la même pull request.",

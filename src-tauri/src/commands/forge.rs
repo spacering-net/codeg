@@ -976,7 +976,7 @@ pub async fn forge_list_comments_core(
 }
 
 /// One page of an item's discussion, from whichever forge `auth` talks to.
-async fn comments_on(
+pub(crate) async fn comments_on(
     auth: &forge::ResolvedAuth,
     owner_repo: &str,
     kind: forge::ForgeItemKind,

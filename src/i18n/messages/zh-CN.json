@@ -2127,6 +2127,59 @@
       "loadFailed": "未能读取设置"
     }
   },
+  "PrTextGeneration": {
+    "generate": "生成拉取请求标题和描述",
+    "generateMr": "生成合并请求标题和描述",
+    "stop": "停止生成（{seconds} 秒）",
+    "unavailable": "暂不可用",
+    "settings": "标题和描述生成设置",
+    "replaceConfirm": "用生成的标题和描述替换你写的内容？",
+    "replace": "替换",
+    "generatedBy": "由 {agent} 撰写",
+    "notes": {
+      "commentsUnavailable": "未能读取 issue 评论",
+      "diffTrimmed": "diff 过长，已截短",
+      "contextTrimmed": "部分评论或轮次因篇幅省略"
+    },
+    "toasts": {
+      "failed": "无法生成标题和描述",
+      "openSettings": "设置"
+    },
+    "errors": {
+      "noChanges": "没有可描述的改动。",
+      "noAgent": "没有可用的智能体，请在生成设置中选择一个。",
+      "emptyAnswer": "智能体的回答里没有标题。",
+      "cancelled": "已停止生成。",
+      "notInReview": "任务已不在待验收状态。",
+      "ranAgain": "打开此对话框后任务又运行了一轮，请关闭后重新打开。",
+      "worktreeGone": "任务的工作树已不存在，无法读取改动。"
+    },
+    "dialog": {
+      "title": "拉取请求文本生成",
+      "description": "任务交付对话框中的生成按钮会让智能体根据任务、来源 issue、各轮往返和代码改动撰写拉取请求的标题和描述。它在独立会话中运行，不会出现在会话列表里；发布前你会先审阅结果。",
+      "scope": "范围",
+      "scopeGlobal": "所有文件夹（全局默认）",
+      "scopeGlobalHint": "没有单独设置的文件夹使用这些全局默认值。",
+      "source": "配置",
+      "sourceGlobal": "全局默认",
+      "sourceCustom": "自定义",
+      "sourceGlobalFollow": "跟随全局设置，全局的修改会自动生效。",
+      "sourceCustomHint": "保存此文件夹自己的设置，不再跟随全局默认。",
+      "pinAgent": "使用指定智能体",
+      "pinAgentHint": "由该智能体按下面的选项撰写所有标题和描述。",
+      "followSessionHint": "关闭时：由执行该任务的智能体以相同选项撰写，否则用文件夹的默认智能体。",
+      "includeIssueComments": "读取 issue 评论",
+      "includeIssueCommentsHint": "对来自 issue 的任务，同时用任务的账号从 forge 读取最新评论。",
+      "autoGenerate": "打开对话框时自动生成",
+      "autoGenerateHint": "会新开拉取请求的交付对话框打开且描述为空时，立即撰写标题和描述。",
+      "instructions": "写作要求",
+      "instructionsHint": "附加到每次请求中，优先于内置规则（例如遵循仓库模板）。",
+      "instructionsPlaceholder": "例如：用中文撰写。标题带上工单号。列出迁移步骤。",
+      "save": "保存",
+      "cancel": "取消",
+      "loadFailed": "无法加载设置"
+    }
+  },
   "MergePage": {
     "title": "解决冲突",
     "invalidFolderId": "无效的 folderId",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "该项目的 origin 不在 GitHub、GitLab 或 Gitea 上，无法创建 PR。",
     "deliverPrTitleLabel": "PR 标题",
     "deliverPrTitleLabelMr": "合并请求标题",
+    "deliverPrBodyLabel": "拉取请求描述",
+    "deliverPrBodyLabelMr": "合并请求描述",
+    "deliverPrBodyPlaceholder": "改了什么、为什么改、怎么验证的。留空则只保留 codeg 自动添加的关联信息。",
+    "deliverPrBodyPreview": "预览完整描述",
+    "deliverPrBodyPreviewMr": "预览完整描述",
     "deliverPrDraft": "创建为草稿",
     "deliverPrMarkDone": "交付后将任务标记为已完成",
     "deliverPrKeepOpenHint": "任务会留在待验收。继续处理后再次交付，会推送到同一个 PR。",

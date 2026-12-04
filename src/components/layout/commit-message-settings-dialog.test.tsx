@@ -18,6 +18,9 @@ const api = vi.hoisted(() => ({
   getCommitMessageSettings: vi.fn(),
   setCommitMessageSettings: vi.fn(),
   deleteCommitMessageSettings: vi.fn(),
+  getPrTextSettings: vi.fn(),
+  setPrTextSettings: vi.fn(),
+  deletePrTextSettings: vi.fn(),
   listOpenFolderDetails: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
@@ -40,7 +43,10 @@ vi.setConfig({ testTimeout: 20_000 })
 
 import enMessages from "@/i18n/messages/en.json"
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
-import { CommitMessageSettingsDialog } from "./commit-message-settings-dialog"
+import {
+  CommitMessageSettingsDialog,
+  PrTextSettingsDialog,
+} from "./commit-message-settings-dialog"
 
 const value = (v: string, name: string): SessionConfigSelectOptionInfo => ({
   value: v,
@@ -302,5 +308,60 @@ describe("CommitMessageSettingsDialog", () => {
       FOLDER.id,
       ON_MODEL_B
     )
+  })
+})
+
+describe("PrTextSettingsDialog", () => {
+  beforeEach(() => {
+    __resetAgentOptionsCacheForTests()
+    for (const fn of Object.values(api)) fn.mockReset()
+    api.listOpenFolderDetails.mockResolvedValue([FOLDER])
+    api.getPrTextSettings.mockResolvedValue({
+      agent: null,
+      instructions: "",
+      include_issue_comments: true,
+      auto_generate: false,
+    })
+    api.setPrTextSettings.mockImplementation(
+      (_folderId: number | null, settings: unknown) => Promise.resolve(settings)
+    )
+    agents.list = [agent("open_code")]
+  })
+
+  it("saves its own switches and never touches the commit message settings", async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PrTextSettingsDialog
+          open
+          onOpenChange={onOpenChange}
+          folderId={null}
+        />
+      </NextIntlClientProvider>
+    )
+    const comments = await screen.findByRole("switch", {
+      name: "Read the issues' comments",
+    })
+    await waitFor(() => expect(comments).toBeChecked())
+    expect(
+      screen.queryByRole("switch", { name: "Commit automatically" })
+    ).toBeNull()
+
+    await user.click(comments)
+    await user.click(
+      screen.getByRole("switch", { name: "Generate when the dialog opens" })
+    )
+    await user.type(screen.getByLabelText("Instructions"), "Write in Chinese.")
+    await user.click(saveButton())
+
+    expect(api.setPrTextSettings).toHaveBeenCalledWith(null, {
+      agent: null,
+      instructions: "Write in Chinese.",
+      include_issue_comments: false,
+      auto_generate: true,
+    })
+    expect(api.getCommitMessageSettings).not.toHaveBeenCalled()
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

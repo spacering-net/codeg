@@ -2127,6 +2127,59 @@
       "loadFailed": "No se pudieron cargar los ajustes"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Generar el título y la descripción de la pull request",
+    "generateMr": "Generar el título y la descripción de la merge request",
+    "stop": "Detener la generación ({seconds} s)",
+    "unavailable": "No disponible ahora",
+    "settings": "Ajustes de generación de título y descripción",
+    "replaceConfirm": "¿Reemplazar lo que escribiste por un título y una descripción generados?",
+    "replace": "Reemplazar",
+    "generatedBy": "Escrito por {agent}",
+    "notes": {
+      "commentsUnavailable": "no se pudieron leer los comentarios de los issues",
+      "diffTrimmed": "el diff se acortó para que quepa",
+      "contextTrimmed": "se omitieron algunos comentarios o rondas para que quepa"
+    },
+    "toasts": {
+      "failed": "No se pudieron generar el título y la descripción",
+      "openSettings": "Ajustes"
+    },
+    "errors": {
+      "noChanges": "No hay cambios que describir.",
+      "noAgent": "No hay ningún agente que lo escriba. Elige uno en los ajustes de generación.",
+      "emptyAnswer": "La respuesta del agente no tenía título.",
+      "cancelled": "Se detuvo la generación.",
+      "notInReview": "La tarea ya no está en revisión.",
+      "ranAgain": "La tarea se volvió a ejecutar después de abrir este diálogo. Ciérralo y vuelve a abrirlo.",
+      "worktreeGone": "El worktree de la tarea ya no existe, así que no hay cambios que leer."
+    },
+    "dialog": {
+      "title": "Generación del texto de la pull request",
+      "description": "El botón de generar del diálogo de entrega de una tarea hace que un agente escriba el título y la descripción de la pull request a partir de la tarea, los issues de origen, cómo fueron sus rondas y sus cambios. Se ejecuta en una sesión aparte que nunca aparece en tu lista de sesiones; revisas el resultado antes de publicar nada.",
+      "scope": "Ámbito",
+      "scopeGlobal": "Todas las carpetas (valores globales)",
+      "scopeGlobalHint": "Las carpetas sin ajustes propios usan estos valores globales.",
+      "source": "Configuración",
+      "sourceGlobal": "Valores globales",
+      "sourceCustom": "Personalizada",
+      "sourceGlobalFollow": "Sigue los ajustes globales: los cambios allí se aplican aquí automáticamente.",
+      "sourceCustomHint": "Guarda los ajustes propios de esta carpeta; deja de seguir los globales.",
+      "pinAgent": "Usar un agente concreto",
+      "pinAgentHint": "Este agente escribe todos los títulos y descripciones, con las opciones de abajo.",
+      "followSessionHint": "Desactivado: lo escribe el agente con el que se ejecutó la tarea, con las mismas opciones; si no, el agente predeterminado de la carpeta.",
+      "includeIssueComments": "Leer los comentarios de los issues",
+      "includeIssueCommentsHint": "En una tarea creada a partir de issues, lee también sus últimos comentarios en la forja, con la cuenta de la tarea.",
+      "autoGenerate": "Generar al abrir el diálogo",
+      "autoGenerateHint": "Escribe el título y la descripción en cuanto aparece un diálogo de entrega que abre una pull request con la descripción vacía.",
+      "instructions": "Instrucciones",
+      "instructionsHint": "Se añaden a cada solicitud y prevalecen sobre las reglas integradas (como seguir la plantilla del repositorio).",
+      "instructionsPlaceholder": "p. ej. Escribe en español. Pon el número de ticket en el título. Enumera los pasos de migración.",
+      "save": "Guardar",
+      "cancel": "Cancelar",
+      "loadFailed": "No se pudieron cargar los ajustes"
+    }
+  },
   "MergePage": {
     "title": "Resolver conflictos",
     "invalidFolderId": "ID de carpeta no válido",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "El origin de este proyecto no está en GitHub, GitLab ni Gitea, así que no hay dónde abrir un pull request.",
     "deliverPrTitleLabel": "Título del pull request",
     "deliverPrTitleLabelMr": "Título del merge request",
+    "deliverPrBodyLabel": "Descripción de la pull request",
+    "deliverPrBodyLabelMr": "Descripción de la merge request",
+    "deliverPrBodyPlaceholder": "Qué cambió, por qué y cómo se verificó. Déjala vacía para usar solo las referencias que añade codeg.",
+    "deliverPrBodyPreview": "Vista previa de la descripción completa",
+    "deliverPrBodyPreviewMr": "Vista previa de la descripción completa",
     "deliverPrDraft": "Abrir como borrador",
     "deliverPrMarkDone": "Marcar la tarea como completada tras entregar",
     "deliverPrKeepOpenHint": "La tarea sigue por revisar. Tras otra ronda, volver a entregar envía al mismo pull request.",

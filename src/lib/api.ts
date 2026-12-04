@@ -207,6 +207,8 @@ import type {
   GitCommitResult,
   CommitMessageSettings,
   GeneratedCommitMessage,
+  GeneratedPrText,
+  PrTextSettings,
   GitRemote,
   GitStashEntry,
   PreflightResult,
@@ -5311,7 +5313,11 @@ export async function workTaskDeliverPr(
   commitMessage?: string,
   /** The run the asking dialog showed: a task run again since is refused.
    *  Omitted: the run in review now. */
-  expectRunSeq?: number
+  expectRunSeq?: number,
+  /** The description of a pull request this delivery opens, as the user
+   *  approved it; codeg's closing references and provenance follow it.
+   *  Omitted (or blank): only those, as every delivery always had. */
+  prBody?: string
 ): Promise<string> {
   return getTransport().call("work_task_deliver_pr", {
     id,
@@ -5322,7 +5328,75 @@ export async function workTaskDeliverPr(
     ...(closes === undefined ? {} : { closes }),
     ...(commitMessage === undefined ? {} : { commitMessage }),
     ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
+    ...(prBody === undefined ? {} : { prBody }),
   })
+}
+
+/**
+ * Have an agent write the title and description of the pull request a task's
+ * delivery opens, from the task, the issues it came from, its rounds and its
+ * diff. Runs as long as the agent takes, like `gitGenerateCommitMessage`;
+ * stop it with `workTaskGeneratePrTextCancel(requestId)`. Nothing is stored:
+ * the answer is the dialog's to show and the user's to deliver.
+ */
+export async function workTaskGeneratePrText(params: {
+  requestId: string
+  taskId: number
+  expectRunSeq: number | null
+  /** The issues ticked in the dialog, while the task's closing list is not
+   *  fixed yet. */
+  closes: number[] | null
+  /** The delivery will commit the worktree's leftovers too. */
+  includeUncommitted: boolean
+  draft: boolean
+  titleHint: string | null
+  bodyHint: string | null
+}): Promise<GeneratedPrText> {
+  return getTransport().call(
+    "work_task_generate_pr_text",
+    {
+      requestId: params.requestId,
+      taskId: params.taskId,
+      expectRunSeq: params.expectRunSeq,
+      closes: params.closes,
+      includeUncommitted: params.includeUncommitted,
+      draft: params.draft,
+      titleHint: params.titleHint,
+      bodyHint: params.bodyHint,
+    },
+    { timeoutMs: 30 * 60_000 }
+  )
+}
+
+/** Stop the generation started under `requestId` (a no-op once it ended). */
+export async function workTaskGeneratePrTextCancel(
+  requestId: string
+): Promise<void> {
+  return getTransport().call("work_task_generate_pr_text_cancel", {
+    requestId,
+  })
+}
+
+/** A project folder's own pull request text settings — `null` while it
+ *  follows the global ones — or with `folderId` null the global settings. */
+export async function getPrTextSettings(
+  folderId: number | null
+): Promise<PrTextSettings | null> {
+  return getTransport().call("get_pr_text_settings", { folderId })
+}
+
+/** Save a project folder's own settings, or with `folderId` null the global
+ *  ones. */
+export async function setPrTextSettings(
+  folderId: number | null,
+  settings: PrTextSettings
+): Promise<PrTextSettings> {
+  return getTransport().call("set_pr_text_settings", { folderId, settings })
+}
+
+/** Drop a project folder's own settings: it follows the global ones again. */
+export async function deletePrTextSettings(folderId: number): Promise<void> {
+  return getTransport().call("delete_pr_text_settings", { folderId })
 }
 
 /** Stop waiting for the background work a running task's agent left going

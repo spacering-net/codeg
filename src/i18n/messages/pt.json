@@ -2127,6 +2127,59 @@
       "loadFailed": "Não foi possível carregar as configurações"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Gerar o título e a descrição da pull request",
+    "generateMr": "Gerar o título e a descrição da merge request",
+    "stop": "Parar a geração ({seconds} s)",
+    "unavailable": "Indisponível no momento",
+    "settings": "Configurações de geração de título e descrição",
+    "replaceConfirm": "Substituir o que você escreveu por um título e uma descrição gerados?",
+    "replace": "Substituir",
+    "generatedBy": "Escrito por {agent}",
+    "notes": {
+      "commentsUnavailable": "não foi possível ler os comentários das issues",
+      "diffTrimmed": "o diff foi encurtado para caber",
+      "contextTrimmed": "alguns comentários ou rodadas foram omitidos para caber"
+    },
+    "toasts": {
+      "failed": "Não foi possível gerar o título e a descrição",
+      "openSettings": "Configurações"
+    },
+    "errors": {
+      "noChanges": "Não há alterações para descrever.",
+      "noAgent": "Nenhum agente para escrevê-la. Escolha um nas configurações de geração.",
+      "emptyAnswer": "A resposta do agente não tinha título.",
+      "cancelled": "A geração foi interrompida.",
+      "notInReview": "A tarefa não está mais em revisão.",
+      "ranAgain": "A tarefa foi executada novamente depois que esta caixa de diálogo abriu. Feche-a e abra de novo.",
+      "worktreeGone": "O worktree da tarefa não existe mais, então não há alterações para ler."
+    },
+    "dialog": {
+      "title": "Geração do texto da pull request",
+      "description": "O botão de gerar na caixa de entrega de uma tarefa faz um agente escrever o título e a descrição da pull request a partir da tarefa, das issues de origem, de como foram suas rodadas e de suas alterações. Ele roda numa sessão separada que nunca aparece na sua lista de sessões; você revisa o resultado antes de qualquer publicação.",
+      "scope": "Escopo",
+      "scopeGlobal": "Todas as pastas (padrões globais)",
+      "scopeGlobalHint": "Pastas sem configurações próprias usam estes padrões globais.",
+      "source": "Configuração",
+      "sourceGlobal": "Padrões globais",
+      "sourceCustom": "Personalizada",
+      "sourceGlobalFollow": "Segue as configurações globais — mudanças lá valem aqui automaticamente.",
+      "sourceCustomHint": "Salva as configurações próprias desta pasta; ela deixa de seguir os padrões globais.",
+      "pinAgent": "Usar um agente específico",
+      "pinAgentHint": "Este agente escreve todos os títulos e descrições, com as opções abaixo.",
+      "followSessionHint": "Desligado: escreve o agente com que a tarefa rodou, com as mesmas opções; senão, o agente padrão da pasta.",
+      "includeIssueComments": "Ler os comentários das issues",
+      "includeIssueCommentsHint": "Numa tarefa criada a partir de issues, lê também os comentários mais recentes na forja, com a conta da tarefa.",
+      "autoGenerate": "Gerar ao abrir a caixa de diálogo",
+      "autoGenerateHint": "Escreve o título e a descrição assim que uma caixa de entrega que abre uma pull request aparece com a descrição vazia.",
+      "instructions": "Instruções",
+      "instructionsHint": "Adicionadas a cada solicitação e seguidas acima das regras internas (como seguir o modelo do repositório).",
+      "instructionsPlaceholder": "ex.: Escreva em português. Coloque o número do ticket no título. Liste os passos de migração.",
+      "save": "Salvar",
+      "cancel": "Cancelar",
+      "loadFailed": "Não foi possível carregar as configurações"
+    }
+  },
   "MergePage": {
     "title": "Resolver conflitos",
     "invalidFolderId": "ID de pasta inválido",
@@ -6699,6 +6752,11 @@
     "deliverPrRemoteUnsupported": "O origin deste projeto não está no GitHub, GitLab ou Gitea, então não há onde abrir um pull request.",
     "deliverPrTitleLabel": "Título do pull request",
     "deliverPrTitleLabelMr": "Título do merge request",
+    "deliverPrBodyLabel": "Descrição da pull request",
+    "deliverPrBodyLabelMr": "Descrição da merge request",
+    "deliverPrBodyPlaceholder": "O que mudou, por quê e como foi verificado. Deixe vazio para usar apenas as referências que o codeg adiciona.",
+    "deliverPrBodyPreview": "Pré-visualizar a descrição completa",
+    "deliverPrBodyPreviewMr": "Pré-visualizar a descrição completa",
     "deliverPrDraft": "Abrir como rascunho",
     "deliverPrMarkDone": "Marcar a tarefa como concluída após entregar",
     "deliverPrKeepOpenHint": "A tarefa continua para revisar. Depois de outra rodada, entregar de novo envia para o mesmo pull request.",

@@ -16,6 +16,9 @@ const remoteMock = vi.fn()
 
 const setWritebackMock = vi.fn().mockResolvedValue(undefined)
 const uncommittedMock = vi.fn()
+const prSettingsMock = vi.fn()
+const generateMock = vi.fn()
+const generateCancelMock = vi.fn().mockResolvedValue(undefined)
 
 vi.mock("@/lib/api", () => ({
   workTaskGet: vi.fn().mockRejectedValue(new Error("not in this test")),
@@ -24,6 +27,10 @@ vi.mock("@/lib/api", () => ({
   folderForgeRemote: (...args: unknown[]) => remoteMock(...args),
   workTaskSetWriteback: (...args: unknown[]) => setWritebackMock(...args),
   workTaskUncommittedFiles: (...args: unknown[]) => uncommittedMock(...args),
+  getPrTextSettings: (...args: unknown[]) => prSettingsMock(...args),
+  workTaskGeneratePrText: (...args: unknown[]) => generateMock(...args),
+  workTaskGeneratePrTextCancel: (...args: unknown[]) =>
+    generateCancelMock(...args),
 }))
 
 vi.mock("sonner", () => ({
@@ -34,7 +41,10 @@ import {
   rememberForgeRemote,
   resetForgeProviderCacheForTests,
 } from "@/lib/forge-provider-cache"
-import { TaskDeliverPrDialog } from "./task-deliver-pr-dialog"
+import {
+  resetPrTextKeptForTests,
+  TaskDeliverPrDialog,
+} from "./task-deliver-pr-dialog"
 
 function meta(overrides?: Partial<ForgeSourceMeta>): ForgeSourceMeta {
   return {
@@ -136,7 +146,157 @@ beforeEach(() => {
   remoteMock.mockReset()
   uncommittedMock.mockReset()
   uncommittedMock.mockResolvedValue([])
+  prSettingsMock.mockReset()
+  prSettingsMock.mockResolvedValue(null)
+  generateMock.mockReset()
+  generateCancelMock.mockClear()
+  resetPrTextKeptForTests()
   resetForgeProviderCacheForTests()
+})
+
+describe("TaskDeliverPrDialog — the pull request's description", () => {
+  it("sends the description with a delivery that opens a pull request", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(remote())
+    renderDialog(localTask())
+
+    const body = await screen.findByRole("textbox", {
+      name: "Pull request description",
+    })
+    await userEvent.type(body, "Adds a cache.")
+    // The preview shows what codeg adds after it.
+    expect(
+      screen.getByText(/Adds a cache\.\s+---\s+Prepared by \[codeg\]/)
+    ).toBeInTheDocument()
+    const cleanup = await screen.findByRole("checkbox", {
+      name: /Delete the worktree after delivering/,
+    })
+    await waitFor(() => expect(cleanup).toBeChecked())
+    await userEvent.click(screen.getByRole("button", { name: "Push and open" }))
+    await waitFor(() =>
+      expect(deliverMock).toHaveBeenCalledWith(
+        7,
+        "Fix login",
+        false,
+        true,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        "Adds a cache."
+      )
+    )
+  })
+
+  it("fills the title and description with what the agent wrote", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(remote())
+    uncommittedMock.mockResolvedValue([{ file: "a.ts", status: "M" }])
+    generateMock.mockResolvedValue({
+      title: "feat: cache the index",
+      body: "## Summary\n\nCaches it.",
+      agent_type: "codex",
+      notes: ["diffTrimmed"],
+    })
+    renderDialog(localTask())
+
+    await screen.findByText(/1 file is still uncommitted/)
+    await screen.findByText(
+      "Pushes this task's branch to acme/site and opens a pull request against main."
+    )
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Generate the pull request title and description",
+      })
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole("textbox", { name: "Pull request title" })
+      ).toHaveValue("feat: cache the index")
+    )
+    expect(
+      screen.getByRole("textbox", { name: "Pull request description" })
+    ).toHaveValue("## Summary\n\nCaches it.")
+    expect(generateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 7,
+        expectRunSeq: 1,
+        closes: null,
+        includeUncommitted: true,
+        draft: false,
+        titleHint: "Fix login",
+        bodyHint: null,
+      })
+    )
+    expect(
+      screen.getByText(/the diff was shortened to fit/)
+    ).toBeInTheDocument()
+  })
+
+  it("asks before a generation replaces what the user wrote", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(remote())
+    generateMock.mockResolvedValue({
+      title: "Generated",
+      body: "Generated body",
+      agent_type: "codex",
+      notes: [],
+    })
+    renderDialog(localTask())
+
+    const body = await screen.findByRole("textbox", {
+      name: "Pull request description",
+    })
+    await userEvent.type(body, "Mine")
+    await screen.findByText(
+      "Pushes this task's branch to acme/site and opens a pull request against main."
+    )
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Generate the pull request title and description",
+      })
+    )
+    expect(generateMock).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }))
+    await waitFor(() => expect(body).toHaveValue("Generated body"))
+  })
+
+  it("writes one as it opens when the settings say so", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(remote())
+    prSettingsMock.mockImplementation((folderId: number | null) =>
+      Promise.resolve(
+        folderId === null
+          ? {
+              agent: null,
+              instructions: "",
+              include_issue_comments: true,
+              auto_generate: true,
+            }
+          : null
+      )
+    )
+    generateMock.mockResolvedValue({
+      title: "Auto",
+      body: "Auto body",
+      agent_type: "codex",
+      notes: [],
+    })
+    renderDialog(localTask())
+
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(
+      await screen.findByRole("textbox", { name: "Pull request description" })
+    ).toHaveValue("Auto body")
+  })
+
+  it("offers no description for a push into an existing pull request", async () => {
+    settingsMock.mockResolvedValue(settings())
+    renderDialog()
+    await screen.findByRole("button", { name: "Push" })
+    expect(screen.queryByRole("textbox", { name: /description/ })).toBeNull()
+    expect(prSettingsMock).not.toHaveBeenCalled()
+  })
 })
 
 describe("TaskDeliverPrDialog", () => {

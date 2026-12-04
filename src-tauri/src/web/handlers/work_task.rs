@@ -194,6 +194,10 @@ pub struct DeliverPrParams {
     /// The run the dialog asking showed; absent: the one in review now.
     #[serde(default)]
     pub expect_run_seq: Option<i32>,
+    /// The description the user approved for a pull request this delivery
+    /// opens. Absent (or blank) = the fixed body codeg always wrote.
+    #[serde(default)]
+    pub pr_body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -472,6 +476,7 @@ pub async fn work_task_deliver_pr(
         params.closes,
         params.commit_message,
         params.expect_run_seq,
+        params.pr_body,
     )
     .await
     .map_err(AppCommandError::from)?;
