@@ -48,6 +48,7 @@ import { ThreadCommentSection, useThreadComment } from "./task-thread-comment"
 import {
   DeliverRemoteBlocked,
   sameRemoteProblem,
+  useRemoteProblemDescription,
   type DeliverRemoteProblem,
 } from "./task-deliver-pr-remote-blocked"
 
@@ -133,6 +134,7 @@ export function TaskDeliverPrDialog({
   expectRunSeq,
 }: TaskDeliverPrDialogProps) {
   const t = useTranslations("Tasks")
+  const problemDescription = useRemoteProblemDescription()
   const tp = useTranslations("PrTextGeneration")
   const [title, setTitle] = useState("")
   const [body, setBody] = useState("")
@@ -220,11 +222,7 @@ export function TaskDeliverPrDialog({
         ? null
         : fresh.remote == null
           ? { kind: "missing" }
-          : {
-              kind: "unsupported",
-              host: fresh.remote.server_host,
-              remoteUrl: fresh.remote.remote_url,
-            }
+          : { kind: "unsupported", host: fresh.remote.server_host }
   const remoteStuck = settledProblem != null
   // The problem on screen stays while "check again" reads, so the panel does
   // not blink back to the loading state; it goes with the dialog, the task,
@@ -529,8 +527,8 @@ export function TaskDeliverPrDialog({
           ? mr
             ? t("deliverPrDescriptionMr", { repo, base })
             : t("deliverPrDescription", { repo, base })
-          : remoteView === "blocked"
-            ? t("deliverPrRemoteBlockedDescription")
+          : remoteView === "blocked" && remoteProblem
+            ? problemDescription(remoteProblem)
             : remoteView === "loading"
               ? t("deliverPrRemoteLoading")
               : mr

@@ -1,15 +1,8 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import {
-  Check,
-  Copy,
-  ServerCog,
-  Settings2,
-  TriangleAlert,
-  Unlink,
-} from "lucide-react"
+import { Check, Copy, Settings2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { copyTextToClipboard } from "@/lib/utils"
 
@@ -17,7 +10,7 @@ import { copyTextToClipboard } from "@/lib/utils"
  *  delivery dialog shows instead of its form until a check passes. */
 export type DeliverRemoteProblem =
   | { kind: "missing" }
-  | { kind: "unsupported"; host: string; remoteUrl: string }
+  | { kind: "unsupported"; host: string }
   | { kind: "failed" }
 
 export function sameRemoteProblem(
@@ -27,22 +20,29 @@ export function sameRemoteProblem(
   if (a == null || b == null) return a === b
   if (a.kind !== b.kind) return false
   if (a.kind === "unsupported" && b.kind === "unsupported") {
-    return a.host === b.host && a.remoteUrl === b.remoteUrl
+    return a.host === b.host
   }
   return true
 }
 
-const ICONS = {
-  missing: Unlink,
-  unsupported: ServerCog,
-  failed: TriangleAlert,
-} as const
+/** The dialog's subtitle for a problem: what is wrong, in one sentence. */
+export function useRemoteProblemDescription(): (
+  problem: DeliverRemoteProblem
+) => string {
+  const t = useTranslations("Tasks")
+  return (problem) =>
+    problem.kind === "missing"
+      ? t("deliverPrRemoteMissingDescription")
+      : problem.kind === "unsupported"
+        ? t("deliverPrRemoteUnsupportedDescription", { host: problem.host })
+        : t("deliverPrRemoteFailedDescription")
+}
 
 /**
- * The remote check that did not pass: what is wrong, and the way out — the
- * commands that give a project its `origin`, or the settings where a
- * self-hosted host becomes one codeg recognises. Checking again is the
- * dialog's own footer action.
+ * The way out of a remote check that did not pass, as numbered steps under
+ * the subtitle that names the problem: what to do where, then come back and
+ * check again (the dialog's footer action, also run on returning to the
+ * window).
  */
 export function DeliverRemoteBlocked({
   problem,
@@ -52,50 +52,25 @@ export function DeliverRemoteBlocked({
   onOpenSettings: () => void
 }) {
   const t = useTranslations("Tasks")
-  const Icon = ICONS[problem.kind]
-  const host = problem.kind === "unsupported" ? problem.host : ""
-  const title =
-    problem.kind === "missing"
-      ? t("deliverPrRemoteMissingTitle")
-      : problem.kind === "unsupported"
-        ? t("deliverPrRemoteUnsupportedTitle", { host })
-        : t("deliverPrRemoteFailedTitle")
-  const body =
-    problem.kind === "missing"
-      ? t("deliverPrRemoteMissingBody")
-      : problem.kind === "unsupported"
-        ? t("deliverPrRemoteUnsupportedBody", { host })
-        : t("deliverPrRemoteFailed")
   const url = `<${t("deliverPrRemoteUrlPlaceholder")}>`
 
-  return (
-    <div
-      className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-4"
-      data-testid="deliver-pr-remote-blocked"
-    >
-      <div className="flex gap-3">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-background ring-1 ring-border">
-          <Icon className="size-4 text-muted-foreground" aria-hidden />
-        </div>
-        <div className="flex min-w-0 flex-col gap-1 pt-1">
-          <p className="text-sm font-medium break-words">{title}</p>
-          <p className="text-sm text-muted-foreground">{body}</p>
-        </div>
-      </div>
-      {problem.kind === "missing" ? (
-        <div className="flex flex-col gap-1.5 sm:pl-11">
-          <CommandLine command={`git remote add origin ${url}`} />
-          <p className="pt-1 text-xs text-muted-foreground">
-            {t("deliverPrRemoteMissingSetUrl")}
-          </p>
-          <CommandLine command={`git remote set-url origin ${url}`} />
-        </div>
-      ) : null}
-      {problem.kind === "unsupported" ? (
-        <div className="flex flex-col items-start gap-2.5 sm:pl-11">
-          <code className="max-w-full rounded-md border bg-background px-2 py-1 font-mono text-xs break-all">
-            {problem.remoteUrl}
+  const first: ReactNode =
+    problem.kind === "missing" ? (
+      <Step n={1} text={t("deliverPrRemoteStepAddOrigin")}>
+        <CommandLine command={`git remote add origin ${url}`} />
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t("deliverPrRemoteSetUrlHint")}{" "}
+          <code className="rounded bg-muted px-1 py-0.5 font-mono break-all">
+            git remote set-url origin {url}
           </code>
+        </p>
+      </Step>
+    ) : problem.kind === "unsupported" ? (
+      <Step
+        n={1}
+        text={t("deliverPrRemoteStepAddAccount", { host: problem.host })}
+      >
+        <div>
           <Button
             type="button"
             variant="outline"
@@ -106,8 +81,41 @@ export function DeliverRemoteBlocked({
             {t("deliverPrRemoteOpenSettings")}
           </Button>
         </div>
-      ) : null}
-    </div>
+      </Step>
+    ) : (
+      <Step n={1} text={t("deliverPrRemoteStepCheckGit")} />
+    )
+
+  return (
+    <ol className="flex flex-col gap-4" data-testid="deliver-pr-remote-blocked">
+      {first}
+      <Step n={2} text={t("deliverPrRemoteStepRecheck")} />
+    </ol>
+  )
+}
+
+function Step({
+  n,
+  text,
+  children,
+}: {
+  n: number
+  text: string
+  children?: ReactNode
+}) {
+  return (
+    <li className="flex gap-3">
+      <span
+        className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground tabular-nums"
+        aria-hidden
+      >
+        {n}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <p className="text-sm leading-5">{text}</p>
+        {children}
+      </div>
+    </li>
   )
 }
 
@@ -123,7 +131,7 @@ function CommandLine({ command }: { command: string }) {
     timer.current = window.setTimeout(() => setCopied(false), 1500)
   }
   return (
-    <div className="flex items-center gap-1 rounded-md border bg-background py-0.5 pr-0.5 pl-2.5">
+    <div className="flex h-9 items-center gap-1 rounded-md border bg-muted/40 pr-1 pl-3">
       <code className="min-w-0 flex-1 truncate font-mono text-xs">
         {command}
       </code>
