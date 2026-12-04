@@ -77,7 +77,11 @@ import {
   useWatchableProjects,
 } from "./settings/use-projects"
 import { useSettingsPatch } from "./settings/use-settings"
-import { IgnoredFold, useCardIgnored } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import {
   CardMessage,
   num,
@@ -237,7 +241,12 @@ export function MeetNameCard({ item }: { item: NoticeItem }) {
         {ignored ? (
           <IgnoredFold contentClassName="min-w-0">{stepper}</IgnoredFold>
         ) : (
-          <SheetPart>{stepper}</SheetPart>
+          <SheetPart>
+            {stepper}
+            <div className="mt-2 flex empty:hidden">
+              <CardIgnoreButton rowId={row.id} />
+            </div>
+          </SheetPart>
         )}
       </MeetFrame>
     )

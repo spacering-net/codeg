@@ -1,8 +1,9 @@
 "use client"
 
-/** A card's buttons while the owner has it ignored as it stands — from its
- *  row in the activity, or its own [Ignore] — folded away under a line
- *  that says so and unfolds them: the card reads as its row does, in
+/** A card waiting on the owner, in the conversation: its own [Ignore] —
+ *  its row in the activity let go of, the same as from there — and, once
+ *  ignored as it stands (from either), its buttons folded away under a
+ *  line that says so and unfolds them: the card reads as its row does, in
  *  "Needs you" and in "Suggestions" alike. A card answered in place (a
  *  question, a choice) folds what it is answered with. */
 
@@ -23,7 +24,10 @@ import {
   usePersonalAgentActivity,
 } from "@/stores/personal-agent-activity-store"
 
+import { CardIgnoreButton } from "./aux-parts/activity/row-dismiss"
 import { SHEET_PART, SheetActions } from "./shared"
+
+export { CardIgnoreButton }
 
 /** Whether the card on timeline row `rowId` is ignored as it stands, as
  *  the page's last read of its activity says. */
@@ -95,8 +99,9 @@ export function IgnoredFold({
   )
 }
 
-/** A card's buttons (`SheetActions`) — folded under "Ignored" while it
- *  waits on the owner (`waiting`) and they ignored it as it stands. */
+/** A card's buttons (`SheetActions`) — while it waits on the owner
+ *  (`waiting`), its [Ignore] last; folded under "Ignored" once they ignored
+ *  it as it stands. */
 export function CardActions({
   rowId,
   waiting,
@@ -109,6 +114,19 @@ export function CardActions({
   children: React.ReactNode
 }) {
   const ignored = useCardIgnored(rowId)
-  if (waiting && ignored) return <IgnoredFold>{children}</IgnoredFold>
-  return <SheetActions className={className}>{children}</SheetActions>
+  // Ignored, and waiting on the owner again for something else (a pull
+  // request that can no longer be read): its [Ignore] with the rest.
+  if (waiting && ignored)
+    return (
+      <IgnoredFold>
+        {children}
+        <CardIgnoreButton rowId={rowId} />
+      </IgnoredFold>
+    )
+  return (
+    <SheetActions className={className}>
+      {children}
+      {waiting ? <CardIgnoreButton rowId={rowId} /> : null}
+    </SheetActions>
+  )
 }

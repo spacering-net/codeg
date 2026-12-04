@@ -46,7 +46,11 @@ import { cn } from "@/lib/utils"
 import { BotAvatar } from "./bot-avatar"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
-import { IgnoredFold, useCardIgnored } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import {
   canOpenWork,
   CardMessage,
@@ -498,9 +502,13 @@ export function PlanCard({ item }: { item: NoticeItem }) {
         {actions.length === 0 ? null : folded ? (
           <IgnoredFold open={unfoldedIgnored} onOpenChange={setUnfoldedIgnored}>
             {actions}
+            <CardIgnoreButton rowId={row.id} />
           </IgnoredFold>
         ) : (
-          <SheetActions>{actions}</SheetActions>
+          <SheetActions>
+            {actions}
+            {live ? <CardIgnoreButton rowId={row.id} /> : null}
+          </SheetActions>
         )}
         {failed ? (
           <SheetNote>

@@ -50,7 +50,11 @@ import { cn } from "@/lib/utils"
 import { CollapsedText, ElsewhereImages } from "./event-card"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
-import { IgnoredFold, useCardIgnored } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import {
   asMode,
   canOpenWork,
@@ -349,6 +353,14 @@ export function AskCard({ item }: { item: NoticeItem }) {
                       ? t("state.withdrawn")
                       : answered}
             </span>
+            {/* Not now: its row in the activity let go of, as there. */}
+            {answerable && !ignored ? (
+              <CardIgnoreButton
+                // A copy answers to the card it is a copy of.
+                rowId={mirror ? (mirror.row_id ?? null) : row.id}
+                className="-my-1.5"
+              />
+            ) : null}
           </p>
           {state === "forwarded" && why ? (
             <p className="text-xs text-muted-foreground">{why}</p>

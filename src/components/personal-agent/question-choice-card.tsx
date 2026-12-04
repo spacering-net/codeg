@@ -42,7 +42,11 @@ import {
   ChoiceKey,
   choiceRowClass,
 } from "./choice-card"
-import { IgnoredFold, useCardIgnored } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import { INSET_SURFACE, str, usePageScope } from "./shared"
 
 /** The brain's question rows this card draws: an `ask_user_question` with
@@ -206,7 +210,12 @@ export function QuestionChoiceCard({
             {stepper}
           </IgnoredFold>
         ) : (
-          stepper
+          <>
+            {stepper}
+            <div className="mt-2 flex empty:hidden">
+              <CardIgnoreButton rowId={row.id} />
+            </div>
+          </>
         )}
       </div>
     )

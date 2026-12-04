@@ -32,7 +32,11 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
-import { IgnoredFold, useCardIgnored } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import { CardMessage, SheetNote, SheetPart, str, usePageScope } from "./shared"
 
 type NoticeItem = Extract<MessageItem, { kind: "notice" }>
@@ -273,9 +277,14 @@ export function ChoiceCard({ item }: { item: NoticeItem }) {
   )
   const body = (
     <>
-      <p className="mb-3 text-sm leading-6 font-medium break-words">
-        {question}
-      </p>
+      <div className="mb-3 flex items-start gap-2">
+        <p className="min-w-0 flex-1 text-sm leading-6 font-medium break-words">
+          {question}
+        </p>
+        {answered || folded ? null : (
+          <CardIgnoreButton rowId={row.id} className="-my-1" />
+        )}
+      </div>
       {folded ? (
         <IgnoredFold band={false} contentClassName="min-w-0">
           {choices}

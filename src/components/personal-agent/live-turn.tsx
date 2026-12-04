@@ -12,7 +12,7 @@
  * events and pushes the step it is on (`replyView`).
  */
 
-import { useEffect } from "react"
+import { useEffect, useMemo } from "react"
 import { toast } from "sonner"
 
 import { AskQuestionCard } from "@/components/chat/ask-question-card"
@@ -29,7 +29,12 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import type { AgentType } from "@/lib/types"
 
-import { IgnoredFold, useIgnoredPrompts } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useIgnoredPrompts,
+} from "./ignored-actions"
+import { usePageScope } from "./shared"
 
 /** Attach the page to the personal agent's live connection while it exists. */
 export function usePersonalAgentAttachment(
@@ -66,8 +71,20 @@ export function BlockingPrompts({
 }) {
   const conn = useConnectionStateById(connectionId)
   const botId = useBotId()
+  const { rowsById } = usePageScope()
   // One the owner ignored as it stands, by its row: folded away.
   const ignored = useIgnoredPrompts()
+  // Each prompt's row on the timeline, by what it was asked under: what
+  // its [Ignore] lets go of.
+  const promptRows = useMemo(() => {
+    const out = new Map<string, number>()
+    for (const r of rowsById.values()) {
+      if ((r.kind === "permission" || r.kind === "question") && r.ref_id) {
+        out.set(r.ref_id, r.id)
+      }
+    }
+    return out
+  }, [rowsById])
   if (!conn) return null
   const fail = (error: unknown) => toast.error(toErrorMessage(error))
   const fold = (id: string, prompt: React.ReactNode) =>
@@ -76,7 +93,15 @@ export function BlockingPrompts({
         {prompt}
       </IgnoredFold>
     ) : (
-      prompt
+      <div className="flex min-w-0 flex-col gap-1">
+        {prompt}
+        <div className="flex empty:hidden">
+          <CardIgnoreButton
+            rowId={promptRows.get(id) ?? null}
+            askedUnder={id}
+          />
+        </div>
+      </div>
     )
   return (
     <>

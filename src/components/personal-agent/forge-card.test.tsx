@@ -198,6 +198,54 @@ describe("a forge card", () => {
 
   it("lets an approval be ignored, at the end of its buttons, once", async () => {
     const r = forge({ state: "open", why: "confirm" })
+    const read = (view: object) =>
+      usePersonalAgentActivity.setState({
+        reads: { "7": { bot: 7, at: 1, view: view as never } },
+      })
+    // Its row in "Needs you", as the activity read it.
+    const waiting = (ignored: number[]) => ({
+      capabilities: ["card_ignore"],
+      ignored_cards: ignored,
+      groups: {
+        needs: ignored.includes(r.id)
+          ? []
+          : [
+              {
+                key: "card:7:60",
+                thing: "card:7:60",
+                bot_id: 7,
+                today: { row_id: r.id, kind: "confirm" },
+                item: null,
+                routine: null,
+                card_row_id: null,
+                notice: {
+                  id: 21,
+                  kind: "confirm",
+                  phase: "approve",
+                  has_message: false,
+                  updated_at: "2026-11-12T07:00:00Z",
+                },
+                dismiss: "card:7:60@1",
+              },
+            ],
+        suggestions: [],
+        running: [],
+        watch: [],
+        next: [],
+        done: [],
+        waiting: 1,
+        pill: { count: 1, first: null },
+      },
+    })
+    // Its row read in doubt while the card still shows it waiting for
+    // approval: nothing to ignore here until it shows as it is.
+    const behind = waiting([])
+    behind.groups.needs[0].notice.phase = "unknown"
+    read(behind)
+    draw(r)
+    expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
+    cleanup()
+    read(waiting([]))
     draw(r)
     const ignore = screen.getByRole("button", { name: "Ignore" })
     // Apart from the call on it: the last of the card's buttons.
@@ -205,20 +253,20 @@ describe("a forge card", () => {
       ignore
     )
     fireEvent.click(ignore)
+    // As its row's own [Ignore]: the card as the activity read it.
     await waitFor(() =>
       expect(api.personalAgentNoticeIgnore).toHaveBeenCalledWith(21, {
         phase: "approve",
+        updatedAt: "2026-11-12T07:00:00Z",
+        rowMark: null,
+        hand: null,
       })
     )
     expect(api.personalAgentNoticeAct).not.toHaveBeenCalled()
     cleanup()
     // Ignored as it stands, as the activity says: still answerable,
     // nothing to ignore again.
-    const read = (view: object) =>
-      usePersonalAgentActivity.setState({
-        reads: { "7": { bot: 7, at: 1, view: view as never } },
-      })
-    read({ capabilities: ["card_ignore"], ignored_cards: [r.id] })
+    read(waiting([r.id]))
     draw(r)
     // Its buttons folded away, under a line saying so that unfolds them.
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
@@ -237,9 +285,9 @@ describe("a forge card", () => {
     // Back open and ignored again, the card never unmounted: folded anew.
     fireEvent.click(fold)
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument()
-    act(() => read({ capabilities: ["card_ignore"], ignored_cards: [] }))
+    act(() => read(waiting([])))
     expect(screen.getByRole("button", { name: "Ignore" })).toBeInTheDocument()
-    act(() => read({ capabilities: ["card_ignore"], ignored_cards: [r.id] }))
+    act(() => read(waiting([r.id])))
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
     expect(
       screen
@@ -256,7 +304,7 @@ describe("a forge card", () => {
     draw(forge({ state: "done" }))
     expect(screen.queryByRole("button", { name: "Ignored" })).toBeNull()
     cleanup()
-    // A codeg that cannot ignore a card: no button.
+    // Not in the activity (answered, or an older codeg's list): no button.
     read({ capabilities: [], ignored_cards: undefined })
     draw(r)
     expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()

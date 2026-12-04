@@ -24,7 +24,6 @@ import {
   CircleDashed,
   CircleHelp,
   CircleX,
-  EyeOff,
   GitCommitHorizontal,
   GitMerge,
   MessageSquareText,
@@ -36,11 +35,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useBotId } from "@/contexts/personal-agent-context"
-import {
-  personalAgentNoticeAct,
-  personalAgentNoticeIgnore,
-  type NoticeAction,
-} from "@/lib/api"
+import { personalAgentNoticeAct, type NoticeAction } from "@/lib/api"
 import { openUrl } from "@/lib/platform"
 import type {
   ForgeAction,
@@ -50,13 +45,13 @@ import type {
   ForgeRefusalCode,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import {
-  refreshActivity,
-  useCardIgnore,
-} from "@/stores/personal-agent-activity-store"
 
 import { CollapsedText } from "./event-card"
-import { IgnoredFold } from "./ignored-actions"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
@@ -149,19 +144,16 @@ function shortSha(sha: string): string {
 export function ForgeCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.forge")
   const tn = useTranslations("PersonalAgent.notice")
-  const tf = useTranslations("PersonalAgent.feed")
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const row = item.row
   const data = (row.data ?? {}) as Partial<ForgeCardData> &
     Record<string, unknown>
   const noticeId = Number(row.ref_id)
-  const [busy, setBusy] = useState<NoticeAction | "ignore" | null>(null)
+  const [busy, setBusy] = useState<NoticeAction | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
-  // Ignored as it stands: nothing to ignore again (nor from a codeg that
-  // cannot).
-  const ignoreState = useCardIgnore(botId, row.id)
-  const ignorable = ignoreState === "open"
+  // Ignored as it stands: its buttons folded away.
+  const ignored = useCardIgnored(row.id)
 
   const action = oneOf(ACTIONS, data.action) ?? "comment"
   const state = oneOf(STATES, data.state) ?? "open"
@@ -198,20 +190,6 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
     setFailed(null)
     try {
       await personalAgentNoticeAct(noticeId, a, botId)
-    } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(null)
-    }
-  }
-  const ignore = async () => {
-    if (!Number.isFinite(noticeId) || busy) return
-    setBusy("ignore")
-    setFailed(null)
-    try {
-      // As it shows it: waiting for approval.
-      await personalAgentNoticeIgnore(noticeId, { phase: "approve" })
-      refreshActivity()
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e))
     } finally {
@@ -266,8 +244,7 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const shownError = failed ?? (state === "open" ? error : null)
   // Ignored while it waits — to approve, or in doubt: its buttons folded
   // away, under a line that says so and unfolds them.
-  const folded =
-    (state === "open" || state === "unknown") && ignoreState === "ignored"
+  const folded = (state === "open" || state === "unknown") && ignored
 
   const buttons = (
     <>
@@ -305,25 +282,6 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           </Button>
           {why === "suggest" ? (
             <MuteKindButton noticeId={noticeId} disabled={disabled} />
-          ) : !readOnly && ignorable ? (
-            // Not now, and not a no: at the end, apart from the call
-            // on it.
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              className="ms-auto -me-1 text-muted-foreground hover:text-foreground"
-              disabled={disabled}
-              onClick={() => void ignore()}
-              title={tf("ignoreHint")}
-              aria-label={tf("ignore")}
-              data-pa-forge-act="ignore"
-            >
-              {busy === "ignore" ? (
-                <SyncedSpinner small className="size-3.5" />
-              ) : (
-                <EyeOff aria-hidden />
-              )}
-            </Button>
           ) : null}
         </>
       ) : null}
@@ -369,6 +327,13 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           {t("open", { site })}
           <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
         </Button>
+      ) : null}
+      {/* Not now, and not a no: at the end, apart from the call on it. */}
+      {state === "open" || state === "unknown" ? (
+        <CardIgnoreButton
+          rowId={row.id}
+          shownPhase={state === "open" ? "approve" : "unknown"}
+        />
       ) : null}
     </>
   )

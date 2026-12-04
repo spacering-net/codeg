@@ -47,7 +47,12 @@ import { MutedNote, MuteKindButton } from "./mute-kind"
 import { useWhen } from "./routine-bits"
 import { OutcomeLine, type OutcomeTone } from "./outcome-line"
 import { useSessionLinkOpener } from "./session-link"
-import { CardActions, IgnoredFold, useCardIgnored } from "./ignored-actions"
+import {
+  CardActions,
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import {
   CardMessage,
   num,
@@ -659,6 +664,7 @@ function RuleGroupEntry({
         ) : (
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <RuleSteps r={r} />
+            <CardIgnoreButton rowId={row.id} />
           </div>
         )
       ) : null}

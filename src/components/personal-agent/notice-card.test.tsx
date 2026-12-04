@@ -13,6 +13,8 @@ import type { FolderDetail, TimelineRow } from "@/lib/types"
 
 const api = vi.hoisted(() => ({
   personalAgentNoticeAct: vi.fn(),
+  personalAgentNoticeIgnore: vi.fn(),
+  personalAgentActivity: vi.fn(),
   // What a card's local Markdown images are read with.
   readWorkspaceFileBase64: vi.fn(),
   readFileBase64: vi.fn(),
@@ -274,6 +276,77 @@ describe("NoticeCard", () => {
     read([30])
     draw(card({ state: "acted", why: "proposal" }))
     expect(screen.queryByRole("button", { name: "Ignored" })).toBeNull()
+  })
+
+  it("is ignored from the card, as from its row among the suggestions", async () => {
+    api.personalAgentNoticeIgnore.mockResolvedValue(undefined)
+    const row = {
+      key: "proposal:4",
+      thing: "proposal:4",
+      bot_id: null,
+      today: { row_id: 30, kind: "proposal" },
+      item: null,
+      routine: null,
+      card_row_id: null,
+      notice: {
+        id: 4,
+        kind: "proposal",
+        has_message: false,
+        updated_at: "2026-11-07T10:00:00Z",
+      },
+      dismiss: "proposal:4@1",
+    }
+    const read = (suggestions: object[]) =>
+      usePersonalAgentActivity.setState({
+        reads: {
+          primary: {
+            bot: null,
+            at: 1,
+            view: {
+              capabilities: ["card_ignore"],
+              ignored_cards: [],
+              groups: {
+                needs: [],
+                suggestions,
+                running: [],
+                watch: [],
+                next: [],
+                done: [],
+                waiting: 0,
+                pill: { count: 0, first: null },
+              },
+            } as never,
+          },
+        },
+      })
+    read([row])
+    const r = card({ state: "open", why: "proposal" })
+    draw(r)
+    // Last, after "don't suggest these".
+    const ignore = screen.getByRole("button", { name: "Ignore" })
+    expect(ignore.closest("[data-pa-sheet-actions]")?.lastElementChild).toBe(
+      ignore
+    )
+    fireEvent.click(ignore)
+    await waitFor(() =>
+      expect(api.personalAgentNoticeIgnore).toHaveBeenCalledWith(4, {
+        phase: null,
+        updatedAt: "2026-11-07T10:00:00Z",
+        rowMark: null,
+        hand: null,
+      })
+    )
+    expect(api.personalAgentNoticeAct).not.toHaveBeenCalled()
+    cleanup()
+    // Not among what waits (answered, ignored already): no button.
+    read([])
+    draw(r)
+    expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
+    // Read-only: none either.
+    cleanup()
+    read([row])
+    draw(r, true)
+    expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
   })
 
   it("is read-only where the engine runs elsewhere", () => {
