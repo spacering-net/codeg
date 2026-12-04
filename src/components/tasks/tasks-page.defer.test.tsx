@@ -36,6 +36,8 @@ const workTaskArchive = vi.fn(async () => {})
 const workTaskDefer = vi.fn(async () => {})
 vi.mock("@/lib/api", () => ({
   workTaskGet: vi.fn().mockRejectedValue(new Error("not in this test")),
+  // A reviewed local task's card reads its project's forge to word "create PR".
+  folderForgeRemote: vi.fn().mockResolvedValue(null),
   workTaskArchive: (...args: unknown[]) => workTaskArchive(...(args as [])),
   workTaskCreate: vi.fn(),
   workTaskDefer: (...args: unknown[]) => workTaskDefer(...(args as [])),

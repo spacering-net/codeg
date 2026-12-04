@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/tooltip"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { cn } from "@/lib/utils"
+import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import {
   isLiveStatus,
   liveNote,
@@ -97,7 +98,21 @@ export function TaskRow({
 }: TaskRowProps) {
   const t = useTranslations("Tasks")
   const archived = task.archived_at != null
-  const { primary, secondaries } = buildTaskActions(task, t, handlers)
+  // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
+  // record of its own — read once per project, shared by its rows.
+  const folderProvider = useFolderForgeProvider(
+    task.status === "review" &&
+      task.source_meta == null &&
+      task.delivery == null
+      ? task.folder_id
+      : null
+  )
+  const { primary, companion, secondaries } = buildTaskActions(
+    task,
+    t,
+    handlers,
+    folderProvider
+  )
   // The filled primary is reserved for "this one is waiting on you". An
   // archived task is settled by definition, however it got there — and one
   // put aside to handle later is, by the user's own word, not waiting yet.
@@ -241,6 +256,9 @@ export function TaskRow({
             item={primary}
             variant={needsUser ? "default" : "outline"}
           />
+        ) : null}
+        {companion ? (
+          <RowIconAction item={companion} variant="outline" />
         ) : null}
         {secondaries.map((item) => (
           <RowIconAction key={item.label} item={item} variant="ghost" />

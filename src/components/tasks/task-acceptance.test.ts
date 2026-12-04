@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { WorkTask } from "@/lib/types"
+import type { ForgeProviderId, WorkTask } from "@/lib/types"
 import {
   canDefer,
   canDeliverToPr,
@@ -542,7 +542,7 @@ describe("handle later (以后处理)", () => {
 
 /** The action set `buildTaskActions` derives, by label key, with a way to
  *  click any of them and read back which handler fired. */
-function actions(t: WorkTask) {
+function actions(t: WorkTask, folderProvider?: ForgeProviderId | null) {
   const calls: string[] = []
   const handler = (name: string) => () => {
     calls.push(name)
@@ -564,19 +564,62 @@ function actions(t: WorkTask) {
     onSchedule: handler("schedule"),
     onStopBackgroundWait: handler("stopBackgroundWait"),
   }
-  const { primary, secondaries } = buildTaskActions(t, (key) => key, handlers)
+  const { primary, companion, secondaries } = buildTaskActions(
+    t,
+    (key) => key,
+    handlers,
+    folderProvider
+  )
   return {
     primary: primary?.label ?? null,
+    companion: companion?.label ?? null,
     primaryHint: primary?.hint ?? null,
     secondaries: secondaries.map((s) => s.label),
     click: (label: string) => {
       calls.length = 0
-      const item = [primary, ...secondaries].find((a) => a?.label === label)
+      const item = [primary, companion, ...secondaries].find(
+        (a) => a?.label === label
+      )
       item?.onClick()
       return [...calls]
     },
   }
 }
+
+describe("the pull request beside the merge", () => {
+  const review = { status: "review" as const, files_changed: 3 }
+
+  it("offers it next to merge on a reviewed task with something to land", () => {
+    const local = actions(task(review))
+    expect(local.primary).toBe("actionMerge")
+    expect(local.companion).toBe("actionDeliverPr")
+    expect(local.click("actionDeliverPr")).toEqual(["deliverPr"])
+    // An issue's task too; on GitLab it is a merge request.
+    expect(
+      actions(task({ ...review, source_kind: "forge_issue" })).companion
+    ).toBe("actionDeliverPr")
+    expect(actions(task(review), "gitlab").companion).toBe("actionDeliverPrMr")
+  })
+
+  it("names the update when an earlier delivery opened one", () => {
+    expect(actions(task({ ...review, delivery: delivered })).companion).toBe(
+      "actionDeliverPrUpdateMr"
+    )
+  })
+
+  it("is not there where merge is not the primary", () => {
+    // Nothing to merge, a pull request's own push back, put aside, failed.
+    expect(actions(task({ ...review, files_changed: 0 })).companion).toBe(null)
+    expect(
+      actions(task({ ...review, source_kind: "forge_pr" })).companion
+    ).toBe(null)
+    expect(
+      actions(task({ ...review, deferred_at: "2026-08-02T00:00:00Z" }))
+        .companion
+    ).toBe(null)
+    expect(actions(task({ status: "failed" })).companion).toBe(null)
+  })
+})
 
 describe("the actions a task awaiting input offers", () => {
   it("leads with answering the agent, in the session where it is asked", () => {
