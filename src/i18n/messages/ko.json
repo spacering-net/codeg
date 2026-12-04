@@ -12238,7 +12238,10 @@
       "back": {
         "line": "활동에서 왔습니다 · 처리를 기다리는 항목 {count}개",
         "go": "활동으로 돌아가기"
-      }
+      },
+      "ignored": "무시함",
+      "showActions": "버튼 펼치기",
+      "hideActions": "버튼 접기"
     },
     "today": {
       "title": "오늘",
@@ -12587,10 +12590,7 @@
       "look": "확인",
       "again": "다시 하기",
       "letBe": "그대로 두기",
-      "open": "{site}에서 보기",
-      "ignored": "무시함",
-      "showActions": "버튼 펼치기",
-      "hideActions": "버튼 접기"
+      "open": "{site}에서 보기"
     },
     "pr": {
       "event": {

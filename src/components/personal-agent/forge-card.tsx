@@ -19,7 +19,6 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   ArrowUpRight,
-  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -35,11 +34,6 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useBotId } from "@/contexts/personal-agent-context"
 import {
@@ -62,12 +56,12 @@ import {
 } from "@/stores/personal-agent-activity-store"
 
 import { CollapsedText } from "./event-card"
+import { IgnoredFold } from "./ignored-actions"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
 import {
   CardMessage,
-  SHEET_PART,
   SHEET_TITLE,
   SheetActions,
   SheetNote,
@@ -502,7 +496,7 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
         ) : null}
         {state === "open" || state === "unknown" || link ? (
           folded ? (
-            <FoldedActions>{buttons}</FoldedActions>
+            <IgnoredFold>{buttons}</IgnoredFold>
           ) : (
             <SheetActions>{buttons}</SheetActions>
           )
@@ -519,40 +513,5 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
         ) : null}
       </CardMessage>
     </MessageRow>
-  )
-}
-
-/** An ignored approval's buttons, folded under a line that says so and
- *  unfolds them. Its own state, so every time the card is ignored anew —
- *  answered, back open, ignored again — they start folded. */
-function FoldedActions({ children }: { children: React.ReactNode }) {
-  const t = useTranslations("PersonalAgent.forge")
-  const [open, setOpen] = useState(false)
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className={cn(SHEET_PART, "flex flex-col gap-2.5")}
-      data-pa-forge-folded
-    >
-      <CollapsibleTrigger
-        className="group/fold flex w-fit items-center gap-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
-        title={open ? t("hideActions") : t("showActions")}
-        data-pa-forge-fold
-      >
-        <EyeOff aria-hidden className="size-3.5" />
-        {t("ignored")}
-        <ChevronRight
-          aria-hidden
-          className="size-3.5 transition-transform group-data-[state=open]/fold:rotate-90 rtl:-scale-x-100"
-        />
-      </CollapsibleTrigger>
-      <CollapsibleContent
-        data-pa-sheet-actions
-        className="flex flex-wrap items-center gap-2"
-      >
-        {children}
-      </CollapsibleContent>
-    </Collapsible>
   )
 }

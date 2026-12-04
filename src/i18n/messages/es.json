@@ -12238,7 +12238,10 @@
       "back": {
         "line": "Desde la actividad · {count, plural, one {# más te espera} other {# más te esperan}}",
         "go": "Volver a la actividad"
-      }
+      },
+      "ignored": "Ignorado",
+      "showActions": "Mostrar sus botones",
+      "hideActions": "Ocultar sus botones"
     },
     "today": {
       "title": "Hoy",
@@ -12587,10 +12590,7 @@
       "look": "Ver",
       "again": "Hacerlo de nuevo",
       "letBe": "Dejarlo así",
-      "open": "Ver en {site}",
-      "ignored": "Ignorado",
-      "showActions": "Mostrar sus botones",
-      "hideActions": "Ocultar sus botones"
+      "open": "Ver en {site}"
     },
     "pr": {
       "event": {

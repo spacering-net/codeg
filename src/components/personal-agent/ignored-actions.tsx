@@ -1,0 +1,90 @@
+"use client"
+
+/** A card's buttons while the owner has it ignored as it stands — from its
+ *  row in the activity, or its own [Ignore] — folded away under a line
+ *  that says so and unfolds them: the card reads as its row does, in
+ *  "Needs you" and in "Suggestions" alike. */
+
+import { useState } from "react"
+import { useTranslations } from "next-intl"
+import { ChevronRight, EyeOff } from "lucide-react"
+
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
+import { useBotId } from "@/contexts/personal-agent-context"
+import { cn } from "@/lib/utils"
+import { useCardIgnore } from "@/stores/personal-agent-activity-store"
+
+import { SHEET_PART, SheetActions } from "./shared"
+
+/** Whether the card on timeline row `rowId` is ignored as it stands, as
+ *  the page's last read of its activity says. */
+export function useCardIgnored(rowId: number): boolean {
+  const botId = useBotId()
+  return useCardIgnore(botId, rowId) === "ignored"
+}
+
+/** Buttons folded under "Ignored", a click away. Its own state, so every
+ *  time the card is ignored anew — answered, back open, ignored again —
+ *  they start folded. `band`: a card's last band (`SheetActions`); else a
+ *  line inside a part (an entry of a grouped card). */
+export function IgnoredFold({
+  children,
+  band = true,
+  className,
+}: {
+  children: React.ReactNode
+  band?: boolean
+  className?: string
+}) {
+  const t = useTranslations("PersonalAgent.feed")
+  const [open, setOpen] = useState(false)
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={cn(band && SHEET_PART, "flex flex-col gap-2.5", className)}
+      data-pa-card-folded
+    >
+      <CollapsibleTrigger
+        className="group/fold flex w-fit items-center gap-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+        title={open ? t("hideActions") : t("showActions")}
+        data-pa-card-fold
+      >
+        <EyeOff aria-hidden className="size-3.5" />
+        {t("ignored")}
+        <ChevronRight
+          aria-hidden
+          className="size-3.5 transition-transform group-data-[state=open]/fold:rotate-90 rtl:-scale-x-100"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent
+        data-pa-sheet-actions
+        className="flex flex-wrap items-center gap-2"
+      >
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+/** A card's buttons (`SheetActions`) — folded under "Ignored" while it
+ *  waits on the owner (`waiting`) and they ignored it as it stands. */
+export function CardActions({
+  rowId,
+  waiting,
+  className,
+  children,
+}: {
+  rowId: number
+  waiting: boolean
+  className?: string
+  children: React.ReactNode
+}) {
+  const ignored = useCardIgnored(rowId)
+  if (waiting && ignored) return <IgnoredFold>{children}</IgnoredFold>
+  return <SheetActions className={className}>{children}</SheetActions>
+}

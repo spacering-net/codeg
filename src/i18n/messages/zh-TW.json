@@ -12238,7 +12238,10 @@
       "back": {
         "line": "從動態來的 · 還有 {count} 件等你處理",
         "go": "回到動態"
-      }
+      },
+      "ignored": "已忽略",
+      "showActions": "展開按鈕",
+      "hideActions": "收起按鈕"
     },
     "today": {
       "title": "今日",
@@ -12587,10 +12590,7 @@
       "look": "查看",
       "again": "再做一次",
       "letBe": "不用了",
-      "open": "在 {site} 上查看",
-      "ignored": "已忽略",
-      "showActions": "展開按鈕",
-      "hideActions": "收起按鈕"
+      "open": "在 {site} 上查看"
     },
     "pr": {
       "event": {

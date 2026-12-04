@@ -36,6 +36,7 @@ vi.mock("@/contexts/tab-context", () => ({
 }))
 
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import { buildMessageItems, type MessageItem } from "./message-items"
@@ -101,6 +102,7 @@ function draw(row: TimelineRow, readOnly = false) {
 afterEach(() => {
   cleanup()
   api.personalAgentNoticeAct.mockReset()
+  usePersonalAgentActivity.setState({ reads: {} })
 })
 
 describe("NoticeCard", () => {
@@ -238,6 +240,40 @@ describe("NoticeCard", () => {
     draw(uncertain("resolved"))
     expect(screen.getByText("It did go through")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+  })
+
+  it("folds a suggestion's buttons once it is ignored from its activity row", () => {
+    const read = (ignored: number[]) =>
+      usePersonalAgentActivity.setState({
+        reads: {
+          primary: {
+            bot: null,
+            at: 1,
+            view: {
+              capabilities: ["card_ignore"],
+              ignored_cards: ignored,
+            } as never,
+          },
+        },
+      })
+    read([30])
+    const r = card({ state: "open", why: "proposal" })
+    draw(r)
+    expect(screen.queryByRole("button", { name: "Do this" })).toBeNull()
+    const fold = screen.getByRole("button", { name: "Ignored" })
+    expect(fold.closest("[data-pa-card-folded]")).not.toBeNull()
+    fireEvent.click(fold)
+    expect(screen.getByRole("button", { name: "Do this" })).toBeTruthy()
+    cleanup()
+    // Not ignored, or answered: its buttons as they are.
+    read([])
+    draw(r)
+    expect(screen.getByRole("button", { name: "Do this" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Ignored" })).toBeNull()
+    cleanup()
+    read([30])
+    draw(card({ state: "acted", why: "proposal" }))
+    expect(screen.queryByRole("button", { name: "Ignored" })).toBeNull()
   })
 
   it("is read-only where the engine runs elsewhere", () => {

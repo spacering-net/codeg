@@ -230,7 +230,7 @@ describe("a forge card", () => {
     expect(screen.getByRole("button", { name: "Decline" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull()
     // The line stays where it was, over them; folded again on a click.
-    const folded = fold.closest("[data-pa-forge-folded]")!
+    const folded = fold.closest("[data-pa-card-folded]")!
     expect(folded.firstElementChild).toBe(fold)
     fireEvent.click(fold)
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()

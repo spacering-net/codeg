@@ -12238,7 +12238,10 @@
       "back": {
         "line": "アクティビティから · あと {count} 件があなたを待っています",
         "go": "アクティビティに戻る"
-      }
+      },
+      "ignored": "無視済み",
+      "showActions": "ボタンを表示",
+      "hideActions": "ボタンを隠す"
     },
     "today": {
       "title": "今日",
@@ -12587,10 +12590,7 @@
       "look": "確認する",
       "again": "もう一度実行",
       "letBe": "そのままにする",
-      "open": "{site} で見る",
-      "ignored": "無視済み",
-      "showActions": "ボタンを表示",
-      "hideActions": "ボタンを隠す"
+      "open": "{site} で見る"
     },
     "pr": {
       "event": {

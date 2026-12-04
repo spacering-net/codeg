@@ -12238,7 +12238,10 @@
       "back": {
         "line": "From the activity · {count, plural, one {# more waits on you} other {# more wait on you}}",
         "go": "Back to the activity"
-      }
+      },
+      "ignored": "Ignored",
+      "showActions": "Show its buttons",
+      "hideActions": "Hide its buttons"
     },
     "today": {
       "title": "Today",
@@ -12587,10 +12590,7 @@
       "look": "Look",
       "again": "Do it again",
       "letBe": "Let it be",
-      "open": "View on {site}",
-      "ignored": "Ignored",
-      "showActions": "Show its buttons",
-      "hideActions": "Hide its buttons"
+      "open": "View on {site}"
     },
     "pr": {
       "event": {

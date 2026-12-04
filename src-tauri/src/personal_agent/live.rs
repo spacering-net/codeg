@@ -302,7 +302,14 @@ async fn needs_of(
         .into_iter()
         .filter_map(|n| {
             let payload = payload_of(&n.payload);
-            let suggested = payload["why"].as_str() == Some("suggest");
+            // The assistant's own suggestion waits on nobody (5.2): one that
+            // says so (a forge action in its call), or its own proposal of a
+            // dispatch, a follow-up or a message, by its topic — "today"
+            // lists it with the suggestions.
+            let why = payload["why"].as_str().or(payload["call"]["why"].as_str());
+            let suggested = why == Some("suggest")
+                || (n.kind == NoticeKind::Proposal
+                    && n.subject_key.as_deref().is_some_and(|k| k.starts_with("suggest:")));
             let kind = match n.kind {
                 NoticeKind::Proposal if !suggested => "confirm",
                 NoticeKind::Changed if !suggested => "changed",
@@ -312,8 +319,12 @@ async fn needs_of(
                 // The owner's call on an acceptance, or a check to run again
                 // (7.5).
                 NoticeKind::Acceptance => "acceptance",
-                // A forge action to approve, or one in doubt (7.4).
-                NoticeKind::Forge if suggested => return None,
+                // A forge action to approve, or one in doubt (7.4) — a
+                // suggested one only once it is in doubt: approved, it is the
+                // owner's to settle.
+                NoticeKind::Forge if suggested && payload["phase"].as_str() != Some("unknown") => {
+                    return None
+                }
                 NoticeKind::Forge => match payload["phase"].as_str() {
                     Some("approve") => "confirm",
                     Some("unknown") => "uncertain",

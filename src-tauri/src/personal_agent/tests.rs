@@ -16891,6 +16891,65 @@ async fn the_assistants_suggestions_go_on_cards_and_stop_when_the_owner_says_so(
     assert!(!out.ok && out.text.contains("declined this same suggestion"), "{}", out.text);
 }
 
+/// A suggestion's row in the activity is its card: [Ignore] on the row
+/// lets go of the card itself — the conversation's card reads it ignored —
+/// and the card ignored is out of the suggestions. Listed once, a
+/// suggestion and not a card waiting on the owner.
+#[tokio::test]
+async fn ignoring_a_suggestion_lets_go_of_its_card() {
+    let (engine, _tmp) = configured().await;
+    role_assistant(&engine, "Researcher", true).await;
+    let out = call(
+        &engine,
+        "dispatch",
+        json!({
+            "mode": "chat", "title": "Look at the release notes",
+            "notes": "Summarize them.", "suggest": true,
+            "reason": "They read them every Monday.",
+        }),
+    )
+    .await;
+    assert!(out.ok, "{}", out.text);
+    let card = notice_rows(&engine)
+        .await
+        .into_iter()
+        .find(|r| data_of(r)["notice"] == "proposal")
+        .expect("its card");
+    let read = || {
+        let engine = engine.clone();
+        async move {
+            crate::commands::personal_agent::personal_agent_activity_core(&engine.db, &engine.manager, None)
+                .await
+                .unwrap()
+        }
+    };
+    let view = read().await;
+    let of_card = |r: &&super::activity_view::ActivityRow| r.today.as_ref().and_then(|t| t.row_id) == Some(card.id);
+    assert!(!view.groups.needs.iter().any(|r| of_card(&r)), "{:#?}", view.groups.needs);
+    let rows: Vec<_> = view.groups.suggestions.iter().filter(of_card).collect();
+    assert_eq!(rows.len(), 1, "{:#?}", view.groups.suggestions);
+    let notice = rows[0].notice.clone().expect("the row is its card");
+    assert_eq!(notice.id, notice_id_of(&card));
+    assert!(view.ignored_cards.is_empty());
+
+    // As the row's [Ignore] sends it.
+    crate::commands::personal_agent::personal_agent_notice_ignore_core(
+        &engine.db,
+        notice.id,
+        crate::commands::personal_agent::NoticeIgnoreExpect {
+            phase: notice.phase.clone(),
+            updated_at: notice.updated_at,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let view = read().await;
+    assert_eq!(view.ignored_cards, vec![card.id]);
+    assert!(!view.groups.suggestions.iter().any(|r| of_card(&r)), "{:#?}", view.groups.suggestions);
+    assert!(!view.groups.needs.iter().any(|r| of_card(&r)), "{:#?}", view.groups.needs);
+}
+
 #[tokio::test]
 async fn a_session_waiting_on_the_owner_gets_a_card_unless_they_are_in_it() {
     use crate::web::event_bridge::EventEmitter;
