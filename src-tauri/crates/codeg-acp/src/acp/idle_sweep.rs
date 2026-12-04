@@ -12,6 +12,10 @@
 //! with the browser in the background leaves the tab open, and the user
 //! picks the conversation up on another device. Its agent is kept. Closing
 //! the tab is the explicit "done", and already ends an idle agent.
+//!
+//! Each kept agent is a process tree in memory, so open tabs keep at most
+//! `CODEG_ACP_OPEN_TAB_KEEP_MAX` of them (default 3), the most recently
+//! active ones. The others fall back to the idle timeout.
 
 use std::time::Duration;
 
@@ -33,6 +37,20 @@ pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 180;
 /// connections map plus per-state `try_read`s, so a 1-minute interval is
 /// trivially cheap relative to the wall-clock idle threshold.
 pub const SWEEP_INTERVAL_SECS: u64 = 60;
+
+/// Default for `CODEG_ACP_OPEN_TAB_KEEP_MAX`: how many agents of conversations
+/// open in a tab the sweep keeps past the idle timeout.
+pub const DEFAULT_OPEN_TAB_KEEP_MAX: usize = 3;
+
+/// Read `CODEG_ACP_OPEN_TAB_KEEP_MAX`, falling back to
+/// [`DEFAULT_OPEN_TAB_KEEP_MAX`] when unset or unparseable. `0` makes open
+/// tabs spare nothing.
+pub fn open_tab_keep_max_from_env() -> usize {
+    std::env::var("CODEG_ACP_OPEN_TAB_KEEP_MAX")
+        .ok()
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_OPEN_TAB_KEEP_MAX)
+}
 
 /// Read the idle timeout from `CODEG_ACP_IDLE_TIMEOUT_SECS`, falling back
 /// to `DEFAULT_IDLE_TIMEOUT_SECS`. A `0` value disables the sweep
@@ -66,6 +84,7 @@ pub async fn idle_sweep_task(
     idle_timeout: Duration,
     interval: Duration,
 ) {
+    let keep_max = open_tab_keep_max_from_env();
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // First `tick().await` returns immediately. Skip it so we don't
@@ -80,7 +99,9 @@ pub async fn idle_sweep_task(
                 OpenConversations::default()
             }
         };
-        let n = manager.sweep_idle_except(idle_timeout, &open).await;
+        let n = manager
+            .sweep_idle_except(idle_timeout, &open, keep_max)
+            .await;
         if n > 0 {
             tracing::info!(target: "codeg_lib::acp::idle_sweep", "[ACP] idle sweep disconnected {n} connection(s)");
         }
