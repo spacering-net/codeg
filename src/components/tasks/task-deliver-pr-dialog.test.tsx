@@ -693,6 +693,31 @@ describe("TaskDeliverPrDialog", () => {
     expect(deliverMock).not.toHaveBeenCalled()
   })
 
+  it("still writes the text where the origin cannot take a pull request", async () => {
+    settingsMock.mockResolvedValue(settings())
+    remoteMock.mockResolvedValue(remote({ supported: false }))
+    generateMock.mockResolvedValue({
+      title: "feat: add a select page",
+      body: "Adds it.",
+      agent_type: "codex",
+      notes: [],
+    })
+    renderDialog(localTask())
+
+    await screen.findByText(/is not on GitHub, GitLab or Gitea/)
+    const generate = screen.getByRole("button", {
+      name: "Generate the pull request title and description",
+    })
+    expect(generate).toBeEnabled()
+    await userEvent.click(generate)
+    await waitFor(() =>
+      expect(
+        screen.getByRole("textbox", { name: "Pull request title" })
+      ).toHaveValue("feat: add a select page")
+    )
+    expect(screen.getByRole("button", { name: "Push and open" })).toBeDisabled()
+  })
+
   it("speaks GitLab's language for a project on GitLab", async () => {
     settingsMock.mockResolvedValue(settings())
     remoteMock.mockResolvedValue(remote({ provider: "gitlab" }))

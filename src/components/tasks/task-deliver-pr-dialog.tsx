@@ -512,9 +512,11 @@ export function TaskDeliverPrDialog({
                     <CommitMessageGenerateButton
                       generating={prText.generating}
                       elapsedSeconds={prText.elapsedSeconds}
-                      disabledReason={
-                        submitting || remoteBlocked ? tp("unavailable") : null
-                      }
+                      // Writing the text needs no forge: the backend reads
+                      // the remote itself and does without one, so a project
+                      // whose origin cannot take the pull request yet can
+                      // still have its text written and kept for later.
+                      disabledReason={submitting ? tp("unavailable") : null}
                       onGenerate={askGeneration}
                       onStop={prText.stop}
                       generateLabel={tp(mr ? "generateMr" : "generate")}
