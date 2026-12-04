@@ -52,6 +52,7 @@ import {
   deleteCommitMessageSettings,
   deletePrTextSettings,
   getCommitMessageSettings,
+  getFolder,
   getPrTextSettings,
   listOpenFolderDetails,
   setCommitMessageSettings,
@@ -241,6 +242,7 @@ function CommitMessageSettingsScoped({
       key={scope}
       kind={kind}
       folderId={scope}
+      openedOn={initialFolderId}
       globalIfFollowing={opening}
       onScopeChange={changeScope}
       onClose={onClose}
@@ -249,9 +251,11 @@ function CommitMessageSettingsScoped({
 }
 
 /** The workspace's project folders — the scopes a folder's own settings can
- *  be saved for. A window without the workspace loaded (the commit window)
- *  asks for them. */
-function useProjectFolders(): FolderDetail[] {
+ *  be saved for — and the folder the dialog opened on, should it no longer be
+ *  open there (a task's project removed from the workspace): it stays
+ *  pickable after the dialog opens on the global settings. A window without
+ *  the workspace loaded (the commit window) asks for them. */
+function useProjectFolders(openedOn: number | null): FolderDetail[] {
   const workspaceFolders = useAppWorkspaceStore((s) => s.folders)
   const [fetched, setFetched] = useState<FolderDetail[] | null>(null)
   const fetchNeeded = workspaceFolders.length === 0
@@ -267,18 +271,41 @@ function useProjectFolders(): FolderDetail[] {
       cancelled = true
     }
   }, [fetchNeeded])
-  return useMemo(
+  const listed = useMemo(
     () =>
       (fetchNeeded ? (fetched ?? []) : workspaceFolders).filter(
         (f) => f.parent_id == null && f.kind === "regular"
       ),
     [fetchNeeded, fetched, workspaceFolders]
   )
+  const [openedFolder, setOpenedFolder] = useState<FolderDetail | null>(null)
+  const openedListed = openedOn != null && listed.some((f) => f.id === openedOn)
+  useEffect(() => {
+    if (openedOn == null || openedListed) return
+    let cancelled = false
+    Promise.resolve()
+      .then(() => getFolder(openedOn))
+      .then((folder) => {
+        if (!cancelled) setOpenedFolder(folder)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [openedOn, openedListed])
+  return useMemo(
+    () =>
+      openedFolder && !listed.some((f) => f.id === openedFolder.id)
+        ? [...listed, openedFolder]
+        : listed,
+    [listed, openedFolder]
+  )
 }
 
 function CommitMessageSettingsBody({
   kind,
   folderId,
+  openedOn,
   globalIfFollowing,
   onScopeChange,
   onClose,
@@ -286,6 +313,8 @@ function CommitMessageSettingsBody({
   kind: GeneratorKind
   /** `GLOBAL_SCOPE` edits the global settings. */
   folderId: number
+  /** The folder the dialog was opened for, if any. */
+  openedOn: number | null
   /** A folder without settings of its own switches to the global scope. */
   globalIfFollowing: boolean
   onScopeChange: (folderId: number) => void
@@ -307,7 +336,7 @@ function CommitMessageSettingsBody({
   const tm = useTranslations("AcpAgentSettings.multiAgent")
   const ta = useTranslations("AcpAgentSettings.multiAgent.assistants")
   const { agents } = useAcpAgents()
-  const projectFolders = useProjectFolders()
+  const projectFolders = useProjectFolders(openedOn)
   const isGlobal = folderId === GLOBAL_SCOPE
 
   // What applies to the scope now: a folder's own settings, or the global

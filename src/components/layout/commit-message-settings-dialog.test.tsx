@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
   setPrTextSettings: vi.fn(),
   deletePrTextSettings: vi.fn(),
   listOpenFolderDetails: vi.fn(),
+  getFolder: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
 
@@ -187,6 +188,7 @@ describe("CommitMessageSettingsDialog", () => {
     )
     api.deleteCommitMessageSettings.mockResolvedValue(undefined)
     api.listOpenFolderDetails.mockResolvedValue([FOLDER])
+    api.getFolder.mockResolvedValue(FOLDER)
     agents.list = [agent("open_code"), agent("codex")]
   })
   afterEach(() => {
@@ -271,6 +273,26 @@ describe("CommitMessageSettingsDialog", () => {
     expect(screen.queryByRole("tab", { name: "Global defaults" })).toBeNull()
   })
 
+  it("keeps a folder no longer open pickable after opening on the global settings", async () => {
+    saved(new Map([[null, ON_MODEL_B]]))
+    api.listOpenFolderDetails.mockResolvedValue([])
+    api.getFolder.mockResolvedValue(FOLDER)
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await user.click(
+      await screen.findByRole("button", {
+        name: "All folders (global defaults)",
+      })
+    )
+    await user.click(await screen.findByText("app"))
+    await user.click(await screen.findByRole("tab", { name: "Custom" }))
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(FOLDER.id, {
+      ...ON_MODEL_B,
+    })
+  })
+
   it("lets a folder follow the global settings or keep its own", async () => {
     saved(new Map([[null, ON_MODEL_B]]))
     const user = userEvent.setup()
@@ -338,6 +360,7 @@ describe("PrTextSettingsDialog", () => {
     __resetAgentOptionsCacheForTests()
     for (const fn of Object.values(api)) fn.mockReset()
     api.listOpenFolderDetails.mockResolvedValue([FOLDER])
+    api.getFolder.mockResolvedValue(FOLDER)
     api.getPrTextSettings.mockResolvedValue({
       agent: null,
       instructions: "",
