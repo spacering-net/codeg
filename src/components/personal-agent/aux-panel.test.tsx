@@ -170,6 +170,18 @@ function menuOf(row: Element | null): HTMLElement {
 /** The lines of a row's "More". */
 const inMenu = (row: Element | null) => within(menuOf(row))
 
+/** A card's row of buttons: what moves it on, and its "More" at the end. */
+const onRow = (row: Element | null) =>
+  within(
+    row?.querySelector<HTMLElement>("[data-pa-card-acts]") ??
+      document.createElement("div")
+  )
+
+/** A card's details shown or hidden: the first line of its "More". */
+function unfold(row: Element | null) {
+  fireEvent.click(menuOf(row).querySelector<HTMLElement>("[data-pa-unfold]")!)
+}
+
 function item(patch: Partial<ItemInfo>): ItemInfo {
   return {
     id: 1,
@@ -822,7 +834,7 @@ describe("the activity", () => {
     const row = error.closest<HTMLElement>("[data-pa-activity-row]")!
     // What it runs on, what done looks like, the whole error: unfolded.
     expect(within(row).queryByText("The login works on Safari")).toBeNull()
-    fireEvent.click(row.querySelector<HTMLElement>("[data-pa-item-open]")!)
+    unfold(row)
     const details = row.querySelector<HTMLElement>("[data-pa-row-details]")!
     // Who ran it, under its label: the agent and where.
     const ran = details.querySelector<HTMLElement>("[data-pa-row-ran]")!
@@ -871,7 +883,7 @@ describe("the activity", () => {
     // — sent to the assistant whose matter it is, another one's on the
     // primary's page.
     await userEvent.click(
-      inMenu(question).getByRole("button", { name: "Put off" })
+      onRow(question).getByRole("button", { name: "Remind me later" })
     )
     expect(screen.queryByRole("menuitem", { name: "No set time" })).toBeNull()
     await userEvent.click(
@@ -902,7 +914,7 @@ describe("the activity", () => {
     )
     // [Answer]: its assistant's conversation at the reply that asked, the
     // box set to answer it.
-    const answer = inMenu(question).getByRole("button", { name: "Answer" })
+    const answer = onRow(question).getByRole("button", { name: "Answer" })
     await waitFor(() => expect(answer.hasAttribute("disabled")).toBe(false))
     fireEvent.click(answer)
     const ui = usePersonalAgentUi.getState()
@@ -917,11 +929,11 @@ describe("the activity", () => {
       '[data-pa-activity-row="item:15"]'
     )!
     expect(
-      inMenu(reminder).queryByRole("button", { name: "Put off" })
+      onRow(reminder).queryByRole("button", { name: "Remind me later" })
     ).toBeNull()
-    expect(inMenu(reminder).queryByRole("button", { name: "Done" })).toBeNull()
+    expect(onRow(reminder).queryByRole("button", { name: "Done" })).toBeNull()
     expect(
-      inMenu(reminder).getByRole("button", { name: "Set a time" })
+      onRow(reminder).getByRole("button", { name: "Set a time" })
     ).toBeTruthy()
     expect(reminder.textContent).toContain("Set aside · no time set")
     fireEvent.click(
@@ -1009,7 +1021,9 @@ describe("the activity", () => {
     const row = container.querySelector<HTMLElement>(
       '[data-pa-activity-row="item:31"]'
     )!
-    expect(inMenu(row).queryByRole("button", { name: "Put off" })).toBeNull()
+    expect(
+      inMenu(row).queryByRole("button", { name: "Remind me later" })
+    ).toBeNull()
     fireEvent.click(inMenu(row).getByRole("button", { name: "Stop reminding" }))
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       1,
@@ -1061,12 +1075,12 @@ describe("the activity", () => {
     const row = screen
       .getByText("Stand-up notes")
       .closest<HTMLElement>("[data-pa-activity-row]")!
-    fireEvent.click(row.querySelector<HTMLElement>("[data-pa-item-open]")!)
+    unfold(row)
     expect(row.querySelector("[data-pa-item-on-done]")!.textContent).toContain(
       "Post them in #team"
     )
     // Coming up and repeating: skip this time, or stop it.
-    fireEvent.click(inMenu(row).getByRole("button", { name: "Skip this time" }))
+    fireEvent.click(onRow(row).getByRole("button", { name: "Skip this time" }))
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.any(Number),
@@ -1084,7 +1098,9 @@ describe("the activity", () => {
     const due = screen
       .getByText("Call the bank")
       .closest<HTMLElement>("[data-pa-activity-row]")!
-    await userEvent.click(inMenu(due).getByRole("button", { name: "Put off" }))
+    await userEvent.click(
+      onRow(due).getByRole("button", { name: "Remind me later" })
+    )
     await userEvent.click(
       await screen.findByRole("menuitem", { name: "Tomorrow morning" })
     )
@@ -1185,8 +1201,12 @@ describe("the activity", () => {
     expect(strip.querySelector("[data-pa-task-diff]")?.textContent).toBe(
       "+214 −37, 6 files"
     )
-    expect(inMenu(review).queryByRole("button", { name: "Done" })).toBeNull()
-    fireEvent.click(inMenu(review).getByRole("button", { name: "Stop" }))
+    expect(
+      inMenu(review).queryByRole("button", { name: "Mark done" })
+    ).toBeNull()
+    fireEvent.click(
+      inMenu(review).getByRole("button", { name: "Stop the work" })
+    )
     // With what the row read: the work's version and its task's run.
     expect(api.personalAgentDispatchStop).toHaveBeenCalledWith(
       2,
@@ -1195,7 +1215,7 @@ describe("the activity", () => {
     )
     // What happens once handed-out work is done is its assistant's to know,
     // not said here (B5).
-    fireEvent.click(review.querySelector<HTMLElement>("[data-pa-item-open]")!)
+    unfold(review)
     expect(review.querySelector("[data-pa-item-on-done]")).toBeNull()
     expect(review.textContent).not.toContain("Tell the team")
     // Delivered as a pull request: not stoppable, its matter the owner's to
@@ -1205,7 +1225,7 @@ describe("the activity", () => {
       "PR opened · codeg is not watching it"
     )
     expect(inMenu(pr).queryByRole("button", { name: "Stop" })).toBeNull()
-    fireEvent.click(inMenu(pr).getByRole("button", { name: "Merged" }))
+    fireEvent.click(onRow(pr).getByRole("button", { name: "Merged" }))
     expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
       1,
       12,
@@ -1240,7 +1260,7 @@ describe("the activity", () => {
 })
 
 describe("an activity card of a task", () => {
-  it("says where it stands once, what is done with it in its “More” at its end, its details at its foot", async () => {
+  it("says where it stands once, what moves it on on its row, the rest in its “More” at the row's end, its details under it", async () => {
     const task = {
       run_seq: 1,
       updated_at: "2026-11-04T10:00:00Z",
@@ -1312,28 +1332,29 @@ describe("an activity card of a task", () => {
     const card = screen
       .getByText("Retitle the test page")
       .closest<HTMLElement>("[data-pa-activity-row]")!
-    // The rung on its chip, the line under the title not saying a state of
-    // its own beside it.
+    // The rung its state's word, its panel's line not saying a state of
+    // its own beside it; whose, under its title.
     expect(card.querySelector("[data-pa-ladder]")?.textContent).toBe(
       "Ready to merge"
     )
-    const line =
-      card.querySelector("[data-pa-ladder]")!.parentElement!.parentElement!
-        .textContent
+    const line = card.querySelector("[data-pa-state-line]")!.textContent
     expect(line).not.toContain("Ready for review")
-    expect(line).toContain("Nova")
-    // In its "More": what it opens and its details first, then the way to
-    // merge it — and no [Stop]: done and ready to merge, stopping it would
-    // only throw it away.
+    expect(card.querySelector("[data-pa-card-sub]")?.textContent).toContain(
+      "Nova"
+    )
+    // On its row: the way to merge it, then its "More" — which holds its
+    // details' line, then what it opens; and no [Stop]: done and ready to
+    // merge, stopping it would only throw it away.
+    expect(
+      onRow(card)
+        .getAllByRole("button")
+        .map((b) => b.textContent || b.getAttribute("aria-label"))
+    ).toEqual(["Merge…", "More actions"])
     const lines = inMenu(card)
       .getAllByRole("button")
       .map((b) => b.textContent)
-    expect(lines).toEqual([
-      "Open the board task",
-      "Show the work's details",
-      "Merge…",
-    ])
-    expect(inMenu(card).queryByRole("button", { name: "Stop" })).toBeNull()
+    expect(lines).toEqual(["Work details", "Board task"])
+    expect(inMenu(card).queryByRole("button", { name: /Stop/ })).toBeNull()
     // Each line with its icon.
     for (const b of inMenu(card).getAllByRole("button")) {
       expect(b.querySelector("svg")).toBeTruthy()
@@ -1344,17 +1365,26 @@ describe("an activity card of a task", () => {
     fireEvent.contextMenu(card.querySelector("[data-pa-ladder]")!)
     expect(
       document.querySelector("[data-pa-row-menu-items]")?.textContent
-    ).toContain("Merge…")
-    // No button of its own on its head: pressed, it unfolds, its details
-    // at its foot — under its body and its "More" both.
+    ).toContain("Board task")
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    // Nothing on it opens anything when pressed; its details open from
+    // the first line of its "More" — what they are, the same open or not.
     expect(
-      card.querySelector("[data-pa-row-open], [data-pa-unfold]")
+      card.querySelector("[data-pa-row-open], [data-pa-item-open]")
     ).toBeNull()
-    fireEvent.click(card.querySelector<HTMLElement>("[data-pa-item-open]")!)
+    const detailsLine = () =>
+      menuOf(card).querySelector<HTMLElement>("[data-pa-unfold]")!
+    expect(detailsLine().getAttribute("aria-pressed")).toBe("false")
+    expect(detailsLine().textContent).toBe("Work details")
+    fireEvent.click(detailsLine())
+    expect(detailsLine().getAttribute("aria-pressed")).toBe("true")
+    expect(detailsLine().textContent).toBe("Work details")
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    // Under its row of buttons, which stays where it was.
     const details = card.querySelector("[data-pa-row-details]")!
     expect(
       card
-        .querySelector("[data-pa-row-menu]")!
+        .querySelector("[data-pa-card-acts]")!
         .compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   })

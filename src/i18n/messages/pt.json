@@ -10306,7 +10306,7 @@
       "taskNotStarted": "Esta tarefa ainda não começou. A conversa dela aparece aqui assim que começar.",
       "taskGone": "Não foi possível encontrar esta tarefa — ela pode ter sido excluída.",
       "retry": "Tentar de novo",
-      "handTo": "Passar para {name}",
+      "handTo": "Passar para o assistente",
       "viewSession": "Ver sessão",
       "merge": "Mesclar",
       "mergeTo": "Mesclar em {base}",
@@ -10316,8 +10316,8 @@
       "mergeMr": "Mesclar MR",
       "openPr": "Abrir PR",
       "openMr": "Abrir MR",
-      "nudge": "Perguntar de novo",
-      "rehand": "Deixar {name} fazer de novo",
+      "nudge": "Cobrar andamento",
+      "rehand": "Deixar o assistente fazer de novo",
       "toast": {
         "retried": "Recomeçou",
         "handed": "Passado para {name}",
@@ -12147,27 +12147,44 @@
       "queued": "na fila para mesclar",
       "routineRunning": "Em execução",
       "routineLast": "Última execução: {outcome}",
-      "fold": "Ocultar detalhes",
-      "unfold": "Mostrar detalhes",
+      "routineKind": "Rotina",
+      "routineOn": "Ativa",
+      "routineRecent": "{count, plural, one {Última execução} other {Últimas # execuções}}",
+      "routineWhat": "O que faz",
       "more": "Mais ações",
+      "act": {
+        "stopWork": "Parar o trabalho",
+        "undoDone": "Desfazer concluído",
+        "undoChange": "Desfazer a alteração",
+        "runNow": "Executar agora",
+        "pauseRoutine": "Pausar a rotina",
+        "resumeRoutine": "Retomar a rotina",
+        "deleteRoutine": "Excluir a rotina"
+      },
       "openWhat": {
-        "task": "Abrir a tarefa do quadro",
-        "session": "Abrir a sessão",
-        "work": "Ver a sessão do trabalho",
-        "message": "Mostrar na conversa",
-        "assistant": "Abrir a conversa do assistente",
-        "routine": "Abrir a rotina"
+        "task": "Tarefa do quadro",
+        "session": "Sessão correspondente",
+        "work": "Sessão do trabalho",
+        "message": "Mensagem original",
+        "assistant": "Conversa do assistente",
+        "routine": "Editar a rotina"
       },
-      "unfoldWhat": {
-        "work": "Mostrar os detalhes do trabalho",
-        "matter": "Mostrar os detalhes do assunto"
+      "views": {
+        "check": "Verificação de aceitação",
+        "reminder": "Cartão do lembrete",
+        "pr": "Página do pull request",
+        "mr": "Página do merge request"
       },
-      "foldWhat": {
-        "work": "Ocultar os detalhes do trabalho",
-        "matter": "Ocultar os detalhes do assunto"
+      "detailsWhat": {
+        "work": "Detalhes do trabalho",
+        "matter": "Detalhes do assunto",
+        "runs": "Histórico de execuções",
+        "other": "Detalhes"
       },
       "detailsRan": "Executado por",
       "detailsError": "Erro",
+      "detailsMatter": "O assunto",
+      "detailsOnDone": "Quando terminar",
       "viewReminder": "Ver o lembrete",
       "viewCheck": "Ver a sessão de aceitação",
       "openTask": "Abrir a tarefa",
@@ -12203,8 +12220,8 @@
         "review_slow": "{days} d aguardando revisão"
       },
       "stop": {
-        "task": "Parar",
-        "turn": "Parar a rodada de {name}"
+        "task": "Parar o trabalho",
+        "turn": "Parar esta rodada"
       },
       "ask": {
         "approvePlan": "Aprovar o plano",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "Concluído",
+        "done": "Marcar como concluído",
         "doneThis": "Concluído desta vez",
         "doneEarly": "Concluir antes",
         "skipThis": "Pular desta vez",
         "merged": "Mesclado",
         "ack": "Entendi",
-        "snooze": "Adiar",
+        "snooze": "Lembrar mais tarde",
         "setTime": "Definir horário",
         "in15m": "Em 15 min",
         "in1h": "Em 1 hora",
         "tomorrow": "Amanhã de manhã",
-        "handOver": "Passar para {name}",
+        "handOver": "Passar para o assistente",
         "answer": "Responder",
         "drop": "Não precisa mais",
         "stop": "Parar de lembrar",

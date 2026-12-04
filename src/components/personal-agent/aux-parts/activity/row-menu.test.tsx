@@ -35,12 +35,15 @@ function Pending({ onPress }: { onPress: () => void }) {
   )
 }
 
-function draw(onPress: () => void, onOpen = vi.fn()) {
+function draw(onPress: () => void, onOpen = vi.fn(), onToggle = vi.fn()) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <RowMenu open={onOpen} dismiss={<Button size="xs">Ignore</Button>}>
-        <Pending onPress={onPress} />
-      </RowMenu>
+      <RowMenu
+        details={{ open: false, onToggle, label: "Work details" }}
+        open={onOpen}
+        ends={<Pending onPress={onPress} />}
+        dismiss={<Button size="xs">Ignore</Button>}
+      />
     </NextIntlClientProvider>
   )
 }
@@ -48,15 +51,42 @@ function draw(onPress: () => void, onOpen = vi.fn()) {
 const more = () => screen.getByRole("button", { name: "More actions" })
 
 describe("a row's More", () => {
-  it("holds what is done with the row, closes on a press, and keeps a press under way off when opened again", () => {
+  it("holds the rest of what is done with the row, closes on a press, and keeps a press under way off when opened again", () => {
     const press = vi.fn()
     const open = vi.fn()
-    draw(press, open)
+    const toggle = vi.fn()
+    draw(press, open, toggle)
     // Closed: none of its lines on the page.
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
     fireEvent.click(more())
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy()
-    expect(screen.getByRole("separator")).toBeTruthy()
+    // In its parts, in order — its details, where it leads, what ends it,
+    // [Ignore] — one that holds nothing left out (no hairline for it).
+    const parts = [
+      ...document.querySelectorAll<HTMLElement>(
+        "[data-pa-row-menu-items] [data-pa-menu-part]"
+      ),
+    ]
+    expect(parts.map((p) => p.dataset.paMenuPart)).toEqual([
+      "details",
+      "views",
+      "ends",
+      "dismiss",
+    ])
+    expect(parts.map((p) => p.textContent)).toEqual([
+      "Work details",
+      "Open",
+      "Stop",
+      "Ignore",
+    ])
+    expect(parts[0].className).toContain("empty:hidden")
+    // Its details' line: shown or not, pressed it says so — and closes.
+    const details = screen.getByRole("button", { name: "Work details" })
+    expect(details.getAttribute("aria-pressed")).toBe("false")
+    fireEvent.click(details)
+    expect(toggle).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
+    fireEvent.click(more())
     expect(screen.getByRole("button", { name: "Ignore" })).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Stop" }))
     expect(press).toHaveBeenCalledTimes(1)
@@ -75,18 +105,20 @@ describe("a row's More", () => {
     const picked = vi.fn()
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <RowMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="xs" variant="outline">
-                Put off
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              <DropdownMenuItem onSelect={picked}>An hour</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </RowMenu>
+        <RowMenu
+          views={
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="xs" variant="outline">
+                  Put off
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onSelect={picked}>An hour</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          }
+        />
       </NextIntlClientProvider>
     )
     fireEvent.click(more())

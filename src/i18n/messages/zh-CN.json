@@ -10306,7 +10306,7 @@
       "taskNotStarted": "这个任务还没开始，开始后这里会显示它的会话。",
       "taskGone": "找不到这个任务，可能已被删除。",
       "retry": "重试",
-      "handTo": "交给{name}处理",
+      "handTo": "交给助手处理",
       "viewSession": "看会话",
       "merge": "合并",
       "mergeTo": "合并到 {base}",
@@ -10316,8 +10316,8 @@
       "mergeMr": "合并 MR",
       "openPr": "打开 PR",
       "openMr": "打开 MR",
-      "nudge": "催一下",
-      "rehand": "让{name}再处理一次",
+      "nudge": "催促进度",
+      "rehand": "让助手再处理一次",
       "toast": {
         "retried": "已重新开始",
         "handed": "已交给{name}",
@@ -12147,27 +12147,44 @@
       "queued": "已排队合并",
       "routineRunning": "在跑",
       "routineLast": "上次：{outcome}",
-      "fold": "收起详情",
-      "unfold": "展开详情",
+      "routineKind": "例程",
+      "routineOn": "已启用",
+      "routineRecent": "最近 {count} 次",
+      "routineWhat": "它做什么",
       "more": "更多操作",
+      "act": {
+        "stopWork": "停止执行",
+        "undoDone": "撤销完成",
+        "undoChange": "撤销修改",
+        "runNow": "立即运行",
+        "pauseRoutine": "暂停例程",
+        "resumeRoutine": "恢复例程",
+        "deleteRoutine": "删除例程"
+      },
       "openWhat": {
-        "task": "打开看板任务",
-        "session": "打开会话",
-        "work": "查看执行会话",
-        "message": "在对话里定位",
-        "assistant": "打开助手对话",
-        "routine": "打开例程"
+        "task": "看板任务",
+        "session": "所在会话",
+        "work": "执行会话",
+        "message": "原消息",
+        "assistant": "助手对话",
+        "routine": "编辑例程"
       },
-      "unfoldWhat": {
-        "work": "展开派单详情",
-        "matter": "展开事项详情"
+      "views": {
+        "check": "验收过程",
+        "reminder": "提醒卡片",
+        "pr": "PR 页面",
+        "mr": "MR 页面"
       },
-      "foldWhat": {
-        "work": "收起派单详情",
-        "matter": "收起事项详情"
+      "detailsWhat": {
+        "work": "执行详情",
+        "matter": "事项详情",
+        "runs": "运行记录",
+        "other": "详情"
       },
       "detailsRan": "执行",
       "detailsError": "错误",
+      "detailsMatter": "事项内容",
+      "detailsOnDone": "完成后",
       "viewReminder": "查看提醒",
       "viewCheck": "查看验收会话",
       "openTask": "打开任务",
@@ -12203,8 +12220,8 @@
         "review_slow": "等评审 {days} 天了"
       },
       "stop": {
-        "task": "停止",
-        "turn": "停止{name}这一轮"
+        "task": "停止执行",
+        "turn": "停止这一轮"
       },
       "ask": {
         "approvePlan": "批准计划",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "完成",
+        "done": "标记完成",
         "doneThis": "完成本次",
         "doneEarly": "提前完成",
         "skipThis": "跳过本次",
         "merged": "已合并",
         "ack": "知道了",
-        "snooze": "推迟",
+        "snooze": "稍后提醒",
         "setTime": "设时间",
         "in15m": "15 分钟后",
         "in1h": "1 小时后",
         "tomorrow": "明天上午",
-        "handOver": "交给{name}",
+        "handOver": "交给助手处理",
         "answer": "去回答",
         "drop": "不用了",
         "stop": "不再提醒",

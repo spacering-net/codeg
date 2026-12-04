@@ -10306,7 +10306,7 @@
       "taskNotStarted": "이 작업은 아직 시작되지 않았습니다. 시작되면 여기에 대화가 표시됩니다.",
       "taskGone": "이 작업을 찾을 수 없습니다. 삭제되었을 수 있습니다.",
       "retry": "다시 시도",
-      "handTo": "{name}에게 맡기기",
+      "handTo": "어시스턴트에게 맡기기",
       "viewSession": "세션 보기",
       "merge": "병합",
       "mergeTo": "{base}에 병합",
@@ -10316,8 +10316,8 @@
       "mergeMr": "MR 병합",
       "openPr": "PR 열기",
       "openMr": "MR 열기",
-      "nudge": "다시 물어보기",
-      "rehand": "{name}에게 다시 맡기기",
+      "nudge": "진행 재촉하기",
+      "rehand": "어시스턴트에게 다시 맡기기",
       "toast": {
         "retried": "다시 시작했어요",
         "handed": "{name}에게 맡겼어요",
@@ -12147,27 +12147,44 @@
       "queued": "병합 대기 중",
       "routineRunning": "실행 중",
       "routineLast": "지난 실행: {outcome}",
-      "fold": "세부 정보 숨기기",
-      "unfold": "세부 정보 보기",
+      "routineKind": "루틴",
+      "routineOn": "켜짐",
+      "routineRecent": "최근 {count}회",
+      "routineWhat": "하는 일",
       "more": "추가 작업",
+      "act": {
+        "stopWork": "작업 중지",
+        "undoDone": "완료 취소",
+        "undoChange": "변경 취소",
+        "runNow": "지금 실행",
+        "pauseRoutine": "루틴 일시 중지",
+        "resumeRoutine": "루틴 재개",
+        "deleteRoutine": "루틴 삭제"
+      },
       "openWhat": {
-        "task": "보드 작업 열기",
-        "session": "세션 열기",
-        "work": "작업 세션 보기",
-        "message": "대화에서 보기",
-        "assistant": "어시스턴트 대화 열기",
-        "routine": "루틴 열기"
+        "task": "보드 작업",
+        "session": "해당 세션",
+        "work": "작업 세션",
+        "message": "원래 메시지",
+        "assistant": "어시스턴트 대화",
+        "routine": "루틴 편집"
       },
-      "unfoldWhat": {
-        "work": "작업 세부 정보 펼치기",
-        "matter": "항목 세부 정보 펼치기"
+      "views": {
+        "check": "검수 과정",
+        "reminder": "알림 카드",
+        "pr": "PR 페이지",
+        "mr": "MR 페이지"
       },
-      "foldWhat": {
-        "work": "작업 세부 정보 접기",
-        "matter": "항목 세부 정보 접기"
+      "detailsWhat": {
+        "work": "작업 세부 정보",
+        "matter": "항목 세부 정보",
+        "runs": "실행 기록",
+        "other": "세부 정보"
       },
       "detailsRan": "실행",
       "detailsError": "오류",
+      "detailsMatter": "항목 내용",
+      "detailsOnDone": "완료되면",
       "viewReminder": "알림 보기",
       "viewCheck": "검수 세션 보기",
       "openTask": "작업 열기",
@@ -12203,8 +12220,8 @@
         "review_slow": "리뷰 대기 {days}일"
       },
       "stop": {
-        "task": "중지",
-        "turn": "{name}의 이번 턴 중지"
+        "task": "작업 중지",
+        "turn": "이번 턴 중지"
       },
       "ask": {
         "approvePlan": "계획 승인",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "완료",
+        "done": "완료로 표시",
         "doneThis": "이번만 완료",
         "doneEarly": "미리 완료",
         "skipThis": "이번은 건너뛰기",
         "merged": "병합됨",
         "ack": "확인",
-        "snooze": "미루기",
+        "snooze": "나중에 알림",
         "setTime": "시간 정하기",
         "in15m": "15분 후",
         "in1h": "1시간 후",
         "tomorrow": "내일 오전",
-        "handOver": "{name}에게 맡기기",
+        "handOver": "어시스턴트에게 맡기기",
         "answer": "답하기",
         "drop": "필요 없음",
         "stop": "그만 알리기",

@@ -244,7 +244,8 @@ export function PanelGroup({
       {/* Its marker on the card's inset — where the rows under it, their
           leads and everything else on the card start. */}
       {Icon ? (
-        <Icon aria-hidden className="size-4 shrink-0" />
+        // As every bar's marker in the panel (a window's, a day's).
+        <Icon aria-hidden className="size-3.5 shrink-0" />
       ) : (
         <span
           aria-hidden

@@ -27,6 +27,7 @@ import type {
   PersonalAgentToday,
   Routine,
   RosterEntry,
+  TaskFacts,
   TodayRow,
   WorkTask,
 } from "@/lib/types"
@@ -330,6 +331,24 @@ function menuOf(row: Element | null): HTMLElement {
 /** The lines of a row's "More". */
 const inMenu = (row: Element | null) => within(menuOf(row))
 
+/** A card's row of buttons: what moves it on, its "More" at the end. */
+function actsOf(row: Element | null): HTMLElement {
+  return (
+    row?.querySelector<HTMLElement>("[data-pa-card-acts]") ??
+    document.createElement("div")
+  )
+}
+const onRow = (row: Element | null) => within(actsOf(row))
+
+/** A card's button that leads somewhere: on its row when nothing else
+ *  moves the card on, else a line of its "More". */
+function wayIn(row: Element | null, name: string): HTMLElement {
+  return (
+    onRow(row).queryByRole("button", { name }) ??
+    inMenu(row).getByRole("button", { name })
+  )
+}
+
 beforeEach(() => {
   clearSettling()
   __resetLeavingForTests()
@@ -427,17 +446,22 @@ describe("the activity's list", () => {
     const rowOf = (key: string) => document.querySelector(`[data-key="${key}"]`)
     const inRow = (key: string) => within(rowOf(key) as HTMLElement)
     expect(inRow("task:7").getByText("Accepted — ready to merge")).toBeTruthy()
-    // Its button in its "More".
+    // Its button on its row.
     fireEvent.click(
-      inMenu(rowOf("task:7")).getByRole("button", { name: "Merge…" })
+      onRow(rowOf("task:7")).getByRole("button", { name: "Merge…" })
     )
     expect(dialogs.openDetail).toHaveBeenLastCalledWith(7)
+    expect(wayIn(rowOf("task:8"), "Open on the board")).toBeTruthy()
+    // To review: its word says so, no line saying it again; it leads to
+    // the task, no [Review] beside that doing the same.
+    expect(inRow("task:9").queryByText("Waiting for your review")).toBeNull()
     expect(
-      inMenu(rowOf("task:8")).getByRole("button", { name: "Open on the board" })
-    ).toBeTruthy()
+      onRow(rowOf("task:9")).queryByRole("button", { name: "Review" })
+    ).toBeNull()
     expect(
-      inMenu(rowOf("task:9")).getByRole("button", { name: "Review" })
-    ).toBeTruthy()
+      inMenu(rowOf("task:9")).queryByRole("button", { name: "Review" })
+    ).toBeNull()
+    expect(wayIn(rowOf("task:9"), "Board task")).toBeTruthy()
     // Queued: said, nothing to press.
     expect(
       inRow("task:10").getByText("Accepted — queued to merge")
@@ -486,9 +510,7 @@ describe("the activity's list", () => {
       })
     )
     fireEvent.click(
-      within(
-        document.querySelector('[data-key="failed:3"]') as HTMLElement
-      ).getAllByRole("button")[0]
+      wayIn(document.querySelector('[data-key="failed:3"]'), "Original message")
     )
     expect(usePersonalAgentUi.getState().pendingJump).toEqual({
       bot: 1,
@@ -566,7 +588,8 @@ describe("the activity's list", () => {
     const list = within(needs).getByRole("list")
     const items = within(list).getAllByRole("listitem")
     expect(items).toHaveLength(1)
-    expect(items[0].className).toContain("rounded-none")
+    // Flat on the card: a card of the list, no surface of its own.
+    expect(items[0].getAttribute("data-pa-shape")).toBe("card")
   })
 
   it("keeps what was done today to one line until opened, no routine that found nothing in it (C2)", () => {
@@ -612,7 +635,7 @@ describe("the activity's list", () => {
     expect(usePersonalAgentUi.getState().auxFolds["activity.done"]).toBe(true)
   })
 
-  it("draws a row with something to say or settle as a card, a plain one as a row", () => {
+  it("draws every row as the same card, what it says in its state panel", () => {
     draw(
       today({
         needs: [
@@ -662,11 +685,11 @@ describe("the activity's list", () => {
     const shape = (title: string) =>
       screen
         .getByText(title)
-        .closest("[data-slot='item']")
+        .closest("[data-pa-shape]")
         ?.getAttribute("data-pa-shape")
     // Why it waits on the owner: a quiet line, no box of its own; a
     // failure a red box — not in the code face.
-    expect(shape("Explore auth")).toBe("row")
+    expect(shape("Explore auth")).toBe("card")
     const asked = screen.getByText("Keep the old API?")
     expect(asked.closest("[data-pa-callout]")).toBeNull()
     const failed = screen.getByText(
@@ -676,15 +699,16 @@ describe("the activity's list", () => {
     expect(box.getAttribute("data-pa-callout")).toBe("error")
     // The assistant's own words, not an error's text: not in the code face.
     expect(box.className).not.toContain("font-mono")
-    // Plain ones are rows, one after another; one to take back keeps its
-    // one button in its "More", a row still.
-    expect(shape("Docs")).toBe("row")
-    expect(shape("Notes")).toBe("row")
-    expect(shape("Muted Dev")).toBe("row")
+    // Plain ones are the same card; one to take back has its one button
+    // on its row.
+    expect(shape("Docs")).toBe("card")
+    expect(shape("Notes")).toBe("card")
+    expect(shape("Muted Dev")).toBe("card")
     expect(
-      inMenu(
-        screen.getByText("Muted Dev").closest("[data-slot='item']")
-      ).getByRole("button", { name: "Undo" })
+      onRow(screen.getByText("Muted Dev").closest("[data-pa-shape]")).getByRole(
+        "button",
+        { name: "Undo the change" }
+      )
     ).toBeTruthy()
   })
 
@@ -715,13 +739,23 @@ describe("the activity's list", () => {
       '[data-key="card:2:9"]'
     ) as HTMLElement
     expect(within(approval).getByText("git push --force")).toBeTruthy()
-    expect(approval.textContent).toContain("Needs your approval · Dev")
+    // Where it stands in its panel; whose under its title, the
+    // assistant's face at its tile's corner.
+    const word = (el: HTMLElement) =>
+      el.querySelector("[data-pa-state-word]")?.textContent
+    const sub = (el: HTMLElement) =>
+      el.querySelector("[data-pa-card-sub]")?.textContent
+    expect(word(approval)).toBe("Needs your approval")
+    expect(sub(approval)).toBe("Dev")
+    expect(approval.querySelector("[data-pa-card-badge]")).toBeTruthy()
     const session = document.querySelector(
       '[data-key="session:5"]'
     ) as HTMLElement
-    expect(session.textContent).toContain("Asks you · my-app")
+    expect(word(session)).toBe("Asks you")
+    expect(sub(session)).toBe("my-app")
     expect(within(session).getByText("Keep the old API?")).toBeTruthy()
-    expect(session.querySelector('[title="my-app"]')).toBeTruthy()
+    // The owner's own: no face.
+    expect(session.querySelector("[data-pa-card-badge]")).toBeNull()
   })
 
   it("opens a card in its assistant's conversation, a session as a tab, a task's sheet, work in the drawer", () => {
@@ -772,24 +806,24 @@ describe("the activity's list", () => {
       }),
       { inDrawer: true }
     )
-    // What a row opens: its "More"'s line that says what — the row
-    // itself, pressed, unfolds it when it has more to it.
+    // What a row opens: its button that says what — on its row when
+    // nothing else moves it on, else a line of its "More".
     const open = (key: string, label: string) => {
       const el = document.querySelector(`[data-key="${key}"]`) as HTMLElement
-      fireEvent.click(inMenu(el).getByRole("button", { name: label }))
+      fireEvent.click(wayIn(el, label))
     }
-    open("card:1:9", "Show it in the conversation")
+    open("card:1:9", "Original message")
     let ui = usePersonalAgentUi.getState()
     expect(ui.viewBot).toBeNull()
     expect(ui.pendingJump).toEqual({ bot: 1, row: 9 })
     expect(ui.auxOpen).toBe(false)
-    open("session:5", "Open the session")
+    open("session:5", "Its session")
     expect(sessions.open).toHaveBeenCalledWith(5)
-    open("task:7", "Open the board task")
+    open("task:7", "Board task")
     expect(dialogs.openDetail).toHaveBeenCalledWith(7)
-    open("waiting:2:3", "Open the session")
+    open("waiting:2:3", "Its session")
     expect(sessions.open).toHaveBeenLastCalledWith(30)
-    open("failed:1", "View the work session")
+    open("failed:1", "Work session")
     ui = usePersonalAgentUi.getState()
     expect(ui.workOpen).toBe(true)
     expect(ui.work?.dispatchId).toBe(1)
@@ -821,7 +855,7 @@ describe("the activity's list", () => {
       })
     )
     const el = document.querySelector('[data-key="reminder:4"]') as HTMLElement
-    fireEvent.click(inMenu(el).getByRole("button", { name: "Done" }))
+    fireEvent.click(onRow(el).getByRole("button", { name: "Mark done" }))
     await waitFor(() => expect(toasts.success).toHaveBeenCalled())
     const calls = toasts.success.mock.calls
     const [text, opts] = calls[calls.length - 1] as [
@@ -902,18 +936,55 @@ describe("the activity's list", () => {
       '[data-pa-activity-row="matter_closed:11"]'
     ) as HTMLElement
     expect(givenUp.textContent).toContain(`You gave up on this work · ${time}`)
-    expect(inMenu(givenUp).getByRole("button", { name: "Undo" })).toBeTruthy()
+    expect(onRow(givenUp).getByRole("button", { name: "Undo" })).toBeTruthy()
     const replied = document.querySelector(
       '[data-pa-activity-row="matter_closed:10"]'
     ) as HTMLElement
     expect(replied.textContent).toContain(`Dev replied · ${time}`)
     expect(within(replied).getByText("review it")).toBeTruthy()
-    expect(inMenu(replied).queryByRole("button", { name: "Undo" })).toBeNull()
-    fireEvent.click(inMenu(mine).getByRole("button", { name: "Undo" }))
+    expect(onRow(replied).queryByRole("button", { name: "Undo" })).toBeNull()
+    fireEvent.click(onRow(mine).getByRole("button", { name: "Undo done" }))
     await waitFor(() =>
       expect(api.personalAgentItemUndo).toHaveBeenCalledWith(1, 9, 77)
     )
     await waitFor(() => expect(toasts.success).toHaveBeenCalledWith("Undone"))
+  })
+
+  it("keeps a matter's buttons off on its row and in its More while one press is under way", async () => {
+    let finish: (v: unknown) => void = () => {}
+    api.personalAgentItemAct.mockImplementationOnce(
+      () => new Promise((r) => (finish = r)) as never
+    )
+    const r = row({
+      key: "reminder:4",
+      kind: "reminder",
+      bot_id: 1,
+      item_id: 4,
+      row_id: 8,
+      title: "Stretch",
+    })
+    draw(
+      activityOf(today(), {
+        needs: [
+          thing(r, {
+            thing: "item:4",
+            item: matter({ id: 4, summary: "Stretch", origin_timeline_id: 3 }),
+          }),
+        ],
+      })
+    )
+    const el = document.querySelector('[data-key="reminder:4"]') as HTMLElement
+    fireEvent.click(onRow(el).getByRole("button", { name: "Mark done" }))
+    // Its "More"'s red part too, drawn apart: off until the call returns.
+    expect(
+      inMenu(el).getByRole("button", { name: "Not needed" })
+    ).toBeDisabled()
+    await act(async () => finish({ item: null, undo: null, withdrawn: null }))
+    await waitFor(() =>
+      expect(
+        inMenu(el).getByRole("button", { name: "Not needed" })
+      ).not.toBeDisabled()
+    )
   })
 
   it("settles a reminder on its row, its matter folded in", async () => {
@@ -936,7 +1007,7 @@ describe("the activity's list", () => {
       })
     )
     const el = document.querySelector('[data-key="reminder:4"]') as HTMLElement
-    fireEvent.click(inMenu(el).getByRole("button", { name: "Done" }))
+    fireEvent.click(onRow(el).getByRole("button", { name: "Mark done" }))
     await waitFor(() =>
       expect(api.personalAgentItemAct).toHaveBeenCalledWith(
         1,
@@ -948,20 +1019,39 @@ describe("the activity's list", () => {
       )
     )
     await waitFor(() => expect(feed.refresh).toHaveBeenCalled())
-    // Its [Put off] too: the matter's whole menu (its own tests elsewhere).
-    expect(inMenu(el).getByRole("button", { name: "Put off" })).toBeTruthy()
-    // The row unfolds where it is pressed; the message it came from and
-    // its reminder's card open from its "More".
+    // Its [Put off] too: the matter's buttons (their own tests elsewhere)
+    // — what moves it on on its row, letting it go in its "More"'s red
+    // part.
+    expect(
+      onRow(el).getByRole("button", { name: "Remind me later" })
+    ).toBeTruthy()
+    const part = (name: string) =>
+      [
+        ...menuOf(el).querySelectorAll<HTMLElement>(
+          `[data-pa-menu-part="${name}"] button`
+        ),
+      ].map((b) => b.textContent)
+    expect(
+      onRow(el)
+        .getAllByRole("button")
+        .map((b) => b.textContent)
+    ).toContain("Mark done")
+    expect(part("ends")).toEqual(["Not needed"])
+    expect(
+      menuOf(el)
+        .querySelector('[data-pa-menu-part="ends"] button')!
+        .hasAttribute("data-pa-danger")
+    ).toBe(true)
+    // The message it came from and its reminder's card open from its
+    // "More".
     fireEvent.click(
-      inMenu(el).getByRole("button", { name: "Show it in the conversation" })
+      inMenu(el).getByRole("button", { name: "Original message" })
     )
     expect(usePersonalAgentUi.getState().pendingJump).toEqual({
       bot: 1,
       row: 3,
     })
-    fireEvent.click(
-      inMenu(el).getByRole("button", { name: "View the reminder" })
-    )
+    fireEvent.click(inMenu(el).getByRole("button", { name: "Reminder card" }))
     expect(usePersonalAgentUi.getState().pendingJump).toEqual({
       bot: 1,
       row: 8,
@@ -1015,7 +1105,7 @@ describe("the activity's list", () => {
       expect(reminder.textContent).toContain("Handed to Dev")
       // Its card: in its "More".
       fireEvent.click(
-        inMenu(reminder).getByRole("button", { name: "View the reminder" })
+        inMenu(reminder).getByRole("button", { name: "Reminder card" })
       )
       expect(usePersonalAgentUi.getState().pendingJump).toEqual({
         bot: 2,
@@ -1026,7 +1116,7 @@ describe("the activity's list", () => {
       // Its check's session: in its "More".
       fireEvent.click(
         inMenu(task).getByRole("button", {
-          name: "View the acceptance session",
+          name: "Acceptance check",
         })
       )
       expect(usePersonalAgentUi.getState().work?.dispatchId).toBe(12)
@@ -1036,7 +1126,7 @@ describe("the activity's list", () => {
       expect(acceptance.textContent).toContain("queued to merge")
       // Its board task: in its "More"; the row's head opens the card.
       fireEvent.click(
-        inMenu(acceptance).getByRole("button", { name: "Open the task" })
+        inMenu(acceptance).getByRole("button", { name: "Board task" })
       )
       expect(dialogs.openDetail).toHaveBeenLastCalledWith(7)
     }
@@ -1099,11 +1189,15 @@ describe("the activity's list", () => {
       '[data-key="changed:5"]'
     ) as HTMLElement
     expect(undone.textContent).toContain("Changed, then taken back")
-    expect(inMenu(undone).queryByRole("button", { name: "Undo" })).toBeNull()
+    expect(
+      onRow(undone).queryByRole("button", { name: "Undo the change" })
+    ).toBeNull()
     const acted = document.querySelector(
       '[data-key="changed:6"]'
     ) as HTMLElement
-    fireEvent.click(inMenu(acted).getByRole("button", { name: "Undo" }))
+    fireEvent.click(
+      onRow(acted).getByRole("button", { name: "Undo the change" })
+    )
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(6, "undo", 2)
     )
@@ -1183,7 +1277,7 @@ describe("the activity's list", () => {
     )
     const line = document.querySelector('[data-key="memory:8"]') as HTMLElement
     expect(line.textContent).toContain("Remembered")
-    fireEvent.click(inMenu(line).getByRole("button", { name: "Undo" }))
+    fireEvent.click(onRow(line).getByRole("button", { name: "Undo" }))
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(8, "undo", 2)
     )
@@ -1238,7 +1332,7 @@ describe("the activity's list", () => {
     )
     const tidied = document.querySelector('[data-key="tidy:8"]') as HTMLElement
     expect(tidied.textContent).toContain("Tidied up memory")
-    fireEvent.click(inMenu(tidied).getByRole("button", { name: "Undo" }))
+    fireEvent.click(onRow(tidied).getByRole("button", { name: "Undo" }))
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(8, "undo", 2)
     )
@@ -1246,21 +1340,21 @@ describe("the activity's list", () => {
       '[data-key="skill:10"]'
     ) as HTMLElement
     expect(learned.textContent).toContain("Process skill")
-    expect(inMenu(learned).getByRole("button", { name: "Undo" })).toBeTruthy()
+    expect(onRow(learned).getByRole("button", { name: "Undo" })).toBeTruthy()
     const draft = document.querySelector('[data-key="tidy:9"]') as HTMLElement
     expect(draft.textContent).toContain("Tidy-up waiting for you")
-    expect(inMenu(draft).queryByRole("button", { name: "Undo" })).toBeNull()
-    fireEvent.click(inMenu(draft).getByRole("button", { name: "Apply" }))
+    expect(onRow(draft).queryByRole("button", { name: "Undo" })).toBeNull()
+    fireEvent.click(onRow(draft).getByRole("button", { name: "Apply" }))
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(9, "apply", 2)
     )
     const skill = document.querySelector('[data-key="skill:11"]') as HTMLElement
     expect(skill.textContent).toContain("Process skill waiting for you")
-    fireEvent.click(inMenu(skill).getByRole("button", { name: "Not this one" }))
+    fireEvent.click(onRow(skill).getByRole("button", { name: "Not this one" }))
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(11, "dismiss", 2)
     )
-    expect(inMenu(skill).getByRole("button", { name: "Install" })).toBeTruthy()
+    expect(onRow(skill).getByRole("button", { name: "Install" })).toBeTruthy()
   })
 
   it("lists what an assistant did on a forge, opening its card (7.4)", () => {
@@ -1282,8 +1376,8 @@ describe("the activity's list", () => {
     const done = document.querySelector('[data-key="forge:8"]') as HTMLElement
     expect(done.textContent).toContain("Merge acme/app#9")
     expect(done.textContent).toContain("Done on a forge")
-    expect(within(done).queryByRole("button", { name: "Undo" })).toBeNull()
-    fireEvent.click(within(done).getAllByRole("button")[0])
+    expect(onRow(done).queryByRole("button", { name: /Undo/ })).toBeNull()
+    fireEvent.click(wayIn(done, "Original message"))
     expect(usePersonalAgentUi.getState().pendingJump).toEqual({
       bot: 2,
       row: 14,
@@ -1396,14 +1490,18 @@ describe("the activity's list", () => {
       })
     )
     const card = document.querySelector('[data-key="item:4"]') as HTMLElement
-    fireEvent.click(within(card).getAllByRole("button")[0])
+    // Something moves it on: its way in is in its "More".
+    expect(
+      onRow(card).queryByRole("button", { name: "Assistant conversation" })
+    ).toBeNull()
+    fireEvent.click(
+      inMenu(card).getByRole("button", { name: "Assistant conversation" })
+    )
     const ui = usePersonalAgentUi.getState()
     expect(ui.viewBot).toBe(2)
     expect(ui.pendingJump).toBeNull()
     // Set aside with no time: a time can be set, or it is not needed.
-    expect(
-      inMenu(card).getByRole("button", { name: "Set a time" })
-    ).toBeTruthy()
+    expect(onRow(card).getByRole("button", { name: "Set a time" })).toBeTruthy()
     fireEvent.click(inMenu(card).getByRole("button", { name: "Not needed" }))
     await waitFor(() =>
       expect(api.personalAgentItemAct).toHaveBeenCalledWith(
@@ -1681,9 +1779,7 @@ describe("the five groups (5.1)", () => {
       '[data-pa-activity-row="dispatch:9"]'
     ) as HTMLElement
     expect(run.textContent).toContain("Dev is on it")
-    fireEvent.click(
-      inMenu(run).getByRole("button", { name: "Stop Dev's turn" })
-    )
+    fireEvent.click(inMenu(run).getByRole("button", { name: "Stop this turn" }))
     await waitFor(() =>
       expect(api.personalAgentCancelTurn).toHaveBeenCalledWith(2, 50)
     )
@@ -1797,16 +1893,16 @@ describe("the five groups (5.1)", () => {
       "Ready to merge"
     )
     expect(el().textContent).not.toContain("Accepted — ready to merge")
-    // Its buttons in its "More".
-    const menu = menuOf(el())
-    expect(menu.querySelector('[data-pa-row-act="merge"]')?.textContent).toBe(
+    // Its buttons on its row.
+    const acts = actsOf(el())
+    expect(acts.querySelector('[data-pa-row-act="merge"]')?.textContent).toBe(
       "Merge into main"
     )
-    expect(menu.querySelector('[data-pa-row-act="deliver"]')).toBeTruthy()
-    expect(menu.querySelector("[data-pa-today-act]")).toBeNull()
+    expect(acts.querySelector('[data-pa-row-act="deliver"]')).toBeTruthy()
+    expect(acts.querySelector("[data-pa-today-act]")).toBeNull()
     // Not landed here (the board's task not read): the way to it stays.
     rerender(list([]))
-    const after = menuOf(el())
+    const after = actsOf(el())
     expect(after.querySelector('[data-pa-row-act="merge"]')).toBeNull()
     expect(
       after.querySelector('[data-pa-today-act="go-merge_ready"]')?.textContent
@@ -1834,12 +1930,12 @@ describe("the five groups (5.1)", () => {
     // A codeg with the five groups but not the action: no button needing
     // it.
     const { unmount } = draw(view)
-    expect(menuOf(el()).querySelector('[data-pa-row-act="retry"]')).toBeNull()
+    expect(actsOf(el()).querySelector('[data-pa-row-act="retry"]')).toBeNull()
     unmount()
     draw({ ...view, capabilities: ["groups_v2", "work_retry"] })
-    expect(menuOf(el()).querySelector('[data-pa-row-act="hand"]')).toBeTruthy()
+    expect(actsOf(el()).querySelector('[data-pa-row-act="hand"]')).toBeTruthy()
     fireEvent.click(
-      menuOf(el()).querySelector('[data-pa-row-act="retry"]') as HTMLElement
+      actsOf(el()).querySelector('[data-pa-row-act="retry"]') as HTMLElement
     )
     await waitFor(() =>
       expect(api.personalAgentWorkRetry).toHaveBeenCalledWith(
@@ -1876,7 +1972,7 @@ describe("the five groups (5.1)", () => {
       '[data-pa-activity-row="item:7"]'
     ) as HTMLElement
     fireEvent.click(
-      menuOf(el).querySelector('[data-pa-row-act="rehand"]') as HTMLElement
+      actsOf(el).querySelector('[data-pa-row-act="rehand"]') as HTMLElement
     )
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(
@@ -1905,9 +2001,9 @@ describe("the five groups (5.1)", () => {
     const el = document.querySelector(
       '[data-pa-activity-row="card:2:8"]'
     ) as HTMLElement
-    expect(menuOf(el).querySelector('[data-pa-row-act="revise"]')).toBeTruthy()
+    expect(actsOf(el).querySelector('[data-pa-row-act="revise"]')).toBeTruthy()
     fireEvent.click(
-      menuOf(el).querySelector('[data-pa-row-act="accept"]') as HTMLElement
+      actsOf(el).querySelector('[data-pa-row-act="accept"]') as HTMLElement
     )
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(80, "accept", 2)
@@ -2072,7 +2168,7 @@ describe("the five groups (5.1)", () => {
     draw(view)
     const el = () => document.querySelector('[data-pa-activity-row="failed:9"]')
     fireEvent.click(
-      menuOf(el()).querySelector('[data-pa-row-act="retry"]') as HTMLElement
+      actsOf(el()).querySelector('[data-pa-row-act="retry"]') as HTMLElement
     )
     // Gone at once, its group with it.
     await waitFor(() => expect(el()).toBeNull())
@@ -2164,13 +2260,160 @@ describe("the five groups (5.1)", () => {
       '[data-pa-activity-row="pr:5"]'
     ) as HTMLElement
     expect(b.textContent).toContain("Checks running 5 h with no result")
-    expect(menuOf(b).querySelector('[data-pa-row-act="reconnect"]')).toBeNull()
+    expect(actsOf(b).querySelector('[data-pa-row-act="reconnect"]')).toBeNull()
     fireEvent.click(
-      menuOf(a).querySelector('[data-pa-row-act="reconnect"]') as HTMLElement
+      actsOf(a).querySelector('[data-pa-row-act="reconnect"]') as HTMLElement
     )
     await waitFor(() =>
       expect(api.openSettingsWindow).toHaveBeenCalledWith("version-control")
     )
+  })
+
+  it("puts what a watched matter opens on its row when nothing else moves it on, in both lists", () => {
+    const watched = (): ActivityRow => ({
+      key: "item:7",
+      bot_id: 2,
+      thing: "item:7",
+      today: null,
+      item: matter({
+        id: 7,
+        kind: "followup",
+        waits_for: "agent",
+        summary: "Wait for the icon",
+        origin_timeline_id: 50,
+      }),
+      routine: null,
+      card_row_id: null,
+    })
+    const check = () => {
+      // Its group folded at first: opened.
+      const fold = document.querySelector<HTMLElement>(
+        '[data-pa-fold][aria-expanded="false"]'
+      )
+      if (fold) fireEvent.click(fold)
+      const card = document.querySelector(
+        '[data-pa-activity-row="item:7"]'
+      ) as HTMLElement
+      // Only letting it go, in its "More": its message is the row's one
+      // button, not a line of its "More" too.
+      expect(
+        onRow(card).getByRole("button", { name: "Original message" })
+      ).toBeTruthy()
+      const menu = inMenu(card)
+      expect(
+        menu.queryByRole("button", { name: "Original message" })
+      ).toBeNull()
+      // Letting it go, as each list words it.
+      expect(
+        document.querySelector(
+          '[data-pa-row-menu-items] [data-pa-item-act="drop"]'
+        )
+      ).toBeTruthy()
+      fireEvent.keyDown(document.body, { key: "Escape" })
+    }
+    const { unmount } = draw(inGroups({ watch: [watched()] }))
+    check()
+    unmount()
+    draw(activityOf(today(), { watching: [watched()] }))
+    check()
+  })
+
+  it("has a watched pull request's page once, in its More, its merge on its row", () => {
+    const url = "https://github.com/o/r/pull/12"
+    const ready = thing(
+      row({
+        key: "pr:4",
+        kind: "pr_ready",
+        bot_id: 2,
+        title: "PR #12",
+        dispatch_id: 3,
+      }),
+      {
+        pr: {
+          watch_id: 4,
+          number: 12,
+          provider: "github",
+          url,
+          head_sha: "abc",
+          is_mr: false,
+        },
+      }
+    )
+    draw({
+      ...inGroups({ needs: [ready] }),
+      capabilities: ["groups_v2", "pr_merge"],
+      // Its work's task delivered the same pull request.
+      dispatches: [
+        work({
+          id: 3,
+          mode: "task",
+          state: "completed",
+          ladder: "pr_open",
+          task: { pr_url: url, pr_number: 12 } as TaskFacts,
+        }),
+      ],
+    })
+    const card = document.querySelector(
+      '[data-pa-activity-row="pr:4"]'
+    ) as HTMLElement
+    expect(onRow(card).getByRole("button", { name: "Merge PR" })).toBeTruthy()
+    expect(
+      onRow(card).queryByRole("button", { name: "Pull request page" })
+    ).toBeNull()
+    expect(
+      inMenu(card).getAllByRole("button", { name: /Pull request page|View PR/ })
+    ).toHaveLength(1)
+  })
+
+  it("keeps a watched pull request's page in its More when read only", () => {
+    const url = "https://github.com/o/r/pull/12"
+    const ready = thing(
+      row({
+        key: "pr:4",
+        kind: "pr_ready",
+        bot_id: 2,
+        title: "PR #12",
+        dispatch_id: 3,
+      }),
+      {
+        pr: {
+          watch_id: 4,
+          number: 12,
+          provider: "github",
+          url,
+          head_sha: "abc",
+          is_mr: false,
+        },
+      }
+    )
+    draw(
+      {
+        ...inGroups({ needs: [ready] }),
+        capabilities: ["groups_v2", "pr_merge"],
+        // Its work's task delivered the same pull request.
+        dispatches: [
+          work({
+            id: 3,
+            mode: "task",
+            state: "completed",
+            ladder: "pr_open",
+            task: { pr_url: url, pr_number: 12 } as TaskFacts,
+          }),
+        ],
+      },
+      { readOnly: true }
+    )
+    const card = document.querySelector(
+      '[data-pa-activity-row="pr:4"]'
+    ) as HTMLElement
+    // Nothing to do from here but its own way in.
+    expect(card.querySelector("[data-pa-row-act]")).toBeNull()
+    expect(
+      within(card).queryAllByRole("button", { name: "Pull request page" })
+        .length +
+        inMenu(card).queryAllByRole("button", { name: "Pull request page" })
+          .length
+    ).toBe(1)
   })
 
   it("draws an older codeg's four groups as they were", () => {

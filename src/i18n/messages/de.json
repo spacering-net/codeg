@@ -10306,7 +10306,7 @@
       "taskNotStarted": "Diese Aufgabe hat noch nicht begonnen. Sobald sie startet, erscheint ihre Konversation hier.",
       "taskGone": "Diese Aufgabe wurde nicht gefunden – vielleicht wurde sie gelöscht.",
       "retry": "Erneut versuchen",
-      "handTo": "An {name} übergeben",
+      "handTo": "An den Assistenten übergeben",
       "viewSession": "Sitzung ansehen",
       "merge": "Mergen",
       "mergeTo": "In {base} mergen",
@@ -10316,8 +10316,8 @@
       "mergeMr": "MR mergen",
       "openPr": "PR öffnen",
       "openMr": "MR öffnen",
-      "nudge": "Nochmal fragen",
-      "rehand": "{name} nochmal ranlassen",
+      "nudge": "Nachhaken",
+      "rehand": "Den Assistenten nochmal ranlassen",
       "toast": {
         "retried": "Neu gestartet",
         "handed": "An {name} übergeben",
@@ -12147,27 +12147,44 @@
       "queued": "zum Mergen eingereiht",
       "routineRunning": "Läuft",
       "routineLast": "Letzter Lauf: {outcome}",
-      "fold": "Details ausblenden",
-      "unfold": "Details anzeigen",
+      "routineKind": "Routine",
+      "routineOn": "Aktiv",
+      "routineRecent": "{count, plural, one {Letzte Ausführung} other {Letzte # Ausführungen}}",
+      "routineWhat": "Was sie tut",
       "more": "Weitere Aktionen",
+      "act": {
+        "stopWork": "Arbeit stoppen",
+        "undoDone": "Erledigt rückgängig",
+        "undoChange": "Änderung rückgängig",
+        "runNow": "Jetzt ausführen",
+        "pauseRoutine": "Routine pausieren",
+        "resumeRoutine": "Routine fortsetzen",
+        "deleteRoutine": "Routine löschen"
+      },
       "openWhat": {
-        "task": "Board-Aufgabe öffnen",
-        "session": "Sitzung öffnen",
-        "work": "Arbeitssitzung ansehen",
-        "message": "Im Gespräch zeigen",
-        "assistant": "Gespräch mit dem Assistenten öffnen",
-        "routine": "Routine öffnen"
+        "task": "Board-Aufgabe",
+        "session": "Zugehörige Sitzung",
+        "work": "Arbeitssitzung",
+        "message": "Ursprüngliche Nachricht",
+        "assistant": "Gespräch mit dem Assistenten",
+        "routine": "Routine bearbeiten"
       },
-      "unfoldWhat": {
-        "work": "Details der Arbeit zeigen",
-        "matter": "Details der Sache zeigen"
+      "views": {
+        "check": "Abnahmeprüfung",
+        "reminder": "Erinnerungskarte",
+        "pr": "Pull-Request-Seite",
+        "mr": "Merge-Request-Seite"
       },
-      "foldWhat": {
-        "work": "Details der Arbeit ausblenden",
-        "matter": "Details der Sache ausblenden"
+      "detailsWhat": {
+        "work": "Details der Arbeit",
+        "matter": "Details der Sache",
+        "runs": "Ausführungsverlauf",
+        "other": "Details"
       },
       "detailsRan": "Ausgeführt von",
       "detailsError": "Fehler",
+      "detailsMatter": "Die Sache",
+      "detailsOnDone": "Wenn erledigt",
       "viewReminder": "Erinnerung ansehen",
       "viewCheck": "Abnahme-Sitzung ansehen",
       "openTask": "Aufgabe öffnen",
@@ -12203,8 +12220,8 @@
         "review_slow": "Wartet seit {days} T auf Review"
       },
       "stop": {
-        "task": "Stoppen",
-        "turn": "Runde von {name} stoppen"
+        "task": "Arbeit stoppen",
+        "turn": "Diese Runde stoppen"
       },
       "ask": {
         "approvePlan": "Plan genehmigen",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "Erledigt",
+        "done": "Als erledigt markieren",
         "doneThis": "Diesmal erledigt",
         "doneEarly": "Vorzeitig erledigt",
         "skipThis": "Diesmal überspringen",
         "merged": "Gemergt",
         "ack": "Verstanden",
-        "snooze": "Verschieben",
+        "snooze": "Später erinnern",
         "setTime": "Zeit festlegen",
         "in15m": "In 15 Min.",
         "in1h": "In 1 Stunde",
         "tomorrow": "Morgen früh",
-        "handOver": "An {name} übergeben",
+        "handOver": "An den Assistenten übergeben",
         "answer": "Antworten",
         "drop": "Nicht mehr nötig",
         "stop": "Nicht mehr erinnern",

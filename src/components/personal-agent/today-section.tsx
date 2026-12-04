@@ -17,7 +17,6 @@ import { useLocale, useTranslations } from "next-intl"
 import {
   Check,
   Download,
-  Eye,
   Folder,
   GitMerge,
   SquareKanban,
@@ -83,13 +82,17 @@ const TIDY_ROW_STATES = new Set([
 ])
 const SKILL_ROW_STATES = new Set([...TIDY_ROW_STATES, "deleted"])
 
-/** The button a reason puts on its row, by the words it says (B2). */
-const GO_OF: Record<string, "merge" | "board" | "review" | undefined> = {
+/** The button a reason puts on its row, by the words it says (B2): where
+ *  the owner does what it asks. One that would only open what the row opens
+ *  anyway — to review it — has none: its "More" leads with that. */
+const GO_OF: Record<string, "merge" | "board" | undefined> = {
   merge_ready: "merge",
   needs_delivery: "board",
-  accepted_unchecked: "review",
-  review: "review",
 }
+
+/** The reasons its state's word says already: "waiting for your review" by
+ *  "To check". */
+const REASON_SAID: ReadonlySet<string> = new Set(["review"])
 
 /** What a reason says that a rung's chip says already: "ready to merge"
  *  by "Mergeable". */
@@ -280,9 +283,12 @@ function RowLead({ row }: { row: TodayRow }) {
   )
 }
 
-/** [Undo] on a change an assistant made for the owner. */
+/** [Undo] on a change an assistant made for the owner (only the
+ *  activity's: a brief's rows settle nothing) — a setting's says what it
+ *  takes back ("Undo the change"). */
 function UndoAction({ row }: { row: TodayRow }) {
   const t = useTranslations("PersonalAgent.today")
+  const tf = useTranslations("PersonalAgent.feed.act")
   const [acting, setActing] = useState(false)
   return (
     <Button
@@ -300,7 +306,7 @@ function UndoAction({ row }: { row: TodayRow }) {
       data-pa-today-act="undo"
     >
       <Undo2 aria-hidden />
-      {t("undo")}
+      {row.kind === "changed" ? tf("undoChange") : t("undo")}
     </Button>
   )
 }
@@ -347,6 +353,17 @@ function DraftActions({ row }: { row: TodayRow }) {
   )
 }
 
+/** A row of "today"'s words apart, as an activity card lays them out: what
+ *  it is (`null` where its chip says it), a merge queued, whose, and the
+ *  project of an assistant's. */
+export interface TodayParts {
+  what: string | null
+  failed: boolean
+  queued: string | null
+  who: string
+  project: string | null
+}
+
 /** What a row of "today" shows, as a `PanelItem`'s props: in the
  *  activity's list (`waiting`: in what waits on the owner — the reason in a
  *  box, the button that does it), or in a morning brief. `actions` given
@@ -380,7 +397,7 @@ export function useTodayRowProps({
   /** Its own buttons merge or deliver the task (`given`): no button to its
    *  details to do it there — they open from the row as it is. */
   landsHere?: boolean
-}): PanelItemProps {
+}): PanelItemProps & { parts: TodayParts } {
   const t = useTranslations("PersonalAgent.today")
   const ta = useTranslations("PersonalAgent.feed")
   const words = useRowWords()
@@ -433,12 +450,13 @@ export function useTodayRowProps({
   const reason =
     row.reason != null &&
     row.reason !== "failed" &&
+    !REASON_SAID.has(row.reason) &&
     (chipRung == null || REASON_RUNG[row.reason] !== chipRung)
       ? t(`reason.${row.reason}` as "reason.looking", { name: who })
       : null
   // Where to do it: the task's details, which merge and deliver it.
   const goes = waiting && onOpen ? GO_OF[row.reason ?? ""] : undefined
-  const go = landsHere && goes !== "review" ? undefined : goes
+  const go = landsHere ? undefined : goes
   // Its own — a matter's, settled here; a draft's — after it.
   const own = readOnly ? null : given !== undefined ? (
     given
@@ -457,12 +475,10 @@ export function useTodayRowProps({
           >
             {go === "merge" ? (
               <GitMerge aria-hidden />
-            ) : go === "board" ? (
-              <SquareKanban aria-hidden />
             ) : (
-              <Eye aria-hidden />
+              <SquareKanban aria-hidden />
             )}
-            {t(`go.${go}` as "go.review")}
+            {t(`go.${go}` as "go.merge")}
           </Button>
         ) : null}
         {own}
@@ -491,6 +507,13 @@ export function useTodayRowProps({
       : (reason ?? row.text)
   const callout =
     waiting && said && failed ? { tone: "error" as const, text: said } : null
+  const apart: TodayParts = {
+    what: chipSaysState && !handed && !checking ? null : what,
+    failed: row.kind === "failed",
+    queued: row.queued ? ta("queued") : null,
+    who,
+    project: row.bot_id != null ? (row.project?.name ?? null) : null,
+  }
   return {
     media: <RowLead row={row} />,
     title,
@@ -502,9 +525,10 @@ export function useTodayRowProps({
     openLabel: t("open"),
     actions,
     action,
+    parts: apart,
     "data-pa-today-row": row.kind,
     "data-key": row.key,
-  } as PanelItemProps
+  } as PanelItemProps & { parts: TodayParts }
 }
 
 /** A row of a morning brief: as "today" draws it, nothing settled on it. */
@@ -517,17 +541,15 @@ function TodayRowCard({
   now: number
   onOpen: (() => void) | null
 }) {
-  return (
-    <PanelItem
-      {...useTodayRowProps({
-        row,
-        waiting: false,
-        now,
-        onOpen,
-        readOnly: true,
-      })}
-    />
-  )
+  const { parts, ...props } = useTodayRowProps({
+    row,
+    waiting: false,
+    now,
+    onOpen,
+    readOnly: true,
+  })
+  void parts
+  return <PanelItem {...props} />
 }
 
 /** The rows of a morning brief codeg wrote itself (6.4): each opens what it

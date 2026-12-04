@@ -20,7 +20,7 @@ import { WorkStopButton } from "../../task-strip"
 import { StatusPill, type PillTone } from "../kit/status-pill"
 import { useRowBotName } from "./matter-actions"
 
-const WHY_TONE: Record<RowWhy["kind"], PillTone> = {
+export const WHY_TONE: Record<RowWhy["kind"], PillTone> = {
   no_reply: "amber",
   unfinished: "amber",
   nobody_fixing: "amber",
@@ -53,6 +53,11 @@ const READ_KINDS = new Set([
   "timeout",
 ])
 
+/** Whether a row's why says it is moving: its dot pulses. */
+export function whyMoves(why: RowWhy): boolean {
+  return why.kind === "in_turn" || why.kind === "merging"
+}
+
 /** Why a row is where it is, in a word on its tone. */
 export function WhyChip({ why }: { why: RowWhy }) {
   const t = useTranslations("PersonalAgent.feed.why")
@@ -84,7 +89,7 @@ export function WhyChip({ why }: { why: RowWhy }) {
   return (
     <StatusPill
       tone={WHY_TONE[why.kind]}
-      pulse={why.kind === "in_turn" || why.kind === "merging"}
+      pulse={whyMoves(why)}
       data-pa-row-why={why.kind}
     >
       {words}
@@ -136,6 +141,7 @@ export function RowStopButton({
         className={cn(red, className)}
         onClick={() => cancelTask(stop.id, stop.run_seq)}
         data-pa-row-stop="task"
+        data-pa-danger
       >
         <Square aria-hidden className="size-2.5 fill-current" />
         {t("task")}
@@ -159,6 +165,7 @@ export function RowStopButton({
           .finally(() => setStopping(false))
       }}
       data-pa-row-stop="turn"
+      data-pa-danger
     >
       <Square aria-hidden className="size-2.5 fill-current" />
       {t("turn", { name: nameOf(bot) })}

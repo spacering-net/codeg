@@ -10306,7 +10306,7 @@
       "taskNotStarted": "這個任務還沒開始，開始後這裡會顯示它的會話。",
       "taskGone": "找不到這個任務，可能已被刪除。",
       "retry": "重試",
-      "handTo": "交給{name}處理",
+      "handTo": "交給助手處理",
       "viewSession": "看會話",
       "merge": "合併",
       "mergeTo": "合併到 {base}",
@@ -10316,8 +10316,8 @@
       "mergeMr": "合併 MR",
       "openPr": "開啟 PR",
       "openMr": "開啟 MR",
-      "nudge": "催一下",
-      "rehand": "讓{name}再處理一次",
+      "nudge": "催促進度",
+      "rehand": "讓助手再處理一次",
       "toast": {
         "retried": "已重新開始",
         "handed": "已交給{name}",
@@ -12147,27 +12147,44 @@
       "queued": "已排隊合併",
       "routineRunning": "在跑",
       "routineLast": "上次：{outcome}",
-      "fold": "收起詳情",
-      "unfold": "展開詳情",
+      "routineKind": "例程",
+      "routineOn": "已啟用",
+      "routineRecent": "最近 {count} 次",
+      "routineWhat": "它做什麼",
       "more": "更多操作",
+      "act": {
+        "stopWork": "停止執行",
+        "undoDone": "撤銷完成",
+        "undoChange": "撤銷修改",
+        "runNow": "立即執行",
+        "pauseRoutine": "暫停例程",
+        "resumeRoutine": "恢復例程",
+        "deleteRoutine": "刪除例程"
+      },
       "openWhat": {
-        "task": "開啟看板任務",
-        "session": "開啟會話",
-        "work": "查看執行會話",
-        "message": "在對話裡定位",
-        "assistant": "開啟助手對話",
-        "routine": "開啟例程"
+        "task": "看板任務",
+        "session": "所在會話",
+        "work": "執行會話",
+        "message": "原訊息",
+        "assistant": "助手對話",
+        "routine": "編輯例程"
       },
-      "unfoldWhat": {
-        "work": "展開派單詳情",
-        "matter": "展開事項詳情"
+      "views": {
+        "check": "驗收過程",
+        "reminder": "提醒卡片",
+        "pr": "PR 頁面",
+        "mr": "MR 頁面"
       },
-      "foldWhat": {
-        "work": "收起派單詳情",
-        "matter": "收起事項詳情"
+      "detailsWhat": {
+        "work": "執行詳情",
+        "matter": "事項詳情",
+        "runs": "執行記錄",
+        "other": "詳情"
       },
       "detailsRan": "執行",
       "detailsError": "錯誤",
+      "detailsMatter": "事項內容",
+      "detailsOnDone": "完成後",
       "viewReminder": "查看提醒",
       "viewCheck": "查看驗收會話",
       "openTask": "開啟任務",
@@ -12203,8 +12220,8 @@
         "review_slow": "等評審 {days} 天了"
       },
       "stop": {
-        "task": "停止",
-        "turn": "停止{name}這一輪"
+        "task": "停止執行",
+        "turn": "停止這一輪"
       },
       "ask": {
         "approvePlan": "批准計畫",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "完成",
+        "done": "標記完成",
         "doneThis": "完成本次",
         "doneEarly": "提前完成",
         "skipThis": "跳過本次",
         "merged": "已合併",
         "ack": "知道了",
-        "snooze": "延後",
+        "snooze": "稍後提醒",
         "setTime": "設時間",
         "in15m": "15 分鐘後",
         "in1h": "1 小時後",
         "tomorrow": "明天上午",
-        "handOver": "交給{name}",
+        "handOver": "交給助手處理",
         "answer": "去回答",
         "drop": "不用了",
         "stop": "不再提醒",

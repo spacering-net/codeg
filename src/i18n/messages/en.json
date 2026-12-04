@@ -10306,7 +10306,7 @@
       "taskNotStarted": "This task hasn't started yet. Its session shows here once it does.",
       "taskGone": "Couldn't find this task — it may have been deleted.",
       "retry": "Retry",
-      "handTo": "Hand to {name}",
+      "handTo": "Hand to the assistant",
       "viewSession": "View session",
       "merge": "Merge",
       "mergeTo": "Merge into {base}",
@@ -10316,8 +10316,8 @@
       "mergeMr": "Merge MR",
       "openPr": "Open PR",
       "openMr": "Open MR",
-      "nudge": "Ask again",
-      "rehand": "Have {name} do it again",
+      "nudge": "Chase it up",
+      "rehand": "Have the assistant do it again",
       "toast": {
         "retried": "Started again",
         "handed": "Handed to {name}",
@@ -12147,27 +12147,44 @@
       "queued": "queued to merge",
       "routineRunning": "Running",
       "routineLast": "Last run: {outcome}",
-      "fold": "Hide details",
-      "unfold": "Show details",
+      "routineKind": "Routine",
+      "routineOn": "On",
+      "routineRecent": "Last {count, plural, one {run} other {# runs}}",
+      "routineWhat": "What it does",
       "more": "More actions",
+      "act": {
+        "stopWork": "Stop the work",
+        "undoDone": "Undo done",
+        "undoChange": "Undo the change",
+        "runNow": "Run now",
+        "pauseRoutine": "Pause the routine",
+        "resumeRoutine": "Resume the routine",
+        "deleteRoutine": "Delete the routine"
+      },
       "openWhat": {
-        "task": "Open the board task",
-        "session": "Open the session",
-        "work": "View the work session",
-        "message": "Show it in the conversation",
-        "assistant": "Open the assistant's conversation",
-        "routine": "Open the routine"
+        "task": "Board task",
+        "session": "Its session",
+        "work": "Work session",
+        "message": "Original message",
+        "assistant": "Assistant conversation",
+        "routine": "Edit the routine"
       },
-      "unfoldWhat": {
-        "work": "Show the work's details",
-        "matter": "Show the matter's details"
+      "views": {
+        "check": "Acceptance check",
+        "reminder": "Reminder card",
+        "pr": "Pull request page",
+        "mr": "Merge request page"
       },
-      "foldWhat": {
-        "work": "Hide the work's details",
-        "matter": "Hide the matter's details"
+      "detailsWhat": {
+        "work": "Work details",
+        "matter": "Matter details",
+        "runs": "Run history",
+        "other": "Details"
       },
       "detailsRan": "Run by",
       "detailsError": "Error",
+      "detailsMatter": "The matter",
+      "detailsOnDone": "Once it's done",
       "viewReminder": "View the reminder",
       "viewCheck": "View the acceptance session",
       "openTask": "Open the task",
@@ -12203,8 +12220,8 @@
         "review_slow": "Waiting {days} d for review"
       },
       "stop": {
-        "task": "Stop",
-        "turn": "Stop {name}'s turn"
+        "task": "Stop the work",
+        "turn": "Stop this turn"
       },
       "ask": {
         "approvePlan": "Approve plan",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "Done",
+        "done": "Mark done",
         "doneThis": "Done this time",
         "doneEarly": "Done early",
         "skipThis": "Skip this time",
         "merged": "Merged",
         "ack": "Got it",
-        "snooze": "Put off",
+        "snooze": "Remind me later",
         "setTime": "Set a time",
         "in15m": "In 15 min",
         "in1h": "In 1 hour",
         "tomorrow": "Tomorrow morning",
-        "handOver": "Hand to {name}",
+        "handOver": "Hand to the assistant",
         "answer": "Answer",
         "drop": "Not needed",
         "stop": "Stop reminding",

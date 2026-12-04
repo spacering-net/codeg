@@ -5,7 +5,7 @@
  *  conversation's result card where the PR ladder is shown (`LadderChip`).
  *  Work still moving pulses a dot before the word. */
 
-import type { ComponentProps } from "react"
+import { createContext, useContext, type ComponentProps } from "react"
 
 import { cn } from "@/lib/utils"
 
@@ -30,6 +30,11 @@ export const PILL_TONE: Record<PillTone, string> = {
   muted: "bg-muted text-muted-foreground",
 }
 
+/** Drawn as a card's state's word (an activity card's state panel): the
+ *  word alone, in the colour around it — no pill, no dot (the panel has
+ *  its own). */
+export const PillAsWord = createContext(false)
+
 export function StatusPill({
   tone,
   pulse = false,
@@ -41,6 +46,14 @@ export function StatusPill({
   /** It is still moving: a dot before the word that pulses. */
   pulse?: boolean
 } & ComponentProps<"span">) {
+  const asWord = useContext(PillAsWord)
+  if (asWord) {
+    return (
+      <span className={cn("min-w-0 truncate", className)} {...props}>
+        {children}
+      </span>
+    )
+  }
   return (
     <span
       className={cn(

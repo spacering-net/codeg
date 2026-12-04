@@ -10306,7 +10306,7 @@
       "taskNotStarted": "Esta tarea aún no ha empezado. Su conversación aparecerá aquí en cuanto empiece.",
       "taskGone": "No se encuentra esta tarea; puede que se haya eliminado.",
       "retry": "Reintentar",
-      "handTo": "Pasar a {name}",
+      "handTo": "Pasar al asistente",
       "viewSession": "Ver sesión",
       "merge": "Fusionar",
       "mergeTo": "Fusionar en {base}",
@@ -10316,8 +10316,8 @@
       "mergeMr": "Fusionar MR",
       "openPr": "Abrir PR",
       "openMr": "Abrir MR",
-      "nudge": "Volver a preguntar",
-      "rehand": "Que {name} lo haga otra vez",
+      "nudge": "Pedir avances",
+      "rehand": "Que el asistente lo haga otra vez",
       "toast": {
         "retried": "Empezó de nuevo",
         "handed": "Pasado a {name}",
@@ -12147,27 +12147,44 @@
       "queued": "en cola para fusionar",
       "routineRunning": "En marcha",
       "routineLast": "Última ejecución: {outcome}",
-      "fold": "Ocultar detalles",
-      "unfold": "Mostrar detalles",
+      "routineKind": "Rutina",
+      "routineOn": "Activa",
+      "routineRecent": "{count, plural, one {Última ejecución} other {Últimas # ejecuciones}}",
+      "routineWhat": "Qué hace",
       "more": "Más acciones",
+      "act": {
+        "stopWork": "Detener el trabajo",
+        "undoDone": "Deshacer hecho",
+        "undoChange": "Deshacer el cambio",
+        "runNow": "Ejecutar ahora",
+        "pauseRoutine": "Pausar la rutina",
+        "resumeRoutine": "Reanudar la rutina",
+        "deleteRoutine": "Eliminar la rutina"
+      },
       "openWhat": {
-        "task": "Abrir la tarea del tablero",
-        "session": "Abrir la sesión",
-        "work": "Ver la sesión del trabajo",
-        "message": "Mostrar en la conversación",
-        "assistant": "Abrir la conversación del asistente",
-        "routine": "Abrir la rutina"
+        "task": "Tarea del tablero",
+        "session": "Su sesión",
+        "work": "Sesión del trabajo",
+        "message": "Mensaje original",
+        "assistant": "Conversación del asistente",
+        "routine": "Editar la rutina"
       },
-      "unfoldWhat": {
-        "work": "Mostrar los detalles del trabajo",
-        "matter": "Mostrar los detalles del asunto"
+      "views": {
+        "check": "Comprobación de aceptación",
+        "reminder": "Tarjeta del recordatorio",
+        "pr": "Página de la pull request",
+        "mr": "Página de la merge request"
       },
-      "foldWhat": {
-        "work": "Ocultar los detalles del trabajo",
-        "matter": "Ocultar los detalles del asunto"
+      "detailsWhat": {
+        "work": "Detalles del trabajo",
+        "matter": "Detalles del asunto",
+        "runs": "Historial de ejecuciones",
+        "other": "Detalles"
       },
       "detailsRan": "Ejecutado por",
       "detailsError": "Error",
+      "detailsMatter": "El asunto",
+      "detailsOnDone": "Al terminar",
       "viewReminder": "Ver el recordatorio",
       "viewCheck": "Ver la sesión de aceptación",
       "openTask": "Abrir la tarea",
@@ -12203,8 +12220,8 @@
         "review_slow": "{days} d esperando revisión"
       },
       "stop": {
-        "task": "Detener",
-        "turn": "Detener el turno de {name}"
+        "task": "Detener el trabajo",
+        "turn": "Detener este turno"
       },
       "ask": {
         "approvePlan": "Aprobar el plan",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "Hecho",
+        "done": "Marcar como hecho",
         "doneThis": "Hecho esta vez",
         "doneEarly": "Hecho antes",
         "skipThis": "Omitir esta vez",
         "merged": "Fusionado",
         "ack": "Entendido",
-        "snooze": "Posponer",
+        "snooze": "Recordar más tarde",
         "setTime": "Poner hora",
         "in15m": "En 15 min",
         "in1h": "En 1 hora",
         "tomorrow": "Mañana por la mañana",
-        "handOver": "Pasar a {name}",
+        "handOver": "Pasar al asistente",
         "answer": "Responder",
         "drop": "Ya no hace falta",
         "stop": "Dejar de recordar",

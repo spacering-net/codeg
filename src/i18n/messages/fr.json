@@ -10306,7 +10306,7 @@
       "taskNotStarted": "Cette tâche n'a pas encore commencé. Sa conversation s'affichera ici dès qu'elle démarrera.",
       "taskGone": "Tâche introuvable — elle a peut-être été supprimée.",
       "retry": "Réessayer",
-      "handTo": "Confier à {name}",
+      "handTo": "Confier à l'assistant",
       "viewSession": "Voir la session",
       "merge": "Fusionner",
       "mergeTo": "Fusionner dans {base}",
@@ -10317,7 +10317,7 @@
       "openPr": "Ouvrir la PR",
       "openMr": "Ouvrir la MR",
       "nudge": "Relancer",
-      "rehand": "Le confier de nouveau à {name}",
+      "rehand": "Le confier de nouveau à l'assistant",
       "toast": {
         "retried": "Relancé",
         "handed": "Confié à {name}",
@@ -12147,27 +12147,44 @@
       "queued": "en file pour la fusion",
       "routineRunning": "En cours",
       "routineLast": "Dernière exécution : {outcome}",
-      "fold": "Masquer les détails",
-      "unfold": "Afficher les détails",
+      "routineKind": "Routine",
+      "routineOn": "Active",
+      "routineRecent": "{count, plural, one {Dernière exécution} other {# dernières exécutions}}",
+      "routineWhat": "Ce qu'elle fait",
       "more": "Plus d'actions",
+      "act": {
+        "stopWork": "Arrêter le travail",
+        "undoDone": "Annuler « fait »",
+        "undoChange": "Annuler la modification",
+        "runNow": "Lancer maintenant",
+        "pauseRoutine": "Mettre la routine en pause",
+        "resumeRoutine": "Reprendre la routine",
+        "deleteRoutine": "Supprimer la routine"
+      },
       "openWhat": {
-        "task": "Ouvrir la tâche du tableau",
-        "session": "Ouvrir la session",
-        "work": "Voir la session de travail",
-        "message": "Afficher dans la conversation",
-        "assistant": "Ouvrir la conversation de l'assistant",
-        "routine": "Ouvrir la routine"
+        "task": "Tâche du tableau",
+        "session": "Sa session",
+        "work": "Session de travail",
+        "message": "Message d'origine",
+        "assistant": "Conversation de l'assistant",
+        "routine": "Modifier la routine"
       },
-      "unfoldWhat": {
-        "work": "Afficher les détails du travail",
-        "matter": "Afficher les détails du sujet"
+      "views": {
+        "check": "Vérification de recette",
+        "reminder": "Carte de rappel",
+        "pr": "Page de la pull request",
+        "mr": "Page de la merge request"
       },
-      "foldWhat": {
-        "work": "Masquer les détails du travail",
-        "matter": "Masquer les détails du sujet"
+      "detailsWhat": {
+        "work": "Détails du travail",
+        "matter": "Détails du sujet",
+        "runs": "Historique des exécutions",
+        "other": "Détails"
       },
       "detailsRan": "Exécuté par",
       "detailsError": "Erreur",
+      "detailsMatter": "Le sujet",
+      "detailsOnDone": "Une fois fait",
       "viewReminder": "Voir le rappel",
       "viewCheck": "Voir la session de recette",
       "openTask": "Ouvrir la tâche",
@@ -12203,8 +12220,8 @@
         "review_slow": "{days} j en attente de revue"
       },
       "stop": {
-        "task": "Arrêter",
-        "turn": "Arrêter le tour de {name}"
+        "task": "Arrêter le travail",
+        "turn": "Arrêter ce tour"
       },
       "ask": {
         "approvePlan": "Approuver le plan",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "Fait",
+        "done": "Marquer comme fait",
         "doneThis": "Fait pour cette fois",
         "doneEarly": "Fait en avance",
         "skipThis": "Passer cette fois",
         "merged": "Fusionnée",
         "ack": "Compris",
-        "snooze": "Reporter",
+        "snooze": "Me le rappeler plus tard",
         "setTime": "Fixer une heure",
         "in15m": "Dans 15 min",
         "in1h": "Dans 1 heure",
         "tomorrow": "Demain matin",
-        "handOver": "Confier à {name}",
+        "handOver": "Confier à l'assistant",
         "answer": "Répondre",
         "drop": "Plus besoin",
         "stop": "Ne plus rappeler",

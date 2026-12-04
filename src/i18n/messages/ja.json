@@ -10306,7 +10306,7 @@
       "taskNotStarted": "このタスクはまだ始まっていません。始まるとここに会話が表示されます。",
       "taskGone": "このタスクが見つかりません。削除された可能性があります。",
       "retry": "再試行",
-      "handTo": "{name}に任せる",
+      "handTo": "アシスタントに任せる",
       "viewSession": "セッションを見る",
       "merge": "マージ",
       "mergeTo": "{base} にマージ",
@@ -10316,8 +10316,8 @@
       "mergeMr": "MR をマージ",
       "openPr": "PR を開く",
       "openMr": "MR を開く",
-      "nudge": "もう一度聞く",
-      "rehand": "{name}にもう一度任せる",
+      "nudge": "進捗を催促",
+      "rehand": "アシスタントにもう一度任せる",
       "toast": {
         "retried": "やり直しました",
         "handed": "{name}に任せました",
@@ -12147,27 +12147,44 @@
       "queued": "マージ待ち",
       "routineRunning": "実行中",
       "routineLast": "前回：{outcome}",
-      "fold": "詳細を閉じる",
-      "unfold": "詳細を表示",
+      "routineKind": "ルーティン",
+      "routineOn": "有効",
+      "routineRecent": "直近 {count} 回",
+      "routineWhat": "内容",
       "more": "その他の操作",
+      "act": {
+        "stopWork": "作業を停止",
+        "undoDone": "完了を取り消す",
+        "undoChange": "変更を取り消す",
+        "runNow": "今すぐ実行",
+        "pauseRoutine": "ルーティンを一時停止",
+        "resumeRoutine": "ルーティンを再開",
+        "deleteRoutine": "ルーティンを削除"
+      },
       "openWhat": {
-        "task": "ボードのタスクを開く",
-        "session": "セッションを開く",
-        "work": "作業セッションを見る",
-        "message": "会話で表示",
-        "assistant": "アシスタントとの会話を開く",
-        "routine": "ルーティンを開く"
+        "task": "ボードのタスク",
+        "session": "該当のセッション",
+        "work": "作業セッション",
+        "message": "元のメッセージ",
+        "assistant": "アシスタントとの会話",
+        "routine": "ルーティンを編集"
       },
-      "unfoldWhat": {
-        "work": "依頼の詳細を表示",
-        "matter": "案件の詳細を表示"
+      "views": {
+        "check": "検収の経過",
+        "reminder": "リマインダーカード",
+        "pr": "PR のページ",
+        "mr": "MR のページ"
       },
-      "foldWhat": {
-        "work": "依頼の詳細を隠す",
-        "matter": "案件の詳細を隠す"
+      "detailsWhat": {
+        "work": "作業の詳細",
+        "matter": "案件の詳細",
+        "runs": "実行履歴",
+        "other": "詳細"
       },
       "detailsRan": "実行",
       "detailsError": "エラー",
+      "detailsMatter": "案件の内容",
+      "detailsOnDone": "完了したら",
       "viewReminder": "リマインダーを見る",
       "viewCheck": "検収セッションを見る",
       "openTask": "タスクを開く",
@@ -12203,8 +12220,8 @@
         "review_slow": "レビュー待ち {days} 日"
       },
       "stop": {
-        "task": "停止",
-        "turn": "{name}のこのターンを停止"
+        "task": "作業を停止",
+        "turn": "このターンを停止"
       },
       "ask": {
         "approvePlan": "計画を承認",
@@ -13235,18 +13252,18 @@
     },
     "matter": {
       "act": {
-        "done": "完了",
+        "done": "完了にする",
         "doneThis": "今回は完了",
         "doneEarly": "前倒しで完了",
         "skipThis": "今回はスキップ",
         "merged": "マージ済み",
         "ack": "了解",
-        "snooze": "延期",
+        "snooze": "後で通知",
         "setTime": "時間を設定",
         "in15m": "15 分後",
         "in1h": "1 時間後",
         "tomorrow": "明日の午前",
-        "handOver": "{name}に任せる",
+        "handOver": "アシスタントに任せる",
         "answer": "回答する",
         "drop": "不要",
         "stop": "今後は知らせない",

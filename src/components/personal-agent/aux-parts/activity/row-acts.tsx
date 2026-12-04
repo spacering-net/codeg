@@ -50,7 +50,7 @@ import {
 
 import { canOpenWork, useOpenWork, workTargetOf } from "../../shared"
 import { refreshIfChanged, useRowBotName } from "./matter-actions"
-import { answersInline, RowAskActions } from "./row-ask"
+import { answersInline, useRowAsk, type RowAskParts } from "./row-ask"
 import type { RowScope } from "./work-cards"
 
 /** Each of a row's own buttons, by its key: its icon. */
@@ -103,23 +103,45 @@ export function landingTask(
     : null
 }
 
-/** The row's own: what it asks, answered in place (`ask`), and its
- *  buttons (`acts`) — each `null` when it has none. `dispatch`: the work
- *  the row is of, as read. */
+/** The row's own: what it asks and the buttons answering it (`ask`), its
+ *  buttons that move it on (`acts`) — each `null` when it has none — and
+ *  its ways in (`views`: its session, its pull request's page), for its
+ *  "More". `dispatch`: the work the row is of, as read. */
 export function useRowActs(
   row: ActivityRow,
   scope: RowScope,
   dispatch: DispatchInfo | null,
   /** The group it is drawn in: what it leaves once acted on (7.4). */
   group: string
-): { ask: ReactNode | null; acts: ReactNode | null } {
+): {
+  ask: RowAskParts | null
+  acts: ReactNode | null
+  views: ReactNode[]
+} {
   const t = useTranslations("PersonalAgent.work")
+  const tf = useTranslations("PersonalAgent.feed")
   const tr = useTranslations("PersonalAgent.reminder")
   const ta = useTranslations("PersonalAgent.acceptance")
   const nameOf = useRowBotName()
   const openWork = useOpenWork()
   const [busy, setBusy] = useState(false)
-  if (scope.readOnly || scope.mode !== "v2") return { ask: null, acts: null }
+  // What it asks, answered here (7.5).
+  const asked =
+    !scope.readOnly &&
+    scope.mode === "v2" &&
+    row.ask &&
+    scope.can("ask_inline") &&
+    answersInline(row.ask)
+      ? row.ask
+      : null
+  const ask = useRowAsk(asked, {
+    bot: row.bot_id,
+    rowKey: row.key,
+    group,
+    list: scope.list,
+  })
+  if (scope.readOnly || scope.mode !== "v2")
+    return { ask: null, acts: null, views: [] }
   const today = row.today
   const item = row.item
   const bot = row.bot_id
@@ -168,33 +190,7 @@ export function useRowActs(
     </Button>
   )
   const out: ReactNode[] = []
-  let ask: ReactNode = null
-
-  // What it asks, answered here (7.5).
-  if (row.ask && scope.can("ask_inline") && answersInline(row.ask)) {
-    // Keyed by the request: a note half-written for one never goes with
-    // the next one the same session asks.
-    const a = row.ask
-    const request =
-      a.kind === "permission"
-        ? a.request_id
-        : a.kind === "question"
-          ? a.question_id
-          : a.kind === "plan"
-            ? a.approval_id
-            : String(a.notice_id)
-    const on = a.kind === "choice" ? "" : (a.connection_id ?? "")
-    ask = (
-      <RowAskActions
-        key={`ask:${a.kind}:${on}:${request}`}
-        ask={a}
-        bot={bot}
-        rowKey={row.key}
-        group={group}
-        list={scope.list}
-      />
-    )
-  }
+  const views: ReactNode[] = []
 
   // Failed work: tried again, handed to its assistant, its session opened
   // — not while its assistant is to pick it up first. An assistant's board
@@ -256,9 +252,12 @@ export function useRowActs(
       }
     }
     const target = workTargetOf(d ?? undefined)
-    if (d && canOpenWork(target)) {
-      out.push(
-        button("session", t("viewSession"), () => {
+    // Its session — unless what the row opens is that session already
+    // (its "More" leads with it).
+    const opensWork = today ? scope.opener(today)?.what === "work" : true
+    if (d && canOpenWork(target) && !opensWork) {
+      views.push(
+        button("session", tf("openWhat.work"), () => {
           // Its sheet opens over the drawer: closed, the activity is
           // there again.
           openWork(target)
@@ -409,8 +408,8 @@ export function useRowActs(
     }
     const url = pr.url
     if (url) {
-      out.push(
-        button("open-pr", t(mr ? "openMr" : "openPr"), () => {
+      views.push(
+        button("open-pr", tf(mr ? "views.mr" : "views.pr"), () => {
           openInSystemBrowser(url).catch((e) => toast.error(toErrorMessage(e)))
         })
       )
@@ -492,5 +491,5 @@ export function useRowActs(
     )
   }
 
-  return { ask, acts: out.length > 0 ? <>{out}</> : null }
+  return { ask, acts: out.length > 0 ? <>{out}</> : null, views }
 }
