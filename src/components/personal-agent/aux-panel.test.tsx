@@ -928,10 +928,10 @@ describe("the activity", () => {
     const reminder = container.querySelector<HTMLElement>(
       '[data-pa-activity-row="item:15"]'
     )!
-    expect(
-      onRow(reminder).queryByRole("button", { name: "Remind me later" })
-    ).toBeNull()
-    expect(onRow(reminder).queryByRole("button", { name: "Done" })).toBeNull()
+    for (const gone of ["Remind me later", "Mark done"]) {
+      expect(onRow(reminder).queryByRole("button", { name: gone })).toBeNull()
+      expect(inMenu(reminder).queryByRole("button", { name: gone })).toBeNull()
+    }
     expect(
       onRow(reminder).getByRole("button", { name: "Set a time" })
     ).toBeTruthy()
@@ -1021,6 +1021,9 @@ describe("the activity", () => {
     const row = container.querySelector<HTMLElement>(
       '[data-pa-activity-row="item:31"]'
     )!
+    expect(
+      onRow(row).queryByRole("button", { name: "Remind me later" })
+    ).toBeNull()
     expect(
       inMenu(row).queryByRole("button", { name: "Remind me later" })
     ).toBeNull()
