@@ -712,6 +712,37 @@ describe("the activity's list", () => {
     ).toBeTruthy()
   })
 
+  it("shows when in full while the pointer is on a card's state", async () => {
+    const at = "2026-11-04T09:30:00Z"
+    draw(
+      today({
+        needs: [
+          row({
+            key: "card:2:9",
+            kind: "approval",
+            bot_id: 2,
+            row_id: 9,
+            title: "git push --force",
+            at,
+          }),
+        ],
+      })
+    )
+    const card = document.querySelector('[data-key="card:2:9"]') as HTMLElement
+    const badge = card.querySelector<HTMLElement>("[data-pa-state-badge]")!
+    expect(badge.querySelector("[data-pa-state-time]")).not.toBeNull()
+    fireEvent.pointerMove(badge)
+    const full = new Date(at).toLocaleString("en", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    })
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-pa-state-at]")?.textContent
+      ).toContain(full)
+    )
+  })
+
   it("leads each row with its assistant, or the project of the owner's own", () => {
     draw(
       today({
@@ -732,6 +763,15 @@ describe("the activity's list", () => {
             conversation_id: 5,
             project: { id: 4, name: "my-app" },
           }),
+          row({
+            key: "task:3",
+            kind: "task",
+            title: "Retitle the page",
+            task_id: 3,
+            state: "review",
+            reason: "review",
+            project: { id: 4, name: "my-app" },
+          }),
         ],
       })
     )
@@ -739,23 +779,35 @@ describe("the activity's list", () => {
       '[data-key="card:2:9"]'
     ) as HTMLElement
     expect(within(approval).getByText("git push --force")).toBeTruthy()
-    // Where it stands in its panel; whose under its title, the
-    // assistant's face at its tile's corner.
+    // Under its title, badges: whose (the assistant's face before its
+    // name), from where, where it stands.
     const word = (el: HTMLElement) =>
       el.querySelector("[data-pa-state-word]")?.textContent
-    const sub = (el: HTMLElement) =>
-      el.querySelector("[data-pa-card-sub]")?.textContent
+    const who = (el: HTMLElement) =>
+      el.querySelector("[data-pa-card-who]")?.textContent
+    const where = (el: HTMLElement) =>
+      el.querySelector("[data-pa-card-where]")?.textContent
     expect(word(approval)).toBe("Needs your approval")
-    expect(sub(approval)).toBe("Dev")
+    expect(who(approval)).toBe("Dev")
     expect(approval.querySelector("[data-pa-card-badge]")).toBeTruthy()
+    expect(
+      approval.querySelector("[data-pa-card-sub] [data-pa-state-word]")
+    ).toBeTruthy()
     const session = document.querySelector(
       '[data-key="session:5"]'
     ) as HTMLElement
     expect(word(session)).toBe("Asks you")
-    expect(sub(session)).toBe("my-app")
+    // The owner's own: its project alone, no face.
+    expect(who(session)).toBeUndefined()
+    expect(where(session)).toBe("my-app")
     expect(within(session).getByText("Keep the old API?")).toBeTruthy()
-    // The owner's own: no face.
     expect(session.querySelector("[data-pa-card-badge]")).toBeNull()
+    expect(session.querySelector("[data-pa-card-kind]")).toBeNull()
+    // A board task no assistant has: a to-do's badge in its place.
+    const task = document.querySelector('[data-key="task:3"]') as HTMLElement
+    expect(task.querySelector("[data-pa-card-kind]")?.textContent).toBe("To-do")
+    expect(where(task)).toBe("my-app")
+    expect(approval.querySelector("[data-pa-card-kind]")).toBeNull()
   })
 
   it("opens a card in its assistant's conversation, a session as a tab, a task's sheet, work in the drawer", () => {
@@ -2024,7 +2076,11 @@ describe("the five groups (5.1)", () => {
           kind: "permission",
           via: "assistant",
           request_id: "p1",
-          tool_call: { raw_input: { command: "rm -rf build" } },
+          // Its title just its command again (a shell call's often is).
+          tool_call: {
+            title: "`rm -rf build`",
+            raw_input: { command: "rm -rf build" },
+          },
           options: [
             { option_id: "allow", name: "Allow", kind: "allow_once" },
             {
@@ -2060,6 +2116,8 @@ describe("the five groups (5.1)", () => {
     expect(el.querySelector("[data-pa-row-ask-command]")?.textContent).toBe(
       "rm -rf build"
     )
+    // The command once: no line over it saying it again.
+    expect(el.querySelector("[data-pa-row-ask-title]")).toBeNull()
     expect(el.querySelector('[data-pa-row-ask="clear-allow"]')).toBeNull()
     fireEvent.click(
       el.querySelector('[data-pa-row-ask="allow"]') as HTMLElement
@@ -2260,6 +2318,10 @@ describe("the five groups (5.1)", () => {
       '[data-pa-activity-row="pr:5"]'
     ) as HTMLElement
     expect(b.textContent).toContain("Checks running 5 h with no result")
+    // A why that says for how long: no time again after it; any other, its
+    // time after it.
+    expect(b.querySelector("[data-pa-state-time]")).toBeNull()
+    expect(a.querySelector("[data-pa-state-time]")).not.toBeNull()
     expect(actsOf(b).querySelector('[data-pa-row-act="reconnect"]')).toBeNull()
     fireEvent.click(
       actsOf(a).querySelector('[data-pa-row-act="reconnect"]') as HTMLElement

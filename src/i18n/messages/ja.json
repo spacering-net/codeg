@@ -12239,6 +12239,7 @@
         "assistant": "アシスタントとの会話",
         "routine": "ルーティンを編集"
       },
+      "kindTask": "ToDo タスク",
       "views": {
         "check": "検収の経過",
         "reminder": "リマインダーカード",

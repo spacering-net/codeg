@@ -12239,6 +12239,7 @@
         "assistant": "Conversación del asistente",
         "routine": "Editar la rutina"
       },
+      "kindTask": "Tarea pendiente",
       "views": {
         "check": "Comprobación de aceptación",
         "reminder": "Tarjeta del recordatorio",

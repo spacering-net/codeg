@@ -12239,6 +12239,7 @@
         "assistant": "Gespräch mit dem Assistenten",
         "routine": "Routine bearbeiten"
       },
+      "kindTask": "To-do",
       "views": {
         "check": "Abnahmeprüfung",
         "reminder": "Erinnerungskarte",

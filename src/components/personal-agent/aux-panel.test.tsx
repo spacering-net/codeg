@@ -1335,13 +1335,12 @@ describe("an activity card of a task", () => {
     const card = screen
       .getByText("Retitle the test page")
       .closest<HTMLElement>("[data-pa-activity-row]")!
-    // The rung its state's word, its panel's line not saying a state of
-    // its own beside it; whose, under its title.
-    expect(card.querySelector("[data-pa-ladder]")?.textContent).toBe(
+    // The rung its state's word, a badge under its title — its box not
+    // saying a state of its own besides; whose, a badge before it.
+    expect(card.querySelector("[data-pa-state-word]")?.textContent).toBe(
       "Ready to merge"
     )
-    const line = card.querySelector("[data-pa-state-line]")!.textContent
-    expect(line).not.toContain("Ready for review")
+    expect(card.textContent).not.toContain("Ready for review")
     expect(card.querySelector("[data-pa-card-sub]")?.textContent).toContain(
       "Nova"
     )

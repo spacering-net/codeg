@@ -522,10 +522,11 @@ describe("a routine in routines and reminders (C4)", () => {
     expect(wrong.textContent).toBe("连续失败了 3 次。")
     const pill = document.querySelector<HTMLElement>("[data-pa-routine-state]")!
     expect(pill.textContent).toBe("已暂停")
-    // Its word in the card's own ink (only a failure's is coloured), its
-    // panel the caution's.
-    expect(pill.closest("[data-pa-state-word]")!.className).toContain(
-      "text-foreground"
+    // Its word and its icon in the caution's colour.
+    const badge = pill.closest<HTMLElement>("[data-pa-state-badge]")!
+    expect(badge.className).toContain("text-amber-600")
+    expect(badge.querySelector("svg")!.getAttribute("class")).toContain(
+      "text-amber-600"
     )
     expect(pill.closest("[data-pa-state]")!.getAttribute("data-pa-state")).toBe(
       "amber"

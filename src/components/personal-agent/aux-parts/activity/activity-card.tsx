@@ -2,14 +2,15 @@
 
 /** One card of the activity (C1) — every kind of thing drawn the same way,
  *  one column of blocks, each answering one question:
- *  - its head — what it is and whose: its title, and under it whose (the
- *    assistant's face before its name) and from where;
- *  - its state box — where it stands, and whether it waits on the owner:
- *    one round box, a fixed light grey (a failure's red) — its state's
- *    word and a phrase after it, when at its end (a beating dot
- *    before it while it moves); what went wrong, why it waits, what it
- *    asks; and, under a hairline, where the work lives (its branch, its
- *    pull request);
+ *  - its head — what it is, where it stands, whose: its title, and under
+ *    it a line of badges, each its icon before its words — first
+ *    its state's word in its tone's colour, its icon before it (a beating
+ *    dot while it moves) and when after it, quiet; whose, in its assistant's colour
+ *    (its face before its name); from where;
+ *  - its state box, when it has more to say — one round box, the theme's
+ *    muted grey (a failure's red): a phrase on where it stands, what went
+ *    wrong, why it waits, what it asks; and, under a hairline, where the
+ *    work lives (its branch, its pull request);
  *  - its row of buttons — what is done with it: what moves it on from the
  *    start (what it asks answered first), its round "More" at the end,
  *    which holds the rest — its details shown or hidden, what it opens,
@@ -26,8 +27,27 @@
  *  ends); 6px from an icon to its words, and from one button to the
  *  next. */
 
-import { type ComponentProps, type ReactNode } from "react"
-import { type LucideIcon } from "lucide-react"
+import { type ComponentProps, type ReactElement, type ReactNode } from "react"
+import { useLocale } from "next-intl"
+import {
+  Circle,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleX,
+  Clock3,
+  GitMerge,
+  GitPullRequest,
+  type LucideIcon,
+} from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 
 import { cn } from "@/lib/utils"
 
@@ -38,33 +58,68 @@ import { RowMenu, type RowMenuProps } from "./row-menu"
 export type StateTone = PillTone
 
 /** Every box but a failure's: the theme's muted ground, solid — a quiet
- *  inset on the card; its hairline the border's. Its word in the card's
- *  own ink; only a beating dot says it moves. */
+ *  inset on the card; its hairline the border's. */
 const PLAIN = {
   panel: "bg-muted",
   rule: "border-border",
-  word: "text-foreground",
 }
 
-/** A tone's box, its beating dot, its word and the hairline over its
- *  facts. */
+/** A tone's box, its beating dot and the hairline over its facts; and
+ *  the ink of its state's word and of the icon before it. */
 const TONES: Record<
   StateTone,
-  { panel: string; dot: string; word: string; rule: string }
+  {
+    panel: string
+    dot: string
+    rule: string
+    ink: string
+    icon: LucideIcon
+  }
 > = {
-  sky: { ...PLAIN, dot: "bg-sky-500 dark:bg-sky-400" },
-  amber: { ...PLAIN, dot: "bg-amber-500 dark:bg-amber-400" },
-  teal: { ...PLAIN, dot: "bg-teal-500 dark:bg-teal-400" },
-  violet: { ...PLAIN, dot: "bg-violet-500 dark:bg-violet-400" },
-  green: { ...PLAIN, dot: "bg-emerald-500 dark:bg-emerald-400" },
-  // What went wrong: its own red box, its word red.
+  sky: {
+    ...PLAIN,
+    dot: "bg-sky-500 dark:bg-sky-400",
+    ink: "text-sky-600 dark:text-sky-400",
+    icon: CircleDashed,
+  },
+  amber: {
+    ...PLAIN,
+    dot: "bg-amber-500 dark:bg-amber-400",
+    ink: "text-amber-600 dark:text-amber-400",
+    icon: CircleAlert,
+  },
+  teal: {
+    ...PLAIN,
+    dot: "bg-teal-500 dark:bg-teal-400",
+    ink: "text-teal-600 dark:text-teal-400",
+    icon: GitMerge,
+  },
+  violet: {
+    ...PLAIN,
+    dot: "bg-violet-500 dark:bg-violet-400",
+    ink: "text-violet-600 dark:text-violet-400",
+    icon: GitPullRequest,
+  },
+  green: {
+    ...PLAIN,
+    dot: "bg-emerald-500 dark:bg-emerald-400",
+    ink: "text-emerald-600 dark:text-emerald-400",
+    icon: CircleCheck,
+  },
+  // What went wrong: its own red box.
   red: {
     panel: "bg-red-500/10 dark:bg-red-400/12",
     dot: "bg-red-500 dark:bg-red-400",
-    word: "text-red-700 dark:text-red-300",
     rule: "border-red-600/20 dark:border-red-300/20",
+    ink: "text-red-600 dark:text-red-400",
+    icon: CircleX,
   },
-  muted: { ...PLAIN, dot: "bg-muted-foreground/60" },
+  muted: {
+    ...PLAIN,
+    dot: "bg-muted-foreground/60",
+    ink: "text-muted-foreground",
+    icon: Circle,
+  },
 }
 
 /** The lines of a card's words under its head: 12px on 18px. */
@@ -83,17 +138,23 @@ function DashedRule({ className }: { className?: string }) {
   )
 }
 
-/** Where it stands, as its state box says it. */
+/** Where it stands: its state's word and when, as badges under its title;
+ *  the rest in its state box. */
 export interface CardState {
   tone: StateTone
-  /** Still moving: a dot beats before its time. */
+  /** Still moving: a dot beats before its word. */
   live?: boolean
-  /** Its state's word: a `StatusPill` (its chip) is drawn as its word. */
+  /** Its state's word, as a badge — a `StatusPill` (its chip) drawn as its
+   *  word. */
   word?: ReactNode
-  /** A phrase after the word. */
+  /** A phrase on where it stands: the box's first line. */
   what?: ReactNode
-  /** When, at the line's end. */
+  /** When: after its word, in its badge (its own badge with no word). */
   time?: ReactNode
+  /** That moment's timestamp: in full while the pointer is on its badge
+   *  — its word's, even with no time after it (a word that says for how
+   *  long). */
+  at?: string | null
   /** What went wrong, or why it waits: under the line. */
   say?: { text: ReactNode; error?: boolean; mono?: boolean } | null
   /** Quieter lines under it. */
@@ -106,10 +167,27 @@ export interface CardState {
   facts?: ReactNode
 }
 
+/** Whether a state has anything for its box: its word and time are
+ *  badges, not in it. */
+function boxed(state: CardState): boolean {
+  return (
+    state.what != null ||
+    state.say != null ||
+    (state.notes?.length ?? 0) > 0 ||
+    state.answer != null ||
+    state.facts != null
+  )
+}
+
 function StatePanel({ state }: { state: CardState }) {
   const tone = TONES[state.tone]
   const notes = state.notes ?? []
-  const right = state.time != null || state.live
+  // A line of the box's own over its facts: a hairline between.
+  const above =
+    state.what != null ||
+    state.say != null ||
+    notes.length > 0 ||
+    state.answer != null
   return (
     <div
       className={cn(
@@ -120,58 +198,16 @@ function StatePanel({ state }: { state: CardState }) {
         LINE,
         tone.panel
       )}
-      data-pa-state={state.tone}
+      data-pa-state-box={state.tone}
     >
-      <div className="flex min-w-0 items-center gap-1.5" data-pa-state-line>
-        {state.word != null ? (
-          <span
-            className={cn(
-              "flex min-w-0 shrink items-center font-semibold whitespace-nowrap",
-              tone.word
-            )}
-            data-pa-state-word
-          >
-            <PillAsWord value>{state.word}</PillAsWord>
-          </span>
-        ) : null}
-        {state.what != null ? (
-          <span
-            className={cn(
-              "min-w-0 shrink-[3] truncate",
-              // No word before it: it is what the line says.
-              state.word != null ? "text-foreground/70" : "text-foreground"
-            )}
-            data-pa-state-what
-          >
-            {state.what}
-          </span>
-        ) : null}
-        {right ? (
-          <span
-            className="ms-auto flex shrink-0 items-center gap-1.5 ps-1.5 whitespace-nowrap text-muted-foreground tabular-nums"
-            data-pa-state-time
-          >
-            {state.live ? (
-              <span
-                aria-hidden
-                className="relative flex size-1.5"
-                data-pa-state-live
-              >
-                <span
-                  className={cn(
-                    "absolute inset-0 rounded-full opacity-60 motion-safe:animate-ping",
-                    tone.dot
-                  )}
-                />
-                <span
-                  className={cn("relative size-full rounded-full", tone.dot)}
-                />
-              </span>
-            ) : null}
-            {state.time}
-          </span>
-        ) : null}
-      </div>
+      {state.what != null ? (
+        <div
+          className="line-clamp-2 min-w-0 break-words text-foreground"
+          data-pa-state-what
+        >
+          {state.what}
+        </div>
+      ) : null}
       {state.say ? (
         <div
           title={
@@ -206,8 +242,8 @@ function StatePanel({ state }: { state: CardState }) {
       {state.facts ? (
         <div
           className={cn(
-            "mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2 text-foreground/75",
-            tone.rule
+            "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-foreground/75",
+            above && cn("mt-0.5 border-t pt-2", tone.rule)
           )}
           data-pa-state-facts
         >
@@ -215,6 +251,145 @@ function StatePanel({ state }: { state: CardState }) {
         </div>
       ) : null}
     </div>
+  )
+}
+
+/** A badge under a card's title: 20px, an icon before its words — its
+ *  words cut short before they wrap. */
+export interface CardTag {
+  key: string
+  /** Before its words: an icon, */
+  icon?: LucideIcon
+  /** or what stands for one (an assistant's face). */
+  lead?: ReactNode
+  label: ReactNode
+  /** An assistant's colour (`BotColor`, its face's): its words in it. */
+  face?: string | null
+  className?: string
+  /** Its own data attributes. */
+  data?: Record<string, string>
+}
+
+/** One badge of a card's line under its title. */
+function TagBadge({
+  icon: Icon,
+  iconClassName,
+  lead,
+  face,
+  after,
+  className,
+  children,
+  ...props
+}: {
+  icon?: LucideIcon
+  iconClassName?: string
+  lead?: ReactNode
+  face?: string | null
+  /** After its words, kept whole while they are cut short. */
+  after?: ReactNode
+} & ComponentProps<"span">) {
+  return (
+    <Badge
+      variant="outline"
+      data-pa-face={face ?? undefined}
+      className={cn(
+        // No box round it, no line under it: its icon and its words.
+        "h-5 max-w-full min-w-0 shrink gap-1 rounded-none border-0 bg-transparent px-0 font-normal text-muted-foreground",
+        // In its face's colour, drawn toward the ink (a yellow's words
+        // still read).
+        face &&
+          "font-medium text-[color-mix(in_oklab,var(--pa-body)_70%,var(--foreground))]",
+        className
+      )}
+      {...props}
+    >
+      {Icon ? (
+        <Icon aria-hidden className={cn("shrink-0", iconClassName)} />
+      ) : null}
+      {lead != null ? (
+        <span aria-hidden className="flex shrink-0" data-pa-card-badge>
+          {lead}
+        </span>
+      ) : null}
+      <span className="min-w-0 truncate">{children}</span>
+      {after}
+    </Badge>
+  )
+}
+
+/** A card's state's word as a badge, the first under its title: its
+ *  tone's icon (a beating dot while it moves) and its word in its tone's
+ *  ink — and when, after it, quiet: how long it has stood so, or when it
+ *  next runs. */
+/** A badge with the full moment it stands for over it while the pointer
+ *  is on it: `2026年12月5日 14:32`. */
+function FullTime({
+  at,
+  children,
+}: {
+  at: string | null | undefined
+  children: ReactElement
+}) {
+  const locale = useLocale()
+  const date = at ? new Date(at) : null
+  if (!date || Number.isNaN(date.getTime())) return children
+  const full = date.toLocaleString(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  })
+  return (
+    <TooltipProvider delayDuration={300}>
+      <Tooltip>
+        <TooltipTrigger asChild>{children}</TooltipTrigger>
+        <TooltipContent data-pa-state-at>{full}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
+
+function StateBadge({ state }: { state: CardState }) {
+  const tone = TONES[state.tone]
+  return (
+    <FullTime at={state.at}>
+      <TagBadge
+        icon={state.live ? undefined : tone.icon}
+        iconClassName={tone.ink}
+        lead={
+          state.live ? (
+            <span className="relative flex size-1.5" data-pa-state-live>
+              <span
+                className={cn(
+                  "absolute inset-0 rounded-full opacity-60 motion-safe:animate-ping",
+                  tone.dot
+                )}
+              />
+              <span
+                className={cn("relative size-full rounded-full", tone.dot)}
+              />
+            </span>
+          ) : undefined
+        }
+        className={cn("font-medium", tone.ink)}
+        data-pa-state-badge
+        after={
+          state.time != null ? (
+            <span
+              className="shrink-0 font-normal text-muted-foreground tabular-nums"
+              data-pa-state-time
+            >
+              <span aria-hidden className="pe-1">
+                ·
+              </span>
+              {state.time}
+            </span>
+          ) : undefined
+        }
+      >
+        <span data-pa-state-word>
+          <PillAsWord value>{state.word}</PillAsWord>
+        </span>
+      </TagBadge>
+    </FullTime>
   )
 }
 
@@ -330,11 +505,10 @@ export interface ActivityCardProps extends Omit<
   ComponentProps<"div">,
   "title"
 > {
-  /** Before whose line: the assistant's face. */
-  badge?: ReactNode
   title: ReactNode
-  /** Under the title: whose, from where. */
-  sub?: ReactNode
+  /** Under the title, before its state's word and when: whose, from
+   *  where. */
+  tags?: CardTag[]
   state: CardState
   details?: CardDetails | null
   /** What moves it on: its buttons, from the start of its row — what it
@@ -366,9 +540,8 @@ const QUIET_MAIN = cn(
 )
 
 export function ActivityCard({
-  badge,
   title,
-  sub,
+  tags = [],
   state,
   details,
   acts,
@@ -380,10 +553,13 @@ export function ActivityCard({
 }: ActivityCardProps) {
   const more = menu != null || details != null
   const hasActs = acts != null && acts !== false
+  const word = state.word != null
+  const time = state.time != null
   return (
     <div
       role="listitem"
       data-pa-shape="card"
+      data-pa-state={state.tone}
       className={cn(
         // Flat on its group's card, a hairline under each but the last;
         // a little deeper while its "More" is open.
@@ -394,30 +570,48 @@ export function ActivityCard({
       )}
       {...props}
     >
-      <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1.5">
         <div
           className="line-clamp-2 min-w-0 text-sm leading-5 font-medium break-words text-foreground"
           data-pa-card-title
         >
           {title}
         </div>
-        {sub != null || badge ? (
+        {tags.length > 0 || word || time ? (
+          // Too many for one line, they go on to the next.
           <div
-            className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground"
+            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"
             data-pa-card-sub
           >
-            {badge ? (
-              <span className="flex shrink-0" data-pa-card-badge>
-                {badge}
-              </span>
-            ) : null}
-            {sub != null ? (
-              <span className="min-w-0 truncate">{sub}</span>
+            {word ? <StateBadge state={state} /> : null}
+            {tags.map((tag) => (
+              <TagBadge
+                key={tag.key}
+                icon={tag.icon}
+                lead={tag.lead}
+                face={tag.face}
+                className={tag.className}
+                {...tag.data}
+              >
+                {tag.label}
+              </TagBadge>
+            ))}
+            {time && !word ? (
+              // When, with no word to go after.
+              <FullTime at={state.at}>
+                <TagBadge
+                  icon={Clock3}
+                  className="tabular-nums"
+                  data-pa-state-time
+                >
+                  {state.time}
+                </TagBadge>
+              </FullTime>
             ) : null}
           </div>
         ) : null}
       </div>
-      <StatePanel state={state} />
+      {boxed(state) ? <StatePanel state={state} /> : null}
       {hasActs || more ? (
         // Its first button's edge and its "More"'s on the card's inset;
         // too many for one line, the buttons go on to the next, the

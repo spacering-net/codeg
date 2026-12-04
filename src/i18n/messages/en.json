@@ -12239,6 +12239,7 @@
         "assistant": "Assistant conversation",
         "routine": "Edit the routine"
       },
+      "kindTask": "To-do",
       "views": {
         "check": "Acceptance check",
         "reminder": "Reminder card",

@@ -2,8 +2,9 @@
 
 /** The activity's cards (C1, C3): one for each thing — "today"'s row of it,
  *  the matter it stands for, or a routine — all drawn the same way
- *  (`ActivityCard`): its title, and whose it is (its assistant's face
- *  before its name); one state box — where it stands and when, what went
+ *  (`ActivityCard`): its title, and under it a line of badges — whose it
+ *  is (its assistant's face before its name), from where, where it
+ *  stands, when; one state box — a phrase on where it stands, what went
  *  wrong or why it waits, what it asks, where its work lives; a row of
  *  buttons under it — what moves it on (what it asks answered first), and
  *  a round "More" at its end holding the rest: its details shown or
@@ -17,10 +18,13 @@ import {
   ClipboardCheck,
   ChevronDown,
   ChevronUp,
+  Folder,
   GitPullRequest,
   MessagesSquare,
   SquareKanban,
   Undo2,
+  User,
+  type LucideIcon,
 } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
@@ -30,6 +34,7 @@ import type { TaskActionHandlers } from "@/components/tasks/task-actions"
 import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
 import type {
   ActivityRow,
+  BotColor,
   DispatchInfo,
   ItemInfo,
   ItemKind,
@@ -45,7 +50,8 @@ import {
   type ActivityGroup,
 } from "@/stores/personal-agent-ui-store"
 
-import { BotAvatar } from "../../bot-avatar"
+import { BotAvatar, faceColorOf } from "../../bot-avatar"
+import { isFaceColor } from "../../bot-shapes"
 import { RoutineRow } from "../../routines-section"
 import {
   canOpenWork,
@@ -89,6 +95,7 @@ import {
   type ActivityCardProps,
   type CardDetails,
   type CardState,
+  type CardTag,
   type StateTone,
 } from "./activity-card"
 import {
@@ -104,15 +111,21 @@ import { landingTask, useRowActs } from "./row-acts"
 import type { RowAskParts } from "./row-ask"
 import { DismissButton } from "./row-dismiss"
 import { OpenButton, type RowMenuHandle, type RowMenuProps } from "./row-menu"
-import { RowStopButton, WHY_TONE, WhyChip, whyMoves } from "./row-why"
+import {
+  RowStopButton,
+  WHY_TONE,
+  WhyChip,
+  whyMoves,
+  whySaysTime,
+} from "./row-why"
 
 /** A piece of work's glyph leading a row, in px at 100% zoom: as a kind's
  *  icon tile. */
 export const ROW_AVATAR_SIZE = 24
 
-/** The face of the assistant a card is of, before its name under the
- *  title, in px at 100% zoom. */
-const BADGE_SIZE = 16
+/** The face of the assistant a card is of, before its name in its badge
+ *  under the title, in px at 100% zoom. */
+const BADGE_SIZE = 14
 
 /** A group's tone, for a card that says nothing of its own of where it
  *  stands: waiting on the owner amber, under way sky, done green. */
@@ -555,6 +568,13 @@ function ThingRow({
     row.dismiss ? (
       <DismissButton row={row} scope={scope} group={group} labeled />
     ) : null
+  const entries = useRoster()
+  // Its assistant's colour; one codeg does not draw in, none.
+  const painted =
+    row.bot_id != null
+      ? faceColorOf(entries?.find((e) => e.id === row.bot_id)?.avatar)
+      : null
+  const face = painted && isFaceColor(painted) ? painted : null
   const shell: ShellProps = {
     row,
     group,
@@ -569,6 +589,7 @@ function ThingRow({
     links: [...views, ...own.links],
     menuRef,
     flash,
+    face,
   }
   if (today?.kind === "matter_closed")
     return <MatterClosedShell {...shell} today={today} />
@@ -602,18 +623,28 @@ interface ShellProps {
   links: ReactNode[]
   menuRef: RefObject<RowMenuHandle | null>
   flash: boolean
+  /** Its assistant's colour (its face's): its name's badge in it. */
+  face: BotColor | null
 }
 
 /** What a kind of row says of itself, for its card. */
 interface CardBase {
   title: ReactNode
-  sub?: ReactNode
+  /** Under the title, each a badge: whose (its assistant's name, its face
+   *  before it), from where (its project, its folder). */
+  who?: string
+  where?: string | null
+  /** What it is, in whose place when no assistant has it (a board task
+   *  of the owner's own): a badge before from where. */
+  kind?: { icon: LucideIcon; label: string } | null
   /** Where it stands, unless its row says why it is where it is (5.2). */
   tone: StateTone
   live?: boolean
   word?: ReactNode
   what?: ReactNode
   time?: ReactNode
+  /** Its time's timestamp, in full on its state's badge. */
+  at?: string | null
   say?: CardState["say"]
   notes?: ReactNode[]
   /** Facts of its own (a watched pull request's number). */
@@ -724,16 +755,44 @@ function finish(base: CardBase, p: ShellProps): ActivityCardProps {
     base.facts ?? null,
     ...p.facts,
   ].filter((f) => f != null)
+  // Under its title: whose — its assistant's face, or a person's icon for
+  // the owner's own — and from where.
+  const tags: CardTag[] = []
+  if (base.kind)
+    tags.push({
+      key: "kind",
+      icon: base.kind.icon,
+      label: base.kind.label,
+      data: { "data-pa-card-kind": "" },
+    })
+  if (base.who)
+    tags.push({
+      key: "who",
+      ...(row.bot_id != null
+        ? { lead: <RowBadge bot={row.bot_id} /> }
+        : { icon: User }),
+      label: base.who,
+      face: row.bot_id != null ? p.face : null,
+      data: { "data-pa-card-who": "" },
+    })
+  if (base.where)
+    tags.push({
+      key: "where",
+      icon: Folder,
+      label: base.where,
+      data: { "data-pa-card-where": "" },
+    })
   return {
-    badge: row.bot_id != null ? <RowBadge bot={row.bot_id} /> : null,
     title: base.title,
-    sub: base.sub,
+    tags,
     state: {
       tone: why ? WHY_TONE[why.kind] : base.tone,
       live: why ? whyMoves(why) : base.live,
       word: why ? <WhyChip why={why} /> : base.word,
       what: base.what,
-      time: base.time,
+      // Not again after a why that says for how long.
+      time: why && whySaysTime(why) ? undefined : base.time,
+      at: base.at,
       say: base.say,
       notes: base.notes,
       answer: p.ask?.info ?? undefined,
@@ -834,6 +893,7 @@ function useFolded(
  *  as the matter did, the message it came from. A matter's row says who
  *  has it and how long, as its own row would. */
 function TodayRowShell({ today, ...p }: ShellProps & { today: TodayRow }) {
+  const tf = useTranslations("PersonalAgent.feed")
   const matterTitle = useMatterTitle()
   const matterLine = useMatterLine()
   const jumpTo = useJumpTo(p.scope.inDrawer)
@@ -884,7 +944,16 @@ function TodayRowShell({ today, ...p }: ShellProps & { today: TodayRow }) {
   const callout = line?.callout ?? props.callout ?? null
   const base: CardBase = {
     title,
-    sub: [parts.who, parts.project].filter(Boolean).join(" · ") || undefined,
+    // The owner's own: its project, a folder's badge alone — or, none,
+    // "yours".
+    ...(today.bot_id == null && today.project?.name
+      ? { where: today.project.name }
+      : { who: parts.who || undefined, where: parts.project }),
+    // A board task no assistant has: what it is, in its place.
+    kind:
+      today.bot_id == null && today.task_id != null
+        ? { icon: SquareKanban, label: tf("kindTask") }
+        : null,
     tone: ladder
       ? ladderPillTone(ladder)
       : parts.failed
@@ -894,6 +963,8 @@ function TodayRowShell({ today, ...p }: ShellProps & { today: TodayRow }) {
     word,
     what,
     time: line ? undefined : props.time,
+    // In full on its state's badge, even where its line says when.
+    at: today.at,
     say: callout
       ? { text: callout.text, error: callout.tone === "error" }
       : null,
@@ -1019,13 +1090,13 @@ function DispatchRowShell(p: ShellProps) {
   const error = d.state === "failed" ? d.error?.trim().split("\n")[0] : null
   const base: CardBase = {
     title: d.title,
-    sub:
-      [nameOf(p.row.bot_id), d.folder_name].filter(Boolean).join(" · ") ||
-      undefined,
+    who: nameOf(p.row.bot_id) || undefined,
+    where: d.folder_name,
     tone: ladderPillTone(d.ladder),
     live: MOVING_LADDERS.has(d.ladder),
     word: <LadderChip ladder={d.ladder ?? null} pr={d.task?.pr ?? null} />,
     time: formatRelative(d.updated_at, p.scope.now),
+    at: d.updated_at,
     // Why it failed, its first line; the whole of it in its details.
     say: error ? { text: error, error: true, mono: true } : null,
     onOpen: canOpen ? () => openWork(target) : null,
@@ -1048,7 +1119,7 @@ function ItemRowShell({ item, ...p }: ShellProps & { item: ItemInfo }) {
   const line = matterLine(p.row, item, p.scope.now)
   const base: CardBase = {
     title: matterTitle(item),
-    sub: nameOf(bot) || undefined,
+    who: nameOf(bot) || undefined,
     tone: GROUP_TONE[p.group],
     live: p.group === "running",
     // Done by its assistant when it comes due: its word says so.
@@ -1167,7 +1238,7 @@ function MatterClosedShell({ today, ...p }: ShellProps & { today: TodayRow }) {
   const target = today.row_id
   const base: CardBase = {
     title,
-    sub: name || undefined,
+    who: name || undefined,
     tone: CLOSED_DONE.has(key) ? "green" : "muted",
     what: t(`closed.${key}` as "closed.done", { name, peer, time }),
     onOpen: target != null && bot != null ? () => jumpTo(bot, target) : null,

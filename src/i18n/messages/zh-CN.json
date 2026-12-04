@@ -12239,6 +12239,7 @@
         "assistant": "助手对话",
         "routine": "编辑例程"
       },
+      "kindTask": "待办任务",
       "views": {
         "check": "验收过程",
         "reminder": "提醒卡片",

@@ -104,6 +104,16 @@ export interface RowAskParts {
   buttons: ReactNode
 }
 
+/** A command's words as compared: no code ticks round it, its spaces
+ *  run together. */
+function bare(text: string): string {
+  return text
+    .trim()
+    .replace(/^`+|`+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
 /** How far the owner got answering one request. */
 interface AskDraft {
   key: string
@@ -212,7 +222,13 @@ export function useRowAsk(
       // What it asks to do, from the request itself: the row's own words
       // may be its work's title.
       const parsed = parsePermissionToolCall(ask.tool_call)
-      const what = parsed.description ?? parsed.title
+      // Its words over its command — not when they are just that command
+      // again (a shell call's title often is).
+      const said = parsed.description ?? parsed.title
+      const what =
+        said && parsed.command && bare(said) === bare(parsed.command)
+          ? null
+          : said
       return parts(
         what || parsed.command || ask.queued ? (
           <>

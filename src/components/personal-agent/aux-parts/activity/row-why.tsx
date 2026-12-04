@@ -58,6 +58,12 @@ export function whyMoves(why: RowWhy): boolean {
   return why.kind === "in_turn" || why.kind === "merging"
 }
 
+/** Whether a row's why says for how long itself ("waiting 3 d for
+ *  review"): its card's time not said again after it. */
+export function whySaysTime(why: RowWhy): boolean {
+  return why.kind === "checks_slow" || why.kind === "review_slow"
+}
+
 /** Why a row is where it is, in a word on its tone. */
 export function WhyChip({ why }: { why: RowWhy }) {
   const t = useTranslations("PersonalAgent.feed.why")

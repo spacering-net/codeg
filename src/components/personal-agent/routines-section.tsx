@@ -12,11 +12,13 @@
 import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
+  CalendarClock,
   Check,
   CirclePlay,
   History,
   Pause,
   Play,
+  Repeat,
   Trash2,
   X,
 } from "lucide-react"
@@ -222,11 +224,10 @@ export function RoutineRow({
         ? {
             tone: "muted",
             word: t("row.next"),
-            what: (
-              <span className="tabular-nums" data-pa-routine-status="next">
-                {when(r.next_run_at)}
-              </span>
+            time: (
+              <span data-pa-routine-status="next">{when(r.next_run_at)}</span>
             ),
+            at: r.next_run_at,
           }
         : { tone: "muted", word: ta("routineOn") }
   // Its last run: "Last run: " and what follows it, in its words' order —
@@ -350,17 +351,19 @@ export function RoutineRow({
     <>
       <ActivityCard
         title={r.title}
-        sub={
-          <>
-            {ta("routineKind")}
-            {whenText ? (
-              <>
-                {" · "}
-                <span data-pa-routine-line>{whenText}</span>
-              </>
-            ) : null}
-          </>
-        }
+        tags={[
+          { key: "kind", icon: Repeat, label: ta("routineKind") },
+          ...(whenText
+            ? [
+                {
+                  key: "when",
+                  icon: CalendarClock,
+                  label: whenText,
+                  data: { "data-pa-routine-line": "" },
+                },
+              ]
+            : []),
+        ]}
         state={{ ...state, facts }}
         details={
           sections.length > 0

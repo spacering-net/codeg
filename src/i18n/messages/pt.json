@@ -12239,6 +12239,7 @@
         "assistant": "Conversa do assistente",
         "routine": "Editar a rotina"
       },
+      "kindTask": "Tarefa a fazer",
       "views": {
         "check": "Verificação de aceitação",
         "reminder": "Cartão do lembrete",

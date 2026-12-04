@@ -12239,6 +12239,7 @@
         "assistant": "어시스턴트 대화",
         "routine": "루틴 편집"
       },
+      "kindTask": "할 일",
       "views": {
         "check": "검수 과정",
         "reminder": "알림 카드",
