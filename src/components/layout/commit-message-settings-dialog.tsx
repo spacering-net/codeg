@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -226,13 +226,23 @@ function CommitMessageSettingsScoped({
   onClose: () => void
 }) {
   const [scope, setScope] = useState<number>(initialFolderId ?? GLOBAL_SCOPE)
+  // Until the scope is first switched: the dialog opened on a folder, and a
+  // folder that follows the global settings opens on them instead — they are
+  // what applies there. A folder picked in the scope picker stays put, so its
+  // settings can be made its own.
+  const [opening, setOpening] = useState(initialFolderId != null)
+  const changeScope = useCallback((next: number) => {
+    setOpening(false)
+    setScope(next)
+  }, [])
   // Switching the scope remounts the body: a clean load of that scope.
   return (
     <CommitMessageSettingsBody
       key={scope}
       kind={kind}
       folderId={scope}
-      onScopeChange={setScope}
+      globalIfFollowing={opening}
+      onScopeChange={changeScope}
       onClose={onClose}
     />
   )
@@ -269,12 +279,15 @@ function useProjectFolders(): FolderDetail[] {
 function CommitMessageSettingsBody({
   kind,
   folderId,
+  globalIfFollowing,
   onScopeChange,
   onClose,
 }: {
   kind: GeneratorKind
   /** `GLOBAL_SCOPE` edits the global settings. */
   folderId: number
+  /** A folder without settings of its own switches to the global scope. */
+  globalIfFollowing: boolean
   onScopeChange: (folderId: number) => void
   onClose: () => void
 }) {
@@ -328,6 +341,10 @@ function CommitMessageSettingsBody({
     ])
       .then(([own, global]) => {
         if (cancelled) return
+        if (!isGlobal && own == null && globalIfFollowing) {
+          onScopeChange(GLOBAL_SCOPE)
+          return
+        }
         const settings = (isGlobal ? global : (own ?? global)) ?? {
           ...generator.defaults,
         }
@@ -346,7 +363,7 @@ function CommitMessageSettingsBody({
     return () => {
       cancelled = true
     }
-  }, [folderId, generator, isGlobal, t])
+  }, [folderId, generator, globalIfFollowing, isGlobal, onScopeChange, t])
 
   // The form is live for the global scope and for a folder with settings of
   // its own; a folder following the global ones shows none, and probes none.

@@ -110,7 +110,12 @@ function agent(agentType: AgentType): AcpAgentInfo {
   } as AcpAgentInfo
 }
 
-const FOLDER = { id: 7, name: "app", path: "/repo/app" } as FolderDetail
+const FOLDER = {
+  id: 7,
+  name: "app",
+  path: "/repo/app",
+  kind: "regular",
+} as FolderDetail
 
 const EMPTY: CommitMessageSettings = {
   agent: null,
@@ -256,10 +261,27 @@ describe("CommitMessageSettingsDialog", () => {
     })
   })
 
+  it("opens a folder that follows the global settings on them", async () => {
+    saved(new Map([[null, ON_MODEL_B]]))
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    expect(
+      screen.getByRole("button", { name: "All folders (global defaults)" })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: "Global defaults" })).toBeNull()
+  })
+
   it("lets a folder follow the global settings or keep its own", async () => {
     saved(new Map([[null, ON_MODEL_B]]))
     const user = userEvent.setup()
     renderDialog(FOLDER.id)
+    // It opens on the global settings; picked in the scope picker, the
+    // folder stays.
+    const scope = await screen.findByRole("button", {
+      name: "All folders (global defaults)",
+    })
+    await user.click(scope)
+    await user.click(await screen.findByText("app"))
     const follow = await screen.findByRole("tab", { name: "Global defaults" })
     await waitFor(() => expect(follow).toHaveAttribute("data-state", "active"))
     expect(screen.queryByRole("switch", { name: "Use a specific agent" })).toBe(
