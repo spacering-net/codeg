@@ -223,12 +223,21 @@ export const PA_ITEM_CARD = "__paItemCard"
  *  what about it, its subject (`splitLine`). */
 export const PA_LINE = "__paLine"
 
+/** The type of what codeg wraps round a repeated list's item that only
+ *  reads (`itemizeRepeats`): drawn as its children are, the list showing
+ *  its first few until the owner asks for the rest — as one of rows does
+ *  (`PaItemCardProps.fold`). */
+export const PA_FOLD_ITEM = "__paFoldItem"
+
 export type PaItemCardProps = {
   actions: string[]
   lead?: { target: unknown; id: unknown } | null
   /** Its one action is a lone `pa.open` button: what it opens is the
    *  row's own, so a number in its words only repeats the row's line. */
   sole?: boolean
+  /** It is one of a repeated list's items (`itemizeRepeats`): the list
+   *  shows its first few until the owner asks for the rest. */
+  fold?: boolean
 }
 
 /** The parameters of the first `pa.open` button under `key`, as marked. */
@@ -252,6 +261,68 @@ function openParams(
     if (found) return found
   }
   return null
+}
+
+/** What only shows something, holding no state of its own: a list of
+ *  items made of these alone folds as written (`itemizeRepeats`) — taken
+ *  away and drawn again, nothing in it is lost. */
+const READS_ONLY = new Set([
+  "Card",
+  "Stack",
+  "Grid",
+  "Separator",
+  "Heading",
+  "Text",
+  "Image",
+  "Avatar",
+  "Badge",
+  "Alert",
+  "Progress",
+  "Skeleton",
+  "Spinner",
+])
+
+/** Whether anything under `key` acts or holds what the owner does with it
+ *  — a button or link, a field, a tab, a fold: anything but what only
+ *  shows (`READS_ONLY`); `null` while some of it has not arrived. */
+function holdsAction(
+  elements: Record<string, UIElement>,
+  key: string,
+  seen: Set<string>
+): boolean | null {
+  const el = elements[key]
+  if (!el || typeof el !== "object") return null
+  if (!READS_ONLY.has(String(el.type))) return true
+  if (seen.has(key)) return false
+  seen.add(key)
+  let unknown = false
+  for (const kid of Array.isArray(el.children) ? el.children : []) {
+    const a = typeof kid === "string" ? holdsAction(elements, kid, seen) : null
+    if (a) return true
+    if (a == null) unknown = true
+  }
+  return unknown ? null : false
+}
+
+/** Whether anything under `key` keeps what the owner did with it while
+ *  it is drawn — a field, a tab, a fold: anything but what only shows or
+ *  is pressed (`READS_ONLY`, `PRESSABLE`). Taken away by a list folding,
+ *  that would be lost; unknown (not arrived) counts as such. */
+function holdsState(
+  elements: Record<string, UIElement>,
+  key: string,
+  seen: Set<string>
+): boolean {
+  const el = elements[key]
+  if (!el || typeof el !== "object") return true
+  const type = String(el.type)
+  if (PRESSABLE.has(type)) return false
+  if (!READS_ONLY.has(type)) return true
+  if (seen.has(key)) return false
+  seen.add(key)
+  return (Array.isArray(el.children) ? el.children : []).some(
+    (kid) => typeof kid !== "string" || holdsState(elements, kid, seen)
+  )
 }
 
 /** A child that acts: a button or link, or a container of nothing else. */
@@ -285,22 +356,77 @@ function acts(
  * move under one `PA_ITEM_CARD` element, still repeated: their keys, the
  * repeat's scope and so every button's id (`elementIdOf`) and container
  * (`__paParent`, read before this) stay as they were. An item that only
- * reads, or only acts (a row of choices), stays as written; so does one
- * whose children have not all arrived yet. An item whose words are one
- * Text has it marked (`PA_LINE`): its line, split into subject and what.
+ * acts (a row of choices) stays as written; so does one whose children
+ * have not all arrived yet. One that only reads stays as written too, in
+ * a `PA_FOLD_ITEM` of its own: a list of either kind shows its first few
+ * until the owner asks for the rest — but one whose items are picked by
+ * state (`visible`), which of them show not being their place in it. An item written as a row of
+ * its own — one Stack holding its line and its button — is that row: the
+ * Stack's children are the item's (laid out by it, a row was as wide as
+ * its words). An item whose words are one Text has it marked (`PA_LINE`):
+ * its line, split into subject and what. The list takes the width it is
+ * in, and its rows with it.
  */
+/** What a Stack says of how it lays its children out, and nothing else. */
+const STACK_LAYOUT = new Set(["direction", "gap", "align", "justify"])
+
 export function itemizeRepeats(spec: Spec): Spec {
   const source = spec.elements ?? {}
   let elements: Record<string, UIElement> | null = null
   for (const [key, el] of Object.entries(source)) {
     if (!el || typeof el !== "object" || !el.repeat) continue
-    const kids = Array.isArray(el.children) ? el.children : []
+    // A list whose items only read — nothing in them acts: as written, its
+    // first few shown till the owner asks for the rest. Not one whose items
+    // are picked by state (`visible`): which of them show is not their
+    // place in the list.
+    const items = Array.isArray(el.children) ? el.children : []
+    const onlyReads =
+      items.length > 0 &&
+      items.every(
+        (k) =>
+          typeof k === "string" &&
+          holdsAction(source, k, new Set([key])) === false
+      )
+    if (onlyReads) {
+      if (el.visible != null) continue
+      if (items.length === 1 && source[items[0]]?.type === PA_FOLD_ITEM)
+        continue
+      elements ??= { ...source }
+      let wrap = `${key}~fold`
+      while (wrap in elements) wrap += "~"
+      elements[wrap] = { type: PA_FOLD_ITEM, props: {}, children: [...items] }
+      elements[key] = { ...el, children: [wrap] }
+      continue
+    }
+    let kids = Array.isArray(el.children) ? el.children : []
+    const seen = new Set([key])
+    const row =
+      kids.length === 1 && typeof kids[0] === "string"
+        ? source[kids[0]]
+        : undefined
+    const through =
+      row != null &&
+      typeof row === "object" &&
+      row.type === "Stack" &&
+      !row.repeat &&
+      row.visible == null &&
+      row.on == null &&
+      row.watch == null &&
+      // Laid out only, and as written: one styled, set apart, or laid out
+      // by state is the spec's own.
+      Object.entries(row.props ?? {}).every(
+        ([k, v]) => STACK_LAYOUT.has(k) && (v == null || typeof v !== "object")
+      )
+    if (through) {
+      seen.add(kids[0] as string)
+      kids = Array.isArray(row.children) ? row.children : []
+    }
     if (kids.length < 2) continue
     const actions: string[] = []
     let known = true
     for (const kid of kids) {
       const a =
-        typeof kid === "string" ? acts(source, kid, new Set([key])) : null
+        typeof kid === "string" ? acts(source, kid, new Set(seen)) : null
       if (a == null) {
         known = false
         break
@@ -308,6 +434,15 @@ export function itemizeRepeats(spec: Spec): Spec {
       if (a) actions.push(kid)
     }
     if (!known || actions.length === 0 || actions.length === kids.length) {
+      continue
+    }
+    // Looked through, it is one row only as its words and then what to do
+    // about them: one with a line and its button, and another after, is
+    // lines with their buttons (`itemizeOpeners`).
+    if (
+      through &&
+      actions.some((a, i) => a !== kids[kids.length - actions.length + i])
+    ) {
       continue
     }
     elements ??= { ...source }
@@ -325,6 +460,14 @@ export function itemizeRepeats(spec: Spec): Spec {
       actions,
       lead,
       sole: soleOpener(source, actions),
+      // Not a list whose items are picked by state (`visible`): which of
+      // them show is not their place in the list; nor one whose items keep
+      // what the owner typed or picked (a field): it would go as it folds.
+      fold:
+        el.visible == null &&
+        !kids.some(
+          (k) => typeof k !== "string" || holdsState(source, k, new Set(seen))
+        ),
     }
     elements[wrap] = { type: PA_ITEM_CARD, props, children: [...kids] }
     // An item whose words are one Text: that line, marked as the item's.
@@ -336,19 +479,25 @@ export function itemizeRepeats(spec: Spec): Spec {
         props: { ...(only.props ?? {}), [PA_LINE]: true },
       }
     }
+    // The rows space themselves: the list's own gap goes (a Card's is its
+    // content's).
     const own = (el.props ?? {}) as Record<string, unknown>
+    // A list is as wide as what it is in unless the spec says how wide
+    // (classes merge, the later winning: its own width over ours, our gap
+    // over its own).
+    const authored = typeof own.className === "string" ? own.className : ""
+    const className =
+      el.type === "Stack"
+        ? `w-full ${authored} gap-0`.replace(/\s+/g, " ").trim()
+        : el.type === "Card"
+          ? `${authored} [&>[data-slot=card-content]]:gap-0`.trim()
+          : null
     elements[key] = {
       ...el,
-      ...(el.type === "Stack"
-        ? {
-            props: {
-              ...own,
-              className:
-                typeof own.className === "string"
-                  ? `${own.className} gap-0`
-                  : "gap-0",
-            },
-          }
+      // A class bound to state is the spec's to keep.
+      ...(className &&
+      (own.className == null || typeof own.className === "string")
+        ? { props: { ...own, className } }
         : {}),
       children: [wrap],
     }
@@ -441,9 +590,12 @@ export function itemizeOpeners(spec: Spec): Spec {
       if (!list) {
         const wrap = fresh(`${kid}~rows`)
         list = []
+        // As wide as what it is in, whatever lays that out: in a row of
+        // its own (a horizontal Stack), or a Stack that keeps its children
+        // to their width, it was as wide as its words.
         elements[wrap] = {
           type: "Stack",
-          props: { gap: "none" },
+          props: { gap: "none", className: "w-full" },
           children: list,
         }
         out.push(wrap)

@@ -58,7 +58,13 @@ impl ZCodeRuntime {
 /// A blank explicit value removes inheritance and opts back into discovery.
 fn effective_env(overrides: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    for key in ["ZCODE_BIN", "ZCODE_NODE", "PATH", "LOCALAPPDATA"] {
+    for key in [
+        "ZCODE_BIN",
+        "ZCODE_NODE",
+        "PATH",
+        "LOCALAPPDATA",
+        "ProgramFiles",
+    ] {
         let explicit = overrides.iter().find(|(name, _)| {
             if cfg!(windows) {
                 name.eq_ignore_ascii_case(key)
@@ -188,13 +194,36 @@ pub(crate) fn cli_entry(path: &Path) -> Option<PathBuf> {
     })
 }
 
-fn bundled_candidates(platform: &str, home: Option<&Path>, local: Option<&str>) -> Vec<PathBuf> {
+/// The desktop app's `zcode.cjs` under an installation directory.
+fn windows_bundle_entry(install_dir: &Path) -> PathBuf {
+    install_dir.join("resources/glm/zcode.cjs")
+}
+
+/// Where the desktop app keeps `zcode.cjs`, in the bridge's own order
+/// (`bundledZcodeCandidates`). On Windows that is the per-user install, then
+/// the per-machine one under `%ProgramFiles%`; the installer's recorded
+/// location ([`windows_registry_install_locations`]) is asked only when both
+/// miss, by [`resolve_cli`].
+fn bundled_candidates(
+    platform: &str,
+    home: Option<&Path>,
+    local: Option<&str>,
+    program_files: Option<&str>,
+) -> Vec<PathBuf> {
     match platform {
-        "windows" => local
-            .map(PathBuf::from)
-            .or_else(|| home.map(|home| home.join("AppData/Local")))
-            .map(|base| vec![base.join("Programs/ZCode/resources/glm/zcode.cjs")])
-            .unwrap_or_default(),
+        "windows" => {
+            let mut paths: Vec<PathBuf> = local
+                .map(PathBuf::from)
+                .or_else(|| home.map(|home| home.join("AppData/Local")))
+                .map(|base| windows_bundle_entry(&base.join("Programs/ZCode")))
+                .into_iter()
+                .collect();
+            let program_files = program_files.unwrap_or(r"C:\Program Files");
+            paths.push(windows_bundle_entry(
+                &Path::new(program_files).join("ZCode"),
+            ));
+            paths
+        }
         "macos" => {
             let mut paths = vec![PathBuf::from(
                 "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
@@ -204,9 +233,17 @@ fn bundled_candidates(platform: &str, home: Option<&Path>, local: Option<&str>) 
             }
             paths
         }
+        // Linux, in the bridge's own order (`bundledZcodeCandidates`, and the
+        // version gates' `desktopBundleEntryPaths` since 0.96.1): the official
+        // deb/pacman/rpm packages, then Arch's `zcode-bin`, which moves the same
+        // tree to /usr/lib without the `resources/` level. On Linux the `zcode`
+        // on PATH is the desktop launcher (a link to the Electron binary, or
+        // zcode-bin's shell wrapper around it), which `app-server --stdio`
+        // would only open the app with, so a bundle must be found here.
         _ => vec![
             PathBuf::from("/opt/ZCode/resources/glm/zcode.cjs"),
             PathBuf::from("/usr/share/zcode/resources/glm/zcode.cjs"),
+            PathBuf::from("/usr/lib/zcode/glm/zcode.cjs"),
         ],
     }
 }
@@ -216,6 +253,7 @@ fn resolve_cli(
     cwd: &Path,
     home: Option<&Path>,
     platform: &str,
+    registry_locations: impl FnOnce() -> Vec<PathBuf>,
 ) -> Result<PathBuf, RuntimeError> {
     let cli = if let Some(explicit) = env.get("ZCODE_BIN") {
         if is_relative_path(explicit) {
@@ -229,11 +267,24 @@ fn resolve_cli(
             .ok_or_else(|| RuntimeError::CliInvalid(explicit.clone()))?
     } else {
         // Prefer the canonical desktop JS entry over a PATH .cmd launcher.
-        bundled_candidates(platform, home, env.get("LOCALAPPDATA").map(String::as_str))
-            .iter()
-            .find_map(|path| cli_entry(path))
-            .or_else(|| resolve_program("zcode", env, cwd).and_then(|path| cli_entry(&path)))
-            .ok_or(RuntimeError::CliMissing)?
+        bundled_candidates(
+            platform,
+            home,
+            env.get("LOCALAPPDATA").map(String::as_str),
+            env.get("ProgramFiles").map(String::as_str),
+        )
+        .iter()
+        .find_map(|path| cli_entry(path))
+        .or_else(|| {
+            if platform != "windows" {
+                return None;
+            }
+            registry_locations()
+                .iter()
+                .find_map(|dir| cli_entry(&windows_bundle_entry(dir)))
+        })
+        .or_else(|| resolve_program("zcode", env, cwd).and_then(|path| cli_entry(&path)))
+        .ok_or(RuntimeError::CliMissing)?
     };
     Ok(cli)
 }
@@ -247,7 +298,102 @@ pub(crate) fn resolve_cli_path(
         cwd,
         dirs::home_dir().as_deref(),
         std::env::consts::OS,
+        windows_registry_install_locations,
     )
+}
+
+/// The uninstall roots the bridge's `windowsRegistryZcodeLocations` reads.
+const WINDOWS_UNINSTALL_ROOTS: [&str; 3] = [
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    r"HKLM\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+];
+
+/// How long one `reg query` may take before its answer is given up on.
+const REG_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The `InstallLocation`s Windows recorded for ZCode, for an installation in
+/// a directory of the user's choosing. Like the bridge, each uninstall root is
+/// asked through `reg query`, and a root that is missing, fails or times out
+/// is skipped. Empty everywhere but Windows.
+fn windows_registry_install_locations() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    WINDOWS_UNINSTALL_ROOTS
+        .iter()
+        .filter_map(|root| reg_query(&["query", root, "/s", "/f", "ZCode", "/d"]))
+        .flat_map(|output| parse_reg_uninstall_locations(&output))
+        .collect()
+}
+
+/// Run `reg` with `args`, bounded by [`REG_QUERY_TIMEOUT`]: its stdout when it
+/// succeeds in time.
+fn reg_query(args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut child = crate::process::std_command("reg")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // Read on a thread so a full pipe cannot stall the child while it is
+    // waited on below.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout.read_to_end(&mut buf).map(|_| buf)
+    });
+    let deadline = std::time::Instant::now() + REG_QUERY_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let buf = reader.join().ok()?.ok()?;
+    status
+        .success()
+        .then(|| String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The `InstallLocation` of each key in `reg query` output whose
+/// `DisplayName` names ZCode, as the bridge's `parseRegUninstallLocations`
+/// reads them.
+fn parse_reg_uninstall_locations(output: &str) -> Vec<PathBuf> {
+    let display_name = regex::Regex::new(r"(?im)^[ \t]*DisplayName[ \t]+REG_SZ[ \t]+.*ZCode")
+        .expect("valid DisplayName pattern");
+    let install_location = regex::Regex::new(r"(?im)^[ \t]*InstallLocation[ \t]+REG_SZ[ \t]*(.*)$")
+        .expect("valid InstallLocation pattern");
+    let mut sections: Vec<String> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("HKEY_") || sections.is_empty() {
+            sections.push(String::new());
+        }
+        if let Some(section) = sections.last_mut() {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    sections
+        .iter()
+        .filter(|section| display_name.is_match(section))
+        .filter_map(|section| install_location.captures(section))
+        .filter_map(|captures| {
+            let location = captures.get(1)?.as_str().trim().trim_matches('"');
+            (!location.is_empty()).then(|| PathBuf::from(location))
+        })
+        .collect()
 }
 
 /// Node executables to try, best first. An explicit ZCODE_NODE is the only
@@ -316,7 +462,7 @@ fn resolve_paths(
     home: Option<&Path>,
     platform: &str,
 ) -> Result<ZCodeRuntime, RuntimeError> {
-    let cli = resolve_cli(env, cwd, home, platform)?;
+    let cli = resolve_cli(env, cwd, home, platform, Vec::new)?;
     let node = node_candidates(env, cwd, home, platform)?.swap_remove(0);
     Ok(ZCodeRuntime { cli, node })
 }
@@ -351,7 +497,13 @@ pub async fn resolve_runtime(
     let env = effective_env(overrides);
     let home = dirs::home_dir();
     let platform = std::env::consts::OS;
-    let cli = resolve_cli(&env, cwd, home.as_deref(), platform)?;
+    let cli = resolve_cli(
+        &env,
+        cwd,
+        home.as_deref(),
+        platform,
+        windows_registry_install_locations,
+    )?;
     let candidates = node_candidates(&env, cwd, home.as_deref(), platform)?;
     let node = first_supported_node(candidates, env.get("PATH"))
         .await
@@ -401,6 +553,18 @@ mod tests {
     }
 
     #[test]
+    fn linux_bundles_include_arch_zcode_bin() {
+        assert_eq!(
+            bundled_candidates("linux", None, None, None),
+            vec![
+                PathBuf::from("/opt/ZCode/resources/glm/zcode.cjs"),
+                PathBuf::from("/usr/share/zcode/resources/glm/zcode.cjs"),
+                PathBuf::from("/usr/lib/zcode/glm/zcode.cjs"),
+            ]
+        );
+    }
+
+    #[test]
     fn invalid_explicit_cli_does_not_fall_back_to_bundle() {
         let dir = tempfile::tempdir().unwrap();
         file(&dir.path().join("Programs/ZCode/resources/glm/zcode.cjs"));
@@ -431,6 +595,92 @@ mod tests {
         ]);
         let runtime = resolve_paths(&env, dir.path(), None, "windows").unwrap();
         assert_eq!(runtime.cli, cli);
+    }
+
+    /// A per-machine install under `%ProgramFiles%` is found like the bridge
+    /// finds it, and the per-user install still wins when both exist.
+    #[test]
+    fn windows_finds_a_per_machine_install_under_program_files() {
+        let local = tempfile::tempdir().unwrap();
+        let program_files = tempfile::tempdir().unwrap();
+        let machine = program_files.path().join("ZCode/resources/glm/zcode.cjs");
+        file(&machine);
+        let env = BTreeMap::from([
+            ("LOCALAPPDATA".into(), local.path().display().to_string()),
+            (
+                "ProgramFiles".into(),
+                program_files.path().display().to_string(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let unasked = || -> Vec<PathBuf> { panic!("registry asked before a hit") };
+        assert_eq!(
+            resolve_cli(&env, local.path(), None, "windows", unasked).unwrap(),
+            machine
+        );
+
+        let user = local.path().join("Programs/ZCode/resources/glm/zcode.cjs");
+        file(&user);
+        assert_eq!(
+            resolve_cli(&env, local.path(), None, "windows", unasked).unwrap(),
+            user
+        );
+    }
+
+    /// A directory of the user's choosing is found through the location the
+    /// installer recorded, and only after the well-known places miss.
+    #[test]
+    fn windows_falls_back_to_the_registry_install_location() {
+        let empty = tempfile::tempdir().unwrap();
+        let custom = tempfile::tempdir().unwrap();
+        let cli = custom.path().join("resources/glm/zcode.cjs");
+        file(&cli);
+        let env = BTreeMap::from([
+            ("LOCALAPPDATA".into(), empty.path().display().to_string()),
+            ("ProgramFiles".into(), empty.path().display().to_string()),
+            ("PATH".into(), String::new()),
+        ]);
+        let recorded = || vec![empty.path().join("gone"), custom.path().to_path_buf()];
+        assert_eq!(
+            resolve_cli(&env, empty.path(), None, "windows", recorded).unwrap(),
+            cli
+        );
+        assert!(matches!(
+            resolve_cli(&env, empty.path(), None, "windows", Vec::new),
+            Err(RuntimeError::CliMissing)
+        ));
+        // Only Windows records an install location.
+        let unasked = || -> Vec<PathBuf> { panic!("registry asked off Windows") };
+        assert!(resolve_cli(&env, empty.path(), None, "linux", unasked).is_err());
+    }
+
+    #[test]
+    fn reg_output_yields_the_install_location_of_zcode_keys_only() {
+        let output = "\r\n\
+HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{A1B2}_is1\r\n\
+    DisplayName    REG_SZ    ZCode 4.2.0\r\n\
+    InstallLocation    REG_SZ    D:\\Apps\\ZCode\\\r\n\
+\r\n\
+HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Other\r\n\
+    DisplayName    REG_SZ    Something Else\r\n\
+    InstallLocation    REG_SZ    C:\\Other\\ZCode-ish\r\n\
+\r\n\
+HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Quoted\r\n\
+    DisplayName    REG_SZ    zcode\r\n\
+    InstallLocation    REG_SZ    \"E:\\Z Code\"\r\n\
+\r\n\
+HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Blank\r\n\
+    DisplayName    REG_SZ    ZCode\r\n\
+    InstallLocation    REG_SZ    \r\n\
+\r\n\
+End of search: 6 match(es) found.\r\n";
+        assert_eq!(
+            parse_reg_uninstall_locations(output),
+            vec![
+                PathBuf::from("D:\\Apps\\ZCode\\"),
+                PathBuf::from("E:\\Z Code"),
+            ]
+        );
     }
 
     #[test]

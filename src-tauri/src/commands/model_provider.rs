@@ -1,65 +1,179 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Deserialize;
 
 use crate::acp::manager::ConnectionManager;
+use crate::acp::provider_binding;
 use crate::acp::provider_models::{self, KeyHeader, ModelList, ModelsProtocol, ModelsRequest};
 use crate::acp::types::ConfigStaleKind;
 use crate::app_error::AppCommandError;
 use crate::commands::acp;
+use crate::db::entities::{agent_setting, model_provider};
+use crate::db::service::model_provider_service::{ProviderFields, ProviderPatch};
 use crate::db::service::{agent_setting_service, model_provider_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
-use crate::models::model_provider::ModelProviderInfo;
+use crate::models::model_provider::{
+    ModelProviderInfo, ProviderBoundAgent, ProviderEndpoint, ProviderModelEntry, ProviderProtocol,
+};
 use crate::web::event_bridge::EventEmitter;
 
 // ---------------------------------------------------------------------------
-// Shared core functions (used by both Tauri commands and web handlers)
+// Inputs
 // ---------------------------------------------------------------------------
 
-fn validate_agent_type(agent_type: &str) -> Result<(), AppCommandError> {
-    if agent_type.trim().is_empty() {
-        return Err(AppCommandError::invalid_input("Agent type is required"));
+/// A new provider, as the settings page sends it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderInput {
+    pub name: String,
+    pub api_key: String,
+    pub endpoints: Vec<ProviderEndpoint>,
+    #[serde(default)]
+    pub models: Vec<ProviderModelEntry>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+}
+
+/// An edit; an omitted field is left as it is. `presetId: ""` clears it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderUpdateInput {
+    pub id: i32,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub endpoints: Option<Vec<ProviderEndpoint>>,
+    #[serde(default)]
+    pub models: Option<Vec<ProviderModelEntry>>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+const MAX_MODELS: usize = 4096;
+
+fn validate_name(name: &str) -> Result<(), AppCommandError> {
+    if name.trim().is_empty() {
+        return Err(AppCommandError::invalid_input("Name is required"));
     }
-    let _: AgentType = serde_json::from_value(serde_json::Value::String(agent_type.to_string()))
-        .map_err(|_| AppCommandError::invalid_input(format!("Invalid agent type: {agent_type}")))?;
+    if name.len() > 256 {
+        return Err(AppCommandError::invalid_input(
+            "Name must be 256 characters or less",
+        ));
+    }
     Ok(())
 }
 
-fn validate_fields(
-    name: Option<&str>,
-    api_url: Option<&str>,
-    api_key: Option<&str>,
-) -> Result<(), AppCommandError> {
-    if let Some(n) = name {
-        if n.len() > 256 {
-            return Err(AppCommandError::invalid_input(
-                "Name must be 256 characters or less",
-            ));
-        }
+fn validate_api_key(key: &str) -> Result<(), AppCommandError> {
+    if key.len() > 4096 {
+        return Err(AppCommandError::invalid_input(
+            "API Key must be 4096 characters or less",
+        ));
     }
-    if let Some(u) = api_url {
-        if u.len() > 2048 {
+    Ok(())
+}
+
+/// Trimmed endpoints, each format at most once, every URL http(s); at least
+/// one.
+fn normalize_endpoints(
+    endpoints: Vec<ProviderEndpoint>,
+) -> Result<Vec<ProviderEndpoint>, AppCommandError> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(endpoints.len());
+    for endpoint in endpoints {
+        let base_url = endpoint.base_url.trim().to_string();
+        if base_url.len() > 2048 {
             return Err(AppCommandError::invalid_input(
                 "API URL must be 2048 characters or less",
             ));
         }
-        if !u.starts_with("http://") && !u.starts_with("https://") {
+        if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
             return Err(AppCommandError::invalid_input(
                 "API URL must start with http:// or https://",
             ));
         }
-    }
-    if let Some(k) = api_key {
-        if k.len() > 4096 {
-            return Err(AppCommandError::invalid_input(
-                "API Key must be 4096 characters or less",
-            ));
+        // Agents join their own paths onto a base URL as text, so a query or
+        // fragment would end up in the middle of every request; a URL with
+        // credentials is one `fetch` refuses outright.
+        let parsed = url::Url::parse(&base_url).map_err(|_| {
+            AppCommandError::invalid_input(format!("API URL is not a valid URL: {base_url}"))
+        })?;
+        if parsed.host().is_none()
+            || base_url.contains('?')
+            || base_url.contains('#')
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(AppCommandError::invalid_input(format!(
+                "API URL must be a plain base URL, without a query, fragment or credentials: {base_url}"
+            )));
         }
+        if !seen.insert(endpoint.protocol) {
+            return Err(AppCommandError::invalid_input(format!(
+                "Only one {} endpoint is allowed",
+                endpoint.protocol
+            )));
+        }
+        out.push(ProviderEndpoint {
+            protocol: endpoint.protocol,
+            base_url,
+        });
     }
-    Ok(())
+    if out.is_empty() {
+        return Err(AppCommandError::invalid_input(
+            "At least one API endpoint is required",
+        ));
+    }
+    Ok(out)
 }
 
+/// Trimmed ids, each once, in order.
+fn normalize_models(
+    models: Vec<ProviderModelEntry>,
+) -> Result<Vec<ProviderModelEntry>, AppCommandError> {
+    if models.len() > MAX_MODELS {
+        return Err(AppCommandError::invalid_input(format!(
+            "At most {MAX_MODELS} models are allowed"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(models.len());
+    for model in models {
+        let id = model.id.trim().to_string();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        if id.len() > 512 {
+            return Err(AppCommandError::invalid_input(
+                "A model id must be 512 characters or less",
+            ));
+        }
+        out.push(ProviderModelEntry {
+            id,
+            name: model
+                .name
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty()),
+            context_window: model.context_window.filter(|w| *w > 0),
+        });
+    }
+    Ok(out)
+}
+
+fn normalize_preset(preset_id: Option<String>) -> Option<String> {
+    preset_id
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+}
+
+/// An agent's model value for a bound provider, in that agent's format.
 pub(crate) fn validate_model(agent_type: &str, model: Option<&str>) -> Result<(), AppCommandError> {
     let Some(raw) = model.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
@@ -70,13 +184,18 @@ pub(crate) fn validate_model(agent_type: &str, model: Option<&str>) -> Result<()
     // A Claude provider's model JSON may carry its `/model` picker ids.
     let max_len = match agent_type {
         "codex" => 262_144,
-        "claude_code" => 65_536,
+        // Claude's carries its `/model` picker ids, Antigravity's the
+        // gateway's models with their reasoning levels.
+        "claude_code" | "antigravity" => 65_536,
         _ => 4096,
     };
     if raw.len() > max_len {
         return Err(AppCommandError::invalid_input(format!(
             "Model must be {max_len} characters or less"
         )));
+    }
+    if agent_type == "antigravity" {
+        crate::acp::antigravity_gateway::validate(raw).map_err(AppCommandError::invalid_input)?;
     }
     // ClaudeCode requires a JSON object; other agents accept a plain string.
     if agent_type == "claude_code" {
@@ -200,130 +319,163 @@ fn validate_codex_catalog_source(source: &serde_json::Value) -> Result<(), AppCo
     Ok(())
 }
 
+/// The agents bound to each provider, by provider id.
+async fn bound_agents_by_provider(
+    db: &AppDatabase,
+) -> Result<std::collections::HashMap<i32, Vec<ProviderBoundAgent>>, AppCommandError> {
+    let settings = agent_setting_service::list(&db.conn)
+        .await
+        .map_err(AppCommandError::from)?;
+    let mut out: std::collections::HashMap<i32, Vec<ProviderBoundAgent>> = Default::default();
+    for setting in settings {
+        let Some(id) = setting.model_provider_id else {
+            continue;
+        };
+        let Ok(agent_type) = serde_json::from_str::<AgentType>(&setting.agent_type) else {
+            continue;
+        };
+        out.entry(id).or_default().push(ProviderBoundAgent {
+            agent_type,
+            protocol: setting
+                .model_provider_protocol
+                .as_deref()
+                .and_then(ProviderProtocol::parse),
+        });
+    }
+    Ok(out)
+}
+
+async fn provider_info(
+    db: &AppDatabase,
+    row: model_provider::Model,
+) -> Result<ModelProviderInfo, AppCommandError> {
+    let bound = bound_agents_by_provider(db)
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default();
+    Ok(ModelProviderInfo::from_row(row, bound))
+}
+
 pub async fn list_model_providers_core(
     db: &AppDatabase,
 ) -> Result<Vec<ModelProviderInfo>, AppCommandError> {
     let rows = model_provider_service::list_all(&db.conn)
         .await
         .map_err(AppCommandError::from)?;
-    Ok(rows.into_iter().map(ModelProviderInfo::from).collect())
+    let mut bound = bound_agents_by_provider(db).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let agents = bound.remove(&row.id).unwrap_or_default();
+            ModelProviderInfo::from_row(row, agents)
+        })
+        .collect())
 }
 
 pub async fn create_model_provider_core(
     db: &AppDatabase,
-    name: String,
-    api_url: String,
-    api_key: String,
-    agent_type: String,
-    model: Option<String>,
+    input: ModelProviderInput,
 ) -> Result<ModelProviderInfo, AppCommandError> {
-    validate_fields(Some(&name), Some(&api_url), Some(&api_key))?;
-    validate_agent_type(&agent_type)?;
-    validate_model(&agent_type, model.as_deref())?;
-
-    let model_row =
-        model_provider_service::create(&db.conn, name, api_url, api_key, agent_type, model)
-            .await
-            .map_err(AppCommandError::from)?;
-    Ok(ModelProviderInfo::from(model_row))
+    validate_name(&input.name)?;
+    validate_api_key(&input.api_key)?;
+    let fields = ProviderFields {
+        name: input.name.trim().to_string(),
+        api_key: input.api_key.trim().to_string(),
+        endpoints: normalize_endpoints(input.endpoints)?,
+        models: normalize_models(input.models)?,
+        preset_id: normalize_preset(input.preset_id),
+    };
+    let row = model_provider_service::create(&db.conn, fields)
+        .await
+        .map_err(AppCommandError::from)?;
+    provider_info(db, row).await
 }
 
-/// Update a model provider. For the `model` parameter:
-/// - `None` (omitted) means "don't change"
-/// - `Some("")` means "clear"
-/// - `Some(value)` means "set to value"
-#[allow(clippy::too_many_arguments)]
+/// The agents bound to `old` that `endpoints` would leave with no format they
+/// talk. An agent that talks another one the provider still serves is not
+/// stranded: its binding moves to that format (`ResolvedBinding::of` falls
+/// back to it, and the cascade stores it).
+fn stranded_bindings(
+    dependents: &[agent_setting::Model],
+    old: &model_provider::Model,
+    endpoints: &[ProviderEndpoint],
+) -> Vec<String> {
+    dependents
+        .iter()
+        .filter_map(|setting| {
+            let agent: AgentType = serde_json::from_str(&setting.agent_type).ok()?;
+            provider_binding::ResolvedBinding::of(agent, setting, old)?;
+            let talks = provider_binding::binding_protocols(agent);
+            (!endpoints.iter().any(|e| talks.contains(&e.protocol))).then(|| agent.to_string())
+        })
+        .collect()
+}
+
+/// Update a model provider. A changed key or endpoint reaches every agent
+/// bound to it (`acp::cascade_update_model_provider`), in the format it is
+/// bound in — or, when the provider stops serving that one, another the agent
+/// talks. Leaving an agent no format it talks is refused
+/// (`PROVIDER_ENDPOINT_IN_USE:<agents>`).
 pub async fn update_model_provider_core(
     db: &AppDatabase,
-    id: i32,
-    name: Option<String>,
-    api_url: Option<String>,
-    api_key: Option<String>,
-    agent_type: Option<String>,
-    model: Option<String>,
+    input: ModelProviderUpdateInput,
     emitter: &EventEmitter,
 ) -> Result<ModelProviderInfo, AppCommandError> {
-    validate_fields(name.as_deref(), api_url.as_deref(), api_key.as_deref())?;
-    if let Some(ref at) = agent_type {
-        validate_agent_type(at)?;
+    if let Some(name) = &input.name {
+        validate_name(name)?;
     }
+    if let Some(key) = &input.api_key {
+        validate_api_key(key)?;
+    }
+    let endpoints = input.endpoints.map(normalize_endpoints).transpose()?;
+    let models = input.models.map(normalize_models).transpose()?;
+    let id = input.id;
 
-    // Fetch old provider to detect changes and to determine effective agent_type for model validation.
-    let old_provider = model_provider_service::get_by_id(&db.conn, id)
+    let old = model_provider_service::get_by_id(&db.conn, id)
         .await
         .map_err(AppCommandError::from)?
         .ok_or_else(|| AppCommandError::not_found(format!("model provider not found: {id}")))?;
 
-    // agent_type is immutable after creation: dependent agents bind to a provider by id
-    // and rely on provider.agent_type matching their own. Changing it would silently
-    // mis-parse provider.model (e.g. Claude JSON written into Codex's config.toml).
-    if let Some(ref new_at) = agent_type {
-        if new_at != &old_provider.agent_type {
+    if let Some(next) = &endpoints {
+        let dependents = agent_setting_service::find_by_model_provider_id(&db.conn, id)
+            .await
+            .map_err(AppCommandError::from)?;
+        let stranded = stranded_bindings(&dependents, &old, next);
+        if !stranded.is_empty() {
             return Err(AppCommandError::invalid_input(format!(
-                "agent_type is immutable after creation (current: {}, requested: {new_at})",
-                old_provider.agent_type
+                "PROVIDER_ENDPOINT_IN_USE:{}",
+                stranded.join(", ")
             )));
         }
     }
 
-    let effective_agent_type = old_provider.agent_type.as_str();
-    if let Some(ref raw) = model {
-        validate_model(effective_agent_type, Some(raw))?;
-    }
-
-    // Translate Some("") to Some(None) (clear), Some(value) to Some(Some(value)), None to None.
-    let model_patch: Option<Option<String>> = model.as_ref().map(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
+    let api_key = input.api_key.map(|k| k.trim().to_string());
+    let key_changed = api_key.as_deref().is_some_and(|k| k != old.api_key);
+    let endpoints_changed = endpoints.as_ref().is_some_and(|next| {
+        *next != crate::models::model_provider::parse_endpoints(&old.endpoints_json)
     });
 
-    let model_row = model_provider_service::update(
+    let row = model_provider_service::update(
         &db.conn,
         id,
-        name,
-        api_url.clone(),
-        api_key.clone(),
-        None, // agent_type is immutable; rejected above if differs
-        model_patch.clone(),
+        ProviderPatch {
+            name: input.name.map(|n| n.trim().to_string()),
+            api_key,
+            endpoints,
+            models,
+            preset_id: input.preset_id.map(|p| normalize_preset(Some(p))),
+        },
     )
     .await
     .map_err(AppCommandError::from)?;
 
-    // Cascade credential/model changes to all dependent agent settings and config files.
-    let url_changed = api_url
-        .as_deref()
-        .is_some_and(|u| u != old_provider.api_url);
-    let key_changed = api_key
-        .as_deref()
-        .is_some_and(|k| k != old_provider.api_key);
-    let model_changed = model_patch
-        .as_ref()
-        .is_some_and(|new_value| new_value.as_deref() != old_provider.model.as_deref());
-
-    if url_changed || key_changed || model_changed {
-        let final_url = api_url.as_deref().unwrap_or(&old_provider.api_url);
-        let final_key = api_key.as_deref().unwrap_or(&old_provider.api_key);
-        let final_model_owned: Option<String> = match &model_patch {
-            Some(inner) => inner.clone(),
-            None => old_provider.model.clone(),
-        };
-        acp::cascade_update_model_provider(
-            db,
-            id,
-            final_url,
-            final_key,
-            final_model_owned.as_deref(),
-            emitter,
-        )
-        .await
-        .map_err(|e| AppCommandError::invalid_input(e.to_string()))?;
+    if key_changed || endpoints_changed {
+        acp::cascade_update_model_provider(db, &old, emitter)
+            .await
+            .map_err(|e| AppCommandError::invalid_input(e.to_string()))?;
     }
 
-    Ok(ModelProviderInfo::from(model_row))
+    provider_info(db, row).await
 }
 
 /// Result of `update_model_provider`: the updated provider row plus how many
@@ -339,25 +491,18 @@ pub struct UpdateModelProviderResult {
 /// `update_model_provider_core` followed by a staleness refresh for every agent
 /// bound to this provider. Shared by the Tauri command and the web handler so
 /// both surface how many running sessions need a restart to pick up the new
-/// credentials/model. If the save didn't actually change url/key/model, the
+/// credentials. If the save didn't actually change the key or an endpoint, the
 /// cascade is skipped, fingerprints are unchanged, and the refresh is a silent
 /// no-op returning 0.
-#[allow(clippy::too_many_arguments)]
 pub async fn update_model_provider_and_refresh(
     db: &AppDatabase,
     manager: &ConnectionManager,
     data_dir: &Path,
-    id: i32,
-    name: Option<String>,
-    api_url: Option<String>,
-    api_key: Option<String>,
-    agent_type: Option<String>,
-    model: Option<String>,
+    input: ModelProviderUpdateInput,
     emitter: &EventEmitter,
 ) -> Result<UpdateModelProviderResult, AppCommandError> {
-    let provider =
-        update_model_provider_core(db, id, name, api_url, api_key, agent_type, model, emitter)
-            .await?;
+    let id = input.id;
+    let provider = update_model_provider_core(db, input, emitter).await?;
 
     // Every agent bound to this provider may now be on stale config (the cascade
     // rewrote their env_json + native config files). Recompute and notify.
@@ -546,27 +691,17 @@ pub async fn list_model_providers(
 #[tauri::command]
 pub async fn create_model_provider(
     db: tauri::State<'_, AppDatabase>,
-    name: String,
-    api_url: String,
-    api_key: String,
-    agent_type: String,
-    model: Option<String>,
+    input: ModelProviderInput,
 ) -> Result<ModelProviderInfo, AppCommandError> {
-    create_model_provider_core(&db, name, api_url, api_key, agent_type, model).await
+    create_model_provider_core(&db, input).await
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn update_model_provider(
     db: tauri::State<'_, AppDatabase>,
     manager: tauri::State<'_, ConnectionManager>,
-    id: i32,
-    name: Option<String>,
-    api_url: Option<String>,
-    api_key: Option<String>,
-    agent_type: Option<String>,
-    model: Option<String>,
+    input: ModelProviderUpdateInput,
     app: tauri::AppHandle,
 ) -> Result<UpdateModelProviderResult, AppCommandError> {
     use tauri::Manager;
@@ -576,19 +711,7 @@ pub async fn update_model_provider(
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let emitter = EventEmitter::from_app(&app);
-    update_model_provider_and_refresh(
-        &db,
-        &manager,
-        &app_data_dir,
-        id,
-        name,
-        api_url,
-        api_key,
-        agent_type,
-        model,
-        &emitter,
-    )
-    .await
+    update_model_provider_and_refresh(&db, &manager, &app_data_dir, input, &emitter).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -666,6 +789,109 @@ mod tests {
         (format!("http://{addr}/v1"), handle)
     }
 
+    fn input(name: &str, protocol: ProviderProtocol, url: &str, key: &str) -> ModelProviderInput {
+        ModelProviderInput {
+            name: name.to_string(),
+            api_key: key.to_string(),
+            endpoints: vec![ProviderEndpoint {
+                protocol,
+                base_url: url.to_string(),
+            }],
+            models: Vec::new(),
+            preset_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_holds_one_url_per_format_and_its_models_once() {
+        let db = fresh_in_memory_db().await;
+        let endpoint = |protocol, url: &str| ProviderEndpoint {
+            protocol,
+            base_url: url.to_string(),
+        };
+        let model = |id: &str| ProviderModelEntry {
+            id: id.to_string(),
+            name: None,
+            context_window: None,
+        };
+        let created = create_model_provider_core(
+            &db,
+            ModelProviderInput {
+                name: " DeepSeek ".into(),
+                api_key: " sk ".into(),
+                endpoints: vec![
+                    endpoint(
+                        ProviderProtocol::AnthropicMessages,
+                        " https://api.deepseek.com/anthropic ",
+                    ),
+                    endpoint(ProviderProtocol::OpenaiChat, "https://api.deepseek.com"),
+                ],
+                models: vec![model(" deepseek-v4 "), model("deepseek-v4"), model(" ")],
+                preset_id: Some("deepseek".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.name, "DeepSeek");
+        assert_eq!(created.api_key, "sk");
+        assert_eq!(
+            created.endpoints[0].base_url,
+            "https://api.deepseek.com/anthropic"
+        );
+        assert_eq!(created.endpoints.len(), 2);
+        assert_eq!(created.models, vec![model("deepseek-v4")]);
+        assert_eq!(created.preset_id.as_deref(), Some("deepseek"));
+        assert!(created.bound_agents.is_empty());
+
+        let rejected = |endpoints: Vec<ProviderEndpoint>| {
+            let db = &db;
+            async move {
+                create_model_provider_core(
+                    db,
+                    ModelProviderInput {
+                        name: "x".into(),
+                        api_key: "k".into(),
+                        endpoints,
+                        models: Vec::new(),
+                        preset_id: None,
+                    },
+                )
+                .await
+                .is_err()
+            }
+        };
+        assert!(rejected(Vec::new()).await);
+        assert!(rejected(vec![endpoint(ProviderProtocol::Gemini, "ftp://g")]).await);
+        for bad in ["https://gw/v1?api-version=1", "https://gw/v1#x", "https://u:p@gw/v1"] {
+            assert!(
+                rejected(vec![endpoint(ProviderProtocol::AnthropicMessages, bad)]).await,
+                "{bad}"
+            );
+        }
+        assert!(
+            rejected(vec![
+                endpoint(ProviderProtocol::Gemini, "https://a"),
+                endpoint(ProviderProtocol::Gemini, "https://b"),
+            ])
+            .await
+        );
+
+        // "" clears the preset; an omitted field stays.
+        let updated = update_model_provider_core(
+            &db,
+            ModelProviderUpdateInput {
+                id: created.id,
+                preset_id: Some(String::new()),
+                ..Default::default()
+            },
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.preset_id, None);
+        assert_eq!(updated.endpoints.len(), 2);
+    }
+
     fn list_params(base_url: &str, key_source: ModelsKeySource) -> ListProviderModelsParams {
         ListProviderModelsParams {
             protocol: ModelsProtocol::Openai,
@@ -680,11 +906,12 @@ mod tests {
         let db = fresh_in_memory_db().await;
         let provider = create_model_provider_core(
             &db,
-            "Relay".to_string(),
-            "https://relay.example/v1".to_string(),
-            "sk-stored".to_string(),
-            "claude_code".to_string(),
-            None,
+            input(
+                "Relay",
+                ProviderProtocol::OpenaiChat,
+                "https://relay.example/v1",
+                "sk-stored",
+            ),
         )
         .await
         .unwrap();
@@ -781,11 +1008,12 @@ mod tests {
 
         let created = create_model_provider_core(
             &db,
-            "Provider".to_string(),
-            "https://api.example.com".to_string(),
-            "sk-密钥abcd1234".to_string(),
-            "codex".to_string(),
-            None,
+            input(
+                "Provider",
+                ProviderProtocol::OpenaiResponses,
+                "https://api.example.com",
+                "sk-密钥abcd1234",
+            ),
         )
         .await;
         assert!(
@@ -858,11 +1086,12 @@ mod tests {
 
         let provider = create_model_provider_core(
             &db,
-            "Prov".to_string(),
-            "https://api.example.com".to_string(),
-            "sk-old-key".to_string(),
-            "codex".to_string(),
-            None,
+            input(
+                "Prov",
+                ProviderProtocol::OpenaiResponses,
+                "https://api.example.com",
+                "sk-old-key",
+            ),
         )
         .await
         .expect("create provider");
@@ -878,6 +1107,8 @@ mod tests {
             installed_version: Set(None),
             env_json: Set(Some("{}".to_string())),
             model_provider_id: Set(Some(provider.id)),
+            model_provider_protocol: Set(Some("openai_responses".to_string())),
+            model_provider_model: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         }
@@ -894,11 +1125,10 @@ mod tests {
         model_provider_service::update(
             &db.conn,
             provider.id,
-            None,
-            None,
-            Some("sk-new-key".to_string()),
-            None,
-            None,
+            ProviderPatch {
+                api_key: Some("sk-new-key".to_string()),
+                ..Default::default()
+            },
         )
         .await
         .expect("update provider key");
@@ -916,11 +1146,10 @@ mod tests {
         model_provider_service::update(
             &db.conn,
             provider.id,
-            Some("Renamed".to_string()),
-            None,
-            None,
-            None,
-            None,
+            ProviderPatch {
+                name: Some("Renamed".to_string()),
+                ..Default::default()
+            },
         )
         .await
         .expect("rename provider");

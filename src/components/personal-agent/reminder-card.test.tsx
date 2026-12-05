@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TimelineRow } from "@/lib/types"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 
 const api = vi.hoisted(() => ({ personalAgentNoticeAct: vi.fn() }))
 vi.mock("@/lib/api", () => api)
@@ -94,6 +95,7 @@ function draw(row: TimelineRow, readOnly = false) {
 afterEach(() => {
   cleanup()
   api.personalAgentNoticeAct.mockReset()
+  usePersonalAgentActivity.setState({ reads: {} })
 })
 
 describe("a reminder card", () => {
@@ -113,6 +115,22 @@ describe("a reminder card", () => {
     const line = put.container.querySelector("[data-pa-reminder-state]")!
     expect(line.getAttribute("data-pa-outcome")).toBe("later")
     expect(put.container.querySelector("[data-pa-sheet-actions]")).toBeNull()
+  })
+
+  it("folds its buttons once its row in the activity is ignored", () => {
+    usePersonalAgentActivity.setState({
+      reads: {
+        "7": {
+          bot: 7,
+          at: 1,
+          view: { capabilities: ["card_ignore"], ignored_cards: [40] } as never,
+        },
+      },
+    })
+    draw(card({}))
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Ignored" }))
+    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy()
   })
 
   it("shows the matter and answers each button as it says", async () => {
@@ -149,15 +167,14 @@ describe("a reminder card", () => {
   it("hands it to the assistant in the owner's words", async () => {
     api.personalAgentNoticeAct.mockResolvedValue(card({ state: "handed" }))
     draw(card({}))
-    fireEvent.click(
-      screen.getByRole("button", { name: "Hand to the assistant" })
-    )
+    fireEvent.click(screen.getByRole("button", { name: "Hand to Aide" }))
+    // The owner's words name no ledger number: the quoted card says which.
     await waitFor(() =>
       expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(
         12,
         "hand_over",
         7,
-        "Handle reminder #7: Call the bank"
+        "Please handle this reminder: Call the bank"
       )
     )
   })

@@ -1,10 +1,11 @@
 //! Prompt-response counters are adapter contracts, not a universal ACP ledger.
 //!
 //! The official Claude adapter reports cache-exclusive, per-prompt main-loop
-//! counters. Command Code reports cumulative, cache-inclusive counters, while
-//! TRAE has its own native usage enrichment. Unknown adapters stay unsupported
-//! until their counter contract is established. ZCode's existing metrics path
-//! remains separate. This policy is captured from the launch definition so a
+//! counters. Command Code reports cache-inclusive counters, per prompt since
+//! 1.93.6 (the open session's running total before), while TRAE has its own
+//! native usage enrichment. Unknown adapters stay unsupported until their
+//! counter contract is established. ZCode's existing metrics path remains
+//! separate. This policy is captured from the launch definition so a
 //! registration edit cannot change the interpretation of a running process.
 
 use crate::acp::registry::AgentDistribution;

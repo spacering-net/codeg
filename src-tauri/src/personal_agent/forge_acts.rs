@@ -216,7 +216,14 @@ impl ForgeCall {
 fn call_key(action: ForgeAction, args: &Value) -> String {
     let named = ["dispatch_id", "task_id", "project_id", "number"]
         .iter()
-        .map(|k| int_arg(args, k).map(|n| n.to_string()).unwrap_or_default())
+        .map(|&k| match (k, args.get(k).filter(|v| !v.is_null())) {
+            // `d29` and `29` are the same dispatch; one that names none is
+            // its own call, never an earlier one's without it.
+            ("dispatch_id", Some(v)) => super::marked_id(v, 'd')
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| format!("?{v}")),
+            _ => int_arg(args, k).map(|n| n.to_string()).unwrap_or_default(),
+        })
         .collect::<Vec<_>>()
         .join("|");
     let kind = args
@@ -256,6 +263,10 @@ pub fn label_of(repo: &DeliveryTarget, kind: &str, number: i64) -> String {
     };
     format!("{}{sigil}{number}", repo.owner_repo)
 }
+
+/// The tail of the card key of an owner's merge again, from the activity,
+/// of a head whose merge card they declined.
+pub(super) const WATCH_MERGE_AGAIN: &str = ":again";
 
 /// What a watch's merge (7.4, phase 3) came to.
 #[derive(Debug, Clone)]
@@ -609,15 +620,15 @@ impl PersonalAgentEngine {
             ForgeAction::Merge => Some("pr"),
             ForgeAction::Comment => None,
         };
-        let task = if let Some(id) = int_arg(args, "dispatch_id") {
-            let id = i32::try_from(id).map_err(|_| "no such dispatch".to_string())?;
+        let task = if let Some(v) = args.get("dispatch_id").filter(|v| !v.is_null()) {
+            let id = super::marked_id(v, 'd').ok_or_else(|| "no such dispatch".to_string())?;
             let d = svc::get_dispatch(&self.db.conn, id)
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("no dispatch #{id}"))?;
+                .ok_or_else(|| format!("no dispatch d{id}"))?;
             let t = d
                 .work_task_id
-                .ok_or_else(|| format!("dispatch #{id} is not a board task: name the item with `project_id` and `number`"))?;
+                .ok_or_else(|| format!("dispatch d{id} is not a board task: name the item with `project_id` and `number`"))?;
             Some(t)
         } else if let Some(id) = int_arg(args, "task_id") {
             Some(i32::try_from(id).map_err(|_| "no such board task".to_string())?)
@@ -865,6 +876,17 @@ impl PersonalAgentEngine {
                     .await
                     .unwrap_or_default();
                 match rounds.iter().rev().find(|r| r.state.counts()) {
+                    // Accepted against the owner's words before they were
+                    // added to.
+                    Some(r)
+                        if r.state == VerificationState::Accepted
+                            && r.bundle_version != d.bundle_version =>
+                    {
+                        return Err(MergeNo::Rule {
+                            code: "requirement_updated",
+                            why: "the requirement was updated after its acceptance".into(),
+                        })
+                    }
                     Some(r) if r.state == VerificationState::Accepted => match r
                         .delivered_head
                         .as_deref()
@@ -977,10 +999,28 @@ impl PersonalAgentEngine {
         head: &str,
         ask: bool,
     ) -> WatchMerge {
+        self.watch_merge_card_keyed(w, head, ask, false).await
+    }
+
+    /// [`Self::watch_merge_card`]; `again`: the owner's own merge from the
+    /// activity of a head whose card they declined — a card of its own, the
+    /// declined one left as it was (the same operation: one per head).
+    pub(super) async fn watch_merge_card_keyed(
+        self: &Arc<Self>,
+        w: &crate::db::entities::personal_agent_watch::Model,
+        head: &str,
+        ask: bool,
+        again: bool,
+    ) -> WatchMerge {
         let Some(repo) = crate::db::service::personal_agent_watch_service::target_of(w) else {
             return WatchMerge::Unread("the watch names no forge codeg knows".into());
         };
-        let subject = format!("watch-merge:{}:{}", w.id, head.to_ascii_lowercase());
+        let subject = format!(
+            "watch-merge:{}:{}{}",
+            w.id,
+            head.to_ascii_lowercase(),
+            if again { WATCH_MERGE_AGAIN } else { "" }
+        );
         if svc::notice_of_subject(&self.db.conn, self.bot().await, NoticeKind::Forge, &subject)
             .await
             .ok()
@@ -1079,6 +1119,9 @@ impl PersonalAgentEngine {
             Ok(id) => id,
             Err(e) => return WatchMerge::Unread(e),
         };
+        // One operation per head, the owner's merge again or not: a
+        // second for the same head (another assistant's card, a press
+        // after the watch changed hands) is the same merge.
         let op_id = format!("pa-watch-merge-{}-{}", w.id, head.to_ascii_lowercase());
         let (state, text) = Box::pin(self.run_forge(&call, LedgerSlot::outside(op_id), id)).await;
         self.tell_forge(id, state, &text).await;
@@ -1116,10 +1159,12 @@ impl PersonalAgentEngine {
             if phase.as_deref() != Some("approve") {
                 continue;
             }
+            // The head it is for (an owner's merge again of one: its head).
             let card_head = n
                 .subject_key
                 .as_deref()
                 .and_then(|k| k.strip_prefix(prefix.as_str()))
+                .map(|k| k.strip_suffix(WATCH_MERGE_AGAIN).unwrap_or(k))
                 .unwrap_or("");
             let why = match detail.state.as_str() {
                 "merged" => "the pull request was merged meanwhile",

@@ -2,8 +2,10 @@
  * Third-party MCP tool calls: who served them and what they were about.
  *
  * Hosts spell an MCP tool's identity differently — Claude Code, Kiro, Qoder and
- * codex's rollout write `mcp__<server>__<tool>`, codex's live stream
- * `<server>/<tool>`, others `<server>.<tool>` or `<server>:<tool>`. The server
+ * codex's rollout write `mcp__<server>__<tool>` (codex's live calls are named
+ * that way from their `{server, tool, arguments}` input, see
+ * `inferLiveToolName`), others `<server>/<tool>`, `<server>.<tool>` or
+ * `<server>:<tool>`. The server
  * half is what the row's source chip shows; the tool half is the row's name.
  * codeg's own companion tools never get here: they are resolved to their
  * canonical names (and dedicated rows) before this is consulted.

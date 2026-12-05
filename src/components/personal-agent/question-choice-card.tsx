@@ -42,6 +42,11 @@ import {
   ChoiceKey,
   choiceRowClass,
 } from "./choice-card"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import { INSET_SURFACE, str, usePageScope } from "./shared"
 
 /** The brain's question rows this card draws: an `ask_user_question` with
@@ -156,6 +161,43 @@ export function QuestionChoiceCard({
     [questions, data.answer]
   )
   const [unfolded, setUnfolded] = useState(false)
+  // Ignored as it stands: what it asks folded away.
+  const ignored = useCardIgnored(row.id)
+
+  // What it asks, answered here.
+  const stepper = (
+    <Stepper
+      questions={questions}
+      disabled={readOnly || !live}
+      onAnswer={(picks) =>
+        personalAgentAnswerQuestion(
+          row.ref_id ?? "",
+          {
+            answers: questions
+              .map((q, i) => ({
+                questionId: q.id,
+                labels: [
+                  ...picks[i].keys
+                    .map((k) => q.options[k.charCodeAt(0) - 65]?.label)
+                    .filter((l): l is string => typeof l === "string"),
+                  ...(picks[i].text.trim() ? [picks[i].text.trim()] : []),
+                ],
+              }))
+              .filter((a) => a.labels.length > 0),
+            declined: false,
+          },
+          botId
+        )
+      }
+      onSkip={() =>
+        personalAgentAnswerQuestion(
+          row.ref_id ?? "",
+          { answers: [], declined: true },
+          botId
+        )
+      }
+    />
+  )
 
   if (pendingNow) {
     return (
@@ -163,37 +205,18 @@ export function QuestionChoiceCard({
         className={cn(INSET_SURFACE, "mt-2 rounded-xl p-3")}
         data-pa-question-card="open"
       >
-        <Stepper
-          questions={questions}
-          disabled={readOnly || !live}
-          onAnswer={(picks) =>
-            personalAgentAnswerQuestion(
-              row.ref_id ?? "",
-              {
-                answers: questions
-                  .map((q, i) => ({
-                    questionId: q.id,
-                    labels: [
-                      ...picks[i].keys
-                        .map((k) => q.options[k.charCodeAt(0) - 65]?.label)
-                        .filter((l): l is string => typeof l === "string"),
-                      ...(picks[i].text.trim() ? [picks[i].text.trim()] : []),
-                    ],
-                  }))
-                  .filter((a) => a.labels.length > 0),
-                declined: false,
-              },
-              botId
-            )
-          }
-          onSkip={() =>
-            personalAgentAnswerQuestion(
-              row.ref_id ?? "",
-              { answers: [], declined: true },
-              botId
-            )
-          }
-        />
+        {ignored ? (
+          <IgnoredFold band={false} contentClassName="min-w-0">
+            {stepper}
+          </IgnoredFold>
+        ) : (
+          <>
+            {stepper}
+            <div className="mt-2 flex empty:hidden">
+              <CardIgnoreButton rowId={row.id} />
+            </div>
+          </>
+        )}
       </div>
     )
   }

@@ -1690,6 +1690,7 @@ mod async_relay_dedup_tests {
             seq: 2,
             connection_id: "conn".into(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "S1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude".into(),
@@ -1980,6 +1981,7 @@ mod error_terminal_gate_tests {
                 seq: 2,
                 connection_id: "conn-owned-elsewhere".to_string(),
                 payload: AcpEvent::TurnComplete {
+                    origin: Default::default(),
                     session_id: "S_SHARED".to_string(),
                     stop_reason: "end_turn".to_string(),
                     agent_type: "claude_code".to_string(),

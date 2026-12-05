@@ -10,10 +10,13 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TimelineRow } from "@/lib/types"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 
 const api = vi.hoisted(() => ({
   personalAgentAskAnswer: vi.fn(),
   personalAgentNoticeAct: vi.fn(),
+  readWorkspaceFileBase64: vi.fn(),
+  readFileBase64: vi.fn(),
 }))
 const toast = vi.hoisted(() => ({
   info: vi.fn(),
@@ -44,6 +47,7 @@ import { waitsForOwner } from "./message-list"
 import { buildMessageItems, type MessageItem } from "./message-items"
 import { NoticeCard } from "./notice-card"
 import { PageScopeContext, type PageScope } from "./shared"
+import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 
 const QUESTION = {
   id: "q1",
@@ -128,12 +132,50 @@ function draw(row: TimelineRow, readOnly = false) {
 
 afterEach(() => {
   cleanup()
+  usePersonalAgentActivity.setState({ reads: {} })
   api.personalAgentAskAnswer.mockReset()
   toast.info.mockReset()
   toast.error.mockReset()
 })
 
 describe("AskCard", () => {
+  // The page reads its assistant's images in its working directory; a plan
+  // forwarded from work in another folder must not have its relative
+  // pictures read there (#1347).
+  it("reads a forwarded plan's pictures by absolute path only", async () => {
+    api.readFileBase64.mockResolvedValue("QUFB")
+    api.readWorkspaceFileBase64.mockResolvedValue("QUFB")
+    const item = buildMessageItems([
+      ask({
+        state: "forwarded",
+        forward_reason: "timeout",
+        request: "plan",
+        questions: [],
+        plan: "![rel](docs/diagram.png)\n\n![abs](/shots/a.png)",
+        plan_actions: ["approve", "revise", "abandon"],
+      }),
+    ]).find((i) => i.kind === "notice")
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MarkdownImageProvider rootPath="/pa/nova">
+          <PageScopeContext.Provider value={scope()}>
+            <NoticeCard
+              item={item as Extract<MessageItem, { kind: "notice" }>}
+            />
+          </PageScopeContext.Provider>
+        </MarkdownImageProvider>
+      </NextIntlClientProvider>
+    )
+    await waitFor(() =>
+      expect(api.readFileBase64).toHaveBeenCalledWith(
+        "/shots/a.png",
+        expect.any(Number)
+      )
+    )
+    expect(api.readWorkspaceFileBase64).not.toHaveBeenCalled()
+    expect(api.readFileBase64).toHaveBeenCalledTimes(1)
+  })
+
   it("says the assistant is answering, with the question and nothing to answer", () => {
     const { container } = draw(ask({}))
     // Only the assistant speaks: the work asks, unnamed — its head leads
@@ -151,17 +193,19 @@ describe("AskCard", () => {
       container.querySelector("[data-pa-ask]")?.getAttribute("data-pa-ask")
     ).toBe("asking")
     expect(screen.queryByRole("button", { name: /submit/i })).toBeNull()
-    expect(screen.getByRole("button", { name: "Open session" })).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "View the work session" })
+    ).toBeTruthy()
     // The work its head, the way to its session on the last band.
     expect(container.querySelector('[data-pa-work="head"]')).not.toBeNull()
     expect(
       screen
-        .getByRole("button", { name: "Open session" })
+        .getByRole("button", { name: "View the work session" })
         .closest("[data-pa-sheet-actions]")
     ).not.toBeNull()
     // A card of its own: no bubble round it.
     const card = screen
-      .getByRole("button", { name: "Open session" })
+      .getByRole("button", { name: "View the work session" })
       .closest("[data-pa-card-message]")!
     expect(card).not.toBeNull()
     expect(card.closest(".pa-agent-bubble")).toBeNull()
@@ -201,6 +245,25 @@ describe("AskCard", () => {
         },
       })
     )
+  })
+
+  it("folds what a forwarded question asks once its row is ignored", () => {
+    usePersonalAgentActivity.setState({
+      reads: {
+        primary: {
+          bot: null,
+          at: 1,
+          view: { capabilities: ["card_ignore"], ignored_cards: [40] } as never,
+        },
+      },
+    })
+    draw(ask({ state: "forwarded", forward_reason: "assistant" }))
+    // Where it stands still says so; what it asks is a click away.
+    expect(screen.getByText("Waiting for your answer")).toBeTruthy()
+    expect(screen.queryByText("the plan")).toBeNull()
+    const fold = screen.getByRole("button", { name: "Ignored" })
+    fireEvent.click(fold)
+    expect(screen.getByText("the plan")).toBeTruthy()
   })
 
   it("tells the owner when someone answered first", async () => {
@@ -255,7 +318,9 @@ describe("AskCard", () => {
     )
     expect(screen.getByText("Aide answered for you: Approach: A")).toBeTruthy()
     expect(screen.getByText("Why: You said “use A” in #58")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Open session" })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "View the work session" })
+    ).toBeNull()
   })
 
   it("reads an owner's answer in the session, a plan sent back, a withdrawal", () => {

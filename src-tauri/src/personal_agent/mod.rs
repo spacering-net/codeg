@@ -24,6 +24,9 @@
 
 pub mod acceptance;
 pub mod activity;
+pub mod activity_acts;
+pub mod activity_dismiss;
+pub mod activity_facts;
 pub mod activity_view;
 pub mod asks;
 pub mod awake;
@@ -32,17 +35,21 @@ pub mod ladder;
 pub mod overview;
 pub mod retry;
 pub mod spec_text;
+pub mod stop;
 pub mod bots;
 pub mod card_acts;
 pub mod cards;
 pub mod clock;
 pub mod compaction;
 pub mod dispatch;
+pub mod dispatch_wait;
 pub mod due;
 pub mod engine;
 pub mod fact_check;
 pub mod forge_acts;
 pub mod gist;
+pub mod handoff;
+pub mod handoff_send;
 pub mod read_check;
 pub mod history;
 pub mod host;
@@ -63,6 +70,7 @@ pub mod profile;
 pub mod projects;
 pub mod reach;
 pub mod ready;
+pub mod refusal;
 pub mod reminders;
 pub mod routines;
 pub mod rules;
@@ -87,6 +95,25 @@ pub use engine::{engine, PersonalAgentEngine};
 pub const OWNER_LABEL: &str = "personal_agent";
 /// Owner label of the conversations it dispatches.
 pub const DISPATCH_OWNER_LABEL: &str = "personal_agent_dispatch";
+
+/// A dispatch's or a matter's id as an assistant gave it to a tool: the
+/// number, or as codeg shows it — `mark` `'d'` a dispatch (`d29`), `'i'` a
+/// matter (`i29`) — or `#29`, as both were shown before. Another letter is
+/// another kind of id: none.
+pub fn marked_id(v: &serde_json::Value, mark: char) -> Option<i32> {
+    let n = match v.as_i64() {
+        Some(n) => n,
+        None => {
+            let s = v.as_str()?.trim();
+            let s = s.strip_prefix(mark).or_else(|| s.strip_prefix('#')).unwrap_or(s);
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()?
+        }
+    };
+    i32::try_from(n).ok()
+}
 
 /// Whether a connection with this owner label is driven by the personal
 /// agent's engine (its own, or one it dispatched).

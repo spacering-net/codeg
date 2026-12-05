@@ -1689,6 +1689,35 @@ pub struct ForgeChangeDetail {
     /// commit's check collections are empty, and without this the panel says
     /// "no checks" over exactly the change that needs somebody to act.
     pub workflow_approval: Option<ForgeWorkflowApproval>,
+    /// Where its review stands, when the forge says and it is read: what a
+    /// watch tells "waiting for a review" by (6.6). `None` where nothing is
+    /// known — CNB, a GitHub pull not blocked, a GitLab one its status does
+    /// not tie to approvals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewGate>,
+}
+
+/// Where a proposed change's review stands (6.6).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReviewGate {
+    /// The forge says an approval is needed before it can land (`None`: it
+    /// does not say).
+    pub required: Option<bool>,
+    pub approved: bool,
+    pub changes_requested: bool,
+    /// Who was asked to review and has not yet: logins, team slugs.
+    pub requested: Vec<String>,
+}
+
+impl ReviewGate {
+    /// It waits on a review: changes asked for, someone asked who has not
+    /// answered yet (approvals from others do not make up for them — a
+    /// branch may want more than one), or one required and none given.
+    pub fn waiting(&self) -> bool {
+        self.changes_requested
+            || !self.requested.is_empty()
+            || (self.required == Some(true) && !self.approved)
+    }
 }
 
 /// How a check ended up, in ONE vocabulary.
@@ -2215,6 +2244,14 @@ pub fn web_origin(auth: &ResolvedAuth) -> String {
     if base == "https://api.cnb.cool" {
         return "https://cnb.cool".to_string();
     }
+    // A self-hosted CNB mounts its API at `{origin}/api` (see `api_base_for`).
+    // Without this the push URL fell back to the bare host and lost the port
+    // and mount path the account registered.
+    if auth.provider == ForgeProvider::Cnb {
+        if let Some(origin) = base.strip_suffix("/api") {
+            return origin.to_string();
+        }
+    }
     match ["/api/v3", "/api/v4", "/api/v1"]
         .iter()
         .find_map(|suffix| base.strip_suffix(suffix))
@@ -2501,6 +2538,12 @@ mod tests {
         assert_eq!(web_origin(&auth), "http://gitlab.corp.com:8929");
         auth.api_base = "https://gitea.corp.com/api/v1".into();
         assert_eq!(web_origin(&auth), "https://gitea.corp.com");
+        auth.provider = ForgeProvider::Cnb;
+        auth.api_base = "https://api.cnb.cool".into();
+        assert_eq!(web_origin(&auth), "https://cnb.cool");
+        auth.api_base = "https://forge.example:8443/cnb/api".into();
+        assert_eq!(web_origin(&auth), "https://forge.example:8443/cnb");
+        auth.provider = ForgeProvider::GitHub;
         // A base that is neither shape: fall back to the host we know rather
         // than build a link into whatever that string was.
         auth.api_base = "https://gitlab.com/weird".into();

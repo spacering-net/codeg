@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it } from "vitest"
 
-import { AgentPlanOverlay } from "./agent-plan-overlay"
+import { AgentPlanOverlay, getLatestPlanEntries } from "./agent-plan-overlay"
 import enMessages from "@/i18n/messages/en.json"
 import type { PlanEntryInfo } from "@/lib/types"
 import type { LiveMessage } from "@/contexts/acp-connections-context"
@@ -49,6 +49,62 @@ describe("AgentPlanOverlay", () => {
     expect(screen.getByText("First step")).toBeInTheDocument()
     expect(screen.getByText("Second step")).toBeInTheDocument()
     expect(screen.getByText("Third step")).toBeInTheDocument()
+  })
+
+  it("reads a Google Antigravity update_steps call as the reply's plan", () => {
+    // agy sends no ACP plan update: its `update_steps` call is the plan, and
+    // the latest one wins over an earlier plan block.
+    const call = (id: string, steps: unknown) => ({
+      type: "tool_call",
+      info: {
+        tool_call_id: id,
+        title: "update_steps",
+        kind: "other",
+        status: "completed",
+        content: null,
+        raw_input: JSON.stringify({ steps }),
+        raw_output_chunks: [],
+        locations: null,
+        meta: null as unknown,
+        images: [],
+      },
+    })
+    const message = {
+      id: "msg-agy",
+      content: [
+        {
+          type: "plan",
+          entries: [{ content: "older", priority: "low", status: "pending" }],
+        },
+        call("call_1", [{ status: "in_progress", title: "Investigate" }]),
+        { type: "text", text: "narration" },
+        call("call_2", [
+          { status: "done", title: "Investigate" },
+          { status: "in_progress", title: "Summarize" },
+        ]),
+      ],
+    } as unknown as LiveMessage
+    expect(getLatestPlanEntries(message)).toEqual([
+      { content: "Investigate", priority: "medium", status: "completed" },
+      { content: "Summarize", priority: "medium", status: "in_progress" },
+    ])
+    // The same call reads the same array, so a memo on it holds.
+    expect(getLatestPlanEntries(message)).toBe(getLatestPlanEntries(message))
+    // A sub-agent's own checklist, which names its launch, is not the reply's.
+    const child = call("child:call_3", [
+      { status: "in_progress", title: "Child step" },
+    ])
+    child.info = {
+      ...child.info,
+      meta: { "codeg.parentToolCallId": "call_launch" },
+    } as typeof child.info
+    const withChild = {
+      ...message,
+      content: [...message.content, child],
+    } as unknown as LiveMessage
+    expect(getLatestPlanEntries(withChild)).toEqual(
+      getLatestPlanEntries(message)
+    )
   })
 
   it("reads entries from the latest plan block in a LiveMessage", () => {
