@@ -210,10 +210,11 @@ async fn resolve_source(
 }
 
 /// Whether a model-provider binding saved for `agent` routes its requests.
-/// OpenCode and MiniMax Code keep their own providers and ignore one stored
-/// before that, so it says nothing about their subscription.
+/// Only agents accepted by [`crate::acp::provider_binding`] apply a bound
+/// provider; others (such as OpenCode and MiniMax Code) ignore one stored
+/// earlier, so it says nothing about their subscription.
 fn provider_binding_applies(agent: AgentType, bound: bool) -> bool {
-    bound && !super::acp::keeps_own_providers(agent)
+    bound && crate::acp::provider_binding::accepts_provider(agent)
 }
 
 impl Source {

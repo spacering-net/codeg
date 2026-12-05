@@ -1027,23 +1027,38 @@ pub async fn prune_for_conversations(
     }
     let _guard = revision_lock().lock().await;
     let txn = conn.begin().await?;
-    claim_writer(&txn).await?;
+    let outcome = prune_for_conversations_in(&txn, conversation_ids).await?;
+    txn.commit().await?;
+    Ok(outcome)
+}
+
+/// [`prune_for_conversations`] inside a transaction the caller holds and
+/// commits, without the lock: for a caller that runs before anything else
+/// writes the canvas (a migration).
+pub async fn prune_for_conversations_in<C: ConnectionTrait>(
+    txn: &C,
+    conversation_ids: &[i32],
+) -> Result<Option<PruneOutcome>, DbError> {
+    if conversation_ids.is_empty() {
+        return Ok(None);
+    }
+    claim_writer(txn).await?;
 
     let doomed = canvas_node::Entity::find()
         .filter(canvas_node::Column::ConversationId.is_in(conversation_ids.iter().copied()))
-        .all(&txn)
+        .all(txn)
         .await?;
     let deleted_ids: Vec<i32> = doomed.iter().map(|n| n.id).collect();
     if !deleted_ids.is_empty() {
         canvas_node::Entity::delete_many()
             .filter(canvas_node::Column::Id.is_in(deleted_ids.iter().copied()))
-            .exec(&txn)
+            .exec(txn)
             .await?;
     }
 
     let customs = canvas_node::Entity::find()
         .filter(canvas_node::Column::Kind.eq(CanvasNodeKind::Custom))
-        .all(&txn)
+        .all(txn)
         .await?;
     let mut updated = Vec::new();
     let now = Utc::now();
@@ -1060,16 +1075,14 @@ pub async fn prune_for_conversations(
         let mut active = region.into_active_model();
         active.member_ids = Set(Some(encode_member_ids(&next)));
         active.updated_at = Set(now);
-        updated.push(active.update(&txn).await?);
+        updated.push(active.update(txn).await?);
     }
 
     if deleted_ids.is_empty() && updated.is_empty() {
-        txn.commit().await?;
         return Ok(None);
     }
 
-    let revision = bump_revision(&txn).await?;
-    txn.commit().await?;
+    let revision = bump_revision(txn).await?;
     Ok(Some(PruneOutcome {
         deleted_ids,
         updated,

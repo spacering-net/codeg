@@ -170,6 +170,8 @@ pub fn credential_env_keys(agent: AgentType) -> Vec<&'static str> {
             "GOOGLE_API_KEY",
             "GOOGLE_APPLICATION_CREDENTIALS",
             "AGY_AUTH_METHOD",
+            crate::acp::antigravity_gateway::GATEWAY_WIRE_PROTOCOL_ENV,
+            crate::acp::antigravity_gateway::GATEWAY_MODELS_ENV,
         ],
         AgentType::CodeBuddy => &["CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN"],
         AgentType::Cline => &[

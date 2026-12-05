@@ -219,7 +219,7 @@ pub async fn hydrate_prompt_blocks(
 /// instead means it simply fails to resolve. A UNC uploads root is therefore
 /// unsupported; supporting one would require comparing the authority and share
 /// against the configured root *lexically*, before any filesystem call.
-fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.split('#').next().unwrap_or(rest);
     let decoded = urlencoding::decode(rest).ok()?;

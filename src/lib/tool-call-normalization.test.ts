@@ -1012,6 +1012,74 @@ describe("Antigravity MCP dispatch naming", () => {
   })
 })
 
+describe("Antigravity file tools", () => {
+  // agy 1.5.20 titles its file tools `File <path relative to the workspace>`;
+  // the backend keeps that title and rewrites the PascalCase arguments into
+  // the canonical keys (`canonical_file_tool_input`). In a `weiquan-agent`
+  // checkout the freeform title rule used to read every read and edit as
+  // "agent" — a column of "Sub-agent starting…" cards with `{}` (edit_file's
+  // rawOutput) under each.
+  const PATH = "/Users/x/work/weiquan-agent/app/providers/deepseek.py"
+  const TITLE = "File weiquan-agent/app/providers/deepseek.py"
+
+  it("classifies the canonicalized edit, write and read by their input", () => {
+    expect(
+      inferLiveToolName({
+        title: TITLE,
+        kind: "edit",
+        rawInput: JSON.stringify({
+          file_path: PATH,
+          new_string: "new",
+          old_string: "old",
+        }),
+      })
+    ).toBe("edit")
+    expect(
+      inferLiveToolName({
+        title: TITLE,
+        kind: "edit",
+        rawInput: JSON.stringify({ content: "hello\n", file_path: PATH }),
+      })
+    ).toBe("write")
+    expect(
+      inferLiveToolName({
+        title: TITLE,
+        kind: "read",
+        rawInput: JSON.stringify({ file_path: PATH, offset: 1, limit: 40 }),
+      })
+    ).toBe("read")
+  })
+
+  it("never makes a path-titled call a sub-agent", () => {
+    // A frame the backend has nothing to rewrite (no input yet, or a shape
+    // it does not know) is left to the title rules.
+    for (const rawInput of [null, "{}"]) {
+      expect(
+        inferLiveToolName({ title: TITLE, kind: "edit", rawInput })
+      ).not.toBe("agent")
+    }
+  })
+})
+
+describe("the freeform agent title rule", () => {
+  it("does not read a path or hyphenated name with an agent segment", () => {
+    for (const title of [
+      "File weiquan-agent/app/main.py",
+      "Read /repo/agent/index.ts",
+      "src/agent.ts",
+      "C:\\work\\agent\\x.py",
+    ]) {
+      expect(normalizeToolName(title)).not.toBe("agent")
+    }
+  })
+
+  it("still reads a title that names an agent", () => {
+    expect(normalizeToolName("Agent")).toBe("agent")
+    expect(normalizeToolName("Explore agent")).toBe("agent")
+    expect(normalizeToolName("agent: review the diff")).toBe("agent")
+  })
+})
+
 describe("Grok spawn_subagent routes to the Agent card", () => {
   it("aliases the raw spawn_subagent name to agent", () => {
     // The freeform `\bagent\b` matcher can NOT catch it — "subagent" has no
@@ -1868,5 +1936,97 @@ describe("inferLiveToolName on claude-agent-acp's readable MCP titles", () => {
       server: "github",
       tool: "create_issue",
     })
+  })
+})
+
+describe("inferLiveToolName on codex-acp's MCP calls", () => {
+  // codex-acp sends an MCP call's input as `{server, tool, arguments}` and,
+  // from 2.13.0 (#825), titles it `<server>: <tool>` where it sent
+  // `mcp.<server>.<tool>` before (both frames as the adapter sends them,
+  // live). History names the call `mcp__<server>__<tool>` from the rollout,
+  // so both titles must resolve to that name.
+  const frame = (server: string, tool: string, args: unknown) => ({
+    kind: "execute",
+    rawInput: JSON.stringify({ server, tool, arguments: args }),
+    meta: { is_mcp_tool_call: true },
+  })
+  const cases: [string, string, unknown, string][] = [
+    ["github", "create_issue", { title: "x" }, "mcp__github__create_issue"],
+    // `{query}` is not the built-in web search, nor is the server's name.
+    ["web-search", "search", { query: "codeg" }, "mcp__web-search__search"],
+    // An argument quoting a patch is no `apply_patch`.
+    [
+      "files",
+      "write_patch",
+      { patch: "*** Begin Patch\n*** End Patch" },
+      "mcp__files__write_patch",
+    ],
+    ["codeg-mcp", "task_progress", { message: "halfway" }, "task_progress"],
+    ["codeg-mcp", "ask_user_question", { questions: [] }, "question"],
+    [
+      "codeg-mcp",
+      "delegate_to_agent",
+      { agent_type: "codex", task: "hi" },
+      "delegate_to_agent",
+    ],
+    ["codeg-mcp", "cancel_delegation", { task_id: "t1" }, "cancel_delegation"],
+  ]
+
+  it.each(cases)("%s: %s", (server, tool, args, expected) => {
+    const live = frame(server, tool, args)
+    for (const title of [`${server}: ${tool}`, `mcp.${server}.${tool}`]) {
+      expect(inferLiveToolName({ ...live, title })).toBe(expected)
+    }
+    expect(inferLiveToolName({ ...live, title: `${server}: ${tool}` })).toBe(
+      normalizeToolName(`mcp__${server}__${tool}`)
+    )
+  })
+
+  it("keeps the server for a third-party call's MCP row", () => {
+    const name = inferLiveToolName({
+      ...frame("github", "create_issue", { title: "x" }),
+      title: "github: create_issue",
+    })
+    expect(parseMcpToolName(name)).toEqual({
+      server: "github",
+      tool: "create_issue",
+    })
+  })
+
+  it("leaves another agent's tool taking those keys as its own", () => {
+    // A Claude MCP gateway whose arguments name the server and tool it calls.
+    const gateway = {
+      title: "gateway: call_tool",
+      kind: "other",
+      rawInput: JSON.stringify({
+        server: "github",
+        tool: "get_issue",
+        arguments: { id: "ENG-42" },
+      }),
+      meta: {
+        claudeCode: { toolName: "mcp__gateway__call_tool" },
+        is_mcp_tool_call: true,
+      },
+    }
+    expect(inferLiveToolName(gateway)).toBe("mcp__gateway__call_tool")
+    expect(
+      inferLiveToolName({ ...gateway, meta: null, title: "call_tool" })
+    ).not.toBe("mcp__github__get_issue")
+  })
+
+  it("reads only the exact envelope", () => {
+    for (const input of [
+      { server: "github", tool: "create_issue", arguments: {}, command: "ls" },
+      { server: "", tool: "create_issue", arguments: {} },
+      { server: "github", tool: 1, arguments: {} },
+    ]) {
+      expect(
+        inferLiveToolName({
+          title: "github: create_issue",
+          kind: "execute",
+          rawInput: JSON.stringify(input),
+        })
+      ).not.toBe("mcp__github__create_issue")
+    }
   })
 })

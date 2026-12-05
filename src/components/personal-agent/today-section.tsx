@@ -14,7 +14,15 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { Folder } from "lucide-react"
+import {
+  Check,
+  Download,
+  Folder,
+  GitMerge,
+  SquareKanban,
+  Undo2,
+  X,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
@@ -26,7 +34,7 @@ import {
 } from "@/contexts/tasks-view-context"
 import { personalAgentNoticeAct } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
-import type { DispatchInfo, TodayRow } from "@/lib/types"
+import type { DispatchInfo, Ladder, TodayRow } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { refreshActivity } from "@/stores/personal-agent-activity-store"
 import { useRoster } from "@/stores/personal-agent-roster-store"
@@ -49,7 +57,19 @@ import { canOpenWork, useBotName, useOpenWork, workTargetOf } from "./shared"
 const LEAD_SIZE = 24
 const CARD_LEAD_SIZE = 20
 /** Where a row opens: its card, a session, a task, a piece of work. */
-export type Opener = (row: TodayRow) => (() => void) | null
+/** What a row opens, by kind: what its "More" calls the way there. */
+export type OpenWhat =
+  | "task"
+  | "session"
+  | "work"
+  | "message"
+  | "assistant"
+  | "routine"
+
+/** The way a row opens, and what to. */
+export type OpenTarget = { run: () => void; what: OpenWhat }
+
+export type Opener = (row: TodayRow) => OpenTarget | null
 
 /** How a tidy-up's and a process skill's rows can stand (7.7, 7.8). */
 const TIDY_ROW_STATES = new Set([
@@ -62,12 +82,22 @@ const TIDY_ROW_STATES = new Set([
 ])
 const SKILL_ROW_STATES = new Set([...TIDY_ROW_STATES, "deleted"])
 
-/** The button a reason puts on its row, by the words it says (B2). */
-const GO_OF: Record<string, "merge" | "board" | "review" | undefined> = {
+/** The button a reason puts on its row, by the words it says (B2): where
+ *  the owner does what it asks. One that would only open what the row opens
+ *  anyway — to review it — has none: its "More" leads with that. */
+const GO_OF: Record<string, "merge" | "board" | undefined> = {
   merge_ready: "merge",
   needs_delivery: "board",
-  accepted_unchecked: "review",
-  review: "review",
+}
+
+/** The reasons its state's word says already: "waiting for your review" by
+ *  "To check". */
+const REASON_SAID: ReadonlySet<string> = new Set(["review"])
+
+/** What a reason says that a rung's chip says already: "ready to merge"
+ *  by "Mergeable". */
+const REASON_RUNG: Record<string, Ladder | undefined> = {
+  merge_ready: "mergeable",
 }
 
 /** The way each row opens, from the page around it. */
@@ -91,22 +121,31 @@ export function useOpener(
       // The drawer would cover the card it jumps to.
       if (inDrawer) ui.setAuxOpen(false)
     }
+    const to = (what: OpenWhat, run: () => void): OpenTarget => ({
+      run,
+      what,
+    })
     const jump =
-      row.bot_id != null && row.row_id != null ? () => toBot(row.row_id) : null
+      row.bot_id != null && row.row_id != null
+        ? to("message", () => toBot(row.row_id))
+        : null
     // Nothing of its own to open: its assistant.
-    const bot = row.bot_id != null ? () => toBot(null) : null
+    const bot = row.bot_id != null ? to("assistant", () => toBot(null)) : null
     const task =
-      row.task_id != null && openTask ? () => openTask(row.task_id!) : null
+      row.task_id != null && openTask
+        ? to("task", () => openTask(row.task_id!))
+        : null
     const session =
       row.conversation_id != null
-        ? () => openSession(row.conversation_id!)
+        ? to("session", () => openSession(row.conversation_id!))
         : null
     const info =
       row.dispatch_id != null
         ? today.dispatches.find((d) => d.id === row.dispatch_id)
         : undefined
     const target = info ? workTargetOf(info) : null
-    const work = target && canOpenWork(target) ? () => openWork(target) : null
+    const work =
+      target && canOpenWork(target) ? to("work", () => openWork(target)) : null
     switch (row.kind) {
       // Work waiting in its own session: answered there.
       case "waiting":
@@ -129,10 +168,10 @@ export function useOpener(
       // A routine: its assistant's, at its row.
       case "routine":
         return bot
-          ? () => {
-              bot()
+          ? to("routine", () => {
+              bot.run()
               usePersonalAgentUi.getState().showRoutines(row.routine_id)
-            }
+            })
           : null
       case "routine_run":
         return work ?? bot
@@ -244,13 +283,16 @@ function RowLead({ row }: { row: TodayRow }) {
   )
 }
 
-/** [Undo] on a change an assistant made for the owner. */
+/** [Undo] on a change an assistant made for the owner (only the
+ *  activity's: a brief's rows settle nothing) — a setting's says what it
+ *  takes back ("Undo the change"). */
 function UndoAction({ row }: { row: TodayRow }) {
   const t = useTranslations("PersonalAgent.today")
+  const tf = useTranslations("PersonalAgent.feed.act")
   const [acting, setActing] = useState(false)
   return (
     <Button
-      size="sm"
+      size="xs"
       variant="outline"
       disabled={acting || row.notice_id == null}
       onClick={() => {
@@ -263,7 +305,8 @@ function UndoAction({ row }: { row: TodayRow }) {
       }}
       data-pa-today-act="undo"
     >
-      {t("undo")}
+      <Undo2 aria-hidden />
+      {row.kind === "changed" ? tf("undoChange") : t("undo")}
     </Button>
   )
 }
@@ -284,24 +327,41 @@ function DraftActions({ row }: { row: TodayRow }) {
   return (
     <>
       <Button
-        size="sm"
+        size="xs"
         disabled={acting || row.notice_id == null}
         onClick={() => act("apply")}
         data-pa-today-act="apply"
       >
+        {row.kind === "skill" ? (
+          <Download aria-hidden />
+        ) : (
+          <Check aria-hidden />
+        )}
         {row.kind === "skill" ? t("install") : t("apply")}
       </Button>
       <Button
-        size="sm"
+        size="xs"
         variant="ghost"
         disabled={acting || row.notice_id == null}
         onClick={() => act("dismiss")}
         data-pa-today-act="dismiss"
       >
+        <X aria-hidden />
         {t("notThis")}
       </Button>
     </>
   )
+}
+
+/** A row of "today"'s words apart, as an activity card lays them out: what
+ *  it is (`null` where its chip says it), a merge queued, whose, and the
+ *  project of an assistant's. */
+export interface TodayParts {
+  what: string | null
+  failed: boolean
+  queued: string | null
+  who: string
+  project: string | null
 }
 
 /** What a row of "today" shows, as a `PanelItem`'s props: in the
@@ -316,6 +376,8 @@ export function useTodayRowProps({
   readOnly,
   actions: given,
   chipSaysState = false,
+  chipRung = null,
+  landsHere = false,
 }: {
   row: TodayRow
   waiting: boolean
@@ -329,7 +391,13 @@ export function useTodayRowProps({
    *  the chip cannot say (a check's round, a reminder handed over) it
    *  still does. */
   chipSaysState?: boolean
-}): PanelItemProps {
+  /** The rung its chip shows, when a rung's: a reason that only says it
+   *  again — in a box, the loudest thing on the row — is not said. */
+  chipRung?: Ladder | null
+  /** Its own buttons merge or deliver the task (`given`): no button to its
+   *  details to do it there — they open from the row as it is. */
+  landsHere?: boolean
+}): PanelItemProps & { parts: TodayParts } {
   const t = useTranslations("PersonalAgent.today")
   const ta = useTranslations("PersonalAgent.feed")
   const words = useRowWords()
@@ -380,11 +448,15 @@ export function useTodayRowProps({
   // What a board task waits on the owner for, in a sentence (B2); a
   // failure says it in its own words.
   const reason =
-    row.reason != null && row.reason !== "failed"
+    row.reason != null &&
+    row.reason !== "failed" &&
+    !REASON_SAID.has(row.reason) &&
+    (chipRung == null || REASON_RUNG[row.reason] !== chipRung)
       ? t(`reason.${row.reason}` as "reason.looking", { name: who })
       : null
   // Where to do it: the task's details, which merge and deliver it.
-  const go = waiting && onOpen ? GO_OF[row.reason ?? ""] : undefined
+  const goes = waiting && onOpen ? GO_OF[row.reason ?? ""] : undefined
+  const go = landsHere ? undefined : goes
   // Its own — a matter's, settled here; a draft's — after it.
   const own = readOnly ? null : given !== undefined ? (
     given
@@ -396,12 +468,17 @@ export function useTodayRowProps({
       <>
         {go ? (
           <Button
-            size="sm"
+            size="xs"
             variant="outline"
             onClick={onOpen ?? undefined}
             data-pa-today-act={`go-${row.reason}`}
           >
-            {t(`go.${go}` as "go.review")}
+            {go === "merge" ? (
+              <GitMerge aria-hidden />
+            ) : (
+              <SquareKanban aria-hidden />
+            )}
+            {t(`go.${go}` as "go.merge")}
           </Button>
         ) : null}
         {own}
@@ -418,9 +495,10 @@ export function useTodayRowProps({
     row.state !== "draft" ? (
       <UndoAction row={row} />
     ) : null
-  // What waits on the owner says it in a box, what failed red; elsewhere —
-  // and in a morning brief — a quiet note. The words are the assistant's
-  // summing up, not an error's own text: not in the code face.
+  // What failed while it waits on the owner says so in a red box; anything
+  // else — why it waits ("waiting for your review"), and in a morning
+  // brief — a quiet note, no surface of its own. The words are the
+  // assistant's summing up, not an error's own text: not in the code face.
   const failed = row.kind === "failed" || row.state === "failed"
   // Just failed, its assistant on it (B6): that, not the error.
   const said =
@@ -428,12 +506,14 @@ export function useTodayRowProps({
       ? (row.text ?? reason)
       : (reason ?? row.text)
   const callout =
-    waiting && said
-      ? {
-          tone: failed ? ("error" as const) : ("wait" as const),
-          text: said,
-        }
-      : null
+    waiting && said && failed ? { tone: "error" as const, text: said } : null
+  const apart: TodayParts = {
+    what: chipSaysState && !handed && !checking ? null : what,
+    failed: row.kind === "failed",
+    queued: row.queued ? ta("queued") : null,
+    who,
+    project: row.bot_id != null ? (row.project?.name ?? null) : null,
+  }
   return {
     media: <RowLead row={row} />,
     title,
@@ -445,9 +525,10 @@ export function useTodayRowProps({
     openLabel: t("open"),
     actions,
     action,
+    parts: apart,
     "data-pa-today-row": row.kind,
     "data-key": row.key,
-  } as PanelItemProps
+  } as PanelItemProps & { parts: TodayParts }
 }
 
 /** A row of a morning brief: as "today" draws it, nothing settled on it. */
@@ -460,17 +541,15 @@ function TodayRowCard({
   now: number
   onOpen: (() => void) | null
 }) {
-  return (
-    <PanelItem
-      {...useTodayRowProps({
-        row,
-        waiting: false,
-        now,
-        onOpen,
-        readOnly: true,
-      })}
-    />
-  )
+  const { parts, ...props } = useTodayRowProps({
+    row,
+    waiting: false,
+    now,
+    onOpen,
+    readOnly: true,
+  })
+  void parts
+  return <PanelItem {...props} />
 }
 
 /** The rows of a morning brief codeg wrote itself (6.4): each opens what it
@@ -538,7 +617,12 @@ function BriefRowList({
       className="rounded-none border-0 bg-transparent [&>[role=listitem]]:border-t! [&>[role=listitem]]:border-t-border/60! [&>[role=listitem]]:border-b-0! [&>[role=listitem]]:px-0! [&>[role=listitem]]:py-3! [&>[role=listitem]:last-child]:border-b!"
     >
       {rows.map((row) => (
-        <TodayRowCard key={row.key} row={row} now={now} onOpen={opener(row)} />
+        <TodayRowCard
+          key={row.key}
+          row={row}
+          now={now}
+          onOpen={opener(row)?.run ?? null}
+        />
       ))}
     </PanelList>
   )

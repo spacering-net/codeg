@@ -6,6 +6,10 @@
  * stopped), the messages it has not answered (they go back to their
  * senders) and its working directory (kept unless ticked) — its whole
  * path shown, wrapped.
+ *
+ * The primary goes only once no work assistant is left: while any is, the
+ * dialog names them and says to delete them first, and cannot confirm.
+ * Its running work has nobody to go to: it is stopped.
  */
 
 import { useEffect, useState } from "react"
@@ -35,7 +39,7 @@ export function BotDeleteDialog({
   onOpenChange,
   onDeleted,
 }: {
-  /** The work assistant to delete; `null` closes it. */
+  /** The assistant to delete (the primary too); `null` closes it. */
   botId: number | null
   onOpenChange: (open: boolean) => void
   /** It is gone (a card that asked about it settles). */
@@ -70,13 +74,18 @@ export function BotDeleteDialog({
     }
   }, [botId])
 
+  const primary = impact?.primary === true
+  const workers = impact?.workers ?? []
+  /** The primary with work assistants still there: nothing to confirm. */
+  const blocked = primary && workers.length > 0
+
   const confirm = async () => {
-    if (botId == null || busy) return
+    if (botId == null || busy || blocked) return
     setBusy(true)
     setError(null)
     try {
       await personalAgentBotDelete(botId, {
-        hand_over: handOver,
+        hand_over: !primary && handOver,
         delete_workdir: dropWorkdir,
       })
       if (viewBot === botId) setViewBot(null)
@@ -96,38 +105,67 @@ export function BotDeleteDialog({
           <AlertDialogTitle>
             {t("title", { name: impact?.name ?? "" })}
           </AlertDialogTitle>
-          <AlertDialogDescription>{t("description")}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {primary ? t("primaryDescription") : t("description")}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        {impact ? (
+        {impact && blocked ? (
+          <div
+            role="alert"
+            className="flex min-w-0 flex-col gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+            data-pa-delete-workers
+          >
+            <p className="font-medium">
+              {t("workersFirst", { count: workers.length })}
+            </p>
+            <ul className="list-disc ps-5 text-xs text-muted-foreground">
+              {workers.slice(0, 8).map((w) => (
+                <li key={w.bot_id} className="truncate">
+                  {w.name}
+                </li>
+              ))}
+            </ul>
+            {workers.length > 8 ? (
+              <p className="text-xs text-muted-foreground">
+                {t("workersMore", { count: workers.length - 8 })}
+              </p>
+            ) : null}
+          </div>
+        ) : impact ? (
           // `min-w-0`: the dialog is a grid, whose items would otherwise
           // grow to their longest unbreakable line (a running task's title).
           <div className="flex min-w-0 flex-col gap-3 text-sm">
             {impact.running.length > 0 ? (
               <div data-pa-delete-running>
                 <p className="mb-1.5 font-medium">
-                  {t("running", { count: impact.running.length })}
+                  {primary
+                    ? t("primaryRunning", { count: impact.running.length })
+                    : t("running", { count: impact.running.length })}
                 </p>
                 <ul className="mb-2 list-disc ps-5 text-xs text-muted-foreground">
                   {impact.running.slice(0, 5).map((d) => (
                     <li key={d.dispatch_id} className="truncate">
-                      #{d.dispatch_id} {d.title}
+                      {d.work_task_id != null ? `#${d.work_task_id} ` : ""}
+                      {d.title}
                     </li>
                   ))}
                 </ul>
-                <RadioGroup
-                  value={handOver ? "hand" : "stop"}
-                  onValueChange={(v) => setHandOver(v === "hand")}
-                  className="gap-1.5"
-                >
-                  <Label className="flex items-center gap-2 font-normal">
-                    <RadioGroupItem value="hand" />
-                    {t("handOver")}
-                  </Label>
-                  <Label className="flex items-center gap-2 font-normal">
-                    <RadioGroupItem value="stop" />
-                    {t("stop")}
-                  </Label>
-                </RadioGroup>
+                {primary ? null : (
+                  <RadioGroup
+                    value={handOver ? "hand" : "stop"}
+                    onValueChange={(v) => setHandOver(v === "hand")}
+                    className="gap-1.5"
+                  >
+                    <Label className="flex items-center gap-2 font-normal">
+                      <RadioGroupItem value="hand" />
+                      {t("handOver")}
+                    </Label>
+                    <Label className="flex items-center gap-2 font-normal">
+                      <RadioGroupItem value="stop" />
+                      {t("stop")}
+                    </Label>
+                  </RadioGroup>
+                )}
               </div>
             ) : null}
             {impact.unanswered_messages > 0 ? (
@@ -181,6 +219,10 @@ export function BotDeleteDialog({
                   <span className="block text-xs text-muted-foreground">
                     {t("workdirCustom")}
                   </span>
+                ) : primary ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {t("primaryWorkdirKept")}
+                  </span>
                 ) : null}
               </span>
             </Label>
@@ -200,7 +242,7 @@ export function BotDeleteDialog({
           <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
           <Button
             variant="destructive"
-            disabled={!impact || busy}
+            disabled={!impact || blocked || busy}
             onClick={() => void confirm()}
             data-pa-delete-confirm
           >

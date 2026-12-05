@@ -37,6 +37,10 @@ use crate::models::personal_agent_roster::{Activity, BotLive, NeedsYou, StepLine
 
 /// How many rows a list in a tool's text shows; the data has them all.
 const SHOWN: usize = 12;
+/// What a dispatch of codeg's own read-only check (`is_check`: an acceptance
+/// check or a fact check) is called where it is listed: it carries the title
+/// of the work it checks, and must not read as that work handed out again.
+const CHECK_NOTE: &str = "codeg's read-only check, not new work";
 /// The longest a step's object is named in a line.
 const STEP_TARGET_MAX: usize = 80;
 /// A failed dispatch older than this no longer waits on anyone.
@@ -143,7 +147,7 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
         "commit" => with("committing"),
         "dispatch" => with("handing work to"),
         "followup" => match step.dispatch_id {
-            Some(id) => format!("following up #{id}"),
+            Some(id) => format!("following up d{id}"),
             None => "following up handed-out work".into(),
         },
         "message" => with("writing to"),
@@ -165,7 +169,8 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
 fn activity_phrase(a: &Activity) -> String {
     let step = step_phrase(&a.step);
     match &a.work {
-        Some(w) => format!("#{} {}: {step}", w.dispatch_id, w.title),
+        Some(w) if w.is_check => format!("d{} {} ({CHECK_NOTE}): {step}", w.dispatch_id, w.title),
+        Some(w) => format!("d{} {}: {step}", w.dispatch_id, w.title),
         None => step,
     }
 }
@@ -343,14 +348,23 @@ impl Provenance {
         }
     }
 
-    /// "handed out by Ada as #234".
+    /// "handed out by Ada as d234".
     fn by(&self, dispatch_id: Option<i32>) -> Option<String> {
         let d = self.by_id.get(&dispatch_id?)?;
         let who = d
             .bot_id
             .and_then(|b| self.names.get(&b).cloned())
             .unwrap_or_else(|| "an assistant".into());
-        Some(format!("handed out by {who} as #{}", d.id))
+        if d.is_check {
+            return Some(format!("{CHECK_NOTE}, run for {who} as d{}", d.id));
+        }
+        Some(format!("handed out by {who} as d{}", d.id))
+    }
+
+    fn is_check(&self, dispatch_id: Option<i32>) -> bool {
+        dispatch_id
+            .and_then(|id| self.by_id.get(&id))
+            .is_some_and(|d| d.is_check)
     }
 
     fn of_conversation(&self, conversation_id: Option<i32>) -> Option<String> {
@@ -515,6 +529,7 @@ fn session_json(
         "turn_started_at": g.turn_started_at,
         "last_activity_at": g.last_activity_at,
         "dispatch_id": prov.by_conversation.get(&c.id),
+        "is_check": prov.is_check(prov.by_conversation.get(&c.id).copied()),
         "updated_at": c.updated_at,
     })
 }
@@ -655,8 +670,13 @@ impl PersonalAgentEngine {
                     .work_on_hand
                     .iter()
                     .map(|w| {
+                        let check = if w.is_check {
+                            format!(" — {CHECK_NOTE}")
+                        } else {
+                            String::new()
+                        };
                         format!(
-                            "#{} {} ({})",
+                            "d{} {}{check} ({})",
                             w.dispatch_id,
                             quoted(&w.title),
                             w.ladder.phrase()
@@ -711,7 +731,7 @@ impl PersonalAgentEngine {
                 })).collect::<Vec<_>>(),
                 "work_on_hand": live.work_on_hand.iter().map(|w| json!({
                     "dispatch_id": w.dispatch_id, "title": w.title, "mode": w.mode,
-                    "state": w.state, "ladder": w.ladder,
+                    "state": w.state, "ladder": w.ladder, "is_check": w.is_check,
                 })).collect::<Vec<_>>(),
                 "awaiting": live.awaiting.iter().map(|a| json!({
                     "message_id": a.message_id, "to": a.to_name,
@@ -788,16 +808,30 @@ impl PersonalAgentEngine {
                 row.id,
                 &[DispatchState::Failed, DispatchState::Interrupted],
                 None,
-                20,
+                super::today::FAILED_READ,
             )
             .await
             .or_failed();
-            for d in failed.iter().filter(|d| {
-                d.mode != DispatchMode::Task
-                    && d.updated_at > now - Duration::days(FAILED_FRESH_DAYS)
-            }) {
+            // Given up by the owner: theirs no longer (6.4).
+            let pairs: Vec<(i32, DateTime<Utc>)> =
+                failed.iter().map(|d| (d.id, super::today::failed_at(d, None))).collect();
+            let gave_up = super::today::given_up(db, &pairs).await;
+            for d in failed
+                .iter()
+                .filter(|d| {
+                    d.mode != DispatchMode::Task
+                        && d.updated_at > now - Duration::days(FAILED_FRESH_DAYS)
+                        && !gave_up.contains(&d.id)
+                })
+                .take(super::today::FAILED_LISTED)
+            {
+                let check = if d.is_check {
+                    format!(" ({CHECK_NOTE})")
+                } else {
+                    String::new()
+                };
                 needs_text.push(format!(
-                    "{}: dispatch #{} {} failed {} ago",
+                    "{}: dispatch d{} {}{check} failed {} ago",
                     display_name(row),
                     d.id,
                     quoted(&d.title),
@@ -806,6 +840,7 @@ impl PersonalAgentEngine {
                 needs_data.push(json!({
                     "source": "dispatch", "assistant_id": row.id, "dispatch_id": d.id,
                     "kind": "failed", "text": d.title, "since": d.updated_at,
+                    "is_check": d.is_check,
                 }));
             }
         }
@@ -815,8 +850,16 @@ impl PersonalAgentEngine {
         // A task its assistant is accepting is its assistant's, or the
         // owner's through the acceptance card listed above (7.5).
         let accepting = super::acceptance::being_accepted(db, &tasks).await;
+        // A dispatched task that failed, given up by the owner (6.4).
+        let tasks_given_up =
+            super::today::given_up(db, &super::today::failed_tasks(&tasks)).await;
         for t in tasks.iter().filter(|t| task_needs_owner(t)) {
             if accepting.contains_key(&t.id) {
+                continue;
+            }
+            if t.status == WorkTaskStatus::Failed
+                && t.personal_agent_dispatch_id.is_some_and(|d| tasks_given_up.contains(&d))
+            {
                 continue;
             }
             // A dispatched task asking for input is its assistant's ask above.
@@ -1111,6 +1154,7 @@ impl PersonalAgentEngine {
                     "kind": c.kind, "project": folders.project_name(c.folder_id),
                     "link": format!("codeg://session/{}", c.id), "open": by_conv.contains_key(&c.id),
                     "updated_at": c.updated_at, "dispatch_id": prov.by_conversation.get(&c.id),
+                    "is_check": prov.is_check(prov.by_conversation.get(&c.id).copied()),
                 }));
             }
             let text = lines(
@@ -1263,13 +1307,13 @@ impl PersonalAgentEngine {
     /// whole, and the checks' summaries and links.
     pub(super) async fn pr_status_call(&self, args: &Value) -> ToolOutcome {
         let db = &self.db;
-        let task = if let Some(id) = int_arg(args, "dispatch_id") {
-            let Ok(d) = i32::try_from(id) else {
+        let task = if let Some(v) = args.get("dispatch_id").filter(|v| !v.is_null()) {
+            let Some(id) = super::marked_id(v, 'd') else {
                 return ToolOutcome::refused("no such dispatch");
             };
-            let d = match svc::get_dispatch(&db.conn, d).await.or_failed() {
+            let d = match svc::get_dispatch(&db.conn, id).await.or_failed() {
                 Some(d) => d,
-                None => return ToolOutcome::refused(format!("no dispatch #{id}")),
+                None => return ToolOutcome::refused(format!("no dispatch d{id}")),
             };
             match d.work_task_id {
                 Some(t) => crate::db::service::work_task_service::get_model(&db.conn, t)
@@ -1277,7 +1321,7 @@ impl PersonalAgentEngine {
                     .ok(),
                 None => {
                     return ToolOutcome::refused(format!(
-                        "dispatch #{id} is not a board task: it has no PR"
+                        "dispatch d{id} is not a board task: it has no PR"
                     ))
                 }
             }
@@ -1334,7 +1378,7 @@ impl PersonalAgentEngine {
                 },
                 Err(e) => return ToolOutcome::refused(e),
             }
-        } else if int_arg(args, "dispatch_id").is_some() || int_arg(args, "task_id").is_some() {
+        } else if args.get("dispatch_id").is_some_and(|v| !v.is_null()) || int_arg(args, "task_id").is_some() {
             return ToolOutcome::refused("no such board task");
         } else {
             return ToolOutcome::refused(
@@ -1736,6 +1780,8 @@ mod tests {
             exit_code: None,
             hits: None,
             dispatch_id: None,
+            work_task_id: None,
+            work_title: None,
         }
     }
 

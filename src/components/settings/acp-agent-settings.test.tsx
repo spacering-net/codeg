@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   applyClaudeProviderToConfigText,
+  bindingModelOf,
   buildCodexSandboxConfig,
   codexSandboxBaselineOf,
   codexSandboxSaveConfig,
@@ -163,16 +164,115 @@ function codexSandboxDraft(
 // round-tripped through another mode, and the rebind copies that provider's
 // model names over the one the user was on. The rendered round trip is pinned
 // in acp-agent-settings.provider-rebind.test.tsx.
+describe("bindingModelOf — the agent's own model value for its provider", () => {
+  const draft = {
+    model: "",
+    claudeMainModel: "",
+    claudeReasoningModel: "",
+    claudeDefaultHaikuModel: "",
+    claudeDefaultSonnetModel: "",
+    claudeDefaultOpusModel: "",
+    claudeDefaultFableModel: "",
+    claudeCustomModelOption: "",
+    claudeCustomModelOptionName: "",
+    claudeCustomModelOptionDescription: "",
+    providerPickerModels: [] as string[],
+    codexModelList: { customs: [] } as Parameters<
+      typeof bindingModelOf
+    >[1]["codexModelList"],
+    envText: "",
+    antigravityBindingModel: null as string | null,
+  }
+
+  it("carries a Claude binding's slots and picker rows", () => {
+    expect(
+      JSON.parse(
+        bindingModelOf("claude_code", {
+          ...draft,
+          claudeMainModel: " glm-5.2 ",
+          providerPickerModels: ["kimi-k3"],
+        }) ?? "{}"
+      )
+    ).toEqual({ main: "glm-5.2", pickerModels: ["kimi-k3"] })
+  })
+
+  // Codex's own catalog with a built-in picked as the default serializes to
+  // nothing; the binding still has to carry the default, or the save clears
+  // codex's root `model`.
+  it("keeps a Codex default that names a built-in model", () => {
+    expect(
+      bindingModelOf("codex", {
+        ...draft,
+        codexModelList: { customs: [], default: "gpt-5.5" },
+      })
+    ).toBe(JSON.stringify({ customs: [], default: "gpt-5.5" }))
+    expect(bindingModelOf("codex", draft)).toBeNull()
+  })
+
+  // The raw env editor changes a single model without the structured field
+  // knowing; what the save sends is what the binding must say.
+  it("takes a single model from the env the save sends", () => {
+    expect(
+      bindingModelOf("deepseek", {
+        ...draft,
+        model: "stale",
+        envText: "DEEPSEEK_ACP_MODEL=deepseek-v4",
+      })
+    ).toBe("deepseek-v4")
+    expect(bindingModelOf("deepseek", { ...draft, model: "stale" })).toBeNull()
+    // Antigravity's: the stored levels, with the raw editor's default model —
+    // a deleted AGY_ACP_DEFAULT_MODEL line is cleared, not restored from the
+    // draft's stale model.
+    const levels =
+      '{"default":"old","models":[{"id":"m","levels":["high"],"defaultLevel":"high"}]}'
+    expect(
+      bindingModelOf("antigravity", {
+        ...draft,
+        model: "stale",
+        envText: "AGY_ACP_DEFAULT_MODEL=gemini-3.8-flash",
+        antigravityBindingModel: levels,
+      })
+    ).toBe(
+      '{"default":"gemini-3.8-flash","models":[{"id":"m","levels":["high"],"defaultLevel":"high"}]}'
+    )
+    expect(
+      bindingModelOf("antigravity", {
+        ...draft,
+        model: "stale",
+        antigravityBindingModel: levels,
+      })
+    ).toBe('{"models":[{"id":"m","levels":["high"],"defaultLevel":"high"}]}')
+    expect(
+      bindingModelOf("antigravity", { ...draft, model: "stale" })
+    ).toBeNull()
+    expect(bindingModelOf("gemini", { ...draft, model: "gemini-3-pro" })).toBe(
+      "gemini-3-pro"
+    )
+    expect(
+      bindingModelOf("gemini", {
+        ...draft,
+        model: "gemini-3-pro",
+        envText: "GEMINI_MODEL=gemini-3-flash",
+      })
+    ).toBe("gemini-3-flash")
+    // A generic alias is not the binding's model.
+    expect(
+      bindingModelOf("gemini", { ...draft, envText: "MODEL=legacy-model" })
+    ).toBeNull()
+  })
+})
+
 describe("providerToRebindTo", () => {
   function provider(id: number): ModelProviderInfo {
     return {
       id,
       name: `provider-${id}`,
-      api_url: "",
       api_key: "",
       api_key_masked: "",
-      agent_type: "claude_code",
-      model: null,
+      endpoints: [],
+      models: [],
+      preset_id: null,
+      bound_agents: [],
       created_at: "",
       updated_at: "",
     }
@@ -921,6 +1021,46 @@ describe("buildVersionCheck", () => {
     expect(check?.fixes.some((fix) => fix.kind === "upgrade_npx")).toBe(true)
   })
 
+  // Antigravity's CLI ships as one self-contained executable per release
+  // target, so codeg installs it the way it installs OpenCode: the same
+  // Version Status card, with Install / Upgrade / Uninstall, Custom install and
+  // the unreviewed-latest offer. No Antigravity-specific copy is involved, and
+  // none should become necessary — this test is the guard that the managed
+  // install reaches the settings page at all.
+  const antigravity = (installed: string | null) =>
+    makeAgent({
+      agent_type: "antigravity" as AgentType,
+      registry_id: "antigravity-acp",
+      name: "Google Antigravity",
+      distribution_type: "binary",
+      registry_version: "1.5.20",
+      supports_custom_version: true,
+      installed_version: installed,
+    })
+
+  it("offers Antigravity the managed install flow", () => {
+    const missing = buildVersionCheck(antigravity(null))
+    expect(missing?.status).toBe("fail")
+    expect(missing?.message).toContain("Click Install")
+    expect(missing?.fixes.map((fix) => fix.kind)).toEqual(["download_binary"])
+    // Custom install rides along, because the pinned URL carries the version.
+    expect(missing?.footerFixes?.map((fix) => fix.kind)).toEqual([
+      "custom_install",
+    ])
+
+    const current = buildVersionCheck(antigravity("1.5.20"))
+    expect(current?.status).toBe("pass")
+    expect(current?.message).toContain("Already latest")
+    expect(current?.fixes.map((fix) => fix.kind)).toEqual(["uninstall_binary"])
+
+    const behind = buildVersionCheck(antigravity("1.5.19"))
+    expect(behind?.status).toBe("warn")
+    expect(behind?.message).toContain("Upgrade available")
+    expect(behind?.fixes.some((fix) => fix.kind === "upgrade_binary")).toBe(
+      true
+    )
+  })
+
   // codeg refuses OpenCode 1.x at launch, so an installed 1.x is a failure
   // that names the upgrade, not an optional "upgrade available".
   it("fails an installed OpenCode 1.x and offers the upgrade", () => {
@@ -934,7 +1074,7 @@ describe("buildVersionCheck", () => {
       })
     )
     expect(check?.status).toBe("fail")
-    expect(check?.message).toContain("OpenCode 1.x is no longer supported")
+    expect(check?.message).toContain("OpenCode 1.x is unsupported")
     expect(check?.fixes.map((fix) => fix.kind)).toEqual([
       "upgrade_binary",
       "uninstall_binary",
@@ -1311,7 +1451,7 @@ describe("unreviewed latest release in Version Status", () => {
       release
     )
     expect(unreadable?.status).toBe("warn")
-    expect(unreadable?.message).toContain("Local version is not comparable")
+    expect(unreadable?.message).toContain("Local version not comparable")
     expect(unreadable?.footerFixes?.[0].kind).toBe("upgrade_latest")
 
     // Not installed: offered beside Custom install, Install stays primary.

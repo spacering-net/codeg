@@ -21,34 +21,58 @@ async fn codex_db() -> AppDatabase {
     db
 }
 
+/// A provider serving the Responses endpoint at `url`. `model` is what the
+/// Codex binding will hold for it: kept on the row's legacy `model` column
+/// until [`bind`] copies it onto the binding, where codex reads it.
 async fn add_provider(db: &AppDatabase, url: &str, key: &str, model: Option<&str>) -> i32 {
-    model_provider_service::create(
+    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+    let row = model_provider_service::create(
         &db.conn,
-        "relay".into(),
-        url.into(),
-        key.into(),
-        "codex".into(),
-        model.map(str::to_string),
+        model_provider_service::ProviderFields {
+            name: "relay".into(),
+            api_key: key.into(),
+            endpoints: vec![crate::models::model_provider::ProviderEndpoint {
+                protocol: crate::models::model_provider::ProviderProtocol::OpenaiResponses,
+                base_url: url.into(),
+            }],
+            ..Default::default()
+        },
     )
     .await
-    .unwrap()
-    .id
+    .unwrap();
+    let id = row.id;
+    let mut active = row.into_active_model();
+    active.model = Set(model.map(str::to_string));
+    active.update(&db.conn).await.unwrap();
+    id
 }
 
 async fn bind(db: &AppDatabase, provider: Option<i32>) {
+    let model = match provider {
+        Some(id) => model_provider_service::get_by_id(&db.conn, id)
+            .await
+            .unwrap()
+            .and_then(|row| row.model),
+        None => None,
+    };
     agent_setting_service::update(
         &db.conn,
         AgentType::Codex,
         agent_setting_service::AgentSettingsUpdate {
             enabled: true,
             env_json: None,
-            model_provider_id: provider,
+            binding: agent_setting_service::ProviderBindingColumns {
+                provider_id: provider,
+                protocol: provider.map(|_| "openai_responses".to_string()),
+                model,
+            },
         },
     )
     .await
     .unwrap();
 }
 
+/// The bound model list changes (on the row, and on the binding when bound).
 async fn set_provider_model(db: &AppDatabase, id: i32, model: &str) {
     use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
     let row = model_provider_service::get_by_id(&db.conn, id)
@@ -58,6 +82,15 @@ async fn set_provider_model(db: &AppDatabase, id: i32, model: &str) {
     let mut active = row.into_active_model();
     active.model = Set(Some(model.to_string()));
     active.update(&db.conn).await.unwrap();
+    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+        .await
+        .unwrap()
+        .unwrap();
+    if setting.model_provider_id == Some(id) {
+        let mut active = setting.into_active_model();
+        active.model_provider_model = Set(Some(model.to_string()));
+        active.update(&db.conn).await.unwrap();
+    }
 }
 
 fn panel_save(intent: &str, toml: &str, baseline: &str) -> CodexUserChange {

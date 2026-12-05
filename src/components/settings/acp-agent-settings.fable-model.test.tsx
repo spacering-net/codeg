@@ -77,19 +77,21 @@ function claudeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
   }
 }
 
-function provider(
-  id: number,
-  letter: string,
-  model: Record<string, string>
-): ModelProviderInfo {
+function provider(id: number, letter: string): ModelProviderInfo {
   return {
     id,
     name: `Provider ${letter}`,
-    api_url: `https://gateway-${letter.toLowerCase()}.test`,
     api_key: `key-${letter.toLowerCase()}`,
     api_key_masked: "",
-    agent_type: "claude_code",
-    model: JSON.stringify(model),
+    endpoints: [
+      {
+        protocol: "anthropic_messages",
+        baseUrl: `https://gateway-${letter.toLowerCase()}.test`,
+      },
+    ],
+    models: [],
+    preset_id: null,
+    bound_agents: [],
     created_at: "",
     updated_at: "",
   }
@@ -188,10 +190,10 @@ describe("AcpAgentSettings — the Claude Code Fable model pin", () => {
     )
   })
 
-  it("follows the bound provider: set by one that pins Fable, cleared by one that does not", async () => {
+  it("is the binding's own while a provider is bound: edited here, saved with the binding, kept across providers", async () => {
     vi.mocked(listModelProviders).mockResolvedValue([
-      provider(1, "A", { main: "model-a", fable: "gw/fable-a" }),
-      provider(2, "B", { main: "model-b" }),
+      provider(1, "A"),
+      provider(2, "B"),
     ])
     const user = userEvent.setup()
     await openPanel(claudeAgent())
@@ -199,19 +201,31 @@ describe("AcpAgentSettings — the Claude Code Fable model pin", () => {
     // A first-time pick takes the head of the list: Provider A.
     await choose(user, "Auth Mode", "Model Provider")
     const fable = () => controlUnder("Default Fable Model", "textbox")
-    await waitFor(() => expect(fable()).toHaveValue("gw/fable-a"))
-    expect(fable()).toHaveAttribute("readonly")
+    await waitFor(() =>
+      expect(nativeConfigEnv().ANTHROPIC_BASE_URL).toBe(
+        "https://gateway-a.test"
+      )
+    )
+    expect(fable()).not.toHaveAttribute("readonly")
+    await user.type(fable(), "gw/fable-a")
     expect(nativeConfigEnv()[FABLE_KEY]).toBe("gw/fable-a")
     const boundToA = await saveConfig(user)
-    expect(boundToA.modelProviderId).toBe(1)
+    expect(boundToA.binding?.modelProviderId).toBe(1)
+    expect(JSON.parse(boundToA.binding?.modelProviderModel ?? "{}").fable).toBe(
+      "gw/fable-a"
+    )
     expect(boundToA.env[FABLE_KEY]).toBe("gw/fable-a")
 
+    // Another provider brings its endpoint, not its own models.
     await choose(user, "Select Model Provider", "Provider B")
-    await waitFor(() => expect(fable()).toHaveValue(""))
-    expect(nativeConfigEnv()).not.toHaveProperty(FABLE_KEY)
+    await waitFor(() =>
+      expect(nativeConfigEnv().ANTHROPIC_BASE_URL).toBe(
+        "https://gateway-b.test"
+      )
+    )
+    expect(fable()).toHaveValue("gw/fable-a")
     const boundToB = await saveConfig(user)
-    expect(boundToB.modelProviderId).toBe(2)
-    expect(boundToB.env).not.toHaveProperty(FABLE_KEY)
-    expect(boundToB.env.ANTHROPIC_MODEL).toBe("model-b")
+    expect(boundToB.binding?.modelProviderId).toBe(2)
+    expect(boundToB.env[FABLE_KEY]).toBe("gw/fable-a")
   })
 })

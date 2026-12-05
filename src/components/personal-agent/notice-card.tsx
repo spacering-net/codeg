@@ -41,7 +41,7 @@
  * which can be run again.
  */
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   ArrowLeftRight,
@@ -91,7 +91,8 @@ import { CheckCard } from "./check-card"
 import { PlanCard } from "./plan-card"
 import { PrCard } from "./pr-card"
 import { RoutineCard } from "./routine-card"
-import { RuleCard } from "./rule-card"
+import { RuleCard, RuleGroupCard } from "./rule-card"
+import { CardActions } from "./ignored-actions"
 import { MutedNote, MuteKindButton } from "./mute-kind"
 import {
   ChangeValue,
@@ -122,7 +123,6 @@ import {
   CardMessage,
   num,
   SHEET_TITLE,
-  SheetActions,
   SheetField,
   SheetFields,
   SheetLabel,
@@ -305,7 +305,14 @@ export function NoticeCard({ item }: { item: NoticeItem }) {
   if (kind === "forge") return <ForgeCard item={item} />
   if (kind === "pr") return <PrCard item={item} />
   if (kind === "routine") return <RoutineCard item={item} />
-  if (kind === "rule") return <RuleCard item={item} />
+  if (kind === "rule") {
+    // A run of its rule's cards raised together is one card.
+    return (item.rules?.length ?? 0) > 1 ? (
+      <RuleGroupCard item={item} />
+    ) : (
+      <RuleCard item={item} />
+    )
+  }
   if (kind === "brief") return <BriefCard item={item} />
   if (kind === "memory" || kind === "tidy") return <MemoryCard item={item} />
   if (kind === "skill") return <SkillCard item={item} />
@@ -377,7 +384,17 @@ function ActionCard({
       : null
   const openable = target != null && canOpenWork(target)
   const intent = str(display, "intent")
-  const text = str(display, "prompt") ?? str(display, "message")
+  // A dispatch it would make: what it hands over — the owner's words (or,
+  // with none, what codeg has the work do), then the assistant's notes.
+  const handed = obj(display?.handoff)
+  const handedText =
+    [
+      str(handed, "owner_excerpt") ?? str(handed, "task_excerpt"),
+      str(handed, "notes"),
+    ]
+      .filter((x): x is string => !!x)
+      .join("\n\n") || null
+  const text = str(display, "prompt") ?? str(display, "message") ?? handedText
   // Held for the owner's confirmation by their settings, not suggested.
   const confirm = !uncertain && str(data, "why") === "confirm"
   // Work a restart interrupted, to retry (7.3).
@@ -549,7 +566,7 @@ function ActionCard({
           </SheetPart>
         ) : null}
         {answerable ? (
-          <SheetActions>
+          <CardActions rowId={row.id} waiting={answerable}>
             <Button
               size="sm"
               disabled={readOnly || busy != null}
@@ -599,7 +616,7 @@ function ActionCard({
                 disabled={busy != null}
               />
             ) : null}
-          </SheetActions>
+          </CardActions>
         ) : null}
         <NoticeFoot
           data={data}
@@ -671,6 +688,7 @@ function LoopCard({ item }: { item: NoticeItem }) {
   const [a, b] = faces(data?.bots)
   const { busy, failed, answer } = useAnswer(Number(row.ref_id))
   const [sheet, setSheet] = useState<TimelineRow | null>(null)
+  const lookRef = useRef<HTMLButtonElement | null>(null)
   const botName = useBotName()
   const names = { a: botName(a ?? null), b: botName(b ?? null) }
   const text =
@@ -730,7 +748,7 @@ function LoopCard({ item }: { item: NoticeItem }) {
         ) : null}
       </SheetPart>
       {(thread != null && a && b) || state === "open" ? (
-        <SheetActions>
+        <CardActions rowId={row.id} waiting={state === "open"}>
           {state === "open" ? (
             <Button
               size="sm"
@@ -745,6 +763,7 @@ function LoopCard({ item }: { item: NoticeItem }) {
           ) : null}
           {thread != null && a && b ? (
             <Button
+              ref={lookRef}
               size="sm"
               variant="secondary"
               onClick={() =>
@@ -772,9 +791,13 @@ function LoopCard({ item }: { item: NoticeItem }) {
               {t("mine")}
             </Button>
           ) : null}
-        </SheetActions>
+        </CardActions>
       ) : null}
-      <ExchangeSheet row={sheet} onClose={() => setSheet(null)} />
+      <ExchangeSheet
+        row={sheet}
+        onClose={() => setSheet(null)}
+        anchor={lookRef}
+      />
     </CardFrame>
   )
 }
@@ -811,7 +834,11 @@ function StoppedCard({ item }: { item: NoticeItem }) {
           (x): x is Record<string, unknown> =>
             x != null && typeof x === "object"
         )
-        .map((x) => ({ id: num(x, "id") ?? 0, title: str(x, "title") }))
+        .map((x) => ({
+          id: num(x, "id") ?? 0,
+          title: str(x, "title"),
+          task: num(x, "work_task_id"),
+        }))
     : []
   const messages = takenList(data?.messages)
   const handled = takenList(data?.handled)
@@ -840,7 +867,7 @@ function StoppedCard({ item }: { item: NoticeItem }) {
               <li key={w.id} className="flex min-w-0 items-center gap-2.5">
                 <RowIcon icon={ListTodo} className="size-6 rounded-md" />
                 <span className="min-w-0 text-sm leading-5 break-words">
-                  {w.title ?? `#${w.id}`}
+                  {w.task != null ? `#${w.task} ${w.title ?? ""}` : w.title}
                 </span>
               </li>
             ))}
@@ -1177,7 +1204,7 @@ function ChangedCard({ item }: { item: NoticeItem }) {
       ) : null}
       {why !== "line" &&
       (state === "open" || state === "applied" || changes.length > 0) ? (
-        <SheetActions>
+        <CardActions rowId={row.id} waiting={state === "open"}>
           {state === "open" ? (
             <>
               <Button
@@ -1238,7 +1265,7 @@ function ChangedCard({ item }: { item: NoticeItem }) {
               {t("seeSettings")}
             </Button>
           ) : null}
-        </SheetActions>
+        </CardActions>
       ) : null}
     </CardFrame>
   )
@@ -1428,7 +1455,7 @@ function BotsChangedCard({ item }: { item: NoticeItem }) {
         </SheetPart>
       ) : null}
       {state === "open" || (state === "applied" && live.length > 0) ? (
-        <SheetActions>
+        <CardActions rowId={row.id} waiting={state === "open"}>
           {state === "open" ? (
             <>
               <Button
@@ -1471,7 +1498,7 @@ function BotsChangedCard({ item }: { item: NoticeItem }) {
               {bots.length > 1 ? t("undoAll") : t("undo")}
             </Button>
           ) : null}
-        </SheetActions>
+        </CardActions>
       ) : null}
     </CardFrame>
   )

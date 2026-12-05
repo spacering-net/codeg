@@ -371,6 +371,24 @@ pub fn async_task_state_is_terminal(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "stopped")
 }
 
+/// The turn that produced a completion. Omitted on the wire for an
+/// ordinary prompt (also the default when reading older events).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnCompletionOrigin {
+    #[default]
+    Prompt,
+    AgentInitiated,
+    /// Codeg closed an agent-initiated turn to make room for an admitted prompt.
+    AgentInitiatedSuperseded,
+}
+
+impl TurnCompletionOrigin {
+    fn is_prompt(&self) -> bool {
+        *self == Self::Prompt
+    }
+}
+
 /// Events pushed from Rust backend to frontend via Tauri event system.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -490,6 +508,8 @@ pub enum AcpEvent {
     ToolApproval { approval: ToolApprovalInfo },
     /// Turn completed
     TurnComplete {
+        #[serde(default, skip_serializing_if = "TurnCompletionOrigin::is_prompt")]
+        origin: TurnCompletionOrigin,
         session_id: String,
         stop_reason: String,
         agent_type: String,
@@ -585,6 +605,9 @@ pub enum AcpEvent {
     },
     /// Whether the agent supports session/fork
     ForkSupported { supported: bool },
+    /// Whether the agent offers `_session/rewind` (the "edit and resend" of a
+    /// user message; see `crate::acp::rewind`).
+    RewindSupported { supported: bool },
     /// Current session mode changed
     ModeChanged { mode_id: String },
     /// The composer's pending mode pick for this connection changed (see
@@ -757,7 +780,9 @@ pub enum AcpEvent {
     },
     /// Claude Code's Remote Control turned on (`Some`) or off (`None`) for the
     /// session, read from claude-agent-acp's reply to a `/remote-control`
-    /// prompt (0.93.0; see `connection::remote_control_reply`).
+    /// prompt (0.93.0; see `connection::remote_control_reply`), or from its
+    /// notice when Remote Control started with the session (0.113.0; see
+    /// `connection::remote_control_notice`).
     ///
     /// Current state, not an event: `SessionState::apply_event` keeps it for
     /// the snapshot, and while it is on the idle sweeps leave the connection
@@ -2048,6 +2073,10 @@ pub struct AcpAgentInfo {
     /// for `AgentType::ClaudeCode`.
     pub claude_model_picker: Option<Vec<String>>,
     pub model_provider_id: Option<i32>,
+    /// The format the bound provider is talked to in.
+    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
+    /// The agent's own model value for the bound provider, in its format.
+    pub model_provider_model: Option<String>,
     /// Display icon for a custom ACP agent — normally an inlined
     /// `data:image/…;base64,…` URL (see
     /// `crate::acp::custom_registry::CustomAgentDef::icon_url`). Always `None`
@@ -2592,6 +2621,19 @@ pub struct RemoteControlInfo {
     /// Remote Control on without returning one.
     #[serde(default)]
     pub session_url: Option<String>,
+    /// Remote Control started with the session on its own, as Claude Code
+    /// asks for when `remoteControlAtStartup` is on — or when a rollout or the
+    /// policy default turns it on, which the user may never have chosen
+    /// (claude-agent-acp 0.113.0, #1523; see
+    /// `connection::remote_control_notice`). The session was not handed to
+    /// another client on purpose, so unlike one the user's own
+    /// `/remote-control` turned on, it does not keep the connection from the
+    /// idle sweeps or a move (`manager::teardown_blocker`): every Claude
+    /// session, delegations and assistants' background ones too, would
+    /// otherwise stay up for good. A `/remote-control` the user sends then
+    /// clears it. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_startup: bool,
 }
 
 /// Internal reply shape from the connection loop back to `manager.fork_session`

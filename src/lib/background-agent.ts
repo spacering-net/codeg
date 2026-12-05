@@ -156,7 +156,10 @@ export function parseBackgroundTaskMarker(
  * started in background.\nsubagent_id: …\nUse get_command_or_subagent_output
  * …") or OpenCode 2's `subagent(background: true)` one ("The subagent is
  * working in the background (sessionID: …)", packages/core/src/tool/plugin/
- * subagent.ts `backgroundResult`, 2.2.0). Presentation-only: used to show a
+ * subagent.ts `backgroundResult`, 2.2.0) or Google Antigravity's
+ * `invoke_subagent` receipt ("Created the following subagent:", which the live
+ * path gives the launch — agy completes it with no output at all —
+ * `connection.rs::antigravity_launch_ack`). Presentation-only: used to show a
  * "running in background" state instead of dumping the internal ack text while
  * the turn's wire data is still what the card renders (the parser marker — or,
  * for Grok, the live `subagent_finished` settle — replaces it).
@@ -169,6 +172,7 @@ export function isAsyncLaunchAckText(
   return (
     output.includes("Async agent launched successfully") ||
     text.startsWith("Subagent started in background") ||
-    text.startsWith("The subagent is working in the background (sessionID:")
+    text.startsWith("The subagent is working in the background (sessionID:") ||
+    text.startsWith("Created the following subagent:")
   )
 }

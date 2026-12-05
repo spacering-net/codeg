@@ -169,20 +169,21 @@ describe("task drawer pull-request delivery", () => {
     ).toBeInTheDocument()
   })
 
-  it("offers nothing where codeg cannot deliver", async () => {
-    // A remote it cannot read (Bitbucket, Gitee …), and no remote at all.
+  it("still offers it where the remote cannot take one yet", async () => {
+    // A remote it cannot read (Bitbucket, Gitee …), and no remote at all: the
+    // dialog says why and what fixes it — a missing button would say nothing.
     folderForgeRemote.mockResolvedValue(remote({ supported: false }))
     const first = mount(task())
     await waitFor(() => expect(folderForgeRemote).toHaveBeenCalled())
-    expect(button("Open pull request")).toBeNull()
-    expect(button("Merge")).not.toBeNull()
+    expect(button("Open pull request")).not.toBeNull()
+    expect(button("Merge")).toHaveAttribute("data-variant", "default")
     first.view.unmount()
 
     resetForgeProviderCacheForTests()
     folderForgeRemote.mockResolvedValue(null)
     mount(task())
     await waitFor(() => expect(folderForgeRemote).toHaveBeenCalledTimes(2))
-    expect(button("Open pull request")).toBeNull()
+    expect(button("Open pull request")).not.toBeNull()
   })
 
   it("does not ask about a task with nothing to deliver", async () => {

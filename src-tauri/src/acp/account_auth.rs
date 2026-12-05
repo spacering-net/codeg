@@ -296,7 +296,7 @@ async fn run_private_cli(
                     signal: "SIGKILL".into(),
                     ..Default::default()
                 };
-                let _ = kill_tree::tokio::kill_tree_with_config(pid, &config).await;
+                let _ = crate::process_tree::tokio::kill_tree_with_config(pid, &config).await;
             }
             let _ = child.kill().await;
             Err(AcpError::protocol(

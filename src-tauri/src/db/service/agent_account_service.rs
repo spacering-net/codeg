@@ -632,9 +632,10 @@ mod tests {
             .collect();
         let position = |name: &str| names.iter().position(|n| n == name).expect(name);
         assert!(
-            position("m20261125_000002_agent_account_compatibility")
-                > position("m20261125_000001_personal_agent")
+            position("m20261204_000001_agent_account_compatibility")
+                > position("m20261201_000001_personal_agent_handoff")
         );
+        position("m20261125_000002_agent_account_compatibility");
         position("m20261017_000001_agent_account");
         position("m20261024_000001_agent_account_compatibility");
     }
@@ -656,13 +657,13 @@ mod tests {
         }
 
         // A fresh install of the current upstream schema already includes the
-        // personal-agent and conversation-selector migrations.
+        // personal-agent, model-provider-protocol and conversation-selector migrations.
         struct CurrentMain;
         #[async_trait::async_trait]
         impl MigratorTrait for CurrentMain {
             fn migrations() -> Vec<Box<dyn MigrationTrait>> {
                 migrations_from_fixture(include_str!(
-                    "../../../tests/fixtures/main-eda77d88-migrations.txt"
+                    "../../../tests/fixtures/main-8afe994b-migrations.txt"
                 ))
             }
         }
@@ -718,15 +719,25 @@ mod tests {
         let folder = folder_service::add_folder(&conn, "/previous-project")
             .await
             .unwrap();
-        let account = create(&conn, dir.path(), AgentType::Codex, "Work", None)
-            .await
-            .unwrap();
-        // Seed through the columns the historical build actually had. The
-        // current ActiveModel also names columns the migration will add.
+        // Seed through the columns the historical build actually had. Calling
+        // `create` before `Migrator::up` would query current `agent_setting`
+        // columns added by later migrations (such as `model_provider_protocol`).
+        let account_id = "codex-work-previous".to_string();
+        let home_dir = dir.path().join("agent-accounts").join(&account_id);
+        std::fs::create_dir_all(&home_dir).unwrap();
+        let home_dir = ordinary_path(&home_dir.canonicalize().unwrap());
+        conn.execute(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO agent_account (id, agent_type, name, home_dir, removed, created_at, updated_at) VALUES (?, 'codex', 'Work', ?, 0, '2026-10-18T00:00:00Z', '2026-10-18T00:00:00Z')",
+            [account_id.clone().into(), home_dir.clone().into()],
+        ))
+        .await
+        .unwrap();
+        // The current ActiveModel also names columns later migrations add.
         let named_id = conn.execute(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "INSERT INTO conversation (folder_id, agent_type, agent_account_id, status, kind, title_locked, external_id, message_count, created_at, updated_at) VALUES (?, 'codex', ?, 'pending_review', 'regular', 0, 'previous-session', 0, '2026-10-18T00:00:00Z', '2026-10-18T00:00:00Z')",
-            [folder.id.into(), account.id.clone().into()],
+            [folder.id.into(), account_id.clone().into()],
         )).await.unwrap().last_insert_id();
         conn.execute(Statement::from_sql_and_values(
             DbBackend::Sqlite,
@@ -740,11 +751,11 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(saved.agent_account_id.as_deref(), Some(account.id.as_str()));
+        assert_eq!(saved.agent_account_id.as_deref(), Some(account_id.as_str()));
         assert_eq!(saved.external_id.as_deref(), Some("previous-session"));
-        let saved_account = get(&conn, &account.id).await.unwrap();
-        assert_eq!(saved_account.home_dir, account.home_dir);
-        assert_eq!(saved_account.name, account.name);
+        let saved_account = get(&conn, &account_id).await.unwrap();
+        assert_eq!(saved_account.home_dir, home_dir);
+        assert_eq!(saved_account.name, "Work");
         let command = conn
             .query_one(Statement::from_string(
                 DbBackend::Sqlite,
@@ -777,6 +788,9 @@ mod tests {
         assert!(applied
             .iter()
             .any(|name| name == "m20261027_000001_agent_account_compatibility"));
+        assert!(applied
+            .iter()
+            .any(|name| name == "m20261204_000001_agent_account_compatibility"));
     }
 
     #[tokio::test]

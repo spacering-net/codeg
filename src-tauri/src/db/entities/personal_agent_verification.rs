@@ -133,6 +133,12 @@ pub struct Model {
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
     pub decided_at: Option<DateTimeUtc>,
+    /// The version of its dispatch's bundle it was judged against: what the
+    /// work had when it was opened.
+    pub bundle_version: Option<i32>,
+    /// Accepted with no check behind it (unverified, or not checked), with a
+    /// reason.
+    pub accepted_unverified: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

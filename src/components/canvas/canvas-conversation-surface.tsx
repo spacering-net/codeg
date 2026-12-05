@@ -152,6 +152,10 @@ interface CanvasConversationSurfaceProps {
    * instead — every card showed that tab's folder and switching moved that tab.
    */
   folderPickerOverride?: ConversationFolderPickerOverride
+  /** The surface is the ask drawer's: a check's "how it was checked" opens
+   *  in that drawer too (`MessageListView.checksOpenInDrawer`). A canvas card
+   *  has no drawer beside it and opens a tab. */
+  checksOpenInDrawer?: boolean
   /** Focus/priority hint for the connection lifecycle and the transcript. */
   isActive?: boolean
   className?: string
@@ -211,6 +215,7 @@ export function CanvasConversationSurface({
   onCreatingChange,
   onSaveSelectionAsNote,
   folderPickerOverride,
+  checksOpenInDrawer = false,
   isActive = true,
   className,
 }: CanvasConversationSurfaceProps) {
@@ -1001,9 +1006,18 @@ export function CanvasConversationSurface({
     if (!connectionReady || selectorsLoading) return
     initialSendDoneRef.current = true
     onInitialSendConsumed?.()
-    handleSend(pending.draft, pending.modeId ?? selectedModeId)
+    // Same rule as the composer's own send: a standalone mode applies only
+    // where the agent has no config options — where it does, its mode is one
+    // of them, already set at connect, and a (legacy) saved mode id pushed on
+    // top would override the mode the message was written for.
+    handleSend(
+      pending.draft,
+      pending.modeId ??
+        (connectionConfigOptions.length === 0 ? selectedModeId : null)
+    )
   }, [
     connStatus,
+    connectionConfigOptions.length,
     connectionReady,
     handleSend,
     onInitialSendConsumed,
@@ -1107,6 +1121,7 @@ export function CanvasConversationSurface({
             acpLoadError={acpLoadError}
             hideEmptyState={isDraft}
             onSaveNoteSelection={onSaveSelectionAsNote}
+            checksOpenInDrawer={checksOpenInDrawer}
             liveRuns={liveRuns}
           />
         </ConversationShell>

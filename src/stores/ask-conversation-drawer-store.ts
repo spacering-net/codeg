@@ -1,5 +1,10 @@
 import { create } from "zustand"
+import type { LinkedConversationKind } from "@/hooks/use-ask-conversations"
 import type { AgentType, PromptDraft } from "@/lib/types"
+import {
+  clearConnectSelection,
+  setConnectSelection,
+} from "@/lib/selector-prefs-storage"
 import { randomUUID } from "@/lib/utils"
 
 /** What the ask drawer shows. */
@@ -7,6 +12,10 @@ export interface AskConversationDrawerTarget {
   /** ACP connection key of the drawer's surface — stable for as long as this
    *  target is open, and the drawer's remount key. */
   contextKey: string
+  /** An ask conversation, or a check of a message (the personal agent's "is
+   *  this right?"): which of its main conversation's lists it is on. A new
+   *  one is always an ask. */
+  kind: LinkedConversationKind
   /** The main conversation the ask belongs to (its list is where the drawer's
    *  header looks the ask's title up). */
   parentConversationId: number
@@ -34,9 +43,11 @@ interface AskConversationDrawerState {
   /** Connection key of the surface whose first send is creating its row and
    *  sending — until that settles, the message has not reached the agent. */
   creatingKey: string | null
-  /** Open an existing ask conversation. Re-opening the one already on show
-   *  keeps its surface (and connection key) as it is. `false` when refused. */
+  /** Open an existing ask (or check) conversation. Re-opening the one already
+   *  on show keeps its surface (and connection key) as it is. `false` when
+   *  refused. */
   openExisting: (args: {
+    kind: LinkedConversationKind
     parentConversationId: number
     conversationId: number
     agentType: AgentType
@@ -44,13 +55,16 @@ interface AskConversationDrawerState {
     workingDir: string | null
   }) => boolean
   /** Open a new ask that sends `initialSend` once connected. `false` when
-   *  refused. */
+   *  refused. `configValues` are the config options the ask's composer
+   *  showed: its connection starts from them (`setConnectSelection`) rather
+   *  than from the agent's saved new-conversation default alone. */
   openNew: (args: {
     parentConversationId: number
     agentType: AgentType
     folderId: number
     workingDir: string | null
     initialSend: { draft: PromptDraft; modeId: string | null }
+    configValues?: Record<string, string> | null
   }) => boolean
   /** The open draft's first send created its row, filed under
    *  `parentConversationId`. Ignored for any other key. */
@@ -91,6 +105,13 @@ export const useAskConversationDrawerStore =
       set({ discardArmed: true })
       return false
     }
+    /** The target on show is going away: its surface unmounts with it, so the
+     *  one-off selection its connection started from has nobody left to read
+     *  it. */
+    const release = () => {
+      const current = get().target
+      if (current) clearConnectSelection(current.contextKey)
+    }
     return {
       target: null,
       discardArmed: false,
@@ -99,6 +120,7 @@ export const useAskConversationDrawerStore =
         const current = get().target
         if (current?.conversationId === args.conversationId) return true
         if (!mayLeave()) return false
+        release()
         set({
           discardArmed: false,
           target: {
@@ -112,13 +134,21 @@ export const useAskConversationDrawerStore =
         })
         return true
       },
-      openNew: (args) => {
+      openNew: ({ configValues, ...args }) => {
         if (!mayLeave()) return false
+        release()
+        const contextKey = `ask-drawer-new-${randomUUID()}`
+        // Registered before the target is published, so it is in place
+        // before the drawer's surface can connect.
+        if (configValues) {
+          setConnectSelection(contextKey, args.agentType, configValues)
+        }
         set({
           discardArmed: false,
           target: {
             ...args,
-            contextKey: `ask-drawer-new-${randomUUID()}`,
+            kind: "ask",
+            contextKey,
             conversationId: null,
           },
         })
@@ -144,6 +174,7 @@ export const useAskConversationDrawerStore =
       },
       close: () => {
         if (!mayLeave()) return false
+        release()
         set({ discardArmed: false, target: null })
         return true
       },

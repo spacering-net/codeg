@@ -120,12 +120,16 @@ export type FreshForgeRemote =
  * show next to the button that sends it. Read on every mount and every change
  * of `folderId` (pass `null` in between to start over), never answered from
  * memory; a successful read is reported to every other reader as well.
+ * A new `attempt` reads it again — for a reader offering "check again" after
+ * the user changed the remote or added an account elsewhere.
  */
 export function useFreshFolderForgeRemote(
-  folderId: number | null
+  folderId: number | null,
+  attempt = 0
 ): FreshForgeRemote {
   const [read, setRead] = useState<{
     folderId: number
+    attempt: number
     result: FreshForgeRemote
   } | null>(null)
   useEffect(() => {
@@ -140,17 +144,21 @@ export function useFreshFolderForgeRemote(
         // landing out of order must not leave the older one in the cache.
         if (cancelled) return
         rememberForgeRemote(folderId, remote)
-        setRead({ folderId, result: { status: "ready", remote } })
+        setRead({ folderId, attempt, result: { status: "ready", remote } })
       })
       .catch(() => {
-        if (!cancelled) setRead({ folderId, result: { status: "failed" } })
+        if (!cancelled) {
+          setRead({ folderId, attempt, result: { status: "failed" } })
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [folderId])
+  }, [folderId, attempt])
   if (folderId == null) return { status: "idle" }
-  if (read == null || read.folderId !== folderId) return { status: "loading" }
+  if (read == null || read.folderId !== folderId || read.attempt !== attempt) {
+    return { status: "loading" }
+  }
   return read.result
 }
 

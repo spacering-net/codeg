@@ -23,10 +23,10 @@ import type { MessageItem } from "./message-items"
 import { splitLine } from "./list-row"
 import { MessageRow } from "./message-row"
 import { OutcomeLine, type OutcomeTone } from "./outcome-line"
+import { CardActions } from "./ignored-actions"
 import {
   CardMessage,
   SHEET_TITLE,
-  SheetActions,
   SheetField,
   SheetFields,
   SheetNote,
@@ -211,14 +211,14 @@ export function SkillCard({ item }: { item: NoticeItem }) {
           <div className="min-w-0" data-pa-skill-diff>
             <CompactDiff diffText={diff} />
             {data?.diff_cut === true ? (
-              <p className="border-t border-border/50 px-3.5 py-1.5 text-[0.6875rem] text-muted-foreground">
+              <p className="border-t border-border/50 px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
                 {tm("diffCut")}
               </p>
             ) : null}
           </div>
         ) : null}
         {content || (diff && status !== "added") || standing || draft ? (
-          <SheetActions>
+          <CardActions rowId={row.id} waiting={draft}>
             {draft ? (
               <>
                 <Button
@@ -335,7 +335,7 @@ export function SkillCard({ item }: { item: NoticeItem }) {
                 </Button>
               )
             ) : null}
-          </SheetActions>
+          </CardActions>
         ) : null}
         {failed ? (
           <SheetNote>

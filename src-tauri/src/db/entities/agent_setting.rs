@@ -12,6 +12,11 @@ pub struct Model {
     pub installed_version: Option<String>,
     pub env_json: Option<String>,
     pub model_provider_id: Option<i32>,
+    /// The format the bound provider is spoken to in (`ProviderProtocol`).
+    pub model_provider_protocol: Option<String>,
+    /// The agent's own model settings for the bound provider, in the agent's
+    /// format (Claude's slot JSON, Codex's model config, a plain model id).
+    pub model_provider_model: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }
