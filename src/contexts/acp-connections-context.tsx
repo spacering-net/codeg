@@ -152,6 +152,7 @@ import {
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
+import { readIdleReleaseMinutes } from "@/lib/idle-release"
 import {
   notifyDesktop,
   withDesktopNotificationsSuppressed,
@@ -7504,10 +7505,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // live connection under that id, which is exactly the condition to settle.
   useEffect(() => {
     const pending = new Map<string, Set<string>>()
+    // When each held-open surface was last the active one. A tab that falls
+    // out of this window stops being touched, which is what lets the backend
+    // idle sweep reap its agent (see CONNECTION_IDLE_RELEASE_* in
+    // constants.ts). Only consulted when the user opted into a release window.
+    const lastActiveAt = new Map<string, number>()
     let disposed = false
     const timer = setInterval(() => {
+      const now = Date.now()
       const currentActiveKey = storeRef.current.activeKey
       const currentOpenTabKeys = heldOpenKeys()
+      const releaseMinutes = readIdleReleaseMinutes()
       const seen = new Set<string>()
       const toTouch: { contextKey: string; connectionId: string }[] = []
       const consider = (contextKey: string) => {
@@ -7520,10 +7528,36 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // released by `detachDelegationChild`; settling one here would fight
         // that lifecycle.
         if (conn.isDelegationChild) return
+        if (contextKey === currentActiveKey) {
+          lastActiveAt.set(contextKey, now)
+        } else if (releaseMinutes > 0) {
+          const last = lastActiveAt.get(contextKey)
+          if (last === undefined) {
+            // First sighting after mount or restart: give it a full window
+            // rather than releasing on the strength of a cold start.
+            lastActiveAt.set(contextKey, now)
+          } else if (now - last >= releaseMinutes * 60_000) {
+            // Deliberately no touch: the sweep disconnects it within one idle
+            // timeout. The tab stays open and re-attaches on the next click.
+            return
+          }
+        }
         toTouch.push({ contextKey, connectionId: conn.connectionId })
       }
       if (currentActiveKey) consider(currentActiveKey)
       for (const contextKey of currentOpenTabKeys) consider(contextKey)
+      // Keep the recency map bounded, so a tab closed for hours does not carry
+      // a stale timestamp into its next incarnation.
+      if (lastActiveAt.size > 0) {
+        for (const contextKey of [...lastActiveAt.keys()]) {
+          if (
+            contextKey !== currentActiveKey &&
+            !currentOpenTabKeys.has(contextKey)
+          ) {
+            lastActiveAt.delete(contextKey)
+          }
+        }
+      }
       for (const { contextKey, connectionId } of toTouch) {
         // A slow IPC must not leave another unresolved probe on every tick.
         const contexts = pending.get(connectionId) ?? new Set<string>()
