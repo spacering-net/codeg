@@ -96,6 +96,7 @@ export function PermissionDialog({
   // Approvals are surfaced one at a time (backend FIFO), so the count of the
   // ones still behind this card has to be visible or they read as a hang.
   const queued = permission.queued ?? 0
+  const requireHuman = permission.requireHuman === true
   const hasOptionChanges = Object.keys(optionChanges).length > 0
 
   const hasFileChanges = parsed.fileChanges.length > 0
@@ -152,7 +153,16 @@ export function PermissionDialog({
               (networkHost ? t("networkQuestion") : t("subtitle"))}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {requireHuman ? (
+            <Badge
+              data-slot="permission-require-human-badge"
+              variant="outline"
+              className="border-amber-500/60 bg-amber-500/15 text-3xs font-medium text-amber-800 dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-200"
+            >
+              {t("requireHumanBadge")}
+            </Badge>
+          ) : null}
           {/* Only one card shows at a time, so without this the remaining
               approvals look like the agent has stopped responding. */}
           {queued > 0 ? (

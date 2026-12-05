@@ -820,6 +820,7 @@ mod permission_push_tests {
                 }),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         }
     }
@@ -1034,6 +1035,7 @@ mod permission_push_tests {
                 tool_call: serde_json::json!({ "title": title, "rawInput": raw }),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         };
 

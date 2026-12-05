@@ -457,6 +457,12 @@ pub enum AcpEvent {
         request_id: String,
         tool_call: serde_json::Value,
         options: Vec<PermissionOptionInfo>,
+        #[serde(
+            default,
+            rename = "requireHuman",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        require_human: bool,
         /// How many FURTHER permission requests are queued behind this card.
         ///
         /// Only one card is on screen at a time (see `PermissionQueue`), so
@@ -1593,8 +1599,12 @@ impl PermissionOptionInfo {
 pub enum PermissionAnswerOrigin {
     /// A person, on the permission card in a Codeg window (desktop or web).
     User,
-    /// A chat channel: its `/approve` / `/deny` commands or its auto-approve.
+    /// A person approving or denying on a chat channel.
     ChatChannel,
+    /// Chat-channel auto-approve, reported as `ChatChannel` on the wire.
+    ChatChannelAutoApprove,
+    /// The noninteractive permission policy of a one-shot run.
+    OneShotPolicy,
     /// The permission policy of a headless `codeg-cli` run.
     CliPolicy { run_id: String },
     /// An assistant answering a plan approval that arrived as a permission
@@ -1605,18 +1615,33 @@ pub enum PermissionAnswerOrigin {
     /// told apart from the session's card so the page's own submission is
     /// recognised when it is the one that took effect.
     AssistantPage,
+    /// An enabled host plugin’s session permission policy.
+    HostPlugin { plugin_id: String },
 }
 
 impl PermissionAnswerOrigin {
+    pub(crate) fn is_human(&self) -> bool {
+        matches!(self, Self::User | Self::ChatChannel | Self::AssistantPage)
+    }
+
+    pub(crate) fn for_event(self) -> Self {
+        match self {
+            Self::ChatChannelAutoApprove => Self::ChatChannel,
+            source => source,
+        }
+    }
+
     /// The origin's `kind` tag, which is what an approval record keeps: the
     /// run id of a CLI policy says nothing about the decision.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::User => "user",
-            Self::ChatChannel => "chat_channel",
+            Self::ChatChannel | Self::ChatChannelAutoApprove => "chat_channel",
+            Self::OneShotPolicy => "one_shot_policy",
             Self::CliPolicy { .. } => "cli_policy",
             Self::Assistant { .. } => "assistant",
             Self::AssistantPage => "assistant_page",
+            Self::HostPlugin { .. } => "host_plugin",
         }
     }
 }

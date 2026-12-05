@@ -312,8 +312,13 @@ async fn on_event(
             request_id,
             tool_call,
             options,
+            require_human,
             ..
         } => {
+            if *require_human {
+                *last_error = Some("the agent requires a human permission decision".into());
+                return Step::Ended;
+            }
             refuse(
                 manager,
                 connection_id,
@@ -372,7 +377,12 @@ async fn refuse(
     match decide_permission(PermissionPolicy::Deny, options, tool_kind) {
         PermissionDecision::Answer { option_id, .. } => {
             let _ = manager
-                .respond_permission(connection_id, request_id, &option_id)
+                .respond_permission_from(
+                    connection_id,
+                    request_id,
+                    &option_id,
+                    crate::acp::types::PermissionAnswerOrigin::OneShotPolicy,
+                )
                 .await;
             Step::Continue
         }
@@ -412,6 +422,7 @@ async fn check_state(
                     tool_call: p.tool_call.clone(),
                     options: p.options.clone(),
                     queued: p.queued,
+                    require_human: p.require_human,
                 }),
             s.pending_question
                 .as_ref()
