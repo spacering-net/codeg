@@ -1439,6 +1439,8 @@ export function buildRows(args: {
   /** The instant the time groups are measured from; only its local calendar
    *  day matters. Defaults to `Date.now()`. */
   currentTime?: number
+  /** Folder conversation bodies live in tabs/history; keep hierarchy rows. */
+  hideFolderConversations?: boolean
 }): SidebarRow[] {
   const {
     pinned,
@@ -1466,6 +1468,7 @@ export function buildRows(args: {
     assistants,
     recentGroupingMode = "time",
     currentTime = Date.now(),
+    hideFolderConversations = false,
   } = args
   const rows: SidebarRow[] = []
 
@@ -1508,6 +1511,7 @@ export function buildRows(args: {
   // sub-group or a worktree sub-group. The empty hint carries no depth; the
   // renderer derives its indent from the folder id (worktree/container → 1).
   const pushFolderBody = (folderId: number, baseDepth: number) => {
+    if (hideFolderConversations) return
     const convs = byFolder.get(folderId)
     if (!convs || convs.length === 0) {
       rows.push({
