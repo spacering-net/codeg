@@ -50,6 +50,10 @@ export function onActiveTransportChange(listener: () => void): () => void {
   }
 }
 
+export function subscribeTransportChange(listener: () => void): () => void {
+  return onActiveTransportChange(listener)
+}
+
 function transportChanged(): void {
   for (const listener of [..._changeListeners]) {
     try {
@@ -74,11 +78,10 @@ export function configureRemoteDesktopTransport(
 }
 
 export function clearRemoteDesktopTransport(): void {
-  const had = _remoteTransport !== null
   _remoteTransport?.destroy?.()
   _remoteTransport = null
   _remoteConfig = null
-  if (had) transportChanged()
+  transportChanged()
 }
 
 export function getActiveRemoteConnectionId(): number | null {
@@ -140,4 +143,5 @@ export function __resetTransportForTests(): void {
   _shellTransport = null
   _remoteTransport = null
   _remoteConfig = null
+  transportChanged()
 }

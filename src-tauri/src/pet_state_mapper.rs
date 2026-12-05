@@ -707,6 +707,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         assert_eq!(compute_pet_state(&s), PetState::Waiting);
@@ -829,6 +830,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         assert_eq!(compute_pet_state(&s), PetState::Waiting);
@@ -881,6 +883,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         s.apply(&env(
@@ -890,6 +893,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         assert_eq!(s.pending_permissions.len(), 2);
@@ -930,6 +934,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         assert_eq!(compute_pet_state(&s), PetState::Waiting);
@@ -962,6 +967,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         s.apply(&env(
@@ -997,6 +1003,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         ));
         assert_eq!(compute_pet_state(&s), PetState::Waiting);
@@ -1221,6 +1228,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
         )
     }
@@ -1341,6 +1349,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
             AcpEvent::PermissionResolved {
                 request_id: "r1".into(),

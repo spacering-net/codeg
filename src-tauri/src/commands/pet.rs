@@ -792,6 +792,7 @@ mod tests {
             let state = manager.get_state("conn-child").await.expect("state");
             let mut s = state.write().await;
             s.pending_permission = Some(PendingPermissionState {
+                require_human: false,
                 request_id: "req-1".into(),
                 tool_call_id: "tc-1".into(),
                 tool_call: serde_json::json!({ "title": "rm -rf /tmp/x" }),

@@ -1629,6 +1629,7 @@ export type PermissionAnswerOrigin =
   | { kind: "user" }
   | { kind: "chat_channel" }
   | { kind: "cli_policy"; run_id: string }
+  | { kind: "host_plugin"; plugin_id: string }
   /** An assistant answering a plan approval for the owner (7.3.1). */
   | { kind: "assistant"; bot_id: number }
   /** The owner answering such a plan approval on an assistant's page. */
@@ -5837,6 +5838,13 @@ export type AcpEvent =
        * like a hang. Optional: absent on pre-#442 persisted envelopes.
        */
       queued?: number
+      /**
+       * True when a plugin permission hook failed closed (error, timeout, or
+       * disallowed decision) and the host requires explicit human review.
+       */
+      requireHuman?: boolean
+      /** Snake-case wire alias emitted by Rust `AcpEvent::PermissionRequest`. */
+      require_human?: boolean
     }
   | {
       type: "permission_resolved"
@@ -6414,6 +6422,10 @@ export interface PendingPermissionState {
   created_at: string
   /** Requests queued behind this card; kept live by `permission_queue_depth`. */
   queued?: number
+  /** True when policy evaluation failed closed and requires human review. */
+  requireHuman?: boolean
+  /** Snake-case wire alias emitted by Rust `PendingPermissionState`. */
+  require_human?: boolean
 }
 
 /**
