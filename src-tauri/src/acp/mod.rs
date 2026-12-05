@@ -4,6 +4,7 @@ pub mod agent_process;
 pub mod agent_session;
 pub(crate) mod antigravity_gateway;
 pub mod antigravity_login;
+pub mod auto_handoff;
 pub mod background_watch;
 pub mod binary_cache;
 pub mod browser_tools;
@@ -26,9 +27,13 @@ pub mod custom_registry;
 pub mod delegation;
 pub mod error;
 pub mod event_stream;
+pub mod family_isolator;
 pub mod feedback;
 pub mod file_system_runtime;
 pub mod fork;
+pub mod handoff;
+pub mod handoff_context;
+pub mod handoff_context_mcp;
 pub mod host_tools_policy;
 pub mod idle_sweep;
 pub mod internal_bus;
@@ -110,3 +115,7 @@ pub fn continued_session_ids(agent_type: crate::models::AgentType, session_id: &
     }
     crate::acp_transcript::continuation_ancestors(registry::registry_id_for(agent_type), session_id)
 }
+pub mod agent_accounts;
+pub mod account_auth;
+pub mod account_skills;
+pub mod account_transfer;

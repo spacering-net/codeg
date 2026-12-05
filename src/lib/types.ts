@@ -581,6 +581,7 @@ export interface OpenedTab {
 }
 
 export interface DbConversationSummary {
+  agent_account_id?: string | null
   id: number
   folder_id: number
   title: string | null
@@ -722,6 +723,12 @@ export const BROWSER_TOOLS_SETTINGS_CHANGED_EVENT =
  *  Rust `DELEGATION_SETTINGS_CHANGED_EVENT`. */
 export const DELEGATION_SETTINGS_CHANGED_EVENT = "delegation-settings://changed"
 
+/** Announces an automatic hand-off settings write so open conversation tabs
+ *  and other windows stay in sync. Mirrors Rust
+ *  `AUTO_HANDOFF_SETTINGS_CHANGED_EVENT`. */
+export const AUTO_HANDOFF_SETTINGS_CHANGED_EVENT =
+  "auto-handoff-settings://changed"
+
 /** Payload for the global `tabs://changed` side-channel that keeps every
  *  client's open-tab set in sync across desktop + browsers. Mirrors the Rust
  *  `TabsChanged` struct. The full conversation-bound tab set is sent as a
@@ -773,6 +780,8 @@ export type ScanSessionStatus = "new" | "imported" | "deleted"
 /** Mirrors Rust `ScanSession`: one locally-discovered agent session in the
  *  import-picker scan. */
 export interface ScanSession {
+  agent_account_id?: string | null
+  agent_account_name?: string | null
   external_id: string
   agent_type: AgentType
   title: string | null
@@ -808,6 +817,7 @@ export interface ScanResult {
 /** Mirrors Rust `SelectedSessionKey` (camelCase over the wire): identifies one
  *  scanned session for `import_selected_sessions`. */
 export interface SelectedSessionKey {
+  agentAccountId?: string | null
   agentType: AgentType
   externalId: string
 }
@@ -6777,6 +6787,8 @@ export interface ConversationConnectionInfo {
 // ACP agent info returned by acp_list_agents
 export interface AcpAgentInfo {
   agent_type: AgentType
+  /** Active named accounts, with no credential or filesystem details. */
+  named_accounts?: Array<{ id: string; name: string }>
   /**
    * Whether this agent has a codeg-known skill store — every built-in, and
    * custom agents that declared the shared `.agents/skills` store. Gates the

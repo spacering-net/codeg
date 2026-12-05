@@ -280,12 +280,16 @@ import type {
 } from "./types"
 
 export async function listConversations(params?: {
+  agent_account_id?: string | null
   agent_type?: AgentType | null
   search?: string | null
   sort_by?: string | null
   folder_path?: string | null
 }): Promise<ConversationSummary[]> {
   return getTransport().call("list_conversations", {
+    ...(params?.agent_account_id
+      ? { agentAccountId: params.agent_account_id }
+      : {}),
     agentType: params?.agent_type ?? null,
     search: params?.search ?? null,
     sortBy: params?.sort_by ?? null,
@@ -295,9 +299,14 @@ export async function listConversations(params?: {
 
 export async function getConversation(
   agentType: AgentType,
-  conversationId: string
+  conversationId: string,
+  agentAccountId?: string
 ): Promise<ConversationDetail> {
-  return getTransport().call("get_conversation", { agentType, conversationId })
+  return getTransport().call("get_conversation", {
+    agentType,
+    conversationId,
+    ...(agentAccountId ? { agentAccountId } : {}),
+  })
 }
 
 export async function listFolders(): Promise<FolderInfo[]> {
@@ -320,6 +329,7 @@ export async function acpConnect(
   sessionId?: string,
   preferredModeId?: string | null,
   preferredConfigValues?: Record<string, string> | null,
+  agentAccountId?: string | null,
   /** The existing conversation this connect opens (a real row id). Its own
    *  stored selection then wins over the preferences above, which are only
    *  the new-conversation default (codeg#1179). */
@@ -331,6 +341,7 @@ export async function acpConnect(
     sessionId: sessionId ?? null,
     preferredModeId: preferredModeId ?? null,
     preferredConfigValues: preferredConfigValues ?? null,
+    agentAccountId: agentAccountId ?? null,
     conversationId: conversationId ?? null,
   })
 }
@@ -505,6 +516,162 @@ export async function acpFork(
     if (isTurnInProgressRejection(e)) throw new TurnBusyError()
     throw e
   }
+}
+
+export type HandoffPath = "native" | "context" | "summary"
+
+/** What the handoff dialog shows before the user confirms (`acp_handoff_plan`). */
+export interface HandoffPlan {
+  sourceAccountId: string | null
+  sourceExternalId: string | null
+  targetAccountId: string | null
+  sourceAgentType: AgentType
+  targetAgentType: AgentType
+  path: HandoffPath
+  /** The same-family path was demoted to a summary: `"transcript_missing"`. */
+  nativeReason?: string
+  /** Stable code when the handoff cannot run: `same_agent`, `no_session`,
+   *  `not_installed`, `disabled`. */
+  blocked?: string
+  blockedMessage?: string
+  turnCount: number
+  briefingChars: number
+  briefingTruncated: boolean
+  verbatimTurns: number
+}
+
+export interface HandoffResult {
+  agentAccountId: string | null
+  workingDir: string
+  responseStarted: boolean
+  conversationId: number
+  folderId: number
+  fromAgentType: AgentType
+  toAgentType: AgentType
+  /** The session the conversation is bound to now. */
+  externalId: string
+  path: HandoffPath
+  connectionId: string
+  briefingTruncated: boolean
+}
+
+export async function acpHandoffPlan(
+  conversationId: number,
+  targetAgentType: AgentType,
+  targetAccountId: string | null = null
+): Promise<HandoffPlan> {
+  return getTransport().call("acp_handoff_plan", {
+    conversationId,
+    targetAgentType,
+    targetAccountId,
+  })
+}
+
+/**
+ * Hand a conversation to another agent in place. The backend stops the current
+ * agent, moves the transcript (same family) or seeds a briefing (otherwise),
+ * spawns the target, verifies it took the session, and only then moves the
+ * conversation row; a failure leaves the row where it was. A turn still in
+ * flight is rejected the same way a fork is (`TurnBusyError`).
+ */
+export async function acpHandoff(
+  conversationId: number,
+  targetAgentType: AgentType,
+  note: string | null,
+  // The TARGET agent's own saved selector preferences, so the handoff never
+  // carries the source agent's model over.
+  preferredModeId: string | null | undefined,
+  preferredConfigValues: Record<string, string> | null | undefined,
+  selection: {
+    sourceAgentType: AgentType
+    sourceAccountId: string | null
+    sourceExternalId: string
+    targetAccountId: string | null
+  }
+): Promise<HandoffResult> {
+  try {
+    return await getTransport().call(
+      "acp_handoff",
+      {
+        ...selection,
+        conversationId,
+        targetAgentType,
+        note: note ?? null,
+        preferredModeId: preferredModeId ?? null,
+        preferredConfigValues: preferredConfigValues ?? null,
+      },
+      { timeoutMs: 180_000 }
+    )
+  } catch (e) {
+    if (isTurnInProgressRejection(e)) throw new TurnBusyError()
+    throw e
+  }
+}
+
+export interface AutoHandoffSettings {
+  enabled: boolean
+  fallbackAgents: AgentType[]
+  minRemainingPercent: number
+  maxConsecutiveHandoffs: number
+}
+
+export interface AutoHandoffAgentPrefs {
+  modeId?: string | null
+  configValues?: Record<string, string>
+}
+
+export interface AutoHandoffRequest {
+  conversationId: number
+  sourceAgentType: AgentType
+  sourceAccountId: string | null
+  sourceExternalId: string
+  failureCategory?: string | null
+  failureSeverity?: string | null
+  failureMessage: string
+  preferredModeId?: string | null
+  preferredConfigValues?: Record<string, string>
+  fallbackPrefs?: Partial<Record<AgentType, AutoHandoffAgentPrefs>>
+  resumePrompt?: string | null
+}
+
+export type AutoHandoffTrigger = "usage_limit" | "account_access"
+
+export type AutoHandoffOutcome =
+  | {
+      status: "handed_off"
+      result: HandoffResult
+      trigger: AutoHandoffTrigger
+      targetLabel: string
+      sameFamily: boolean
+    }
+  | {
+      status: "exhausted"
+      nextResetAt?: number | null
+      reason: string
+    }
+  | {
+      status: "skipped"
+      reason: string
+    }
+
+export async function getAutoHandoffSettings(): Promise<AutoHandoffSettings> {
+  return getTransport().call("get_auto_handoff_settings")
+}
+
+export async function setAutoHandoffSettings(
+  settings: AutoHandoffSettings
+): Promise<AutoHandoffSettings> {
+  return getTransport().call("set_auto_handoff_settings", { settings })
+}
+
+export async function acpAutoHandoff(
+  request: AutoHandoffRequest
+): Promise<AutoHandoffOutcome> {
+  return getTransport().call(
+    "acp_auto_handoff",
+    { request },
+    { timeoutMs: 180_000 }
+  )
 }
 
 /**
@@ -1168,14 +1335,15 @@ export type AntigravityLoginOutcome = {
  * hands it back so the consent can happen in whatever browser the user has.
  */
 export async function acpAntigravityLoginStart(
-  methodId: string
+  methodId: string,
+  accountId?: string
 ): Promise<AntigravityLoginStart> {
   // The backend spawns `agy acp --login` and waits up to 20s for the printed
   // link. The remote-desktop proxy's 30s default leaves little margin on a
   // loaded machine, so the ceiling clears the backend's own generously.
   return getTransport().call(
     "acp_antigravity_login_start",
-    { methodId },
+    { methodId, ...(accountId ? { accountId } : {}) },
     { timeoutMs: 180_000 }
   )
 }
@@ -1225,9 +1393,13 @@ export async function acpAntigravitySignOut(): Promise<void> {
  * decision already covers it. Read-only.
  */
 export async function acpPiProjectTrustState(
-  workspace: string
+  workspace: string,
+  agentAccountId?: string | null
 ): Promise<PiProjectTrustState> {
-  return getTransport().call("acp_pi_project_trust_state", { workspace })
+  return getTransport().call("acp_pi_project_trust_state", {
+    workspace,
+    ...(agentAccountId ? { agentAccountId } : {}),
+  })
 }
 
 /**
@@ -1239,9 +1411,14 @@ export async function acpPiProjectTrustState(
  */
 export async function acpPiSetProjectTrust(
   workspace: string,
-  trusted: boolean | null
+  trusted: boolean | null,
+  agentAccountId?: string | null
 ): Promise<void> {
-  return getTransport().call("acp_pi_set_project_trust", { workspace, trusted })
+  return getTransport().call("acp_pi_set_project_trust", {
+    workspace,
+    trusted,
+    ...(agentAccountId ? { agentAccountId } : {}),
+  })
 }
 
 /** One decision recorded in pi's `trust.json`. */
@@ -1256,9 +1433,13 @@ export type PiTrustEntry = {
  * grant itself isn't changing, only codeg's record that it was confirmed.
  */
 export async function acpPiAcknowledgeProjectTrust(
-  workspace: string
+  workspace: string,
+  agentAccountId?: string | null
 ): Promise<void> {
-  return getTransport().call("acp_pi_acknowledge_project_trust", { workspace })
+  return getTransport().call("acp_pi_acknowledge_project_trust", {
+    workspace,
+    ...(agentAccountId ? { agentAccountId } : {}),
+  })
 }
 
 /** Every decision in pi's `trust.json`, for review and revocation. */
@@ -1344,6 +1525,7 @@ export interface CustomAgentSpec {
 export type CustomDistributionKind = "npx" | "uvx" | "binary"
 
 export interface CustomAgentInfo {
+  isolatedLogin?: { key: string; home: string } | null
   registryId: string
   /** `custom:<registryId>` — pass this wherever an `AgentType` is expected. */
   agentType: AgentType
@@ -1400,6 +1582,20 @@ export interface RegistryCatalogAgent {
 
 export async function acpListCustomAgents(): Promise<CustomAgentInfo[]> {
   return getTransport().call("acp_list_custom_agents", {})
+}
+
+export interface ExtraSlotLoginResult {
+  family: string
+  isolatorKey: string
+  home: string
+  command: string
+  launched: boolean
+}
+
+export async function acpLoginExtraAgent(
+  registryId: string
+): Promise<ExtraSlotLoginResult> {
+  return getTransport().call("acp_login_extra_agent", { registryId })
 }
 
 export async function acpSaveCustomAgent(params: {
@@ -4730,12 +4926,14 @@ export async function createHyperframesProject(params: {
 export async function createConversation(
   folderId: number,
   agentType: AgentType,
-  title?: string
+  title?: string,
+  agentAccountId?: string | null
 ): Promise<number> {
   return getTransport().call("create_conversation", {
     folderId,
     agentType,
     title: title ?? null,
+    agentAccountId: agentAccountId ?? null,
   })
 }
 
@@ -4807,12 +5005,14 @@ export async function createChatConversation(
   title?: string,
   // Reuse a scratch dir already minted by `createChatDir` (eager connect) so the
   // ACP cwd never moves across the first send; omit to let the backend mint one.
-  existingDir?: string
+  existingDir?: string,
+  agentAccountId?: string | null
 ): Promise<CreateChatConversationResult> {
   return getTransport().call("create_chat_conversation", {
     agentType,
     title: title ?? null,
     existingDir: existingDir ?? null,
+    agentAccountId: agentAccountId ?? null,
   })
 }
 

@@ -35,6 +35,10 @@
           ],
           "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
         },
+        "agent_account_id": {
+          "type": "string",
+          "description": "The exact account ID from an account-specific mention (codeg://agent/<agent_type>?account=<id>). Pass 'default' to explicitly use the agent's Default account. Omit to inherit the parent's account for the same agent, or Default for a different agent. Keep agent_type as the native agent slug; never replace a named native account with a custom agent."
+        },
         "task": {
           "type": "string",
           "description": "Complete prompt: goal, background, absolute paths, constraints, and what to return."

@@ -151,7 +151,7 @@ function healLegacyValues(
 
 /** Read saved mode id for an agent (no validation, just the raw value). */
 export function getSavedModeId(agentType: string): string | null {
-  return prefsOf(readAll(), agentType)?.modeId ?? null
+  return getSavedPrefsForConnect(agentType).modeId
 }
 
 /**
@@ -166,21 +166,39 @@ export function getSavedModeId(agentType: string): string | null {
  */
 export function getSavedPrefsForConnect(
   agentType: string,
-  /** The surface connecting: a one-off selection registered for it
-   *  ({@link setConnectSelection}) is laid over the saved default. */
-  contextKey?: string
+  /** Either the surface key (to lay a one-off {@link setConnectSelection} over
+   *  the saved default) or whether a named account falls back to its family
+   *  default (defaults to `true`). */
+  contextKeyOrFallback: string | boolean = true,
+  fallbackToFamily = true
 ): {
   modeId: string | null
   configValues: Record<string, string> | null
 } {
-  const prefs = prefsOf(readAll(), agentType)
+  const contextKey =
+    typeof contextKeyOrFallback === "string" ? contextKeyOrFallback : undefined
+  const useFamilyFallback =
+    typeof contextKeyOrFallback === "boolean"
+      ? contextKeyOrFallback
+      : fallbackToFamily
+  const all = readAll()
+  const family = agentType.split(":account:")[0]
+  const local = prefsOf(all, agentType)
+  const defaults = useFamilyFallback ? prefsOf(all, family) : undefined
+  const prefs =
+    local || defaults
+      ? {
+          modeId: local?.modeId ?? defaults?.modeId,
+          configValues: { ...defaults?.configValues, ...local?.configValues },
+        }
+      : undefined
   const saved =
     prefs?.configValues && Object.keys(prefs.configValues).length > 0
       ? healLegacyValues(prefs.configValues)
       : null
   const own = contextKey != null ? connectSelections.get(contextKey) : null
   const configValues =
-    own && own.agentType === agentType
+    own && (own.agentType === agentType || own.agentType === family)
       ? { ...saved, ...own.configValues }
       : saved
   return {
@@ -226,7 +244,30 @@ export function clearConnectSelection(contextKey: string) {
   connectSelections.delete(contextKey)
 }
 
+/** Keep the current chat's choices when the target has no explicit choice. */
+export function accountSwitchPreferences(
+  target: ReturnType<typeof getSavedPrefsForConnect>,
+  current: ReturnType<typeof getSavedPrefsForConnect>
+): ReturnType<typeof getSavedPrefsForConnect> {
+  const configValues = { ...current.configValues, ...target.configValues }
+  return {
+    modeId: target.modeId ?? current.modeId,
+    configValues: Object.keys(configValues).length ? configValues : null,
+  }
+}
+
 // ── Save (user actions only) ──
+
+/** Persist the choices accepted by an explicit account switch as one update. */
+export function savePrefsForConnect(
+  agentType: string,
+  prefs: ReturnType<typeof getSavedPrefsForConnect>
+) {
+  updatePrefs(agentType, () => ({
+    modeId: prefs.modeId ?? undefined,
+    configValues: prefs.configValues ?? undefined,
+  }))
+}
 
 export function saveModePreference(
   agentType: string,
