@@ -836,6 +836,8 @@
       "enable": "Activar delegación",
       "enableHint": "Cuando está desactivado, la herramienta delegate_to_agent se oculta del catálogo de herramientas MCP del agente.",
       "withheldByHostTools": "{agents} no recibirán las herramientas de delegación: tienen activado «Deja que el agente gestione archivos y comandos».",
+      "selfInitiate": "Allow spawn without @",
+      "selfInitiateHint": "When on, an agent may start a listed sub-agent on its own. An @ mention is still always honored. When off, only an @ mention starts a sub-agent.",
       "depthLimit": "Profundidad máxima de delegación",
       "depthHint": "Rango: {min}–{max}. Limita la profundidad de una cadena de delegación.",
       "completedCacheLabel": "Caché de resultados completados (MB)",

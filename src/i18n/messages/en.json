@@ -836,6 +836,8 @@
       "enable": "Enable delegation",
       "enableHint": "When off, the delegate_to_agent tool is hidden from the agent's MCP catalog.",
       "withheldByHostTools": "{agents} won't get delegation tools: their “Let the agent handle files and commands” switch is on.",
+      "selfInitiate": "Allow spawn without @",
+      "selfInitiateHint": "When on, an agent may start a listed sub-agent on its own. An @ mention is still always honored. When off, only an @ mention starts a sub-agent.",
       "depthLimit": "Maximum delegation depth",
       "depthHint": "Range: {min}–{max}. Caps how deep a delegation chain can nest.",
       "completedCacheLabel": "Completed-result cache (MB)",
