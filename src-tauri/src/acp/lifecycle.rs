@@ -924,6 +924,8 @@ fn extract_args_match_key(raw_input: Option<&str>) -> Option<DelegationMatchKey>
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     let args = serde_json::Value::Object(args);
+    let model_selection =
+        crate::acp::delegation::types::DelegationModelSelection::from_args(&args).ok()?;
     // The same parser the MCP listener dispatches the call with, so the
     // target here equals `DelegationRequest::target()` for the same arguments.
     let target = crate::acp::delegation::types::delegation_target_from_args(&args).ok()?;
@@ -931,6 +933,7 @@ fn extract_args_match_key(raw_input: Option<&str>) -> Option<DelegationMatchKey>
         target,
         task,
         working_dir,
+        model_selection,
     })
 }
 
@@ -1468,6 +1471,23 @@ fn extract_code_mode_match_key(raw_input: Option<&str>) -> Option<DelegationMatc
         Some(at) => Some(object_string_value(code, at)?),
         None => None,
     };
+    let read_selection = |key: &[u8]| match code_mode_find_key(code, region, key) {
+        Some(at) => object_string_value(code, at).map(Some),
+        None => Some(None),
+    };
+    let mut selection_args = serde_json::Map::new();
+    for (name, key) in [
+        ("model", b"model".as_slice()),
+        ("reasoning", b"reasoning".as_slice()),
+    ] {
+        if let Some(value) = read_selection(key)? {
+            selection_args.insert(name.into(), serde_json::Value::String(value));
+        }
+    }
+    let model_selection = crate::acp::delegation::types::DelegationModelSelection::from_args(
+        &serde_json::Value::Object(selection_args),
+    )
+    .ok()?;
     let task_at = code_mode_find_key(code, region, b"task")?;
     let task = object_task_value(code, task_at)?;
     let args = match bot {
@@ -1481,6 +1501,7 @@ fn extract_code_mode_match_key(raw_input: Option<&str>) -> Option<DelegationMatc
         target,
         task,
         working_dir,
+        model_selection,
     })
 }
 
@@ -2300,6 +2321,26 @@ mod delegation_title_tests {
     }
 
     #[test]
+    fn model_choices_distinguish_parallel_delegation_keys() {
+        let extract = |model, reasoning| {
+            let args = serde_json::json!({
+                "agent_type": "codex", "task": "review", "model": model, "reasoning": reasoning
+            })
+            .to_string();
+            extract_delegation_match_key(Some(&args)).unwrap()
+        };
+        let sol = extract("gpt-6.2-sol", "medium");
+        let astra = extract("gpt-6.2-astra", "high");
+        assert_ne!(sol, astra);
+        assert_ne!(sol, extract("gpt-6.2-sol", "high"));
+        let code = r#"await tools["codeg-mcp"].delegate_to_agent({
+            agent_type: "codex", task: "review", model: "gpt-6.2-astra", reasoning: "high"
+        })"#;
+        let raw = serde_json::json!({"code": code}).to_string();
+        assert_eq!(extract_delegation_match_key(Some(&raw)), Some(astra));
+    }
+
+    #[test]
     fn code_mode_key_matches_the_mcp_side_for_the_same_call() {
         // 对拍: the same logical delegation expressed twice — once as the
         // evaluated MCP `tools/call` args (how `handle_request` builds the
@@ -2315,6 +2356,7 @@ mod delegation_title_tests {
             "working_dir": working_dir,
         });
         let request_key = DelegationMatchKey {
+            model_selection: Default::default(),
             target: delegation_target_from_args(&mcp_args).unwrap(),
             task: task.to_string(),
             working_dir: Some(working_dir.to_string()),
@@ -2329,6 +2371,7 @@ mod delegation_title_tests {
         let task_ls = "seg\u{2028}a\u{2029}b";
         let mcp_args = serde_json::json!({ "agent_type": "codex", "task": task_ls });
         let request_key = DelegationMatchKey {
+            model_selection: Default::default(),
             target: delegation_target_from_args(&mcp_args).unwrap(),
             task: task_ls.to_string(),
             working_dir: None,
@@ -2806,6 +2849,7 @@ mod delegation_registration_tests {
 
     fn codex_key(task: &str) -> DelegationMatchKey {
         DelegationMatchKey {
+            model_selection: Default::default(),
             target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
             task: task.to_string(),
             working_dir: None,
@@ -5252,6 +5296,7 @@ mod tests {
 
     fn delegation_request(child_conn_id: &str) -> DelegationRequest {
         DelegationRequest {
+            model_selection: Default::default(),
             parent_connection_id: format!("parent-of-{child_conn_id}"),
             parent_conversation_id: 1,
             parent_tool_use_id: format!("tu-{child_conn_id}"),

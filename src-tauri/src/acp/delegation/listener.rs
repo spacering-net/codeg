@@ -1350,6 +1350,16 @@ impl DelegationListener {
                 );
             }
         };
+        let model_selection = match super::types::DelegationModelSelection::from_args(&req.input) {
+            Ok(selection) => selection,
+            Err(message) => return report_failed("invalid_model_selection", message),
+        };
+        if !model_selection.is_empty() && !matches!(&asked, DelegationTarget::Agent(_)) {
+            return report_failed(
+                "invalid_model_selection",
+                "model and reasoning require a direct agent_type target; omit bot and assistant_id",
+            );
+        }
         let (agent_type, assistant) = match &asked {
             DelegationTarget::Agent(agent_type) => (*agent_type, None),
             DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
@@ -1382,6 +1392,7 @@ impl DelegationListener {
             .or_else(|| Some(entry.working_dir.to_string_lossy().to_string()));
 
         let delegation_req = DelegationRequest {
+            model_selection,
             parent_connection_id: req.parent_connection_id,
             parent_conversation_id,
             parent_tool_use_id: req.parent_tool_use_id,
@@ -2492,6 +2503,7 @@ mod tests {
             .await;
         let ack = broker
             .start_delegation(DelegationRequest {
+                model_selection: Default::default(),
                 parent_connection_id: "parent-conn".into(),
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
@@ -2648,6 +2660,7 @@ mod tests {
             async move {
                 broker
                     .start_delegation(DelegationRequest {
+                        model_selection: Default::default(),
                         parent_connection_id: "parent-conn".into(),
                         parent_conversation_id: 1,
                         parent_tool_use_id: tool_use.into(),
@@ -2753,6 +2766,7 @@ mod tests {
         // Start a task directly so we hold its id.
         let ack = broker
             .start_delegation(DelegationRequest {
+                model_selection: Default::default(),
                 parent_connection_id: "parent-conn".into(),
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
@@ -2807,6 +2821,7 @@ mod tests {
             let broker = broker.clone();
             tokio::spawn(async move {
                 let req = DelegationRequest {
+                    model_selection: Default::default(),
                     parent_connection_id: "parent-conn".into(),
                     parent_conversation_id: 1,
                     parent_tool_use_id: "pt-cancel".into(),
@@ -2874,6 +2889,7 @@ mod tests {
                 _call_id: &str,
             ) -> Option<ChildResumeContext> {
                 Some(ChildResumeContext {
+                    selection: None,
                     child_conversation_id: 42,
                     status: Ts::Canceled,
                     agent_type: AgentType::Codex,
@@ -4518,6 +4534,61 @@ mod tests {
             external_handle: None,
             input,
         })
+    }
+
+    #[tokio::test]
+    async fn direct_mcp_delegation_passes_model_selection_to_any_target() {
+        for (target, model, reasoning) in [
+            ("codex", "gpt-6.2-sol", "medium"),
+            ("open_code", "provider/model-a", "deep"),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            mock.queue_spawn(Ok("child-1".into())).await;
+            mock.queue_send(Ok(42)).await;
+            let (listener, _) = assistant_listener(mock.clone()).await;
+            let ack = serve(
+                listener,
+                call(json!({
+                    "agent_type": target, "task": "review", "model": model, "reasoning": reasoning,
+                })),
+            )
+            .await;
+            assert_eq!(ack["status"], "running", "{ack}");
+            let configured = mock.configure_args.lock().await;
+            assert_eq!(configured.len(), 1);
+            assert_eq!(configured[0].0, "child-1");
+            assert_eq!(configured[0].1.model.as_deref(), Some(model));
+            assert_eq!(configured[0].1.reasoning.as_deref(), Some(reasoning));
+            assert_eq!(mock.send_args.lock().await.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_or_unapplied_model_selection_never_sends_the_task() {
+        let mock = Arc::new(MockSpawner::new());
+        let (listener, _) = assistant_listener(mock.clone()).await;
+        for input in [
+            json!({"bot":"u-7","task":"review","model":"otherwise-valid"}),
+            json!({"assistant_id":3,"task":"review","reasoning":"high"}),
+            json!({"agent_type":"codex","task":"review","model":false}),
+            json!({"agent_type":"codex","task":"review","reasoning":" "}),
+        ] {
+            let ack = serve(listener.clone(), call(input)).await;
+            assert_eq!(ack["error_code"], "invalid_model_selection", "{ack}");
+        }
+        assert!(mock.spawn_args.lock().await.is_empty());
+        mock.queue_spawn(Ok("child-1".into())).await;
+        *mock.configure_error.lock().await =
+            Some(SpawnerError::Spawn("unsupported reasoning".into()));
+        let ack = serve(
+            listener,
+            call(json!({
+                "agent_type":"codex","task":"review","reasoning":"unsupported"
+            })),
+        )
+        .await;
+        assert_eq!(ack["status"], "failed", "{ack}");
+        assert!(mock.send_args.lock().await.is_empty());
     }
 
     #[tokio::test]
