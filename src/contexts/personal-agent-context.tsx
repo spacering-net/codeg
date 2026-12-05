@@ -79,10 +79,6 @@ interface PersonalAgentContextValue {
   routineVersion: number
   /** The agent waits on the owner (a question or permission request). */
   needsOwner: boolean
-  /** Each reply in flight as last heard, by reply row id: the step it is
-   *  on and every text run so far — the newest copy only (by `ver`), and
-   *  none once the row settled. */
-  liveReplies: ReadonlyMap<number, LiveTurn>
   /** The dispatches the cards on the page point at, by id. */
   dispatchById: ReadonlyMap<number, DispatchInfo>
   /** Read these dispatches again (a [Stop] that did not see its own write
@@ -98,6 +94,32 @@ interface PersonalAgentContextValue {
 const PersonalAgentContext = createContext<PersonalAgentContextValue | null>(
   null
 )
+
+/** Each reply in flight as last heard, by reply row id: the step it is on
+ *  and every text run so far — the newest copy only (by `ver`), and none
+ *  once the row settled. Provided apart from the store's value: it changes
+ *  with every few words, and in the value it drew the whole page again each
+ *  time. It still goes wherever the value goes, in the same commit (a viewed
+ *  assistant's store hands both up at once), so a reply's words are never
+ *  drawn against rows from before them. */
+type LiveReplies = ReadonlyMap<number, LiveTurn>
+
+const NO_LIVE_REPLIES: LiveReplies = new Map()
+
+const LiveRepliesContext = createContext<LiveReplies>(NO_LIVE_REPLIES)
+
+/** Every reply in flight of the store read below, by reply row id. */
+export function useLiveReplies(): LiveReplies {
+  return useContext(LiveRepliesContext)
+}
+
+/** Reply `rowId` in flight, as last heard. */
+export function useLiveReply(
+  rowId: number | null | undefined
+): LiveTurn | undefined {
+  const live = useContext(LiveRepliesContext)
+  return rowId == null ? undefined : live.get(rowId)
+}
 
 /** A switch to another assistant under way (`ViewedPersonalAgentProvider`):
  *  the one picked (`to`, `null` the primary) is still being read, and the
@@ -274,10 +296,12 @@ export function PersonalAgentProvider({
    *  assistant — keyed by it, so another assistant starts afresh. */
   botId?: number | null
 }) {
-  const value = usePersonalAgentStore(botId)
+  const [value, live] = usePersonalAgentStore(botId)
   return (
     <PersonalAgentContext.Provider value={value}>
-      {children}
+      <LiveRepliesContext.Provider value={live}>
+        {children}
+      </LiveRepliesContext.Provider>
     </PersonalAgentContext.Provider>
   )
 }
@@ -285,7 +309,7 @@ export function PersonalAgentProvider({
 /** One assistant's store: its snapshot and timeline, kept current. */
 function usePersonalAgentStore(
   botId: number | null
-): PersonalAgentContextValue {
+): [PersonalAgentContextValue, LiveReplies] {
   const [snapshot, setSnapshot] = useState<PersonalAgentSnapshot | null>(null)
   /** The primary's id, as its latest snapshot says (for the primary's
    *  store) — unknown again once it says there is none: deleted, and one
@@ -301,9 +325,7 @@ function usePersonalAgentStore(
   const [dispatchVersion, setDispatchVersion] = useState(0)
   const [itemVersion, setItemVersion] = useState(0)
   const [routineVersion, setRoutineVersion] = useState(0)
-  const [liveReplies, setLiveReplies] = useState<ReadonlyMap<number, LiveTurn>>(
-    () => new Map()
-  )
+  const [liveReplies, setLiveReplies] = useState<LiveReplies>(NO_LIVE_REPLIES)
   const [dispatchById, setDispatchById] = useState<
     ReadonlyMap<number, DispatchInfo>
   >(() => new Map())
@@ -398,7 +420,7 @@ function usePersonalAgentStore(
           rowsRef.current = []
           setRows([])
           setHasOlder(false)
-          setLiveReplies(new Map())
+          setLiveReplies(NO_LIVE_REPLIES)
           setDispatchById(new Map())
           setQuoted(new Map())
           changedSince.current = null
@@ -838,7 +860,6 @@ function usePersonalAgentStore(
       itemVersion,
       routineVersion,
       needsOwner,
-      liveReplies,
       dispatchById,
       refetchDispatches: fetchDispatches,
       quoted,
@@ -857,7 +878,6 @@ function usePersonalAgentStore(
       itemVersion,
       routineVersion,
       needsOwner,
-      liveReplies,
       dispatchById,
       fetchDispatches,
       quoted,
@@ -865,7 +885,7 @@ function usePersonalAgentStore(
     ]
   )
 
-  return value
+  return [value, liveReplies]
 }
 
 /** The primary's store, where the page shows another assistant: the
@@ -900,7 +920,6 @@ function pendingStore(botId: number): PersonalAgentContextValue {
     itemVersion: 0,
     routineVersion: 0,
     needsOwner: false,
-    liveReplies: new Map(),
     dispatchById: new Map(),
     refetchDispatches: async () => {},
     quoted: new Map(),
@@ -917,6 +936,13 @@ export const SWITCH_HOLD_MS = 1500
  *  the pointer rested on, is at once. */
 export const WARM_STORES = 3
 
+/** A store as a viewed assistant's hands it up: its value and its replies
+ *  in flight, together. */
+interface HeldStore {
+  value: PersonalAgentContextValue
+  live: LiveReplies
+}
+
 /** Holds a work assistant's store and hands it up; renders nothing. */
 function ViewedStore({
   botId,
@@ -924,11 +950,14 @@ function ViewedStore({
   onGone,
 }: {
   botId: number
-  onValue: (v: { bot: number; value: PersonalAgentContextValue }) => void
+  onValue: (v: { bot: number; held: HeldStore }) => void
   onGone: (bot: number) => void
 }) {
-  const value = usePersonalAgentStore(botId)
-  useEffect(() => onValue({ bot: botId, value }), [botId, value, onValue])
+  const [value, live] = usePersonalAgentStore(botId)
+  useEffect(
+    () => onValue({ bot: botId, held: { value, live } }),
+    [botId, value, live, onValue]
+  )
   useEffect(() => () => onGone(botId), [botId, onGone])
   return null
 }
@@ -962,12 +991,13 @@ export function ViewedPersonalAgentProvider({
   children: ReactNode
 }) {
   const primary = useContext(PersonalAgentContext)
-  const [stores, setStores] = useState<
-    ReadonlyMap<number, PersonalAgentContextValue>
-  >(() => new Map())
+  const primaryLive = useContext(LiveRepliesContext)
+  const [stores, setStores] = useState<ReadonlyMap<number, HeldStore>>(
+    () => new Map()
+  )
   const onValue = useCallback(
-    ({ bot, value }: { bot: number; value: PersonalAgentContextValue }) =>
-      setStores((held) => new Map(held).set(bot, value)),
+    ({ bot, held: store }: { bot: number; held: HeldStore }) =>
+      setStores((held) => new Map(held).set(bot, store)),
     []
   )
   const onGone = useCallback(
@@ -1007,8 +1037,11 @@ export function ViewedPersonalAgentProvider({
     setPicked(other)
     setGaveUp(null)
   }
-  const storeOf = (bot: number | null) =>
-    bot == null ? primary : (stores.get(bot) ?? null)
+  const heldOf = (bot: number | null): HeldStore | null =>
+    bot == null
+      ? primary && { value: primary, live: primaryLive }
+      : (stores.get(bot) ?? null)
+  const storeOf = (bot: number | null) => heldOf(bot)?.value ?? null
   const wanted = storeOf(other)
   if (shown !== other && (isReady(wanted) || gaveUp === other)) {
     setShown(other)
@@ -1019,10 +1052,10 @@ export function ViewedPersonalAgentProvider({
     const timer = window.setTimeout(() => setGaveUp(other), SWITCH_HOLD_MS)
     return () => window.clearTimeout(timer)
   }, [switching, other])
-  const held = switching ? storeOf(shown) : null
   // The store the page showed, as it is, while another is read: marking it
   // switching apart from it re-renders nothing that only reads the store.
-  const value = held ?? storeOf(other)
+  const shownStore = (switching ? heldOf(shown) : null) ?? heldOf(other)
+  const value = shownStore?.value ?? null
   const pending = useMemo(() => pendingStore(other ?? 0), [other])
   const switchState = useMemo<PersonalAgentSwitch>(
     () => (switching ? { switching: true, to: other } : NOT_SWITCHING),
@@ -1042,7 +1075,11 @@ export function ViewedPersonalAgentProvider({
       <PrefetchAssistantContext.Provider value={prefetch}>
         <PersonalAgentSwitchContext.Provider value={switchState}>
           <PersonalAgentContext.Provider value={value ?? pending}>
-            {children}
+            <LiveRepliesContext.Provider
+              value={shownStore?.live ?? NO_LIVE_REPLIES}
+            >
+              {children}
+            </LiveRepliesContext.Provider>
           </PersonalAgentContext.Provider>
         </PersonalAgentSwitchContext.Provider>
       </PrefetchAssistantContext.Provider>

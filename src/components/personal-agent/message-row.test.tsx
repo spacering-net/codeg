@@ -39,8 +39,9 @@ vi.mock("@/lib/platform", () => ({
 vi.mock("sonner", () => ({ toast: toasts }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
+  useLiveReply: (id: number | null | undefined) =>
+    id == null ? undefined : pa.liveReplies.get(id),
   usePersonalAgent: () => ({
-    liveReplies: pa.liveReplies,
     dispatchById: pa.dispatchById,
     snapshot: pa.snapshot,
     quoted: new Map(),

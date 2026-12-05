@@ -5,7 +5,9 @@ import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 const roster = vi.hoisted(() => ({ entries: null as unknown[] | null }))
 vi.mock("@/stores/personal-agent-roster-store", () => ({
-  useRoster: () => roster.entries,
+  useRosterHold: () => {},
+  usePersonalAgentRoster: <T>(pick: (s: { entries: unknown[] | null }) => T) =>
+    pick({ entries: roster.entries }),
 }))
 
 import { useAssistantsBadge } from "./use-assistants-badge"

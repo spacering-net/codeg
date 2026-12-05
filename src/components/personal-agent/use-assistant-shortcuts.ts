@@ -28,7 +28,7 @@ import {
 import type { RosterEntry } from "@/lib/types"
 import {
   usePersonalAgentRoster,
-  useRoster,
+  useRosterHold,
 } from "@/stores/personal-agent-roster-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
@@ -82,7 +82,7 @@ function editsText(target: EventTarget | null): boolean {
 
 export function useAssistantShortcuts(): void {
   // The roster stays read while the page is up.
-  useRoster()
+  useRosterHold()
   const { shortcuts } = useShortcutSettings()
   const locale = useLocale()
   const viewBot = usePersonalAgentUi((s) => s.viewBot)

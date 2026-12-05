@@ -1,6 +1,10 @@
 "use client"
 
-import { useRoster } from "@/stores/personal-agent-roster-store"
+import type { RosterEntry } from "@/lib/types"
+import {
+  usePersonalAgentRoster,
+  useRosterHold,
+} from "@/stores/personal-agent-roster-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 /**
@@ -15,17 +19,31 @@ export function useAssistantsBadge(
   primaryUnseen: number,
   primaryNeeds: boolean
 ): { unreadBots: number; needsOwner: boolean } {
-  const roster = useRoster()
+  useRosterHold()
   const watching = usePersonalAgentUi((s) => s.watching)
   const viewBot = usePersonalAgentUi((s) => s.viewBot)
   const watched = watching ? (viewBot ?? primaryId) : null
-  if (!roster) {
+  // Read as the two numbers it comes to: an assistant's state that changes
+  // neither (a reply's next step) redraws nothing here.
+  const counted = usePersonalAgentRoster((s) =>
+    s.entries ? countBadge(s.entries, watched) : null
+  )
+  if (counted == null) {
     const seen = watching && viewBot == null
     return {
       unreadBots: primaryUnseen > 0 && !seen ? 1 : 0,
       needsOwner: primaryNeeds,
     }
   }
+  return { unreadBots: Math.floor(counted / 2), needsOwner: counted % 2 === 1 }
+}
+
+/** The badge as one number: twice the assistants with something unseen,
+ *  plus one when any waits on the owner. */
+function countBadge(
+  roster: readonly RosterEntry[],
+  watched: number | null
+): number {
   let unreadBots = 0
   let needsOwner = false
   for (const e of roster) {
@@ -40,5 +58,5 @@ export function useAssistantsBadge(
       unreadBots += 1
     }
   }
-  return { unreadBots, needsOwner }
+  return unreadBots * 2 + (needsOwner ? 1 : 0)
 }

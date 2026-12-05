@@ -246,6 +246,8 @@ export function PersonalAgentPageTitle() {
   // the popover closing as one opens.
   const [rosterOpen, setRosterOpen] = useState(false)
   const rosterDialogs = useRosterDialogs()
+  // Held still: the list is memoized.
+  const closeRoster = useCallback(() => setRosterOpen(false), [])
   const dialogs = useMemo<RosterDialogs>(() => {
     const closing =
       <A extends unknown[]>(open: (...args: A) => void) =>
@@ -314,7 +316,7 @@ export function PersonalAgentPageTitle() {
                   variant="popover"
                   readOnly={readOnly}
                   dialogs={dialogs}
-                  onPick={() => setRosterOpen(false)}
+                  onPick={closeRoster}
                 />
               </PopoverContent>
             </Popover>

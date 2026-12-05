@@ -12,7 +12,7 @@
  * While it is written, its actions (on hover) can stop it.
  */
 
-import { Fragment, useMemo, useState, type ReactNode } from "react"
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
   Brain,
@@ -28,7 +28,7 @@ import {
 import { toast } from "sonner"
 
 import { MessageResponse } from "@/components/ai-elements/message"
-import { usePersonalAgent } from "@/contexts/personal-agent-context"
+import { useLiveReply, type LiveTurn } from "@/contexts/personal-agent-context"
 import { personalAgentResend } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { useBotId } from "@/contexts/personal-agent-context"
@@ -543,10 +543,9 @@ function partBlocks({
  *  runs. */
 function usePartTexts(
   row: TimelineRow | null,
-  part: TurnPart
+  part: TurnPart,
+  heard: LiveTurn | undefined
 ): { texts: ReplyText[]; latest: number | null } {
-  const { liveReplies } = usePersonalAgent()
-  const heard = row ? liveReplies.get(row.id) : undefined
   return useMemo(() => {
     if (!row) return { texts: [], latest: null }
     const all = turnTexts(row, heard, part.lines)
@@ -568,12 +567,23 @@ function usePartTexts(
 }
 
 export function ReplyBubble({ item }: { item: ReplyItem }) {
+  // Every bubble hears the replies in flight; only the one whose words came
+  // is drawn again.
+  return <ReplyBubbleBody item={item} heard={useLiveReply(item.row?.id)} />
+}
+
+const ReplyBubbleBody = memo(function ReplyBubbleBody({
+  item,
+  heard,
+}: {
+  item: ReplyItem
+  /** Its reply in flight, as last heard. */
+  heard: LiveTurn | undefined
+}) {
   const tr = useTranslations("PersonalAgent.routines")
   const tb = useTranslations("PersonalAgent.brief")
   const scope = usePageScope()
-  const { liveReplies } = usePersonalAgent()
   const row = item.row
-  const heard = row ? liveReplies.get(row.id) : undefined
   const view = useMemo(
     () =>
       replyView({
@@ -585,7 +595,7 @@ export function ReplyBubble({ item }: { item: ReplyItem }) {
       }),
     [row, heard, item.attached, item.owners, item.pills]
   )
-  const { texts, latest } = usePartTexts(row, item.part)
+  const { texts, latest } = usePartTexts(row, item.part, heard)
   // Its runs and the work handed out between them, in the order they came;
   // work its turn handed out at no recorded step comes after the answers,
   // as it always did.
@@ -818,7 +828,7 @@ export function ReplyBubble({ item }: { item: ReplyItem }) {
       )}
     </MessageRow>
   )
-}
+})
 
 type SaidItem = Extract<MessageItem, { kind: "said" }>
 
@@ -831,7 +841,18 @@ type SaidItem = Extract<MessageItem, { kind: "said" }>
  * actions copy it, with no quote — it is no message of its own.
  */
 export function SaidBubble({ item }: { item: SaidItem }) {
-  const { texts, latest } = usePartTexts(item.reply, item.part)
+  return <SaidBubbleBody item={item} heard={useLiveReply(item.reply.id)} />
+}
+
+/** As `ReplyBubbleBody`: drawn again for its own reply's words only. */
+const SaidBubbleBody = memo(function SaidBubbleBody({
+  item,
+  heard,
+}: {
+  item: SaidItem
+  heard: LiveTurn | undefined
+}) {
+  const { texts, latest } = usePartTexts(item.reply, item.part, heard)
   const entries = partEntries(texts, item.partPills, item.pills)
   const running = replyState(item.reply) === "running"
   if (texts.length === 0 && item.pills.length === 0) return null
@@ -869,4 +890,4 @@ export function SaidBubble({ item }: { item: SaidItem }) {
       })}
     </MessageRow>
   )
-}
+})

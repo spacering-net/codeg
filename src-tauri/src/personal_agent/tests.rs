@@ -7944,6 +7944,37 @@ async fn an_assistants_state_is_pushed_one_computation_at_a_time_and_after_its_l
     assert!(last_touch.elapsed() >= std::time::Duration::from_millis(900));
 }
 
+#[tokio::test]
+async fn an_assistants_state_that_says_nothing_new_is_not_sent_again() {
+    let (host, w, _tmp) = hosted().await;
+    host.live.set_enabled(true);
+    let settle = || async {
+        for _ in 0..60 {
+            if host.live.test_settled(w) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the push never settled");
+    };
+    host.touch(w);
+    settle().await;
+    assert_eq!(host.live.test_sent(), 1, "the first state goes out");
+    // Touched again with nothing changed (a reply's next words): computed,
+    // not sent.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    host.touch(w);
+    settle().await;
+    assert_eq!(host.live.test_counts().0, 2, "computed again");
+    assert_eq!(host.live.test_sent(), 1, "the same state is held back");
+    // A change goes out.
+    host.live.flash(w, crate::models::personal_agent_roster::FaceState::Done);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    host.touch(w);
+    settle().await;
+    assert_eq!(host.live.test_sent(), 2, "a changed state is sent");
+}
+
 
 // ── 1.8: seeing all of codeg, the PR ladder ────────────────────────────────
 

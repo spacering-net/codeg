@@ -29,6 +29,7 @@ import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import { personalAgentCancel } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { formatDate } from "@/lib/date-format"
 import { useBotId } from "@/contexts/personal-agent-context"
 import { cn, copyTextFromMenu, copyTextToClipboard } from "@/lib/utils"
 
@@ -67,7 +68,7 @@ export function useMessageTime(): (iso: string) => string {
     const days = Math.round((startOfDay(now) - startOfDay(at)) / 86_400_000)
     if (days === 0) return clock
     if (days === 1) return t("yesterday", { time: clock })
-    const date = at.toLocaleDateString(locale, {
+    const date = formatDate(at, locale, {
       month: "short",
       day: "numeric",
       ...(at.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
@@ -80,7 +81,7 @@ export function useMessageTime(): (iso: string) => string {
 function clockOf(iso: string, locale: string): string {
   const at = new Date(iso)
   if (Number.isNaN(at.getTime())) return ""
-  return at.toLocaleTimeString(locale, {
+  return formatDate(at, locale, {
     hour: "2-digit",
     minute: "2-digit",
   })
@@ -94,7 +95,7 @@ function useWhen(at: string, durationMs?: number | null): string {
   const elapsed = useElapsedLabel()
   const date = new Date(at)
   if (Number.isNaN(date.getTime())) return ""
-  const time = date.toLocaleString(locale, {
+  const time = formatDate(date, locale, {
     dateStyle: "medium",
     timeStyle: "short",
   })

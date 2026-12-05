@@ -16,6 +16,7 @@
  *   head's [+] and the rows' menus open the same ones.
  */
 
+import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 import { ListFilter, Plus } from "lucide-react"
 
@@ -32,7 +33,10 @@ import {
   saveSectionCollapsed,
 } from "@/lib/sidebar-view-mode-storage"
 import { cn } from "@/lib/utils"
-import { useRoster } from "@/stores/personal-agent-roster-store"
+import {
+  usePersonalAgentRoster,
+  useRosterHold,
+} from "@/stores/personal-agent-roster-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import {
@@ -75,6 +79,9 @@ export function SidebarAssistants({ dialogs }: { dialogs: RosterDialogs }) {
   const { snapshot } = usePrimaryAgent()
   const { routeId, setRoute } = useWorkbenchRoute()
   const readOnly = snapshot != null && snapshot.status.engine !== "here"
+  // Props that hold still, so the list (memoized) is not drawn again each
+  // time the primary's store moves.
+  const onPick = useCallback(() => setRoute("personalAgent"), [setRoute])
   return (
     <div data-pa-sidebar-assistants>
       <PersonalAgentRoster
@@ -82,7 +89,7 @@ export function SidebarAssistants({ dialogs }: { dialogs: RosterDialogs }) {
         readOnly={readOnly}
         dialogs={dialogs}
         active={routeId === "personalAgent"}
-        onPick={() => setRoute("personalAgent")}
+        onPick={onPick}
       />
     </div>
   )
@@ -91,9 +98,14 @@ export function SidebarAssistants({ dialogs }: { dialogs: RosterDialogs }) {
 /** The count beside the section's title: the assistants listed (the hidden
  *  ones only when shown). */
 export function useSidebarAssistantsCount(): number {
-  const roster = useRoster()
+  useRosterHold()
   const [showHidden] = useShowHiddenAssistants()
-  return (roster ?? []).filter((e) => showHidden || !e.roster.hidden).length
+  // The number only: the sidebar's whole list reads it, and is not drawn
+  // again for an assistant's state.
+  return usePersonalAgentRoster(
+    (s) =>
+      (s.entries ?? []).filter((e) => showHidden || !e.roster.hidden).length
+  )
 }
 
 /** The section head's actions: the filter and [+ new assistant]. */
@@ -106,10 +118,12 @@ export function AssistantsSectionActions({
   className: string
 }) {
   const t = useTranslations("PersonalAgent.bots.roster")
-  const roster = useRoster()
+  useRosterHold()
   const { snapshot } = usePrimaryAgent()
   const [showHidden, setShowHidden] = useShowHiddenAssistants()
-  const hiddenCount = (roster ?? []).filter((e) => e.roster.hidden).length
+  const hiddenCount = usePersonalAgentRoster(
+    (s) => (s.entries ?? []).filter((e) => e.roster.hidden).length
+  )
   // A new one needs the primary set up (its brain is the primary's), and
   // the engine here.
   const canAdd = snapshot?.agent != null && snapshot.status.engine === "here"
