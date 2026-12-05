@@ -23,6 +23,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { MessageResponse } from "@/components/ai-elements/message"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import { cleanTitle } from "@/lib/activity/progress"
@@ -128,15 +129,13 @@ function StepLine({ step, live }: { step: StepInfo; live: boolean }) {
           : "text-muted-foreground"
       )}
     >
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          live && (thinking || !step.awaiting) && "activity-shimmer"
-        )}
+      <ShimmerText
+        active={live && (thinking || !step.awaiting)}
+        className="min-w-0 flex-1 truncate"
         title={label}
       >
         {label}
-      </span>
+      </ShimmerText>
       {elapsed ? (
         <span className="shrink-0 text-xs tabular-nums">{elapsed}</span>
       ) : null}

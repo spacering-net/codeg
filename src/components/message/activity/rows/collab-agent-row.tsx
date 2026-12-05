@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { BotIcon } from "lucide-react"
 
 import { MessageResponse } from "@/components/ai-elements/message"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { previewLine } from "@/lib/activity/format"
 import type { StepStatus } from "@/lib/activity/types"
 import {
@@ -219,14 +220,15 @@ export const CollabAgentRow = memo(function CollabAgentRow({
         )}
       >
         <span className="flex min-w-0 items-baseline gap-2 overflow-hidden">
-          <span
+          <ShimmerText
+            active={isRunning}
             className={cn(
               "shrink-0 font-semibold",
-              isRunning ? "activity-shimmer" : "text-foreground"
+              !isRunning && "text-foreground"
             )}
           >
             {label}
-          </span>
+          </ShimmerText>
           {idBadge ? (
             <span
               className="shrink-0 font-mono text-[0.8125rem] text-activity-secondary"

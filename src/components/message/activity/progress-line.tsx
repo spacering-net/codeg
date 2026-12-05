@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { ArrowUpRightIcon } from "lucide-react"
 
 import { Skeleton } from "@/components/ui/skeleton"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import type { StepProgress } from "@/lib/activity/progress"
 import { cn } from "@/lib/utils"
 import { StepBar } from "./step-bar"
@@ -37,16 +38,17 @@ export function ProgressLine({
     <div className="flex min-w-0 items-center gap-3 pb-0.5 text-sm">
       {progress ? <StepBar progress={progress} live={working} /> : null}
       {summary ? (
-        <span
+        <ShimmerText
+          active={summaryLive}
           dir="auto"
           className={cn(
             "min-w-0 flex-1 truncate",
-            summaryLive ? "activity-shimmer" : "text-muted-foreground"
+            !summaryLive && "text-muted-foreground"
           )}
           title={summary}
         >
           {summary}
-        </span>
+        </ShimmerText>
       ) : placeholder ? (
         <div
           aria-hidden="true"

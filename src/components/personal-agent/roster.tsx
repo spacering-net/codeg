@@ -95,6 +95,7 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import { Input } from "@/components/ui/input"
+import { ShimmerLight } from "@/components/ui/shimmer-text"
 import {
   personalAgentBotCopy,
   personalAgentRosterAct,
@@ -993,6 +994,7 @@ export function PersonalAgentRoster({
             className={cn("break-words", lineTone(line.tone))}
           >
             {line.text}
+            {line.tone === "busy" ? <ShimmerLight text={line.text} /> : null}
           </p>
         ) : null}
         {view.stale ? (
@@ -1251,6 +1253,9 @@ export function PersonalAgentRoster({
               className={cn("truncate text-xs", lineTone(shownLine.tone))}
             >
               {shownLine.text}
+              {shownLine.tone === "busy" ? (
+                <ShimmerLight text={shownLine.text} />
+              ) : null}
             </span>
           ) : null}
         </span>

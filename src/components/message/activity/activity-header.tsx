@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import type { ActivitySummary } from "@/lib/activity/types"
 import { cn } from "@/lib/utils"
 import { RowChevron } from "./activity-row"
+import { ShimmerLight } from "@/components/ui/shimmer-text"
 
 /** Categories the header names, most telling first; at most three are shown
  *  (the full breakdown is in the tooltip) so the line never reads like a
@@ -163,9 +164,13 @@ export const ActivityHeader = memo(function ActivityHeader({
               onClick={toggle.onToggle}
             >
               {label}
+              {completed ? null : <ShimmerLight text={label} />}
             </button>
           ) : (
-            <span className={labelClass}>{label}</span>
+            <span className={labelClass}>
+              {label}
+              {completed ? null : <ShimmerLight text={label} />}
+            </span>
           )}
           {hasSummaryLine ? (
             <span
