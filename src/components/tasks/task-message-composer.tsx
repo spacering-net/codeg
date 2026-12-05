@@ -32,6 +32,7 @@ import { useComposerAttachments } from "@/components/chat/composer/use-composer-
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
+import { DirectoryBrowserDialog } from "@/components/shared/directory-browser-dialog"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
 import { useTranslations } from "next-intl"
 import type {
@@ -383,12 +384,21 @@ export function TaskMessageComposer({
         </div>
       ) : null}
       {!attach.showNativePaperclip && (
-        <ServerFileBrowserDialog
-          open={attach.serverFilePickerOpen}
-          onOpenChange={attach.setServerFilePickerOpen}
-          onSelect={attach.handleServerFilesSelected}
-          initialPath={folderPath ?? undefined}
-        />
+        <>
+          <ServerFileBrowserDialog
+            open={attach.serverFilePickerOpen}
+            onOpenChange={attach.setServerFilePickerOpen}
+            onSelect={attach.handleServerFilesSelected}
+            initialPath={folderPath ?? undefined}
+          />
+          <DirectoryBrowserDialog
+            open={attach.serverFolderPickerOpen}
+            onOpenChange={attach.setServerFolderPickerOpen}
+            onSelect={attach.handleServerFolderSelected}
+            title={t("attachServerFolder")}
+            initialPath={folderPath ?? undefined}
+          />
+        </>
       )}
     </div>
   )

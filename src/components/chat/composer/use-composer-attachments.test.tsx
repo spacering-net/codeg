@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { ClipboardFile } from "@/lib/clipboard-files"
+import { openFileDialog } from "@/lib/platform"
 import { buildFileUri } from "@/lib/reference-link"
 
 import { DRAG_DROP_IMAGE_MAX_BYTES } from "./attachment-files"
@@ -288,5 +289,71 @@ describe("appendClipboardFiles (a paste with no files of its own)", () => {
       expect(await result.current.appendClipboardFiles()).toBe(false)
     })
     expect(fileBadgeUris()).toEqual([])
+  })
+})
+
+describe("attaching folders", () => {
+  function fileBadges(): Array<{ uri: string; label: string; kind: string }> {
+    const badges: Array<{ uri: string; label: string; kind: string }> = []
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "reference" && node.attrs.refType === "file") {
+        badges.push({
+          uri: node.attrs.uri,
+          label: node.attrs.label,
+          kind: node.attrs.meta?.fileKind,
+        })
+      }
+    })
+    return badges
+  }
+
+  beforeEach(() => {
+    vi.mocked(openFileDialog).mockReset()
+  })
+
+  it("attaches the folders picked in the native dialog by their paths", async () => {
+    // An extension in a folder's name must not make it an image.
+    vi.mocked(openFileDialog).mockResolvedValue(["/work/src", "/work/shot.png"])
+    const { result } = renderAttachments()
+    await act(() => result.current.handlePickFolders())
+    expect(openFileDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true, multiple: true })
+    )
+    expect(fileBadges()).toEqual([
+      { uri: buildFileUri("/work/src"), label: "src", kind: "dir" },
+      { uri: buildFileUri("/work/shot.png"), label: "shot.png", kind: "dir" },
+    ])
+    expect(result.current.imageAttachments).toEqual([])
+    expect(api.readFileBase64).not.toHaveBeenCalled()
+    expect(api.uploadAttachment).not.toHaveBeenCalled()
+    expect(result.current.intakePending).toBe(false)
+  })
+
+  it("inserts nothing when the native dialog is cancelled", async () => {
+    vi.mocked(openFileDialog).mockResolvedValue(null)
+    const { result } = renderAttachments()
+    await act(() => result.current.handlePickFolders())
+    expect(fileBadges()).toEqual([])
+    expect(result.current.intakePending).toBe(false)
+  })
+
+  it("attaches a folder picked on the server once", () => {
+    env.remoteId = 7
+    const { result } = renderAttachments()
+    act(() => result.current.handleServerFolderSelected("/srv/app"))
+    act(() => result.current.handleServerFolderSelected("/srv/app"))
+    expect(fileBadges()).toEqual([
+      { uri: buildFileUri("/srv/app"), label: "app", kind: "dir" },
+    ])
+    expect(api.uploadAttachment).not.toHaveBeenCalled()
+  })
+
+  it("keeps drawing picked files as files", async () => {
+    vi.mocked(openFileDialog).mockResolvedValue(["/work/a.ts"])
+    const { result } = renderAttachments()
+    await act(() => result.current.handlePickFiles())
+    expect(fileBadges()).toEqual([
+      { uri: buildFileUri("/work/a.ts"), label: "a.ts", kind: "file" },
+    ])
   })
 })
