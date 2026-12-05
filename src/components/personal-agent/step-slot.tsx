@@ -129,13 +129,17 @@ function StepLine({ step, live }: { step: StepInfo; live: boolean }) {
           : "text-muted-foreground"
       )}
     >
-      <ShimmerText
-        active={live && (thinking || !step.awaiting)}
-        className="min-w-0 flex-1 truncate"
-        title={label}
-      >
-        {label}
-      </ShimmerText>
+      {/* The label as wide as its words, in the room it fills: a running
+          label's light crosses its box. */}
+      <span className="flex min-w-0 flex-1">
+        <ShimmerText
+          active={live && (thinking || !step.awaiting)}
+          className="min-w-0 truncate"
+          title={label}
+        >
+          {label}
+        </ShimmerText>
+      </span>
       {elapsed ? (
         <span className="shrink-0 text-xs tabular-nums">{elapsed}</span>
       ) : null}

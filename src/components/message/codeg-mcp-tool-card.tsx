@@ -226,13 +226,17 @@ export function CodegMcpToolCard({
           isError ? "text-destructive" : "text-muted-foreground"
         )}
       />
-      <ShimmerText
-        active={isRunning}
-        title={label}
-        className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
-      >
-        {label}
-      </ShimmerText>
+      {/* The label as wide as its words, in the room it fills: a running
+          label's light crosses its box. */}
+      <span className="flex min-w-0 flex-1">
+        <ShimmerText
+          active={isRunning}
+          title={label}
+          className="min-w-0 truncate text-xs font-medium text-foreground"
+        >
+          {label}
+        </ShimmerText>
+      </span>
       <StatusBadge status={model.status} />
       {expandable &&
         (expanded ? (

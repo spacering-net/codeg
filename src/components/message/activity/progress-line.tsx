@@ -38,17 +38,22 @@ export function ProgressLine({
     <div className="flex min-w-0 items-center gap-3 pb-0.5 text-sm">
       {progress ? <StepBar progress={progress} live={working} /> : null}
       {summary ? (
-        <ShimmerText
-          active={summaryLive}
-          dir="auto"
-          className={cn(
-            "min-w-0 flex-1 truncate",
-            !summaryLive && "text-muted-foreground"
-          )}
-          title={summary}
-        >
-          {summary}
-        </ShimmerText>
+        // The summary as wide as its words, in the room it fills (on the
+        // side its own direction starts): a live summary's light crosses
+        // its box. Its direction is the box's: an element with its own `dir`
+        // is left out when the box finds its direction from its text.
+        <span dir="auto" className="flex min-w-0 flex-1">
+          <ShimmerText
+            active={summaryLive}
+            className={cn(
+              "min-w-0 truncate",
+              !summaryLive && "text-muted-foreground"
+            )}
+            title={summary}
+          >
+            {summary}
+          </ShimmerText>
+        </span>
       ) : placeholder ? (
         <div
           aria-hidden="true"

@@ -2623,7 +2623,10 @@
    direction, as the gradient did.
 
    The label must have no inline padding (the copy starts at its padding
-   edge) and, to be cut with an ellipsis, be the box that truncates. */
+   edge), be as wide as its words (the light crosses the whole box: one
+   stretched across a row lit its words for a sixth of the turn and empty
+   space the rest) and, to be cut with an ellipsis, be the box that
+   truncates. */
 .activity-shimmer {
   position: relative;
   color: var(--muted-foreground);

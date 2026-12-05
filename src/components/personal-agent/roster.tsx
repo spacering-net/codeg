@@ -991,7 +991,11 @@ export function PersonalAgentRoster({
         {line ? (
           <p
             data-pa-roster-line={line.tone}
-            className={cn("break-words", lineTone(line.tone))}
+            // As wide as its words: a busy line's light crosses its box.
+            className={cn(
+              "max-w-full self-start break-words",
+              lineTone(line.tone)
+            )}
           >
             {line.text}
             {line.tone === "busy" ? <ShimmerLight text={line.text} /> : null}
@@ -1250,7 +1254,12 @@ export function PersonalAgentRoster({
           {shownLine ? (
             <span
               data-pa-roster-line={shownLine.tone}
-              className={cn("truncate text-xs", lineTone(shownLine.tone))}
+              // As wide as its words, not the row: a busy line's light
+              // crosses its box.
+              className={cn(
+                "max-w-full self-start truncate text-xs",
+                lineTone(shownLine.tone)
+              )}
             >
               {shownLine.text}
               {shownLine.tone === "busy" ? (
