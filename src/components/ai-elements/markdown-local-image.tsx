@@ -6,7 +6,6 @@ import {
   useEffect,
   useMemo,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from "react"
 import type { Components } from "streamdown"
@@ -22,6 +21,7 @@ import {
   useImageActions,
 } from "@/components/message/image-actions"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { LOCAL_IMAGE_TAG } from "./remark-local-images"
 
 type ImageScope = {
   /** Null for a transcript whose folder is unknown. */
@@ -191,21 +191,20 @@ function LocalMarkdownImage({
   )
 }
 
-export function MarkdownImageSpan({
-  // The parser node is not a DOM attribute.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  node: _node,
+/** A local image's element (`remarkLocalImages`), drawn as the image. */
+function MarkdownLocalImage({
   children,
   ...props
-}: ComponentProps<"span"> & {
+}: {
   node?: unknown
+  children?: ReactNode
   "data-codeg-local-image"?: string
   "data-codeg-image-linked"?: string
 }) {
   // Non-empty, not merely present: `remarkLocalImages` only ever emits a
   // destination it already parsed, so a valueless attribute can only come from
-  // author-written raw HTML — leave that span as the plain text it is instead
-  // of decorating it with a broken-image icon.
+  // author-written raw HTML — leave that element as the plain text it is
+  // instead of decorating it with a broken-image icon.
   const source = props["data-codeg-local-image"]
   if (source) {
     return (
@@ -216,9 +215,11 @@ export function MarkdownImageSpan({
       />
     )
   }
-  return <span {...props}>{children}</span>
+  return <span>{children}</span>
 }
 
+/** Local images only: a `<span>` is left to render as itself (see
+ *  `LOCAL_IMAGE_TAG`). */
 export const markdownLocalImageComponents: Components = {
-  span: MarkdownImageSpan as Components["span"],
+  [LOCAL_IMAGE_TAG]: MarkdownLocalImage as Components[string],
 }

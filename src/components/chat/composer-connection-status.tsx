@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState, useSyncExternalStore } from "react"
+import { useCallback, useRef, useState, useSyncExternalStore } from "react"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
   HeartHandshake,
@@ -23,6 +23,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { isConnectionBusy } from "@/lib/connection-teardown"
+import { connRenderEqual } from "@/hooks/use-connection"
 import { cn } from "@/lib/utils"
 
 // Connection-only states. The session "prompting" state is intentionally
@@ -103,10 +104,23 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
     },
     [store, tabId]
   )
-  const getConnSnapshot = useCallback(
-    () => (tabId ? store.getConnection(tabId) : undefined),
-    [store, tabId]
-  )
+  // The connection as last drawn, kept while only what streams through it
+  // changes (`connRenderEqual`, as `useConnection` does): the connection is a
+  // new object on every event of a streaming reply, and nothing this reads
+  // moves with them — taken whole, it drew the heart and its popover again
+  // some forty times a second.
+  const drawnRef = useRef<{
+    key: string | null
+    conn: ReturnType<typeof store.getConnection>
+  }>({ key: tabId, conn: undefined })
+  const getConnSnapshot = useCallback(() => {
+    const raw = tabId ? store.getConnection(tabId) : undefined
+    const drawn = drawnRef.current
+    if (drawn.key === tabId && connRenderEqual(drawn.conn ?? null, raw ?? null))
+      return drawn.conn
+    drawnRef.current = { key: tabId, conn: raw }
+    return raw
+  }, [store, tabId])
   const conn = useSyncExternalStore(
     subscribeConn,
     getConnSnapshot,

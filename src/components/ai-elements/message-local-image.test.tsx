@@ -30,7 +30,11 @@ vi.mock("@/components/message/image-actions", () => ({
 // Keep the real Streamdown parse/sanitize/harden pipeline. Mocking Streamdown
 // would miss the exact failure that used to replace this image with text.
 import { MessageResponse } from "./message"
-import { MarkdownImageProvider } from "./markdown-local-image"
+import {
+  MarkdownImageProvider,
+  markdownLocalImageComponents,
+} from "./markdown-local-image"
+import { LOCAL_IMAGE_TAG } from "./remark-local-images"
 import { LOCAL_IMAGE_MAX_BYTES } from "@/lib/markdown-local-image"
 
 const PNG =
@@ -245,6 +249,23 @@ describe("inline local images in real chat Markdown", () => {
     )
     expect(screen.queryByRole("img")).not.toBeInTheDocument()
     expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it("leaves an author-written span with a destination as plain text too", async () => {
+    // A local image is an element of its own now; a span is only a span.
+    const { container } = render(
+      preview('<span data-codeg-local-image="./shot.png">caption</span>')
+    )
+    await waitFor(() => expect(container.textContent).toContain("caption"))
+    expect(screen.queryByRole("img")).not.toBeInTheDocument()
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it("leaves every span to render as itself", () => {
+    // A streaming reply's fade wraps each character in a span: drawn through
+    // a component, the text being written drew it again for every character
+    // on every update.
+    expect(Object.keys(markdownLocalImageComponents)).toEqual([LOCAL_IMAGE_TAG])
   })
 
   it("never falls back to the active workspace when its own root is unknown", async () => {

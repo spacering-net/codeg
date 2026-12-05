@@ -59,18 +59,22 @@ export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
     },
     [store, tabId]
   )
-  const getConnSnapshot = useCallback(
-    () => (tabId ? store.getConnection(tabId) : undefined),
+  // The connection's `usage` alone, not the connection: the connection is a
+  // new object on every event a streaming reply brings, and reading it whole
+  // drew this ring and its popover again some forty times a second for figures
+  // that change once a turn or so.
+  const getUsageSnapshot = useCallback(
+    () => (tabId ? store.getConnection(tabId)?.usage : undefined),
     [store, tabId]
   )
-  const conn = useSyncExternalStore(
+  const liveUsage = useSyncExternalStore(
     subscribeConn,
-    getConnSnapshot,
-    getConnSnapshot
+    getUsageSnapshot,
+    getUsageSnapshot
   )
 
-  const rawLiveUsed = conn?.usage?.used ?? null
-  const rawLiveSize = conn?.usage?.size ?? null
+  const rawLiveUsed = liveUsage?.used ?? null
+  const rawLiveSize = liveUsage?.size ?? null
   // Treat live used=0 as "no data" so we fall back to sessionStats —
   // Claude Code sends used=0 for synthetic local commands (/context etc.)
   const liveContextUsed =

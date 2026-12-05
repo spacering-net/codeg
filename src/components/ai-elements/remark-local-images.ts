@@ -55,7 +55,17 @@ function separatorMayBeLost(node: Node, document: string): boolean {
   return ESCAPED_PUNCTUATION.test(raw.slice(destinationStart(raw)))
 }
 
-/** Preserve local Markdown images as inert spans until React can load them
+/**
+ * The element a local image stands as until React loads it: an element of its
+ * own, not a `<span>`. Every `<span>` in a reply would otherwise be drawn by
+ * the component that loads local images — and a streaming reply's fade wraps
+ * each character in one, so the text being written drew that component again
+ * for every character on every update (on a machine a quarter as fast, a
+ * third of the frames dropped while a reply streamed).
+ */
+export const LOCAL_IMAGE_TAG = "codeg-local-image"
+
+/** Preserve local Markdown images as inert elements until React can load them
  * through the backend's file readers (`resolveLocalImage`). Remote images
  * retain the default sanitize/harden pipeline; no file: or data: protocol is
  * allowed through it. */
@@ -87,7 +97,7 @@ export function remarkLocalImages() {
       if (separatorMayBeLost(origin, document)) return
       image.data = {
         ...image.data,
-        hName: "span",
+        hName: LOCAL_IMAGE_TAG,
         hProperties: {
           "data-codeg-local-image": source,
           "data-codeg-image-linked": linkedImages.has(image) ? "true" : "false",
