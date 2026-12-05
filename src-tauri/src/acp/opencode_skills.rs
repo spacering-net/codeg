@@ -9,7 +9,7 @@
 //! order, where a later copy of an id replaces an earlier one:
 //!
 //! 1. `skills` in `~/.claude`, then in each `.claude` on the walk below
-//!    (`core/src/config/plugin/compatibility.ts`), unless
+//!    (`core/src/config/plugin/skill.ts`, `CompatibilityPlugin`), unless
 //!    `OPENCODE_DISABLE_CLAUDE_CODE` or `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`
 //!    is set;
 //! 2. the same for `~/.agents` and `.agents`;
@@ -19,8 +19,9 @@
 //!
 //! The walk (`core/src/config/discovery.ts`) covers the session directory and
 //! every directory above it, outermost first, and does not stop at a
-//! repository root. OpenCode skips it when project config is off and when the
-//! session runs in the global config directory itself. A folder on it that is
+//! repository root. OpenCode skips it when project config is off, and a session
+//! run in the global config directory itself walks that directory alone
+//! (2.4.5; none at all before). A folder on it that is
 //! a global one (`~/.claude`, seen from a project under the home directory) is
 //! read once, as the global one.
 //!
@@ -179,9 +180,10 @@ impl SkillSources {
     }
 
     /// The session directory and every directory above it, nearest first.
-    /// None when project config is off or the session runs in the global config
-    /// directory, and none for a relative path, whose ancestors would be codeg's
-    /// own working directory's.
+    /// None when project config is off, and none for a relative path, whose
+    /// ancestors would be codeg's own working directory's. A session in the
+    /// global config directory reads that directory alone, none above it
+    /// (`core/src/config/discovery.ts`, 2.4.5).
     fn walk(&self, directory: Option<&Path>) -> Vec<PathBuf> {
         let Some(directory) = directory.filter(|dir| self.project && dir.is_absolute()) else {
             return Vec::new();
@@ -191,7 +193,7 @@ impl SkillSources {
             .as_deref()
             .is_some_and(|config| resolved(config) == resolved(directory))
         {
-            return Vec::new();
+            return vec![directory.to_path_buf()];
         }
         directory
             .ancestors()
@@ -466,15 +468,25 @@ mod tests {
     }
 
     #[test]
-    fn a_session_in_the_global_config_directory_walks_nowhere() {
+    fn a_session_in_the_global_config_directory_reads_only_that_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let config = home.join(".config/opencode");
         skill(&config.join("skills"), "oc-global", "");
         skill(&config.join(".agents/skills"), "beside-the-config", "");
+        skill(&config.join(".opencode/skills"), "nested-opencode", "");
+        // A folder above the config directory is not read.
+        skill(&home.join(".config/.agents/skills"), "above-the-config", "");
 
         let listing = sources(&home, tmp.path()).listing(Some(&config));
-        assert_eq!(ids(&listing), vec![("oc-global", Global)]);
+        assert_eq!(
+            ids(&listing),
+            vec![
+                ("beside-the-config", Project),
+                ("nested-opencode", Project),
+                ("oc-global", Global),
+            ]
+        );
     }
 
     #[test]
