@@ -8140,7 +8140,8 @@
       "views": {
         "label": "Ansicht",
         "servers": "Server",
-        "agents": "Agenten"
+        "agents": "Agenten",
+        "project": "Projekt"
       },
       "search": {
         "label": "Server suchen",
@@ -8608,6 +8609,50 @@
       },
       "local": {
         "suggestedChromeNote": "Füllt das Formular mit Googles offiziellem chrome-devtools-mcp — die Registry führt Nachahmungen unter demselben Namen, das hier legt das echte fest. Es steuert ein SEPARATES Chrome, das codeg nicht beaufsichtigt: Du bekommst Netzwerk- und Performance-Daten, die die Werkzeuge des integrierten Browsers nicht bieten, und keine ihrer Schutzmaßnahmen – keine Freigabe pro Tab, keine Aktivitätsleiste, keine Bestätigung pro Codeausschnitt. <code>npx</code> lädt das Paket beim ersten Start von npm herunter."
+      },
+      "project": {
+        "scopeLabel": "Installationsort",
+        "scopeGlobal": "Global (Benutzer-Agenten)",
+        "scopeGlobalHint": "In die globale Konfigurationsdatei jedes gewählten Agenten schreiben.",
+        "scopeProject": "Im Projekt (.mcp.json)",
+        "scopeProjectHint": "In der .mcp.json dieses Projekts speichern und automatisch in Sitzungen injizieren.",
+        "projectLabel": "Ziel-Projektordner",
+        "selectProject": "Workspace-Projekt auswählen",
+        "selectProjectPlaceholder": "Projekt auswählen",
+        "pathPlaceholder": "/pfad/zum/projekt",
+        "browse": "Durchsuchen",
+        "browseTitle": "Projektordner auswählen",
+        "targetFile": "Konfigurationsdatei:",
+        "overwriteExisting": "Vorhandenen Server mit gleichem Namen überschreiben",
+        "autoInjectHint": "Codeg injiziert aktivierte Server aus der .mcp.json dieses Projekts automatisch in Sitzungen von Antigravity, Grok, OpenCode, Codex, Claude Code, Gemini und anderen ACP-Agenten. Rollbacks lassen .mcp.json unberührt.",
+        "panelTitle": "Projekt-MCP-Server",
+        "refresh": "Aktualisieren",
+        "serverCount": "{count, number} {count, plural, one {Server} other {Server}}",
+        "fileNotCreated": "Noch nicht erstellt",
+        "parseErrorTitle": ".mcp.json konnte nicht gelesen werden",
+        "noProjectSelected": "Projektordner auswählen",
+        "noProjectSelectedHint": "Wähle oben einen Workspace-Ordner aus oder durchsuche ein Verzeichnis, um dessen .mcp.json zu verwalten.",
+        "loading": "Projekt-MCP-Konfiguration wird geladen…",
+        "emptyTitle": "Noch keine Projekt-MCP-Server",
+        "noMatchTitle": "Keine passenden Projekt-MCP-Server gefunden",
+        "emptyHint": "Füge eine Konfiguration ein oder erstelle einen Server manuell für die .mcp.json dieses Projekts.",
+        "disabledBadge": "Deaktiviert",
+        "reservedBadge": "Reserviert",
+        "toggleAria": "{name} umschalten",
+        "editAria": "{name} bearbeiten",
+        "deleteAria": "{name} entfernen",
+        "confirmDelete": "Entfernen",
+        "cancelDelete": "Abbrechen",
+        "invalidEntry": "Dieser Eintrag in {path} ist keine gültige MCP-Definition.",
+        "removedToast": "„{name}“ aus der Projekt-.mcp.json entfernt",
+        "saveToProject": "Im Projekt speichern",
+        "savedToast": "{count, number} MCP-{count, plural, one {Server} other {Server}} in .mcp.json gespeichert",
+        "savedSingleToast": "„{name}“ in der Projekt-.mcp.json gespeichert",
+        "allSkippedError": "Bereits in .mcp.json vorhanden ({names}). Aktiviere „Überschreiben“, um sie zu ersetzen.",
+        "alreadyExistsError": "„{name}“ existiert bereits in .mcp.json. Aktiviere „Überschreiben“, um es zu ersetzen.",
+        "projectRequired": "Bitte wähle zuerst einen Projektordner aus.",
+        "editTitle": "Projekt-Server „{key}“ bearbeiten",
+        "editDescription": "Aktualisiere diesen Server in der .mcp.json des Projekts."
       }
     },
     "install": {

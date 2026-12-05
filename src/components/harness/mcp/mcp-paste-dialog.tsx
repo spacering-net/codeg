@@ -3,12 +3,14 @@
 import { useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Loader2, ScanText, TriangleAlert } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { toErrorMessage } from "@/lib/app-error"
 import {
   backToInput,
   canCommit,
@@ -16,11 +18,14 @@ import {
   commitDialog,
   isAgentBusy,
   MCP_BUSY,
+  MCP_PROJECT_PATH,
   parsePaste,
+  reloadProjectMcp,
   reviewDialog,
   updateDialog,
   type McpPasteDialog as McpPasteDialogState,
 } from "@/lib/harness/mcp-state"
+import { mcpProjectUpsert } from "@/lib/mcp/api"
 import { holderAgentIds, type McpModel } from "@/lib/mcp/model"
 import { agentsOf } from "@/lib/mcp/ops"
 import {
@@ -30,13 +35,14 @@ import {
   type McpPasteChoice,
 } from "@/lib/mcp/paste"
 import { isSaved } from "@/lib/mcp/results"
-import type { McpAppType } from "@/lib/mcp/types"
+import type { McpAppType, ProjectMcpServerInput } from "@/lib/mcp/types"
 import { Code } from "../discover/detail-sections"
 import { DiscoverMark } from "../discover/discover-card"
 import { MachineText } from "../machine-text"
 import { McpDefinitionView } from "./mcp-definition-view"
 import { DiscardChangesDialog, McpDialogFrame } from "./mcp-dialog-frame"
 import { McpResults, McpReview } from "./mcp-plan"
+import { McpScopePicker } from "./mcp-scope-picker"
 import {
   McpTargetList,
   useTargetBlockText,
@@ -201,25 +207,32 @@ function ServerCard({
           </bdi>
         </p>
       )}
-      {choice.chosen && server.definition && !issue && replaced.length > 0 && (
-        <p className="text-xs text-tone-warning">
-          {t("replaces", {
-            agents: labels.list(holderAgentIds(replaced).map(labels.agent)),
-          })}
-        </p>
-      )}
-      {choice.chosen && server.definition && skippedGroups.length > 0 && (
-        <ul className="space-y-0.5 text-xs text-muted-foreground">
-          {skippedGroups.map(({ id, block, agents: names }) => (
-            <li key={id}>
-              {t("skipped", {
-                agents: labels.list(names.map(labels.agent)),
-              })}{" "}
-              {blockText(block)}
-            </li>
-          ))}
-        </ul>
-      )}
+      {dialog.scope === "global" &&
+        choice.chosen &&
+        server.definition &&
+        !issue &&
+        replaced.length > 0 && (
+          <p className="text-xs text-tone-warning">
+            {t("replaces", {
+              agents: labels.list(holderAgentIds(replaced).map(labels.agent)),
+            })}
+          </p>
+        )}
+      {dialog.scope === "global" &&
+        choice.chosen &&
+        server.definition &&
+        skippedGroups.length > 0 && (
+          <ul className="space-y-0.5 text-xs text-muted-foreground">
+            {skippedGroups.map(({ id, block, agents: names }) => (
+              <li key={id}>
+                {t("skipped", {
+                  agents: labels.list(names.map(labels.agent)),
+                })}{" "}
+                {blockText(block)}
+              </li>
+            ))}
+          </ul>
+        )}
     </li>
   )
 }
@@ -240,10 +253,13 @@ export function McpPasteDialog({
   const t = useTranslations("Harness.mcp.paste")
   const tDialog = useTranslations("Harness.mcp.dialog")
   const tTargets = useTranslations("Harness.mcp.targets")
+  const tProject = useTranslations("Harness.mcp.project")
   const labels = useMcpLabels()
   const { slots } = useHarnessView()
   const [busy] = useHarnessSlot(MCP_BUSY)
   const [confirmingClose, setConfirmingClose] = useState(false)
+  const [projectSaving, setProjectSaving] = useState(false)
+  const [projectError, setProjectError] = useState<string | null>(null)
   const textRef = useRef<HTMLTextAreaElement>(null)
   const { flow, parse } = dialog
   const snippet = parse.snippet
@@ -251,7 +267,7 @@ export function McpPasteDialog({
     flow.step === "result" && flow.result !== null && isSaved(flow.result)
   const close = () => closeDialog(slots, dialog.id)
   const requestClose = () => {
-    if (flow.step === "saving") return
+    if (flow.step === "saving" || projectSaving) return
     if (dialog.text.trim() !== "" && !saved) setConfirmingClose(true)
     else close()
   }
@@ -407,6 +423,58 @@ export function McpPasteDialog({
             ]
           })
         : []
+    const projectCandidateServers: ProjectMcpServerInput[] = []
+    let hasInvalidProjectChoice = false
+    if (model && snippet) {
+      snippet.servers.forEach((server, index) => {
+        const choice = dialog.choices[index]
+        if (!choice?.chosen || !server.definition) return
+        if (pasteIssue(snippet, dialog.choices, index, model) !== null) {
+          hasInvalidProjectChoice = true
+          return
+        }
+        projectCandidateServers.push({
+          key: choice.name.trim(),
+          definition: server.definition,
+        })
+      })
+    }
+    const canSaveToProject =
+      dialog.projectPath.trim() !== "" &&
+      projectCandidateServers.length > 0 &&
+      !hasInvalidProjectChoice
+
+    const handleSaveToProject = async () => {
+      if (!canSaveToProject || projectSaving) return
+      const trimmedPath = dialog.projectPath.trim()
+      setProjectSaving(true)
+      setProjectError(null)
+      try {
+        const res = await mcpProjectUpsert({
+          projectPath: trimmedPath,
+          servers: projectCandidateServers,
+          overwrite: dialog.projectOverwrite,
+        })
+        const writtenCount = res.added.length + res.updated.length
+        if (writtenCount === 0 && res.skipped.length > 0) {
+          setProjectError(
+            tProject("allSkippedError", { names: res.skipped.join(", ") })
+          )
+          return
+        }
+        if (!slots.get(MCP_PROJECT_PATH).trim()) {
+          slots.set(MCP_PROJECT_PATH, trimmedPath)
+        }
+        void reloadProjectMcp(slots, trimmedPath)
+        toast.success(tProject("savedToast", { count: writtenCount }))
+        close()
+      } catch (err) {
+        setProjectError(toErrorMessage(err))
+      } finally {
+        setProjectSaving(false)
+      }
+    }
+
     body =
       model && snippet ? (
         <div className="min-w-0 space-y-4">
@@ -438,38 +506,100 @@ export function McpPasteDialog({
               />
             ))}
           </ul>
-          <McpTargetList
-            rows={targetRows}
-            legend={t("addTo")}
-            onToggle={(agent: McpAppType, checked) =>
+          <McpScopePicker
+            scope={dialog.scope}
+            onScopeChange={(scope) => {
+              setProjectError(null)
               updateDialog(slots, dialog.id, "paste", (prev) => ({
                 ...prev,
-                targets: checked
-                  ? [...prev.targets.filter((entry) => entry !== agent), agent]
-                  : prev.targets.filter((entry) => entry !== agent),
+                scope,
               }))
-            }
+            }}
+            projectPath={dialog.projectPath}
+            onProjectPathChange={(projectPath) => {
+              setProjectError(null)
+              updateDialog(slots, dialog.id, "paste", (prev) => ({
+                ...prev,
+                projectPath,
+              }))
+            }}
+            overwrite={dialog.projectOverwrite}
+            onOverwriteChange={(projectOverwrite) => {
+              setProjectError(null)
+              updateDialog(slots, dialog.id, "paste", (prev) => ({
+                ...prev,
+                projectOverwrite,
+              }))
+            }}
+            idPrefix={`mcp-paste-scope-${dialog.id}`}
           />
+          {dialog.scope === "global" && (
+            <McpTargetList
+              rows={targetRows}
+              legend={t("addTo")}
+              onToggle={(agent: McpAppType, checked) =>
+                updateDialog(slots, dialog.id, "paste", (prev) => ({
+                  ...prev,
+                  targets: checked
+                    ? [
+                        ...prev.targets.filter((entry) => entry !== agent),
+                        agent,
+                      ]
+                    : prev.targets.filter((entry) => entry !== agent),
+                }))
+              }
+            />
+          )}
+          {dialog.scope === "project" && projectError && (
+            <p
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <TriangleAlert
+                aria-hidden="true"
+                className="mt-0.5 size-3.5 shrink-0"
+              />
+              <span className="min-w-0 break-all">{projectError}</span>
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">{t("secretsPlain")}</p>
         </div>
       ) : null
     footer = (
       <>
-        <Button type="button" variant="outline" onClick={requestClose}>
-          {tDialog("cancel")}
-        </Button>
         <Button
           type="button"
-          disabled={
-            !model ||
-            !snippet ||
-            !pasteReady(snippet, dialog.choices, dialog.targets, model) ||
-            planBusy
-          }
-          onClick={() => void reviewDialog(slots, dialog.id)}
+          variant="outline"
+          disabled={projectSaving}
+          onClick={requestClose}
         >
-          {tDialog("review")}
+          {tDialog("cancel")}
         </Button>
+        {dialog.scope === "project" ? (
+          <Button
+            type="button"
+            disabled={!model || !snippet || !canSaveToProject || projectSaving}
+            onClick={() => void handleSaveToProject()}
+          >
+            {projectSaving && (
+              <Loader2 aria-hidden="true" className="animate-spin" />
+            )}
+            {projectSaving ? tDialog("saving") : tProject("saveToProject")}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            disabled={
+              !model ||
+              !snippet ||
+              !pasteReady(snippet, dialog.choices, dialog.targets, model) ||
+              planBusy
+            }
+            onClick={() => void reviewDialog(slots, dialog.id)}
+          >
+            {tDialog("review")}
+          </Button>
+        )}
       </>
     )
   } else if (flow.step === "review" || flow.step === "saving") {

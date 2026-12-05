@@ -20,8 +20,14 @@
  *   inventory read after the write has landed — its basis is stale until then
  *   — and only what would write to that agent waits.
  */
+import { toErrorMessage } from "@/lib/app-error"
 import { defineHarnessSlot, type HarnessSlotStore } from "@/lib/harness-slots"
-import { mcpApply, mcpInventory, mcpParseSnippet } from "@/lib/mcp/api"
+import {
+  mcpApply,
+  mcpInventory,
+  mcpParseSnippet,
+  mcpProjectList,
+} from "@/lib/mcp/api"
 import { draftFromDefinition, emptyDraft, type McpDraft } from "@/lib/mcp/draft"
 import {
   editorDefinition,
@@ -63,9 +69,12 @@ import type {
   McpApplyResult,
   McpAppType,
   McpDefinition,
+  McpInstallScope,
   McpInventory,
   McpOp,
   McpSnippet,
+  ProjectMcpListResult,
+  ProjectMcpServer,
 } from "@/lib/mcp/types"
 
 // ─── Requests ─────────────────────────────────────────────────────────
@@ -226,9 +235,85 @@ function settleWrites(slots: HarnessSlotStore, request: number) {
 
 // ─── View, filters, selection ─────────────────────────────────────────
 
-export type McpView = "servers" | "agents"
+export type McpView = "servers" | "agents" | "project"
 
 export const MCP_VIEW = defineHarnessSlot<McpView>("mcp", () => "servers")
+
+/** Selected project directory for the Project MCP tab and dialogs. */
+export const MCP_PROJECT_PATH = defineHarnessSlot<string>("mcp", () => "")
+
+export interface McpProjectListState {
+  phase: "idle" | "loading" | "ready" | "error"
+  path: string
+  result: ProjectMcpListResult | null
+  error: string | null
+  request: number
+}
+
+export const MCP_PROJECT_LIST = defineHarnessSlot<McpProjectListState>(
+  "mcp",
+  () => ({
+    phase: "idle",
+    path: "",
+    result: null,
+    error: null,
+    request: 0,
+  })
+)
+
+export function reloadProjectMcp(
+  slots: HarnessSlotStore,
+  projectPath: string
+): { request: number; done: Promise<void> } {
+  const trimmed = projectPath.trim()
+  const request = newRequest()
+  if (!trimmed) {
+    slots.set(MCP_PROJECT_LIST, {
+      phase: "idle",
+      path: "",
+      result: null,
+      error: null,
+      request,
+    })
+    return { request, done: Promise.resolve() }
+  }
+  slots.set(
+    MCP_PROJECT_LIST,
+    (prev): McpProjectListState => ({
+      ...prev,
+      phase: "loading",
+      path: trimmed,
+      error: null,
+      request,
+    })
+  )
+  const current = () => slots.get(MCP_PROJECT_LIST).request === request
+  const done = (async () => {
+    try {
+      const result = await mcpProjectList(trimmed)
+      if (!current()) return
+      slots.set(MCP_PROJECT_LIST, {
+        phase: "ready",
+        path: trimmed,
+        result,
+        error: null,
+        request,
+      })
+    } catch (error) {
+      if (!current()) return
+      slots.set(
+        MCP_PROJECT_LIST,
+        (prev): McpProjectListState => ({
+          ...prev,
+          phase: "error",
+          path: trimmed,
+          error: toErrorMessage(error),
+        })
+      )
+    }
+  })()
+  return { request, done }
+}
 
 /** `harness` and `updates` are offered only once the Harness seam has
  *  something to match (`mcp-marks.ts`). */
@@ -267,7 +352,7 @@ export const MCP_SELECTED_AGENT = defineHarnessSlot<string | null>(
 /** How far each view's list is scrolled. Read once, on the way back in. */
 export const MCP_LIST_SCROLL = defineHarnessSlot<Record<McpView, number>>(
   "mcp",
-  () => ({ servers: 0, agents: 0 })
+  () => ({ servers: 0, agents: 0, project: 0 })
 )
 
 /** How far the open detail is scrolled — for that detail only. */
@@ -507,6 +592,11 @@ export interface McpEditorDialog extends McpEditorInput {
    * masked again, and has to come back as it was left.
    */
   revealJson: boolean
+  /** Where to save: global agent configs or `<project>/.mcp.json`. */
+  scope: McpInstallScope
+  projectPath: string
+  projectOverwrite: boolean
+  projectEditing?: boolean
   flow: McpFlow
 }
 
@@ -541,6 +631,10 @@ export interface McpPasteDialog {
   }
   choices: McpPasteChoice[]
   targets: McpAppType[]
+  /** Where to install pasted servers: global agent configs or `<project>/.mcp.json`. */
+  scope: McpInstallScope
+  projectPath: string
+  projectOverwrite: boolean
   flow: McpFlow
 }
 
@@ -634,13 +728,27 @@ export interface McpEditorPreset {
   definition: McpDefinition
 }
 
-function editorDialog(input: McpEditorInput): Omit<McpEditorDialog, "id"> {
+interface EditorScopeOptions {
+  scope?: McpInstallScope
+  projectPath?: string
+  projectOverwrite?: boolean
+  projectEditing?: boolean
+}
+
+function editorDialog(
+  input: McpEditorInput,
+  options?: EditorScopeOptions
+): Omit<McpEditorDialog, "id"> {
   return {
     kind: "editor",
     ...input,
     view: "form",
     initial: editorSignature(input),
     revealJson: false,
+    scope: options?.scope ?? "global",
+    projectPath: options?.projectPath ?? "",
+    projectOverwrite: options?.projectOverwrite ?? false,
+    projectEditing: options?.projectEditing ?? false,
     flow: inputFlow(),
   }
 }
@@ -649,7 +757,8 @@ function editorDialog(input: McpEditorInput): Omit<McpEditorDialog, "id"> {
  *  that can hold its transport — never to every agent. */
 export function openCreateEditor(
   slots: HarnessSlotStore,
-  preset?: McpEditorPreset
+  preset?: McpEditorPreset,
+  options?: EditorScopeOptions
 ): void {
   const model = currentModel(slots)
   const draft = preset ? draftFromDefinition(preset.definition) : emptyDraft()
@@ -661,7 +770,38 @@ export function openCreateEditor(
     json: null,
     targets: model ? defaultCreateTargets(model, draft.transport) : [],
   }
-  slots.set(MCP_DIALOG, { ...editorDialog(input), id: ++lastDialog })
+  slots.set(MCP_DIALOG, {
+    ...editorDialog(input, options),
+    id: ++lastDialog,
+  })
+}
+
+/** Open the editor pre-filled to modify an existing server inside `<project>/.mcp.json`. */
+export function openProjectEditEditor(
+  slots: HarnessSlotStore,
+  projectPath: string,
+  server: ProjectMcpServer
+): void {
+  const draft = server.definition
+    ? draftFromDefinition(server.definition)
+    : emptyDraft()
+  const input: McpEditorInput = {
+    mode: "create",
+    key: server.key,
+    origin: null,
+    draft,
+    json: null,
+    targets: [],
+  }
+  slots.set(MCP_DIALOG, {
+    ...editorDialog(input, {
+      scope: "project",
+      projectPath,
+      projectOverwrite: true,
+      projectEditing: true,
+    }),
+    id: ++lastDialog,
+  })
 }
 
 /** Fill an open new-server editor from a preset, replacing what it held. */
@@ -830,7 +970,10 @@ export function openRenameDialog(slots: HarnessSlotStore, key: string): void {
 
 // ─── Paste ────────────────────────────────────────────────────────────
 
-export function openPasteDialog(slots: HarnessSlotStore): void {
+export function openPasteDialog(
+  slots: HarnessSlotStore,
+  options?: { scope?: McpInstallScope; projectPath?: string }
+): void {
   slots.set(MCP_DIALOG, {
     kind: "paste",
     id: ++lastDialog,
@@ -839,6 +982,9 @@ export function openPasteDialog(slots: HarnessSlotStore): void {
     parse: { phase: "idle", snippet: null, failure: null, request: 0 },
     choices: [],
     targets: [],
+    scope: options?.scope ?? "global",
+    projectPath: options?.projectPath ?? "",
+    projectOverwrite: false,
     flow: inputFlow(),
   })
 }
