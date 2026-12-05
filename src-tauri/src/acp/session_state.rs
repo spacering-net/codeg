@@ -169,6 +169,12 @@ pub struct PendingPermissionState {
     pub tool_call: serde_json::Value,
     pub options: Vec<crate::acp::types::PermissionOptionInfo>,
     pub created_at: DateTime<Utc>,
+    #[serde(
+        default,
+        rename = "requireHuman",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub require_human: bool,
     /// Requests queued behind this card, kept live by `PermissionQueueDepth` so
     /// a client attaching mid-turn sees the same "N more waiting" hint as one
     /// that was live for the original event.
@@ -1592,6 +1598,7 @@ impl SessionState {
                 request_id,
                 tool_call,
                 options,
+                require_human,
                 queued,
             } => {
                 let tc_id = extract_tool_call_id(tool_call);
@@ -1602,6 +1609,7 @@ impl SessionState {
                     options: options.clone(),
                     created_at: Utc::now(),
                     queued: *queued,
+                    require_human: *require_human,
                 });
             }
             AcpEvent::PermissionQueueDepth { depth } => {
@@ -5568,6 +5576,7 @@ mod tests {
             tool_call: serde_json::json!({"toolCallId": "tc-1", "title": "danger"}),
             options: vec![],
             queued: 0,
+            require_human: false,
         });
         assert!(s.live_message.is_some());
         assert!(s.pending_permission.is_some());
@@ -6064,6 +6073,7 @@ mod tests {
             tool_call: serde_json::json!({"toolCallId": "tc-1"}),
             options: vec![],
             queued: 0,
+            require_human: false,
         });
         assert!(s.pending_permission.is_some());
 
@@ -6090,6 +6100,7 @@ mod tests {
             tool_call: serde_json::json!({"toolCallId": "tc-1"}),
             options: vec![],
             queued: 0,
+            require_human: false,
         });
         s.apply_event(&AcpEvent::PermissionQueueDepth { depth: 2 });
         let p = s.pending_permission.as_ref().expect("card still up");
@@ -6117,6 +6128,7 @@ mod tests {
             tool_call: serde_json::json!({"toolCallId": "tc-2"}),
             options: vec![],
             queued: 0,
+            require_human: false,
         });
 
         s.apply_event(&AcpEvent::PermissionResolved {
@@ -6218,6 +6230,7 @@ mod tests {
             tool_call: raw_tool_call.clone(),
             options: vec![],
             queued: 0,
+            require_human: false,
         });
         let p = s.pending_permission.as_ref().expect("permission set");
         assert_eq!(p.request_id, "p-1");

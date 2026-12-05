@@ -667,3 +667,21 @@ mod tests {
         assert!(!crate::acp::registry::get_agent_meta(AgentType::OpenClaw).supports_mcp);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn plugin_provider_has_a_wire_identity_but_no_builtin_config_path() {
+    use crate::models::agent::{is_plugin_provider_id, is_valid_custom_or_plugin_agent_id};
+
+    let id = format!("@plugin-{}", "a".repeat(64));
+    assert!(is_plugin_provider_id(&id));
+    assert!(is_valid_custom_or_plugin_agent_id(&id));
+    let provider = AgentType::custom_or_plugin(&id).unwrap();
+    assert_eq!(AgentType::from_wire(&format!("custom:{id}")), Some(provider));
+    assert!(AgentType::custom(&id).is_none());
+    assert!(app_of(provider).is_none());
+    for invalid in ["@plugin-123", "@plugin-../agent"] {
+        assert!(!is_valid_custom_or_plugin_agent_id(invalid));
+        assert!(AgentType::from_wire(&format!("custom:{invalid}")).is_none());
+    }
+}
