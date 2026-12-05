@@ -49670,7 +49670,7 @@ mod tests {
             temp_env::async_with_vars([("PATH", Some(path.as_os_str()))], async {
                 let tail = Arc::new(StderrTail::new());
                 let (agent, _) =
-                    build_agent(AgentType::Qoder, &env, &workspace, &tail, None, false)
+                    build_agent(AgentType::Qoder, &env, &workspace, &tail, None, None, false)
                         .await
                         .unwrap();
                 let (stdin, mut stdout, mut stderr, mut child) = agent.spawn_process().unwrap();
