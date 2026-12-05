@@ -1,7 +1,7 @@
 [
   {
     "name": "delegate_to_agent",
-    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Asynchronous: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out several when the work splits. Children keep running after your turn ends or is interrupted: poll the task_ids you have, and continue interrupted ones with resume_delegation instead of re-delegating. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` is an explicit request to delegate to that agent — one call per agent named.",
+    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Asynchronous: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out several when the work splits. Children keep running after your turn ends or is interrupted: poll the task_ids you have, and continue interrupted ones with resume_delegation instead of re-delegating. The sub-agent cannot see this conversation, so `task` must carry everything. YOU MAY CALL THIS TOOL WITHOUT A USER @ MENTION: when a self-contained sub-task fits another listed agent or can run in parallel, spawn it directly using a slug from agent_type. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` is an explicit request to delegate to that agent. Such a mention MUST be honored, one call per agent named.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -33,7 +33,7 @@
             "command_code",
             "minimax_code"
           ],
-          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
+          "description": "Agent to run it. You may pick the one best suited to the work even when the user did not @-mention anyone. For a `codeg://agent/<agent_type>` mention, use that slug."
         },
         "task": {
           "type": "string",
