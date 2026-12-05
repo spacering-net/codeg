@@ -53,6 +53,8 @@ pub mod folders;
 pub mod forge;
 /// The `ui-render` skill and the agents it is enabled for (Skill Packs > UI).
 pub mod generative_ui;
+/// Scan and install skills from a GitHub / Git repository (both runtimes).
+pub mod github_skills;
 /// The Harness browse commands (Discover) and the SpaceRing image proxy
 /// (both runtimes).
 pub mod harness;
