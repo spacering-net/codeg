@@ -1009,11 +1009,15 @@ async fn put_under_git(path: &Path) -> Result<(), WorkdirError> {
     // an earlier init left half made. `--initial-branch` is git 2.28's, as
     // the hook is: an older git makes its own default branch, which the
     // guard then records.
-    let made = git(path, &["init", "-q", "--initial-branch", BRANCH]).await.is_ok()
-        || git(path, &["init", "-q"]).await.is_ok();
-    if !made {
+    // The error says why: what git said when it ran and refused, or the
+    // system's own error when it could not be started at all.
+    let made = match git(path, &["init", "-q", "--initial-branch", BRANCH]).await {
+        Ok(_) => Ok(()),
+        Err(_) => git(path, &["init", "-q"]).await.map(drop),
+    };
+    if let Err(why) = made {
         return Err(WorkdirError::Io(std::io::Error::other(format!(
-            "git could not make a repository in {}",
+            "git could not make a repository in {}: {why}",
             path.display()
         ))));
     }
@@ -4665,6 +4669,17 @@ mod tests {
         std::fs::write(dir.join(SOUL_FILE), "mine").unwrap();
         assert!(!ensure_initialized(&dir, AppLocale::En).await.unwrap());
         assert_eq!(read_text(&dir, SOUL_FILE), "mine");
+    }
+
+    /// A git that could not even be started says why, not only that the
+    /// repository was not made (#1422: a system error read as a failed init).
+    #[tokio::test]
+    async fn a_git_that_cannot_start_keeps_the_system_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("not-there");
+        let err = put_under_git(&missing).await.unwrap_err().to_string();
+        assert!(err.contains("could not make a repository"), "{err}");
+        assert!(err.contains("(os error"), "{err}");
     }
 
     /// A face cache an older build left in the primary's default directory
