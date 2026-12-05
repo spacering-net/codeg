@@ -5603,7 +5603,10 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   font-weight: 700;
   color: var(--muted-foreground);
   animation: pa-face-z calc(var(--motion-breathe) * 1.25) ease-out infinite;
-  will-change: transform, opacity;
+  /* No `will-change` here: the transform animation already puts each glyph on
+     its own compositor layer, and asking for it up front costs one layer per
+     `<span>` for the whole life of the face — measured as GPU process time
+     with a sleeping agent on screen. */
 }
 
 /* Waiting or working with a picture, an emoji or a monogram for a face: a
