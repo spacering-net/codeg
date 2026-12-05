@@ -836,6 +836,8 @@
       "enable": "启用委托",
       "enableHint": "关闭后，delegate_to_agent 工具会从智能体的 MCP 工具清单中隐藏。",
       "withheldByHostTools": "{agents} 不会拿到委派工具：已开启「由 Agent 自行处理文件与命令」。",
+      "selfInitiate": "Allow spawn without @",
+      "selfInitiateHint": "When on, an agent may start a listed sub-agent on its own. An @ mention is still always honored. When off, only an @ mention starts a sub-agent.",
       "depthLimit": "最大委托深度",
       "depthHint": "范围：{min}–{max}。限制委托链的最大嵌套深度。",
       "completedCacheLabel": "已完成结果缓存（MB）",
