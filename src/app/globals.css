@@ -3119,6 +3119,45 @@
   transition-property: none !important;
 }
 
+/* Pause infinite decorative animations inside hidden tabs and while the whole
+   window is hidden (`document.visibilityState === "hidden"`). Scoped to
+   infinite loops only (never `*`) so one-shot transitions and `animationend`
+   listeners (rail growth, collapsibles, slide slots) still settle normally.
+   `animation-play-state: paused` preserves each animation's phase so returning
+   to the tab or window resumes smoothly without jumping. */
+.conversation-tab-hidden .activity-shimmer-light::before,
+.conversation-tab-hidden .codeg-composer-flow::before,
+:root[data-window-hidden] .activity-shimmer-light::before,
+:root[data-window-hidden] .codeg-composer-flow::before,
+.conversation-tab-hidden
+  :is(
+    .activity-shimmer-light,
+    .animate-spin,
+    .animate-pulse,
+    .animate-ping,
+    .animate-bounce,
+    .motion-spin,
+    .motion-spin-small,
+    .motion-typing > span,
+    .motion-skeleton,
+    .forge-progress
+  ),
+:root[data-window-hidden]
+  :is(
+    .activity-shimmer-light,
+    .animate-spin,
+    .animate-pulse,
+    .animate-ping,
+    .animate-bounce,
+    .motion-spin,
+    .motion-spin-small,
+    .motion-typing > span,
+    .motion-skeleton,
+    .forge-progress
+  ) {
+  animation-play-state: paused !important;
+}
+
 /* Same class, the OTHER way a kept-mounted subtree keeps painting: `visibility`
    inherits, so a descendant that declares its own `visibility: visible` opts back
    in — and Monaco's diff editor declares exactly that. DiffEditorWidget writes an

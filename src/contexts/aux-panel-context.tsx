@@ -71,6 +71,11 @@ export function useAuxPanelContext() {
   return ctx
 }
 
+/** Optional variant for surfaces that may render outside the workspace shell. */
+export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
+  return useContext(AuxPanelContext)
+}
+
 function clampWidth(width: number, minWidth: number) {
   return Math.max(minWidth, Math.min(MAX_WIDTH, width))
 }
