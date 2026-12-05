@@ -38,6 +38,18 @@ function subscribeTick(listener: () => void): () => void {
 
 const noSubscription = () => () => {}
 
+/**
+ * The shared one-second clock on its own, for a row that keeps its own start
+ * time. One interval drives every caller, and none runs while nobody is live.
+ */
+export function useSharedNow(active: boolean): number {
+  return useSyncExternalStore(
+    active ? subscribeTick : noSubscription,
+    () => now,
+    () => 0
+  )
+}
+
 export function useLiveElapsed(key: string, live: boolean): number | null {
   useEffect(() => {
     if (!live || startedAt.has(key)) return
