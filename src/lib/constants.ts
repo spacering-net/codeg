@@ -15,8 +15,13 @@ export const CONNECTION_KEEPALIVE_INTERVAL_MS = 30 * 1000 // 30 seconds
 // (`CODEG_ACP_IDLE_TIMEOUT_SECS`, default 180s) can reap its agent. The tab
 // stays open and re-attaches on the next click or message.
 //
-// 0 keeps the historical behaviour (every open tab stays warm).
-export const CONNECTION_IDLE_RELEASE_DEFAULT_MINUTES = 0
+// Measured on a 20-core Windows 11 box: a second conversation tab keeps a
+// Claude Code agent tree (claude.exe + node + MCP children) at ~310MB RSS;
+// releasing it after the window frees that, and clicking the tab again
+// re-attaches the same session in ~4s. 30 minutes is long enough that a tab
+// the user is actually working in never gets released; 0 keeps the historical
+// behaviour (every open tab stays warm forever).
+export const CONNECTION_IDLE_RELEASE_DEFAULT_MINUTES = 30
 export const CONNECTION_IDLE_RELEASE_OPTIONS = [0, 10, 30, 60, 120] as const
 export const CONNECTION_IDLE_RELEASE_STORAGE_KEY =
   "codeg_connection_idle_release_minutes"

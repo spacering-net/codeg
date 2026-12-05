@@ -11,9 +11,10 @@
  *
  * This setting bounds that: a tab that has not been the active tab for N
  * minutes stops being touched, the sweep reclaims its agent, and the tab
- * re-attaches on the next click or message. `Off` keeps the historical
- * behaviour (every open tab stays warm) — that is the default, because the
- * opposite is what upstream issue #1237 asks for.
+ * re-attaches on the next click or message. The default is 30 minutes: long
+ * enough that a tab being worked in is never released, short enough that tabs
+ * the user forgot about stop costing an agent CLI each. `Off` restores the
+ * historical behaviour (every open tab stays warm) for anyone who wants it.
  *
  * Stored in `localStorage` rather than through the backend: the value only
  * steers this client's keepalive timer, so there is nothing for a server to
