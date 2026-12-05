@@ -3977,9 +3977,39 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     `server:skill`, which reach the `/` menu by name. It no longer
             //     streams the result a foreground fork inherits for its own
             //     launch, which codeg's guard for it (see (kkkk)) never sees.
+            //
+            // 0.115.0 (2026-12-04) keeps the Claude Agent SDK 0.3.333, ACP SDK
+            // 2.12.0 and `engines.node` ">=22"; only the adapter changed.
+            // Measured over stdio with codeg's client capabilities against a
+            // local fake Anthropic API, 0.114.0 and 0.115.0 side by side:
+            // `session/new`, two prompts, `session/load` in a fresh process
+            // and a prompt after it answer alike, and the #1719 refusals of a
+            // skipped settings file (on new and on load) are unchanged.
+            //   * #1760 links a `compact_boundary` whose `logicalParentUuid`
+            //     Claude Code listed but never wrote to
+            //     `compactMetadata.preservedSegment.tailUuid` when that comes
+            //     earlier in the file (`recordParentUuid`), for `session/load`,
+            //     `_session/read` and rewind alike. 0.114.0 started the loaded
+            //     history at such a boundary, and its rewind followed the
+            //     missing link as well. codeg reads the whole file itself, so
+            //     only its rewind pass walks that edge:
+            //     `parsers::claude_rewind` now follows the same link, so a
+            //     rewound branch takes such a compaction with it there too.
+            //   * #1746 answers `_providers/models` (`{candidateModels}` →
+            //     `{knownModels, knownCandidates}`) by starting Claude Code for
+            //     its model rows. It is advertised to AIR clients only
+            //     (`knownModels`), yet answers codeg's client too (measured);
+            //     codeg lists the models the adapter sends with the session
+            //     and does not call it.
+            //   * #1754, #1747, #1736 and #1761–#1764 are `_session/read`
+            //     (lazy subagent reads, the order of parallel tool calls,
+            //     quiet re-reads) and the native subagent load replay, which
+            //     needs `subagents` or AIR `nativeSubagentSessions`. codeg
+            //     declares neither and reads transcripts itself, so none of
+            //     them reaches it.
             distribution: AgentDistribution::Npx {
-                version: "0.114.0",
-                package: "@agentclientprotocol/claude-agent-acp@0.114.0",
+                version: "0.115.0",
+                package: "@agentclientprotocol/claude-agent-acp@0.115.0",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -11430,8 +11460,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.114.0",
-            "@agentclientprotocol/claude-agent-acp@0.114.0",
+            "0.115.0",
+            "@agentclientprotocol/claude-agent-acp@0.115.0",
             Some("22.0.0"),
         );
         assert_npx_version(
