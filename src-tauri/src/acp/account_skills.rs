@@ -41,7 +41,9 @@ fn destinations(agent: AgentType) -> &'static [Option<&'static str>] {
         AgentType::KimiCode | AgentType::Pi | AgentType::DeepSeek | AgentType::Qoder => {
             &[Some("skills"), None]
         }
-        AgentType::Antigravity => &[Some("config/skills"), Some("antigravity-cli/skills")],
+        // Antigravity (`agy acp` 1.5.18+) loads `<GEMINI_HOME>/antigravity-cli/skills`,
+        // `<GEMINI_HOME>/config/skills`, and the shared OS-home `~/.agents/skills`.
+        AgentType::Antigravity => &[Some("antigravity-cli/skills"), Some("config/skills"), None],
         AgentType::Cursor if cfg!(target_os = "macos") => &[
             Some(".cursor/skills"),
             Some(".agents/skills"),
