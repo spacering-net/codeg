@@ -2121,8 +2121,15 @@ function TimelineRow({ event }: { event: WorkTaskEvent }) {
   // auto-processing, and which trigger woke it.
   const rawAuto = event.kind === "created" ? event.payload?.auto : undefined
   const autoTrigger = typeof rawAuto === "string" ? rawAuto : null
+  // Guidance an assistant sent the work it dispatched, not the user's own.
   const label =
-    autoTrigger != null ? t("eventCreatedAuto") : key ? t(key) : event.kind
+    autoTrigger != null
+      ? t("eventCreatedAuto")
+      : event.kind === "guide" && event.actor === "assistant"
+        ? t("eventGuideAssistant")
+        : key
+          ? t(key)
+          : event.kind
   const detail =
     autoTrigger != null
       ? autoTrigger in AUTO_TRIGGER_KEYS

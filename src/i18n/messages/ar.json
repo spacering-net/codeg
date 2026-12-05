@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "انتظار العمل في الخلفية",
     "eventBackgroundWaitEnd": "انتهى انتظار العمل في الخلفية",
     "eventGuide": "توجيه",
+    "eventGuideAssistant": "توجيه من مساعدك",
     "eventUserAction": "إجراء المستخدم",
     "eventDiffStat": "لقطة التغييرات",
     "eventForgeWriteback": "تم التعليق على العنصر",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "متابعة: {title}",
+      "guidedSteered": "تم التوجيه (داخل الدور الجاري): {title}",
+      "guidedNewTurn": "تم التوجيه (كدوره التالي): {title}",
+      "guidedRunNote": "سُجّل كملاحظة لتشغيله: {title}",
       "notSent": "لم يُرسل",
       "more": "{count} أخرى",
       "doneWhen": "يكتمل عندما",

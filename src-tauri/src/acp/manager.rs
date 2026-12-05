@@ -1728,6 +1728,36 @@ impl ConnectionManager {
         .await
     }
 
+    /// [`Self::send_prompt_linked_with_suffix`] under `client_message_id`:
+    /// the personal agent's first round of a dispatched session, whose
+    /// `UserMessage` it knows its own turn by (`personal_agent::guide`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_prompt_linked_with_suffix_as(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        internal_suffix: Vec<PromptInputBlock>,
+        client_message_id: String,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            Some(client_message_id),
+            internal_suffix,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn send_prompt_linked_full(
         &self,
@@ -2759,6 +2789,32 @@ impl ConnectionManager {
         };
         cmd_tx
             .send(ConnectionCommand::Cancel)
+            .await
+            .map_err(|_| AcpError::ProcessExited)
+    }
+
+    /// [`Self::interrupt_turn`] for one turn only: the turn whose
+    /// `SessionState.turns_completed` is `expect_turns_completed`, as the
+    /// connection sees it when it takes the command. A turn that ended
+    /// meanwhile is not stopped, nor the one after it; one that is stopped
+    /// shows in `SessionState.cancel_applied_for_turn`.
+    pub async fn interrupt_turn_if(
+        &self,
+        conn_id: &str,
+        expect_turns_completed: u64,
+    ) -> Result<(), AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .cmd_tx
+                .clone()
+        };
+        cmd_tx
+            .send(ConnectionCommand::CancelTurn {
+                expect_turns_completed,
+            })
             .await
             .map_err(|_| AcpError::ProcessExited)
     }

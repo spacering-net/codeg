@@ -50,6 +50,7 @@ pub mod forge_acts;
 pub mod gist;
 pub mod handoff;
 pub mod handoff_send;
+pub mod guide;
 pub mod read_check;
 pub mod history;
 pub mod host;

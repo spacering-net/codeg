@@ -84,6 +84,13 @@ export function asMode(v: unknown): DispatchMode | null {
   return v === "task" || v === "chat" || v === "session" ? v : null
 }
 
+/** How a follow-up reached work that was under way, when it was guidance. */
+export type FollowupGuide = "steered" | "new_turn" | "run_note"
+
+export function asFollowupGuide(v: unknown): FollowupGuide | null {
+  return v === "steered" || v === "new_turn" || v === "run_note" ? v : null
+}
+
 /** A dispatch state as a tone, shared by the cards and the panels. */
 export function dispatchTone(state: DispatchState | null): string {
   switch (state) {

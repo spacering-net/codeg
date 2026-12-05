@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "Esperando trabajo en segundo plano",
     "eventBackgroundWaitEnd": "Fin de la espera en segundo plano",
     "eventGuide": "Indicación",
+    "eventGuideAssistant": "Indicación de tu asistente",
     "eventUserAction": "Acción del usuario",
     "eventDiffStat": "Instantánea de cambios",
     "eventForgeWriteback": "Comentario publicado en el elemento",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "Continuar: {title}",
+      "guidedSteered": "Indicado (en el turno en curso): {title}",
+      "guidedNewTurn": "Indicado (como su siguiente turno): {title}",
+      "guidedRunNote": "Anotado para su ejecución: {title}",
       "notSent": "No enviado",
       "more": "{count} más",
       "doneWhen": "Hecho cuando",

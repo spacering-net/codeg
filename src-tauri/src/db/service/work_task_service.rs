@@ -1737,6 +1737,31 @@ pub async fn user_action_by_op(
     }))
 }
 
+/// How a guidance sent for the personal agent's ledger operation `op_id`
+/// reached task `task_id` (`steered` / `new_turn`), from its `guide` entry on
+/// the timeline (written once the guidance went out) — `None` without one.
+pub async fn guide_by_op(
+    conn: &DatabaseConnection,
+    task_id: i32,
+    op_id: &str,
+) -> Result<Option<String>, DbError> {
+    let candidates = work_task_event::Entity::find()
+        .filter(work_task_event::Column::TaskId.eq(task_id))
+        .filter(work_task_event::Column::Kind.eq("guide"))
+        .filter(work_task_event::Column::Payload.contains(op_id))
+        .all(conn)
+        .await?;
+    Ok(candidates.into_iter().find_map(|e| {
+        let p: serde_json::Value = serde_json::from_str(e.payload.as_deref()?).ok()?;
+        (p.get("op_id").and_then(|v| v.as_str()) == Some(op_id)).then(|| {
+            p.get("delivery")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }))
+}
+
 /// Shared body of every user-driven claim. `only_unplanned` narrows the CAS to
 /// tasks without a planned start (see `claim_unplanned_for_run`); a targeted
 /// start leaves it off, because pressing Start on one particular task IS the
@@ -2851,6 +2876,19 @@ pub async fn add_run_note(
     note: &str,
     blocks: &[serde_json::Value],
 ) -> Result<bool, DbError> {
+    add_run_note_with_op(conn, id, note, blocks, None).await
+}
+
+/// [`add_run_note`] for the personal agent's ledger operation `op_id`, which
+/// rides in the note's `user_action` — found by [`user_action_by_op`], it
+/// proves the note was taken.
+pub async fn add_run_note_with_op(
+    conn: &DatabaseConnection,
+    id: i32,
+    note: &str,
+    blocks: &[serde_json::Value],
+    op_id: Option<&str>,
+) -> Result<bool, DbError> {
     let txn = conn.begin().await?;
     let claimed = work_task::Entity::update_many()
         .col_expr(work_task::Column::UpdatedAt, Expr::value(Utc::now()))
@@ -2878,18 +2916,15 @@ pub async fn add_run_note(
         txn.rollback().await?;
         return Ok(false);
     }
-    record_event(
-        &txn,
-        id,
-        "user_action",
-        "user",
-        Some(serde_json::json!({
-            "action": "note",
-            "note": note,
-            "blocks": blocks,
-        })),
-    )
-    .await?;
+    let mut action = serde_json::json!({
+        "action": "note",
+        "note": note,
+        "blocks": blocks,
+    });
+    if let Some(op_id) = op_id {
+        action["op_id"] = serde_json::json!(op_id);
+    }
+    record_event(&txn, id, "user_action", "user", Some(action)).await?;
     txn.commit().await?;
     Ok(true)
 }

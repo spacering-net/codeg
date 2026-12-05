@@ -26188,3 +26188,7 @@ fn an_id_is_read_with_its_own_mark_only() {
         assert_eq!(marked_id(&given, 'd'), None, "{given}");
     }
 }
+
+/// Guidance for work under way (`guide`).
+#[path = "tests_guide.rs"]
+mod guide_tests;

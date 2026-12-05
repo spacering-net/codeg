@@ -72,7 +72,21 @@ use crate::work_task::git as task_git;
 
 mod guide;
 
-pub use guide::GuideDelivery;
+pub use guide::{GuideDelivery, GuideFrom};
+/// Why a guidance was refused, when the task moved under it — another
+/// state, or another run: sent again, it goes by the task as it is now.
+pub(crate) fn guide_refused_as_moved(why: &str) -> bool {
+    [guide::NOT_RUNNING, guide::TURN_ENDED, guide::OTHER_RUN].contains(&why)
+        || why.starts_with(guide::TURN_ENDED_UNSENT)
+}
+
+/// Whether a guidance was refused before anything of it went out: moved
+/// work, a stop the agent did not take in time, a held run busy with a turn
+/// of its own, nothing to send. Any other error may come after the send.
+pub(crate) fn guide_refused_before_sending(why: &str) -> bool {
+    guide_refused_as_moved(why)
+        || [guide::NOT_STOPPED, guide::HELD_BUSY, "guidance is required"].contains(&why)
+}
 
 /// Reconcile sweep cadence.
 const RECONCILE_INTERVAL_SECS: u64 = 30;
@@ -19787,6 +19801,77 @@ mod tests {
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
     }
 
+    /// A guidance refused because the task moved on (another state, another
+    /// run, its turn ending some other way first) reads as such to the
+    /// assistant that sent it; a real failure does not.
+    #[test]
+    fn a_refusal_as_the_task_moved_on_is_told_apart() {
+        for moved in [
+            guide::NOT_RUNNING.to_string(),
+            guide::TURN_ENDED.to_string(),
+            guide::OTHER_RUN.to_string(),
+            format!("{}refusal) before the guidance went out", guide::TURN_ENDED_UNSENT),
+        ] {
+            assert!(guide_refused_as_moved(&moved), "{moved}");
+        }
+        assert!(!guide_refused_as_moved("process exited"));
+    }
+
+    /// An assistant's guidance is the assistant's on the timeline, with the
+    /// operation it went under (what its ledger finds after a restart); one
+    /// longer than a steer may carry goes out whole as a new turn, even on a
+    /// session that could be steered.
+    #[tokio::test]
+    async fn an_assistants_long_guidance_goes_as_a_new_turn_under_its_name() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.native_steering_available = true;
+        let long = "x".repeat(crate::acp::feedback::MAX_FEEDBACK_CHARS + 1);
+        let guide = {
+            let engine = Arc::clone(&engine);
+            let long = long.clone();
+            tokio::spawn(async move {
+                let from = GuideFrom::Assistant {
+                    bot_id: 7,
+                    op_id: "pa-op-77".into(),
+                };
+                engine.guide_from(task_id, long, Vec::new(), None, from).await
+            })
+        };
+        assert!(saw_cancel(&mut rx).await, "not steered: the turn is stopped");
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("sent");
+        assert!(prompt.contains(&long), "whole");
+        let guides: Vec<_> = work_task_service::list_events(&engine.db.conn, task_id, 500)
+            .await
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "guide")
+            .collect();
+        assert_eq!(guides.len(), 1);
+        assert_eq!(guides[0].actor, "assistant");
+        let payload = guides[0].payload.clone().expect("payload");
+        assert_eq!(payload["bot_id"], 7);
+        assert_eq!(payload["op_id"], "pa-op-77");
+        assert_eq!(
+            work_task_service::guide_by_op(&engine.db.conn, task_id, "pa-op-77")
+                .await
+                .expect("query")
+                .as_deref(),
+            Some("new_turn")
+        );
+        assert_eq!(
+            work_task_service::guide_by_op(&engine.db.conn, task_id, "pa-op-7")
+                .await
+                .expect("query"),
+            None
+        );
+    }
+
     /// A turn that fails while the guidance waits ends the run as it always
     /// has, and the guidance comes back unsent — the box keeps it.
     #[tokio::test]
@@ -19964,6 +20049,20 @@ mod tests {
                 .text,
             "use the v2 API"
         );
+        // An assistant's note carries its operation: found by it.
+        assert!(work_task_service::add_run_note_with_op(
+            &db.conn,
+            id,
+            "and keep the old route",
+            &[],
+            Some("pa-op-note")
+        )
+        .await
+        .expect("note"));
+        assert!(work_task_service::user_action_by_op(&db.conn, id, "pa-op-note")
+            .await
+            .expect("query")
+            .is_some());
     }
 
     /// Guidance only reaches a task that is running.

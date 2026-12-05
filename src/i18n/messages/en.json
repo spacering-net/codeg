@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "Waiting for background work",
     "eventBackgroundWaitEnd": "Background wait ended",
     "eventGuide": "Guidance",
+    "eventGuideAssistant": "Guidance from your assistant",
     "eventUserAction": "User action",
     "eventDiffStat": "Change snapshot",
     "eventForgeWriteback": "Commented on the item",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "Continue: {title}",
+      "guidedSteered": "Guided (into the running turn): {title}",
+      "guidedNewTurn": "Guided (as its next turn): {title}",
+      "guidedRunNote": "Noted for its run: {title}",
       "notSent": "Not sent",
       "more": "{count, plural, one {# more} other {# more}}",
       "doneWhen": "Done when",

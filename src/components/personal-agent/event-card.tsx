@@ -91,6 +91,7 @@ import {
   WorkStopButton,
 } from "./task-strip"
 import { StateIcon, WorkRow } from "./work-card"
+import { followupTitle } from "./dispatch-attachments"
 import {
   useWorkIgnored,
   useWorkWaitRows,
@@ -1006,7 +1007,7 @@ function useTicking(on: boolean): number {
  * A follow-up's says it continues the work.
  */
 export function WorkCard({ item }: { item: WorkItem }) {
-  const t = useTranslations("PersonalAgent")
+  const t = useTranslations("PersonalAgent.dispatchCard")
   const { dispatchById } = usePersonalAgent()
   const { agentName } = usePageScope()
   const otherAssistant = useOtherAssistant()
@@ -1022,7 +1023,7 @@ export function WorkCard({ item }: { item: WorkItem }) {
   const mode = info?.mode ?? asMode(data?.mode)
   const followup = data?.followup === true
   const name = info?.title ?? row.body
-  const title = followup ? t("dispatchCard.continue", { title: name }) : name
+  const title = followupTitle(t, data, name)
   const handoff = followup ? null : (info?.handoff ?? asHandoff(data?.handoff))
   const by = otherAssistant(info)
   const target = workTargetOf(info, row)

@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "等待背景任務",
     "eventBackgroundWaitEnd": "背景等待結束",
     "eventGuide": "引導",
+    "eventGuideAssistant": "助手引導",
     "eventUserAction": "使用者操作",
     "eventDiffStat": "變更快照",
     "eventForgeWriteback": "已回寫留言",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "繼續：{title}",
+      "guidedSteered": "已引導（插入目前回合）：{title}",
+      "guidedNewTurn": "已引導（中斷後作為下一回合）：{title}",
+      "guidedRunNote": "已記為執行備註：{title}",
       "notSent": "沒送出",
       "more": "還有 {count} 項",
       "doneWhen": "驗收標準",

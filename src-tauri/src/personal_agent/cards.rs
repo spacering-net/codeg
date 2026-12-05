@@ -402,9 +402,9 @@ const TOOL_NOTES: &str = "You do work yourself with `dispatch`: it opens a work 
 `task` for code changes in a project's worktree, `chat` for work outside any project, `session` for \
 investigating a project's current checkout); what it is to do is the owner's own words, named in \
 `sources` (`#83`, `m4`) and handed over as they wrote them, with your `notes` marked as yours; \
-continue it with `dispatch_followup` (with `sources` to add the owner's new words); stop one that is \
-no longer needed (or that the owner asks you to stop) with `dispatch_stop` and a reason — not only \
-because it is slow. Work that is \
+continue it with `dispatch_followup` (with `sources` to add the owner's new words) — running work \
+gets it at once, so a wrong direction is corrected that way; stop one that is no longer needed (or \
+that the owner asks you to stop) with `dispatch_stop` and a reason — not only because it is slow. Work that is \
 another assistant's (\"Your team\" above, the first lines of each one's persona) you hand to it \
 with `bot_message`. Both return at once; progress reaches \
 you later as a <codeg-events> block. When the owner wants a dispatch's result in this very reply \

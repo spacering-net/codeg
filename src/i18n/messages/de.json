@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "Warten auf Hintergrundarbeit",
     "eventBackgroundWaitEnd": "Warten auf Hintergrundarbeit beendet",
     "eventGuide": "Hinweis",
+    "eventGuideAssistant": "Hinweis deines Assistenten",
     "eventUserAction": "Benutzeraktion",
     "eventDiffStat": "Änderungs-Snapshot",
     "eventForgeWriteback": "Im Eintrag kommentiert",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "Weiter: {title}",
+      "guidedSteered": "Hinweis gegeben (in den laufenden Zug): {title}",
+      "guidedNewTurn": "Hinweis gegeben (als nächster Zug): {title}",
+      "guidedRunNote": "Als Notiz für den Lauf vermerkt: {title}",
       "notSent": "Nicht gesendet",
       "more": "{count} weitere",
       "doneWhen": "Fertig, wenn",

@@ -79,8 +79,10 @@ impl PersonalAgentEngine {
                 Some(t) if t.batch_id == batch_id && t.preempted => {
                     return ToolOutcome::ok(
                         format!(
-                            "Stopped waiting: the owner just wrote. End your reply now; news of \
-                             dispatch d{id} comes to you as an event."
+                            "Stopped waiting: the owner just wrote. End your reply now — their \
+                             words come to you next; if they change work you handed out, pass them \
+                             on with `dispatch_followup` then. News of dispatch d{id} comes to you \
+                             as an event."
                         ),
                         serde_json::json!({ "dispatch_id": id, "waiting": "stopped" }),
                     );
@@ -91,9 +93,11 @@ impl PersonalAgentEngine {
                 Some(t) if t.batch_id == batch_id && t.owner_writes > written => {
                     return ToolOutcome::ok(
                         format!(
-                            "Stopped waiting: the owner just wrote. Turn to what they said if it \
-                             has reached you, or end your reply now; news of dispatch d{id} comes \
-                             to you as an event."
+                            "Stopped waiting: the owner just wrote. If their words have reached \
+                             you and change dispatch d{id} or other work you handed out, pass them \
+                             on now with `dispatch_followup` (it reaches running work at once), \
+                             then reply; if they have not reached you, end your reply now — they \
+                             come to you next. News of dispatch d{id} comes to you as an event."
                         ),
                         serde_json::json!({ "dispatch_id": id, "waiting": "stopped" }),
                     );

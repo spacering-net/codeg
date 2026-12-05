@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "백그라운드 작업 대기",
     "eventBackgroundWaitEnd": "백그라운드 대기 종료",
     "eventGuide": "가이드",
+    "eventGuideAssistant": "어시스턴트 가이드",
     "eventUserAction": "사용자 작업",
     "eventDiffStat": "변경 스냅샷",
     "eventForgeWriteback": "항목에 댓글 남김",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "이어서: {title}",
+      "guidedSteered": "가이드함(진행 중인 턴에 추가): {title}",
+      "guidedNewTurn": "가이드함(중단 후 다음 턴으로 전송): {title}",
+      "guidedRunNote": "실행 메모로 저장: {title}",
       "notSent": "보내지 못함",
       "more": "{count}건 더",
       "doneWhen": "검수 기준",

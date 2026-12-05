@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "等待后台任务",
     "eventBackgroundWaitEnd": "后台等待结束",
     "eventGuide": "引导",
+    "eventGuideAssistant": "助手引导",
     "eventUserAction": "用户操作",
     "eventDiffStat": "变更快照",
     "eventForgeWriteback": "已回写评论",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "继续：{title}",
+      "guidedSteered": "已引导（插入当前回合）：{title}",
+      "guidedNewTurn": "已引导（打断后作为下一回合）：{title}",
+      "guidedRunNote": "已记为运行备注：{title}",
       "notSent": "没发出去",
       "more": "还有 {count} 件",
       "doneWhen": "验收标准",

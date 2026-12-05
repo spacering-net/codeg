@@ -34,7 +34,17 @@ use serde::Serialize;
 
 use super::*;
 use crate::acp::error::AcpError;
-use crate::acp::feedback::FeedbackStatus;
+use crate::acp::feedback::{FeedbackStatus, MAX_FEEDBACK_CHARS};
+
+/// Who sent a guidance: the user, from the board, or an assistant that
+/// dispatched the task (`personal_agent`), with the ledger operation it is
+/// sent under. The timeline's `guide` entry names it; the operation id lets
+/// the assistant's ledger find, after a restart, that the guidance went out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuideFrom {
+    User,
+    Assistant { bot_id: i32, op_id: String },
+}
 
 /// How a guidance reached the agent — the board words its confirmation from
 /// it.
@@ -116,18 +126,22 @@ const GUIDE_PROMPT_HEAD: &str =
 /// ago; this only covers one still starting up.
 const GUIDE_CAPABILITY_WAIT: Duration = Duration::from_secs(5);
 
-const NOT_RUNNING: &str = "the task is not running — guidance only reaches a running task";
+pub(crate) const NOT_RUNNING: &str = "the task is not running — guidance only reaches a running task";
 
-const TURN_ENDED: &str =
+pub(crate) const TURN_ENDED: &str =
     "the agent has just finished its turn and the task is settling — guidance no longer reaches it";
 
-const HELD_BUSY: &str =
+pub(crate) const HELD_BUSY: &str =
     "the agent is in a turn of its own on the held session — try again once it finishes";
 
-const OTHER_RUN: &str =
+/// Opens the answer of a guidance whose turn ended some other way than for
+/// it (refused, failed) before it went out: the run settles as that end.
+pub(crate) const TURN_ENDED_UNSENT: &str = "the agent's turn ended (";
+
+pub(crate) const OTHER_RUN: &str =
     "the task has started a new run since this guidance was written — confirm it is meant for this run";
 
-const NOT_STOPPED: &str =
+pub(crate) const NOT_STOPPED: &str =
     "the agent did not stop its turn in time — the guidance was not sent; try again";
 
 /// How long the turn-end pass waits for the task lock (see its use).
@@ -168,6 +182,19 @@ impl TaskEngine {
         text: String,
         attachments: Vec<serde_json::Value>,
         expect_run_seq: Option<i32>,
+    ) -> Result<GuideDelivery, String> {
+        self.guide_from(task_id, text, attachments, expect_run_seq, GuideFrom::User)
+            .await
+    }
+
+    /// [`Self::guide`], sent by `from`.
+    pub async fn guide_from(
+        self: &Arc<Self>,
+        task_id: i32,
+        text: String,
+        attachments: Vec<serde_json::Value>,
+        expect_run_seq: Option<i32>,
+        from: GuideFrom,
     ) -> Result<GuideDelivery, String> {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -214,6 +241,8 @@ impl TaskEngine {
 
         // The steer carries the whole draft only when there is more than the
         // text; a text-only one stays the plain note it has always been.
+        // Longer than a steer may carry: it goes as a new turn, whole.
+        let steerable = text.chars().count() <= MAX_FEEDBACK_CHARS;
         let wire = (!attachments.is_empty()).then(|| {
             std::iter::once(PromptInputBlock::Text { text: text.clone() })
                 .chain(attachments.iter().cloned())
@@ -237,15 +266,16 @@ impl TaskEngine {
                     &text,
                     &attachments,
                     wire,
+                    steerable,
                 )
                 .await?;
             drop(slot);
-            self.record_guide(task_id, run_seq, &text, attachments.len(), delivery)
+            self.record_guide(task_id, run_seq, &text, attachments.len(), delivery, &from)
                 .await;
             return Ok(delivery);
         }
 
-        if state.read().await.native_steering_available {
+        if steerable && state.read().await.native_steering_available {
             match self
                 .manager
                 .submit_feedback(&conn_id, text.clone(), wire)
@@ -254,7 +284,7 @@ impl TaskEngine {
                 Ok(item) if item.status == FeedbackStatus::Delivered => {
                     drop(slot);
                     let delivery = GuideDelivery::Steered;
-                    self.record_guide(task_id, run_seq, &text, attachments.len(), delivery)
+                    self.record_guide(task_id, run_seq, &text, attachments.len(), delivery, &from)
                         .await;
                     return Ok(delivery);
                 }
@@ -298,7 +328,7 @@ impl TaskEngine {
         )
         .await?;
         let delivery = GuideDelivery::NewTurn;
-        self.record_guide(task_id, run_seq, &text, attachments.len(), delivery)
+        self.record_guide(task_id, run_seq, &text, attachments.len(), delivery, &from)
             .await;
         Ok(delivery)
     }
@@ -404,6 +434,7 @@ impl TaskEngine {
         text: &str,
         attachments: &[PromptInputBlock],
         wire: Option<Vec<PromptInputBlock>>,
+        steerable: bool,
     ) -> Result<GuideDelivery, String> {
         // Fenced off from a cancel like the pass (see there): a cancel's
         // teardown takes this lock before it takes the hold.
@@ -443,7 +474,7 @@ impl TaskEngine {
             if !held(self.holds.lock().await.get(conn_id)) {
                 return Err(TURN_ENDED.to_string());
             }
-            if native {
+            if native && steerable {
                 match self
                     .manager
                     .submit_feedback(conn_id, text.to_string(), wire)
@@ -655,6 +686,7 @@ impl TaskEngine {
         text: &str,
         attachments: usize,
         delivery: GuideDelivery,
+        from: &GuideFrom,
     ) {
         let mut payload = serde_json::json!({
             "run_seq": run_seq,
@@ -664,8 +696,16 @@ impl TaskEngine {
         if attachments > 0 {
             payload["attachments"] = serde_json::json!(attachments);
         }
+        let actor = match from {
+            GuideFrom::User => "user",
+            GuideFrom::Assistant { bot_id, op_id } => {
+                payload["bot_id"] = serde_json::json!(bot_id);
+                payload["op_id"] = serde_json::json!(op_id);
+                "assistant"
+            }
+        };
         let _ =
-            work_task_service::record_event(&self.db.conn, task_id, "guide", "user", Some(payload))
+            work_task_service::record_event(&self.db.conn, task_id, "guide", actor, Some(payload))
                 .await;
         self.emit_upsert(task_id);
     }
@@ -769,7 +809,7 @@ impl TaskEngine {
             );
             fail(
                 &mut owed,
-                format!("the agent's turn ended ({stop_reason}) before the guidance went out"),
+                format!("{TURN_ENDED_UNSENT}{stop_reason}) before the guidance went out"),
             );
             return GuidePass::NotOwed;
         }
@@ -974,13 +1014,32 @@ impl TaskEngine {
         text: String,
         attachments: Vec<serde_json::Value>,
     ) -> Result<(), String> {
+        self.add_run_note_with_op(task_id, text, attachments, None)
+            .await
+    }
+
+    /// [`Self::add_run_note`] for an assistant's ledger operation `op_id`,
+    /// written into the note's record in the same transaction.
+    pub async fn add_run_note_with_op(
+        &self,
+        task_id: i32,
+        text: String,
+        attachments: Vec<serde_json::Value>,
+        op_id: Option<String>,
+    ) -> Result<(), String> {
         let text = text.trim().to_string();
         if text.is_empty() && attachments.is_empty() {
             return Err("a note is required".to_string());
         }
-        let added = work_task_service::add_run_note(&self.db.conn, task_id, &text, &attachments)
-            .await
-            .map_err(|e| e.to_string())?;
+        let added = work_task_service::add_run_note_with_op(
+            &self.db.conn,
+            task_id,
+            &text,
+            &attachments,
+            op_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         if !added {
             return Err("the task is no longer waiting to run".to_string());
         }

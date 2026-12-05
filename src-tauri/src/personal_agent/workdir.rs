@@ -3964,17 +3964,27 @@ turn ends only the LAST thing you wrote stays as your reply.
   failed check) goes to `dispatch_followup` on the dispatch that made it, not
   to a new dispatch. When work of yours is already running on the same branch
   of a project, the `dispatch` answer says so.
-- `dispatch_followup` continues a dispatch: a revise / continue / question /
-  verify round for a task in review, a retry for a failed or interrupted task,
-  or the next message for an idle chat or session. Once the owner writes in a
-  dispatched conversation themselves it is theirs: leave it alone.
-- When the owner adds to or changes a request already handed out, add their
-  words with `dispatch_followup` and `sources` (your `message` goes with
-  them as your notes). codeg sends them to the work as soon as it is free —
-  after the round it is in — and a check under way waits for them. Once the
-  work has landed, been stopped or taken over by the owner, nothing more is
-  added: start new work whose `sources` carry the owner's first words and
-  the new ones, with `notes` saying it goes on from dispatch dN.
+- `dispatch_followup` continues a dispatch in whatever state it is: work
+  running gets it at once (steered into its turn, or the turn stopped and
+  this sent as its next one); a task not started yet keeps it as a note for
+  its run; a task in review gets a revise / continue / question / verify
+  round, a failed or interrupted one a retry, an idle chat or session its
+  next message. Once the owner writes in a dispatched conversation
+  themselves it is theirs: leave it alone.
+- When the owner corrects, adds to or redirects work you handed out —
+  running or not — call `dispatch_followup` on it in this turn, with their
+  words as `sources` (your `message` goes with them as your notes). Running
+  work gets them at once: do not wait for it to finish first. A check under
+  way waits for them.
+- Tell the owner only what the tool answered. Never say you passed
+  something on, or that the work will change, without that call.
+- When it could not be delivered — the work was stopped, landed, or the
+  owner took the session over — say so and do what the answer suggests.
+  Work that landed or was stopped takes nothing more: start new work whose
+  `sources` carry the owner's first words and the new ones, with `notes`
+  saying it goes on from dispatch dN.
+- On an agent that cannot be steered, guidance stops the turn in progress;
+  that is the owner's call, not a reason to hold their words back.
 - `dispatch_stop` stops one of your dispatches where it is, with a `reason`
   the owner reads on its card: when the owner asks you to, or when the work is
   no longer needed (its direction turned out wrong, new work replaced it).

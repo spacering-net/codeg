@@ -6754,6 +6754,7 @@
     "eventBackgroundWait": "バックグラウンド作業を待機",
     "eventBackgroundWaitEnd": "バックグラウンド待機を終了",
     "eventGuide": "ガイド",
+    "eventGuideAssistant": "アシスタントのガイド",
     "eventUserAction": "ユーザー操作",
     "eventDiffStat": "変更スナップショット",
     "eventForgeWriteback": "項目にコメント済み",
@@ -11509,6 +11510,9 @@
     },
     "dispatchCard": {
       "continue": "続き：{title}",
+      "guidedSteered": "ガイド済み（実行中のターンに追加）：{title}",
+      "guidedNewTurn": "ガイド済み（中断して次のターンとして送信）：{title}",
+      "guidedRunNote": "実行時のメモとして保存：{title}",
       "notSent": "送信されませんでした",
       "more": "ほか {count} 件",
       "doneWhen": "完了条件",

@@ -1176,6 +1176,14 @@ pub enum ConnectionCommand {
     /// moment its own handler runs — also reaching a child the stopped turn
     /// started while the stop waited in the queue.
     StopWork,
+    /// [`Self::Cancel`] aimed at one turn: taken only while a prompt turn runs
+    /// whose `SessionState.turns_completed` is `expect_turns_completed`, and
+    /// dropped for any other turn, or none. Taken, it records
+    /// `SessionState.cancel_applied_for_turn` before that turn's end goes out
+    /// — so a guidance that stops a dispatched session's turn
+    /// (`personal_agent::guide`) can never stop the next one, say the
+    /// owner's, and knows its stop is what ended the turn.
+    CancelTurn { expect_turns_completed: u64 },
     RespondPermission {
         request_id: String,
         option_id: String,
@@ -17389,8 +17397,23 @@ async fn run_conversation_loop(
                                 }
                                 Some(
                                     command @ (ConnectionCommand::Cancel
-                                    | ConnectionCommand::StopWork),
+                                    | ConnectionCommand::StopWork
+                                    | ConnectionCommand::CancelTurn { .. }),
                                 ) => {
+                                    // Aimed at a turn that is over: the one
+                                    // running now is another, and is left be.
+                                    // Taken, the mark goes in before the
+                                    // turn's end below is applied.
+                                    if let ConnectionCommand::CancelTurn {
+                                        expect_turns_completed,
+                                    } = &command
+                                    {
+                                        let mut s = state.write().await;
+                                        if s.turns_completed != *expect_turns_completed {
+                                            continue;
+                                        }
+                                        s.cancel_applied_for_turn = Some(*expect_turns_completed);
+                                    }
                                     let stop_work =
                                         matches!(command, ConnectionCommand::StopWork);
                                     // Send CancelNotification to agent to stop the current turn
@@ -17719,6 +17742,8 @@ async fn run_conversation_loop(
                     crate::acp::rewind::send_rewind_request(&cx, &sid, &cursor_id).await,
                 );
             }
+            // No prompt turn runs: the one it was aimed at is over.
+            Some(ConnectionCommand::CancelTurn { .. }) => {}
             Some(command @ (ConnectionCommand::Cancel | ConnectionCommand::StopWork)) => {
                 let stop_work = matches!(command, ConnectionCommand::StopWork);
                 let cx = session.connection();

@@ -1405,7 +1405,7 @@
   },
   {
     "name": "dispatch_followup",
-    "description": "Continue a dispatch. With `sources`: add the owner's new words (and `message` as your notes) to what the work was handed; they reach it as soon as it is free. Without: revise a task in review, retry a failed one, or add a turn to an idle chat/session. Returns at once.",
+    "description": "Continue your dispatch, whatever state it is in. While its work runs, this reaches it now: steered into the running turn, or the turn is stopped and this goes out as its next turn in the same session. A task not started yet keeps your message as a note for its run. A task in review gets a new round (`intent`), a failed one a retry, a stopped conversation resumes. With `sources`: the owner's new words (and `message` as your notes) go to the work the same way. The answer says what happened, or why not.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1435,7 +1435,7 @@
             "question",
             "verify"
           ],
-          "description": "Task in review only; default revise."
+          "description": "Task in review only; default revise. Not for guiding running work."
         },
         "for": {
           "type": "string",
@@ -1454,7 +1454,7 @@
   },
   {
     "name": "dispatch_wait",
-    "description": "Wait for news of your dispatch when the owner wants its result in this reply; never poll with sleep. Report news [#N] with [[quote:#N]].",
+    "description": "Wait for news of your dispatch when the owner wants its result in this reply; never poll with sleep. Report news [#N] with [[quote:#N]]. If the owner writes while you wait and it changes work you handed out, pass it on with `dispatch_followup` first.",
     "inputSchema": {
       "type": "object",
       "required": [
