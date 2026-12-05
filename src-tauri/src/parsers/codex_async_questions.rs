@@ -44,6 +44,14 @@ const IDE_CONTEXT_PREFIX: &str = "# Context from my IDE setup:\n";
 const IDE_REQUEST_MARKER: &str = "\n## My request for Codex:\n";
 /// codex's prefix for the free-form part of a `request_user_input` answer.
 const NOTE_PREFIX: &str = "user_note: ";
+/// The answer text codex-acp 2.13.0 (#806) steers into a running turn for a
+/// question whose form was declined or cancelled: codex's envelope has no
+/// dismissal field, so the outcome goes in as the answer
+/// (`asyncQuestionAnswerText` in `src/CodexAsyncQuestions.ts`).
+const DISMISSAL_ANSWERS: [&str; 2] = [
+    "The user declined to answer this question.",
+    "The user cancelled the question form without answering.",
+];
 
 struct Question {
     title: String,
@@ -55,6 +63,8 @@ pub(crate) struct AsyncQuestionCall {
     questions: Vec<Question>,
     /// Answer text by question index, from the reply envelope.
     answers: BTreeMap<usize, String>,
+    /// The envelope dismissed a question instead of answering it.
+    dismissed: bool,
     /// Where the call's result card sits in the message list, once its output
     /// has been read.
     pub(crate) result_index: Option<usize>,
@@ -93,6 +103,7 @@ impl AsyncQuestionCall {
         (!questions.is_empty()).then_some(Self {
             questions,
             answers: BTreeMap::new(),
+            dismissed: false,
             result_index: None,
         })
     }
@@ -122,8 +133,14 @@ impl AsyncQuestionCall {
 
     /// The card's output: codex's `request_user_input` answers, keyed by
     /// question id. Empty until the envelope answers something, which is what
-    /// an unanswered Plan-mode question records too.
+    /// an unanswered Plan-mode question records too. A form dismissed without
+    /// an answer is the declined card codeg draws live for it,
+    /// `{"answers": [], "declined": true}`
+    /// (`acp::question::grok_result_card_output`).
     pub(crate) fn card_output(&self) -> String {
+        if self.dismissed && self.answers.is_empty() {
+            return serde_json::json!({ "answers": [], "declined": true }).to_string();
+        }
         let answers: serde_json::Map<String, Value> = self
             .answers
             .iter()
@@ -253,10 +270,22 @@ pub(crate) fn take_reply(
                 .join("\n\n"),
         );
     };
+    // codex-acp dismisses a form by giving EVERY question the same sentence;
+    // an envelope that mixes it with anything else holds accepted answers, one
+    // of which only happens to read like it.
+    let dismissed = replies.first().is_some_and(|first| {
+        let first = first.answer.trim();
+        DISMISSAL_ANSWERS.contains(&first)
+            && replies.iter().all(|reply| reply.answer.trim() == first)
+    });
     let mut touched: Vec<String> = Vec::new();
     for ((call, index), reply) in targets.into_iter().zip(replies) {
         if let Some(c) = calls.get_mut(&call) {
-            c.answers.insert(index, reply.answer);
+            if dismissed {
+                c.dismissed = true;
+            } else {
+                c.answers.insert(index, reply.answer);
+            }
         }
         if !touched.contains(&call) {
             touched.push(call);
@@ -321,6 +350,71 @@ mod tests {
             serde_json::from_str::<Value>(&calls["call_1"].card_output()).unwrap(),
             output
         );
+    }
+
+    /// The envelope codex-acp 2.13.0 steered after codeg declined the form,
+    /// recorded live (#806).
+    const LIVE_DECLINE: &str = "<send_user_message_question_reply>\n[{\"answer\":\"The user declined to answer this question.\",\"question\":\"Which environment should I deploy to?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_1\\\",0]\"},{\"answer\":\"The user declined to answer this question.\",\"question\":\"Anything else I should know?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_1\\\",1]\"}]\n</send_user_message_question_reply>";
+
+    #[test]
+    fn a_dismissal_folds_in_as_the_declined_card_codeg_draws_live() {
+        let cancel = LIVE_DECLINE.replace(
+            "The user declined to answer this question.",
+            "The user cancelled the question form without answering.",
+        );
+        for envelope in [LIVE_DECLINE.to_string(), cancel] {
+            let mut calls = HashMap::from([("call_1".to_string(), call())]);
+            let ReplyMessage::Answered(touched) = take_reply(&envelope, &mut calls) else {
+                panic!("the dismissal names call_1");
+            };
+            assert_eq!(touched, ["call_1"]);
+            let output: Value = serde_json::from_str(&calls["call_1"].card_output()).unwrap();
+            assert_eq!(output, serde_json::json!({"answers": [], "declined": true}));
+            // The twin record of the same message changes nothing.
+            assert!(matches!(
+                take_reply(&envelope, &mut calls),
+                ReplyMessage::Answered(_)
+            ));
+            assert_eq!(
+                serde_json::from_str::<Value>(&calls["call_1"].card_output()).unwrap(),
+                output
+            );
+        }
+        // A dismissal sentence only counts as the whole answer.
+        let mut calls = HashMap::from([("call_1".to_string(), call())]);
+        let typed = LIVE_DECLINE.replace(
+            "The user declined to answer this question.",
+            "The user declined to answer this question. Use staging.",
+        );
+        take_reply(&typed, &mut calls);
+        let output: Value = serde_json::from_str(&calls["call_1"].card_output()).unwrap();
+        assert_eq!(
+            output["answers"]["question_0"]["answers"],
+            serde_json::json!([
+                "user_note: The user declined to answer this question. Use staging."
+            ])
+        );
+        // A dismissal gives every question the same sentence. An envelope
+        // that mixes one in with another answer was accepted: both stand.
+        let mut calls = HashMap::from([("call_1".to_string(), call())]);
+        let mixed =
+            LIVE_DECLINE.replacen("The user declined to answer this question.", "Staging", 1);
+        take_reply(&mixed, &mut calls);
+        let output: Value = serde_json::from_str(&calls["call_1"].card_output()).unwrap();
+        assert_eq!(
+            output,
+            serde_json::json!({"answers": {
+                "question_0": {"answers": ["Staging"]},
+                "question_1": {"answers": ["user_note: The user declined to answer this question."]}
+            }})
+        );
+        // With no call to fold into, it reads as codex shows it.
+        let ReplyMessage::Display(text) = take_reply(LIVE_DECLINE, &mut HashMap::new()) else {
+            panic!("no call to fold it into");
+        };
+        assert!(text.starts_with(
+            "> Which environment should I deploy to?\n\nThe user declined to answer this question."
+        ));
     }
 
     #[test]

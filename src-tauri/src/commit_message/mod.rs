@@ -16,31 +16,24 @@
 pub(crate) mod prompt;
 pub(crate) mod scope;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
 
-use serde::{Deserialize, Deserializer, Serialize};
-use tokio_util::sync::CancellationToken;
+use serde::{Deserialize, Serialize};
 
 use crate::acp::manager::ConnectionManager;
-use crate::acp::one_shot::{self, OneShotError, OneShotRequest};
+use crate::acp::one_shot::{self, OneShotRequest};
 use crate::app_error::{AppCommandError, AppErrorCode};
-use crate::db::service::{app_metadata_service, folder_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::AssistantAgentConfig;
+use crate::text_generation::{
+    self as textgen, localized, Inflight, ERR_EMPTY_ANSWER, ERR_NO_AGENT, ERR_NO_CHANGES,
+};
 
 /// `app_metadata` key of the global settings. A project folder's own settings
 /// are kept under `<this>:folder:<id>`.
 const SETTINGS_KEY: &str = "commit_message_generation";
-
-fn settings_key(folder_id: Option<i32>) -> String {
-    match folder_id {
-        Some(id) => format!("{SETTINGS_KEY}:folder:{id}"),
-        None => SETTINGS_KEY.to_string(),
-    }
-}
 
 /// How the generator runs, saved globally and, if the user wants, for a
 /// project folder — whose own settings then replace the global ones whole.
@@ -53,26 +46,12 @@ pub struct CommitMessageSettings {
     /// an assistant's kind of selection, checked the same way. `None` follows
     /// the active session. One that no longer reads (its agent is gone) reads
     /// back as `None`, without taking the rest of the settings with it.
-    #[serde(deserialize_with = "lenient_agent_config")]
+    #[serde(deserialize_with = "textgen::lenient_agent_config")]
     pub agent: Option<AssistantAgentConfig>,
     /// The user's standing instructions, e.g. "write in Chinese".
     pub instructions: String,
     /// Commit as soon as the message is written.
     pub auto_commit: bool,
-}
-
-fn lenient_agent<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<AgentType>, D::Error> {
-    let raw = Option::<String>::deserialize(deserializer)?;
-    Ok(raw.as_deref().and_then(AgentType::from_wire))
-}
-
-fn lenient_agent_config<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<AssistantAgentConfig>, D::Error> {
-    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(raw.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// The settings saved for a project folder, or with `None` the global ones;
@@ -81,17 +60,7 @@ pub async fn load_settings(
     conn: &sea_orm::DatabaseConnection,
     folder_id: Option<i32>,
 ) -> Option<CommitMessageSettings> {
-    let key = settings_key(folder_id);
-    match app_metadata_service::get_value(conn, &key).await {
-        Ok(Some(raw)) => serde_json::from_str(&raw)
-            .map_err(|e| tracing::warn!("[commit-message] unreadable settings {key}, skipped: {e}"))
-            .ok(),
-        Ok(None) => None,
-        Err(e) => {
-            tracing::warn!("[commit-message] could not read settings {key}: {e}");
-            None
-        }
-    }
+    textgen::load_settings(conn, SETTINGS_KEY, folder_id).await
 }
 
 /// What a generation in `folder_id` runs with: the folder's own settings,
@@ -101,18 +70,7 @@ pub async fn effective_settings(
     conn: &sea_orm::DatabaseConnection,
     folder_id: Option<i32>,
 ) -> CommitMessageSettings {
-    let mut next = folder_id;
-    for _ in 0..2 {
-        let Some(id) = next else { break };
-        if let Some(own) = load_settings(conn, Some(id)).await {
-            return own;
-        }
-        next = match folder_service::get_folder_by_id(conn, id).await {
-            Ok(Some(folder)) => folder.parent_id,
-            _ => None,
-        };
-    }
-    load_settings(conn, None).await.unwrap_or_default()
+    textgen::effective_settings(conn, SETTINGS_KEY, folder_id).await
 }
 
 /// Save a project folder's own settings, or with `None` the global ones.
@@ -121,17 +79,14 @@ pub async fn save_settings(
     folder_id: Option<i32>,
     settings: &CommitMessageSettings,
 ) -> Result<(), AppCommandError> {
-    if let Some(agent) = &settings.agent {
-        agent.validate().map_err(|e| {
-            AppCommandError::invalid_input("Invalid agent selection").with_detail(e)
-        })?;
-    }
-    let raw = serde_json::to_string(settings).map_err(|e| {
-        AppCommandError::invalid_input("Invalid settings").with_detail(e.to_string())
-    })?;
-    app_metadata_service::upsert_value(conn, &settings_key(folder_id), &raw)
-        .await
-        .map_err(AppCommandError::from)
+    textgen::save_settings(
+        conn,
+        SETTINGS_KEY,
+        folder_id,
+        settings.agent.as_ref(),
+        settings,
+    )
+    .await
 }
 
 /// Drop a project folder's own settings: it follows the global ones again.
@@ -139,9 +94,7 @@ pub async fn delete_settings(
     conn: &sea_orm::DatabaseConnection,
     folder_id: i32,
 ) -> Result<(), AppCommandError> {
-    app_metadata_service::delete_value(conn, &settings_key(Some(folder_id)))
-        .await
-        .map_err(AppCommandError::from)
+    textgen::delete_settings(conn, SETTINGS_KEY, folder_id).await
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -159,7 +112,7 @@ pub struct GenerateRequest {
     pub draft: Option<String>,
     /// The agent of the session the user is looking at, used when the
     /// settings name none.
-    #[serde(default, deserialize_with = "lenient_agent")]
+    #[serde(default, deserialize_with = "textgen::lenient_agent")]
     pub fallback_agent: Option<AgentType>,
 }
 
@@ -169,18 +122,6 @@ pub struct GeneratedCommitMessage {
     pub agent_type: AgentType,
     /// The settings the run used want the message committed right away.
     pub auto_commit: bool,
-}
-
-/// i18n keys of the errors the UI words itself (namespace
-/// `CommitMessageGeneration`). Everything else carries the agent's or git's
-/// own message.
-const ERR_NO_CHANGES: &str = "errors.noChanges";
-const ERR_NO_AGENT: &str = "errors.noAgent";
-const ERR_EMPTY_ANSWER: &str = "errors.emptyAnswer";
-const ERR_CANCELLED: &str = "errors.cancelled";
-
-fn localized(code: AppErrorCode, key: &str, message: &str) -> AppCommandError {
-    AppCommandError::new(code, message).with_i18n(key, BTreeMap::new())
 }
 
 /// Write a message for `request`. See the module docs.
@@ -233,17 +174,7 @@ pub async fn generate(
         &registration.token,
     )
     .await
-    .map_err(|e| match e {
-        OneShotError::Unavailable(message) => {
-            AppCommandError::new(AppErrorCode::DependencyMissing, message)
-        }
-        OneShotError::Failed(message) => AppCommandError::task_execution_failed(message),
-        OneShotError::Cancelled => localized(
-            AppErrorCode::TaskExecutionFailed,
-            ERR_CANCELLED,
-            "Generation was stopped",
-        ),
-    })?;
+    .map_err(textgen::one_shot_error)?;
     let message = prompt::clean(&answer);
     if message.is_empty() {
         return Err(localized(
@@ -262,69 +193,7 @@ pub async fn generate(
 /// Stop the run started under `request_id`. Also works when the cancel
 /// overtakes its own request: the run then stops as soon as it starts.
 pub fn cancel(request_id: &str) {
-    let mut runs = inflight().lock().unwrap_or_else(|e| e.into_inner());
-    match runs.get(request_id) {
-        Some(token) => token.cancel(),
-        None => {
-            // A tombstone for a request still on its way; consumed when it
-            // registers. Ones that never arrive are cleared out before the
-            // map grows past a handful of them.
-            if runs.len() >= MAX_TOMBSTONES {
-                runs.retain(|_, token| !token.is_cancelled());
-            }
-            let token = CancellationToken::new();
-            token.cancel();
-            runs.insert(request_id.to_string(), token);
-        }
-    }
-}
-
-const MAX_TOMBSTONES: usize = 64;
-
-fn inflight() -> &'static Mutex<HashMap<String, CancellationToken>> {
-    static RUNS: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
-    RUNS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// A run's entry in the in-flight map, removed however the run ends.
-struct Inflight {
-    request_id: String,
-    token: CancellationToken,
-}
-
-impl Inflight {
-    fn register(request_id: &str) -> Result<Self, AppCommandError> {
-        if request_id.trim().is_empty() {
-            return Err(AppCommandError::invalid_input("A request id is required"));
-        }
-        let mut runs = inflight().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = runs.get(request_id) {
-            if existing.is_cancelled() {
-                runs.remove(request_id);
-                return Err(localized(
-                    AppErrorCode::TaskExecutionFailed,
-                    ERR_CANCELLED,
-                    "Generation was stopped",
-                ));
-            }
-            return Err(AppCommandError::already_exists(
-                "A generation with this request id is already running",
-            ));
-        }
-        let token = CancellationToken::new();
-        runs.insert(request_id.to_string(), token.clone());
-        Ok(Self {
-            request_id: request_id.to_string(),
-            token,
-        })
-    }
-}
-
-impl Drop for Inflight {
-    fn drop(&mut self) {
-        let mut runs = inflight().lock().unwrap_or_else(|e| e.into_inner());
-        runs.remove(&self.request_id);
-    }
+    textgen::cancel(request_id);
 }
 
 /// The agent to run, with the selections to start it with.
@@ -344,17 +213,8 @@ async fn resolve_agent(
     if let Some(agent) = fallback_agent {
         return Ok((agent, None, BTreeMap::new()));
     }
-    // The folder's default agent, or its repository's for a worktree folder.
-    let mut next = folder_id;
-    for _ in 0..2 {
-        let Some(id) = next else { break };
-        let Ok(Some(folder)) = folder_service::get_folder_by_id(conn, id).await else {
-            break;
-        };
-        if let Some(agent) = folder.default_agent_type {
-            return Ok((agent, None, BTreeMap::new()));
-        }
-        next = folder.parent_id;
+    if let Some(agent) = textgen::folder_default_agent(conn, folder_id).await {
+        return Ok((agent, None, BTreeMap::new()));
     }
     Err(localized(
         AppErrorCode::ConfigurationMissing,
@@ -367,6 +227,7 @@ async fn resolve_agent(
 mod tests {
     use super::*;
     use crate::acp::delegation::types::AgentDelegationDefaults;
+    use crate::db::service::folder_service;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
     use crate::models::{AssistantLabelSnapshot, AssistantOptionKind, AssistantOptionLabel};
 
@@ -466,28 +327,5 @@ mod tests {
         };
         assert!(save_settings(&db.conn, None, &settings).await.is_err());
         assert_eq!(load_settings(&db.conn, None).await, None);
-    }
-
-    #[test]
-    fn a_cancel_that_overtakes_its_request_stops_it_at_registration() {
-        let id = format!("test-{}", uuid::Uuid::new_v4());
-        cancel(&id);
-        let err = Inflight::register(&id)
-            .err()
-            .expect("cancelled before it started");
-        assert_eq!(err.i18n_key.as_deref(), Some(ERR_CANCELLED));
-        // The tombstone is consumed: the id is free again.
-        let run = Inflight::register(&id).expect("registers");
-        drop(run);
-        assert!(!inflight().lock().unwrap().contains_key(&id));
-    }
-
-    #[test]
-    fn a_cancel_reaches_a_running_request() {
-        let id = format!("test-{}", uuid::Uuid::new_v4());
-        let run = Inflight::register(&id).expect("registers");
-        assert!(Inflight::register(&id).is_err(), "one run per id");
-        cancel(&id);
-        assert!(run.token.is_cancelled());
     }
 }

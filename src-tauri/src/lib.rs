@@ -63,6 +63,7 @@ pub mod pets;
 #[cfg(feature = "tauri-runtime")]
 pub mod preferences;
 pub mod process;
+pub mod process_tree;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
 pub mod runtime_lock;
@@ -73,6 +74,7 @@ pub mod skills;
 /// and the desktop's account (desktop only).
 pub mod srn;
 pub mod supervise;
+pub mod text_generation;
 mod terminal;
 pub mod turn_timings;
 pub mod update;
@@ -118,6 +120,7 @@ mod tauri_app {
         chat_authoring as chat_authoring_commands, chat_channel as chat_channel_commands,
         clipboard as clipboard_commands,
         commit_message as commit_message_commands,
+        pr_text as pr_text_commands,
         config_sync,
         conversation_tags,
         conversations,
@@ -1928,6 +1931,7 @@ mod tauri_app {
                 conversations::create_conversation,
                 conversations::create_ask_conversation,
                 conversations::list_ask_conversations,
+                conversations::list_check_conversations,
                 conversations::detach_ask_conversation,
                 conversations::create_chat_conversation,
                 conversations::create_chat_dir,
@@ -1946,6 +1950,11 @@ mod tauri_app {
                 crate::commands::personal_agent::personal_agent_save,
                 crate::commands::personal_agent::personal_agent_send,
                 crate::commands::personal_agent::personal_agent_cancel,
+                crate::commands::personal_agent::personal_agent_message_nudge,
+                crate::commands::personal_agent::personal_agent_pr_merge,
+                crate::commands::personal_agent::personal_agent_dispatch_hand,
+                crate::commands::personal_agent::personal_agent_work_retry,
+                crate::commands::personal_agent::personal_agent_cancel_turn,
                 crate::commands::personal_agent::personal_agent_stop_all,
                 crate::commands::personal_agent::personal_agent_bots,
                 crate::commands::personal_agent::personal_agent_roster_act,
@@ -1953,6 +1962,7 @@ mod tauri_app {
                 crate::commands::personal_agent::personal_agent_output_read,
                 crate::commands::personal_agent::personal_agent_turn_steps,
                 crate::commands::personal_agent::personal_agent_item_act,
+                crate::commands::personal_agent::personal_agent_item_undo,
                 crate::commands::personal_agent::personal_agent_presence,
                 crate::commands::personal_agent::personal_agent_profile,
                 crate::commands::personal_agent::personal_agent_profile_update,
@@ -1962,6 +1972,8 @@ mod tauri_app {
                 crate::commands::personal_agent::personal_agent_history_rebuild,
                 crate::commands::personal_agent::personal_agent_today,
                 crate::commands::personal_agent::personal_agent_activity,
+                crate::commands::personal_agent::personal_agent_activity_dismiss,
+                crate::commands::personal_agent::personal_agent_notice_ignore,
                 crate::commands::personal_agent::notification_prefs_sync,
                 crate::commands::personal_agent::personal_agent_avatar_png,
                 crate::commands::personal_agent::personal_agent_card_act,
@@ -2019,6 +2031,7 @@ mod tauri_app {
                 folders::open_folder_in_workspace,
                 folders::open_folder_by_id,
                 open_in::open_in_code,
+                open_in::open_local_file,
                 folders::remove_folder_from_workspace,
                 folders::list_folder_groups,
                 folders::create_folder_group,
@@ -2086,6 +2099,11 @@ mod tauri_app {
                 commit_message_commands::get_commit_message_settings,
                 commit_message_commands::set_commit_message_settings,
                 commit_message_commands::delete_commit_message_settings,
+                pr_text_commands::work_task_generate_pr_text,
+                pr_text_commands::work_task_generate_pr_text_cancel,
+                pr_text_commands::get_pr_text_settings,
+                pr_text_commands::set_pr_text_settings,
+                pr_text_commands::delete_pr_text_settings,
                 folders::git_rollback_file,
                 folders::git_add_files,
                 folders::git_list_all_branches,
@@ -2305,8 +2323,6 @@ mod tauri_app {
                 acp_commands::acp_get_agent_status,
                 acp_commands::acp_env_diagnostics,
                 acp_commands::acp_clear_binary_cache,
-                acp_commands::acp_scan_leaked_temp,
-                acp_commands::acp_reclaim_leaked_temp,
                 acp_commands::acp_download_agent_binary,
                 acp_commands::acp_update_system_agent,
                 acp_commands::acp_install_uv_tool,
@@ -2328,7 +2344,6 @@ mod tauri_app {
                 acp_commands::acp_load_pi_config,
                 acp_commands::acp_list_pi_model_capabilities,
                 acp_commands::acp_validate_pi_command,
-                acp_commands::acp_sync_antigravity_settings,
                 acp_commands::acp_antigravity_login_start,
                 acp_commands::acp_antigravity_login_finish,
                 acp_commands::acp_antigravity_login_cancel,

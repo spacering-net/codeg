@@ -171,6 +171,88 @@ pub(crate) async fn read(path: &str, files: &[String]) -> Result<CommitScope, Ap
     })
 }
 
+/// Read what a task branch carries over `base`: its commits, and with
+/// `include_worktree` also everything its checkout holds uncommitted —
+/// untracked files included, the way a delivery's "commit the leftovers"
+/// stages them (`git add -A`). Measured on a throwaway copy of the index, so
+/// the worktree's own index is never touched. Files, counts and patch are
+/// shaped exactly like [`read`]'s, within the same [`PATCH_BUDGET`];
+/// `recent_subjects` are those of `base` — the history the change is going
+/// into — and `branch` is the branch the checkout is on.
+pub(crate) async fn read_range(
+    path: &str,
+    base: &str,
+    include_worktree: bool,
+) -> Result<CommitScope, AppCommandError> {
+    let scratch = ScratchIndex::copy_of(path, Some(base)).await?;
+    let index = scratch.path.as_path();
+    // What the diff compares `base` against: the index the leftovers are
+    // staged into, or the branch tip alone.
+    let against: Vec<&str> = if include_worktree {
+        let out = run_git_with_index(path, index, &["add", "-A"]).await?;
+        if !out.status.success() {
+            return Err(git_command_error("add", &out.stderr));
+        }
+        vec!["--cached", base]
+    } else {
+        vec![base, "HEAD"]
+    };
+    let with = |extra: &[&str]| -> Vec<String> {
+        let mut args: Vec<String> = vec!["diff".into(), "--find-renames".into()];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        args.extend(against.iter().map(|s| s.to_string()));
+        args
+    };
+    let name_status = with(&["--name-status", "-z"]);
+    let name_status = git(
+        path,
+        index,
+        &name_status.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await?;
+    let numstat = with(&["--numstat", "-z"]);
+    let numstat = git(
+        path,
+        index,
+        &numstat.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await?;
+    let mut files = parse_name_status(&name_status);
+    apply_numstat(&mut files, &parse_numstat(&numstat));
+    for file in &mut files {
+        file.omitted = omission(file);
+    }
+
+    let patch = if files.iter().any(|f| f.omitted.is_none()) {
+        let mut args: Vec<String> = vec!["-c".into(), "core.quotePath=false".into()];
+        args.extend(with(&[
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ]));
+        args.push("--".into());
+        args.push(":/".into());
+        args.extend(exclusions(&files));
+        let full = git(
+            path,
+            index,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .await?;
+        fit_to_budget(&drop_omitted(&full, &files), PATCH_BUDGET)
+    } else {
+        String::new()
+    };
+
+    Ok(CommitScope {
+        files,
+        patch,
+        branch: branch(path).await,
+        recent_subjects: subjects_of(path, base).await,
+    })
+}
+
 /// Run git against the scratch index and return stdout, failing on a non-zero
 /// exit.
 async fn git(
@@ -258,9 +340,14 @@ async fn branch(path: &str) -> Option<String> {
 /// history (or on any error), where the prompt falls back to its own
 /// convention.
 async fn recent_subjects(path: &str) -> Vec<String> {
+    subjects_of(path, "HEAD").await
+}
+
+/// [`recent_subjects`] of `rev` rather than HEAD.
+async fn subjects_of(path: &str, rev: &str) -> Vec<String> {
     let count = format!("-n{RECENT_SUBJECTS}");
     let Ok(out) = crate::process::tokio_command("git")
-        .args(["log", &count, "--no-merges", "--format=%s"])
+        .args(["log", &count, "--no-merges", "--format=%s", rev, "--"])
         .current_dir(path)
         .output()
         .await

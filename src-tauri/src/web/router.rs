@@ -300,6 +300,10 @@ pub fn build_router_with_srn(
             post(handlers::conversations::list_ask_conversations),
         )
         .route(
+            "/list_check_conversations",
+            post(handlers::conversations::list_check_conversations),
+        )
+        .route(
             "/detach_ask_conversation",
             post(handlers::conversations::detach_ask_conversation),
         )
@@ -444,6 +448,26 @@ pub fn build_router_with_srn(
             post(handlers::personal_agent::personal_agent_cancel),
         )
         .route(
+            "/personal_agent_message_nudge",
+            post(handlers::personal_agent::personal_agent_message_nudge),
+        )
+        .route(
+            "/personal_agent_pr_merge",
+            post(handlers::personal_agent::personal_agent_pr_merge),
+        )
+        .route(
+            "/personal_agent_dispatch_hand",
+            post(handlers::personal_agent::personal_agent_dispatch_hand),
+        )
+        .route(
+            "/personal_agent_work_retry",
+            post(handlers::personal_agent::personal_agent_work_retry),
+        )
+        .route(
+            "/personal_agent_cancel_turn",
+            post(handlers::personal_agent::personal_agent_cancel_turn),
+        )
+        .route(
             "/personal_agent_stop_all",
             post(handlers::personal_agent::personal_agent_stop_all),
         )
@@ -470,6 +494,10 @@ pub fn build_router_with_srn(
         .route(
             "/personal_agent_item_act",
             post(handlers::personal_agent::personal_agent_item_act),
+        )
+        .route(
+            "/personal_agent_item_undo",
+            post(handlers::personal_agent::personal_agent_item_undo),
         )
         .route(
             "/personal_agent_presence",
@@ -506,6 +534,14 @@ pub fn build_router_with_srn(
         .route(
             "/personal_agent_activity",
             post(handlers::personal_agent::personal_agent_activity),
+        )
+        .route(
+            "/personal_agent_activity_dismiss",
+            post(handlers::personal_agent::personal_agent_activity_dismiss),
+        )
+        .route(
+            "/personal_agent_notice_ignore",
+            post(handlers::personal_agent::personal_agent_notice_ignore),
         )
         .route(
             "/notification_prefs_sync",
@@ -966,6 +1002,26 @@ pub fn build_router_with_srn(
         .route(
             "/delete_commit_message_settings",
             post(handlers::commit_message::delete_commit_message_settings),
+        )
+        .route(
+            "/work_task_generate_pr_text",
+            post(handlers::pr_text::work_task_generate_pr_text),
+        )
+        .route(
+            "/work_task_generate_pr_text_cancel",
+            post(handlers::pr_text::work_task_generate_pr_text_cancel),
+        )
+        .route(
+            "/get_pr_text_settings",
+            post(handlers::pr_text::get_pr_text_settings),
+        )
+        .route(
+            "/set_pr_text_settings",
+            post(handlers::pr_text::set_pr_text_settings),
+        )
+        .route(
+            "/delete_pr_text_settings",
+            post(handlers::pr_text::delete_pr_text_settings),
         )
         .route("/git_fetch_remote", post(handlers::git::git_fetch_remote))
         .route("/git_delete_branch", post(handlers::git::git_delete_branch))
@@ -1493,14 +1549,6 @@ pub fn build_router_with_srn(
             post(handlers::acp::acp_clear_binary_cache),
         )
         .route(
-            "/acp_scan_leaked_temp",
-            post(handlers::acp::acp_scan_leaked_temp),
-        )
-        .route(
-            "/acp_reclaim_leaked_temp",
-            post(handlers::acp::acp_reclaim_leaked_temp),
-        )
-        .route(
             "/acp_update_agent_preferences",
             post(handlers::acp::acp_update_agent_preferences),
         )
@@ -1567,10 +1615,6 @@ pub fn build_router_with_srn(
         .route(
             "/acp_validate_pi_command",
             post(handlers::acp::acp_validate_pi_command),
-        )
-        .route(
-            "/acp_sync_antigravity_settings",
-            post(handlers::acp::acp_sync_antigravity_settings),
         )
         .route(
             "/acp_antigravity_login_start",

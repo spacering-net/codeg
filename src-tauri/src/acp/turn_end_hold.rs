@@ -856,7 +856,10 @@ mod tests {
         let since = Utc::now();
         {
             let state = manager.get_state(CONN).await.expect("state");
-            state.write().await.last_background_reply = Some((Utc::now(), "all green".into()));
+            // Stamped strictly after `since`: two back-to-back `Utc::now()`
+            // reads can be equal, and `latest_reply` only keeps `> since`.
+            state.write().await.last_background_reply =
+                Some((since + chrono::Duration::seconds(1), "all green".into()));
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
         manager.disconnect(CONN).await.expect("disconnect");

@@ -2,7 +2,7 @@
  * The morning brief codeg wrote itself (6.4): its parts from the materials,
  * each row opening what it is about.
  */
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -188,6 +188,75 @@ describe("the brief codeg wrote itself", () => {
     ).toBeTruthy()
     expect(screen.getByText("5 sessions · codeg 3")).toBeTruthy()
     expect(container.querySelector("[data-pa-brief-part='night']")).toBe(null)
+  })
+
+  it("shows the first three of what needs the owner, the rest on asking", () => {
+    const needs = [1, 2, 3, 4, 5].map((i) =>
+      need({ key: `failed:${i}`, title: `Build ${i}` })
+    )
+    const { container } = draw(card(material({ needs })))
+    const titles = () =>
+      [1, 2, 3, 4, 5].filter((i) => screen.queryByText(`Build ${i}`) != null)
+    expect(titles()).toEqual([1, 2, 3])
+    const more = container.querySelector("[data-pa-brief-more]")!
+    expect(more.textContent).toBe("Show all (2 more)")
+    expect(more.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(more)
+    expect(titles()).toEqual([1, 2, 3, 4, 5])
+    expect(more.textContent).toBe("Show less")
+    fireEvent.click(more)
+    expect(titles()).toEqual([1, 2, 3])
+  })
+
+  it("shows the first three of every other list too, the rest on asking", () => {
+    const five = [1, 2, 3, 4, 5]
+    const { container } = draw(
+      card(
+        material({
+          needs: [],
+          running: five.map((i) =>
+            need({ key: `pr:${i}`, kind: "pr", title: `Watch ${i}` })
+          ),
+          bots: five.map((i) => ({
+            bot_id: 10 + i,
+            name: `Helper ${i}`,
+            done: 0,
+            done_titles: [],
+            doing: [],
+            stuck: 0,
+            stuck_text: null,
+          })),
+          loose: five.map((i) => ({
+            kind: "item",
+            id: 20 + i,
+            bot_id: 2,
+            title: `Loose ${i}`,
+            project: null,
+            since: "2026-11-04T01:00:00Z",
+          })),
+        })
+      )
+    )
+    const seen = (prefix: string) =>
+      five.filter((i) => screen.queryByText(`${prefix} ${i}`) != null)
+    for (const prefix of ["Watch", "Helper", "Loose"]) {
+      expect(seen(prefix)).toEqual([1, 2, 3])
+    }
+    const toggles = container.querySelectorAll<HTMLElement>(
+      "[data-pa-brief-more]"
+    )
+    expect(toggles).toHaveLength(3)
+    for (const toggle of toggles) {
+      expect(toggle.textContent).toBe("Show all (2 more)")
+    }
+    // Each list its own: one opened, the others stay folded.
+    const running = container.querySelector(
+      "[data-pa-brief-part='running'] [data-pa-brief-more]"
+    ) as HTMLElement
+    fireEvent.click(running)
+    expect(seen("Watch")).toEqual(five)
+    expect(seen("Helper")).toEqual([1, 2, 3])
+    expect(seen("Loose")).toEqual([1, 2, 3])
   })
 
   it("says what a message sent tonight got back", () => {

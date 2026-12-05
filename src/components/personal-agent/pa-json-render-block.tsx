@@ -67,6 +67,7 @@ import {
   defineRegistry,
   useActions,
   useRepeatScope,
+  useStateValue,
   type BaseComponentProps,
   type ComponentRegistry,
 } from "@json-render/react"
@@ -122,6 +123,7 @@ import {
   elementIdOf,
   itemizeOpeners,
   itemizeRepeats,
+  PA_FOLD_ITEM,
   PA_ITEM_CARD,
   PA_LINE,
   parseElementId,
@@ -136,9 +138,13 @@ import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import { BotAvatar } from "./bot-avatar"
 import { ExchangeSheet } from "./exchange-sheet"
+import { useMatterError } from "./matter-text"
+import { MessageCornersContext, useMessageCorners } from "./message-corners"
 import { usePaCardScope } from "./pa-card-scope"
+import { PanelMoreRow } from "./panel-section"
 import {
   LIST_ROW,
+  LIST_SHOWN,
   ROW_ACTIONS,
   ROW_BODY,
   ROW_MAIN,
@@ -272,9 +278,9 @@ function repliesTo(label: string, name: string): boolean {
 }
 
 /** A button's words that end in a number — "打开任务 #5", "Open task
- *  #5": on a list's row, whose own line already names what it opens, the
- *  number again only crowds the button. Its words without it, when
- *  anything is left. */
+ *  #5", or an assistant's own mark for its work, "d5" / "i5": on a list's
+ *  row, whose own line already names what it opens, the number again only
+ *  crowds the button. Its words without it, when anything is left. */
 function withoutNumber(label: string): string {
   // Walked back from its end once — a pattern with spaces on both sides of
   // the number would backtrack over a long label with none.
@@ -290,8 +296,19 @@ function withoutNumber(label: string): string {
   const end = i
   skip(digit)
   if (i === end) return label
-  skip(space)
-  if (i === 0 || (label[i - 1] !== "#" && label[i - 1] !== "＃")) return label
+  // A dispatch's or a matter's letter, a word of its own ("d5", not "Covid5").
+  const letter =
+    i > 0 &&
+    (label[i - 1] === "d" || label[i - 1] === "i") &&
+    (i === 1 ||
+      // The whole character before it: one of two code units, maybe.
+      !/[\p{L}\p{N}\p{M}_]/u.test(
+        Array.from(label.slice(Math.max(0, i - 3), i - 1)).pop() ?? ""
+      ))
+  if (!letter) {
+    skip(space)
+    if (i === 0 || (label[i - 1] !== "#" && label[i - 1] !== "＃")) return label
+  }
   i--
   skip(space)
   if (i > 0 && (label[i - 1] === "(" || label[i - 1] === "（")) i--
@@ -308,6 +325,19 @@ const SoleOpener = createContext(false)
 /** Whose face leads the row (`PaItemCard`'s lead), when an assistant's. */
 const RowBot = createContext<unknown>(null)
 
+/** The card's lists the owner unfolded, by their state path. */
+const ListFolds = createContext<{
+  open: ReadonlySet<string>
+  setOpen: (path: string, open: boolean) => void
+} | null>(null)
+
+/** A card drawn only (`PaCardScope.readOnly`): its buttons and links look
+ *  as they would, off, and do nothing — a plain one (an `href`, no codeg
+ *  action) too. */
+function useReadOnlyCard(): boolean {
+  return usePaCardScope()?.readOnly === true
+}
+
 function PaButton(ctx: BaseComponentProps<ShadcnProps<"Button">>) {
   const { props, emit } = ctx
   const t = useTranslations("PersonalAgent.card")
@@ -317,6 +347,27 @@ function PaButton(ctx: BaseComponentProps<ShadcnProps<"Button">>) {
   const rowBot = useContext(RowBot)
   const roster = usePersonalAgentRoster((s) => s.entries)
   const botName = useBotName()
+  const readOnly = useReadOnlyCard()
+  if (readOnly) {
+    return (
+      <Button
+        type="button"
+        variant={
+          props.variant === "danger"
+            ? "destructive"
+            : props.variant === "secondary"
+              ? "secondary"
+              : "default"
+        }
+        size={inItem ? "sm" : "default"}
+        className="self-start"
+        disabled
+        data-pa-card-button="read-only"
+      >
+        {props.label}
+      </Button>
+    )
+  }
   if (!marked) return <PlainButton {...ctx} />
   // On a list's row led by an assistant's face, a button to its
   // conversation that names it ("Reply to Dev") says it the same on every
@@ -371,6 +422,18 @@ function PaButton(ctx: BaseComponentProps<ShadcnProps<"Button">>) {
 function PaLink(ctx: BaseComponentProps<ShadcnProps<"Link">>) {
   const { props, emit } = ctx
   const marked = useMarked(props as Record<string, unknown>)
+  const readOnly = useReadOnlyCard()
+  if (readOnly) {
+    return (
+      <span
+        aria-disabled
+        data-pa-card-button="read-only"
+        className="inline-flex items-center gap-1 text-sm font-medium text-primary/60"
+      >
+        {props.label}
+      </span>
+    )
+  }
   if (!marked) return <PlainLink {...ctx} />
   return (
     <button
@@ -396,8 +459,9 @@ const CardDepth = createContext(0)
  *  the card's gap), so it reads as that part's. A card inside it is one
  *  thing on it: the list items' wash, tighter, with a smaller title. */
 const OUTER_CARD = cn(
-  "gap-4 py-4",
-  "[&>[data-slot=card-header]]:px-4 [&>[data-slot=card-content]]:px-4",
+  // A bubble's room (`p-3`) from its edges, so it lines up with one.
+  "gap-3 py-3",
+  "[&>[data-slot=card-header]]:px-3 [&>[data-slot=card-content]]:px-3",
   // Its title band as `CARD_TITLE_BAND` draws one (a card under a brief,
   // last night's tidy-ups): as much room over the title as under it — the
   // header a column, not the library's two-row grid whose empty second
@@ -418,16 +482,25 @@ const INNER_CARD = cn(
 
 function PaCardBox(ctx: BaseComponentProps<ShadcnProps<"Card">>) {
   const depth = useContext(CardDepth)
+  // The reply's card is a piece of its message: a bubble's corners, as the
+  // message's other pieces have (none out of a message: its own).
+  const corners = useMessageCorners()
   const { props } = ctx
   return (
     <CardDepth.Provider value={depth + 1}>
-      <PlainCard
-        {...ctx}
-        props={{
-          ...props,
-          className: cn(depth === 0 ? OUTER_CARD : INNER_CARD, props.className),
-        }}
-      />
+      <MessageCornersContext.Provider value={null}>
+        <PlainCard
+          {...ctx}
+          props={{
+            ...props,
+            className: cn(
+              depth === 0 ? OUTER_CARD : INNER_CARD,
+              depth === 0 && corners,
+              props.className
+            ),
+          }}
+        />
+      </MessageCornersContext.Provider>
     </CardDepth.Provider>
   )
 }
@@ -485,6 +558,62 @@ function PaText(ctx: BaseComponentProps<ShadcnProps<"Text">>) {
   return <RowLines head={lines.head} text={lines.text} />
 }
 
+/** One of a repeated list's items (`fold`): its first few shown, the rest
+ *  behind "Show all" under the last of them — and "Show less" under the
+ *  last once they all are. By its place in the list's state array, as the
+ *  repeat has it (a list whose items are picked by state is not folded:
+ *  `itemizeRepeats`). `ruled`: a hairline over the way, as between rows. */
+function useRepeatFold(
+  fold: boolean,
+  ruled: boolean
+): { hidden: boolean; toggle: React.ReactNode } {
+  const repeat = useRepeatScope()
+  const folds = useContext(ListFolds)
+  const path = fold && repeat ? repeat.basePath.replace(/\/\d+$/, "") : ""
+  const list = useStateValue<unknown>(path)
+  const total = path && Array.isArray(list) ? list.length : 0
+  const t = useTranslations("PersonalAgent.card")
+  const folding = folds != null && repeat != null && total > LIST_SHOWN
+  const open = folding && folds.open.has(path)
+  if (folding && !open && repeat.index >= LIST_SHOWN) {
+    return { hidden: true, toggle: null }
+  }
+  const toggle =
+    folding &&
+    (open ? repeat.index === total - 1 : repeat.index === LIST_SHOWN - 1) ? (
+      // The list's width, whatever its container lines its children up
+      // by: the hairline over it runs under the rows' whole width.
+      <div
+        className={cn(
+          "flex w-full",
+          ruled ? "border-t border-border/60 pt-1.5" : ""
+        )}
+      >
+        <PanelMoreRow
+          aria-expanded={open}
+          onClick={() => folds.setOpen(path, !open)}
+          data-pa-card-list-toggle={open ? "collapse" : "expand"}
+        >
+          {open ? t("listLess") : t("listMore", { count: total - LIST_SHOWN })}
+        </PanelMoreRow>
+      </div>
+    ) : null
+  return { hidden: false, toggle }
+}
+
+/** A repeated list's item that only reads (`PA_FOLD_ITEM`): drawn as its
+ *  children are — in the list's own layout — its first few shown. */
+const PaFoldItem: ComponentRegistry[string] = ({ children }) => {
+  const { hidden, toggle } = useRepeatFold(true, false)
+  if (hidden) return null
+  return (
+    <>
+      {children}
+      {toggle}
+    </>
+  )
+}
+
 /** One item of a list as a row of its own (`itemizeRepeats`, `LIST_ROW`) —
  *  or a line and the button that opens its thing (`itemizeOpeners`):
  *  whom or what it opens first, what to read — its lone line as its subject
@@ -501,22 +630,41 @@ const PaItemCard: ComponentRegistry[string] = ({ element, children }) => {
     else body.push(child)
   }
   const lead = props?.lead
+  const { hidden, toggle } = useRepeatFold(props?.fold === true, true)
+  if (hidden) return null
   return (
-    <div data-pa-card-item className={LIST_ROW}>
-      {lead ? <ItemLead target={lead.target} id={lead.id} /> : null}
-      <div className={ROW_MAIN}>
-        <div className={ROW_BODY}>{body}</div>
-        {actions.length > 0 ? (
-          <InItemCard.Provider value>
-            <SoleOpener.Provider value={props?.sole === true}>
-              <RowBot.Provider value={lead?.target === "bot" ? lead.id : null}>
-                <div className={ROW_ACTIONS}>{actions}</div>
-              </RowBot.Provider>
-            </SoleOpener.Provider>
-          </InItemCard.Provider>
-        ) : null}
+    <>
+      <div data-pa-card-item className={LIST_ROW}>
+        {lead ? <ItemLead target={lead.target} id={lead.id} /> : null}
+        <div className={ROW_MAIN}>
+          <div className={ROW_BODY}>{body}</div>
+          {actions.length > 0 ? (
+            <InItemCard.Provider value>
+              <SoleOpener.Provider value={props?.sole === true}>
+                <RowBot.Provider
+                  value={lead?.target === "bot" ? lead.id : null}
+                >
+                  <div className={ROW_ACTIONS}>{actions}</div>
+                </RowBot.Provider>
+              </SoleOpener.Provider>
+            </InItemCard.Provider>
+          ) : null}
+        </div>
       </div>
-    </div>
+      {toggle}
+    </>
+  )
+}
+
+const PlainCollapsible = jsonRenderComponents.Collapsible
+
+/** A section the owner opens: its lists all there once it is open — not
+ *  folded a second time under the fold they opened. */
+function PaCollapsible(ctx: BaseComponentProps<ShadcnProps<"Collapsible">>) {
+  return (
+    <ListFolds.Provider value={null}>
+      <PlainCollapsible {...ctx} />
+    </ListFolds.Provider>
   )
 }
 
@@ -526,11 +674,13 @@ const registry: ComponentRegistry = {
       ...jsonRenderComponents,
       Button: PaButton,
       Card: PaCardBox,
+      Collapsible: PaCollapsible,
       Link: PaLink,
       Text: PaText,
     },
   }).registry,
   [PA_ITEM_CARD]: PaItemCard,
+  [PA_FOLD_ITEM]: PaFoldItem,
 }
 
 /** json-render's own confirmation (an action bound with `confirm`), drawn
@@ -636,6 +786,7 @@ function PaCard({
   streaming: boolean
 }) {
   const t = useTranslations("PersonalAgent.card")
+  const errorText = useMatterError()
   const scope = usePaCardScope()!
   const page = usePageScope()
   const { botId, itemVersion, dispatchById, snapshot } = usePersonalAgent()
@@ -695,6 +846,9 @@ function PaCard({
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [pending, setPending] = useState<Pending | null>(null)
   const [exchange, setExchange] = useState<TimelineRow | null>(null)
+  // The exchange a link opens stands over the card: the link's press
+  // reaches here as an action, without the element.
+  const cardRef = useRef<HTMLDivElement | null>(null)
   const [linkUrl, setLinkUrl] = useState<string | null>(null)
 
   const waiting = scope.running || streaming || page.readOnly
@@ -796,7 +950,7 @@ function PaCard({
     inFlight.current.add(elementId)
     setBusy(new Set(inFlight.current))
     work()
-      .catch((e) => toast.error(toErrorMessage(e)))
+      .catch((e) => toast.error(errorText(e)))
       .finally(() => {
         inFlight.current.delete(elementId)
         setBusy(new Set(inFlight.current))
@@ -819,10 +973,11 @@ function PaCard({
   ) => {
     const { scope: s, botId: bot } = latest.current
     track(elementId, async () => {
+      // A card's press is kept on the card: not taken back with [Undo].
       if (op === "snooze" && until) {
-        await personalAgentItemAct(bot, item.id, "snooze", until)
+        await personalAgentItemAct(bot, item.id, "snooze", until, "card")
       } else {
-        await personalAgentItemAct(bot, item.id, op)
+        await personalAgentItemAct(bot, item.id, op, undefined, "card")
       }
       await personalAgentCardAct(bot, s.rowId, elementId, {
         action: PA_ITEM,
@@ -1017,6 +1172,22 @@ function PaCard({
     []
   )
 
+  // The lists unfolded on this card.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set())
+  const listFolds = useMemo(
+    () => ({
+      open: unfolded,
+      setOpen: (path: string, open: boolean) =>
+        setUnfolded((was) => {
+          const next = new Set(was)
+          if (open) next.add(path)
+          else next.delete(path)
+          return next
+        }),
+    }),
+    [unfolded]
+  )
+
   const linkModal: LinkSafetyModalProps | null = linkUrl
     ? {
         url: linkUrl,
@@ -1028,21 +1199,28 @@ function PaCard({
 
   return (
     <div
+      ref={cardRef}
       className="relative my-3 w-full min-w-0"
       data-json-render=""
       data-pa-card
     >
       <RuntimeContext.Provider value={runtime}>
-        <StateProvider initialState={spec.state ?? {}}>
-          <VisibilityProvider>
-            <ValidationProvider>
-              <ActionProvider handlers={handlers}>
-                <Renderer spec={spec} registry={registry} loading={streaming} />
-                <LibraryConfirmation />
-              </ActionProvider>
-            </ValidationProvider>
-          </VisibilityProvider>
-        </StateProvider>
+        <ListFolds.Provider value={listFolds}>
+          <StateProvider initialState={spec.state ?? {}}>
+            <VisibilityProvider>
+              <ValidationProvider>
+                <ActionProvider handlers={handlers}>
+                  <Renderer
+                    spec={spec}
+                    registry={registry}
+                    loading={streaming}
+                  />
+                  <LibraryConfirmation />
+                </ActionProvider>
+              </ValidationProvider>
+            </VisibilityProvider>
+          </StateProvider>
+        </ListFolds.Provider>
       </RuntimeContext.Provider>
       {stripped ? (
         <p
@@ -1080,8 +1258,11 @@ function PaCard({
                   <Button
                     variant="outline"
                     onClick={() => {
-                      page.onDraft?.(scope.rowId, pending.text)
-                      setPending(null)
+                      // Kept open, its text with it, while the box is
+                      // sending: the owner may press it again after.
+                      if (page.onDraft?.(scope.rowId, pending.text)) {
+                        setPending(null)
+                      }
                     }}
                     data-pa-card-to-composer
                   >
@@ -1129,7 +1310,11 @@ function PaCard({
           ) : null}
         </AlertDialogContent>
       </AlertDialog>
-      <ExchangeSheet row={exchange} onClose={() => setExchange(null)} />
+      <ExchangeSheet
+        row={exchange}
+        onClose={() => setExchange(null)}
+        anchor={cardRef}
+      />
       {linkModal && linkSafety.renderModal
         ? linkSafety.renderModal(linkModal)
         : null}

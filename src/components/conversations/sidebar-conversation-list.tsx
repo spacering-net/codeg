@@ -156,6 +156,7 @@ import {
 } from "./sidebar-conversation-grouping"
 import { useRemoteWorkspaceConnections } from "@/hooks/use-remote-workspace-connections"
 import { useSubsessionSync } from "@/hooks/use-subsession-sync"
+import { useConversationAttentionIndex } from "@/hooks/use-conversation-attention"
 import { SidebarSectionHeader } from "./sidebar-section-header"
 import {
   AssistantsSectionActions,
@@ -264,6 +265,7 @@ const FolderHeader = memo(function FolderHeader({
   folderAlias,
   folderPath,
   runningCount,
+  awaitingCount,
   expanded,
   themeColor,
   appThemeColor,
@@ -309,6 +311,13 @@ const FolderHeader = memo(function FolderHeader({
    * a total-count chip on every row was noise (expanding shows the rows).
    */
   runningCount: number
+  /**
+   * How many of this group's sessions are parked on the user (see
+   * `conversation-attention`). Outranks `runningCount` in the header: a folder
+   * holding a blocked session is not merely "busy", and saying so is what stops
+   * the user from scrolling past it.
+   */
+  awaitingCount: number
   expanded: boolean
   themeColor: FolderThemeColor
   appThemeColor: ThemeColor
@@ -599,7 +608,27 @@ const FolderHeader = memo(function FolderHeader({
                       amber-600) carries the light-mode fill: at 0.625rem this is
                       small text, and amber-600 on the tinted surface lands near
                       3:1 — under the AA floor amber-700 (~4.7:1) clears. */}
-                  {runningCount > 0 && (
+                  {/* 等待你处理的会话计数，排在运行计数前面并顶替它：把"3 个
+                      运行中"和"1 个在等你"并排显示像两件无关的事，而只有后者
+                      需要用户动手。紫色，与卡片上的等待图标、状态点同一个色系，
+                      和琥珀色的"忙碌"区分开；静态不闪，不做呼吸动画。 */}
+                  {awaitingCount > 0 ? (
+                    <span
+                      title={t("awaitingCountBadge", { count: awaitingCount })}
+                      className={cn(
+                        "inline-flex shrink-0 items-center justify-center",
+                        "h-[0.9375rem] min-w-[1rem] rounded-[0.3125rem] px-[0.25rem]",
+                        "text-[0.625rem] font-semibold leading-none tabular-nums",
+                        "bg-violet-500/12 text-violet-700",
+                        "dark:bg-violet-400/15 dark:text-violet-300"
+                      )}
+                    >
+                      <span aria-hidden>{awaitingCount}</span>
+                      <span className="sr-only">
+                        {t("awaitingCountBadge", { count: awaitingCount })}
+                      </span>
+                    </span>
+                  ) : runningCount > 0 ? (
                     <span
                       title={t("runningCountBadge", { count: runningCount })}
                       className={cn(
@@ -615,7 +644,7 @@ const FolderHeader = memo(function FolderHeader({
                         {t("runningCountBadge", { count: runningCount })}
                       </span>
                     </span>
-                  )}
+                  ) : null}
                   {/* Disclosure chevron mirrors the section headers: hover-revealed,
                     rotates on expand. The persistent open/closed state still reads
                     from the folder icon on the left, which is why the chevron can
@@ -977,6 +1006,12 @@ export interface SidebarConversationListHandle {
 
 export interface SidebarConversationListProps {
   showCompleted?: boolean
+  /** When off, the conversations the personal agent's assistants started
+   *  (`source === "personal_agent"`) are left out of every section, Pinned
+   *  included.
+   *  Defaults to on here; the Sidebar passes the user's preference, whose
+   *  product default is OFF. */
+  showAssistant?: boolean
   sortMode?: SidebarSortMode
   sectionOrder?: SidebarSectionOrder
   /** When on, each repo's worktree child folders render as indented sub-groups
@@ -995,6 +1030,7 @@ export interface SidebarConversationListProps {
 export function SidebarConversationList({
   ref,
   showCompleted = true,
+  showAssistant = true,
   sortMode = "created",
   sectionOrder = DEFAULT_SECTION_ORDER,
   showWorktrees = false,
@@ -1043,6 +1079,10 @@ export function SidebarConversationList({
   const refreshFolder = useAppWorkspaceStore((s) => s.refreshFolder)
   const refreshing = loading
   const { activeFolder } = useActiveFolder()
+  // Which conversations are parked on the user (see `conversation-attention`).
+  // ONE subscription for the whole list: each card is then handed a plain value
+  // and a re-render touches only the rows whose mark actually changed.
+  const attention = useConversationAttentionIndex()
 
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
@@ -1504,16 +1544,26 @@ export function SidebarConversationList({
     [conversations, tagFilter, tagFilterActive]
   )
 
+  // What every section lists: without the assistants' conversations unless
+  // they are asked for — pinned ones included.
+  const listedConversations = useMemo(
+    () =>
+      showAssistant
+        ? shownConversations
+        : shownConversations.filter((c) => c.source !== "personal_agent"),
+    [shownConversations, showAssistant]
+  )
+
   // Folder grouping source: pinned conversations are surfaced in the dedicated
   // Pinned section, and folderless chat conversations in the dedicated Chat
   // section, so exclude both here; then apply the completed filter as before.
   const folderConversations = useMemo(() => {
-    const base = shownConversations.filter(
+    const base = listedConversations.filter(
       (c) => c.pinned_at == null && c.kind !== "chat"
     )
     if (showCompleted) return base
     return base.filter((c) => c.status !== "completed")
-  }, [shownConversations, showCompleted])
+  }, [listedConversations, showCompleted])
 
   // Flat "Chat" bucket: folderless chat-mode conversations, most-recently-updated
   // first, with reference reuse (so an unrelated status event doesn't rebuild it
@@ -1522,13 +1572,13 @@ export function SidebarConversationList({
   /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
   const chatConversations = useMemo(() => {
     const next = selectChatConversationsWithReuse(
-      shownConversations,
+      listedConversations,
       showCompleted,
       chatConvsRef.current
     )
     chatConvsRef.current = next
     return next
-  }, [shownConversations, showCompleted])
+  }, [listedConversations, showCompleted])
   /* eslint-enable react-hooks/refs */
 
   // Pinned bucket: the FULL conversation list (ignores "Show completed" — a
@@ -1537,10 +1587,10 @@ export function SidebarConversationList({
   const pinnedRef = useRef<DbConversationSummary[]>([])
   /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
   const pinned = useMemo(() => {
-    const next = selectPinnedWithReuse(shownConversations, pinnedRef.current)
+    const next = selectPinnedWithReuse(listedConversations, pinnedRef.current)
     pinnedRef.current = next
     return next
-  }, [shownConversations])
+  }, [listedConversations])
   /* eslint-enable react-hooks/refs */
 
   // Every folder currently open in the workspace (repos and their worktree
@@ -1562,7 +1612,7 @@ export function SidebarConversationList({
   /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
   const recentConversations = useMemo(() => {
     const next = selectRecentConversationsWithReuse(
-      shownConversations,
+      listedConversations,
       showCompleted,
       openFolderIds,
       recentConvsRef.current,
@@ -1570,7 +1620,7 @@ export function SidebarConversationList({
     )
     recentConvsRef.current = next
     return next
-  }, [shownConversations, showCompleted, openFolderIds, recentFilter])
+  }, [listedConversations, showCompleted, openFolderIds, recentFilter])
   /* eslint-enable react-hooks/refs */
 
   // Maps each open worktree child folder → its (open) root folder. A child is
@@ -1618,16 +1668,19 @@ export function SidebarConversationList({
   // Counts the unfiltered-but-non-pinned conversations per display group, so the
   // empty-hint renderer distinguishes a truly empty folder from one whose rows
   // are merely hidden by the completed filter. Pinned conversations are excluded
-  // (they're not in this folder's bucket), matching `byFolder`.
+  // (they're not in this folder's bucket), matching `byFolder`. So are the
+  // assistants' conversations while they are hidden: a folder holding only
+  // those reads as empty, not as one whose sessions are all finished.
   const folderTotalCounts = useMemo(() => {
     const map = new Map<number, number>()
     for (const conv of conversations) {
       if (conv.pinned_at != null) continue
+      if (!showAssistant && conv.source === "personal_agent") continue
       const groupId = displayChildToParent.get(conv.folder_id) ?? conv.folder_id
       map.set(groupId, (map.get(groupId) ?? 0) + 1)
     }
     return map
-  }, [conversations, displayChildToParent])
+  }, [conversations, displayChildToParent, showAssistant])
 
   // Running (`in_progress`) sessions per display group — what the folder header
   // badge shows. Counted off the FULL conversation list rather than `byFolder`
@@ -1645,6 +1698,22 @@ export function SidebarConversationList({
     }
     return map
   }, [conversations, displayChildToParent])
+
+  // Blocked sessions per display group — same shape and the same "count the FULL
+  // list" rule as the running badge above, so neither the completed filter nor a
+  // pin can hide a folder that is waiting on the user. Derived from the live
+  // attention index rather than from `conversations`, because that is where the
+  // fact lives (see `conversation-attention`).
+  const folderAwaitingCounts = useMemo(() => {
+    const map = new Map<number, number>()
+    if (!attention || attention.size === 0) return map
+    for (const conv of conversations) {
+      if (!attention.has(conv.id)) continue
+      const groupId = displayChildToParent.get(conv.folder_id) ?? conv.folder_id
+      map.set(groupId, (map.get(groupId) ?? 0) + 1)
+    }
+    return map
+  }, [conversations, displayChildToParent, attention])
 
   // The REORDERABLE folders: worktree child folders are excluded (they follow
   // their parent, never reorder on their own). Hidden chat folders never reach
@@ -3045,6 +3114,17 @@ export function SidebarConversationList({
     return total
   }
 
+  // The same fold for the blocked count: a container header summarises its whole
+  // repo family, so a worktree of it waiting on the user must show up there.
+  const containerAwaitingCount = (repoId: number): number => {
+    let total = folderAwaitingCounts.get(repoId) ?? 0
+    const kids = containerChildren.get(repoId)
+    if (kids) {
+      for (const kid of kids) total += folderAwaitingCounts.get(kid) ?? 0
+    }
+    return total
+  }
+
   // The same number one level up: a GROUP's badge is the running sessions across
   // every folder in it. Members are always reorderable top-level folders, so
   // `containerRunningCount` is the right per-member term in both worktree modes
@@ -3058,6 +3138,15 @@ export function SidebarConversationList({
     let total = 0
     for (const memberId of layout.membersByGroup.get(groupId) ?? []) {
       total += containerRunningCount(memberId)
+    }
+    return total
+  }
+
+  // …and for the blocked count, over the same member set.
+  const groupAwaitingCount = (groupId: number): number => {
+    let total = 0
+    for (const memberId of layout.membersByGroup.get(groupId) ?? []) {
+      total += containerAwaitingCount(memberId)
     }
     return total
   }
@@ -3102,6 +3191,9 @@ export function SidebarConversationList({
     const runningCount = isContainer
       ? containerRunningCount(folderId)
       : (folderRunningCounts.get(folderId) ?? 0)
+    const awaitingCount = isContainer
+      ? containerAwaitingCount(folderId)
+      : (folderAwaitingCounts.get(folderId) ?? 0)
     const expanded = isRootGroup
       ? !rootGroupCollapsed.has(folderId)
       : opts.collapsed
@@ -3121,6 +3213,7 @@ export function SidebarConversationList({
         folderAlias={folderEntry?.alias ?? null}
         folderPath={folderEntry?.path ?? ""}
         runningCount={runningCount}
+        awaitingCount={awaitingCount}
         expanded={expanded}
         themeColor={folderThemeColor(folderId)}
         appThemeColor={appThemeColor}
@@ -3265,6 +3358,7 @@ export function SidebarConversationList({
           groupId={row.groupId}
           name={group.name}
           runningCount={groupRunningCount(row.groupId)}
+          awaitingCount={groupAwaitingCount(row.groupId)}
           expanded={row.expanded}
           onToggle={toggleFolderGroup}
           onRename={handleRenameGroup}
@@ -3339,7 +3433,7 @@ export function SidebarConversationList({
             paddingLeft: `calc(var(--conv-rail-axis) + 0.875rem + ${depth} * ${CONV_RAIL_DEPTH_STEP})`,
           }}
         >
-          <SubsessionAncestorRails depth={depth} />
+          <SubsessionAncestorRails depth={depth} fullHeight />
           <span className="relative truncate">
             {row.totalConversationCount === 0
               ? t("emptyFolderHint")
@@ -3408,15 +3502,16 @@ export function SidebarConversationList({
       // rail axis where a card's agent icon does (0.75rem glyph in a 0.875rem
       // box, centred on the var), the label starts at the card's title inset
       // (`axis + 0.875rem`), same row height, size and colour. No hover:
-      // nothing here is clickable. Every heading but the first gets a top gap
-      // to set its group off from the previous group's rows; the first sits
-      // right under the section header and stays tight to it. Padding, not
-      // margin: the virtualizer measures the row box, and a child's margin
+      // nothing here is clickable. Every heading, the first included, gets the
+      // same top gap to set its group off from whatever is above it — the
+      // previous group's rows, or the section header (both 2rem rows) — a
+      // little under the gap between sections, which separates more. Padding,
+      // not margin: the virtualizer measures the row box, and a child's margin
       // would collapse out of it.
       return (
         <div
           data-recent-time-group={row.groupId}
-          className={cn(!row.first && "pt-[0.75rem]")}
+          className="pt-[0.5rem]"
           title={tooltip}
         >
           {/* 2rem slot holding a 1.9375rem content box, exactly like the
@@ -3541,7 +3636,7 @@ export function SidebarConversationList({
             paddingLeft: `calc(0.875rem + ${row.depth} * ${CONV_RAIL_DEPTH_STEP} + 0.875rem)`,
           }}
         >
-          <SubsessionAncestorRails depth={row.depth} />
+          <SubsessionAncestorRails depth={row.depth} fullHeight />
           <span className="relative flex items-center gap-1.5">
             <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
             {t("loadingSubsessions")}
@@ -3580,6 +3675,7 @@ export function SidebarConversationList({
         hasChildren={conv.child_count > 0}
         expanded={conversationExpanded.has(conv.id)}
         onToggleExpand={toggleConversation}
+        awaiting={attention?.get(conv.id) ?? null}
       />
     )
   }
@@ -3707,6 +3803,7 @@ export function SidebarConversationList({
                               groupId={groupId}
                               name={group.name}
                               runningCount={groupRunningCount(groupId)}
+                              awaitingCount={groupAwaitingCount(groupId)}
                               expanded={false}
                               themeColor={normalizeFolderThemeColor(
                                 group.color

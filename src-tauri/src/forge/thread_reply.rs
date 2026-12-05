@@ -103,6 +103,13 @@ pub fn sanitize_agent_reply(
     local_roots: &[&str],
     home: Option<&str>,
 ) -> Option<String> {
+    finish(&clean_agent_text(body, local_roots, home))
+}
+
+/// [`sanitize_agent_reply`]'s cleaning without its trim and cap — for agent
+/// text headed somewhere else codeg publishes on the user's say-so (a pull
+/// request's description), which brings its own limit.
+pub fn clean_agent_text(body: &str, local_roots: &[&str], home: Option<&str>) -> String {
     let mut text = normalize(body);
     // Longest first, so a worktree nested under the project (or under home)
     // is made relative before the shorter prefix could claim it.
@@ -124,8 +131,7 @@ pub fn sanitize_agent_reply(
     }
     text = super::deliver::redact_userinfo(&text);
     text = redact_tokens(&text);
-    text = defuse_mentions(&text);
-    finish(&text)
+    defuse_mentions(&text)
 }
 
 /// A reply the user wrote or edited: theirs as typed, only normalized and

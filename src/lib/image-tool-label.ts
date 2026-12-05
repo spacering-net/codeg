@@ -126,3 +126,31 @@ export function imageCardLabel(opts: {
 
   return null
 }
+
+const REVISED_PROMPT_PREFIX = "Revised prompt:"
+
+/**
+ * Sort the text of an image-bearing tool call into what the card may show.
+ *
+ * codex-acp frames its prompt as "Revised prompt: <text>" (PR #271), so that
+ * frame, or the "Image generation" title, is what makes text a prompt. Any
+ * other tool that happens to return an image (a design export, a browser
+ * screenshot) is sending ordinary output, which can be a whole source file.
+ */
+export function imageCardText(opts: {
+  title?: string | null
+  content?: string | null
+}): { revisedPrompt: string | null; outputText: string | null } {
+  const text = opts.content?.trim() || null
+  if (!text) return { revisedPrompt: null, outputText: null }
+
+  if (text.startsWith(REVISED_PROMPT_PREFIX)) {
+    const prompt = text.slice(REVISED_PROMPT_PREFIX.length).trim()
+    return { revisedPrompt: prompt || null, outputText: null }
+  }
+  // Unframed text under the generation title is still shown as the prompt
+  // (e.g. a localized frame) rather than silently dropped.
+  return isImageGenerationTitle(opts.title)
+    ? { revisedPrompt: text, outputText: null }
+    : { revisedPrompt: null, outputText: text }
+}

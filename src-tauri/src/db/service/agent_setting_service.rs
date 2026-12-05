@@ -20,11 +20,38 @@ pub struct AgentDefaultInput {
     pub default_sort_order: i32,
 }
 
+/// The model provider an agent is bound to, as its settings row stores it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderBindingColumns {
+    pub provider_id: Option<i32>,
+    /// `ProviderProtocol` wire name.
+    pub protocol: Option<String>,
+    /// The agent's own model value for the provider.
+    pub model: Option<String>,
+}
+
+impl ProviderBindingColumns {
+    /// What `setting` holds now — for a write that must leave it as it is.
+    pub fn of(setting: &agent_setting::Model) -> Self {
+        Self {
+            provider_id: setting.model_provider_id,
+            protocol: setting.model_provider_protocol.clone(),
+            model: setting.model_provider_model.clone(),
+        }
+    }
+
+    /// No provider bound. A protocol or model left without a provider means
+    /// nothing, so they are cleared with it.
+    pub fn none() -> Self {
+        Self::default()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentSettingsUpdate {
     pub enabled: bool,
     pub env_json: Option<String>,
-    pub model_provider_id: Option<i32>,
+    pub binding: ProviderBindingColumns,
 }
 
 fn default_enabled(agent_type: AgentType) -> bool {
@@ -87,6 +114,8 @@ pub async fn ensure_defaults(
             installed_version: Set(None),
             env_json: Set(None),
             model_provider_id: Set(None),
+            model_provider_protocol: Set(None),
+            model_provider_model: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         };
@@ -197,7 +226,14 @@ pub async fn update(
     let mut active = model.into_active_model();
     active.enabled = Set(patch.enabled);
     active.env_json = Set(patch.env_json);
-    active.model_provider_id = Set(patch.model_provider_id);
+    let binding = if patch.binding.provider_id.is_some() {
+        patch.binding
+    } else {
+        ProviderBindingColumns::none()
+    };
+    active.model_provider_id = Set(binding.provider_id);
+    active.model_provider_protocol = Set(binding.protocol);
+    active.model_provider_model = Set(binding.model);
     active.updated_at = Set(Utc::now());
     active.update(conn).await?;
     Ok(())
