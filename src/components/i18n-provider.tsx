@@ -90,13 +90,11 @@ export function useAppI18n() {
 interface AppI18nProviderProps {
   children: React.ReactNode
   initialLocale?: IntlLocale
-  initialMessages?: AbstractIntlMessages
 }
 
 export function AppI18nProvider({
   children,
   initialLocale = "en",
-  initialMessages,
 }: AppI18nProviderProps) {
   const initialAppLocale = fromIntlLocale(initialLocale)
   const [languageSettings, setLanguageSettingsState] =
@@ -105,11 +103,18 @@ export function AppI18nProvider({
       language: initialAppLocale,
     })
   const [languageSettingsLoaded, setLanguageSettingsLoaded] = useState(false)
-  const [messages, setMessages] = useState<AbstractIntlMessages>(
-    initialMessages ?? getFallbackMessages()
-  )
-  const [messagesLocale, setMessagesLocale] = useState<AppLocale>(
-    initialMessages ? initialAppLocale : "en"
+  // Starts from the English messages bundled with this module, never from
+  // messages handed over by the server: a prop here would be serialized into
+  // every route's HTML and RSC payloads (see the root layout).
+  const [messages, setMessages] =
+    useState<AbstractIntlMessages>(getFallbackMessages)
+  const [messagesLocale, setMessagesLocale] = useState<AppLocale>("en")
+  // The zone dates are shown in: the browser's own. A server-rendered
+  // provider would hand down the zone of the machine that ran `next build`
+  // (UTC on CI), and without one next-intl reports ENVIRONMENT_FALLBACK on
+  // every date it formats.
+  const [timeZone] = useState(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
   )
 
   const systemLocaleSnapshot = useSyncExternalStore(
@@ -271,7 +276,11 @@ export function AppI18nProvider({
 
   return (
     <AppI18nContext.Provider value={contextValue}>
-      <NextIntlClientProvider locale={activeIntlLocale} messages={messages}>
+      <NextIntlClientProvider
+        locale={activeIntlLocale}
+        messages={messages}
+        timeZone={timeZone}
+      >
         {/* Radix components take their direction from context, not from the
             page: without this, every Tabs root stamps `dir="ltr"` on itself,
             so in Arabic whatever sits inside a tab (switches, rows, menus)
