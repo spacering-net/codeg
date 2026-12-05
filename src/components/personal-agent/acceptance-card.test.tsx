@@ -13,7 +13,12 @@ import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { TimelineRow } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
-const api = vi.hoisted(() => ({ personalAgentNoticeAct: vi.fn() }))
+const api = vi.hoisted(() => ({
+  personalAgentNoticeAct: vi.fn(),
+  // What a card's local Markdown images are read with.
+  readWorkspaceFileBase64: vi.fn(),
+  readFileBase64: vi.fn(),
+}))
 vi.mock("@/lib/api", () => api)
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => 7,
@@ -155,7 +160,9 @@ describe("an acceptance card", () => {
         )
       )
     }
-    fireEvent.click(screen.getByRole("button", { name: "Open task" }))
+    fireEvent.click(
+      screen.getByRole("button", { name: "View the work session" })
+    )
     expect(usePersonalAgentUi.getState().work).toMatchObject({
       dispatchId: 4,
       mode: "task",
@@ -454,7 +461,7 @@ describe("an acceptance card", () => {
     // secondary one, on the card's white sheet.
     expect(
       screen
-        .getByRole("button", { name: "打开任务" })
+        .getByRole("button", { name: "查看执行会话" })
         .getAttribute("data-variant")
     ).toBe("secondary")
     expect(

@@ -18,7 +18,11 @@ const api = vi.hoisted(() => ({
   getCommitMessageSettings: vi.fn(),
   setCommitMessageSettings: vi.fn(),
   deleteCommitMessageSettings: vi.fn(),
+  getPrTextSettings: vi.fn(),
+  setPrTextSettings: vi.fn(),
+  deletePrTextSettings: vi.fn(),
   listOpenFolderDetails: vi.fn(),
+  getFolder: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
 
@@ -40,7 +44,10 @@ vi.setConfig({ testTimeout: 20_000 })
 
 import enMessages from "@/i18n/messages/en.json"
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
-import { CommitMessageSettingsDialog } from "./commit-message-settings-dialog"
+import {
+  CommitMessageSettingsDialog,
+  PrTextSettingsDialog,
+} from "./commit-message-settings-dialog"
 
 const value = (v: string, name: string): SessionConfigSelectOptionInfo => ({
   value: v,
@@ -104,7 +111,12 @@ function agent(agentType: AgentType): AcpAgentInfo {
   } as AcpAgentInfo
 }
 
-const FOLDER = { id: 7, name: "app", path: "/repo/app" } as FolderDetail
+const FOLDER = {
+  id: 7,
+  name: "app",
+  path: "/repo/app",
+  kind: "regular",
+} as FolderDetail
 
 const EMPTY: CommitMessageSettings = {
   agent: null,
@@ -176,6 +188,7 @@ describe("CommitMessageSettingsDialog", () => {
     )
     api.deleteCommitMessageSettings.mockResolvedValue(undefined)
     api.listOpenFolderDetails.mockResolvedValue([FOLDER])
+    api.getFolder.mockResolvedValue(FOLDER)
     agents.list = [agent("open_code"), agent("codex")]
   })
   afterEach(() => {
@@ -250,10 +263,47 @@ describe("CommitMessageSettingsDialog", () => {
     })
   })
 
+  it("opens a folder that follows the global settings on them", async () => {
+    saved(new Map([[null, ON_MODEL_B]]))
+    renderDialog(FOLDER.id)
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    expect(
+      screen.getByRole("button", { name: "All folders (global defaults)" })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: "Global defaults" })).toBeNull()
+  })
+
+  it("keeps a folder no longer open pickable after opening on the global settings", async () => {
+    saved(new Map([[null, ON_MODEL_B]]))
+    api.listOpenFolderDetails.mockResolvedValue([])
+    api.getFolder.mockResolvedValue(FOLDER)
+    const user = userEvent.setup()
+    renderDialog(FOLDER.id)
+    await user.click(
+      await screen.findByRole("button", {
+        name: "All folders (global defaults)",
+      })
+    )
+    await user.click(await screen.findByText("app"))
+    await user.click(await screen.findByRole("tab", { name: "Custom" }))
+    await waitFor(() => expect(trigger("Effort")).toHaveTextContent("Max"))
+    await user.click(saveButton())
+    expect(api.setCommitMessageSettings).toHaveBeenCalledWith(FOLDER.id, {
+      ...ON_MODEL_B,
+    })
+  })
+
   it("lets a folder follow the global settings or keep its own", async () => {
     saved(new Map([[null, ON_MODEL_B]]))
     const user = userEvent.setup()
     renderDialog(FOLDER.id)
+    // It opens on the global settings; picked in the scope picker, the
+    // folder stays.
+    const scope = await screen.findByRole("button", {
+      name: "All folders (global defaults)",
+    })
+    await user.click(scope)
+    await user.click(await screen.findByText("app"))
     const follow = await screen.findByRole("tab", { name: "Global defaults" })
     await waitFor(() => expect(follow).toHaveAttribute("data-state", "active"))
     expect(screen.queryByRole("switch", { name: "Use a specific agent" })).toBe(
@@ -302,5 +352,61 @@ describe("CommitMessageSettingsDialog", () => {
       FOLDER.id,
       ON_MODEL_B
     )
+  })
+})
+
+describe("PrTextSettingsDialog", () => {
+  beforeEach(() => {
+    __resetAgentOptionsCacheForTests()
+    for (const fn of Object.values(api)) fn.mockReset()
+    api.listOpenFolderDetails.mockResolvedValue([FOLDER])
+    api.getFolder.mockResolvedValue(FOLDER)
+    api.getPrTextSettings.mockResolvedValue({
+      agent: null,
+      instructions: "",
+      include_issue_comments: true,
+      auto_generate: false,
+    })
+    api.setPrTextSettings.mockImplementation(
+      (_folderId: number | null, settings: unknown) => Promise.resolve(settings)
+    )
+    agents.list = [agent("open_code")]
+  })
+
+  it("saves its own switches and never touches the commit message settings", async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PrTextSettingsDialog
+          open
+          onOpenChange={onOpenChange}
+          folderId={null}
+        />
+      </NextIntlClientProvider>
+    )
+    const comments = await screen.findByRole("switch", {
+      name: "Read the issues' comments",
+    })
+    await waitFor(() => expect(comments).toBeChecked())
+    expect(
+      screen.queryByRole("switch", { name: "Commit automatically" })
+    ).toBeNull()
+
+    await user.click(comments)
+    await user.click(
+      screen.getByRole("switch", { name: "Generate when the dialog opens" })
+    )
+    await user.type(screen.getByLabelText("Instructions"), "Write in Chinese.")
+    await user.click(saveButton())
+
+    expect(api.setPrTextSettings).toHaveBeenCalledWith(null, {
+      agent: null,
+      instructions: "Write in Chinese.",
+      include_issue_comments: false,
+      auto_generate: true,
+    })
+    expect(api.getCommitMessageSettings).not.toHaveBeenCalled()
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

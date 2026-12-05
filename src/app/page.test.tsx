@@ -14,12 +14,15 @@ const reply = (status: number, challenge?: string) => ({
 })
 
 let fetchMock: ReturnType<typeof vi.fn>
+let locationReplace: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   router.replace.mockClear()
   localStorage.setItem("codeg_token", "tok")
   fetchMock = vi.fn()
   vi.stubGlobal("fetch", fetchMock)
+  locationReplace = vi.fn()
+  vi.stubGlobal("location", { ...window.location, replace: locationReplace })
 })
 
 afterEach(() => {
@@ -38,10 +41,13 @@ describe("root page token check", () => {
     })
   })
 
-  it("clears the token and goes to /login when Codeg rejects it", async () => {
+  it("clears the token and loads /login in full when Codeg rejects it", async () => {
     fetchMock.mockResolvedValue(reply(401, 'Bearer realm="codeg"'))
     render(<Page />)
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/login"))
+    // A full load: the transport's unauthorized state from this page must not
+    // follow the browser to /login, where it would cover the form.
+    await waitFor(() => expect(locationReplace).toHaveBeenCalledWith("/login"))
+    expect(router.replace).not.toHaveBeenCalled()
     expect(localStorage.getItem("codeg_token")).toBeNull()
   })
 
@@ -70,9 +76,10 @@ describe("root page without a token", () => {
     expect(localStorage.getItem("codeg_proxy_auth")).toBe("1")
   })
 
-  it("asks for the token when the server wants one", async () => {
+  it("loads /login in full when the server wants a token", async () => {
     fetchMock.mockResolvedValue(reply(401, 'Bearer realm="codeg"'))
     render(<Page />)
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/login"))
+    await waitFor(() => expect(locationReplace).toHaveBeenCalledWith("/login"))
+    expect(router.replace).not.toHaveBeenCalled()
   })
 })

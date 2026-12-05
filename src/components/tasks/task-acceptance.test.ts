@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { ForgeRemote, WorkTask } from "@/lib/types"
+import type { ForgeProviderId, WorkTask } from "@/lib/types"
 import {
   canDefer,
   canDeliverToPr,
@@ -248,18 +248,6 @@ describe("canRemoveWorktree", () => {
   })
 })
 
-/** The folder's `origin` as the backend reads it. */
-function remote(overrides?: Partial<ForgeRemote>): ForgeRemote {
-  return {
-    server_host: "github.com",
-    owner_repo: "acme/app",
-    remote_url: "https://github.com/acme/app.git",
-    provider: "github",
-    supported: true,
-    ...overrides,
-  }
-}
-
 /** What an ordinary task records once a delivery reached a pull request. */
 const delivered = {
   provider: "gitlab",
@@ -284,26 +272,19 @@ describe("canDeliverToPr", () => {
     expect(canDeliverToPr(task({ ...issue, status: "done" }))).toBe(false)
   })
 
-  it("offers it for an ordinary task exactly where its project lives on a forge", () => {
-    const local = task({ files_changed: 3 })
-    // GitHub, GitLab and Gitea / Forgejo alike — the backend's `supported`.
-    for (const provider of ["github", "gitlab", "gitea"] as const) {
-      expect(canDeliverToPr(local, remote({ provider }))).toBe(true)
-    }
-    // A remote codeg cannot read (Bitbucket, Gitee …) offers nothing to push
-    // to, and neither does a folder whose remote is unknown or missing.
-    expect(canDeliverToPr(local, remote({ supported: false }))).toBe(false)
-    expect(canDeliverToPr(local, null)).toBe(false)
-    expect(canDeliverToPr(local)).toBe(false)
-    // Once delivered, its record says where it goes, whatever the folder says.
+  it("offers it for an ordinary task whatever its project's remote says now", () => {
+    // The dialog reads the remote fresh and explains a missing or unknown one;
+    // hiding the button would explain nothing.
+    expect(canDeliverToPr(task({ files_changed: 3 }))).toBe(true)
+    // Once delivered, its record says where it goes.
     expect(
       canDeliverToPr(task({ files_changed: 3, delivery: delivered }))
     ).toBe(true)
     // The rest of the gate is the forge task's.
-    expect(canDeliverToPr(task({ files_changed: 0 }), remote())).toBe(false)
-    expect(
-      canDeliverToPr(task({ files_changed: 3, status: "done" }), remote())
-    ).toBe(false)
+    expect(canDeliverToPr(task({ files_changed: 0 }))).toBe(false)
+    expect(canDeliverToPr(task({ files_changed: 3, status: "done" }))).toBe(
+      false
+    )
   })
 
   it("withholds it when there is nothing to put in a pull request", () => {
@@ -561,7 +542,7 @@ describe("handle later (以后处理)", () => {
 
 /** The action set `buildTaskActions` derives, by label key, with a way to
  *  click any of them and read back which handler fired. */
-function actions(t: WorkTask) {
+function actions(t: WorkTask, folderProvider?: ForgeProviderId | null) {
   const calls: string[] = []
   const handler = (name: string) => () => {
     calls.push(name)
@@ -583,19 +564,62 @@ function actions(t: WorkTask) {
     onSchedule: handler("schedule"),
     onStopBackgroundWait: handler("stopBackgroundWait"),
   }
-  const { primary, secondaries } = buildTaskActions(t, (key) => key, handlers)
+  const { primary, companion, secondaries } = buildTaskActions(
+    t,
+    (key) => key,
+    handlers,
+    folderProvider
+  )
   return {
     primary: primary?.label ?? null,
+    companion: companion?.label ?? null,
     primaryHint: primary?.hint ?? null,
     secondaries: secondaries.map((s) => s.label),
     click: (label: string) => {
       calls.length = 0
-      const item = [primary, ...secondaries].find((a) => a?.label === label)
+      const item = [primary, companion, ...secondaries].find(
+        (a) => a?.label === label
+      )
       item?.onClick()
       return [...calls]
     },
   }
 }
+
+describe("the pull request beside the merge", () => {
+  const review = { status: "review" as const, files_changed: 3 }
+
+  it("offers it next to merge on a reviewed task with something to land", () => {
+    const local = actions(task(review))
+    expect(local.primary).toBe("actionMerge")
+    expect(local.companion).toBe("actionDeliverPr")
+    expect(local.click("actionDeliverPr")).toEqual(["deliverPr"])
+    // An issue's task too; on GitLab it is a merge request.
+    expect(
+      actions(task({ ...review, source_kind: "forge_issue" })).companion
+    ).toBe("actionDeliverPr")
+    expect(actions(task(review), "gitlab").companion).toBe("actionDeliverPrMr")
+  })
+
+  it("names the update when an earlier delivery opened one", () => {
+    expect(actions(task({ ...review, delivery: delivered })).companion).toBe(
+      "actionDeliverPrUpdateMr"
+    )
+  })
+
+  it("is not there where merge is not the primary", () => {
+    // Nothing to merge, a pull request's own push back, put aside, failed.
+    expect(actions(task({ ...review, files_changed: 0 })).companion).toBe(null)
+    expect(
+      actions(task({ ...review, source_kind: "forge_pr" })).companion
+    ).toBe(null)
+    expect(
+      actions(task({ ...review, deferred_at: "2026-08-02T00:00:00Z" }))
+        .companion
+    ).toBe(null)
+    expect(actions(task({ status: "failed" })).companion).toBe(null)
+  })
+})
 
 describe("the actions a task awaiting input offers", () => {
   it("leads with answering the agent, in the session where it is asked", () => {

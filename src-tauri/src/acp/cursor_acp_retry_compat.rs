@@ -150,6 +150,8 @@ const TRIAGED_AFFECTED_VERSIONS: &[&str] = &[
     "2026.11.11-b912975",
     "2026.11.13-eacade1",
     "2026.11.22-e9042b2",
+    "2026.11.30-6facbbb",
+    "2026.12.02-5c6ebdc",
 ];
 
 /// Cursor agent-cli versions whose bundle was inspected and found to already
@@ -208,7 +210,9 @@ const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
 /// elsewhere in `2026.10.18-ea085cb`, `F` in every archive of
 /// `2026.10.19-6bbf2c4`, `q` in every archive of `2026.10.22-27dcf5f`,
 /// `2026.11.05-86047df` and `2026.11.11-b912975`, and `U` on darwin/arm64 but
-/// `F` elsewhere in `2026.11.13-eacade1` (darwin/x64 passing its tools as `T`).
+/// `F` elsewhere in `2026.11.13-eacade1` (darwin/x64 passing its tools as `T`),
+/// and `O` in every archive of `2026.11.22-e9042b2`, `2026.11.30-6facbbb`
+/// and `2026.12.02-5c6ebdc`.
 /// The drain reuses it for follow-ups, run options and all.
 ///
 /// Captures the parameter, the follow-up splice when one is already there, and
@@ -1127,6 +1131,13 @@ mod tests {
     /// both linux, `1182` windows/arm64, `8082` windows/x64) ships one
     /// statement byte for byte in all six archives, with the headers module
     /// `T` and the other locals renamed (the options local is `v`).
+    /// `2026.11.30-6facbbb` (`4760` darwin/arm64, `7598` darwin/x64, `178`
+    /// both linux, `718` windows/arm64, `2050` windows/x64) ships e9042b2's
+    /// statement byte for byte in all six archives.
+    /// `2026.12.02-5c6ebdc` (`7206` darwin/arm64, `1216` darwin/x64, `178`
+    /// both linux, `6110` windows/arm64, `9374` windows/x64) ships 6facbbb's
+    /// statement in all six archives with the headers module named `M` and
+    /// the spread helper's module `T`.
     const REAL_ES2020_RUN_OPTIONS: &str = concat!(
         r#"f=new d.ConversationAction({action:{case:"userMessageAction",value:l}}),"#,
         r#"w={conversationId:this.agentStore.getId(),headers:(0,P.o)(this.agentStore),"#,
@@ -1153,7 +1164,11 @@ mod tests {
     /// names it `U` on darwin/arm64 and `F` in the other five, darwin/x64
     /// passes its tools as `T`, and it is otherwise identical.
     /// `2026.11.22-e9042b2` names it `O` in all six archives, passes its tools
-    /// as `I`, and is otherwise identical.
+    /// as `I`, and is otherwise identical. `2026.11.30-6facbbb` names it `O`
+    /// in all six archives too, passes its tools as `I` on darwin and windows
+    /// and as `b` on both linux, and is otherwise identical.
+    /// `2026.12.02-5c6ebdc` ships 6facbbb's closure byte for byte in all six
+    /// archives.
     const REAL_ES2020_RUN_CLOSURE: &str = concat!(
         r#";(0,v.sx)("cli.request.create",{length:n.length,model:h?.modelId??"#,
         r#"this.currentModel.modelId??"unknown",mode:a,conversationId:this.agentStore.getId()});"#,

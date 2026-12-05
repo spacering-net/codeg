@@ -12,6 +12,10 @@ interface CommitMessageGenerateButtonProps {
   disabledReason: string | null
   onGenerate: () => void
   onStop: () => void
+  /** Labels for another generator (the pull request text one); the commit
+   *  message wording otherwise. */
+  generateLabel?: string
+  stopLabel?: string
   className?: string
 }
 
@@ -25,12 +29,14 @@ export function CommitMessageGenerateButton({
   disabledReason,
   onGenerate,
   onStop,
+  generateLabel,
+  stopLabel,
   className,
 }: CommitMessageGenerateButtonProps) {
   const t = useTranslations("CommitMessageGeneration")
   const label = generating
-    ? t("stop", { seconds: elapsedSeconds })
-    : (disabledReason ?? t("generate"))
+    ? (stopLabel ?? t("stop", { seconds: elapsedSeconds }))
+    : (disabledReason ?? generateLabel ?? t("generate"))
   return (
     <Button
       type="button"

@@ -24,6 +24,7 @@ import {
   isAsyncLaunchAckText,
   parseBackgroundTaskMarker,
 } from "@/lib/background-agent"
+import { useRunningBackgroundAgents } from "./running-background-agents-context"
 import { useSessionViewerHost } from "./session-viewer-host-context"
 
 /** Convert AgentToolCall[] to tool-call parts: the sub-agent's own steps, as
@@ -149,7 +150,7 @@ function parseGrokSubagentProgress(
 
 /**
  * The child's own session, when the sub-agent ran as a standalone session on
- * disk. TWO agents do this, and for the same reason: the child is a full
+ * disk. Three agents do this, and for the same reason: the child is a full
  * session that streams its transcript to disk while none of it is forwarded
  * over ACP, so opening that session is the ONLY way to see the child's work.
  *
@@ -165,9 +166,16 @@ function parseGrokSubagentProgress(
  * `parsers/codex.rs::inject_agent_id_into_input` on reload), alongside the
  * launch marker that identifies the producer.
  *
+ * Google Antigravity is the third: each `invoke_subagent` child is a
+ * conversation of its own beside the parent's trajectory. It names the child
+ * in `meta.antigravitySubagent.childSessionId` on BOTH paths — the history
+ * parser stamps the launch's `ToolUse` (`parsers/antigravity.rs`), the live
+ * path the launch's completion frame (`connection.rs::antigravity_live_stamps`)
+ * — rather than in `agent_stats.child_session_id`, which is read as grok's.
+ *
  * The agent type is pinned per branch rather than read from the conversation:
  * the card has no conversation-level agent type of its own, and a parent's
- * child is a session of the parent's own kind in both cases. A third producer
+ * child is a session of the parent's own kind in every case. A fourth producer
  * of `child_session_id` is the line to revisit.
  */
 function parseChildSessionId(
@@ -175,13 +183,16 @@ function parseChildSessionId(
   statsChildSessionId: string | null | undefined,
   codexSubagentId: string | null
 ): { sessionId: string; agentType: AgentType } | null {
-  const raw = meta?.grokSubagentSession
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const live = (raw as Record<string, unknown>).childSessionId
-    if (typeof live === "string" && live.length > 0) {
-      return { sessionId: live, agentType: "grok" }
-    }
+  const childOf = (key: string): string | null => {
+    const raw = meta?.[key]
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+    const id = (raw as Record<string, unknown>).childSessionId
+    return typeof id === "string" && id.length > 0 ? id : null
   }
+  const antigravity = childOf("antigravitySubagent")
+  if (antigravity) return { sessionId: antigravity, agentType: "antigravity" }
+  const grok = childOf("grokSubagentSession")
+  if (grok) return { sessionId: grok, agentType: "grok" }
   if (statsChildSessionId && statsChildSessionId.length > 0) {
     return { sessionId: statsChildSessionId, agentType: "grok" }
   }
@@ -235,17 +246,18 @@ export function useAgentCallModel(
     () => parseGrokSubagentProgress(part.meta),
     [part.meta]
   )
+  const runningBackgroundAgents = useRunningBackgroundAgents()
   // Running in the background: the launch ack still stands for the card, or
   // the card holds the cold parse's pending marker but its child has ticked
-  // since — first-hand word that it still runs, which the transcript alone
-  // can't give.
+  // since, or its producer still counts it as outstanding — first-hand word
+  // that it still runs, which the transcript alone can't give.
   const isLiveBackgroundLaunch =
     (backgroundLifecycle === null &&
       part.state === "output-available" &&
       isAsyncLaunchAckText(part.output)) ||
     (backgroundLifecycle !== null &&
       backgroundLifecycle.status == null &&
-      grokProgress !== null)
+      (grokProgress !== null || runningBackgroundAgents.has(part.toolCallId)))
   const backgroundSettled = backgroundLifecycle?.status != null
   const backgroundFailed =
     backgroundSettled && backgroundLifecycle?.status !== "completed"

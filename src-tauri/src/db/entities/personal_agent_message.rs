@@ -55,6 +55,8 @@ pub struct Model {
     pub for_input: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
+    /// It hands on a bundle of the owner's words and what came with them.
+    pub has_bundle: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

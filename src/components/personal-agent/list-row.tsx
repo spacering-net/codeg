@@ -11,6 +11,10 @@ import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
+/** A list's items shown before "Show all": an assistant's list on its
+ *  card, and what needs the owner on codeg's own brief. */
+export const LIST_SHOWN = 3
+
 /** A row's own classes: on every row the line over it, on the last the one
  *  under it too — one row alone is set off above and below. */
 export const LIST_ROW =
@@ -82,7 +86,10 @@ export function RowIcon({
   return (
     <span
       className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground",
+        // In the conversation the card's own neutral step (globals.css
+        // `--pa-tonal-card`), not the theme's muted: a tinted tile on a
+        // grey card under a colourful theme.
+        "flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--pa-tonal-card,var(--muted))] text-muted-foreground",
         className
       )}
     >

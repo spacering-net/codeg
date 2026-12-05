@@ -253,7 +253,7 @@ async fn signal_tree(pid: Option<u32>, signal: &str) -> Vec<u32> {
         signal: signal.to_string(),
         include_target: true,
     };
-    match kill_tree::tokio::kill_tree_with_config(pid, &config).await {
+    match crate::process_tree::tokio::kill_tree_with_config(pid, &config).await {
         Ok(outputs) => outputs
             .into_iter()
             .filter_map(|output| match output {

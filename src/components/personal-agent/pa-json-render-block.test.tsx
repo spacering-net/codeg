@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -8,6 +9,7 @@ import {
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ContextType } from "react"
+import { Direction } from "radix-ui"
 import { StreamdownContext } from "streamdown"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -56,6 +58,7 @@ vi.mock("@/components/ai-elements/link-safety", () => ({
 
 import { PaReplyScope } from "./pa-card-scope"
 import PaJsonRenderBlock from "./pa-json-render-block"
+import { MessageCornersContext, type MessageCorners } from "./message-corners"
 import { PageScopeContext, type PageScope } from "./shared"
 
 const line = (patch: object) => JSON.stringify(patch)
@@ -138,13 +141,19 @@ function draw(
     row = replyRow(),
     running = false,
     page = scope(),
-  }: { row?: TimelineRow; running?: boolean; page?: PageScope } = {}
+    readOnly = false,
+  }: {
+    row?: TimelineRow
+    running?: boolean
+    page?: PageScope
+    readOnly?: boolean
+  } = {}
 ) {
   const tree = (r: TimelineRow) => (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <PageScopeContext.Provider value={page}>
         <StreamdownContext.Provider value={STATIC}>
-          <PaReplyScope row={r} running={running}>
+          <PaReplyScope row={r} running={running} readOnly={readOnly}>
             <PaJsonRenderBlock source={source} fallback={<pre>code</pre>} />
           </PaReplyScope>
         </StreamdownContext.Provider>
@@ -178,6 +187,7 @@ beforeEach(() => {
   api.personalAgentItemAct.mockResolvedValue(item(5))
   api.personalAgentItems.mockResolvedValue([item(5)])
   onDraft.mockReset()
+  onDraft.mockReturnValue(true)
 })
 afterEach(() => vi.useRealTimers())
 
@@ -255,6 +265,14 @@ describe("an assistant's card: pa.reply", () => {
       screen.getByRole("button", { name: "Put in the input box" })
     )
     expect(onDraft).toHaveBeenCalledWith(120, "Name: Ada")
+    // Not taken (the box is sending): the confirmation stays, its text too.
+    onDraft.mockReturnValueOnce(false)
+    fireEvent.click(screen.getByRole("button", { name: "Send the form" }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Put in the input box" })
+    )
+    expect(screen.getByText("Name: Ada")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
     fireEvent.click(screen.getByRole("button", { name: "Send the form" }))
     fireEvent.click(await screen.findByRole("button", { name: "Send" }))
     await waitFor(() =>
@@ -303,6 +321,40 @@ describe("an assistant's card: pa.reply", () => {
   })
 })
 
+describe("an assistant's card in what its turn said on the way (P6)", () => {
+  it("draws its buttons and links, and none of them does anything", async () => {
+    const src = card({
+      a: button("Go with plan A", reply()),
+      b: button("Done", {
+        press: { action: "pa.item", params: { item_id: 5, op: "done" } },
+      }),
+      c: button("Open the task", {
+        press: { action: "pa.open", params: { target: "task", id: 3 } },
+      }),
+      d: {
+        type: "Link",
+        props: { label: "The docs", href: "https://example.com/docs" },
+        children: [],
+      },
+    })
+    draw(src, { readOnly: true })
+    for (const name of ["Go with plan A", "Done", "Open the task"]) {
+      const b = screen.getByRole("button", { name })
+      expect((b as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(b)
+    }
+    const link = screen.getByText("The docs")
+    expect(link.closest("a")).toBeNull()
+    expect(link.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(link)
+    await act(async () => {})
+    expect(api.personalAgentSend).not.toHaveBeenCalled()
+    expect(api.personalAgentItemAct).not.toHaveBeenCalled()
+    expect(onDraft).not.toHaveBeenCalled()
+    expect(usePersonalAgentUi.getState().workOpen).not.toBe(true)
+  })
+})
+
 describe("an assistant's card: pa.item", () => {
   it("is not there for a matter that is not this assistant's open one", async () => {
     draw(
@@ -346,7 +398,8 @@ describe("an assistant's card: pa.item", () => {
         7,
         5,
         "snooze",
-        "1h"
+        "1h",
+        "card"
       )
     )
     await waitFor(() =>
@@ -360,7 +413,13 @@ describe("an assistant's card: pa.item", () => {
     // Without one, it waits on time with no due.
     fireEvent.click(screen.getByRole("button", { name: "Later" }))
     await waitFor(() =>
-      expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(7, 5, "snooze")
+      expect(api.personalAgentItemAct).toHaveBeenLastCalledWith(
+        7,
+        5,
+        "snooze",
+        undefined,
+        "card"
+      )
     )
   })
 
@@ -382,7 +441,14 @@ describe("an assistant's card: pa.item", () => {
         { action: "pa.item", label: "Done", op: "done" }
       )
     )
-    expect(api.personalAgentItemAct).toHaveBeenCalledWith(7, 5, "done")
+    // A card's press is the card's: not taken back from the panel.
+    expect(api.personalAgentItemAct).toHaveBeenCalledWith(
+      7,
+      5,
+      "done",
+      undefined,
+      "card"
+    )
   })
 
   it("asks before dropping one", async () => {
@@ -403,7 +469,13 @@ describe("an assistant's card: pa.item", () => {
       .find((b) => b.hasAttribute("data-pa-card-drop"))!
     fireEvent.click(confirm)
     await waitFor(() =>
-      expect(api.personalAgentItemAct).toHaveBeenCalledWith(7, 5, "drop")
+      expect(api.personalAgentItemAct).toHaveBeenCalledWith(
+        7,
+        5,
+        "drop",
+        undefined,
+        "card"
+      )
     )
   })
 })
@@ -485,7 +557,10 @@ describe("an assistant's card: a list", () => {
     { key: "t2", text: "Task 2 waits", label: "Open task 2" },
   ]
   /** A brief's list: a line and its buttons, repeated over the state. */
-  function listCard(buttons: Record<string, object>): string {
+  function listCard(
+    buttons: Record<string, object>,
+    list: readonly object[] = needs
+  ): string {
     return [
       line({ op: "add", path: "/root", value: "main" }),
       el("main", {
@@ -516,7 +591,7 @@ describe("an assistant's card: a list", () => {
           press: { action: "pa.open", params: { target: "item", id: 3 } },
         })
       ),
-      line({ op: "add", path: "/state/needs", value: needs }),
+      line({ op: "add", path: "/state/needs", value: list }),
     ].join("\n")
   }
 
@@ -556,6 +631,130 @@ describe("an assistant's card: a list", () => {
       7,
       { element: `${cardIdOf(src)}/go#/needs/1`, label: "Open task 2" }
     )
+  })
+
+  it("shows a long list's first three, the rest on asking, and folds back", () => {
+    const five = [1, 2, 3, 4, 5].map((i) => ({
+      key: `t${i}`,
+      text: `Task ${i} waits`,
+      label: `Open task ${i}`,
+    }))
+    const src = listCard(
+      {
+        go: {
+          type: "Button",
+          props: { label: { $item: "label" } },
+          on: reply(),
+          children: [],
+        },
+      },
+      five
+    )
+    const { container } = draw(src)
+    const shown = () =>
+      Array.from(container.querySelectorAll("[data-pa-card-item]")).map(
+        (e) => e.textContent?.match(/Task (\d)/)?.[1]
+      )
+    expect(shown()).toEqual(["1", "2", "3"])
+    const toggle = () =>
+      container.querySelector<HTMLElement>("[data-pa-card-list-toggle]")!
+    expect(toggle()).toHaveTextContent("Show all (2 more)")
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    // Under the last shown.
+    expect(toggle().parentElement?.previousElementSibling).toHaveTextContent(
+      "Task 3 waits"
+    )
+    fireEvent.click(toggle())
+    expect(shown()).toEqual(["1", "2", "3", "4", "5"])
+    expect(toggle()).toHaveTextContent("Show less")
+    expect(toggle().parentElement?.previousElementSibling).toHaveTextContent(
+      "Task 5 waits"
+    )
+    fireEvent.click(toggle())
+    expect(shown()).toEqual(["1", "2", "3"])
+    // Three or fewer: nothing to fold.
+    cleanup()
+    const { container: short } = draw(
+      listCard(
+        {
+          go: {
+            type: "Button",
+            props: { label: { $item: "label" } },
+            on: reply(),
+            children: [],
+          },
+        },
+        five.slice(0, 3)
+      )
+    )
+    expect(short.querySelectorAll("[data-pa-card-item]")).toHaveLength(3)
+    expect(short.querySelector("[data-pa-card-list-toggle]")).toBeNull()
+  })
+
+  it("folds a list that only reads too, as written, at its first three", () => {
+    const five = [1, 2, 3, 4, 5].map((i) => ({
+      key: `t${i}`,
+      text: `Done ${i}`,
+    }))
+    const { container } = draw(listCard({}, five))
+    const shown = () =>
+      [1, 2, 3, 4, 5].filter((i) => screen.queryByText(`Done ${i}`) != null)
+    expect(shown()).toEqual([1, 2, 3])
+    // Not rows: lines as written.
+    expect(container.querySelector("[data-pa-card-item]")).toBeNull()
+    const toggle = container.querySelector<HTMLElement>(
+      "[data-pa-card-list-toggle]"
+    )!
+    expect(toggle).toHaveTextContent("Show all (2 more)")
+    fireEvent.click(toggle)
+    expect(shown()).toEqual([1, 2, 3, 4, 5])
+    fireEvent.click(
+      container.querySelector<HTMLElement>("[data-pa-card-list-toggle]")!
+    )
+    expect(shown()).toEqual([1, 2, 3])
+  })
+
+  it("shows a list under a Collapsible whole once it is opened: no fold under the fold", () => {
+    const five = [1, 2, 3, 4, 5].map((i) => ({
+      key: `t${i}`,
+      text: `Task ${i} waits`,
+      label: `Open task ${i}`,
+    }))
+    const src = [
+      line({ op: "add", path: "/root", value: "main" }),
+      el("main", {
+        type: "Card",
+        props: { title: "Brief" },
+        children: ["rest"],
+      }),
+      el("rest", {
+        type: "Collapsible",
+        props: { title: "The other five", defaultOpen: false },
+        children: ["list"],
+      }),
+      el("list", {
+        type: "Stack",
+        props: { gap: "md" },
+        repeat: { statePath: "/needs", key: "key" },
+        children: ["line", "go"],
+      }),
+      el("line", {
+        type: "Text",
+        props: { text: { $item: "text" } },
+        children: [],
+      }),
+      el("go", {
+        type: "Button",
+        props: { label: { $item: "label" } },
+        on: reply(),
+        children: [],
+      }),
+      line({ op: "add", path: "/state/needs", value: five }),
+    ].join("\n")
+    const { container } = draw(src)
+    fireEvent.click(screen.getByRole("button", { name: "The other five" }))
+    expect(container.querySelectorAll("[data-pa-card-item]")).toHaveLength(5)
+    expect(container.querySelector("[data-pa-card-list-toggle]")).toBeNull()
   })
 
   it("keeps a pick to its own item: the other choice of that item greyed, the other items' open", () => {
@@ -690,6 +889,34 @@ describe("an assistant's card: a list", () => {
             id: 5,
           },
           {
+            key: "dl",
+            text: "Dispatch 12, by its mark",
+            label: "打开 d12",
+            target: "dispatch",
+            id: 12,
+          },
+          {
+            key: "cv",
+            text: "A word that ends in a number",
+            label: "See Covid19",
+            target: "task",
+            id: 7,
+          },
+          {
+            key: "v2",
+            text: "A name with digits in it",
+            label: "Open 𠮷d12",
+            target: "task",
+            id: 8,
+          },
+          {
+            key: "ib",
+            text: "A matter, bracketed",
+            label: "打开（i12）",
+            target: "dispatch",
+            id: 12,
+          },
+          {
             key: "long",
             text: "A long label, no number",
             label: `Open ${" ".repeat(4000)}it #x`,
@@ -700,6 +927,10 @@ describe("an assistant's card: a list", () => {
       }),
     ].join("\n")
     const { container } = draw(src)
+    // All of them, the list unfolded.
+    fireEvent.click(
+      container.querySelector<HTMLElement>("[data-pa-card-list-toggle]")!
+    )
     const [
       task,
       bot,
@@ -710,6 +941,10 @@ describe("an assistant's card: a list", () => {
       dispatch,
       bare,
       wide,
+      marked,
+      word,
+      named,
+      bracketed,
       long,
     ] = Array.from(
       container.querySelectorAll<HTMLElement>("[data-pa-card-item]")
@@ -728,6 +963,11 @@ describe("an assistant's card: a list", () => {
     expect(within(bare).getByRole("button")).toHaveAccessibleName("#3")
     // Its digits written wide too.
     expect(within(wide).getByRole("button")).toHaveAccessibleName("打开任务")
+    // A dispatch's own mark goes too; a word's digits stay.
+    expect(within(marked).getByRole("button")).toHaveAccessibleName("打开")
+    expect(within(word).getByRole("button")).toHaveAccessibleName("See Covid19")
+    expect(within(named).getByRole("button")).toHaveAccessibleName("Open 𠮷d12")
+    expect(within(bracketed).getByRole("button")).toHaveAccessibleName("打开")
     // No number at its end: its words as written.
     expect(within(long).getByRole("button").textContent).toBe(
       `Open ${" ".repeat(4000)}it #x`
@@ -796,6 +1036,70 @@ describe("an assistant's card: a list", () => {
     )
     // A card inside it is one thing on it: no header band.
     expect(inner.className).not.toContain("border-b")
+  })
+
+  it("gives the reply's card its message's corners, a card inside it its own", () => {
+    const src = [
+      line({ op: "add", path: "/root", value: "main" }),
+      el("main", { type: "Card", props: { title: "T" }, children: ["in"] }),
+      el("in", { type: "Card", props: { title: "In" }, children: [] }),
+    ].join("\n")
+    const boxes = (corners: MessageCorners | null, rtl = false) => {
+      const { container, unmount } = render(
+        <Direction.DirectionProvider dir={rtl ? "rtl" : "ltr"}>
+          <MessageCornersContext.Provider value={corners}>
+            <NextIntlClientProvider locale="en" messages={enMessages}>
+              <PageScopeContext.Provider value={scope()}>
+                <StreamdownContext.Provider value={STATIC}>
+                  <PaReplyScope row={replyRow()} running={false}>
+                    {/* As markdown's code block frames a card that streams
+                        in: left to right whatever the page's direction. */}
+                    <div dir="ltr">
+                      <PaJsonRenderBlock
+                        source={src}
+                        fallback={<pre>code</pre>}
+                      />
+                    </div>
+                  </PaReplyScope>
+                </StreamdownContext.Provider>
+              </PageScopeContext.Provider>
+            </NextIntlClientProvider>
+          </MessageCornersContext.Provider>
+        </Direction.DirectionProvider>
+      )
+      const classes = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-slot="card"]'),
+        (c) => c.className.split(/\s+/)
+      )
+      unmount()
+      return classes
+    }
+    // A piece of a message that holds on under it: a bubble's corners,
+    // tight on the speaker's side at the top and the foot.
+    const [held, heldInner] = boxes({ side: "start", tail: false })
+    expect(held).toEqual(
+      expect.arrayContaining([
+        "rounded-[1.375rem]",
+        "rounded-tl-[0.375rem]",
+        "rounded-bl-[0.375rem]",
+      ])
+    )
+    expect(held).not.toContain("rounded-xl")
+    expect(heldInner).not.toContain("rounded-[1.375rem]")
+    // The last of the run: round at its foot.
+    const [closing] = boxes({ side: "start", tail: true })
+    expect(closing).toContain("rounded-tl-[0.375rem]")
+    expect(closing).not.toContain("rounded-bl-[0.375rem]")
+    // Right to left, the speaker's side is the right — in a left-to-right
+    // frame too, as the bubble over it is.
+    const [rtl] = boxes({ side: "start", tail: false }, true)
+    expect(rtl).toEqual(
+      expect.arrayContaining(["rounded-tr-[0.375rem]", "rounded-br-[0.375rem]"])
+    )
+    expect(rtl).not.toContain("rounded-tl-[0.375rem]")
+    // Out of a message: its own corners.
+    const [alone] = boxes(null)
+    expect(alone).not.toContain("rounded-[1.375rem]")
   })
 
   it("draws a line and the button that opens its thing as a row, not loose under it", () => {
@@ -1033,6 +1337,10 @@ describe("an assistant's card: a list", () => {
       line({ op: "add", path: "/state/two", value: [{ key: "k" }] }),
     ].join("\n")
     const { container } = draw(src)
+    // All of the first list, unfolded.
+    fireEvent.click(
+      container.querySelector<HTMLElement>("[data-pa-card-list-toggle]")!
+    )
     const rows = Array.from(
       container.querySelectorAll<HTMLElement>("[data-pa-card-item]")
     )

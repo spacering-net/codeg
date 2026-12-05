@@ -43,6 +43,7 @@ import {
   type WorkTarget,
 } from "@/stores/personal-agent-ui-store"
 
+import { MessageCornersContext, useMessageCorners } from "./message-corners"
 import { viewOf } from "./roster-order"
 
 export function str(
@@ -257,7 +258,7 @@ export const SHEET_ROW_HOVER =
  *  — as much room over it as under it — a hairline under it. An
  *  assistant's card draws its title so too (`OUTER_CARD`). */
 export const CARD_TITLE_BAND =
-  "flex min-w-0 items-center gap-1.5 border-b border-border/60 px-4 py-3 text-sm leading-5 font-semibold"
+  "flex min-w-0 items-center gap-1.5 border-b border-border/60 px-3 py-3 text-sm leading-5 font-semibold"
 
 /** A card's body on a bubble: what a native card says and its buttons on
  *  one white sheet under its heading, as an assistant's own card is drawn —
@@ -280,7 +281,9 @@ export function PaSheet({ className, ...props }: React.ComponentProps<"div">) {
  * is the card itself, its small heading (`head`: the kind's icon and what
  * it is) its header, a band of its own over the rest. A reply's padding and a bubble's
  * grey would only frame it twice. As wide as the message's column, every
- * card alike: one under another lines up at both edges.
+ * card alike: one under another lines up at both edges. In a message, a
+ * bubble's corners (`useMessageCorners`), so a run holds together the same
+ * whether its messages are bubbles or cards; what is on it keeps its own.
  */
 export function CardMessage({
   head,
@@ -288,15 +291,18 @@ export function CardMessage({
   className,
   ...props
 }: { head?: React.ReactNode } & React.ComponentProps<"div">) {
+  const corners = useMessageCorners()
   return (
     <PaSheet
       data-bubble
       data-pa-card-message
-      className={cn("w-full text-sm", className)}
+      className={cn("w-full text-sm", corners, className)}
       {...props}
     >
-      {head != null && head !== false ? <SheetHead>{head}</SheetHead> : null}
-      {children}
+      <MessageCornersContext.Provider value={null}>
+        {head != null && head !== false ? <SheetHead>{head}</SheetHead> : null}
+        {children}
+      </MessageCornersContext.Provider>
     </PaSheet>
   )
 }
@@ -311,7 +317,7 @@ export function SheetHead({
     <div
       data-pa-sheet-head
       className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3.5 py-2.5 text-xs leading-4 text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0",
+        "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-2.5 text-xs leading-4 text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0",
         className
       )}
       {...props}
@@ -329,7 +335,7 @@ export function SheetNote({
     <div
       data-pa-sheet-note
       className={cn(
-        "flex min-w-0 flex-col gap-1 px-3.5 py-2.5 text-xs",
+        "flex min-w-0 flex-col gap-1 px-3 py-2.5 text-xs",
         className
       )}
       {...props}
@@ -337,8 +343,9 @@ export function SheetNote({
   )
 }
 
-/** A band of a card: the room every part keeps from the card's edge. */
-export const SHEET_PART = "min-w-0 px-3.5 py-3"
+/** A band of a card: the room every part keeps from the card's edge —
+ *  a bubble's own (`p-3`), so a card under a bubble lines up with it. */
+export const SHEET_PART = "min-w-0 px-3 py-3"
 
 export function SheetPart({
   className,
@@ -566,8 +573,9 @@ export interface PageScope {
   /** Start a message quoting this row. */
   onQuote: (rowId: number) => void
   /** Put `text` in the composer, quoting this row (a card's message the
-   *  owner wants to edit first). */
-  onDraft?: (rowId: number, text: string) => void
+   *  owner wants to edit first). `false`: not put in — the box is sending
+   *  (locked) and the owner is told to try again once it is done. */
+  onDraft?: (rowId: number, text: string) => boolean
   /** Scroll to a row (loading it first when it is older than what is held). */
   jumpTo: (rowId: number) => void
   /** The rows the page holds, by id. */

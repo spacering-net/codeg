@@ -86,8 +86,9 @@ export interface ComposerInvocations {
  * untouched. It reuses the shared, pure reference builders + the composer's
  * `isExternalMenuOpen`/`onExternalMenuKeyDown` escape hatch; a selected item
  * becomes a badge that serializes to its literal `/cmd` / `$skill` token on save.
- * Antigravity's and OpenCode's skills, which their servers never advertise,
- * and a custom agent's declared skills join their commands under `/`.
+ * Antigravity's and OpenCode's skills, read from disk so they show before the
+ * agent connects, and a custom agent's declared skills join their commands
+ * under `/`.
  */
 export function useComposerInvocations({
   editorRef,
