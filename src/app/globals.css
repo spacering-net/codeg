@@ -5644,6 +5644,18 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   animation: pa-pic-shake 700ms var(--motion-ease-standard);
 }
 
+/* Out of sight — scrolled out of the roster — or with the window hidden, a
+   face holds where it is: `holdFaceWhenUnseen` (bot-face-motion) marks it,
+   and the animations of everything in it stop where they were rather than
+   being taken away, so the face that comes back carries on from the pose it
+   held. Nothing shows: a paused face is one nobody can see. */
+.pa-face[data-offscreen],
+.pa-face[data-offscreen] *,
+.pa-face[data-hidden],
+.pa-face[data-hidden] * {
+  animation-play-state: paused;
+}
+
 /* Thinking: its head tilted one way, then the other, lifted a little. */
 @keyframes pa-face-ponder {
   0%,

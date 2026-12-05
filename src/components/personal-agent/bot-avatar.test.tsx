@@ -39,6 +39,9 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  // A test that had the window hidden leaves none.
+  delete (document as { visibilityState?: string }).visibilityState
 })
 
 describe("an assistant's face", () => {
@@ -219,6 +222,49 @@ function frames(n: number) {
   for (let i = 0; i < n; i++) act(() => vi.advanceTimersByTime(17))
 }
 
+/** An IntersectionObserver a test reports for: jsdom lays nothing out, so
+ *  what is on screen is what a test says. */
+function watching() {
+  const all: { cb: IntersectionObserverCallback; targets: Element[] }[] = []
+  class Driven {
+    readonly targets: Element[] = []
+    constructor(cb: IntersectionObserverCallback) {
+      all.push({ cb, targets: this.targets })
+    }
+    observe(target: Element) {
+      this.targets.push(target)
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("IntersectionObserver", Driven)
+  return {
+    /** Everything watched, by all of them. */
+    watched: () => all.flatMap((o) => o.targets),
+    /** It goes out of sight, or comes back. */
+    seen(target: Element, isIntersecting: boolean) {
+      for (const o of all) {
+        if (!o.targets.includes(target)) continue
+        o.cb(
+          [{ target, isIntersecting } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        )
+      }
+    },
+  }
+}
+
+/** The window hidden (a background tab, a minimised one), or shown. */
+function windowShown(shown: boolean) {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => (shown ? "visible" : "hidden"),
+  })
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+}
+
 describe("the pointer over a face", () => {
   it("perks it up each time it comes, turning it toward it while it stays", () => {
     const { container } = render(
@@ -301,7 +347,11 @@ describe("the pointer over a face", () => {
       const still = art(el).innerHTML
       boxed(el)
       frames(1)
-      expect(watched.map((t) => t.tagName.toLowerCase())).toEqual(["svg"])
+      // The drawing is watched at its `<svg>`, never at the `<g>` inside it
+      // (`holdFaceWhenUnseen` watches the face itself, which has a box).
+      const drawn = watched.filter((t) => t.tagName.toLowerCase() === "svg")
+      expect(drawn).toHaveLength(1)
+      expect(watched.some((t) => t.tagName.toLowerCase() === "g")).toBe(false)
       pointer("pointerenter", el, 128, 114)
       // Settled on it, so what follows is its answer to the move alone.
       frames(120)
@@ -513,6 +563,79 @@ describe("what a face is drawn as", () => {
   })
 })
 
+describe("a face nobody can see", () => {
+  it("holds its motion still out of sight, and goes on once it is back", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="sleeping" />
+    )
+    const el = root(container)
+    expect(el.querySelectorAll(".pa-face-z")).toHaveLength(3)
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+    act(() => io.seen(el, false))
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    act(() => io.seen(el, true))
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+  })
+
+  it("tells the two apart: out of sight, and the window hidden", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="idle" />
+    )
+    const el = root(container)
+    act(() => io.seen(el, false))
+    windowShown(false)
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    expect(el.hasAttribute("data-hidden")).toBe(true)
+    // The window back, the face still scrolled away: still held still.
+    windowShown(true)
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    expect(el.hasAttribute("data-hidden")).toBe(false)
+    act(() => io.seen(el, true))
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+  })
+
+  it("marks a face made while the window is hidden, and unmarks it gone", () => {
+    watching()
+    windowShown(false)
+    const { container, unmount } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="working" />
+    )
+    const el = root(container)
+    expect(el.hasAttribute("data-hidden")).toBe(true)
+    unmount()
+    expect(el.hasAttribute("data-hidden")).toBe(false)
+  })
+
+  it("holds a picture or a monogram still the same way", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar
+        avatar={{ kind: "monogram", text: "D", color: "blue" } as never}
+        name="Dev"
+        size={28}
+        look="working"
+      />
+    )
+    const el = root(container)
+    act(() => io.seen(el, false))
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    act(() => io.seen(el, true))
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+  })
+
+  it("watches nothing for a face with nothing moving", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} />
+    )
+    expect(io.watched()).toEqual([])
+    windowShown(false)
+    expect(root(container).hasAttribute("data-hidden")).toBe(false)
+  })
+})
+
 describe("a picture or a monogram for a face", () => {
   it("shows its state in a ring and the dot", () => {
     const { container } = render(
@@ -600,6 +723,27 @@ describe("the motion of a reply (globals.css)", () => {
       expect(animated(`.pa-face[data-bot-look="${look}"] > .pa-face-pic`)).toBe(
         name
       )
+      expect(css).toContain(`@keyframes ${name} {`)
+    }
+  })
+
+  it("holds it still, not away, out of sight or with the window hidden", () => {
+    // What `holdFaceWhenUnseen` marks: the animations stay as they are —
+    // same names, same times — and only their playing stops, so a face that
+    // comes back carries on from the pose it held.
+    const rule =
+      /\.pa-face\[data-offscreen\],\s*\.pa-face\[data-offscreen\] \*,\s*\.pa-face\[data-hidden\],\s*\.pa-face\[data-hidden\] \*\s*\{([^}]*)\}/.exec(
+        css
+      )
+    expect(rule, "the rule pausing a face out of sight").not.toBeNull()
+    expect(rule![1]).toContain("animation-play-state: paused")
+    // And nothing of a face's motion was retimed to do it.
+    for (const name of [
+      "pa-face-sleep",
+      "pa-face-breathe",
+      "pa-face-z",
+      "pa-pic-bob",
+    ]) {
       expect(css).toContain(`@keyframes ${name} {`)
     }
   })

@@ -33,9 +33,10 @@
  *   the roster, the title and the status line pass one; a face on a card
  *   or a system line stays put, its drawing made once per shape, look and
  *   size. A face that moves is drawn by one frame loop for all
- *   (`bot-face-motion`), only while its pose changes; the idle scheduler
- *   pauses while the window is hidden; under reduced motion every look
- *   rests in its still pose.
+ *   (`bot-face-motion`), only while its pose changes; out of sight or with
+ *   the window hidden its motion holds still; the idle scheduler pauses
+ *   while the window is hidden; under reduced motion every look rests in
+ *   its still pose.
  * - **The dot.** Orange while it waits on the owner (ringed in the colour
  *   under it, `--pa-dot-ring`), blue while something is unread — always
  *   blue, whatever the accent colour. At the bottom end; on the primary,
@@ -65,7 +66,11 @@ import type {
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-import { startFaceMotion, type FaceMotion } from "./bot-face-motion"
+import {
+  holdFaceWhenUnseen,
+  startFaceMotion,
+  type FaceMotion,
+} from "./bot-face-motion"
 import { addFaceTones, defineFace } from "./bot-face-page"
 import {
   ART_BOX,
@@ -311,6 +316,21 @@ function Dot({
   )
 }
 
+/** Holds a face's CSS motion still while it is out of sight or the window is
+ *  hidden (`holdFaceWhenUnseen`): the same animation, its time stopped, and
+ *  nothing to see either way. A face given no look has nothing to hold. */
+function useStillWhenUnseen(
+  ref: RefObject<HTMLElement | null>,
+  look: BotLook | undefined
+) {
+  const mayMove = look != null
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !mayMove) return
+    return holdFaceWhenUnseen(el)
+  }, [mayMove, ref])
+}
+
 /** A picture, an emoji or a monogram: drawn as it always was; its state,
  *  when it has one to show, a ring round it and the dot. */
 function PictureAvatar({
@@ -323,6 +343,9 @@ function PictureAvatar({
   label,
   star,
 }: BotAvatarProps) {
+  // Before the early return below, so its hooks are the same every render.
+  const rootRef = useRef<HTMLSpanElement>(null)
+  useStillWhenUnseen(rootRef, look)
   const plain = (
     <AssistantAvatar
       avatar={avatar as DiscAvatar | null | undefined}
@@ -335,6 +358,7 @@ function PictureAvatar({
   const ring = look ? RING[look] : undefined
   return (
     <span
+      ref={rootRef}
       data-slot="bot-avatar"
       data-bot-look={look}
       role="img"
@@ -581,6 +605,7 @@ function FaceAvatar({
       drawnLook
     )
   }, [alive, base, shape, small, displayed, shownGlance, drawnLook])
+  useStillWhenUnseen(rootRef, look)
 
   return (
     <span
