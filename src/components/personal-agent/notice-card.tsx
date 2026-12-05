@@ -92,6 +92,7 @@ import { PlanCard } from "./plan-card"
 import { PrCard } from "./pr-card"
 import { RoutineCard } from "./routine-card"
 import { RuleCard, RuleGroupCard } from "./rule-card"
+import { CardActions } from "./ignored-actions"
 import { MutedNote, MuteKindButton } from "./mute-kind"
 import {
   ChangeValue,
@@ -122,7 +123,6 @@ import {
   CardMessage,
   num,
   SHEET_TITLE,
-  SheetActions,
   SheetField,
   SheetFields,
   SheetLabel,
@@ -566,7 +566,7 @@ function ActionCard({
           </SheetPart>
         ) : null}
         {answerable ? (
-          <SheetActions>
+          <CardActions rowId={row.id} waiting={answerable}>
             <Button
               size="sm"
               disabled={readOnly || busy != null}
@@ -616,7 +616,7 @@ function ActionCard({
                 disabled={busy != null}
               />
             ) : null}
-          </SheetActions>
+          </CardActions>
         ) : null}
         <NoticeFoot
           data={data}
@@ -748,7 +748,7 @@ function LoopCard({ item }: { item: NoticeItem }) {
         ) : null}
       </SheetPart>
       {(thread != null && a && b) || state === "open" ? (
-        <SheetActions>
+        <CardActions rowId={row.id} waiting={state === "open"}>
           {state === "open" ? (
             <Button
               size="sm"
@@ -791,7 +791,7 @@ function LoopCard({ item }: { item: NoticeItem }) {
               {t("mine")}
             </Button>
           ) : null}
-        </SheetActions>
+        </CardActions>
       ) : null}
       <ExchangeSheet
         row={sheet}
@@ -1204,7 +1204,7 @@ function ChangedCard({ item }: { item: NoticeItem }) {
       ) : null}
       {why !== "line" &&
       (state === "open" || state === "applied" || changes.length > 0) ? (
-        <SheetActions>
+        <CardActions rowId={row.id} waiting={state === "open"}>
           {state === "open" ? (
             <>
               <Button
@@ -1265,7 +1265,7 @@ function ChangedCard({ item }: { item: NoticeItem }) {
               {t("seeSettings")}
             </Button>
           ) : null}
-        </SheetActions>
+        </CardActions>
       ) : null}
     </CardFrame>
   )
@@ -1455,7 +1455,7 @@ function BotsChangedCard({ item }: { item: NoticeItem }) {
         </SheetPart>
       ) : null}
       {state === "open" || (state === "applied" && live.length > 0) ? (
-        <SheetActions>
+        <CardActions rowId={row.id} waiting={state === "open"}>
           {state === "open" ? (
             <>
               <Button
@@ -1498,7 +1498,7 @@ function BotsChangedCard({ item }: { item: NoticeItem }) {
               {bots.length > 1 ? t("undoAll") : t("undo")}
             </Button>
           ) : null}
-        </SheetActions>
+        </CardActions>
       ) : null}
     </CardFrame>
   )

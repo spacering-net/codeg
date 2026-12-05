@@ -119,6 +119,58 @@ pub async fn ignored_card_rows<C: ConnectionTrait>(conn: &C, marks: &HashSet<Str
         .collect()
 }
 
+/// The cards the owner ignored as they stand, as the conversation reads
+/// them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct IgnoredCards {
+    /// Their rows, with the copies of them shown where their work came from
+    /// (an ask forwarded to the owner, mirrored in the conversation that
+    /// handed the work out: its card's `mirrors`). Sorted, once each.
+    pub rows: Vec<i32>,
+    /// What the assistant's own prompts among them were asked under (their
+    /// rows' `ref_id`: a permission's request, a question's, a plan
+    /// approval's) — a prompt drawn from its session, its row not loaded,
+    /// knows it so. Sorted, once each.
+    pub prompts: Vec<String>,
+}
+
+/// [`IgnoredCards`] of `rows`.
+pub async fn read_ignored<C: ConnectionTrait>(conn: &C, mut rows: Vec<i32>) -> IgnoredCards {
+    use crate::db::entities::personal_agent_timeline::{self as timeline, TimelineKind};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let mut prompts = Vec::new();
+    if !rows.is_empty() {
+        let found = timeline::Entity::find()
+            .filter(timeline::Column::Id.is_in(rows.clone()))
+            .all(conn)
+            .await
+            .unwrap_or_default();
+        for r in found {
+            if matches!(r.kind, TimelineKind::Permission | TimelineKind::Question) {
+                prompts.extend(r.ref_id.clone());
+            }
+            let data: serde_json::Value = r
+                .data
+                .as_deref()
+                .and_then(|d| serde_json::from_str(d).ok())
+                .unwrap_or_default();
+            if let Some(mirrors) = data["mirrors"].as_array() {
+                rows.extend(
+                    mirrors
+                        .iter()
+                        .filter_map(|m| m["row_id"].as_i64())
+                        .filter_map(|id| i32::try_from(id).ok()),
+                );
+            }
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    prompts.sort_unstable();
+    prompts.dedup();
+    IgnoredCards { rows, prompts }
+}
+
 /// Ignore `mark` from now on, with every mark ignored before.
 pub async fn dismiss(conn: &DatabaseConnection, mark: &str) -> Result<(), DbError> {
     dismiss_all(conn, &[mark]).await
@@ -168,6 +220,52 @@ mod tests {
         ] {
             assert!(marks.contains(mark), "{mark}");
         }
+    }
+
+    /// An ask ignored as it stands takes its copies where the work came
+    /// from with it; a card with none is itself alone; a prompt of the
+    /// assistant's own says what it was asked under.
+    #[tokio::test]
+    async fn an_ignored_card_takes_its_mirrors_and_names_its_prompt() {
+        use crate::db::entities::personal_agent_timeline::TimelineKind;
+        use crate::db::service::personal_agent_service::{self as pa, AgentColumns, NewRow, NewWorker};
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let cols = AgentColumns {
+            agent_type: "codex".into(),
+            agent_options_json: "{}".into(),
+            label_snapshot_json: "{}".into(),
+        };
+        let bot = pa::create_worker(
+            &db.conn,
+            NewWorker::made("Dev".into(), "{}".into(), cols.clone(), cols, "{}".into()),
+        )
+        .await
+        .unwrap()
+        .id;
+        let row = |kind: TimelineKind, data: serde_json::Value, ref_id: Option<&str>| {
+            let mut r = NewRow::new(kind, "card");
+            r.data = Some(data);
+            r.ref_id = ref_id.map(str::to_string);
+            r
+        };
+        let insert = |r: NewRow| {
+            let conn = db.conn.clone();
+            async move { pa::insert_row(&conn, bot, r).await.unwrap().id }
+        };
+        let plain = insert(row(TimelineKind::Notice, serde_json::json!({ "notice": "confirm" }), Some("7"))).await;
+        let ask = insert(row(
+            TimelineKind::Notice,
+            serde_json::json!({ "notice": "ask", "mirrors": [{ "bot_id": 1, "row_id": 900 }] }),
+            Some("8"),
+        ))
+        .await;
+        let permission = insert(row(TimelineKind::Permission, serde_json::json!({ "state": "pending" }), Some("req-1"))).await;
+        let read = read_ignored(&db.conn, vec![plain]).await;
+        assert_eq!(read, IgnoredCards { rows: vec![plain], prompts: vec![] });
+        let read = read_ignored(&db.conn, vec![permission, ask, plain, ask]).await;
+        assert_eq!(read.rows, vec![plain, ask, permission, 900]);
+        assert_eq!(read.prompts, vec!["req-1".to_string()]);
+        assert_eq!(read_ignored(&db.conn, Vec::new()).await, IgnoredCards::default());
     }
 
     #[test]

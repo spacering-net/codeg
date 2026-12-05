@@ -1,6 +1,6 @@
 "use client"
 
-/** A task's branch as a chip: its name in the code face on a soft tile, a
+/** A task's branch as a chip: its name in the code face on a soft pill, a
  *  branch icon before it — the side panel's cards say where a task's work
  *  is with it. Left to right in any language. */
 
@@ -20,7 +20,7 @@ export function BranchChip({
       data-pa-task-branch
       title={branch}
       className={cn(
-        "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-md bg-muted px-1.5 font-mono text-xs text-muted-foreground",
+        "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full bg-muted px-2 font-mono text-xs text-muted-foreground",
         className
       )}
     >

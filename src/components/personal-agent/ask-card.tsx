@@ -51,6 +51,11 @@ import { CollapsedText, ElsewhereImages } from "./event-card"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
+import {
   asMode,
   canOpenWork,
   CardMessage,
@@ -255,6 +260,42 @@ export function AskCard({ item }: { item: NoticeItem }) {
       ? answeredLine(data.answered_by, answerText(data))
       : null
 
+  // What it asks: to answer here, or as it was asked.
+  const request = (
+    <ElsewhereImages>
+      {answerable && question ? (
+        <AskQuestionCard
+          question={{
+            question_id: data.request_id ?? String(askId),
+            questions,
+            created_at: data.asked_at ?? row.created_at,
+          }}
+          onAnswer={(_, answer) => send({ answer })}
+        />
+      ) : answerable ? (
+        <PlanApprovalCard
+          approval={{
+            approval_id: data.request_id ?? String(askId),
+            tool_call_id: "",
+            plan_markdown: plan ?? "",
+            created_at: data.asked_at ?? row.created_at,
+          }}
+          onAnswer={(_, answer) =>
+            send({
+              decision: askDecision(answer.decision),
+              feedback: answer.feedback ?? null,
+            })
+          }
+        />
+      ) : question ? (
+        <QuestionList questions={questions} />
+      ) : (
+        <CollapsedText text={plan ?? ""} />
+      )}
+    </ElsewhereImages>
+  )
+  // Ignored as it stands (its work let go of, or its row).
+  const ignored = useCardIgnored(row.id)
   return (
     <MessageRow
       rowId={row.id}
@@ -312,6 +353,14 @@ export function AskCard({ item }: { item: NoticeItem }) {
                       ? t("state.withdrawn")
                       : answered}
             </span>
+            {/* Not now: its row in the activity let go of, as there. */}
+            {answerable && !ignored ? (
+              <CardIgnoreButton
+                // A copy answers to the card it is a copy of.
+                rowId={mirror ? (mirror.row_id ?? null) : row.id}
+                className="-my-1.5"
+              />
+            ) : null}
           </p>
           {state === "forwarded" && why ? (
             <p className="text-xs text-muted-foreground">{why}</p>
@@ -340,41 +389,17 @@ export function AskCard({ item }: { item: NoticeItem }) {
             </div>
           ) : null}
         </SheetPart>
-        {/* What it asks: to answer here, or as it was asked. */}
-        {answerable || question || plan ? (
+        {answerable && ignored ? (
+          // Ignored as it stands: what it asks folded away, answered once
+          // unfolded.
+          <IgnoredFold
+            contentClassName={cn("-mx-3 -mb-3 min-w-0", FLAT_REQUEST)}
+          >
+            {request}
+          </IgnoredFold>
+        ) : answerable || question || plan ? (
           <SheetPart className={cn(answerable && FLAT_REQUEST)}>
-            {/* Asked by work that runs in a folder of its own. */}
-            <ElsewhereImages>
-              {answerable && question ? (
-                <AskQuestionCard
-                  question={{
-                    question_id: data.request_id ?? String(askId),
-                    questions,
-                    created_at: data.asked_at ?? row.created_at,
-                  }}
-                  onAnswer={(_, answer) => send({ answer })}
-                />
-              ) : answerable ? (
-                <PlanApprovalCard
-                  approval={{
-                    approval_id: data.request_id ?? String(askId),
-                    tool_call_id: "",
-                    plan_markdown: plan ?? "",
-                    created_at: data.asked_at ?? row.created_at,
-                  }}
-                  onAnswer={(_, answer) =>
-                    send({
-                      decision: askDecision(answer.decision),
-                      feedback: answer.feedback ?? null,
-                    })
-                  }
-                />
-              ) : question ? (
-                <QuestionList questions={questions} />
-              ) : (
-                <CollapsedText text={plan ?? ""} />
-              )}
-            </ElsewhereImages>
+            {request}
           </SheetPart>
         ) : null}
         {openable && state !== "answered" && state !== "withdrawn" ? (

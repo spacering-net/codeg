@@ -1,9 +1,4 @@
-import type {
-  ForgeProviderId,
-  ForgeRemote,
-  WorkTask,
-  WorkTaskStatus,
-} from "@/lib/types"
+import type { ForgeProviderId, WorkTask, WorkTaskStatus } from "@/lib/types"
 
 /**
  * The statuses a task can be put aside in ("以后处理") — mirror of the backend's
@@ -194,10 +189,11 @@ export function mergeQueueRanks(tasks: WorkTask[]): Map<number, number> {
  * pull-request-sourced one; or into the pull request an earlier delivery
  * opened, for a task that stayed in review after it. The backend re-checks
  * every condition; this predicate only decides whether to offer the button.
- * - it has somewhere to go: forge provenance, a pull request it already
- *   delivered to, or — for an ordinary task — a project `origin` the backend
- *   recognizes as GitHub, GitLab or Gitea / Forgejo (`remote`, the folder's
- *   remote as `useFolderForgeRemote` reads it; `null` while unknown);
+ * - an ordinary task is offered it whatever its project's `origin` looks like
+ *   right now: the remote can change while the app is open (an `origin` added,
+ *   an account added for a self-hosted host), and a button that silently is
+ *   not there explains nothing. The dialog reads the remote fresh, refuses to
+ *   send to one codeg cannot deliver to, and says why and what would fix it;
  * - it has something to land — GitHub answers an empty pull request with a
  *   422, and `hasNothingToMerge` is the same test the merge button uses. Not
  *   asked of a delivery INTO the pull request an earlier one opened: that pull
@@ -208,19 +204,10 @@ export function mergeQueueRanks(tasks: WorkTask[]): Map<number, number> {
  * - its worktree is still there (folded into `hasNothingToMerge`, and asked
  *   on its own of the delivery into a recorded pull request).
  */
-export function canDeliverToPr(
-  task: WorkTask,
-  remote?: ForgeRemote | null
-): boolean {
+export function canDeliverToPr(task: WorkTask): boolean {
   if (task.status !== "review") return false
   if (deliversIntoOpenPr(task)) return !isWorktreeGone(task)
-  if (hasNothingToMerge(task)) return false
-  return isForgeSourced(task) || remote?.supported === true
-}
-
-/** Whether the task came from a forge issue or pull request. */
-function isForgeSourced(task: WorkTask): boolean {
-  return task.source_kind === "forge_issue" || task.source_kind === "forge_pr"
+  return !hasNothingToMerge(task)
 }
 
 /**

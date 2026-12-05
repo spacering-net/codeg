@@ -6,9 +6,13 @@
  *  whose request it is, the ask card an executor's was forwarded on (so it
  *  is recorded as the owner's answer on the page), or the session's own
  *  connection. What cannot be answered in a word (several questions, one
- *  to type, a secret, several to pick) stays the card's to open. */
+ *  to type, a secret, several to pick) stays the card's to open.
+ *
+ *  In two parts, drawn apart on the card: what is asked (the command, the
+ *  question, the plan's steps, the note sent back with it) in its state
+ *  box, and the buttons answering it on its row of buttons. */
 
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -77,26 +81,87 @@ export function answersInline(ask: RowAsk): boolean {
   }
 }
 
-/** The buttons answering `ask` on its row ([`answersInline`]). */
-export function RowAskActions({
-  ask,
-  bot,
-  rowKey,
-  group,
-  list,
-}: {
-  ask: RowAsk
-  bot: number | null
-  /** The row it is on, and its group: what leaves once answered (7.4). */
-  rowKey: string
-  group: string
-  list: string
-}) {
+/** The request `ask` is: a note half-written for one never goes with the
+ *  next one the same session asks. */
+function askKey(ask: RowAsk): string {
+  const request =
+    ask.kind === "permission"
+      ? ask.request_id
+      : ask.kind === "question"
+        ? ask.question_id
+        : ask.kind === "plan"
+          ? ask.approval_id
+          : String(ask.notice_id)
+  const on = ask.kind === "choice" ? "" : (ask.connection_id ?? "")
+  return `${ask.kind}:${on}:${request}`
+}
+
+/** What is asked, and the buttons answering it. */
+export interface RowAskParts {
+  /** What is asked: in the card's state box. */
+  info: ReactNode
+  /** Its answers: on the card's row of buttons. */
+  buttons: ReactNode
+}
+
+/** A command's words as compared: no code ticks round it, its spaces
+ *  run together. */
+function bare(text: string): string {
+  return text
+    .trim()
+    .replace(/^`+|`+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+/** How far the owner got answering one request. */
+interface AskDraft {
+  key: string
+  busy: boolean
+  wholePlan: boolean
+  revising: boolean
+  note: string
+}
+
+const draftFor = (key: string): AskDraft => ({
+  key,
+  busy: false,
+  wholePlan: false,
+  revising: false,
+  note: "",
+})
+
+/** `ask` answered on its row ([`answersInline`]) — `null` for none. */
+export function useRowAsk(
+  ask: RowAsk | null,
+  {
+    bot,
+    rowKey,
+    group,
+    list,
+  }: {
+    bot: number | null
+    /** The row it is on, and its group: what leaves once answered (7.4). */
+    rowKey: string
+    group: string
+    list: string
+  }
+): RowAskParts | null {
   const t = useTranslations("PersonalAgent.feed.ask")
-  const [busy, setBusy] = useState(false)
-  const [wholePlan, setWholePlan] = useState(false)
-  const [revising, setRevising] = useState(false)
-  const [note, setNote] = useState("")
+  const key = ask ? askKey(ask) : ""
+  const [draft, setDraft] = useState(() => draftFor(key))
+  // Another request: answered from the start.
+  const current = draft.key === key ? draft : draftFor(key)
+  if (current !== draft) setDraft(current)
+  const { busy, wholePlan, revising, note } = current
+  const patch = (p: Partial<AskDraft>) =>
+    setDraft((d) => (d.key === key ? { ...d, ...p } : d))
+  const setBusy = (on: boolean) => patch({ busy: on })
+  const setWholePlan = (f: (w: boolean) => boolean) =>
+    setDraft((d) => (d.key === key ? { ...d, wholePlan: f(d.wholePlan) } : d))
+  const setRevising = (on: boolean) => patch({ revising: on })
+  const setNote = (words: string) => patch({ note: words })
+  if (!ask) return null
   // Answered elsewhere first, or withdrawn: the list read again says so,
   // and the owner is told in a word — no error.
   const run = (
@@ -142,6 +207,10 @@ export function RowAskActions({
   const conn =
     ask.kind !== "choice" && ask.connection_id ? ask.connection_id : null
   if (session && !conn) return null
+  const parts = (info: ReactNode, buttons: ReactNode): RowAskParts => ({
+    info,
+    buttons,
+  })
 
   switch (ask.kind) {
     case "permission": {
@@ -153,27 +222,42 @@ export function RowAskActions({
       // What it asks to do, from the request itself: the row's own words
       // may be its work's title.
       const parsed = parsePermissionToolCall(ask.tool_call)
-      const what = parsed.description ?? parsed.title
-      return (
+      // Its words over its command — not when they are just that command
+      // again (a shell call's title often is).
+      const said = parsed.description ?? parsed.title
+      const what =
+        said && parsed.command && bare(said) === bare(parsed.command)
+          ? null
+          : said
+      return parts(
+        what || parsed.command || ask.queued ? (
+          <>
+            {what ? (
+              <span
+                className="basis-full truncate text-xs text-foreground/80"
+                title={what}
+                data-pa-row-ask-title
+              >
+                {what}
+              </span>
+            ) : null}
+            {parsed.command ? (
+              <code
+                className="basis-full truncate rounded-lg bg-card/80 px-2.5 py-1 font-mono text-[0.71875rem] leading-[1.125rem] text-foreground"
+                title={parsed.command}
+                data-pa-row-ask-command
+              >
+                {parsed.command}
+              </code>
+            ) : null}
+            {ask.queued ? (
+              <span className="text-xs text-muted-foreground">
+                {t("queued", { count: ask.queued })}
+              </span>
+            ) : null}
+          </>
+        ) : null,
         <>
-          {what ? (
-            <span
-              className="basis-full truncate text-xs text-foreground/80"
-              title={what}
-              data-pa-row-ask-title
-            >
-              {what}
-            </span>
-          ) : null}
-          {parsed.command ? (
-            <code
-              className="basis-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
-              title={parsed.command}
-              data-pa-row-ask-command
-            >
-              {parsed.command}
-            </code>
-          ) : null}
           {options.map((o) => (
             <Button
               key={o.option_id}
@@ -198,11 +282,6 @@ export function RowAskActions({
               {o.name}
             </Button>
           ))}
-          {ask.queued ? (
-            <span className="text-xs text-muted-foreground">
-              {t("queued", { count: ask.queued })}
-            </span>
-          ) : null}
         </>
       )
     }
@@ -225,19 +304,20 @@ export function RowAskActions({
           : conn
             ? acpAnswerQuestion(conn, ask.question_id, answerOf(label))
             : personalAgentAnswerQuestion(ask.question_id, answerOf(label), bot)
-      return (
+      return parts(
+        <span
+          className="basis-full text-xs text-foreground/80"
+          data-pa-row-ask-question
+        >
+          {q.question}
+        </span>,
+        // Its choices weigh the same: none drawn as the main one.
         <>
-          <span
-            className="basis-full text-xs text-foreground/80"
-            data-pa-row-ask-question
-          >
-            {q.question}
-          </span>
           {q.options.map((o, i) => (
             <Button
               key={o.label}
               size="xs"
-              variant={i === 0 ? "default" : "outline"}
+              variant="outline"
               disabled={busy}
               title={o.description || undefined}
               onClick={(e) => run(send(o.label), e)}
@@ -275,7 +355,7 @@ export function RowAskActions({
         if (!words) return
         run(() => answer("revise", words), undefined, false)
       }
-      return (
+      return parts(
         <>
           {wholePlan ? (
             <div
@@ -306,6 +386,8 @@ export function RowAskActions({
               data-pa-row-ask-note
             />
           ) : null}
+        </>,
+        <>
           {revising ? (
             <>
               <Button
@@ -360,13 +442,15 @@ export function RowAskActions({
       )
     }
     case "choice":
-      return (
+      return parts(
+        null,
+        // Its choices weigh the same: none drawn as the main one.
         <>
-          {ask.options.map((o, i) => (
+          {ask.options.map((o) => (
             <Button
               key={o.key}
               size="xs"
-              variant={i === 0 ? "default" : "outline"}
+              variant="outline"
               disabled={busy}
               onClick={(e) =>
                 run(

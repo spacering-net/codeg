@@ -2127,6 +2127,59 @@
       "loadFailed": "未能读取设置"
     }
   },
+  "PrTextGeneration": {
+    "generate": "生成拉取请求标题和描述",
+    "generateMr": "生成合并请求标题和描述",
+    "stop": "停止生成（{seconds} 秒）",
+    "unavailable": "暂不可用",
+    "settings": "标题和描述生成设置",
+    "replaceConfirm": "用生成的标题和描述替换你写的内容？",
+    "replace": "替换",
+    "generatedBy": "由 {agent} 撰写",
+    "notes": {
+      "commentsUnavailable": "未能读取 issue 评论",
+      "diffTrimmed": "diff 过长，已截短",
+      "contextTrimmed": "部分评论或轮次因篇幅省略"
+    },
+    "toasts": {
+      "failed": "无法生成标题和描述",
+      "openSettings": "设置"
+    },
+    "errors": {
+      "noChanges": "没有可描述的改动。",
+      "noAgent": "没有可用的智能体，请在生成设置中选择一个。",
+      "emptyAnswer": "智能体的回答里没有标题。",
+      "cancelled": "已停止生成。",
+      "notInReview": "任务已不在待验收状态。",
+      "ranAgain": "打开此对话框后任务又运行了一轮，请关闭后重新打开。",
+      "worktreeGone": "任务的工作树已不存在，无法读取改动。"
+    },
+    "dialog": {
+      "title": "拉取请求文本生成",
+      "description": "任务交付对话框中的生成按钮会让智能体根据任务、来源 issue、各轮往返和代码改动撰写拉取请求的标题和描述。它在独立会话中运行，不会出现在会话列表里；发布前你会先审阅结果。",
+      "scope": "范围",
+      "scopeGlobal": "所有文件夹（全局默认）",
+      "scopeGlobalHint": "没有单独设置的文件夹使用这些全局默认值。",
+      "source": "配置",
+      "sourceGlobal": "全局默认",
+      "sourceCustom": "自定义",
+      "sourceGlobalFollow": "跟随全局设置，全局的修改会自动生效。",
+      "sourceCustomHint": "保存此文件夹自己的设置，不再跟随全局默认。",
+      "pinAgent": "使用指定智能体",
+      "pinAgentHint": "由该智能体按下面的选项撰写所有标题和描述。",
+      "followSessionHint": "关闭时：由执行该任务的智能体以相同选项撰写，否则用文件夹的默认智能体。",
+      "includeIssueComments": "读取 issue 评论",
+      "includeIssueCommentsHint": "对来自 issue 的任务，同时用任务的账号从 forge 读取最新评论。",
+      "autoGenerate": "打开对话框时自动生成",
+      "autoGenerateHint": "会新开拉取请求的交付对话框打开且描述为空时，立即撰写标题和描述。",
+      "instructions": "写作要求",
+      "instructionsHint": "附加到每次请求中，优先于内置规则（例如遵循仓库模板）。",
+      "instructionsPlaceholder": "例如：用中文撰写。标题带上工单号。列出迁移步骤。",
+      "save": "保存",
+      "cancel": "取消",
+      "loadFailed": "无法加载设置"
+    }
+  },
   "MergePage": {
     "title": "解决冲突",
     "invalidFolderId": "无效的 folderId",
@@ -2459,7 +2512,7 @@
       "noActiveSessionHint": "打开或新建一个会话后，这里会显示它的详情、计划和消息导航。",
       "draftTitle": "新会话",
       "draftWaiting": "等待第一条消息",
-      "draftHint": "发送第一条消息后，会话 ID、智能体的计划和消息导航会显示在这里。",
+      "draftHint": "发送第一条消息后，会话 ID、智能体的计划和消息导航会显示在这里，也可以在这里向会话提问。",
       "title": "会话详情",
       "subtitle": "会话元信息与 Token 用量",
       "fieldTitle": "标题",
@@ -2505,8 +2558,10 @@
       "converted": "已转为普通会话",
       "convertFailed": "转为普通会话失败",
       "drawerTitle": "提问会话",
-      "drawerDescription": "从此会话选中内容发起的提问会话",
-      "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。"
+      "drawerDescription": "就此会话发起的提问会话",
+      "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。",
+      "askThis": "向此会话提问…",
+      "askThisPlaceholder": "向此会话提问…"
     },
     "checkConversations": {
       "title": "核查会话",
@@ -6693,10 +6748,27 @@
     "deliverPrClosesFixed": "已在这个任务第一次交付时定下——要改的话，请到平台上编辑这个 Pull Request 的描述。",
     "deliverPrClosesFixedMr": "已在这个任务第一次交付时定下——要改的话，请到平台上编辑这个合并请求的描述。",
     "deliverPrRemoteLoading": "正在读取项目的远程仓库…",
-    "deliverPrRemoteFailed": "无法读取项目的远程仓库，请稍后再试。",
-    "deliverPrRemoteUnsupported": "该项目的 origin 不在 GitHub、GitLab 或 Gitea 上，无法创建 PR。",
+    "deliverPrRemoteMissingDescription": "这个项目还没有 origin 远程仓库，暂时无法创建 PR。",
+    "deliverPrRemoteUnsupportedDescription": "这个项目的 origin 在 {host} 上，codeg 认不出它是 GitHub、GitLab 还是 Gitea，暂时无法创建 PR。",
+    "deliverPrRemoteFailedDescription": "读取项目的远程仓库失败，暂时无法创建 PR。",
+    "deliverPrRemoteStepAddOrigin": "在项目目录里添加 origin：",
+    "deliverPrRemoteSetUrlHint": "已有 origin 但指向别处？改用",
+    "deliverPrRemoteStepAddAccount": "如果 {host} 是自建的 GitHub、GitLab 或 Gitea，在版本控制设置里为它添加账号。",
+    "deliverPrRemoteStepCheckGit": "确认项目目录还在、git 能正常使用。",
+    "deliverPrRemoteStepRecheck": "回到这里会自动重新检查，也可以点「重新检查」。",
+    "deliverPrRemoteOpenSettings": "打开版本控制设置",
+    "deliverPrRemoteUrlPlaceholder": "仓库地址",
+    "deliverPrRemoteChecking": "检查中…",
+    "deliverPrRemoteCopy": "复制「{command}」",
+    "deliverPrClose": "关闭",
+    "deliverPrRemoteRecheck": "重新检查",
     "deliverPrTitleLabel": "PR 标题",
     "deliverPrTitleLabelMr": "合并请求标题",
+    "deliverPrBodyLabel": "拉取请求描述",
+    "deliverPrBodyLabelMr": "合并请求描述",
+    "deliverPrBodyPlaceholder": "改了什么、为什么改、怎么验证的。留空则只保留 codeg 自动添加的关联信息。",
+    "deliverPrBodyPreview": "预览完整描述",
+    "deliverPrBodyPreviewMr": "预览完整描述",
     "deliverPrDraft": "创建为草稿",
     "deliverPrMarkDone": "交付后将任务标记为已完成",
     "deliverPrKeepOpenHint": "任务会留在待验收。继续处理后再次交付，会推送到同一个 PR。",
@@ -10304,7 +10376,7 @@
       "taskNotStarted": "这个任务还没开始，开始后这里会显示它的会话。",
       "taskGone": "找不到这个任务，可能已被删除。",
       "retry": "重试",
-      "handTo": "交给{name}处理",
+      "handTo": "交给助手处理",
       "viewSession": "看会话",
       "merge": "合并",
       "mergeTo": "合并到 {base}",
@@ -10314,8 +10386,8 @@
       "mergeMr": "合并 MR",
       "openPr": "打开 PR",
       "openMr": "打开 MR",
-      "nudge": "催一下",
-      "rehand": "让{name}再处理一次",
+      "nudge": "催促进度",
+      "rehand": "让助手再处理一次",
       "toast": {
         "retried": "已重新开始",
         "handed": "已交给{name}",
@@ -11327,7 +11399,9 @@
       "resent": "已重新发送",
       "merged": "已并入正在进行的回复",
       "received": "已收到",
-      "mentioned": "你提到了「{keyword}」——提醒：{text}"
+      "mentioned": "你提到了「{keyword}」——提醒：{text}",
+      "showMore": "展开",
+      "showLess": "收起"
     },
     "quote": {
       "you": "你",
@@ -12143,8 +12217,45 @@
       "queued": "已排队合并",
       "routineRunning": "在跑",
       "routineLast": "上次：{outcome}",
-      "fold": "收起详情",
-      "unfold": "展开详情",
+      "routineKind": "例程",
+      "routineOn": "已启用",
+      "routineRecent": "最近 {count} 次",
+      "routineWhat": "它做什么",
+      "more": "更多操作",
+      "act": {
+        "stopWork": "停止执行",
+        "undoDone": "撤销完成",
+        "undoChange": "撤销修改",
+        "runNow": "立即运行",
+        "pauseRoutine": "暂停例程",
+        "resumeRoutine": "恢复例程",
+        "deleteRoutine": "删除例程"
+      },
+      "openWhat": {
+        "task": "看板任务",
+        "session": "所在会话",
+        "work": "执行会话",
+        "message": "原消息",
+        "assistant": "助手对话",
+        "routine": "编辑例程"
+      },
+      "kindTask": "待办任务",
+      "views": {
+        "check": "验收过程",
+        "reminder": "提醒卡片",
+        "pr": "PR 页面",
+        "mr": "MR 页面"
+      },
+      "detailsWhat": {
+        "work": "执行详情",
+        "matter": "事项详情",
+        "runs": "运行记录",
+        "other": "详情"
+      },
+      "detailsRan": "执行",
+      "detailsError": "错误",
+      "detailsMatter": "事项内容",
+      "detailsOnDone": "完成后",
       "viewReminder": "查看提醒",
       "viewCheck": "查看验收会话",
       "openTask": "打开任务",
@@ -12180,8 +12291,8 @@
         "review_slow": "等评审 {days} 天了"
       },
       "stop": {
-        "task": "停止",
-        "turn": "停止{name}这一轮"
+        "task": "停止执行",
+        "turn": "停止这一轮"
       },
       "ask": {
         "approvePlan": "批准计划",
@@ -12198,7 +12309,10 @@
       "back": {
         "line": "从动态来的 · 还有 {count} 件等你处理",
         "go": "回到动态"
-      }
+      },
+      "ignored": "已忽略",
+      "showActions": "展开按钮",
+      "hideActions": "收起按钮"
     },
     "today": {
       "title": "今日",
@@ -12547,10 +12661,7 @@
       "look": "查看",
       "again": "再做一次",
       "letBe": "不用了",
-      "open": "在 {site} 上查看",
-      "ignored": "已忽略",
-      "showActions": "展开按钮",
-      "hideActions": "收起按钮"
+      "open": "在 {site} 上查看"
     },
     "pr": {
       "event": {
@@ -13212,18 +13323,18 @@
     },
     "matter": {
       "act": {
-        "done": "完成",
+        "done": "标记完成",
         "doneThis": "完成本次",
         "doneEarly": "提前完成",
         "skipThis": "跳过本次",
         "merged": "已合并",
         "ack": "知道了",
-        "snooze": "推迟",
+        "snooze": "稍后提醒",
         "setTime": "设时间",
         "in15m": "15 分钟后",
         "in1h": "1 小时后",
         "tomorrow": "明天上午",
-        "handOver": "交给{name}",
+        "handOver": "交给助手处理",
         "answer": "去回答",
         "drop": "不用了",
         "stop": "不再提醒",

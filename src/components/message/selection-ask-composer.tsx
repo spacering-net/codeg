@@ -144,6 +144,8 @@ interface SelectionAskComposerProps {
   live?: SelectionAskLiveSelectors | null
   /** cwd for the `@` file search, disk skills and the agent probe. */
   defaultPath?: string
+  /** The empty composer's hint; "ask about this selection" by default. */
+  placeholder?: string
   /** Hand the draft over. `false` when the host couldn't take it now: the
    *  composer (which cleared itself as it sent) gets the draft back. */
   onSubmit: (draft: PromptDraft, pick: SelectionAskPick) => boolean
@@ -174,6 +176,7 @@ export function SelectionAskComposer({
   defaultAgentType,
   live,
   defaultPath,
+  placeholder,
   onSubmit,
   onClose,
 }: SelectionAskComposerProps) {
@@ -280,17 +283,30 @@ export function SelectionAskComposer({
   )
 
   return (
-    <div className="relative flex flex-col gap-1.5">
-      <div className="flex min-w-0 px-0.5 pt-0.5">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex min-w-0 items-center gap-2 px-0.5 pt-0.5">
         <AgentSelector
           defaultAgentType={agentType}
           onSelect={switchAgent}
           onFallback={switchAgent}
         />
+        {/* Closing sits at the end of the agent row, a circle as tall as the
+            selector's frame: its two hairlines, its padding and a pill's
+            (`py-2` around a 16px line) — so it stays level with it at every
+            zoom. Drawn like that frame. */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("selectionAskClose")}
+          title={t("selectionAskClose")}
+          className="inline-flex size-[calc(var(--spacing)*9+2px)] shrink-0 items-center justify-center rounded-full border border-border/50 bg-muted/50 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <X className="size-4" />
+        </button>
       </div>
       <MessageInput
         onSend={handleSend}
-        placeholder={t("selectionAskPlaceholder")}
+        placeholder={placeholder ?? t("selectionAskPlaceholder")}
         defaultPath={defaultPath}
         agentType={agentType}
         promptCapabilities={promptCapabilities}
@@ -310,15 +326,6 @@ export function SelectionAskComposer({
         injectContent={inject}
         onInjectConsumed={handleInjectConsumed}
       />
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label={t("selectionAskClose")}
-        title={t("selectionAskClose")}
-        className="absolute -top-2 -right-2 z-10 inline-flex size-5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-sm transition-colors hover:text-foreground"
-      >
-        <X className="size-3" />
-      </button>
     </div>
   )
 }

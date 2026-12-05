@@ -714,6 +714,49 @@ describe("an assistant's card: a list", () => {
     expect(shown()).toEqual([1, 2, 3])
   })
 
+  it("shows a list under a Collapsible whole once it is opened: no fold under the fold", () => {
+    const five = [1, 2, 3, 4, 5].map((i) => ({
+      key: `t${i}`,
+      text: `Task ${i} waits`,
+      label: `Open task ${i}`,
+    }))
+    const src = [
+      line({ op: "add", path: "/root", value: "main" }),
+      el("main", {
+        type: "Card",
+        props: { title: "Brief" },
+        children: ["rest"],
+      }),
+      el("rest", {
+        type: "Collapsible",
+        props: { title: "The other five", defaultOpen: false },
+        children: ["list"],
+      }),
+      el("list", {
+        type: "Stack",
+        props: { gap: "md" },
+        repeat: { statePath: "/needs", key: "key" },
+        children: ["line", "go"],
+      }),
+      el("line", {
+        type: "Text",
+        props: { text: { $item: "text" } },
+        children: [],
+      }),
+      el("go", {
+        type: "Button",
+        props: { label: { $item: "label" } },
+        on: reply(),
+        children: [],
+      }),
+      line({ op: "add", path: "/state/needs", value: five }),
+    ].join("\n")
+    const { container } = draw(src)
+    fireEvent.click(screen.getByRole("button", { name: "The other five" }))
+    expect(container.querySelectorAll("[data-pa-card-item]")).toHaveLength(5)
+    expect(container.querySelector("[data-pa-card-list-toggle]")).toBeNull()
+  })
+
   it("keeps a pick to its own item: the other choice of that item greyed, the other items' open", () => {
     const choice = (label: string) => ({
       type: "Button",

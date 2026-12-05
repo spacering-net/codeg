@@ -19,13 +19,11 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   ArrowUpRight,
-  ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
   CircleHelp,
   CircleX,
-  EyeOff,
   GitCommitHorizontal,
   GitMerge,
   MessageSquareText,
@@ -35,18 +33,9 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useBotId } from "@/contexts/personal-agent-context"
-import {
-  personalAgentNoticeAct,
-  personalAgentNoticeIgnore,
-  type NoticeAction,
-} from "@/lib/api"
+import { personalAgentNoticeAct, type NoticeAction } from "@/lib/api"
 import { openUrl } from "@/lib/platform"
 import type {
   ForgeAction,
@@ -56,18 +45,18 @@ import type {
   ForgeRefusalCode,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import {
-  refreshActivity,
-  useCardIgnore,
-} from "@/stores/personal-agent-activity-store"
 
 import { CollapsedText } from "./event-card"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
 import {
   CardMessage,
-  SHEET_PART,
   SHEET_TITLE,
   SheetActions,
   SheetNote,
@@ -155,19 +144,16 @@ function shortSha(sha: string): string {
 export function ForgeCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.forge")
   const tn = useTranslations("PersonalAgent.notice")
-  const tf = useTranslations("PersonalAgent.feed")
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const row = item.row
   const data = (row.data ?? {}) as Partial<ForgeCardData> &
     Record<string, unknown>
   const noticeId = Number(row.ref_id)
-  const [busy, setBusy] = useState<NoticeAction | "ignore" | null>(null)
+  const [busy, setBusy] = useState<NoticeAction | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
-  // Ignored as it stands: nothing to ignore again (nor from a codeg that
-  // cannot).
-  const ignoreState = useCardIgnore(botId, row.id)
-  const ignorable = ignoreState === "open"
+  // Ignored as it stands: its buttons folded away.
+  const ignored = useCardIgnored(row.id)
 
   const action = oneOf(ACTIONS, data.action) ?? "comment"
   const state = oneOf(STATES, data.state) ?? "open"
@@ -204,20 +190,6 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
     setFailed(null)
     try {
       await personalAgentNoticeAct(noticeId, a, botId)
-    } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(null)
-    }
-  }
-  const ignore = async () => {
-    if (!Number.isFinite(noticeId) || busy) return
-    setBusy("ignore")
-    setFailed(null)
-    try {
-      // As it shows it: waiting for approval.
-      await personalAgentNoticeIgnore(noticeId, { phase: "approve" })
-      refreshActivity()
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e))
     } finally {
@@ -270,9 +242,9 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const detail =
     state === "refused" && code && error && error !== problem ? error : null
   const shownError = failed ?? (state === "open" ? error : null)
-  // Ignored while it waits: its buttons folded away, under a line that
-  // says so and unfolds them.
-  const folded = state === "open" && ignoreState === "ignored"
+  // Ignored while it waits — to approve, or in doubt: its buttons folded
+  // away, under a line that says so and unfolds them.
+  const folded = (state === "open" || state === "unknown") && ignored
 
   const buttons = (
     <>
@@ -310,25 +282,6 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           </Button>
           {why === "suggest" ? (
             <MuteKindButton noticeId={noticeId} disabled={disabled} />
-          ) : !readOnly && ignorable ? (
-            // Not now, and not a no: at the end, apart from the call
-            // on it.
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              className="ms-auto -me-1 text-muted-foreground hover:text-foreground"
-              disabled={disabled}
-              onClick={() => void ignore()}
-              title={tf("ignoreHint")}
-              aria-label={tf("ignore")}
-              data-pa-forge-act="ignore"
-            >
-              {busy === "ignore" ? (
-                <SyncedSpinner small className="size-3.5" />
-              ) : (
-                <EyeOff aria-hidden />
-              )}
-            </Button>
           ) : null}
         </>
       ) : null}
@@ -374,6 +327,13 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           {t("open", { site })}
           <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
         </Button>
+      ) : null}
+      {/* Not now, and not a no: at the end, apart from the call on it. */}
+      {state === "open" || state === "unknown" ? (
+        <CardIgnoreButton
+          rowId={row.id}
+          shownPhase={state === "open" ? "approve" : "unknown"}
+        />
       ) : null}
     </>
   )
@@ -502,7 +462,7 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
         ) : null}
         {state === "open" || state === "unknown" || link ? (
           folded ? (
-            <FoldedActions>{buttons}</FoldedActions>
+            <IgnoredFold>{buttons}</IgnoredFold>
           ) : (
             <SheetActions>{buttons}</SheetActions>
           )
@@ -519,40 +479,5 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
         ) : null}
       </CardMessage>
     </MessageRow>
-  )
-}
-
-/** An ignored approval's buttons, folded under a line that says so and
- *  unfolds them. Its own state, so every time the card is ignored anew —
- *  answered, back open, ignored again — they start folded. */
-function FoldedActions({ children }: { children: React.ReactNode }) {
-  const t = useTranslations("PersonalAgent.forge")
-  const [open, setOpen] = useState(false)
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className={cn(SHEET_PART, "flex flex-col gap-2.5")}
-      data-pa-forge-folded
-    >
-      <CollapsibleTrigger
-        className="group/fold flex w-fit items-center gap-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
-        title={open ? t("hideActions") : t("showActions")}
-        data-pa-forge-fold
-      >
-        <EyeOff aria-hidden className="size-3.5" />
-        {t("ignored")}
-        <ChevronRight
-          aria-hidden
-          className="size-3.5 transition-transform group-data-[state=open]/fold:rotate-90 rtl:-scale-x-100"
-        />
-      </CollapsibleTrigger>
-      <CollapsibleContent
-        data-pa-sheet-actions
-        className="flex flex-wrap items-center gap-2"
-      >
-        {children}
-      </CollapsibleContent>
-    </Collapsible>
   )
 }

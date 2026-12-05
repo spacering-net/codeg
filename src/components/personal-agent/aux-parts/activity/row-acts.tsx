@@ -9,6 +9,21 @@
 
 import { useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
+import {
+  BellRing,
+  Check,
+  CircleDot,
+  ExternalLink,
+  GitMerge,
+  GitPullRequestArrow,
+  KeyRound,
+  MessageSquare,
+  PencilLine,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  type LucideIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { mustDeliverToPr } from "@/components/tasks/task-acceptance"
@@ -24,7 +39,7 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { openInSystemBrowser } from "@/lib/link-open"
-import type { ActivityRow, DispatchInfo } from "@/lib/types"
+import type { ActivityRow, DispatchInfo, WorkTask } from "@/lib/types"
 import { refreshActivity } from "@/stores/personal-agent-activity-store"
 import {
   leaveRow,
@@ -35,8 +50,31 @@ import {
 
 import { canOpenWork, useOpenWork, workTargetOf } from "../../shared"
 import { refreshIfChanged, useRowBotName } from "./matter-actions"
-import { answersInline, RowAskActions } from "./row-ask"
+import { answersInline, useRowAsk, type RowAskParts } from "./row-ask"
 import type { RowScope } from "./work-cards"
+
+/** Each of a row's own buttons, by its key: its icon. */
+const ACT_ICONS: Record<string, LucideIcon> = {
+  retry: RotateCcw,
+  hand: Send,
+  rehand: Send,
+  session: MessageSquare,
+  merge: GitMerge,
+  "merge-pr": GitMerge,
+  "approve-merge": GitMerge,
+  deliver: GitPullRequestArrow,
+  "open-pr": ExternalLink,
+  revise: PencilLine,
+  accept: Check,
+  recheck: RefreshCw,
+  nudge: BellRing,
+  reconnect: KeyRound,
+}
+
+function ActIcon({ act }: { act: string }) {
+  const Icon = ACT_ICONS[act] ?? CircleDot
+  return <Icon aria-hidden />
+}
 
 /** The task reasons a reviewed task lands from (B2). */
 const LANDS: ReadonlySet<string> = new Set([
@@ -45,22 +83,65 @@ const LANDS: ReadonlySet<string> = new Set([
   "needs_delivery",
 ])
 
-/** The row's own buttons; `null` when it has none (it draws no row of
- *  them). `dispatch`: the work the row is of, as read. */
+/** The board's reviewed task a row lands with buttons of its own —
+ *  [Merge into main], [Create PR] — on the run the row read; `null` for a
+ *  row that does not. */
+export function landingTask(
+  row: ActivityRow,
+  scope: RowScope
+): WorkTask | null {
+  if (scope.readOnly || scope.mode !== "v2" || !scope.taskHandlers) return null
+  const today = row.today
+  const rowTask = row.task ?? null
+  if (today?.kind !== "task" || today.task_id == null || !rowTask) return null
+  const task = scope.tasks.find((x) => x.id === today.task_id) ?? null
+  return task &&
+    task.run_seq === rowTask.run_seq &&
+    task.status === "review" &&
+    LANDS.has(today.reason ?? "review")
+    ? task
+    : null
+}
+
+/** The row's own: what it asks and the buttons answering it (`ask`), its
+ *  buttons that move it on (`acts`) — each `null` when it has none — and
+ *  its ways in (`views`: its session, its pull request's page), for its
+ *  "More". `dispatch`: the work the row is of, as read. */
 export function useRowActs(
   row: ActivityRow,
   scope: RowScope,
   dispatch: DispatchInfo | null,
   /** The group it is drawn in: what it leaves once acted on (7.4). */
   group: string
-): ReactNode | null {
+): {
+  ask: RowAskParts | null
+  acts: ReactNode | null
+  views: ReactNode[]
+} {
   const t = useTranslations("PersonalAgent.work")
+  const tf = useTranslations("PersonalAgent.feed")
   const tr = useTranslations("PersonalAgent.reminder")
   const ta = useTranslations("PersonalAgent.acceptance")
   const nameOf = useRowBotName()
   const openWork = useOpenWork()
   const [busy, setBusy] = useState(false)
-  if (scope.readOnly || scope.mode !== "v2") return null
+  // What it asks, answered here (7.5).
+  const asked =
+    !scope.readOnly &&
+    scope.mode === "v2" &&
+    row.ask &&
+    scope.can("ask_inline") &&
+    answersInline(row.ask)
+      ? row.ask
+      : null
+  const ask = useRowAsk(asked, {
+    bot: row.bot_id,
+    rowKey: row.key,
+    group,
+    list: scope.list,
+  })
+  if (scope.readOnly || scope.mode !== "v2")
+    return { ask: null, acts: null, views: [] }
   const today = row.today
   const item = row.item
   const bot = row.bot_id
@@ -104,36 +185,12 @@ export function useRowActs(
       }}
       data-pa-row-act={key}
     >
+      <ActIcon act={key} />
       {label}
     </Button>
   )
   const out: ReactNode[] = []
-
-  // What it asks, answered here (7.5).
-  if (row.ask && scope.can("ask_inline") && answersInline(row.ask)) {
-    // Keyed by the request: a note half-written for one never goes with
-    // the next one the same session asks.
-    const a = row.ask
-    const request =
-      a.kind === "permission"
-        ? a.request_id
-        : a.kind === "question"
-          ? a.question_id
-          : a.kind === "plan"
-            ? a.approval_id
-            : String(a.notice_id)
-    const on = a.kind === "choice" ? "" : (a.connection_id ?? "")
-    out.push(
-      <RowAskActions
-        key={`ask:${a.kind}:${on}:${request}`}
-        ask={a}
-        bot={bot}
-        rowKey={row.key}
-        group={group}
-        list={scope.list}
-      />
-    )
-  }
+  const views: ReactNode[] = []
 
   // Failed work: tried again, handed to its assistant, its session opened
   // — not while its assistant is to pick it up first. An assistant's board
@@ -195,9 +252,12 @@ export function useRowActs(
       }
     }
     const target = workTargetOf(d ?? undefined)
-    if (d && canOpenWork(target)) {
-      out.push(
-        button("session", t("viewSession"), () => {
+    // Its session — unless what the row opens is that session already
+    // (its "More" leads with it).
+    const opensWork = today ? scope.opener(today)?.what === "work" : true
+    if (d && canOpenWork(target) && !opensWork) {
+      views.push(
+        button("session", tf("openWhat.work"), () => {
           // Its sheet opens over the drawer: closed, the activity is
           // there again.
           openWork(target)
@@ -233,21 +293,9 @@ export function useRowActs(
 
   // A reviewed task of the board's, landed — merged, or delivered as a
   // pull request — on the run the row read (its dialog holds to it).
-  const boardTask =
-    today?.kind === "task" && today.task_id != null
-      ? (scope.tasks.find((x) => x.id === today.task_id) ?? null)
-      : null
-  const task =
-    boardTask && rowTask && boardTask.run_seq === rowTask.run_seq
-      ? boardTask
-      : null
+  const task = landingTask(row, scope)
   const handlers = task && scope.taskHandlers ? scope.taskHandlers(task) : null
-  if (
-    task &&
-    handlers &&
-    task.status === "review" &&
-    LANDS.has(today?.reason ?? "review")
-  ) {
+  if (task && handlers) {
     if (mustDeliverToPr(task)) {
       out.push(button("deliver", t("pushBack"), handlers.onDeliverPr, true))
     } else {
@@ -360,8 +408,8 @@ export function useRowActs(
     }
     const url = pr.url
     if (url) {
-      out.push(
-        button("open-pr", t(mr ? "openMr" : "openPr"), () => {
+      views.push(
+        button("open-pr", tf(mr ? "views.mr" : "views.pr"), () => {
           openInSystemBrowser(url).catch((e) => toast.error(toErrorMessage(e)))
         })
       )
@@ -443,5 +491,5 @@ export function useRowActs(
     )
   }
 
-  return out.length > 0 ? <>{out}</> : null
+  return { ask, acts: out.length > 0 ? <>{out}</> : null, views }
 }

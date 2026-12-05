@@ -13,6 +13,7 @@ import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { DispatchInfo, TimelineRow } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { mockClampLayout } from "@/test-layout"
 
 const api = vi.hoisted(() => ({
   // What a card's local Markdown images are read with.
@@ -1653,6 +1654,42 @@ describe("the bubbles", () => {
     expect(read.container.textContent).not.toContain("Read")
   })
 
+  it("cuts a long message at the conversation page's height, with the way to show all of it", () => {
+    const short = draw(
+      <OwnerBubble
+        item={ownerItem(row(14, "owner", { body: "hi", status: "answered" }))}
+      />
+    )
+    expect(short.container.querySelector("[data-pa-show-text]")).toBeNull()
+    expect(
+      short.container.querySelector("[data-pa-owner-text]")
+    ).not.toHaveClass("collapsed-content-fade")
+    cleanup()
+    const restore = mockClampLayout(600, 240)
+    try {
+      const { container } = draw(
+        <OwnerBubble
+          item={ownerItem(
+            row(15, "owner", { body: "a long ask", status: "answered" })
+          )}
+        />
+      )
+      const text = container.querySelector("[data-pa-owner-text]")!
+      expect(text).toHaveClass("max-h-60", "collapsed-content-fade")
+      const toggle = screen.getByRole("button", { name: /Show more/ })
+      expect(toggle).toHaveAttribute("aria-expanded", "false")
+      expect(toggle).toHaveAttribute("aria-controls", text.id)
+      fireEvent.click(toggle)
+      expect(text).not.toHaveClass("max-h-60")
+      expect(screen.getByRole("button", { name: /Show less/ })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      )
+    } finally {
+      restore()
+    }
+  })
+
   it("says a message never finished on a line under it, with the way to send it again", () => {
     api.personalAgentResend.mockResolvedValue(undefined)
     const { container } = draw(
@@ -1890,6 +1927,37 @@ describe("acceptance on the work handed out (7.5)", () => {
     expect(
       container.querySelector("[data-pa-handoff-pending]")!.textContent
     ).toBe("Requirement updated · on its way")
+  })
+
+  it("shows a folder the owner mentioned in their words as its badge, not its link", () => {
+    pa.dispatchById = new Map([
+      [
+        5,
+        dispatchInfo({
+          state: "running",
+          handoff: {
+            version: 1,
+            owner_excerpt:
+              "再次在 [my-app](file:///Users/x/work/my-app) 下快速开发一个测试页面",
+            notes: null,
+            sources: ["#1"],
+          },
+        }),
+      ],
+    ])
+    const { container } = draw(
+      <DispatchAttachments
+        rows={[
+          row(20, "dispatch", { body: "Add a test page", dispatch_id: 5 }),
+        ]}
+      />
+    )
+    const words = container.querySelector("[data-pa-owner-words]")!
+    const badge = words.querySelector("[data-reference-badge]")!
+    expect(badge).toHaveAttribute("data-ref-type", "file")
+    expect(badge.textContent).toContain("my-app")
+    expect(words.textContent).not.toContain("file://")
+    expect(words.textContent).toContain("下快速开发一个测试页面")
   })
 
   it("reads the handoff off the card before the page has the dispatch, and not on a follow-up", () => {

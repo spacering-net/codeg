@@ -2127,6 +2127,59 @@
       "loadFailed": "Einstellungen konnten nicht geladen werden"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Titel und Beschreibung des Pull Requests erzeugen",
+    "generateMr": "Titel und Beschreibung des Merge Requests erzeugen",
+    "stop": "Erzeugung stoppen ({seconds} s)",
+    "unavailable": "Gerade nicht verfügbar",
+    "settings": "Einstellungen für Titel und Beschreibung",
+    "replaceConfirm": "Deinen Text durch einen erzeugten Titel und eine erzeugte Beschreibung ersetzen?",
+    "replace": "Ersetzen",
+    "generatedBy": "Geschrieben von {agent}",
+    "notes": {
+      "commentsUnavailable": "die Kommentare der Issues konnten nicht gelesen werden",
+      "diffTrimmed": "der Diff wurde gekürzt",
+      "contextTrimmed": "einige Kommentare oder Runden wurden weggelassen"
+    },
+    "toasts": {
+      "failed": "Titel und Beschreibung konnten nicht erzeugt werden",
+      "openSettings": "Einstellungen"
+    },
+    "errors": {
+      "noChanges": "Es gibt keine Änderungen zu beschreiben.",
+      "noAgent": "Kein Agent, der sie schreibt. Wähle einen in den Einstellungen.",
+      "emptyAnswer": "Die Antwort des Agenten enthielt keinen Titel.",
+      "cancelled": "Die Erzeugung wurde gestoppt.",
+      "notInReview": "Die Aufgabe ist nicht mehr in Prüfung.",
+      "ranAgain": "Die Aufgabe lief erneut, seit dieser Dialog geöffnet wurde. Schließe ihn und öffne ihn wieder.",
+      "worktreeGone": "Der Worktree der Aufgabe existiert nicht mehr, daher gibt es keine Änderungen zu lesen."
+    },
+    "dialog": {
+      "title": "Text für Pull Requests erzeugen",
+      "description": "Die Schaltfläche zum Erzeugen im Lieferdialog einer Aufgabe lässt einen Agenten Titel und Beschreibung des Pull Requests schreiben – aus der Aufgabe, den Ursprungs-Issues, dem Verlauf ihrer Runden und ihren Änderungen. Er läuft in einer eigenen Sitzung, die nie in deiner Sitzungsliste erscheint; du prüfst das Ergebnis, bevor etwas veröffentlicht wird.",
+      "scope": "Bereich",
+      "scopeGlobal": "Alle Ordner (globale Standardwerte)",
+      "scopeGlobalHint": "Ordner ohne eigene Einstellungen verwenden diese globalen Standardwerte.",
+      "source": "Konfiguration",
+      "sourceGlobal": "Globale Standardwerte",
+      "sourceCustom": "Benutzerdefiniert",
+      "sourceGlobalFollow": "Folgt den globalen Einstellungen – Änderungen dort gelten hier automatisch.",
+      "sourceCustomHint": "Speichert eigene Einstellungen für diesen Ordner; er folgt den globalen nicht mehr.",
+      "pinAgent": "Bestimmten Agenten verwenden",
+      "pinAgentHint": "Dieser Agent schreibt alle Titel und Beschreibungen mit den Optionen unten.",
+      "followSessionHint": "Aus: Der Agent, mit dem die Aufgabe lief, schreibt sie mit denselben Optionen, sonst der Standardagent des Ordners.",
+      "includeIssueComments": "Kommentare der Issues lesen",
+      "includeIssueCommentsHint": "Bei einer aus Issues erstellten Aufgabe werden auch deren neueste Kommentare mit dem Konto der Aufgabe von der Forge gelesen.",
+      "autoGenerate": "Beim Öffnen des Dialogs erzeugen",
+      "autoGenerateHint": "Schreibt Titel und Beschreibung, sobald ein Lieferdialog, der einen Pull Request öffnet, mit leerer Beschreibung erscheint.",
+      "instructions": "Anweisungen",
+      "instructionsHint": "Werden jeder Anfrage hinzugefügt und gehen den eingebauten Regeln vor (etwa der Vorlage des Repositorys zu folgen).",
+      "instructionsPlaceholder": "z. B. Auf Deutsch schreiben. Ticketnummer in den Titel. Migrationsschritte auflisten.",
+      "save": "Speichern",
+      "cancel": "Abbrechen",
+      "loadFailed": "Die Einstellungen konnten nicht geladen werden"
+    }
+  },
   "MergePage": {
     "title": "Konflikte lösen",
     "invalidFolderId": "Ungültige Ordner-ID",
@@ -2459,7 +2512,7 @@
       "noActiveSessionHint": "Öffne eine Sitzung oder starte eine neue, um hier ihre Details, ihren Plan und ihre Nachrichten zu sehen.",
       "draftTitle": "Neue Sitzung",
       "draftWaiting": "Wartet auf die erste Nachricht",
-      "draftHint": "Sobald du die erste Nachricht sendest, erscheinen hier die Sitzungs-ID, der Plan des Agenten und eine Navigation deiner Nachrichten.",
+      "draftHint": "Sobald du die erste Nachricht sendest, erscheinen hier die Sitzungs-ID, der Plan des Agenten und eine Navigation deiner Nachrichten – und du kannst Fragen zur Sitzung stellen.",
       "title": "Sitzungsdetails",
       "subtitle": "Sitzungsmetadaten und Token-Nutzung",
       "fieldTitle": "Titel",
@@ -2505,8 +2558,10 @@
       "converted": "In eine normale Unterhaltung umgewandelt",
       "convertFailed": "Unterhaltung konnte nicht umgewandelt werden",
       "drawerTitle": "Fragen-Unterhaltung",
-      "drawerDescription": "Eine Nebenunterhaltung, gestartet aus einer Auswahl in dieser Unterhaltung",
-      "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen."
+      "drawerDescription": "Eine Nebenunterhaltung mit einer Frage zu dieser Unterhaltung",
+      "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen.",
+      "askThis": "Frage zu dieser Sitzung…",
+      "askThisPlaceholder": "Frage zu dieser Sitzung…"
     },
     "checkConversations": {
       "title": "Prüfungsunterhaltungen",
@@ -6693,10 +6748,27 @@
     "deliverPrClosesFixed": "Bei der ersten Übergabe dieser Aufgabe festgelegt – um sie zu ändern, bearbeite die Beschreibung des Pull Requests auf der Forge.",
     "deliverPrClosesFixedMr": "Bei der ersten Übergabe dieser Aufgabe festgelegt – um sie zu ändern, bearbeite die Beschreibung des Merge Requests auf der Forge.",
     "deliverPrRemoteLoading": "Remote des Projekts wird gelesen…",
-    "deliverPrRemoteFailed": "Das Remote des Projekts konnte nicht gelesen werden. Versuche es gleich noch einmal.",
-    "deliverPrRemoteUnsupported": "Der origin dieses Projekts liegt nicht auf GitHub, GitLab oder Gitea, daher kann kein Pull Request geöffnet werden.",
+    "deliverPrRemoteMissingDescription": "Dieses Projekt hat noch kein origin-Remote, daher kann kein Pull Request geöffnet werden.",
+    "deliverPrRemoteUnsupportedDescription": "Der origin dieses Projekts liegt auf {host}, das codeg nicht als GitHub, GitLab oder Gitea erkennt, daher kann kein Pull Request geöffnet werden.",
+    "deliverPrRemoteFailedDescription": "Das Remote des Projekts konnte nicht gelesen werden, daher kann noch kein Pull Request geöffnet werden.",
+    "deliverPrRemoteStepAddOrigin": "Füge im Projektordner einen origin hinzu:",
+    "deliverPrRemoteSetUrlHint": "Gibt es schon einen origin, der woandershin zeigt? Dann",
+    "deliverPrRemoteStepAddAccount": "Ist {host} ein selbst gehostetes GitHub, GitLab oder Gitea, füge in den Einstellungen unter Versionskontrolle ein Konto dafür hinzu.",
+    "deliverPrRemoteStepCheckGit": "Stelle sicher, dass der Projektordner noch da ist und git funktioniert.",
+    "deliverPrRemoteStepRecheck": "Komm hierher zurück – es wird von selbst erneut geprüft – oder klicke auf „Erneut prüfen“.",
+    "deliverPrRemoteOpenSettings": "Einstellungen zur Versionskontrolle öffnen",
+    "deliverPrRemoteUrlPlaceholder": "repository-url",
+    "deliverPrRemoteChecking": "Wird geprüft…",
+    "deliverPrRemoteCopy": "„{command}“ kopieren",
+    "deliverPrClose": "Schließen",
+    "deliverPrRemoteRecheck": "Erneut prüfen",
     "deliverPrTitleLabel": "Titel des Pull Requests",
     "deliverPrTitleLabelMr": "Titel des Merge Requests",
+    "deliverPrBodyLabel": "Beschreibung des Pull Requests",
+    "deliverPrBodyLabelMr": "Beschreibung des Merge Requests",
+    "deliverPrBodyPlaceholder": "Was sich geändert hat, warum und wie es geprüft wurde. Leer lassen, um nur die Verweise zu verwenden, die codeg hinzufügt.",
+    "deliverPrBodyPreview": "Vollständige Beschreibung anzeigen",
+    "deliverPrBodyPreviewMr": "Vollständige Beschreibung anzeigen",
     "deliverPrDraft": "Als Entwurf öffnen",
     "deliverPrMarkDone": "Aufgabe nach der Übergabe als erledigt markieren",
     "deliverPrKeepOpenHint": "Die Aufgabe bleibt zur Prüfung. Nach einer weiteren Runde pusht eine erneute Übergabe in denselben Pull Request.",
@@ -10304,7 +10376,7 @@
       "taskNotStarted": "Diese Aufgabe hat noch nicht begonnen. Sobald sie startet, erscheint ihre Konversation hier.",
       "taskGone": "Diese Aufgabe wurde nicht gefunden – vielleicht wurde sie gelöscht.",
       "retry": "Erneut versuchen",
-      "handTo": "An {name} übergeben",
+      "handTo": "An den Assistenten übergeben",
       "viewSession": "Sitzung ansehen",
       "merge": "Mergen",
       "mergeTo": "In {base} mergen",
@@ -10314,8 +10386,8 @@
       "mergeMr": "MR mergen",
       "openPr": "PR öffnen",
       "openMr": "MR öffnen",
-      "nudge": "Nochmal fragen",
-      "rehand": "{name} nochmal ranlassen",
+      "nudge": "Nachhaken",
+      "rehand": "Den Assistenten nochmal ranlassen",
       "toast": {
         "retried": "Neu gestartet",
         "handed": "An {name} übergeben",
@@ -11327,7 +11399,9 @@
       "resent": "Erneut gesendet",
       "merged": "In die laufende Antwort aufgenommen",
       "received": "Erhalten",
-      "mentioned": "Du hast „{keyword}“ erwähnt — Erinnerung: {text}"
+      "mentioned": "Du hast „{keyword}“ erwähnt — Erinnerung: {text}",
+      "showMore": "Mehr anzeigen",
+      "showLess": "Weniger anzeigen"
     },
     "quote": {
       "you": "Du",
@@ -12143,8 +12217,45 @@
       "queued": "zum Mergen eingereiht",
       "routineRunning": "Läuft",
       "routineLast": "Letzter Lauf: {outcome}",
-      "fold": "Details ausblenden",
-      "unfold": "Details anzeigen",
+      "routineKind": "Routine",
+      "routineOn": "Aktiv",
+      "routineRecent": "{count, plural, one {Letzte Ausführung} other {Letzte # Ausführungen}}",
+      "routineWhat": "Was sie tut",
+      "more": "Weitere Aktionen",
+      "act": {
+        "stopWork": "Arbeit stoppen",
+        "undoDone": "Erledigt rückgängig",
+        "undoChange": "Änderung rückgängig",
+        "runNow": "Jetzt ausführen",
+        "pauseRoutine": "Routine pausieren",
+        "resumeRoutine": "Routine fortsetzen",
+        "deleteRoutine": "Routine löschen"
+      },
+      "openWhat": {
+        "task": "Board-Aufgabe",
+        "session": "Zugehörige Sitzung",
+        "work": "Arbeitssitzung",
+        "message": "Ursprüngliche Nachricht",
+        "assistant": "Gespräch mit dem Assistenten",
+        "routine": "Routine bearbeiten"
+      },
+      "kindTask": "To-do",
+      "views": {
+        "check": "Abnahmeprüfung",
+        "reminder": "Erinnerungskarte",
+        "pr": "Pull-Request-Seite",
+        "mr": "Merge-Request-Seite"
+      },
+      "detailsWhat": {
+        "work": "Details der Arbeit",
+        "matter": "Details der Sache",
+        "runs": "Ausführungsverlauf",
+        "other": "Details"
+      },
+      "detailsRan": "Ausgeführt von",
+      "detailsError": "Fehler",
+      "detailsMatter": "Die Sache",
+      "detailsOnDone": "Wenn erledigt",
       "viewReminder": "Erinnerung ansehen",
       "viewCheck": "Abnahme-Sitzung ansehen",
       "openTask": "Aufgabe öffnen",
@@ -12180,8 +12291,8 @@
         "review_slow": "Wartet seit {days} T auf Review"
       },
       "stop": {
-        "task": "Stoppen",
-        "turn": "Runde von {name} stoppen"
+        "task": "Arbeit stoppen",
+        "turn": "Diese Runde stoppen"
       },
       "ask": {
         "approvePlan": "Plan genehmigen",
@@ -12198,7 +12309,10 @@
       "back": {
         "line": "Aus der Aktivität · {count, plural, one {# weiterer wartet auf dich} other {# weitere warten auf dich}}",
         "go": "Zurück zur Aktivität"
-      }
+      },
+      "ignored": "Ignoriert",
+      "showActions": "Schaltflächen einblenden",
+      "hideActions": "Schaltflächen ausblenden"
     },
     "today": {
       "title": "Heute",
@@ -12547,10 +12661,7 @@
       "look": "Ansehen",
       "again": "Nochmal ausführen",
       "letBe": "So lassen",
-      "open": "Auf {site} ansehen",
-      "ignored": "Ignoriert",
-      "showActions": "Schaltflächen einblenden",
-      "hideActions": "Schaltflächen ausblenden"
+      "open": "Auf {site} ansehen"
     },
     "pr": {
       "event": {
@@ -13212,18 +13323,18 @@
     },
     "matter": {
       "act": {
-        "done": "Erledigt",
+        "done": "Als erledigt markieren",
         "doneThis": "Diesmal erledigt",
         "doneEarly": "Vorzeitig erledigt",
         "skipThis": "Diesmal überspringen",
         "merged": "Gemergt",
         "ack": "Verstanden",
-        "snooze": "Verschieben",
+        "snooze": "Später erinnern",
         "setTime": "Zeit festlegen",
         "in15m": "In 15 Min.",
         "in1h": "In 1 Stunde",
         "tomorrow": "Morgen früh",
-        "handOver": "An {name} übergeben",
+        "handOver": "An den Assistenten übergeben",
         "answer": "Antworten",
         "drop": "Nicht mehr nötig",
         "stop": "Nicht mehr erinnern",

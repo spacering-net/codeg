@@ -2127,6 +2127,59 @@
       "loadFailed": "Couldn't load the settings"
     }
   },
+  "PrTextGeneration": {
+    "generate": "Generate the pull request title and description",
+    "generateMr": "Generate the merge request title and description",
+    "stop": "Stop generating ({seconds}s)",
+    "unavailable": "Not available right now",
+    "settings": "Title and description generation settings",
+    "replaceConfirm": "Replace what you wrote with a generated title and description?",
+    "replace": "Replace",
+    "generatedBy": "Written by {agent}",
+    "notes": {
+      "commentsUnavailable": "the issues' comments could not be read",
+      "diffTrimmed": "the diff was shortened to fit",
+      "contextTrimmed": "some comments or rounds were left out to fit"
+    },
+    "toasts": {
+      "failed": "Couldn't generate the title and description",
+      "openSettings": "Settings"
+    },
+    "errors": {
+      "noChanges": "There are no changes to describe.",
+      "noAgent": "No agent to write it. Pick one in the generation settings.",
+      "emptyAnswer": "The agent's answer had no title in it.",
+      "cancelled": "Generation was stopped.",
+      "notInReview": "The task is no longer in review.",
+      "ranAgain": "The task ran again since this dialog opened. Close it and open it again.",
+      "worktreeGone": "The task's worktree is gone, so there is nothing to read the changes from."
+    },
+    "dialog": {
+      "title": "Pull request text generation",
+      "description": "The generate button in a task's delivery dialog has an agent write the pull request's title and description from the task, the issues it came from, how its rounds went and its changes. It runs in a separate session that never appears in your session list; you review the result before anything is published.",
+      "scope": "Scope",
+      "scopeGlobal": "All folders (global defaults)",
+      "scopeGlobalHint": "Folders without their own settings use these global defaults.",
+      "source": "Configuration",
+      "sourceGlobal": "Global defaults",
+      "sourceCustom": "Custom",
+      "sourceGlobalFollow": "Follows the global settings — changes there apply here automatically.",
+      "sourceCustomHint": "Saves this folder's own settings; it stops following the global defaults.",
+      "pinAgent": "Use a specific agent",
+      "pinAgentHint": "This agent writes every title and description, with the options below.",
+      "followSessionHint": "Off: the agent the task ran with writes it, with the same options, else the folder's default agent.",
+      "includeIssueComments": "Read the issues' comments",
+      "includeIssueCommentsHint": "For a task made from issues, also reads their latest comments from the forge, with the task's account.",
+      "autoGenerate": "Generate when the dialog opens",
+      "autoGenerateHint": "Writes the title and description as soon as a delivery dialog that opens a pull request appears with an empty description.",
+      "instructions": "Instructions",
+      "instructionsHint": "Added to every request, and followed over the built-in rules (such as following the repository's template).",
+      "instructionsPlaceholder": "e.g. Write in Chinese. Put the ticket number in the title. List migration steps.",
+      "save": "Save",
+      "cancel": "Cancel",
+      "loadFailed": "Couldn't load the settings"
+    }
+  },
   "MergePage": {
     "title": "Resolve Conflicts",
     "invalidFolderId": "Invalid folder ID",
@@ -2459,7 +2512,7 @@
       "noActiveSessionHint": "Open a session, or start a new one, to see its details, plan and messages here.",
       "draftTitle": "New session",
       "draftWaiting": "Waiting for the first message",
-      "draftHint": "Once you send the first message, the session's ID, the agent's plan and message navigation show up here.",
+      "draftHint": "Once you send the first message, the session's ID, the agent's plan and message navigation show up here, and you can ask about the session.",
       "title": "Session Details",
       "subtitle": "Session metadata and token usage",
       "fieldTitle": "Title",
@@ -2505,8 +2558,10 @@
       "converted": "Converted to a normal conversation",
       "convertFailed": "Couldn't convert the conversation",
       "drawerTitle": "Ask conversation",
-      "drawerDescription": "A side conversation opened from a selection in this conversation",
-      "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it."
+      "drawerDescription": "A side conversation asking about this conversation",
+      "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it.",
+      "askThis": "Ask about this session…",
+      "askThisPlaceholder": "Ask about this session…"
     },
     "checkConversations": {
       "title": "Check conversations",
@@ -6693,10 +6748,27 @@
     "deliverPrClosesFixed": "Fixed at this task's first delivery — to change it, edit the pull request's description on the forge.",
     "deliverPrClosesFixedMr": "Fixed at this task's first delivery — to change it, edit the merge request's description on the forge.",
     "deliverPrRemoteLoading": "Reading the project's remote…",
-    "deliverPrRemoteFailed": "Could not read the project's remote. Try again in a moment.",
-    "deliverPrRemoteUnsupported": "This project's origin is not on GitHub, GitLab or Gitea, so there is nowhere to open a pull request.",
+    "deliverPrRemoteMissingDescription": "This project has no origin remote yet, so a pull request cannot be opened.",
+    "deliverPrRemoteUnsupportedDescription": "This project's origin is on {host}, which codeg does not recognise as GitHub, GitLab or Gitea, so a pull request cannot be opened.",
+    "deliverPrRemoteFailedDescription": "Could not read this project's remote, so a pull request cannot be opened yet.",
+    "deliverPrRemoteStepAddOrigin": "Add an origin in the project's folder:",
+    "deliverPrRemoteSetUrlHint": "Already have an origin pointing elsewhere? Use",
+    "deliverPrRemoteStepAddAccount": "If {host} is a self-hosted GitHub, GitLab or Gitea, add an account for it in Version Control settings.",
+    "deliverPrRemoteStepCheckGit": "Make sure the project folder is still there and git works.",
+    "deliverPrRemoteStepRecheck": "Come back here — it checks again on its own — or click “Check again”.",
+    "deliverPrRemoteOpenSettings": "Open Version Control settings",
+    "deliverPrRemoteUrlPlaceholder": "repository-url",
+    "deliverPrRemoteChecking": "Checking…",
+    "deliverPrRemoteCopy": "Copy “{command}”",
+    "deliverPrClose": "Close",
+    "deliverPrRemoteRecheck": "Check again",
     "deliverPrTitleLabel": "Pull request title",
     "deliverPrTitleLabelMr": "Merge request title",
+    "deliverPrBodyLabel": "Pull request description",
+    "deliverPrBodyLabelMr": "Merge request description",
+    "deliverPrBodyPlaceholder": "What changed, why, and how it was verified. Leave empty to use only the references codeg adds.",
+    "deliverPrBodyPreview": "Preview the full description",
+    "deliverPrBodyPreviewMr": "Preview the full description",
     "deliverPrDraft": "Open as a draft",
     "deliverPrMarkDone": "Mark the task as done after delivering",
     "deliverPrKeepOpenHint": "The task stays in review. After another round, delivering again pushes to the same pull request.",
@@ -10304,7 +10376,7 @@
       "taskNotStarted": "This task hasn't started yet. Its session shows here once it does.",
       "taskGone": "Couldn't find this task — it may have been deleted.",
       "retry": "Retry",
-      "handTo": "Hand to {name}",
+      "handTo": "Hand to the assistant",
       "viewSession": "View session",
       "merge": "Merge",
       "mergeTo": "Merge into {base}",
@@ -10314,8 +10386,8 @@
       "mergeMr": "Merge MR",
       "openPr": "Open PR",
       "openMr": "Open MR",
-      "nudge": "Ask again",
-      "rehand": "Have {name} do it again",
+      "nudge": "Chase it up",
+      "rehand": "Have the assistant do it again",
       "toast": {
         "retried": "Started again",
         "handed": "Handed to {name}",
@@ -11327,7 +11399,9 @@
       "resent": "Sent again",
       "merged": "Folded into the reply in progress",
       "received": "Received",
-      "mentioned": "You mentioned “{keyword}” — reminder: {text}"
+      "mentioned": "You mentioned “{keyword}” — reminder: {text}",
+      "showMore": "Show more",
+      "showLess": "Show less"
     },
     "quote": {
       "you": "You",
@@ -12143,8 +12217,45 @@
       "queued": "queued to merge",
       "routineRunning": "Running",
       "routineLast": "Last run: {outcome}",
-      "fold": "Hide details",
-      "unfold": "Show details",
+      "routineKind": "Routine",
+      "routineOn": "On",
+      "routineRecent": "Last {count, plural, one {run} other {# runs}}",
+      "routineWhat": "What it does",
+      "more": "More actions",
+      "act": {
+        "stopWork": "Stop the work",
+        "undoDone": "Undo done",
+        "undoChange": "Undo the change",
+        "runNow": "Run now",
+        "pauseRoutine": "Pause the routine",
+        "resumeRoutine": "Resume the routine",
+        "deleteRoutine": "Delete the routine"
+      },
+      "openWhat": {
+        "task": "Board task",
+        "session": "Its session",
+        "work": "Work session",
+        "message": "Original message",
+        "assistant": "Assistant conversation",
+        "routine": "Edit the routine"
+      },
+      "kindTask": "To-do",
+      "views": {
+        "check": "Acceptance check",
+        "reminder": "Reminder card",
+        "pr": "Pull request page",
+        "mr": "Merge request page"
+      },
+      "detailsWhat": {
+        "work": "Work details",
+        "matter": "Matter details",
+        "runs": "Run history",
+        "other": "Details"
+      },
+      "detailsRan": "Run by",
+      "detailsError": "Error",
+      "detailsMatter": "The matter",
+      "detailsOnDone": "Once it's done",
       "viewReminder": "View the reminder",
       "viewCheck": "View the acceptance session",
       "openTask": "Open the task",
@@ -12180,8 +12291,8 @@
         "review_slow": "Waiting {days} d for review"
       },
       "stop": {
-        "task": "Stop",
-        "turn": "Stop {name}'s turn"
+        "task": "Stop the work",
+        "turn": "Stop this turn"
       },
       "ask": {
         "approvePlan": "Approve plan",
@@ -12198,7 +12309,10 @@
       "back": {
         "line": "From the activity · {count, plural, one {# more waits on you} other {# more wait on you}}",
         "go": "Back to the activity"
-      }
+      },
+      "ignored": "Ignored",
+      "showActions": "Show its buttons",
+      "hideActions": "Hide its buttons"
     },
     "today": {
       "title": "Today",
@@ -12547,10 +12661,7 @@
       "look": "Look",
       "again": "Do it again",
       "letBe": "Let it be",
-      "open": "View on {site}",
-      "ignored": "Ignored",
-      "showActions": "Show its buttons",
-      "hideActions": "Hide its buttons"
+      "open": "View on {site}"
     },
     "pr": {
       "event": {
@@ -13212,18 +13323,18 @@
     },
     "matter": {
       "act": {
-        "done": "Done",
+        "done": "Mark done",
         "doneThis": "Done this time",
         "doneEarly": "Done early",
         "skipThis": "Skip this time",
         "merged": "Merged",
         "ack": "Got it",
-        "snooze": "Put off",
+        "snooze": "Remind me later",
         "setTime": "Set a time",
         "in15m": "In 15 min",
         "in1h": "In 1 hour",
         "tomorrow": "Tomorrow morning",
-        "handOver": "Hand to {name}",
+        "handOver": "Hand to the assistant",
         "answer": "Answer",
         "drop": "Not needed",
         "stop": "Stop reminding",

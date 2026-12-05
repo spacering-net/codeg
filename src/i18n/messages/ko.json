@@ -2127,6 +2127,59 @@
       "loadFailed": "설정을 불러오지 못했습니다"
     }
   },
+  "PrTextGeneration": {
+    "generate": "풀 리퀘스트 제목과 설명 생성",
+    "generateMr": "머지 리퀘스트 제목과 설명 생성",
+    "stop": "생성 중지 ({seconds}초)",
+    "unavailable": "지금은 사용할 수 없음",
+    "settings": "제목 및 설명 생성 설정",
+    "replaceConfirm": "작성한 내용을 생성된 제목과 설명으로 바꿀까요?",
+    "replace": "바꾸기",
+    "generatedBy": "{agent} 작성",
+    "notes": {
+      "commentsUnavailable": "이슈 댓글을 읽지 못했습니다",
+      "diffTrimmed": "diff가 길어 줄였습니다",
+      "contextTrimmed": "일부 댓글이나 라운드를 생략했습니다"
+    },
+    "toasts": {
+      "failed": "제목과 설명을 생성하지 못했습니다",
+      "openSettings": "설정"
+    },
+    "errors": {
+      "noChanges": "설명할 변경 사항이 없습니다.",
+      "noAgent": "작성할 에이전트가 없습니다. 생성 설정에서 선택하세요.",
+      "emptyAnswer": "에이전트 답변에 제목이 없습니다.",
+      "cancelled": "생성이 중지되었습니다.",
+      "notInReview": "작업이 더 이상 검토 중이 아닙니다.",
+      "ranAgain": "이 대화 상자를 연 뒤 작업이 다시 실행되었습니다. 닫았다가 다시 여세요.",
+      "worktreeGone": "작업의 워크트리가 없어 변경 사항을 읽을 수 없습니다."
+    },
+    "dialog": {
+      "title": "풀 리퀘스트 텍스트 생성",
+      "description": "작업 전달 대화 상자의 생성 버튼은 작업, 원본 이슈, 라운드 진행 내용과 변경 사항을 바탕으로 에이전트가 풀 리퀘스트의 제목과 설명을 쓰게 합니다. 세션 목록에 나타나지 않는 별도 세션에서 실행되며, 게시 전에 결과를 검토합니다.",
+      "scope": "범위",
+      "scopeGlobal": "모든 폴더 (전역 기본값)",
+      "scopeGlobalHint": "자체 설정이 없는 폴더는 이 전역 기본값을 사용합니다.",
+      "source": "구성",
+      "sourceGlobal": "전역 기본값",
+      "sourceCustom": "사용자 지정",
+      "sourceGlobalFollow": "전역 설정을 따릅니다. 그곳의 변경이 자동으로 적용됩니다.",
+      "sourceCustomHint": "이 폴더 자체 설정을 저장하며 전역 기본값을 더 이상 따르지 않습니다.",
+      "pinAgent": "특정 에이전트 사용",
+      "pinAgentHint": "이 에이전트가 아래 옵션으로 모든 제목과 설명을 씁니다.",
+      "followSessionHint": "끄면: 작업을 실행한 에이전트가 같은 옵션으로 쓰고, 없으면 폴더의 기본 에이전트가 씁니다.",
+      "includeIssueComments": "이슈 댓글 읽기",
+      "includeIssueCommentsHint": "이슈에서 만든 작업은 작업 계정으로 forge에서 최신 댓글도 읽습니다.",
+      "autoGenerate": "대화 상자를 열 때 생성",
+      "autoGenerateHint": "풀 리퀘스트를 여는 전달 대화 상자가 설명이 빈 상태로 열리면 바로 제목과 설명을 씁니다.",
+      "instructions": "지침",
+      "instructionsHint": "모든 요청에 추가되며 기본 규칙(저장소 템플릿 따르기 등)보다 우선합니다.",
+      "instructionsPlaceholder": "예: 한국어로 작성. 제목에 티켓 번호 포함. 마이그레이션 단계 나열.",
+      "save": "저장",
+      "cancel": "취소",
+      "loadFailed": "설정을 불러오지 못했습니다"
+    }
+  },
   "MergePage": {
     "title": "충돌 해결",
     "invalidFolderId": "잘못된 폴더 ID",
@@ -2459,7 +2512,7 @@
       "noActiveSessionHint": "세션을 열거나 새로 시작하면 여기에서 세부 정보, 계획, 메시지를 볼 수 있습니다.",
       "draftTitle": "새 세션",
       "draftWaiting": "첫 메시지를 기다리는 중",
-      "draftHint": "첫 메시지를 보내면 세션 ID, 에이전트의 계획, 메시지 탐색이 여기에 표시됩니다.",
+      "draftHint": "첫 메시지를 보내면 세션 ID, 에이전트의 계획, 메시지 탐색이 여기에 표시되고, 세션에 대해 질문할 수도 있습니다.",
       "title": "세션 세부 정보",
       "subtitle": "세션 메타데이터 및 토큰 사용량",
       "fieldTitle": "제목",
@@ -2505,8 +2558,10 @@
       "converted": "일반 대화로 전환했습니다",
       "convertFailed": "일반 대화로 전환하지 못했습니다",
       "drawerTitle": "질문 대화",
-      "drawerDescription": "이 대화에서 선택한 내용으로 시작한 질문 대화",
-      "pendingFirstMessage": "질문이 에이전트가 준비되면 전송됩니다. 한 번 더 하면 질문이 삭제됩니다."
+      "drawerDescription": "이 대화에 대해 질문하는 대화",
+      "pendingFirstMessage": "질문이 에이전트가 준비되면 전송됩니다. 한 번 더 하면 질문이 삭제됩니다.",
+      "askThis": "이 세션에 대해 질문…",
+      "askThisPlaceholder": "이 세션에 대해 질문…"
     },
     "checkConversations": {
       "title": "확인 대화",
@@ -6693,10 +6748,27 @@
     "deliverPrClosesFixed": "이 작업의 첫 전달 때 확정되었습니다. 바꾸려면 포지에서 풀 리퀘스트 설명을 편집하세요.",
     "deliverPrClosesFixedMr": "이 작업의 첫 전달 때 확정되었습니다. 바꾸려면 포지에서 병합 요청 설명을 편집하세요.",
     "deliverPrRemoteLoading": "프로젝트의 원격 저장소를 읽는 중…",
-    "deliverPrRemoteFailed": "프로젝트의 원격 저장소를 읽지 못했습니다. 잠시 후 다시 시도하세요.",
-    "deliverPrRemoteUnsupported": "이 프로젝트의 origin이 GitHub, GitLab, Gitea 중 어디에도 없어 풀 리퀘스트를 만들 수 없습니다.",
+    "deliverPrRemoteMissingDescription": "이 프로젝트에는 아직 origin 원격 저장소가 없어 풀 리퀘스트를 만들 수 없습니다.",
+    "deliverPrRemoteUnsupportedDescription": "이 프로젝트의 origin은 {host}에 있는데, codeg가 이를 GitHub, GitLab, Gitea로 인식하지 못해 풀 리퀘스트를 만들 수 없습니다.",
+    "deliverPrRemoteFailedDescription": "프로젝트의 원격 저장소를 읽지 못해 아직 풀 리퀘스트를 만들 수 없습니다.",
+    "deliverPrRemoteStepAddOrigin": "프로젝트 폴더에서 origin을 추가하세요:",
+    "deliverPrRemoteSetUrlHint": "origin이 이미 있고 다른 곳을 가리킨다면",
+    "deliverPrRemoteStepAddAccount": "{host}이(가) 자체 호스팅 GitHub, GitLab, Gitea라면 '버전 관리' 설정에서 계정을 추가하세요.",
+    "deliverPrRemoteStepCheckGit": "프로젝트 폴더가 그대로 있고 git이 동작하는지 확인하세요.",
+    "deliverPrRemoteStepRecheck": "여기로 돌아오면 자동으로 다시 확인합니다. '다시 확인'을 눌러도 됩니다.",
+    "deliverPrRemoteOpenSettings": "버전 관리 설정 열기",
+    "deliverPrRemoteUrlPlaceholder": "저장소-URL",
+    "deliverPrRemoteChecking": "확인 중…",
+    "deliverPrRemoteCopy": "“{command}” 복사",
+    "deliverPrClose": "닫기",
+    "deliverPrRemoteRecheck": "다시 확인",
     "deliverPrTitleLabel": "풀 리퀘스트 제목",
     "deliverPrTitleLabelMr": "병합 요청 제목",
+    "deliverPrBodyLabel": "풀 리퀘스트 설명",
+    "deliverPrBodyLabelMr": "머지 리퀘스트 설명",
+    "deliverPrBodyPlaceholder": "무엇을, 왜 바꿨고 어떻게 검증했는지. 비워 두면 codeg가 추가하는 참조만 남습니다.",
+    "deliverPrBodyPreview": "전체 설명 미리 보기",
+    "deliverPrBodyPreviewMr": "전체 설명 미리 보기",
     "deliverPrDraft": "초안으로 만들기",
     "deliverPrMarkDone": "전달 후 작업을 완료로 표시",
     "deliverPrKeepOpenHint": "작업은 검토 대기 상태로 남습니다. 이어서 요청한 뒤 다시 전달하면 같은 풀 리퀘스트에 푸시됩니다.",
@@ -10304,7 +10376,7 @@
       "taskNotStarted": "이 작업은 아직 시작되지 않았습니다. 시작되면 여기에 대화가 표시됩니다.",
       "taskGone": "이 작업을 찾을 수 없습니다. 삭제되었을 수 있습니다.",
       "retry": "다시 시도",
-      "handTo": "{name}에게 맡기기",
+      "handTo": "어시스턴트에게 맡기기",
       "viewSession": "세션 보기",
       "merge": "병합",
       "mergeTo": "{base}에 병합",
@@ -10314,8 +10386,8 @@
       "mergeMr": "MR 병합",
       "openPr": "PR 열기",
       "openMr": "MR 열기",
-      "nudge": "다시 물어보기",
-      "rehand": "{name}에게 다시 맡기기",
+      "nudge": "진행 재촉하기",
+      "rehand": "어시스턴트에게 다시 맡기기",
       "toast": {
         "retried": "다시 시작했어요",
         "handed": "{name}에게 맡겼어요",
@@ -11327,7 +11399,9 @@
       "resent": "다시 보냄",
       "merged": "진행 중인 답장에 합쳐졌습니다",
       "received": "받음",
-      "mentioned": "“{keyword}”을(를) 언급했어요 — 알림: {text}"
+      "mentioned": "“{keyword}”을(를) 언급했어요 — 알림: {text}",
+      "showMore": "더보기",
+      "showLess": "접기"
     },
     "quote": {
       "you": "나",
@@ -12143,8 +12217,45 @@
       "queued": "병합 대기 중",
       "routineRunning": "실행 중",
       "routineLast": "지난 실행: {outcome}",
-      "fold": "세부 정보 숨기기",
-      "unfold": "세부 정보 보기",
+      "routineKind": "루틴",
+      "routineOn": "켜짐",
+      "routineRecent": "최근 {count}회",
+      "routineWhat": "하는 일",
+      "more": "추가 작업",
+      "act": {
+        "stopWork": "작업 중지",
+        "undoDone": "완료 취소",
+        "undoChange": "변경 취소",
+        "runNow": "지금 실행",
+        "pauseRoutine": "루틴 일시 중지",
+        "resumeRoutine": "루틴 재개",
+        "deleteRoutine": "루틴 삭제"
+      },
+      "openWhat": {
+        "task": "보드 작업",
+        "session": "해당 세션",
+        "work": "작업 세션",
+        "message": "원래 메시지",
+        "assistant": "어시스턴트 대화",
+        "routine": "루틴 편집"
+      },
+      "kindTask": "할 일",
+      "views": {
+        "check": "검수 과정",
+        "reminder": "알림 카드",
+        "pr": "PR 페이지",
+        "mr": "MR 페이지"
+      },
+      "detailsWhat": {
+        "work": "작업 세부 정보",
+        "matter": "항목 세부 정보",
+        "runs": "실행 기록",
+        "other": "세부 정보"
+      },
+      "detailsRan": "실행",
+      "detailsError": "오류",
+      "detailsMatter": "항목 내용",
+      "detailsOnDone": "완료되면",
       "viewReminder": "알림 보기",
       "viewCheck": "검수 세션 보기",
       "openTask": "작업 열기",
@@ -12180,8 +12291,8 @@
         "review_slow": "리뷰 대기 {days}일"
       },
       "stop": {
-        "task": "중지",
-        "turn": "{name}의 이번 턴 중지"
+        "task": "작업 중지",
+        "turn": "이번 턴 중지"
       },
       "ask": {
         "approvePlan": "계획 승인",
@@ -12198,7 +12309,10 @@
       "back": {
         "line": "활동에서 왔습니다 · 처리를 기다리는 항목 {count}개",
         "go": "활동으로 돌아가기"
-      }
+      },
+      "ignored": "무시함",
+      "showActions": "버튼 펼치기",
+      "hideActions": "버튼 접기"
     },
     "today": {
       "title": "오늘",
@@ -12547,10 +12661,7 @@
       "look": "확인",
       "again": "다시 하기",
       "letBe": "그대로 두기",
-      "open": "{site}에서 보기",
-      "ignored": "무시함",
-      "showActions": "버튼 펼치기",
-      "hideActions": "버튼 접기"
+      "open": "{site}에서 보기"
     },
     "pr": {
       "event": {
@@ -13212,18 +13323,18 @@
     },
     "matter": {
       "act": {
-        "done": "완료",
+        "done": "완료로 표시",
         "doneThis": "이번만 완료",
         "doneEarly": "미리 완료",
         "skipThis": "이번은 건너뛰기",
         "merged": "병합됨",
         "ack": "확인",
-        "snooze": "미루기",
+        "snooze": "나중에 알림",
         "setTime": "시간 정하기",
         "in15m": "15분 후",
         "in1h": "1시간 후",
         "tomorrow": "내일 오전",
-        "handOver": "{name}에게 맡기기",
+        "handOver": "어시스턴트에게 맡기기",
         "answer": "답하기",
         "drop": "필요 없음",
         "stop": "그만 알리기",

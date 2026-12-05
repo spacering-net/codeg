@@ -3,7 +3,12 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
-import { ListChecks, MessagesSquare, PanelRightDashed } from "lucide-react"
+import {
+  ListChecks,
+  MessageCircleQuestionMark,
+  MessagesSquare,
+  PanelRightDashed,
+} from "lucide-react"
 import { useTabStore } from "@/contexts/tab-context"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -19,7 +24,10 @@ import { MessageNavScrollContext } from "@/components/message/message-nav-scroll
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { TabItem } from "@/stores/tab-store"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
-import { SessionDetailsInsights } from "./session-details-insights"
+import {
+  SessionDetailsInsights,
+  type SessionDetailsAskTarget,
+} from "./session-details-insights"
 import { SESSION_DETAILS_COLUMN } from "./session-details-layout"
 
 /**
@@ -71,6 +79,30 @@ export function SessionDetailsTab() {
     })
   )
   const conversations = useAppWorkspaceStore((s) => s.conversations)
+  // Where a question asked from the panel runs: the conversation's folder, as
+  // a selection's ask does (the tab's own cwd first, as its connection uses).
+  const askFolderPath = useAppWorkspaceStore((s) =>
+    activeConversationTab
+      ? (s.allFolders.find((f) => f.id === activeConversationTab.folderId)
+          ?.path ?? null)
+      : null
+  )
+  const askWorkingDir = activeConversationTab?.workingDir ?? askFolderPath
+  const askAgentType = activeConversationTab?.agentType ?? null
+  const askFolderId = activeConversationTab?.folderId ?? null
+  const askTitle = activeConversationTab?.title ?? null
+  const askTarget = useMemo<SessionDetailsAskTarget | null>(
+    () =>
+      askAgentType != null && askFolderId != null && askWorkingDir
+        ? {
+            agentType: askAgentType,
+            folderId: askFolderId,
+            workingDir: askWorkingDir,
+            title: askTitle,
+          }
+        : null,
+    [askAgentType, askFolderId, askTitle, askWorkingDir]
+  )
   // The tab scrolls as one, and the message navigator renders only the rows
   // in view of that scroll: it needs the real scroll container, which
   // OverlayScrollbars hands over once it has initialized.
@@ -102,6 +134,7 @@ export function SessionDetailsTab() {
               <SessionDetailsInsights
                 conversationId={activeRuntimeId}
                 dbConversationId={activeConversationTab?.conversationId ?? null}
+                askTarget={askTarget}
                 active={active}
               />
             </div>
@@ -143,7 +176,8 @@ export function SessionDetailsTab() {
  * The tab for a conversation that has no messages yet: its card as far as it
  * goes (`DraftSessionDetailsCard` — the agent, the branch and the folder),
  * then the sections the transcript will fill, dimmed, and a line saying when
- * they will come. `pending`: the conversation exists but its summary isn't in
+ * they will come. The ask conversations' among them: there is no conversation
+ * to ask about until the first message makes one. `pending`: the conversation exists but its summary isn't in
  * yet — the card alone, under the tab's title, nothing promised.
  */
 function DraftSessionDetails({
@@ -156,6 +190,7 @@ function DraftSessionDetails({
   const t = useTranslations("Folder.sessionDetails")
   const tPlan = useTranslations("Folder.chat.agentPlanOverlay")
   const tNav = useTranslations("Folder.chat.messageNav")
+  const tAsk = useTranslations("Folder.askConversations")
   // A folderless chat (or the personal agent's) runs in a hidden folder of
   // its own: no folder or branch of the user's to show.
   const folder = useAppWorkspaceStore((s) => {
@@ -177,6 +212,10 @@ function DraftSessionDetails({
       {!pending && (
         <>
           <DraftSectionRow icon={<ListChecks />} title={tPlan("title")} />
+          <DraftSectionRow
+            icon={<MessageCircleQuestionMark />}
+            title={tAsk("title")}
+          />
           <DraftSectionRow icon={<MessagesSquare />} title={tNav("title")} />
           <p className="py-3 text-xs leading-5 text-muted-foreground">
             {t("draftHint")}

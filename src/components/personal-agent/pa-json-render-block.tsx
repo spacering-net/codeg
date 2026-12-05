@@ -581,8 +581,13 @@ function useRepeatFold(
   const toggle =
     folding &&
     (open ? repeat.index === total - 1 : repeat.index === LIST_SHOWN - 1) ? (
+      // The list's width, whatever its container lines its children up
+      // by: the hairline over it runs under the rows' whole width.
       <div
-        className={cn("flex", ruled ? "border-t border-border/60 pt-1.5" : "")}
+        className={cn(
+          "flex w-full",
+          ruled ? "border-t border-border/60 pt-1.5" : ""
+        )}
       >
         <PanelMoreRow
           aria-expanded={open}
@@ -651,12 +656,25 @@ const PaItemCard: ComponentRegistry[string] = ({ element, children }) => {
   )
 }
 
+const PlainCollapsible = jsonRenderComponents.Collapsible
+
+/** A section the owner opens: its lists all there once it is open — not
+ *  folded a second time under the fold they opened. */
+function PaCollapsible(ctx: BaseComponentProps<ShadcnProps<"Collapsible">>) {
+  return (
+    <ListFolds.Provider value={null}>
+      <PlainCollapsible {...ctx} />
+    </ListFolds.Provider>
+  )
+}
+
 const registry: ComponentRegistry = {
   ...defineRegistry(jsonRenderCatalog, {
     components: {
       ...jsonRenderComponents,
       Button: PaButton,
       Card: PaCardBox,
+      Collapsible: PaCollapsible,
       Link: PaLink,
       Text: PaText,
     },

@@ -16,6 +16,8 @@ import { EyeOff } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { SyncedSpinner } from "@/components/ui/synced-spinner"
+import { useBotId } from "@/contexts/personal-agent-context"
 import {
   personalAgentActivityDismiss,
   personalAgentNoticeIgnore,
@@ -37,6 +39,7 @@ import {
   usePersonalAgentActivityView,
 } from "@/stores/personal-agent-activity-store"
 
+import { usePageScope } from "../../shared"
 import type { RowScope } from "./work-cards"
 
 /** Let go of `row` as it stands, as its [Ignore] does: the card it is (on a
@@ -96,10 +99,13 @@ export function DismissButton({
   row,
   scope,
   group,
+  labeled = false,
 }: {
   row: ActivityRow
   scope: RowScope
   group: string
+  /** Its word after its icon: a line of the row's "More". */
+  labeled?: boolean
 }) {
   const t = useTranslations("PersonalAgent.feed")
   const [busy, setBusy] = useState(false)
@@ -107,12 +113,12 @@ export function DismissButton({
   if (scope.readOnly || scope.mode !== "v2" || !mark) return null
   return (
     <Button
-      size="icon-xs"
+      size={labeled ? "xs" : "icon-xs"}
       variant="ghost"
       className="text-muted-foreground hover:text-foreground"
       disabled={busy}
       title={t("ignoreHint")}
-      aria-label={t("ignore")}
+      aria-label={labeled ? undefined : t("ignore")}
       data-pa-row-dismiss={row.key}
       onClick={(e) => {
         // The second click of one meant for a row that just left.
@@ -130,6 +136,7 @@ export function DismissButton({
     >
       {/* The size of every icon at a row's end: their edges line up. */}
       <EyeOff aria-hidden className="size-4" />
+      {labeled ? t("ignore") : null}
     </Button>
   )
 }
@@ -215,6 +222,111 @@ export function WorkIgnoreButton({
     >
       <EyeOff aria-hidden />
       {t("ignore")}
+    </Button>
+  )
+}
+
+/** What a row's ask was asked under: a permission's request, a
+ *  question's, a plan approval's. */
+function askRef(row: ActivityRow): string | null {
+  const ask = row.ask
+  if (!ask) return null
+  if (ask.kind === "permission") return ask.request_id
+  if (ask.kind === "question") return ask.question_id
+  if (ask.kind === "plan") return ask.approval_id
+  return null
+}
+
+/** The row of the activity a card in the conversation is — its timeline
+ *  row `rowId` (a matter's reminder from another day by its card), or, for
+ *  a prompt (its row maybe not loaded, or a copy of it shown where the work
+ *  came from), what it was asked under (`askedUnder`) — while it waits on
+ *  the owner, in "Needs you" or among the suggestions, in `bot`'s last read
+ *  activity; and what that codeg can do. Without holding a read of its own
+ *  (the page's list holds one). */
+export function useCardWaitRow(
+  bot: number | null,
+  rowId: number | null,
+  askedUnder: string | null = null
+): { row: ActivityRow; can: (capability: string) => boolean } | null {
+  const view = usePersonalAgentActivityView(bot)
+  return useMemo(() => {
+    // An older codeg's list (no groups) lets go of no card from here.
+    if (!view?.groups || (rowId == null && askedUnder == null)) return null
+    const read = readGroups(view)
+    if (read.mode !== "v2") return null
+    const row = [...(read.rows.needs ?? []), ...read.suggestions].find(
+      (r) =>
+        r.dismiss != null &&
+        ((rowId != null &&
+          (r.today?.row_id === rowId || r.card_row_id === rowId)) ||
+          (askedUnder != null && askRef(r) === askedUnder))
+    )
+    return row ? { row, can: read.can } : null
+  }, [view, rowId, askedUnder])
+}
+
+/** [Ignore] on a card in the conversation: its row in the activity let go
+ *  of as it stands — the same as that row's own [Ignore], so either is
+ *  both. Nothing while the card waits on nobody (answered, ignored
+ *  already) or on a page that only reads. */
+export function CardIgnoreButton({
+  rowId,
+  askedUnder = null,
+  shownPhase = null,
+  className,
+}: {
+  /** The card's timeline row (a copy's: the row it is a copy of). */
+  rowId: number | null
+  /** A prompt's: what it was asked under (`useCardWaitRow`). */
+  askedUnder?: string | null
+  /** Where the card shows it stands, when its row says too (a forge
+   *  action's `approve` / `unknown`): none while the two differ — the card
+   *  not yet drawn as it is now, its [Ignore] would let go of what the
+   *  owner has not seen. */
+  shownPhase?: string | null
+  className?: string
+}) {
+  const t = useTranslations("PersonalAgent.feed")
+  const bot = useBotId()
+  const { readOnly } = usePageScope()
+  const waiting = useCardWaitRow(bot, rowId, askedUnder)
+  const [busy, setBusy] = useState(false)
+  if (readOnly || !waiting) return null
+  const rowPhase = waiting.row.notice?.phase
+  if (shownPhase != null && rowPhase != null && rowPhase !== shownPhase)
+    return null
+  return (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      className={cn(
+        "ms-auto -me-1 text-muted-foreground hover:text-foreground",
+        className
+      )}
+      disabled={busy}
+      title={t("ignoreHint")}
+      aria-label={t("ignore")}
+      data-pa-card-ignore
+      onClick={() => {
+        setBusy(true)
+        // Out of the activity at once, as from there; its suggestions
+        // leave from "needs you", where they show.
+        const left = leaveRow(waiting.row.key, "needs", listOf(bot))
+        ignoreRow(waiting.row, waiting.can)
+          .then(() => refreshActivity())
+          .catch((err) => {
+            returnRow(left)
+            toast.error(toErrorMessage(err))
+          })
+          .finally(() => setBusy(false))
+      }}
+    >
+      {busy ? (
+        <SyncedSpinner small className="size-3.5" />
+      ) : (
+        <EyeOff aria-hidden />
+      )}
     </Button>
   )
 }

@@ -48,6 +48,12 @@ import { useWhen } from "./routine-bits"
 import { OutcomeLine, type OutcomeTone } from "./outcome-line"
 import { useSessionLinkOpener } from "./session-link"
 import {
+  CardActions,
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
+import {
   CardMessage,
   num,
   SHEET_TITLE,
@@ -450,14 +456,14 @@ export function RuleCard({ item }: { item: NoticeItem }) {
           </SheetPart>
         ) : null}
         {open && !readOnly ? (
-          <SheetActions>
+          <CardActions rowId={row.id} waiting={open}>
             <RuleSteps r={r} />
             <MuteKindButton
               noticeId={r.noticeId}
               disabled={r.busy != null}
               onFailed={r.setFailed}
             />
-          </SheetActions>
+          </CardActions>
         ) : null}
         {str(data, "muted") || error ? (
           <SheetNote>
@@ -618,6 +624,8 @@ function RuleGroupEntry({
   const { readOnly } = usePageScope()
   const when = useWhen()
   const r = useRuleRow(row)
+  // Ignored as it stands, from its row or another's: its steps folded.
+  const ignored = useCardIgnored(row.id)
   if (!r.rule) return null
   const mutedHere = r.state === "dismissed" && str(r.data, "muted") != null
   return (
@@ -649,9 +657,16 @@ function RuleGroupEntry({
         </OutcomeLine>
       ) : null}
       {r.open && !readOnly ? (
-        <div className="mt-1 flex flex-wrap items-center gap-2">
-          <RuleSteps r={r} />
-        </div>
+        ignored ? (
+          <IgnoredFold band={false} className="mt-1">
+            <RuleSteps r={r} />
+          </IgnoredFold>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <RuleSteps r={r} />
+            <CardIgnoreButton rowId={row.id} />
+          </div>
+        )
       ) : null}
       {r.error ? (
         <p role="alert" className="text-xs break-words text-destructive">

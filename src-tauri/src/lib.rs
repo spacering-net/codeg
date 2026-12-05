@@ -74,6 +74,7 @@ pub mod skills;
 /// and the desktop's account (desktop only).
 pub mod srn;
 pub mod supervise;
+pub mod text_generation;
 mod terminal;
 pub mod turn_timings;
 pub mod update;
@@ -119,6 +120,7 @@ mod tauri_app {
         chat_authoring as chat_authoring_commands, chat_channel as chat_channel_commands,
         clipboard as clipboard_commands,
         commit_message as commit_message_commands,
+        pr_text as pr_text_commands,
         config_sync,
         conversation_tags,
         conversations,
@@ -2096,6 +2098,11 @@ mod tauri_app {
                 commit_message_commands::get_commit_message_settings,
                 commit_message_commands::set_commit_message_settings,
                 commit_message_commands::delete_commit_message_settings,
+                pr_text_commands::work_task_generate_pr_text,
+                pr_text_commands::work_task_generate_pr_text_cancel,
+                pr_text_commands::get_pr_text_settings,
+                pr_text_commands::set_pr_text_settings,
+                pr_text_commands::delete_pr_text_settings,
                 folders::git_rollback_file,
                 folders::git_add_files,
                 folders::git_list_all_branches,

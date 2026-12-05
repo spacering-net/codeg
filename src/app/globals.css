@@ -4284,6 +4284,17 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 35%, transparent);
 }
 
+/* Personal agent: an activity row's "More" (`RowMenu`) in parts — a hairline
+   over each that holds anything when one before it does (one that holds
+   nothing is not drawn at all). */
+[data-pa-menu-part]:not(:empty) ~ [data-pa-menu-part]:not(:empty)::before {
+  content: "";
+  display: block;
+  height: 1px;
+  margin: 0.25rem 0.25rem;
+  background: var(--border);
+}
+
 /* Personal agent: what sits inside a bubble (a work row, a work pill, a
    quote, code) is the bubble's own colour a step deeper — a translucent wash
    over it, never a colour of its own (a white card on the grey read as a

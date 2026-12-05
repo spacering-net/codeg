@@ -33,11 +33,11 @@ import { useMatterError, useWorded } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { OutcomeLine, type OutcomeTone } from "./outcome-line"
+import { CardActions } from "./ignored-actions"
 import {
   CardMessage,
   num,
   SHEET_TITLE,
-  SheetActions,
   SheetNote,
   SheetPart,
   str,
@@ -201,7 +201,7 @@ export function ReminderCard({ item }: { item: NoticeItem }) {
           ) : null}
         </SheetPart>
         {open ? (
-          <SheetActions>
+          <CardActions rowId={row.id} waiting={open}>
             <Button
               size="sm"
               disabled={disabled}
@@ -236,7 +236,7 @@ export function ReminderCard({ item }: { item: NoticeItem }) {
               {spin("hand_over")}
               {t("handOver", { name: agentName })}
             </Button>
-          </SheetActions>
+          </CardActions>
         ) : null}
         {shownError ? (
           <SheetNote>

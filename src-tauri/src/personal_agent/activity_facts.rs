@@ -605,7 +605,9 @@ async fn card_ask(db: &AppDatabase, row: &super::today::TodayRow) -> Option<RowA
         .as_deref()
         .and_then(|d| serde_json::from_str(d).ok())
         .unwrap_or(serde_json::Value::Null);
-    if let Some(card) = &row.card {
+    // A forwarded ask's card is the ask itself (what its [Ignore] answers):
+    // answered as one, below.
+    if let Some(card) = row.card.as_ref().filter(|_| row.kind != "forwarded") {
         return choice_ask(card.kind.as_str(), card.notice_id, &data);
     }
     if row.kind == "forwarded" {

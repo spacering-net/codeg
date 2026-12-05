@@ -3616,6 +3616,10 @@ export interface PersonalAgentActivity {
   /** Open cards on the timeline the owner ignored as they stand: waiting
    *  on nobody. Left out by an older codeg. */
   ignored_cards?: number[]
+  /** What the assistant's own prompts among `ignored_cards` were asked
+   *  under (a permission's request id, a question's, a plan approval's).
+   *  Left out by an older codeg. */
+  ignored_prompts?: string[]
   /** The work (dispatch ids) the owner ignored that still stands as it did
    *  then: its card says it was. Left out by an older codeg. */
   ignored_work?: number[]
@@ -7850,6 +7854,34 @@ export interface GeneratedCommitMessage {
   agent_type: AgentType
   /** The settings the run used want the message committed right away. */
   auto_commit: boolean
+}
+
+/** How a task's pull request title and description are written
+ *  (`work_task::pr_text` on the backend): globally, or for one project
+ *  folder, whose own settings replace the global ones whole. */
+export interface PrTextSettings {
+  /** The agent that writes them, with every option it offers picked. `null`
+   *  follows the agent the task ran with. */
+  agent: AssistantAgentConfig | null
+  /** Standing instructions, e.g. "write in Chinese". */
+  instructions: string
+  /** Read the latest comments of the issues the task came from. */
+  include_issue_comments: boolean
+  /** Write one as a delivery dialog opens with an empty description. */
+  auto_generate: boolean
+}
+
+/** Something the generation's context could not include in full. */
+export type PrTextNote =
+  | "commentsUnavailable"
+  | "diffTrimmed"
+  | "contextTrimmed"
+
+export interface GeneratedPrText {
+  title: string
+  body: string
+  agent_type: AgentType
+  notes: PrTextNote[]
 }
 
 export interface GitRemote {

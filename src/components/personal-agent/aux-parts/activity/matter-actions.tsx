@@ -14,16 +14,22 @@
  *  did after — a toast with [Undo], the panel's acts taken back within ten
  *  minutes. Handed-out work still moving settles itself. */
 
-import { useId, useState, type ReactElement, type ReactNode } from "react"
+import { useId, type ReactElement, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
+  AlarmClock,
+  BellOff,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock,
   MessageCircleQuestionMark,
   Send,
+  SkipForward,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
+import { create } from "zustand"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -83,6 +89,23 @@ const SNOOZES = [
 ] as const
 
 type Until = (typeof SNOOZES)[number]["until"]
+
+/** The matters with a call under way, by `bot:item` (how many): one
+ *  matter's buttons are drawn apart — what moves it on, what ends it — and
+ *  pressing one keeps them all off. */
+const useMatterActing = create<{ acting: Record<string, number> }>(() => ({
+  acting: {},
+}))
+
+function markActing(key: string, on: boolean) {
+  useMatterActing.setState((s) => {
+    const n = (s.acting[key] ?? 0) + (on ? 1 : -1)
+    const acting = { ...s.acting }
+    if (n > 0) acting[key] = n
+    else delete acting[key]
+    return { acting }
+  })
+}
 
 /** How long a toast with [Undo] stays. */
 const UNDO_TOAST_MS = 8_000
@@ -192,6 +215,91 @@ type Act =
   | { op: "drop"; how: "drop" | "stop" }
   | { op: "snooze"; until: Until }
 
+/** Each of a matter's buttons. */
+type MatterLineKey =
+  | "merged"
+  | "ack"
+  | "drop"
+  | "stop"
+  | "answer"
+  | "answerMain"
+  | "skip"
+  | "doneEarly"
+  | "done"
+  | "setTime"
+  | "snooze"
+  | "handOver"
+
+/** A matter's buttons, in order, and whether each lets it go (`end`: in a
+ *  "More", apart from what moves it on) — what `MatterActions` draws. */
+export function matterLines(
+  row: ActivityRow,
+  item: ItemInfo,
+  group: ActivityGroup,
+  dispatch: DispatchInfo | null,
+  mode: "v2" | "legacy",
+  now: number
+): { key: MatterLineKey; end: boolean }[] {
+  if (!hasItemActions(item, dispatch)) return []
+  const act = (key: MatterLineKey) => ({ key, end: false })
+  const drop = (key: "drop" | "stop") => ({ key, end: true })
+  // A matter its assistant or something outside is on takes no time from
+  // here: codeg refuses one (it would keep its own).
+  const timed = item.waits_for !== "agent" && item.waits_for !== "external"
+  const time = (key: "setTime" | "snooze") => (timed ? [act(key)] : [])
+  const repeating = item.repeat != null
+  // Handed-out work no longer moving: closed by the owner — a pull
+  // request as merged, anything else as seen.
+  if (item.kind === "dispatch") {
+    const state = dispatch?.state ?? item.dispatch_state
+    const merged = state === "completed" && item.waits_for === "external"
+    if (mode === "v2") {
+      // Failed: given up on, on purpose — nothing to "acknowledge".
+      if (state === "failed" || state === "interrupted") return [drop("drop")]
+      // A pull request delivered and watched is its watch's: codeg
+      // closes the matter as it is merged. One no longer watched is the
+      // owner's to close, as before.
+      if (row.pr != null) return []
+    }
+    return [act(merged ? "merged" : "ack"), drop("drop")]
+  }
+
+  if (item.kind === "when_mentioned") return [drop("stop")]
+
+  // Someone else's move: only letting it go.
+  if (
+    group === "watching" ||
+    group === "running" ||
+    group === "watch" ||
+    item.kind === "message"
+  )
+    return [drop("drop")]
+
+  if (group === "next") {
+    if (item.kind === "question") return [act("answer"), drop("drop")]
+    if (repeating && item.due_at) return [act("skip"), drop("stop")]
+    if (timeAhead(item, now)) return [act("doneEarly"), drop("drop")]
+    return [...time("setTime"), drop("drop")]
+  }
+
+  // Needs you.
+  if (item.kind === "question")
+    return [act("answerMain"), ...time("snooze"), drop("drop")]
+  return [
+    act("done"),
+    ...time("snooze"),
+    ...(row.card_notice_id != null && row.bot_id != null
+      ? [act("handOver")]
+      : []),
+    drop(repeating ? "stop" : "drop"),
+  ]
+}
+
+/** Which of a matter's buttons to draw: what moves it on (`acts`, on its
+ *  card's row), what lets it go (`ends`, in a "More" — red when that ends
+ *  it), or all of them in a row. */
+export type MatterPart = "acts" | "ends" | "all"
+
 export function MatterActions({
   row,
   item,
@@ -201,6 +309,7 @@ export function MatterActions({
   inDrawer,
   mode = "legacy",
   list,
+  part = "all",
 }: {
   row: ActivityRow
   item: ItemInfo
@@ -214,6 +323,9 @@ export function MatterActions({
   /** Whose list it is drawn in (`listOf`): what it leaves once acted on
    *  (7.4). None: it does not leave. */
   list?: string
+  /** Its buttons that move it on, those that end it, or all; in a "More"
+   *  (`ends`), a time's menu opens beside its line. */
+  part?: MatterPart
 }) {
   const t = useTranslations("PersonalAgent.matter")
   const tr = useTranslations("PersonalAgent.reminder")
@@ -225,12 +337,18 @@ export function MatterActions({
   const showConversation = useShowConversation()
   const name = useRowBotName()(row.bot_id)
   const bot = row.bot_id
-  const [acting, setActing] = useState(false)
+  // Pressed, every button of the matter is off until its call returns —
+  // on its card's row and in its "More" alike.
+  const actingKey = `${bot ?? "primary"}:${item.id}`
+  const acting = useMatterActing((s) => (s.acting[actingKey] ?? 0) > 0)
+  const setActing = (on: boolean) => markActing(actingKey, on)
   // Done, the buttons stay off until the row as read shows it.
   const settleKey = `item:${item.id}`
   const settle = useActSettle(settleKey, item.updated_at)
   const busy = acting || settle.waiting
   const hintId = useId()
+  // Its red part is drawn in a "More": a time's menu opens beside its line.
+  const inMenu = part === "ends"
   if (!hasItemActions(item, dispatch)) return null
 
   const title = matterTitleOf(item)
@@ -411,6 +529,8 @@ export function MatterActions({
       main?: boolean
       icon?: ReactNode
       quiet?: boolean
+      /** It ends the matter: in a "More"'s red part. */
+      danger?: boolean
     } = {}
   ) =>
     hinted(
@@ -425,6 +545,7 @@ export function MatterActions({
         onClick={onClick}
         aria-describedby={hint ? `${hintId}-${key}` : undefined}
         data-pa-item-act={key}
+        data-pa-danger={opts.danger ? "" : undefined}
       >
         {opts.icon}
         {label}
@@ -457,9 +578,16 @@ export function MatterActions({
                   aria-describedby={`${hintId}-${key}`}
                   data-pa-item-act={`${key}-menu`}
                 >
-                  <Clock aria-hidden />
+                  {inMenu ? <AlarmClock aria-hidden /> : <Clock aria-hidden />}
                   {t(`act.${key}`)}
-                  <ChevronDown aria-hidden className="-ms-0.5 opacity-60" />
+                  {inMenu ? (
+                    <ChevronRight
+                      aria-hidden
+                      className="ms-auto opacity-60 rtl:-scale-x-100"
+                    />
+                  ) : (
+                    <ChevronDown aria-hidden className="-ms-0.5 opacity-60" />
+                  )}
                 </Button>
               </DropdownMenuTrigger>
             </TooltipTrigger>
@@ -469,13 +597,18 @@ export function MatterActions({
         <span id={`${hintId}-${key}`} className="sr-only">
           {hint}
         </span>
-        <DropdownMenuContent align="start">
+        <DropdownMenuContent
+          align="start"
+          side={inMenu ? "right" : "bottom"}
+          sideOffset={inMenu ? 8 : 4}
+        >
           {SNOOZES.map((c) => (
             <DropdownMenuItem
               key={c.until}
               onSelect={() => run({ op: "snooze", until: c.until })}
               data-pa-item-act={`snooze-${c.until}`}
             >
+              <Clock aria-hidden />
               {t(`act.${c.label}`)}
             </DropdownMenuItem>
           ))}
@@ -508,6 +641,15 @@ export function MatterActions({
     return t("act.drop")
   }
 
+  // Letting it go ends it — but for an answer or a reply the owner says
+  // is not needed, which settles it as the owner's to answer.
+  const endsIt = (how: "drop" | "stop"): boolean =>
+    how === "stop" ||
+    !(
+      item.kind === "question" ||
+      (item.kind === "message" && messageWords(item)?.toMe === true)
+    )
+
   const dropButton = (how: "drop" | "stop") => {
     const hint =
       how === "stop"
@@ -519,6 +661,8 @@ export function MatterActions({
             : t("hint.drop", { name })
     return button(how, dropWords(how), hint, () => run({ op: "drop", how }), {
       quiet: true,
+      danger: endsIt(how),
+      icon: how === "stop" ? <BellOff aria-hidden /> : <X aria-hidden />,
     })
   }
 
@@ -541,104 +685,59 @@ export function MatterActions({
       icon: <MessageCircleQuestionMark aria-hidden />,
     })
 
-  // Handed-out work no longer moving: closed by the owner — a pull request
-  // as merged, anything else as seen.
-  if (item.kind === "dispatch") {
-    const state = dispatch?.state ?? item.dispatch_state
-    const merged = state === "completed" && item.waits_for === "external"
-    if (mode === "v2") {
-      // Failed: given up on, on purpose — nothing to "acknowledge".
-      if (state === "failed" || state === "interrupted")
-        return dropButton("drop")
-      // A pull request delivered and watched is its watch's: codeg closes
-      // the matter as it is merged. One no longer watched is the owner's to
-      // close, as before.
-      if (row.pr != null) return null
-    }
-    return (
-      <>
-        {button(
-          merged ? "merged" : "ack",
-          t(merged ? "act.merged" : "act.ack"),
-          merged ? t("hint.merged", { name }) : t("hint.ack"),
-          () => run({ op: "done", how: merged ? "merged" : "ack" }),
+  const node = (key: MatterLineKey): ReactNode => {
+    switch (key) {
+      case "merged":
+      case "ack":
+        return button(
+          key,
+          t(key === "merged" ? "act.merged" : "act.ack"),
+          key === "merged" ? t("hint.merged", { name }) : t("hint.ack"),
+          () => run({ op: "done", how: key }),
           { icon: <Check aria-hidden /> }
-        )}
-        {dropButton("drop")}
-      </>
-    )
+        )
+      case "drop":
+      case "stop":
+        return dropButton(key)
+      case "answer":
+      case "answerMain":
+        return answerButton(key === "answerMain")
+      case "skip":
+        return button(
+          "skip",
+          t("act.skipThis"),
+          nextHint("skipNext"),
+          () => run({ op: "skip" }),
+          { icon: <SkipForward aria-hidden /> }
+        )
+      case "doneEarly":
+        return button(
+          "done",
+          t("act.doneEarly"),
+          null,
+          () => run({ op: "done", how: "doneEarly" }),
+          { icon: <Check aria-hidden /> }
+        )
+      case "done":
+        return button(
+          "done",
+          t(repeating ? "act.doneThis" : "act.done"),
+          repeating ? nextHint("doneNext") : null,
+          () => run({ op: "done", how: repeating ? "doneThis" : "done" }),
+          { main: true, icon: <Check aria-hidden /> }
+        )
+      case "setTime":
+      case "snooze":
+        return timeMenu(key)
+      case "handOver":
+        return handOverButton
+    }
   }
-
-  if (item.kind === "when_mentioned") return dropButton("stop")
-
-  // Someone else's move: only letting it go.
-  if (
-    group === "watching" ||
-    group === "running" ||
-    group === "watch" ||
-    item.kind === "message"
-  )
-    return dropButton("drop")
-
-  if (group === "next") {
-    if (item.kind === "question")
-      return (
-        <>
-          {answerButton(false)}
-          {dropButton("drop")}
-        </>
-      )
-    if (repeating && item.due_at)
-      return (
-        <>
-          {button("skip", t("act.skipThis"), nextHint("skipNext"), () =>
-            run({ op: "skip" })
-          )}
-          {dropButton("stop")}
-        </>
-      )
-    if (ahead)
-      return (
-        <>
-          {button(
-            "done",
-            t("act.doneEarly"),
-            null,
-            () => run({ op: "done", how: "doneEarly" }),
-            { icon: <Check aria-hidden /> }
-          )}
-          {dropButton("drop")}
-        </>
-      )
-    return (
-      <>
-        {timeMenu("setTime")}
-        {dropButton("drop")}
-      </>
-    )
-  }
-
-  // Needs you.
-  if (item.kind === "question")
-    return (
-      <>
-        {answerButton(true)}
-        {timeMenu("snooze")}
-        {dropButton("drop")}
-      </>
-    )
-  return (
-    <>
-      {button(
-        "done",
-        t(repeating ? "act.doneThis" : "act.done"),
-        repeating ? nextHint("doneNext") : null,
-        () => run({ op: "done", how: repeating ? "doneThis" : "done" }),
-        { main: true, icon: <Check aria-hidden /> }
-      )}
-      {timeMenu("snooze")}
-      {handOverButton}
-      {dropButton(repeating ? "stop" : "drop")}
-    </>
-  )
+  const lines = matterLines(row, item, group, dispatch, mode, now)
+    .map((l) => ({ node: node(l.key), end: l.end }))
+    .filter((l) => l.node != null)
+  const shown =
+    part === "all" ? lines : lines.filter((l) => l.end === (part === "ends"))
+  if (shown.length === 0) return null
+  return <>{shown.map((l) => l.node)}</>
 }

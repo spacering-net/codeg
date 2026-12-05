@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TimelineRow } from "@/lib/types"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 
 const api = vi.hoisted(() => ({
   personalAgentAskAnswer: vi.fn(),
@@ -131,6 +132,7 @@ function draw(row: TimelineRow, readOnly = false) {
 
 afterEach(() => {
   cleanup()
+  usePersonalAgentActivity.setState({ reads: {} })
   api.personalAgentAskAnswer.mockReset()
   toast.info.mockReset()
   toast.error.mockReset()
@@ -243,6 +245,25 @@ describe("AskCard", () => {
         },
       })
     )
+  })
+
+  it("folds what a forwarded question asks once its row is ignored", () => {
+    usePersonalAgentActivity.setState({
+      reads: {
+        primary: {
+          bot: null,
+          at: 1,
+          view: { capabilities: ["card_ignore"], ignored_cards: [40] } as never,
+        },
+      },
+    })
+    draw(ask({ state: "forwarded", forward_reason: "assistant" }))
+    // Where it stands still says so; what it asks is a click away.
+    expect(screen.getByText("Waiting for your answer")).toBeTruthy()
+    expect(screen.queryByText("the plan")).toBeNull()
+    const fold = screen.getByRole("button", { name: "Ignored" })
+    fireEvent.click(fold)
+    expect(screen.getByText("the plan")).toBeTruthy()
   })
 
   it("tells the owner when someone answered first", async () => {

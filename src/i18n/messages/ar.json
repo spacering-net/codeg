@@ -2127,6 +2127,59 @@
       "loadFailed": "تعذّر تحميل الإعدادات"
     }
   },
+  "PrTextGeneration": {
+    "generate": "إنشاء عنوان ووصف طلب السحب",
+    "generateMr": "إنشاء عنوان ووصف طلب الدمج",
+    "stop": "إيقاف الإنشاء ({seconds} ث)",
+    "unavailable": "غير متاح الآن",
+    "settings": "إعدادات إنشاء العنوان والوصف",
+    "replaceConfirm": "هل تريد استبدال ما كتبته بعنوان ووصف منشأين؟",
+    "replace": "استبدال",
+    "generatedBy": "كتبه {agent}",
+    "notes": {
+      "commentsUnavailable": "تعذّرت قراءة تعليقات المشكلات",
+      "diffTrimmed": "تم تقصير الفرق ليتسع",
+      "contextTrimmed": "تم حذف بعض التعليقات أو الجولات ليتسع"
+    },
+    "toasts": {
+      "failed": "تعذّر إنشاء العنوان والوصف",
+      "openSettings": "الإعدادات"
+    },
+    "errors": {
+      "noChanges": "لا توجد تغييرات لوصفها.",
+      "noAgent": "لا يوجد وكيل لكتابته. اختر واحدًا في إعدادات الإنشاء.",
+      "emptyAnswer": "لم تتضمن إجابة الوكيل عنوانًا.",
+      "cancelled": "تم إيقاف الإنشاء.",
+      "notInReview": "لم تعد المهمة قيد المراجعة.",
+      "ranAgain": "تم تشغيل المهمة مرة أخرى منذ فتح مربع الحوار هذا. أغلقه ثم افتحه من جديد.",
+      "worktreeGone": "شجرة العمل الخاصة بالمهمة لم تعد موجودة، لذا لا توجد تغييرات لقراءتها."
+    },
+    "dialog": {
+      "title": "إنشاء نص طلب السحب",
+      "description": "يجعل زر الإنشاء في مربع حوار تسليم المهمة وكيلًا يكتب عنوان طلب السحب ووصفه انطلاقًا من المهمة والمشكلات التي جاءت منها ومجرى جولاتها وتغييراتها. يعمل في جلسة منفصلة لا تظهر أبدًا في قائمة جلساتك، وتراجع النتيجة قبل نشر أي شيء.",
+      "scope": "النطاق",
+      "scopeGlobal": "كل المجلدات (الإعدادات العامة الافتراضية)",
+      "scopeGlobalHint": "المجلدات التي ليست لها إعدادات خاصة تستخدم هذه الإعدادات العامة.",
+      "source": "التكوين",
+      "sourceGlobal": "الإعدادات العامة",
+      "sourceCustom": "مخصص",
+      "sourceGlobalFollow": "يتبع الإعدادات العامة — تنطبق تغييراتها هنا تلقائيًا.",
+      "sourceCustomHint": "يحفظ إعدادات هذا المجلد الخاصة، ويتوقف عن اتباع الإعدادات العامة.",
+      "pinAgent": "استخدام وكيل محدد",
+      "pinAgentHint": "يكتب هذا الوكيل كل العناوين والأوصاف بالخيارات أدناه.",
+      "followSessionHint": "عند الإيقاف: يكتبه الوكيل الذي نفّذ المهمة بالخيارات نفسها، وإلا فالوكيل الافتراضي للمجلد.",
+      "includeIssueComments": "قراءة تعليقات المشكلات",
+      "includeIssueCommentsHint": "للمهمة المنشأة من مشكلات، يقرأ أيضًا أحدث تعليقاتها من المنصة بحساب المهمة.",
+      "autoGenerate": "الإنشاء عند فتح مربع الحوار",
+      "autoGenerateHint": "يكتب العنوان والوصف فور ظهور مربع حوار تسليم يفتح طلب سحب بوصف فارغ.",
+      "instructions": "التعليمات",
+      "instructionsHint": "تُضاف إلى كل طلب، وتُقدَّم على القواعد المضمنة (مثل اتباع قالب المستودع).",
+      "instructionsPlaceholder": "مثال: اكتب بالعربية. ضع رقم التذكرة في العنوان. اذكر خطوات الترحيل.",
+      "save": "حفظ",
+      "cancel": "إلغاء",
+      "loadFailed": "تعذّر تحميل الإعدادات"
+    }
+  },
   "MergePage": {
     "title": "حل التعارضات",
     "invalidFolderId": "معرّف المجلد غير صالح",
@@ -2459,7 +2512,7 @@
       "noActiveSessionHint": "افتح جلسة أو ابدأ جلسة جديدة لرؤية تفاصيلها وخطتها ورسائلها هنا.",
       "draftTitle": "جلسة جديدة",
       "draftWaiting": "في انتظار الرسالة الأولى",
-      "draftHint": "بعد إرسال الرسالة الأولى، سيظهر هنا معرّف الجلسة وخطة الوكيل وتنقل الرسائل.",
+      "draftHint": "بعد إرسال الرسالة الأولى، سيظهر هنا معرّف الجلسة وخطة الوكيل وتنقل الرسائل، ويمكنك طرح أسئلة حول الجلسة.",
       "title": "تفاصيل الجلسة",
       "subtitle": "بيانات الجلسة الوصفية واستخدام الرموز",
       "fieldTitle": "العنوان",
@@ -2505,8 +2558,10 @@
       "converted": "تم التحويل إلى محادثة عادية",
       "convertFailed": "تعذر تحويل المحادثة",
       "drawerTitle": "محادثة سؤال",
-      "drawerDescription": "محادثة جانبية فُتحت من تحديد في هذه المحادثة",
-      "pendingFirstMessage": "سؤالك بانتظار جاهزية الوكيل. كرّر الإجراء لتجاهله."
+      "drawerDescription": "محادثة جانبية لطرح سؤال حول هذه المحادثة",
+      "pendingFirstMessage": "سؤالك بانتظار جاهزية الوكيل. كرّر الإجراء لتجاهله.",
+      "askThis": "اسأل عن هذه الجلسة…",
+      "askThisPlaceholder": "اسأل عن هذه الجلسة…"
     },
     "checkConversations": {
       "title": "محادثات التحقق",
@@ -6693,10 +6748,27 @@
     "deliverPrClosesFixed": "ثُبّتت عند أول تسليم لهذه المهمة؛ لتغييرها، عدّل وصف طلب السحب على المنصة.",
     "deliverPrClosesFixedMr": "ثُبّتت عند أول تسليم لهذه المهمة؛ لتغييرها، عدّل وصف طلب الدمج على المنصة.",
     "deliverPrRemoteLoading": "جارٍ قراءة المستودع البعيد للمشروع…",
-    "deliverPrRemoteFailed": "تعذّرت قراءة المستودع البعيد للمشروع. حاول مرة أخرى بعد قليل.",
-    "deliverPrRemoteUnsupported": "مصدر origin لهذا المشروع ليس على GitHub أو GitLab أو Gitea، فلا يوجد مكان لفتح طلب سحب.",
+    "deliverPrRemoteMissingDescription": "لا يملك هذا المشروع مستودع origin بعيدًا بعد، لذا لا يمكن فتح طلب سحب.",
+    "deliverPrRemoteUnsupportedDescription": "يقع origin لهذا المشروع على {host}، ولا يتعرّف عليه codeg بوصفه GitHub أو GitLab أو Gitea، لذا لا يمكن فتح طلب سحب.",
+    "deliverPrRemoteFailedDescription": "تعذّرت قراءة المستودع البعيد للمشروع، لذا لا يمكن فتح طلب سحب بعد.",
+    "deliverPrRemoteStepAddOrigin": "أضِف origin في مجلد المشروع:",
+    "deliverPrRemoteSetUrlHint": "يوجد origin يشير إلى مكان آخر؟ استخدم",
+    "deliverPrRemoteStepAddAccount": "إن كان {host} نسخة GitHub أو GitLab أو Gitea مستضافة ذاتيًا، فأضِف حسابًا لها في إعدادات التحكم بالإصدارات.",
+    "deliverPrRemoteStepCheckGit": "تأكّد من أن مجلد المشروع ما زال موجودًا وأن git يعمل.",
+    "deliverPrRemoteStepRecheck": "عُد إلى هنا — سيُعاد التحقق تلقائيًا — أو انقر «تحقّق مرة أخرى».",
+    "deliverPrRemoteOpenSettings": "فتح إعدادات التحكم بالإصدارات",
+    "deliverPrRemoteUrlPlaceholder": "رابط-المستودع",
+    "deliverPrRemoteChecking": "جارٍ التحقق…",
+    "deliverPrRemoteCopy": "نسخ «{command}»",
+    "deliverPrClose": "إغلاق",
+    "deliverPrRemoteRecheck": "تحقّق مرة أخرى",
     "deliverPrTitleLabel": "عنوان طلب السحب",
     "deliverPrTitleLabelMr": "عنوان طلب الدمج",
+    "deliverPrBodyLabel": "وصف طلب السحب",
+    "deliverPrBodyLabelMr": "وصف طلب الدمج",
+    "deliverPrBodyPlaceholder": "ما الذي تغيّر ولماذا وكيف تم التحقق منه. اتركه فارغًا لاستخدام المراجع التي يضيفها codeg فقط.",
+    "deliverPrBodyPreview": "معاينة الوصف الكامل",
+    "deliverPrBodyPreviewMr": "معاينة الوصف الكامل",
     "deliverPrDraft": "الفتح كمسودة",
     "deliverPrMarkDone": "وضع علامة مكتملة على المهمة بعد التسليم",
     "deliverPrKeepOpenHint": "تبقى المهمة بانتظار المراجعة. بعد جولة أخرى، يدفع التسليم مجددًا إلى طلب السحب نفسه.",
@@ -10304,7 +10376,7 @@
       "taskNotStarted": "لم تبدأ هذه المهمة بعد. ستظهر محادثتها هنا بمجرد أن تبدأ.",
       "taskGone": "تعذر العثور على هذه المهمة — ربما حُذفت.",
       "retry": "إعادة المحاولة",
-      "handTo": "تسليمه إلى {name}",
+      "handTo": "تسليمه إلى المساعد",
       "viewSession": "عرض الجلسة",
       "merge": "دمج",
       "mergeTo": "دمج في {base}",
@@ -10314,8 +10386,8 @@
       "mergeMr": "دمج الـ MR",
       "openPr": "فتح الـ PR",
       "openMr": "فتح الـ MR",
-      "nudge": "السؤال مجددًا",
-      "rehand": "دع {name} يتولاه مجددًا",
+      "nudge": "المتابعة",
+      "rehand": "دع المساعد يتولاه مجددًا",
       "toast": {
         "retried": "بدأ من جديد",
         "handed": "سُلّم إلى {name}",
@@ -11327,7 +11399,9 @@
       "resent": "أُرسلت مجددًا",
       "merged": "أُدمجت في الرد الجاري",
       "received": "وصلت",
-      "mentioned": "ذكرتَ «{keyword}» — تذكير: {text}"
+      "mentioned": "ذكرتَ «{keyword}» — تذكير: {text}",
+      "showMore": "عرض المزيد",
+      "showLess": "طي"
     },
     "quote": {
       "you": "أنت",
@@ -12143,8 +12217,45 @@
       "queued": "في قائمة انتظار الدمج",
       "routineRunning": "قيد التشغيل",
       "routineLast": "آخر تشغيل: {outcome}",
-      "fold": "إخفاء التفاصيل",
-      "unfold": "عرض التفاصيل",
+      "routineKind": "روتين",
+      "routineOn": "مفعّل",
+      "routineRecent": "آخر {count} مرات تشغيل",
+      "routineWhat": "ما يفعله",
+      "more": "إجراءات أخرى",
+      "act": {
+        "stopWork": "إيقاف العمل",
+        "undoDone": "التراجع عن الإنجاز",
+        "undoChange": "التراجع عن التغيير",
+        "runNow": "تشغيل الآن",
+        "pauseRoutine": "إيقاف الروتين مؤقتًا",
+        "resumeRoutine": "استئناف الروتين",
+        "deleteRoutine": "حذف الروتين"
+      },
+      "openWhat": {
+        "task": "مهمة اللوحة",
+        "session": "الجلسة المرتبطة",
+        "work": "جلسة العمل",
+        "message": "الرسالة الأصلية",
+        "assistant": "محادثة المساعد",
+        "routine": "تعديل الروتين"
+      },
+      "kindTask": "مهمة قيد الانتظار",
+      "views": {
+        "check": "فحص القبول",
+        "reminder": "بطاقة التذكير",
+        "pr": "صفحة طلب الدمج (PR)",
+        "mr": "صفحة طلب الدمج (MR)"
+      },
+      "detailsWhat": {
+        "work": "تفاصيل العمل",
+        "matter": "تفاصيل الأمر",
+        "runs": "سجل التشغيل",
+        "other": "التفاصيل"
+      },
+      "detailsRan": "نفّذه",
+      "detailsError": "خطأ",
+      "detailsMatter": "الأمر",
+      "detailsOnDone": "عند الانتهاء",
       "viewReminder": "عرض التذكير",
       "viewCheck": "عرض جلسة القبول",
       "openTask": "فتح المهمة",
@@ -12180,8 +12291,8 @@
         "review_slow": "بانتظار المراجعة منذ {days} يوم"
       },
       "stop": {
-        "task": "إيقاف",
-        "turn": "إيقاف دور {name}"
+        "task": "إيقاف العمل",
+        "turn": "إيقاف هذا الدور"
       },
       "ask": {
         "approvePlan": "اعتماد الخطة",
@@ -12198,7 +12309,10 @@
       "back": {
         "line": "من النشاط · {count, plural, zero {لا شيء آخر بانتظارك} one {عنصر آخر بانتظارك} two {عنصران آخران بانتظارك} few {# عناصر أخرى بانتظارك} many {# عنصرًا آخر بانتظارك} other {# عنصر آخر بانتظارك}}",
         "go": "العودة إلى النشاط"
-      }
+      },
+      "ignored": "تم التجاهل",
+      "showActions": "إظهار الأزرار",
+      "hideActions": "إخفاء الأزرار"
     },
     "today": {
       "title": "اليوم",
@@ -12547,10 +12661,7 @@
       "look": "عرض",
       "again": "التنفيذ مرة أخرى",
       "letBe": "اتركه",
-      "open": "عرض على {site}",
-      "ignored": "تم التجاهل",
-      "showActions": "إظهار الأزرار",
-      "hideActions": "إخفاء الأزرار"
+      "open": "عرض على {site}"
     },
     "pr": {
       "event": {
@@ -13212,18 +13323,18 @@
     },
     "matter": {
       "act": {
-        "done": "تم",
+        "done": "وضع علامة كمنجز",
         "doneThis": "تم هذه المرة",
         "doneEarly": "إنجاز مبكر",
         "skipThis": "تخطَّ هذه المرة",
         "merged": "تم الدمج",
         "ack": "فهمت",
-        "snooze": "تأجيل",
+        "snooze": "ذكّرني لاحقًا",
         "setTime": "تحديد وقت",
         "in15m": "بعد 15 دقيقة",
         "in1h": "بعد ساعة",
         "tomorrow": "صباح الغد",
-        "handOver": "سلِّم إلى {name}",
+        "handOver": "سلِّم إلى المساعد",
         "answer": "أجب",
         "drop": "لم يعد مطلوبًا",
         "stop": "أوقف التذكير",

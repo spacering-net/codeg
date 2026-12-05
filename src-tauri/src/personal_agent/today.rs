@@ -1191,6 +1191,24 @@ fn row_of_card(
     row
 }
 
+/// `row` stands for card `n`: what an [Ignore] on it answers to — the card
+/// itself, as on its own [Ignore] in the conversation — and whether the
+/// owner ignored it as it stands (`dismissed`), on either.
+fn card_of(row: &mut TodayRow, n: &notice_entity::Model, dismissed: &HashSet<String>) {
+    let payload = payload_of(&n.payload);
+    row.card = Some(CardFacts {
+        notice_id: n.id,
+        kind: row.kind.to_string(),
+        phase: payload["phase"]
+            .as_str()
+            .or(payload["state"].as_str())
+            .map(str::to_string),
+        has_message: false,
+        updated_at: Some(n.updated_at),
+    });
+    row.ignored = dismissed.contains(&super::activity_dismiss::card_mark(n.id, n.updated_at));
+}
+
 fn payload_of(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or(Value::Null)
 }
@@ -1307,6 +1325,9 @@ pub async fn today_from(
             view.needs.push(row);
         }
     }
+    // The cards the owner ignored as they stand: a suggestion's row is its
+    // card, ignored on either alike.
+    let dismissed = super::activity_dismiss::load(&db.conn).await;
     // What the assistants suggest: a card that changes nothing until the
     // owner says so (low).
     for n in notice_entity::Entity::find()
@@ -1349,6 +1370,7 @@ pub async fn today_from(
             row.bot_id = Some(bot);
             row.row_id = n.timeline_id;
             row.notice_id = Some(n.id);
+            card_of(&mut row, &n, &dismissed);
             row.state = Some(rule.to_string());
             row.text = match rule {
                 "pr_review" => facts["number"]
@@ -1367,6 +1389,11 @@ pub async fn today_from(
         let suggested = n.kind == NoticeKind::Proposal
             && n.subject_key.as_deref().is_some_and(|k| k.starts_with("suggest:"));
         if why != Some("suggest") && !suggested {
+            continue;
+        }
+        // A suggested forge action the owner approved, in doubt now: it waits
+        // on them, with the cards that do (not a suggestion any more).
+        if n.kind == NoticeKind::Forge && payload["phase"].as_str() == Some("unknown") {
             continue;
         }
         let Some(bot) = n.bot_id.filter(|b| bots.iter().any(|x| x.id == *b)) else {
@@ -1390,6 +1417,7 @@ pub async fn today_from(
         row.bot_id = Some(bot);
         row.row_id = n.timeline_id;
         row.notice_id = Some(n.id);
+        card_of(&mut row, &n, &dismissed);
         view.needs.push(row);
     }
     // A tidy-up or a process skill kept as a draft for the owner to look
@@ -1415,6 +1443,7 @@ pub async fn today_from(
         };
         let mut row = row_of_card(name, bot, &n, &card);
         row.level = Some(Level::Low);
+        card_of(&mut row, &n, &dismissed);
         view.needs.push(row);
     }
     // Failures just now, their assistants' to pick up first (B6): watched

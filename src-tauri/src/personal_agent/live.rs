@@ -292,17 +292,20 @@ async fn needs_of(
         .or_failed();
     // A card the owner ignored as it stands waits on nobody
     // ([`super::activity_dismiss::card_mark`]): kept apart.
-    let ignored = if open.is_empty() {
-        Default::default()
-    } else {
-        super::activity_dismiss::load(&db.conn).await
-    };
+    let ignored = super::activity_dismiss::load(&db.conn).await;
     let mut ignored_needs = Vec::new();
     let cards: Vec<_> = open
         .into_iter()
         .filter_map(|n| {
             let payload = payload_of(&n.payload);
-            let suggested = payload["why"].as_str() == Some("suggest");
+            // The assistant's own suggestion waits on nobody (5.2): one that
+            // says so (a forge action in its call), or its own proposal of a
+            // dispatch, a follow-up or a message, by its topic — "today"
+            // lists it with the suggestions.
+            let why = payload["why"].as_str().or(payload["call"]["why"].as_str());
+            let suggested = why == Some("suggest")
+                || (n.kind == NoticeKind::Proposal
+                    && n.subject_key.as_deref().is_some_and(|k| k.starts_with("suggest:")));
             let kind = match n.kind {
                 NoticeKind::Proposal if !suggested => "confirm",
                 NoticeKind::Changed if !suggested => "changed",
@@ -312,8 +315,12 @@ async fn needs_of(
                 // The owner's call on an acceptance, or a check to run again
                 // (7.5).
                 NoticeKind::Acceptance => "acceptance",
-                // A forge action to approve, or one in doubt (7.4).
-                NoticeKind::Forge if suggested => return None,
+                // A forge action to approve, or one in doubt (7.4) — a
+                // suggested one only once it is in doubt: approved, it is the
+                // owner's to settle.
+                NoticeKind::Forge if suggested && payload["phase"].as_str() != Some("unknown") => {
+                    return None
+                }
                 NoticeKind::Forge => match payload["phase"].as_str() {
                     Some("approve") => "confirm",
                     Some("unknown") => "uncertain",
@@ -428,7 +435,19 @@ async fn needs_of(
         } else {
             "plan"
         };
-        needs.push(NeedsYou {
+        // Its card, as an [Ignore] on its row answers it — the card as it
+        // stands, so wherever it shows (its copy where the work came from
+        // too) it reads ignored, and waits on nobody. A copy answers to its
+        // card, not one of its own.
+        let card = match data["ask_id"].as_i64().and_then(|v| i32::try_from(v).ok()) {
+            Some(id) => svc::get_notice(&db.conn, id)
+                .await
+                .or_failed()
+                .filter(|n| n.state == NoticeState::Open),
+            None => None,
+        };
+        let own = card.as_ref().filter(|_| !mirror);
+        let need = NeedsYou {
             kind: kind.into(),
             text: first_line(&r.body, LAST_LINE_CHARS),
             since: r.created_at,
@@ -437,12 +456,23 @@ async fn needs_of(
             mirror,
             dispatch_id: if mirror { None } else { dispatch_id },
             forwarded: true,
-            notice_id: None,
+            notice_id: own.map(|n| n.id),
             watch_id: None,
-            phase: None,
+            phase: own.and_then(|n| {
+                let payload = payload_of(&n.payload);
+                payload["phase"]
+                    .as_str()
+                    .or(payload["state"].as_str())
+                    .map(str::to_string)
+            }),
             has_message: false,
-            notice_updated_at: None,
-        });
+            notice_updated_at: own.map(|n| n.updated_at),
+        };
+        if card.is_some_and(|n| ignored.contains(&super::activity_dismiss::card_mark(n.id, n.updated_at))) {
+            ignored_needs.push(need);
+        } else {
+            needs.push(need);
+        }
     }
     for w in hand
         .iter()
