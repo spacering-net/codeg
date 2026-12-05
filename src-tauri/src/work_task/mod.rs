@@ -9,6 +9,6 @@ pub mod pr_text;
 
 pub use engine::{
     build_task_engine, engine, run_task_engine, wait_boot_reconciled, CleanupBlocked,
-    EngineWorkTaskTools, PrText, TaskEngine,
+    EngineWorkTaskTools, GuideDelivery, PrText, TaskEngine,
 };
 pub(crate) use engine::worktree_kept;

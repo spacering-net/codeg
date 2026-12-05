@@ -22,16 +22,24 @@
  * here — it STACKS. Opened from the detail sheet (itself a drawer) it mounts
  * inside that sheet's React tree and Base UI slides it over the top; the
  * transcript's own `delegate_to_agent` cards then open a third layer.
+ *
+ * Read-only but for one thing: while the task runs, its header offers "引导"
+ * — guidance for the agent, written under the transcript and sent into this
+ * very session (see `TaskGuideBox`), so a course correction no longer means
+ * stopping the task.
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { Loader2 } from "lucide-react"
+import { Loader2, Navigation } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { type ResolvedMessageGroup } from "@/components/message/message-list-view"
 import { StatusChip } from "./task-card"
+import { canGuideTask, TaskGuideBox } from "./task-guide-box"
+import { hasGuideDraft } from "./task-guide-drafts"
+import { Button } from "@/components/ui/button"
 import {
   Drawer,
   DrawerContent,
@@ -193,6 +201,10 @@ function TaskTranscriptBody({
   // `context_compact` marker, and then watches the `/compact` turn stream in
   // with no divider on it — the one turn that most needs saying whose it is.
   const [rounds, setRounds] = useState<TaskRound[]>([])
+  // The guide box under the transcript ("引导"), while the task runs.
+  const guidable = canGuideTask(task)
+  // Open from the start when guidance typed for this task is still unsent.
+  const [guideOpen, setGuideOpen] = useState(() => hasGuideDraft(task.id))
   const runSeq = task.run_seq
   const compacting = task.compacting === true
   useEffect(() => {
@@ -230,6 +242,10 @@ function TaskTranscriptBody({
         // `preparing`, one they may well be watching arrive.
         case "compact":
           return t("phaseCompact")
+        // Guidance the user sent the running agent that went out as a prompt
+        // of its own (see `TaskGuideBox`).
+        case "guide":
+          return t("phaseGuide")
         default:
           return null
       }
@@ -313,6 +329,21 @@ function TaskTranscriptBody({
           {task.title}
         </span>
         <StatusChip task={task} />
+        {/* Kept while the box is open, so it can still be closed once the
+            task moved on (the box itself then offers what to do instead). */}
+        {guidable || guideOpen ? (
+          <Button
+            type="button"
+            variant={guideOpen ? "secondary" : "ghost"}
+            size="sm"
+            aria-expanded={guideOpen}
+            title={t("actionGuideHint")}
+            onClick={() => setGuideOpen((v) => !v)}
+          >
+            <Navigation className="size-3.5" aria-hidden="true" />
+            {t("actionGuide")}
+          </Button>
+        ) : null}
         {headerActions}
       </div>
       <LiveTranscriptView
@@ -322,6 +353,15 @@ function TaskTranscriptBody({
         kickoffText={task.config?.display_text ?? null}
         userTurnHeader={userTurnHeader}
       />
+      {/* Unfolded on demand rather than always there: the composer probes the
+          agent for its commands, which a passing look at the transcript
+          should not cost. Stays open across sends — the user is watching the
+          agent take it in, and may well have more to say. */}
+      {guideOpen ? (
+        <div className="shrink-0 border-t border-border p-3">
+          <TaskGuideBox task={task} agentType={agentType} autoFocus />
+        </div>
+      ) : null}
     </div>
   )
 }

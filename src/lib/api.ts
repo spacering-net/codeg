@@ -117,6 +117,7 @@ import type {
   WorkTaskDraft,
   WorkTaskEvent,
   WorkTaskFolderSettings,
+  WorkTaskGuideDelivery,
   WorkTaskTemplate,
   WorkTaskUncommittedFile,
   ConversationSummary,
@@ -5403,6 +5404,46 @@ export async function deletePrTextSettings(folderId: number): Promise<void> {
  *  and settle the task now; whatever is still running is stopped with it. */
 export async function workTaskStopBackgroundWait(id: number): Promise<void> {
   return getTransport().call("work_task_stop_background_wait", { id })
+}
+
+/**
+ * Send guidance ("引导") to a running task's agent, into the task's own live
+ * session, at once — no cancel and re-queue. The agent gets it in its current
+ * turn when it can take it there, otherwise the turn is stopped and it goes
+ * out as a new one; the task keeps running either way. Resolves once it went
+ * out, to how. `blocks` are the composer's out-of-band attachments (images,
+ * pasted bytes).
+ */
+export async function workTaskGuide(
+  id: number,
+  text: string,
+  blocks?: PromptInputBlock[] | null,
+  /** The run it was written for: a task run again since is refused. */
+  expectRunSeq?: number
+): Promise<WorkTaskGuideDelivery> {
+  return getTransport().call("work_task_guide", {
+    id,
+    text,
+    blocks: stripUploadedTaskBlocks(blocks),
+    ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
+  })
+}
+
+/**
+ * Add a note for the next run of a task waiting to run again (to do / queued)
+ * — guidance that found the run over and the task re-queued. The next launch
+ * gives it to the agent after the note the task was re-queued with.
+ */
+export async function workTaskAddNote(
+  id: number,
+  text: string,
+  blocks?: PromptInputBlock[] | null
+): Promise<void> {
+  return getTransport().call("work_task_add_note", {
+    id,
+    text,
+    blocks: stripUploadedTaskBlocks(blocks),
+  })
 }
 
 /** Withdraw a merge waiting in the project's queue; the task stays in review. */

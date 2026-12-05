@@ -59,6 +59,7 @@ vi.mock("./task-follow-up-dialog", () => ({
     open && task ? <div role="dialog">{`follow up #${task.id}`}</div> : null,
 }))
 vi.mock("./task-detail-sheet", () => ({ TaskDetailSheet: () => null }))
+vi.mock("./task-guide-dialog", () => ({ TaskGuideDialog: () => null }))
 vi.mock("./task-editor-dialog", () => ({ TaskEditorDialog: () => null }))
 vi.mock("./task-merge-dialog", () => ({ TaskMergeDialog: () => null }))
 vi.mock("./task-complete-dialog", () => ({ TaskCompleteDialog: () => null }))

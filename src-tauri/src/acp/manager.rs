@@ -2742,6 +2742,27 @@ impl ConnectionManager {
             .await
     }
 
+    /// Stop the running turn so another prompt can follow it straight away
+    /// (a work task's guidance, see `work_task::engine::guide`). The same
+    /// `Cancel` as [`Self::cancel`], minus its eager `Cancelled` write on the
+    /// conversation row: the session is not being stopped, the next prompt
+    /// marks it `InProgress` again, and that write — landing after it — would
+    /// leave a running session shown as stopped.
+    pub async fn interrupt_turn(&self, conn_id: &str) -> Result<(), AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .cmd_tx
+                .clone()
+        };
+        cmd_tx
+            .send(ConnectionCommand::Cancel)
+            .await
+            .map_err(|_| AcpError::ProcessExited)
+    }
+
     /// Queue `command` — [`ConnectionCommand::Cancel`] or
     /// [`ConnectionCommand::StopWork`] — and settle the row the way a cancel
     /// does.

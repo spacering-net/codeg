@@ -100,6 +100,9 @@ vi.mock("@/components/tasks/task-restart-dialog", () => ({
 vi.mock("@/components/tasks/task-follow-up-dialog", () => ({
   TaskFollowUpDialog: () => null,
 }))
+vi.mock("@/components/tasks/task-guide-dialog", () => ({
+  TaskGuideDialog: () => null,
+}))
 vi.mock("@/components/tasks/task-schedule-dialog", () => ({
   TaskScheduleDialog: () => null,
 }))

@@ -29,6 +29,7 @@ import {
   type TaskEditorSubmitFlags,
 } from "./task-editor-dialog"
 import { TaskFollowUpDialog } from "./task-follow-up-dialog"
+import { TaskGuideDialog } from "./task-guide-dialog"
 import { TaskMergeDialog } from "./task-merge-dialog"
 import { TaskRestartDialog, type TaskRestartKind } from "./task-restart-dialog"
 import { TaskScheduleDialog } from "./task-schedule-dialog"
@@ -106,6 +107,10 @@ export function useTaskDialogs({
   // the restart's: the dialog seeds from it once per open.
   const [followUpTask, setFollowUpTask] = useState<WorkTask | null>(null)
   const [followUpOpen, setFollowUpOpen] = useState(false)
+  // "引导" from a card — guidance for a running agent. The drawer and the
+  // session viewer unfold their own box instead.
+  const [guideTask, setGuideTask] = useState<WorkTask | null>(null)
+  const [guideOpen, setGuideOpen] = useState(false)
   // Planning a to-do task's start — tracked by id so the dialog reads the live
   // row (a task claimed while it is open no longer accepts a plan).
   const [scheduleTaskId, setScheduleTaskId] = useState<number | null>(null)
@@ -126,6 +131,18 @@ export function useTaskDialogs({
         ? null
         : (tasks.find((task) => task.id === mergeTask.id) ?? null),
     [tasks, mergeTask]
+  )
+  // The LIVE row behind the open guide dialog: the box follows the task as it
+  // moves on while the user writes (see `GuideMode`) and never re-seeds from
+  // the row, so a fresh object per refetch costs it nothing. A row that left
+  // the list (deleted, archived out of view) leaves the one captured at the
+  // click, marked gone: nothing takes the text any more.
+  const guideLiveTask = useMemo(
+    () =>
+      guideTask == null
+        ? null
+        : (tasks.find((task) => task.id === guideTask.id) ?? null),
+    [tasks, guideTask]
   )
   // Whether the task behind the open complete dialog still has nothing to
   // merge, read off the LIVE row. The dialog keeps the captured `completeTask`
@@ -215,6 +232,11 @@ export function useTaskDialogs({
     setFollowUpOpen(true)
   }, [])
 
+  const openGuide = useCallback((task: WorkTask) => {
+    setGuideTask(task)
+    setGuideOpen(true)
+  }, [])
+
   const openSchedule = useCallback((task: WorkTask) => {
     setScheduleTaskId(task.id)
     setScheduleOpen(true)
@@ -249,6 +271,7 @@ export function useTaskDialogs({
       onSchedule: () => openSchedule(task),
       onStopBackgroundWait: () =>
         void act(() => workTaskStopBackgroundWait(task.id)),
+      onGuide: () => openGuide(task),
     }),
     [
       act,
@@ -257,6 +280,7 @@ export function useTaskDialogs({
       openDeliver,
       openEdit,
       openFollowUp,
+      openGuide,
       openMerge,
       openRestart,
       openSchedule,
@@ -333,6 +357,12 @@ export function useTaskDialogs({
         open={followUpOpen}
         onOpenChange={setFollowUpOpen}
         task={followUpTask}
+      />
+      <TaskGuideDialog
+        open={guideOpen}
+        onOpenChange={setGuideOpen}
+        task={guideLiveTask ?? guideTask}
+        gone={guideTask != null && guideLiveTask == null}
       />
       <TaskScheduleDialog
         open={scheduleOpen && scheduleTask != null}

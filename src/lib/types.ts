@@ -5428,6 +5428,11 @@ export interface WorkTaskPreflight {
   run_id?: string | null
 }
 
+/** How guidance sent to a running task went out (`workTaskGuide`) — at once
+ *  either way: `steered` — into the agent's current turn; `new_turn` — as a
+ *  new turn on the session, the running one stopped for it. */
+export type WorkTaskGuideDelivery = "steered" | "new_turn"
+
 /** One append-only timeline entry ("how the task advanced"). */
 export interface WorkTaskEvent {
   id: number

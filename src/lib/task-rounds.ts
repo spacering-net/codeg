@@ -2,8 +2,9 @@
  * Round matching for work-task transcripts.
  *
  * The engine records a `round` event every time it dispatches a prompt to the
- * task's session: `{ kind: "work" | "retry" | "return" | "merge", intent,
- * run_seq, prompt_head }` with the head of the prompt's first text block. The
+ * task's session: `{ kind: "work" | "retry" | "return" | "merge" | "guide",
+ * intent, run_seq, prompt_head }` with the head of the prompt's first text
+ * block (`guide`: guidance sent to the running agent as a prompt). The
  * transcript viewer labels each user turn with its phase by matching the turn's
  * text against those heads. A pre-prompt compaction contributes a `compact`
  * round from its own event (see [`extractRounds`]).
