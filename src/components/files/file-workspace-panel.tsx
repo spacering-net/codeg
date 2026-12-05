@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import dynamic from "next/dynamic"
 import { ChevronDown, ChevronRight, FileCode2, FileIcon } from "lucide-react"
 import type {
@@ -25,6 +32,10 @@ import {
   type FileWorkspaceTab,
 } from "@/contexts/workspace-context"
 import { BrowserTabView } from "@/components/browser/browser-tab-view"
+import {
+  isReadableTextFileTab,
+  useActiveFilePluginPanels,
+} from "@/components/files/file-plugin-panels"
 import { ImagePreview } from "@/components/files/image-preview"
 import { HtmlPreview } from "@/components/files/html-preview"
 import { MarkdownDocumentPreview } from "@/components/files/markdown-document-preview"
@@ -33,6 +44,16 @@ import {
   isOfficeFileTab,
 } from "@/components/files/kept-office-previews"
 import { PdfPreview } from "@/components/files/pdf-preview"
+import { HostPluginSurface } from "@/components/host-plugin-surface"
+import {
+  isCurrentReadyHostTransport,
+  isPluginFileTextTruncated,
+  validatePluginFileReadTextResult,
+  validatePluginFileWriteRequest,
+  type PluginFileReadTextResult,
+  type PluginFileWriteTextOptions,
+  type PluginFileWriteTextResult,
+} from "@/lib/host-plugins"
 import { isHtmlPreviewable } from "@/lib/language-detect"
 import { DiffViewer } from "@/components/diff/diff-viewer"
 import { ImageDiffView } from "@/components/diff/image-diff-view"
@@ -59,6 +80,8 @@ import {
 import "@/lib/monaco-local"
 
 const AUTO_SAVE_DELAY_MS = 5000
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 interface AddToChatPill {
   widget: MonacoEditorNs.IContentWidget
@@ -790,6 +813,195 @@ function FileWorkspacePanelBody() {
     setFileTabComposing,
     updateFileTabContent,
   } = useWorkspaceActions()
+  const filePluginPanels = useActiveFilePluginPanels(activeFileTab, {
+    ownsSurface: true,
+  })
+  const activePluginFilePanel = filePluginPanels.activePanel
+  const activePluginFileSelectionId = filePluginPanels.selectionId
+  const selectPluginFilePanel = filePluginPanels.selectPanel
+  const filePluginScopeKey = filePluginPanels.hostScope.scopeKey
+  const filePluginTransport = filePluginPanels.transport
+  const filePluginHostHidden = filePluginPanels.hostHidden
+  const expectedPluginTabId =
+    activeFileTab && activePluginFilePanel ? activeFileTab.id : null
+  const expectedPluginPanelKey = activePluginFilePanel?.key ?? null
+  const expectedPluginPanelWritable = activePluginFilePanel?.writable === true
+  const fallbackRevisionRef = useRef<{
+    tabId: string | null
+    content: string | null
+    revision: number
+  }>({ tabId: null, content: null, revision: 0 })
+  const liveFilePluginStateRef = useRef({
+    tab: activeFileTab,
+    scopeKey: filePluginScopeKey,
+    transport: filePluginTransport,
+    activePanelKey: expectedPluginPanelKey,
+    activePanelWritable: expectedPluginPanelWritable,
+    selectionId: activePluginFileSelectionId,
+    hostHidden: filePluginHostHidden,
+  })
+  useIsomorphicLayoutEffect(() => {
+    if (activeFileTab && activeFileTab.kind === "file") {
+      if (typeof activeFileTab.bufferRevision === "number") {
+        fallbackRevisionRef.current = {
+          tabId: activeFileTab.id,
+          content: activeFileTab.content,
+          revision: activeFileTab.bufferRevision,
+        }
+      } else if (fallbackRevisionRef.current.tabId !== activeFileTab.id) {
+        fallbackRevisionRef.current = {
+          tabId: activeFileTab.id,
+          content: activeFileTab.content,
+          revision: 1,
+        }
+      } else if (
+        fallbackRevisionRef.current.content !== activeFileTab.content
+      ) {
+        fallbackRevisionRef.current = {
+          tabId: activeFileTab.id,
+          content: activeFileTab.content,
+          revision: fallbackRevisionRef.current.revision + 1,
+        }
+      }
+    }
+    liveFilePluginStateRef.current = {
+      tab: activeFileTab,
+      scopeKey: filePluginScopeKey,
+      transport: filePluginTransport,
+      activePanelKey: expectedPluginPanelKey,
+      activePanelWritable: expectedPluginPanelWritable,
+      selectionId: activePluginFileSelectionId,
+      hostHidden: filePluginHostHidden,
+    }
+  }, [
+    activeFileTab,
+    activePluginFileSelectionId,
+    expectedPluginPanelKey,
+    expectedPluginPanelWritable,
+    filePluginHostHidden,
+    filePluginScopeKey,
+    filePluginTransport,
+  ])
+  const handlePluginFileReadText = useCallback((): PluginFileReadTextResult => {
+    const live = liveFilePluginStateRef.current
+    if (
+      live.hostHidden ||
+      !expectedPluginTabId ||
+      !filePluginTransport ||
+      !expectedPluginPanelKey ||
+      activePluginFileSelectionId == null ||
+      live.tab?.id !== expectedPluginTabId ||
+      live.scopeKey !== filePluginScopeKey ||
+      live.transport !== filePluginTransport ||
+      live.activePanelKey !== expectedPluginPanelKey ||
+      live.selectionId !== activePluginFileSelectionId ||
+      !isCurrentReadyHostTransport(filePluginTransport)
+    ) {
+      throw new Error("File snapshot is no longer active")
+    }
+    if (!isReadableTextFileTab(live.tab)) {
+      throw new Error("Active tab is not a readable text file")
+    }
+    if (live.tab.loading) {
+      throw new Error("File is currently loading")
+    }
+    const revision =
+      typeof live.tab.bufferRevision === "number"
+        ? live.tab.bufferRevision
+        : fallbackRevisionRef.current.revision
+    return validatePluginFileReadTextResult(live.tab.content, revision)
+  }, [
+    activePluginFileSelectionId,
+    expectedPluginPanelKey,
+    expectedPluginTabId,
+    filePluginScopeKey,
+    filePluginTransport,
+  ])
+  const handlePluginFileWriteText = useCallback(
+    (
+      text: string,
+      options?: PluginFileWriteTextOptions
+    ): PluginFileWriteTextResult => {
+      const live = liveFilePluginStateRef.current
+      if (
+        live.hostHidden ||
+        !expectedPluginTabId ||
+        !filePluginTransport ||
+        !expectedPluginPanelKey ||
+        !expectedPluginPanelWritable ||
+        activePluginFileSelectionId == null ||
+        live.tab?.id !== expectedPluginTabId ||
+        live.scopeKey !== filePluginScopeKey ||
+        live.transport !== filePluginTransport ||
+        live.activePanelKey !== expectedPluginPanelKey ||
+        !live.activePanelWritable ||
+        live.selectionId !== activePluginFileSelectionId ||
+        !isCurrentReadyHostTransport(filePluginTransport)
+      ) {
+        throw new Error("File editor is no longer active")
+      }
+      if (!isReadableTextFileTab(live.tab)) {
+        throw new Error("Active tab is not an editable text file")
+      }
+      if (live.tab.loading) {
+        throw new Error("File is currently loading")
+      }
+      if (live.tab.readonly) {
+        throw new Error("File is read-only")
+      }
+      const { text: validated, expectedRevision } =
+        validatePluginFileWriteRequest({
+          type: "writeText",
+          text,
+          ...(options?.expectedRevision !== undefined
+            ? { expectedRevision: options.expectedRevision }
+            : {}),
+        })
+      // P1-4: Refuse overwriting a file whose live buffer exceeded the 64 KiB
+      // read truncation cap so truncated plugin views can never clobber data.
+      if (isPluginFileTextTruncated(live.tab.content)) {
+        throw new Error(
+          "Cannot overwrite a file exceeding the 64 KiB truncation limit"
+        )
+      }
+      const currentRevision =
+        typeof live.tab.bufferRevision === "number"
+          ? live.tab.bufferRevision
+          : fallbackRevisionRef.current.revision
+      if (
+        expectedRevision === undefined ||
+        expectedRevision !== currentRevision
+      ) {
+        throw new Error(
+          "Buffer revision conflict: file changed since it was last read"
+        )
+      }
+      const changed = validated !== live.tab.content
+      updateFileTabContent(live.tab.id, validated)
+      const nextRevision = changed ? currentRevision + 1 : currentRevision
+      if (typeof live.tab.bufferRevision !== "number" && changed) {
+        fallbackRevisionRef.current = {
+          tabId: live.tab.id,
+          content: validated,
+          revision: nextRevision,
+        }
+      }
+      return {
+        updated: true,
+        length: validated.length,
+        bufferRevision: nextRevision,
+      }
+    },
+    [
+      activePluginFileSelectionId,
+      expectedPluginPanelKey,
+      expectedPluginPanelWritable,
+      expectedPluginTabId,
+      filePluginScopeKey,
+      filePluginTransport,
+      updateFileTabContent,
+    ]
+  )
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
@@ -1563,6 +1775,10 @@ function FileWorkspacePanelBody() {
     ) {
       return
     }
+    if (activePluginFilePanel) {
+      selectPluginFilePanel(null)
+      return
+    }
 
     const jumped = jumpToLine(pendingFileReveal.line)
     if (!jumped) return
@@ -1570,11 +1786,13 @@ function FileWorkspacePanelBody() {
     consumePendingFileReveal(pendingFileReveal.requestId)
   }, [
     activeFileTab,
+    activePluginFilePanel,
     consumePendingFileReveal,
     editorMountVersion,
     isFileTab,
     jumpToLine,
     pendingFileReveal,
+    selectPluginFilePanel,
   ])
 
   useEffect(() => {
@@ -1899,6 +2117,45 @@ function FileWorkspacePanelBody() {
   // keeps it mounted while other tabs are in front.
   if (isOfficeFileTab(activeFileTab)) {
     return null
+  }
+
+  // Opt-in plugin file panel (mounted only on explicit user choice).
+  if (
+    isFileTab &&
+    activeFileTab &&
+    activePluginFilePanel &&
+    activePluginFileSelectionId != null &&
+    filePluginPanels.fileName
+  ) {
+    const fileScopeKey = `${filePluginScopeKey}:${activePluginFileSelectionId}:${activeFileTab.id}`
+    return (
+      <div className="relative flex h-full min-h-0 flex-col">
+        {activeFileTab.loading && (
+          <div className="absolute top-2 right-3 z-10 rounded-md bg-background/70 px-2 py-1 text-2xs text-muted-foreground backdrop-blur-sm">
+            {t("loading")}
+          </div>
+        )}
+        <HostPluginSurface
+          key={`${fileScopeKey}:${activePluginFilePanel.key}:${activePluginFilePanel.writable ? "rw" : "ro"}`}
+          pluginId={activePluginFilePanel.pluginId}
+          title={activePluginFilePanel.title}
+          context={{
+            type: "filePanel",
+            id: activePluginFilePanel.id,
+            fileName: filePluginPanels.fileName,
+            fileScopeKey,
+          }}
+          autoResize={false}
+          onFileReadText={handlePluginFileReadText}
+          onFileWriteText={
+            activePluginFilePanel.writable
+              ? handlePluginFileWriteText
+              : undefined
+          }
+          className="h-full min-h-0 flex-1 rounded-none border-0"
+        />
+      </div>
+    )
   }
 
   // HTML preview (sandboxed iframe)
