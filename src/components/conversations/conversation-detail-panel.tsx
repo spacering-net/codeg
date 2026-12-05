@@ -66,6 +66,7 @@ import {
 } from "@/components/message/goal-control-context"
 import { useAdvertisedGoalActions } from "@/hooks/use-goal-actions"
 import { ConversationShell } from "@/components/chat/conversation-shell"
+import { SessionDropActivationContext } from "@/components/chat/composer/session-drop-activation"
 import { SessionConfigStaleBanner } from "@/components/chat/session-config-stale-banner"
 import { PiProjectTrustBanner } from "@/components/chat/pi-project-trust-banner"
 import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
@@ -285,6 +286,12 @@ const ConversationTabView = memo(function ConversationTabView({
   groupId,
   isVisible,
 }: ConversationTabViewProps) {
+  const activateAfterSessionDrop = useCallback(() => {
+    const tabs = useTabStore.getState()
+    if (tabs.activeTabId === tabId) return false
+    tabs.switchTab(tabId)
+    return useTabStore.getState().activeTabId === tabId
+  }, [tabId])
   const t = useTranslations("Folder.conversation")
   // Composer-namespace copy for the queue row's click-to-insert outcomes
   // (same keys the composer's own mid-turn send reports).
@@ -2699,7 +2706,7 @@ const ConversationTabView = memo(function ConversationTabView({
     ]
   )
 
-  return (
+  const shell = (
     <ConversationShell
       resizableWidth
       getSentHistory={getSentHistory}
@@ -2971,6 +2978,11 @@ const ConversationTabView = memo(function ConversationTabView({
         agentType={selectedAgent}
       />
     </ConversationShell>
+  )
+  return (
+    <SessionDropActivationContext.Provider value={activateAfterSessionDrop}>
+      {shell}
+    </SessionDropActivationContext.Provider>
   )
 })
 

@@ -3687,6 +3687,7 @@
         "liveFeedback": "라이브 피드백",
         "liveFeedbackDisabledHint": "에이전트가 작업 중일 때 보낼 수 있습니다",
         "dropFilesToAttach": "파일을 놓아 첨부",
+        "dropSessionToReference": "놓아서 세션 참조",
         "loadingSettings": "설정 불러오는 중...",
         "loadingMode": "모드 불러오는 중...",
         "modeLabel": "모드",

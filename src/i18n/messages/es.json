@@ -3687,6 +3687,7 @@
         "liveFeedback": "Comentarios en vivo",
         "liveFeedbackDisabledHint": "Disponible mientras el agente trabaja",
         "dropFilesToAttach": "Suelta archivos para adjuntar",
+        "dropSessionToReference": "Suelta para referenciar la sesión",
         "loadingSettings": "Cargando ajustes...",
         "loadingMode": "Cargando modo...",
         "modeLabel": "Modo",
