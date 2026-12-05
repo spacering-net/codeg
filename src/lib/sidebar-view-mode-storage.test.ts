@@ -11,6 +11,7 @@ import {
   loadSectionCollapsed,
   loadSectionOrder,
   loadShowAssistant,
+  loadShowAssistantsSection,
   loadShowRecent,
   loadTagFilter,
   loadRecentGroupingMode,
@@ -22,6 +23,7 @@ import {
   saveRecentFilter,
   saveSectionOrder,
   saveShowAssistant,
+  saveShowAssistantsSection,
   saveShowRecent,
   saveTagFilter,
   type SidebarRecentFilter,
@@ -29,6 +31,7 @@ import {
 
 const SECTION_ORDER_KEY = "workspace:sidebar-section-order"
 const SHOW_RECENT_KEY = "workspace:sidebar-show-recent"
+const SHOW_ASSISTANTS_SECTION_KEY = "workspace:sidebar-show-assistants-section"
 const RECENT_FILTER_KEY = "workspace:sidebar-recent-filter"
 const TAG_FILTER_KEY = "workspace:sidebar-tag-filter"
 const NAV_ITEMS_KEY = "workspace:sidebar-nav-items"
@@ -180,6 +183,21 @@ describe("loadShowAssistant", () => {
     expect(loadShowAssistant()).toBe(true)
     saveShowAssistant(false)
     expect(loadShowAssistant()).toBe(false)
+  })
+})
+
+describe("loadShowAssistantsSection", () => {
+  it("defaults to true", () => {
+    localStorage.clear()
+    expect(loadShowAssistantsSection()).toBe(true)
+  })
+
+  it("round-trips through save", () => {
+    saveShowAssistantsSection(false)
+    expect(localStorage.getItem(SHOW_ASSISTANTS_SECTION_KEY)).toBe("false")
+    expect(loadShowAssistantsSection()).toBe(false)
+    saveShowAssistantsSection(true)
+    expect(loadShowAssistantsSection()).toBe(true)
   })
 })
 

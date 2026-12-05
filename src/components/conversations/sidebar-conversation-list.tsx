@@ -1012,6 +1012,12 @@ export interface SidebarConversationListProps {
    *  Defaults to on here; the Sidebar passes the user's preference, whose
    *  product default is OFF. */
   showAssistant?: boolean
+  /** When off, the personal assistants' own sidebar section — its header, the
+   *  roster rows and its [+] — is left out of the list entirely. Separate from
+   *  `showAssistant`, which only filters the conversations they started.
+   *  Defaults to on here; the Sidebar passes the user's preference, whose
+   *  product default is also ON. */
+  showAssistantsSection?: boolean
   sortMode?: SidebarSortMode
   sectionOrder?: SidebarSectionOrder
   /** When on, each repo's worktree child folders render as indented sub-groups
@@ -1031,6 +1037,7 @@ export function SidebarConversationList({
   ref,
   showCompleted = true,
   showAssistant = true,
+  showAssistantsSection = true,
   sortMode = "created",
   sectionOrder = DEFAULT_SECTION_ORDER,
   showWorktrees = false,
@@ -1351,16 +1358,23 @@ export function SidebarConversationList({
     setConversationExpanded(new Set(loadConversationExpanded()))
   }, [])
 
-  // "Manage assistants" from elsewhere: the assistants' section opened.
   useEffect(() => {
-    // (Kept already by the one who asked.)
-    const open = () =>
+    // "Manage assistants" from elsewhere: the assistants' section opened — or,
+    // while the owner has that section hidden, said so instead: the request
+    // came from a control that is now the only way in, and silently doing
+    // nothing would read as a broken button.
+    const open = () => {
+      if (!showAssistantsSection) {
+        toast.info(t("toasts.assistantsSectionHidden"))
+        return
+      }
       setSectionCollapsed((prev) =>
         prev.assistants ? { ...prev, assistants: false } : prev
       )
+    }
     window.addEventListener(SHOW_SIDEBAR_ASSISTANTS_EVENT, open)
     return () => window.removeEventListener(SHOW_SIDEBAR_ASSISTANTS_EVENT, open)
-  }, [])
+  }, [showAssistantsSection, t])
 
   const toggleSection = useCallback((section: SidebarSectionKey) => {
     setSectionCollapsed((prev) => {
@@ -1819,13 +1833,16 @@ export function SidebarConversationList({
         layout,
         groupExpanded: folderGroupExpanded,
         hideEmptyFolders: tagFilterActive,
-        assistants: { expanded: assistantsExpanded, count: assistantsCount },
+        assistants: showAssistantsSection
+          ? { expanded: assistantsExpanded, count: assistantsCount }
+          : undefined,
         recentGroupingMode,
         currentTime: recentDayStart,
       }),
     [
       assistantsExpanded,
       assistantsCount,
+      showAssistantsSection,
       pinned,
       pinnedExpanded,
       reorderableFolderIds,

@@ -2322,7 +2322,8 @@
         "updateGroupFailed": "Error al actualizar el grupo: {message}",
         "deleteGroupFailed": "Error al eliminar el grupo: {message}",
         "moveToGroupFailed": "Error al mover la carpeta: {message}",
-        "applyLayoutFailed": "Error al guardar el orden de las carpetas: {message}"
+        "applyLayoutFailed": "Error al guardar el orden de las carpetas: {message}",
+        "assistantsSectionHidden": "La sección de asistentes está oculta. Vuelve a activarla en Opciones de visualización → Lista de conversaciones."
       },
       "statsLabel": "{folders} carpetas · {convos} conversaciones",
       "reorderHandle": "Arrastrar para reordenar",
@@ -2332,6 +2333,7 @@
       "listOptions": "Lista de conversaciones",
       "showCompleted": "Mostrar conversaciones completadas",
       "showAssistant": "Mostrar conversaciones de asistentes",
+      "showAssistantsSection": "Mostrar la sección de asistentes",
       "showWorktrees": "Mostrar ramas de worktree",
       "showRecent": "Mostrar grupo Recientes",
       "tabsFollowFolder": "Pestañas según la carpeta",
