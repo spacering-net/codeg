@@ -80,7 +80,7 @@ pub async fn create_check(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
-    create_inner(
+    create_bound(
         conn,
         folder_id,
         agent_type,
@@ -89,6 +89,7 @@ pub async fn create_check(
         None,
         ConversationKind::Check,
         Some(checked_conversation_id),
+        None,
     )
     .await
 }

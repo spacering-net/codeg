@@ -10779,7 +10779,10 @@ mod tests {
             state.storage_identity = Some((AgentType::ClaudeCode, source.path().into()));
             state.external_id = Some("remote-session".into());
             state.apply_event(&crate::acp::types::AcpEvent::RemoteControl {
-                remote_control: Some(crate::acp::types::RemoteControlInfo { session_url: None }),
+                remote_control: Some(crate::acp::types::RemoteControlInfo {
+                    session_url: None,
+                    at_startup: false,
+                }),
             });
         }
         let barrier = mgr.lock_out_new_connections().await;

@@ -12303,7 +12303,9 @@ mod native_account_launch_tests {
 
     #[tokio::test]
     async fn native_accounts_scrub_default_provider_keys_but_read_their_own_config() {
-        use crate::db::service::agent_setting_service::{AgentDefaultInput, AgentSettingsUpdate};
+        use crate::db::service::agent_setting_service::{
+            AgentDefaultInput, AgentSettingsUpdate, ProviderBindingColumns,
+        };
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let dir = tempfile::tempdir().unwrap();
         for &agent in crate::models::agent::BUILTIN_AGENT_TYPES {
@@ -12313,7 +12315,7 @@ mod native_account_launch_tests {
             std::fs::create_dir_all(layout.config_dir(&home)).unwrap();
             agent_setting_service::ensure_defaults(&db.conn, &[AgentDefaultInput { agent_type: agent, registry_id: agent.as_wire().into_owned(), default_sort_order: 0 }]).await.unwrap();
             let inherited: BTreeMap<_, _> = crate::acp::agent_accounts::credential_env_keys(agent).into_iter().map(|key| (key, "default-account-value")).collect();
-            agent_setting_service::update(&db.conn, agent, AgentSettingsUpdate { enabled: true, env_json: Some(serde_json::to_string(&inherited).unwrap()), model_provider_id: None }).await.unwrap();
+            agent_setting_service::update(&db.conn, agent, AgentSettingsUpdate { enabled: true, env_json: Some(serde_json::to_string(&inherited).unwrap()), binding: ProviderBindingColumns::none() }).await.unwrap();
             let env = build_runtime_env_for_agent(&db, agent, None, dir.path(), false, Some(&home)).await.unwrap();
             for key in inherited.keys() { assert_ne!(env.get(*key).map(String::as_str), Some("default-account-value"), "{agent}: {key}"); }
             if agent == AgentType::ClaudeCode {
@@ -12326,15 +12328,48 @@ mod native_account_launch_tests {
 
     #[tokio::test]
     async fn native_account_models_do_not_inherit_a_default_provider_binding() {
-        use crate::db::service::agent_setting_service::{AgentDefaultInput, AgentSettingsUpdate};
+        use crate::db::service::agent_setting_service::{
+            AgentDefaultInput, AgentSettingsUpdate, ProviderBindingColumns,
+        };
+        use crate::db::service::model_provider_service::ProviderFields;
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let dir = tempfile::tempdir().unwrap();
         let agent = AgentType::ClaudeCode;
         agent_setting_service::ensure_defaults(&db.conn, &[AgentDefaultInput { agent_type: agent, registry_id: "claude".into(), default_sort_order: 0 }]).await.unwrap();
-        let provider = crate::db::service::model_provider_service::create(&db.conn, "Fixture".into(), "https://api.example.test".into(), "fixture-provider-key".into(), "claude_code".into(), None).await.unwrap();
+        let provider = crate::db::service::model_provider_service::create(
+            &db.conn,
+            ProviderFields {
+                name: "Fixture".into(),
+                api_key: "fixture-provider-key".into(),
+                endpoints: vec![ProviderEndpoint {
+                    protocol: ProviderProtocol::AnthropicMessages,
+                    base_url: "https://api.example.test".into(),
+                }],
+                models: vec![],
+                preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
         let env_json = r#"{"ANTHROPIC_DEFAULT_SONNET_MODEL":"family-model", "ANTHROPIC_PROFILE":"ambient-profile"}"#;
         for binding in [None, Some(provider.id)] {
-            agent_setting_service::update(&db.conn, agent, AgentSettingsUpdate { enabled: true, env_json: Some(env_json.into()), model_provider_id: binding }).await.unwrap();
+            agent_setting_service::update(
+                &db.conn,
+                agent,
+                AgentSettingsUpdate {
+                    enabled: true,
+                    env_json: Some(env_json.into()),
+                    binding: ProviderBindingColumns {
+                        provider_id: binding,
+                        protocol: binding
+                            .map(|_| ProviderProtocol::AnthropicMessages.as_str().to_string()),
+                        model: None,
+                    },
+                },
+            )
+            .await
+            .unwrap();
             let env = build_runtime_env_for_agent(&db, agent, None, dir.path(), false, Some(dir.path())).await.unwrap();
             assert_eq!(env.get("ANTHROPIC_DEFAULT_SONNET_MODEL").map(String::as_str), Some(if binding.is_some() { "" } else { "family-model" }));
             assert_eq!(env.get("ANTHROPIC_PROFILE").map(String::as_str), Some(""));
@@ -12346,7 +12381,9 @@ mod native_account_launch_tests {
 
     #[tokio::test]
     async fn native_codex_account_drops_default_json_config_overrides() {
-        use crate::db::service::agent_setting_service::{AgentDefaultInput, AgentSettingsUpdate};
+        use crate::db::service::agent_setting_service::{
+            AgentDefaultInput, AgentSettingsUpdate, ProviderBindingColumns,
+        };
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let data = tempfile::tempdir().unwrap();
         let named = data.path().join("named");
@@ -12358,7 +12395,7 @@ mod native_account_launch_tests {
         agent_setting_service::update(&db.conn, AgentType::Codex, AgentSettingsUpdate {
             enabled: true,
             env_json: Some(serde_json::json!({"CODEX_CONFIG":default_config}).to_string()),
-            model_provider_id: None,
+            binding: ProviderBindingColumns::none(),
         }).await.unwrap();
         let default_env = build_runtime_env_for_agent(&db, AgentType::Codex, None, data.path(), false, None).await.unwrap();
         assert_eq!(default_env.get("CODEX_CONFIG").map(String::as_str), Some(default_config));
@@ -12369,7 +12406,9 @@ mod native_account_launch_tests {
     #[tokio::test]
     async fn native_claude_accounts_do_not_inherit_the_default_gateway_picker() {
         use crate::acp::claude_model_picker::{decode, LAUNCH_KEY};
-        use crate::db::service::agent_setting_service::{AgentDefaultInput, AgentSettingsUpdate};
+        use crate::db::service::agent_setting_service::{
+            AgentDefaultInput, AgentSettingsUpdate, ProviderBindingColumns,
+        };
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let data = tempfile::tempdir().unwrap();
         let home = data.path().join("named");
@@ -12386,7 +12425,7 @@ mod native_account_launch_tests {
                 "ANTHROPIC_BASE_URL": "https://default.example.com",
                 (LAUNCH_KEY): "[\"injected-default-model\"]",
             }).to_string()),
-            model_provider_id: None,
+            binding: ProviderBindingColumns::none(),
         }).await.unwrap();
         store_claude_model_picker(&["default-only-model".to_string()], &db.conn).await.unwrap();
 
