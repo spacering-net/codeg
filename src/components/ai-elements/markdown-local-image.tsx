@@ -146,7 +146,8 @@ function LocalMarkdownImage({
   const picture = (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      key={target.path}
+      {...localImageSource(pathAsDestination(target.path), src)}
       alt={label}
       className="h-auto max-h-96 max-w-full object-contain"
       onError={() => setResult({ scope, path: target.path, data: null })}
@@ -189,6 +190,34 @@ function LocalMarkdownImage({
       />
     </>
   )
+}
+
+/**
+ * The `<img>` attributes for a local image shown from the bytes read for it:
+ * the picture comes from `srcSet`, and `src` keeps a Markdown destination
+ * naming the file. Streamdown's table copy and download (2.8+) write each
+ * image as `![alt](src)` from its `src` attribute — with the data URL there, a
+ * table holding one screenshot copied a megabyte of base64 and failed against
+ * its size limit. With a 1x candidate in `srcset` a browser never requests
+ * `src`, so the destination goes only where Markdown is wanted.
+ *
+ * Only on an `<img>` made with them: React sets `srcset` before `src` when it
+ * creates an image, but in prop order when it updates one, and WebKit starts
+ * loading `src` as soon as it is set — so the caller keys the element to the
+ * file, and a bare `src` is never handed over while the bytes load.
+ */
+export function localImageSource(destination: string, shown: string) {
+  return { srcSet: shown, src: destination }
+}
+
+/**
+ * A file path as a destination that reads back as the same file: `%`, `#`
+ * and `?` escaped, which `localImagePath` takes for an escape, a fragment and
+ * a query (and Streamdown's export leaves as they are). Never a `file:` URL or
+ * any other address.
+ */
+function pathAsDestination(path: string): string {
+  return path.replace(/[%#?]/g, (c) => encodeURIComponent(c))
 }
 
 /** A local image's element (`remarkLocalImages`), drawn as the image. */

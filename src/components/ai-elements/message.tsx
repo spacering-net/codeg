@@ -596,20 +596,17 @@ function MessageResponseImpl({
         // `-webkit-match-parent`, which would align an English item in an
         // Arabic list (or the reverse) by the list's side, not its own.
         "[&_li]:text-start",
-        // Streamdown gives `blockquote` its own `border-l-4
-        // border-muted-foreground/30 … italic`, but those class names live in
-        // node_modules, which Tailwind v4 does not scan — so the two border
-        // utilities generate no CSS and a quote renders as bare indented text
-        // with no rule (the `pl-4`/`my-4`/`text-muted-foreground` on the same
-        // element only survive because they happen to be used elsewhere in src).
-        // Re-declare the rule here, where it IS scanned; the descendant selector
-        // also outranks Streamdown's plain utility class. Rule and indent sit
-        // on the quote's start side, which follows its text: in a left-to-right
-        // quote `ps-4` is Streamdown's own `pl-4`; in a right-to-left one `pe-0`
-        // drops that left padding.
+        // Streamdown gives `blockquote` its own `border-s-4
+        // border-muted-foreground/30 ps-4 … italic`, but those class names live
+        // in node_modules, which Tailwind v4 does not scan — so a utility of
+        // theirs only has CSS when src happens to use it too, and the border
+        // ones do not: a quote would render as bare indented text with no rule.
+        // Re-declare the rule and the indent here, where they ARE scanned; the
+        // descendant selector also outranks Streamdown's plain utility classes.
+        // Both sit on the quote's start side, which follows its text.
         // Upright, not italic: CJK has no true italic, so a browser fakes it by
         // skewing, which looks broken.
-        "[&_blockquote]:border-s-2 [&_blockquote]:border-border [&_blockquote]:ps-4 [&_blockquote]:pe-0 [&_blockquote]:not-italic",
+        "[&_blockquote]:border-s-2 [&_blockquote]:border-border [&_blockquote]:ps-4 [&_blockquote]:not-italic",
         className
       )}
       plugins={plugins}

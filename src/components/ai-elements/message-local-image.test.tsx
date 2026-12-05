@@ -1,4 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  extractTableDataFromElement,
+  tableDataToCSV,
+  tableDataToMarkdown,
+} from "streamdown"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
@@ -35,7 +40,10 @@ import {
   markdownLocalImageComponents,
 } from "./markdown-local-image"
 import { LOCAL_IMAGE_TAG } from "./remark-local-images"
-import { LOCAL_IMAGE_MAX_BYTES } from "@/lib/markdown-local-image"
+import {
+  LOCAL_IMAGE_MAX_BYTES,
+  resolveLocalImage,
+} from "@/lib/markdown-local-image"
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6TAAAAABJRU5ErkJggg=="
@@ -90,7 +98,7 @@ describe("inline local images in real chat Markdown", () => {
       const { container } = render(preview(markdown, root))
       await waitFor(() =>
         expect(screen.getByRole("img", { name: "Preview" })).toHaveAttribute(
-          "src",
+          "srcset",
           `data:image/png;base64,${PNG}`
         )
       )
@@ -163,7 +171,7 @@ describe("inline local images in real chat Markdown", () => {
       render(preview(`请扫码登录：\n\n![登录二维码](${source})`, root))
       await waitFor(() =>
         expect(screen.getByRole("img", { name: "登录二维码" })).toHaveAttribute(
-          "src",
+          "srcset",
           `data:image/png;base64,${PNG}`
         )
       )
@@ -261,6 +269,62 @@ describe("inline local images in real chat Markdown", () => {
     expect(mocks.read).not.toHaveBeenCalled()
   })
 
+  it("copies a table's local image as Markdown naming its file, not its bytes", async () => {
+    // Streamdown's table copy and download write `![alt](src)` from each
+    // image's `src`. A screenshot's base64 there made a megabyte of Markdown,
+    // over the controls' size limit, and the copy failed.
+    const { container } = render(
+      preview("| shot | note |\n| --- | --- |\n| ![Preview](./shot.png) | ok |")
+    )
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Preview" })).toHaveAttribute(
+        "srcset",
+        `data:image/png;base64,${PNG}`
+      )
+    )
+    const data = extractTableDataFromElement(
+      container.querySelector("table") as HTMLElement
+    )
+    const markdown = tableDataToMarkdown(data)
+    // The file's path from the workspace root, never a data or file: URL.
+    expect(markdown).toContain("![Preview](shot.png)")
+    expect(markdown).not.toContain("base64")
+    expect(tableDataToCSV(data)).not.toContain("base64")
+  })
+
+  it.each([
+    // A `#` in the name, written escaped: exported bare it read as a fragment.
+    ["report%23final.png", "report#final.png"],
+    // A literal `%`: exported bare it read as an escape.
+    ["design%2520notes.png", "design%20notes.png"],
+    ["what%3F.png", "what?.png"],
+  ])(
+    "copies %s so the Markdown names the same file again",
+    async (written, file) => {
+      const { container } = render(
+        preview(`| shot |\n| --- |\n| ![Shot](${written}) |`)
+      )
+      await waitFor(() =>
+        expect(screen.getByRole("img", { name: "Shot" })).toHaveAttribute(
+          "srcset"
+        )
+      )
+      expect(mocks.read).toHaveBeenCalledWith(
+        "/repo",
+        file,
+        LOCAL_IMAGE_MAX_BYTES
+      )
+      const markdown = tableDataToMarkdown(
+        extractTableDataFromElement(
+          container.querySelector("table") as HTMLElement
+        )
+      )
+      const destination = /!\[Shot\]\(([^)]*)\)/.exec(markdown)?.[1]
+      expect(destination).toBeDefined()
+      expect(resolveLocalImage(destination!, "/repo")?.path).toBe(file)
+    }
+  )
+
   it("leaves every span to render as itself", () => {
     // A streaming reply's fade wraps each character in a span: drawn through
     // a component, the text being written drew it again for every character
@@ -286,7 +350,7 @@ describe("inline local images in real chat Markdown", () => {
       render(preview(`![qrcode](${source})`, null))
       await waitFor(() =>
         expect(screen.getByRole("img", { name: "qrcode" })).toHaveAttribute(
-          "src",
+          "srcset",
           `data:image/png;base64,${PNG}`
         )
       )
@@ -354,7 +418,7 @@ describe("inline local images in real chat Markdown", () => {
     })
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(screen.getByRole("img", { name: "Preview" })).toHaveAttribute(
-      "src",
+      "srcset",
       `data:image/png;base64,${PNG}`
     )
   })
@@ -374,7 +438,7 @@ describe("inline local images in real chat Markdown", () => {
       finishOld("b2xk")
     })
     expect(screen.getByRole("img", { name: "New" })).toHaveAttribute(
-      "src",
+      "srcset",
       `data:image/png;base64,${PNG}`
     )
   })

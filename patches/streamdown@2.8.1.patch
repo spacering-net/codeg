@@ -1,0 +1,23 @@
+diff --git a/dist/highlighted-body-6RAV4W6J.js b/dist/highlighted-body-6RAV4W6J.js
+index eeab6d7c303c501056fc37d49ccae7d76db5b512..ad3ce655e88480a25ee1257228c18f58e927087a 100644
+--- a/dist/highlighted-body-6RAV4W6J.js
++++ b/dist/highlighted-body-6RAV4W6J.js
+@@ -1,2 +1,2 @@
+ "use client";
+-import {B,f,c}from'./chunk-RIHGWQV5.js';import {useContext,useState,useEffect}from'react';import {jsx}from'react/jsx-runtime';var T=({code:s,isIncomplete:l=false,language:e,maxHeight:d,raw:t,className:a,startLine:c$1,lineNumbers:p,...f$1})=>{let{shikiTheme:r}=useContext(B),o=f(),[H,i]=useState(t);return useEffect(()=>{if(!o){i(t);return}let n=true,u=o.highlight({code:s,isIncomplete:l,language:e,themes:r},B=>{n&&i(B);});return u&&i(u),()=>{n=false;}},[s,l,e,r,o,t]),jsx(c,{className:a,language:e,lineNumbers:p,maxHeight:d,result:H,startLine:c$1,...f$1})};export{T as HighlightedCodeBlockBody};
+\ No newline at end of file
++import {B,f,c}from'./chunk-RIHGWQV5.js';import {useContext,useState,useEffect}from'react';import {jsx}from'react/jsx-runtime';var T=({code:s,isIncomplete:l=false,language:e,maxHeight:d,raw:t,className:a,startLine:c$1,lineNumbers:p,...f$1})=>{let{shikiTheme:r}=useContext(B),o=f(),[H,i]=useState(t);return useEffect(()=>{if(!o){i(t);return}let n=true,abort=new AbortController(),u=o.highlight({code:s,isIncomplete:l,language:e,themes:r,signal:abort.signal},B=>{n&&i(B);});return u&&i(u),()=>{n=false;abort.abort();}},[s,l,e,r,o,t]),jsx(c,{className:a,language:e,lineNumbers:p,maxHeight:d,result:H,startLine:c$1,...f$1})};export{T as HighlightedCodeBlockBody};
+\ No newline at end of file
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 388fb5f55dcd9e018978208290c4cba00d3d33e7..8aa8f1d0cebf99ea51d9bad72f5b1f838ce9b6d6 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -181,6 +181,8 @@ interface HighlightResult {
+  * Options for highlighting code
+  */
+ interface HighlightOptions {
++    /** Aborted when the code view changes or unmounts. */
++    signal?: AbortSignal | undefined;
+     code: string;
+     /**
+      * Whether the code block is still streaming. Its result is superseded by
