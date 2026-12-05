@@ -14,6 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 
 use crate::acp::delegation::broker::{DelegationBroker, StatusWait};
 use crate::acp::browser_tools::{
@@ -52,6 +53,7 @@ use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthori
 use crate::acp::result_tool::ResultToolAccess;
 use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
+use crate::host_plugins::model_tools::ModelToolOffers;
 use serde_json::Value;
 
 /// Hard ceiling on a *positive* `get_delegation_status` long-poll, so a single
@@ -96,27 +98,66 @@ pub struct TokenEntry {
 
 #[derive(Default)]
 pub struct TokenRegistry {
-    inner: RwLock<HashMap<String, TokenEntry>>,
+    inner: RwLock<HashMap<String, RegisteredToken>>,
+}
+
+struct RegisteredToken {
+    entry: TokenEntry,
+    plugin_tools: Option<Arc<ModelToolOffers>>,
+    revoked: CancellationToken,
 }
 
 impl TokenRegistry {
     pub async fn register(&self, token: String, entry: TokenEntry) {
-        self.inner.write().await.insert(token, entry);
+        self.register_with_plugin_tools(token, entry, None).await;
+    }
+
+    pub(crate) async fn register_with_plugin_tools(
+        &self,
+        token: String,
+        entry: TokenEntry,
+        plugin_tools: Option<ModelToolOffers>,
+    ) {
+        if let Some(previous) = self.inner.write().await.insert(token, RegisteredToken {
+            entry,
+            plugin_tools: plugin_tools.map(Arc::new),
+            revoked: CancellationToken::new(),
+        }) {
+            previous.revoked.cancel();
+        }
+    }
+
+    async fn plugin_tools(
+        &self,
+        token: &str,
+    ) -> Option<(Arc<ModelToolOffers>, CancellationToken)> {
+        let tokens = self.inner.read().await;
+        let registered = tokens.get(token)?;
+        Some((registered.plugin_tools.clone()?, registered.revoked.clone()))
     }
 
     pub async fn revoke(&self, token: &str) {
-        self.inner.write().await.remove(token);
+        if let Some(registered) = self.inner.write().await.remove(token) {
+            registered.revoked.cancel();
+        }
     }
 
     pub async fn lookup(&self, token: &str) -> Option<TokenEntry> {
-        self.inner.read().await.get(token).cloned()
+        Some(self.inner.read().await.get(token)?.entry.clone())
     }
 
     /// Drop every token whose `parent_connection_id` matches. Used on parent
     /// connection teardown so a leaked token can't be reused.
     pub async fn revoke_by_parent(&self, parent_connection_id: &str) {
         let mut map = self.inner.write().await;
-        map.retain(|_, entry| entry.parent_connection_id != parent_connection_id);
+        map.retain(|_, record| {
+            if record.entry.parent_connection_id == parent_connection_id {
+                record.revoked.cancel();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// How many companions are currently reachable, and across how many
@@ -129,7 +170,7 @@ impl TokenRegistry {
         let map = self.inner.read().await;
         let parents: std::collections::HashSet<&str> = map
             .values()
-            .map(|entry| entry.parent_connection_id.as_str())
+            .map(|record| record.entry.parent_connection_id.as_str())
             .collect();
         TokenStats {
             companions: map.len(),
@@ -595,6 +636,30 @@ impl DelegationListener {
             BrokerMessage::ResultSchema(req) => BrokerResponse {
                 outcome: serde_json::json!({ "schema": self.process_result_schema(req).await }),
             },
+            BrokerMessage::PluginTools(req) => {
+                let tools = match self.tokens.plugin_tools(&req.token).await {
+                    Some((offers, revoked)) => offers.list(&revoked).await,
+                    None => Vec::new(),
+                };
+                BrokerResponse { outcome: serde_json::json!({"tools": tools}) }
+            },
+            BrokerMessage::PluginToolCall(req) => {
+                let outcome = match self.tokens.plugin_tools(&req.token).await {
+                    Some((offers, revoked)) => {
+                        let result = offers.call(&req.name, req.arguments, &revoked).await;
+                        if revoked.is_cancelled() {
+                            serde_json::json!({ "error": "Plugin tool is unavailable" })
+                        } else {
+                            match result {
+                                Ok(value) => serde_json::json!({ "value": value }),
+                                Err(error) => serde_json::json!({ "error": error.message }),
+                            }
+                        }
+                    }
+                    None => serde_json::json!({ "error": "Plugin tool is unavailable" }),
+                };
+                BrokerResponse { outcome }
+            }
             BrokerMessage::SubmitResult(req) => {
                 let outcome = self.process_submit_result(req).await;
                 BrokerResponse {
@@ -4770,5 +4835,110 @@ mod tests {
             .unwrap()
             .iter()
             .all(|(conn, _)| conn == "parent-conn"));
+    }
+
+    #[tokio::test]
+    async fn host_plugins_model_tools_are_scoped_to_the_launch_and_activation() {
+        use crate::acp::delegation::transport::{BrokerPluginToolCall, BrokerPluginToolsRequest};
+        use crate::host_plugins::{
+            model_tools::tests::{install_fixture, ID}, HostPlugins, Mutation,
+        };
+        use serde_json::json;
+
+        let data = tempfile::tempdir().unwrap();
+        let host = Arc::new(HostPlugins::new(data.path()));
+        let _source = install_fixture(&host, true).await;
+        let set_enabled = |enabled| {
+            host.apply_async(Mutation::SetEnabled {
+                id: ID.into(),
+                enabled,
+                review_acknowledged: false,
+                review_fingerprint: None,
+            })
+        };
+        let tokens = Arc::new(TokenRegistry::default());
+        let entry = |parent: &str| TokenEntry {
+            parent_connection_id: parent.into(),
+            working_dir: data.path().into(),
+            agent_hosts_tools: true,
+        };
+        tokens
+            .register("unoffered".into(), entry("unoffered"))
+            .await;
+        tokens
+            .register_with_plugin_tools(
+                "offered".into(),
+                entry("offered"),
+                ModelToolOffers::new(&host).await,
+            )
+            .await;
+        let listener = make_listener(
+            make_broker(Arc::new(MockSpawner::new())).await,
+            tokens.clone(),
+            None,
+        );
+        let list = |token: &str| {
+            serve(
+                listener.clone(),
+                BrokerMessage::PluginTools(BrokerPluginToolsRequest {
+                    token: token.into(),
+                }),
+            )
+        };
+        let listed = list("offered").await;
+        let offer = &listed["tools"][0];
+        assert_eq!(offer["inputSchema"]["required"], json!(["name"]));
+        let name = offer["name"].as_str().unwrap();
+        let call = |token: &str, name: &str, arguments: Value| {
+            serve(
+                listener.clone(),
+                BrokerMessage::PluginToolCall(BrokerPluginToolCall {
+                    token: token.into(),
+                    name: name.into(),
+                    arguments,
+                }),
+            )
+        };
+        assert_eq!(
+            call("offered", name, json!({"name": "Ada"})).await["value"],
+            "Hello, Ada!"
+        );
+        assert!(call("offered", name, json!({"name": 42})).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("schema"));
+        assert!(call("offered", "greet", json!({"name": "Ada"}))
+            .await
+            .get("error")
+            .is_some());
+        assert_eq!(list("unoffered").await["tools"], json!([]));
+        assert!(call("unoffered", name, json!({"name": "Ada"}))
+            .await
+            .get("error")
+            .is_some());
+
+        set_enabled(false).await.unwrap();
+        assert_eq!(list("offered").await["tools"], json!([]));
+        set_enabled(true).await.unwrap();
+        assert!(call("offered", name, json!({"name": "Ada"}))
+            .await
+            .get("error")
+            .is_some());
+        tokens
+            .register_with_plugin_tools(
+                "fresh".into(),
+                entry("fresh"),
+                ModelToolOffers::new(&host).await,
+            )
+            .await;
+        assert_eq!(
+            call("fresh", name, json!({"name": "Ada"})).await["value"],
+            "Hello, Ada!"
+        );
+        tokens.revoke_by_parent("fresh").await;
+        assert!(call("fresh", name, json!({"name": "Ada"}))
+            .await
+            .get("error")
+            .is_some());
     }
 }

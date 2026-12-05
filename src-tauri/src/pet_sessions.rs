@@ -166,6 +166,7 @@ mod tests {
                 tool_call: serde_json::json!({}),
                 options: vec![],
                 queued: 0,
+                require_human: false,
             },
             AcpEvent::PermissionResolved {
                 request_id: "r1".into(),
