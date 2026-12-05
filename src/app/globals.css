@@ -2893,9 +2893,10 @@
   }
 }
 
-/* The prose being written (`MarkdownText`), as it arrives: every character
-   Streamdown wraps for it (`[data-sd-animate]`) fades in, a chunk's
-   characters one after another (`--sd-delay`), and a block that is not words
+/* The prose being written (`MarkdownText`), as it arrives: every word (in
+   Chinese and Japanese, every character) Streamdown wraps for it
+   (`[data-sd-animate]`) fades in, a chunk's words one after another
+   (`--sd-delay`), and a block that is not words
    — a code block, a table, a rule, an image — fades in whole. A transition
    from the starting style rather than Streamdown's keyframes, which its next
    render re-times to nothing mid-fade; and a starting style applies only to
