@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { subscribe } from "@/lib/platform"
 import { AlertTriangle, Check, FileWarning, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -76,13 +76,32 @@ export function ConflictDialog({
     }
   }, [folderPath, open, conflictedFiles])
 
+  // The latest callbacks, for the merge events: a parent passes new ones each
+  // render, and listening again for each would churn the subscriptions.
+  const onResolvedRef = useRef(onResolved)
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onResolvedRef.current = onResolved
+    onCloseRef.current = onClose
+  })
+
   // Listen for merge events from the merge window
   useEffect(() => {
     if (!open) return
 
+    let disposed = false
     let unlistenResolved: (() => void) | null = null
     let unlistenCompleted: (() => void) | null = null
     let unlistenAborted: (() => void) | null = null
+    /** A listener in after the effect was cleaned up is let go of at once:
+     *  it would act on every later merge event besides the current one's. */
+    const kept = (fn: () => void) => {
+      if (disposed) {
+        fn()
+        return null
+      }
+      return fn
+    }
 
     subscribe<{ folder_id: number; file: string }>(
       "folder://merge-conflict-resolved",
@@ -92,18 +111,18 @@ export function ConflictDialog({
       }
     )
       .then((fn) => {
-        unlistenResolved = fn
+        unlistenResolved = kept(fn)
       })
       .catch(() => {})
 
     subscribe<{ folder_id: number }>("folder://merge-completed", (payload) => {
       if (payload.folder_id !== folderId) return
       setDone(true)
-      onResolved()
-      onClose()
+      onResolvedRef.current()
+      onCloseRef.current()
     })
       .then((fn) => {
-        unlistenCompleted = fn
+        unlistenCompleted = kept(fn)
       })
       .catch(() => {})
 
@@ -113,19 +132,20 @@ export function ConflictDialog({
       if (payload.folder_id !== folderId) return
       setDone(true)
       setResolvedFiles(new Set())
-      onClose()
+      onCloseRef.current()
     })
       .then((fn) => {
-        unlistenAborted = fn
+        unlistenAborted = kept(fn)
       })
       .catch(() => {})
 
     return () => {
+      disposed = true
       unlistenResolved?.()
       unlistenCompleted?.()
       unlistenAborted?.()
     }
-  }, [open, folderId, onResolved, onClose])
+  }, [open, folderId])
 
   // Periodically refresh conflict status (skip for pull — merge is aborted
   // until the merge tool re-starts it, so git index has no conflicts yet)

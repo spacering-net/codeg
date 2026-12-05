@@ -1015,7 +1015,9 @@ describe("PersonalAgentProvider, a reply in flight (P6)", () => {
       await flush()
     })
     expect(ctx?.live).toBe(held)
-    // Settled: a push that comes late is not taken.
+    // Settled: its row draws it, so its copy goes — the page holds no copy
+    // of a reply once done (or every reply streamed stayed held) — and a push
+    // that comes late is not taken.
     await act(async () => {
       bus.handler?.({
         kind: "timeline",
@@ -1023,11 +1025,38 @@ describe("PersonalAgentProvider, a reply in flight (P6)", () => {
       })
       await flush()
     })
+    expect(ctx?.live?.has(40)).toBe(false)
     await act(async () => {
       bus.handler?.({ kind: "reply", row_id: 40, ...live(9, ["A", "B", "C"]) })
       await flush()
     })
+    expect(ctx?.live?.has(40)).toBe(false)
+  })
+
+  it("refuses a copy pushed right behind the row that settled it, before that row is drawn", async () => {
+    api.personalAgentGet.mockResolvedValueOnce(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValue(page([running]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    await act(async () => {
+      bus.handler?.({ kind: "reply", row_id: 40, ...live(7, ["A", "B"]) })
+      await flush()
+    })
     expect(ctx?.live?.get(40)?.ver).toBe(7)
+    // Both in one go: the late copy comes before the settled row is drawn.
+    await act(async () => {
+      bus.handler?.({
+        kind: "timeline",
+        rows: [{ ...running, body: "B", data: { state: "done" } }],
+      })
+      bus.handler?.({ kind: "reply", row_id: 40, ...live(9, ["A", "B", "C"]) })
+      await flush()
+    })
+    expect(ctx?.live?.has(40)).toBe(false)
   })
 })
 
@@ -1079,6 +1108,46 @@ describe("PersonalAgentProvider, back from a lost connection (P6)", () => {
     })
     expect(ctx?.rows.some((r) => r.id === 41)).toBe(true)
     expect(ctx?.live?.get(40)?.ver).toBe(8)
+  })
+
+  it("lets go of a copy pushed while it reads when the rows read say the reply is done", async () => {
+    const T = "2026-11-25T10:00:00Z"
+    const reply = row(40, "reply", T, { data: { state: "running" } })
+    api.personalAgentGet.mockResolvedValue(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValueOnce(page([reply]))
+    api.personalAgentDispatches.mockResolvedValue([])
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    let rows: ((p: TimelinePage) => void) | null = null
+    api.personalAgentTimeline.mockImplementationOnce(
+      () =>
+        new Promise<TimelinePage>((resolve) => {
+          rows = resolve
+        })
+    )
+    await act(async () => {
+      bus.reconnect?.()
+      await flush()
+    })
+    await act(async () => {
+      bus.handler?.({
+        kind: "reply",
+        row_id: 40,
+        current: null,
+        texts: [{ n: 1, text: "A" }],
+        ver: 8,
+      })
+      await flush()
+    })
+    await act(async () => {
+      rows?.(page([{ ...reply, body: "A", data: { state: "done" } }]))
+      await flush()
+    })
+    expect(ctx?.live?.has(40)).toBe(false)
   })
 })
 

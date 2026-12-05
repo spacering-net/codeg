@@ -870,8 +870,10 @@ export function MessageList({
   const keepPlace = useCallback(() => {
     const held = keepAt.current
     const root = scrollRef.current
-    if (!held || !root) return
-    if (performance.now() > held.until) {
+    if (!held) return
+    // The list went (the page left): nothing to keep in place, and the frames
+    // asking for it each frame stop with it rather than run on for good.
+    if (!root || performance.now() > held.until) {
       keepAt.current = null
       return
     }

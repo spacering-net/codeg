@@ -40,6 +40,9 @@ export interface LiveTurn {
   ver: number
 }
 
+/** Replies lately seen settled that a store remembers (`lateSettled`). */
+const LATE_SETTLED = 64
+
 /** The longest a recovery's reads hold back what is pushed meanwhile. */
 const RECOVER_HOLD_MS = 5_000
 
@@ -177,6 +180,26 @@ export function stampKey(stamp: string): string {
   )
   if (!m) return stamp
   return `${m[1]}T${m[2]}.${(m[3] ?? "").padEnd(9, "0").slice(0, 9)}`
+}
+
+/** A reply done running: its row holds all it says, no copy in flight. */
+function settledReply(row: TimelineRow): boolean {
+  return row.kind === "reply" && row.data?.state !== "running"
+}
+
+/** The replies in flight, less those `rows` say have settled. */
+function dropSettled(
+  held: LiveReplies,
+  rows: readonly TimelineRow[]
+): LiveReplies {
+  if (held.size === 0) return held
+  let next: Map<number, LiveTurn> | null = null
+  for (const row of rows) {
+    if (!held.has(row.id) || !settledReply(row)) continue
+    next ??= new Map(held)
+    next.delete(row.id)
+  }
+  return next ?? held
 }
 
 /** Merge rows into the held set by id, keeping id order. */
@@ -358,10 +381,16 @@ function usePersonalAgentStore(
   /** A copy of reply `rowId` in flight: taken only when newer than the one
    *  held (a slow read never takes text back), and never once the row
    *  settled — the settled row draws it then, alone. */
+  /** Replies lately seen settled, oldest first: a copy pushed after the row
+   *  that settled it, before that row is drawn (`rowsRef` still says it
+   *  runs), is not taken either. Only the latest few — a late copy follows
+   *  its reply's end closely. */
+  const lateSettled = useRef(new Set<number>())
   const takeLive = useCallback(
     (rowId: number, turn: LiveTurn) => {
+      if (lateSettled.current.has(rowId)) return
       const row = rowsRef.current.find((r) => r.id === rowId)
-      if (row && row.kind === "reply" && row.data?.state !== "running") return
+      if (row && settledReply(row)) return
       const r = recovering.current
       if (r.active) {
         const had = r.held.get(rowId)
@@ -386,6 +415,19 @@ function usePersonalAgentStore(
   const merge = useCallback((incoming: readonly TimelineRow[]) => {
     if (incoming.length === 0) return
     setRows((held) => mergeRows(held, incoming))
+    // A reply settled draws from its row from here on: its copy goes, in the
+    // same update, or every reply the window ever streamed stayed held.
+    const late = lateSettled.current
+    for (const row of incoming) {
+      if (!settledReply(row)) continue
+      late.delete(row.id)
+      late.add(row.id)
+    }
+    for (const id of late) {
+      if (late.size <= LATE_SETTLED) break
+      late.delete(id)
+    }
+    setLiveReplies((held) => dropSettled(held, incoming))
   }, [])
 
   /** Read the snapshot, tagged with the order it was asked for; `null`
@@ -417,6 +459,7 @@ function usePersonalAgentStore(
           // it holds from here on is the new one's.
           recovering.current.rows = []
           recovering.current.held.clear()
+          lateSettled.current.clear()
           rowsRef.current = []
           setRows([])
           setHasOlder(false)
@@ -504,7 +547,11 @@ function usePersonalAgentStore(
       r.rows = []
       r.held.clear()
       merge(rows)
-      for (const [rowId, turn] of held) publishLive(rowId, turn)
+      // Not a copy of a reply the rows read or waiting say settled (both
+      // merged by now).
+      for (const [rowId, turn] of held) {
+        if (!lateSettled.current.has(rowId)) publishLive(rowId, turn)
+      }
       if (rows.some(movesUnseen)) nudgeStatusRef.current()
     }
     const timer = setTimeout(() => {

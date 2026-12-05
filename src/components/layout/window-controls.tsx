@@ -57,7 +57,8 @@ export function WindowControls() {
       appWindow
         .onResized(() => scheduleSync())
         .then((unlisten) => {
-          unlistenResize = unlisten
+          if (disposed) unlisten()
+          else unlistenResize = unlisten
         })
         .catch(() => {
           unlistenResize = null
