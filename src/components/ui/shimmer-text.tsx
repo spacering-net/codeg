@@ -20,8 +20,15 @@ export function ShimmerLight({
    *  stop when the chat's animations are off. */
   still?: boolean
 }) {
+  // A new light for new words. The light and its copy move by percentages of
+  // the label's width, which WebKit turns into pixels for the compositor;
+  // when the words change, the copy's `content` changes and its animation is
+  // sent again at the label's new width while the light's keeps the old one
+  // (±36px against ±45px from 48px to 60px) — the copy drifts off the words.
+  // Made afresh, both start together at the same width.
   return (
     <span
+      key={text}
       aria-hidden="true"
       className="activity-shimmer-light"
       data-text={text}

@@ -67,12 +67,18 @@ describe("ShimmerText", () => {
     expect(light).not.toHaveAttribute("data-still")
   })
 
-  it("follows its words as they change", () => {
+  it("is made afresh for new words, and kept while they stay", () => {
+    // WebKit sends the copy's animation again at the label's new width when
+    // its `content` changes, but not the light's: the two stop cancelling and
+    // the copy drifts off the words. A new light starts both together.
     const view = render(<ShimmerLight text="Reading a.ts" />)
     const light = view.container.firstElementChild!
-    view.rerender(<ShimmerLight text="Reading b.ts" />)
+    view.rerender(<ShimmerLight text="Reading a.ts" />)
     expect(view.container.firstElementChild).toBe(light)
-    expect(light).toHaveAttribute("data-text", "Reading b.ts")
+    view.rerender(<ShimmerLight text="Reading b.ts" />)
+    const next = view.container.firstElementChild!
+    expect(next).not.toBe(light)
+    expect(next).toHaveAttribute("data-text", "Reading b.ts")
   })
 })
 
