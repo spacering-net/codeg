@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
 import type { PromptRewindTarget } from "@/lib/api"
+import { agentAccountKey } from "@/lib/agent-accounts"
 import {
   useAcpActions,
   useConnectionStore,
@@ -153,7 +154,8 @@ export interface UseConnectionReturn {
     agentType: AgentType,
     workingDir?: string,
     sessionId?: string,
-    conversationId?: number
+    conversationId?: number,
+    agentAccountId?: string | null
   ) => Promise<void>
   disconnect: (onlyIfIdle?: boolean) => Promise<void>
   /** Restart the session (disconnect + resume same sessionId) so it picks up
@@ -318,7 +320,9 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const selectorsLocked = connection?.selectorsLocked ?? false
   const sessionId = connection?.sessionId ?? null
   const cached = connection?.agentType
-    ? getCachedSelectors(connection.agentType)
+    ? getCachedSelectors(
+        agentAccountKey(connection.agentType, connection.agentAccountId)
+      )
     : null
   const hasCachedSelectors = cached !== null
   const connectedWorkingDir = connection?.workingDir ?? null
@@ -356,14 +360,16 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       agentType: AgentType,
       workingDir?: string,
       sessionId?: string,
-      conversationId?: number
+      conversationId?: number,
+      agentAccountId?: string | null
     ) =>
       actions.connect(
         contextKey,
         agentType,
         workingDir,
         sessionId,
-        conversationId
+        conversationId,
+        agentAccountId
       ),
     [actions, contextKey]
   )

@@ -370,10 +370,11 @@ type PendingLogin = AntigravityLoginStart
  * browser they do have, then write the pasted code back to the process. See
  * `src-tauri/src/acp/antigravity_login.rs`.
  */
-function HeadlessSignIn({
+export function HeadlessSignIn({
   method,
   disabled,
   needsSave,
+  accountId,
 }: {
   method: AntigravityAuthMethod
   disabled: boolean
@@ -381,6 +382,7 @@ function HeadlessSignIn({
    *  backend signs in with the persisted environment, so consenting now would
    *  only fail at license resolution afterwards. */
   needsSave: boolean
+  accountId?: string
 }) {
   const t = useTranslations("AcpAgentSettings")
   const [pending, setPending] = useState<PendingLogin | null>(null)
@@ -454,7 +456,9 @@ function HeadlessSignIn({
     setOutcome(null)
     setRedirect("")
     try {
-      const started = await acpAntigravityLoginStart(startedFor)
+      const started = accountId
+        ? await acpAntigravityLoginStart(startedFor, accountId)
+        : await acpAntigravityLoginStart(startedFor)
       if (!stillOurs(startedFor)) {
         // 面板已关闭或用户切换到其他认证方式时，立即通知后端终止刚启动的
         // `agy acp --login` 子进程，避免遗留后台进程或展示旧认证方式的链接。
@@ -476,7 +480,7 @@ function HeadlessSignIn({
     } finally {
       if (mountedRef.current) setBusy(false)
     }
-  }, [method, stillOurs, t])
+  }, [method, stillOurs, t, accountId])
 
   const finish = useCallback(async () => {
     if (!pending) return
