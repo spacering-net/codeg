@@ -1,14 +1,31 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Eye, EyeOff, Loader2, Save } from "lucide-react"
 import { toast } from "sonner"
 
+import {
+  AgentPanelCard,
+  AgentPanelSaveBar,
+} from "@/components/settings/agent-panel-layout"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import type { AcpAgentInfo } from "@/lib/types"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import type { ProviderBindingArgs } from "@/lib/api"
+import { endpointUrl } from "@/lib/provider-binding"
+import type { AcpAgentInfo, ModelProviderInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
+
+/** The format deepseek-acp talks a bound provider in. */
+const DEEPSEEK_PROVIDER_PROTOCOL = "anthropic_messages" as const
+const DEEPSEEK_MODEL_ENV = "DEEPSEEK_ACP_MODEL"
 
 const DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
 /** Endpoint override. `llm-deepseek` resolves it per request through the
@@ -132,7 +149,8 @@ export function isValidDeepSeekBaseUrl(value: string): boolean {
  * The list those selectors choose FROM is a different thing. Through 0.9.0 it
  * lives in a different file — `llm-deepseek.models` in the harness settings
  * document, edited by the sibling `DeepSeekModelListEditor` under its own
- * section; since 0.10.0 it is built into the bridge and cannot be edited.
+ * section; 0.10.0 and 0.11.0 build it into the bridge and cannot edit it, and
+ * 0.12.0 lays that section over the built-in one again.
  *
  * Both fields here are plain per-agent env vars, read at spawn — a save reaches
  * sessions started after it, not the ones already running.
@@ -140,13 +158,38 @@ export function isValidDeepSeekBaseUrl(value: string): boolean {
 export function DeepSeekConfigPanel({
   agent,
   saving,
+  providers,
   onSaveEnv,
 }: {
   agent: AcpAgentInfo
   saving: boolean
-  onSaveEnv: (env: Record<string, string>, enabled: boolean) => Promise<unknown>
+  /** The model providers serving an Anthropic Messages endpoint. */
+  providers: readonly ModelProviderInfo[]
+  onSaveEnv: (
+    env: Record<string, string>,
+    enabled: boolean,
+    binding: ProviderBindingArgs | null
+  ) => Promise<unknown>
 }) {
   const t = useTranslations("AcpAgentSettings")
+
+  // Where the endpoint and key come from: typed here, or a model provider's
+  // Anthropic Messages endpoint and key.
+  const [source, setSource] = useState<"custom" | "model_provider">(() =>
+    agent.model_provider_id != null ? "model_provider" : "custom"
+  )
+  const [providerId, setProviderId] = useState<number | null>(
+    () => agent.model_provider_id ?? null
+  )
+  const provider = useMemo(
+    () =>
+      providers.find((p) => p.id === providerId) ??
+      (source === "model_provider" ? (providers[0] ?? null) : null),
+    [providers, providerId, source]
+  )
+  const providerUrl = provider
+    ? (endpointUrl(provider, DEEPSEEK_PROVIDER_PROTOCOL) ?? "")
+    : ""
 
   const [baseUrl, setBaseUrl] = useState(
     () => agent.env[DEEPSEEK_BASE_URL_ENV] ?? ""
@@ -193,13 +236,34 @@ export function DeepSeekConfigPanel({
     }
   }, [persistedKey, persistedBaseUrl])
 
-  const baseUrlValid = isValidDeepSeekBaseUrl(baseUrl)
-  const saveDisabled = saving || !baseUrlValid
+  const bound = source === "model_provider"
+  // A provider's URL is checked as a typed one is: the adapter appends its
+  // path to the text either way.
+  const baseUrlValid = isValidDeepSeekBaseUrl(bound ? providerUrl : baseUrl)
+  const saveDisabled = saving || !baseUrlValid || (bound && !provider)
 
   const handleSave = useCallback(async () => {
+    if (bound) {
+      if (!provider) return
+      // The provider's endpoint and key reach the env as the cascade writes
+      // them; the launch model stays the raw editor's.
+      const env = buildDeepSeekEnv(agent.env, provider.api_key, providerUrl)
+      try {
+        await onSaveEnv(env, agent.enabled, {
+          modelProviderId: provider.id,
+          modelProviderProtocol: DEEPSEEK_PROVIDER_PROTOCOL,
+          modelProviderModel: agent.env[DEEPSEEK_MODEL_ENV]?.trim() || null,
+        })
+        toast.success(t("toasts.deepseekSaved"))
+      } catch (error) {
+        console.error("[DeepSeek] save config failed", error)
+        toast.error(t("toasts.saveDeepSeekFailed"))
+      }
+      return
+    }
     const env = buildDeepSeekEnv(agent.env, apiKey, baseUrl)
     try {
-      await onSaveEnv(env, agent.enabled)
+      await onSaveEnv(env, agent.enabled, null)
       // Show what was actually stored: the endpoint loses its trailing slash
       // and both fields are trimmed, so the text left on screen would
       // otherwise differ from the value sessions will use.
@@ -220,94 +284,182 @@ export function DeepSeekConfigPanel({
       console.error("[DeepSeek] save config failed", error)
       toast.error(t("toasts.saveDeepSeekFailed"))
     }
-  }, [agent.env, agent.enabled, apiKey, baseUrl, onSaveEnv, t])
+  }, [
+    agent.env,
+    agent.enabled,
+    apiKey,
+    baseUrl,
+    bound,
+    onSaveEnv,
+    provider,
+    providerUrl,
+    t,
+  ])
 
   return (
-    <div className="space-y-3 rounded-md border bg-muted/10 p-3">
-      <div>
-        <label className="text-xs font-medium">
-          {t("deepseek.configManagement")}
-        </label>
-        <p className="mt-1 text-2xs text-muted-foreground">
-          {t("deepseek.configDescription")}
-        </p>
-      </div>
-
-      {/* ── Endpoint ───────────────────────────────────────────────── */}
-      <div className="space-y-1.5">
-        <label
-          htmlFor="deepseek-base-url"
-          className="text-2xs text-muted-foreground"
-        >
-          {t("deepseek.baseUrlLabel")}
-        </label>
-        <Input
-          id="deepseek-base-url"
-          type="url"
-          inputMode="url"
-          value={baseUrl}
-          onChange={(event) => {
-            dirty.current.baseUrl = true
-            setBaseUrl(event.target.value)
-          }}
-          placeholder={DEEPSEEK_DEFAULT_BASE_URL}
-          disabled={saving}
-          aria-invalid={!baseUrlValid}
-          aria-describedby="deepseek-base-url-hint"
-        />
-        <p
-          id="deepseek-base-url-hint"
-          className={cn(
-            "text-2xs",
-            baseUrlValid ? "text-muted-foreground" : "text-destructive"
-          )}
-        >
-          {baseUrlValid
-            ? t("deepseek.baseUrlHint")
-            : t("deepseek.baseUrlInvalid")}
-        </p>
-      </div>
-
-      {/* ── Credential ─────────────────────────────────────────────── */}
-      <div className="space-y-1.5">
-        <label
-          htmlFor="deepseek-api-key"
-          className="text-2xs text-muted-foreground"
-        >
-          {t("deepseek.apiKeyLabel")}
-        </label>
-        <div className="flex items-center gap-2">
-          <Input
-            id="deepseek-api-key"
-            type={showKey ? "text" : "password"}
-            value={apiKey}
-            onChange={(event) => {
-              dirty.current.apiKey = true
-              setApiKey(event.target.value)
-            }}
-            placeholder="sk-..."
+    <AgentPanelCard
+      title={t("deepseek.configManagement")}
+      description={t("deepseek.configDescription")}
+    >
+      {/* ── Source ─────────────────────────────────────────────────── */}
+      {/* Offered once there is a provider to pick (or one is bound). */}
+      {(providers.length > 0 || agent.model_provider_id != null) && (
+        <div className="space-y-1.5">
+          <label className="text-2xs text-muted-foreground">
+            {t("deepseek.sourceLabel")}
+          </label>
+          <Select
+            value={source}
+            onValueChange={(value) =>
+              setSource(value as "custom" | "model_provider")
+            }
             disabled={saving}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setShowKey((prev) => !prev)}
-            title={showKey ? t("actions.hideApiKey") : t("actions.showApiKey")}
           >
-            {showKey ? (
-              <EyeOff className="h-3.5 w-3.5" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" />
-            )}
-          </Button>
+            <SelectTrigger
+              className="w-full"
+              aria-label={t("deepseek.sourceLabel")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectItem value="custom">
+                {t("authModeCustomEndpoint")}
+              </SelectItem>
+              <SelectItem value="model_provider">
+                {t("authModeModelProvider")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-        <p className="text-2xs text-muted-foreground">
-          {t("deepseek.apiKeyHint")}
-        </p>
-      </div>
+      )}
 
-      <div className="flex justify-end">
+      {bound ? (
+        <div className="space-y-1.5">
+          <label className="text-2xs text-muted-foreground">
+            {t("selectModelProvider")}
+          </label>
+          {providers.length > 0 ? (
+            <Select
+              value={provider ? String(provider.id) : ""}
+              onValueChange={(value) => setProviderId(Number(value))}
+              disabled={saving}
+            >
+              <SelectTrigger
+                className="w-full"
+                aria-label={t("selectModelProvider")}
+              >
+                <SelectValue placeholder={t("selectModelProvider")} />
+              </SelectTrigger>
+              <SelectContent align="start">
+                {providers.map((p) => (
+                  <SelectItem key={p.id} value={String(p.id)}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <p className="text-2xs text-muted-foreground">
+              {t("noModelProviderAvailable")}
+            </p>
+          )}
+          {provider && (
+            <p className="truncate font-mono text-2xs text-muted-foreground">
+              {providerUrl}
+            </p>
+          )}
+          {provider && !baseUrlValid && (
+            <p className="text-2xs text-destructive">
+              {t("deepseek.baseUrlInvalid")}
+            </p>
+          )}
+          {/* A key from `deepseek-acp --setup` still wins over the provider's
+            and would go to its endpoint. */}
+          <p className="text-2xs text-muted-foreground">
+            {t("deepseek.apiKeyHint")}
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* ── Endpoint ───────────────────────────────────────────────── */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="deepseek-base-url"
+              className="text-2xs text-muted-foreground"
+            >
+              {t("deepseek.baseUrlLabel")}
+            </label>
+            <Input
+              id="deepseek-base-url"
+              type="url"
+              inputMode="url"
+              value={baseUrl}
+              onChange={(event) => {
+                dirty.current.baseUrl = true
+                setBaseUrl(event.target.value)
+              }}
+              placeholder={DEEPSEEK_DEFAULT_BASE_URL}
+              disabled={saving}
+              aria-invalid={!baseUrlValid}
+              aria-describedby="deepseek-base-url-hint"
+            />
+            <p
+              id="deepseek-base-url-hint"
+              className={cn(
+                "text-2xs",
+                baseUrlValid ? "text-muted-foreground" : "text-destructive"
+              )}
+            >
+              {baseUrlValid
+                ? t("deepseek.baseUrlHint")
+                : t("deepseek.baseUrlInvalid")}
+            </p>
+          </div>
+
+          {/* ── Credential ─────────────────────────────────────────────── */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="deepseek-api-key"
+              className="text-2xs text-muted-foreground"
+            >
+              {t("deepseek.apiKeyLabel")}
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="deepseek-api-key"
+                type={showKey ? "text" : "password"}
+                value={apiKey}
+                onChange={(event) => {
+                  dirty.current.apiKey = true
+                  setApiKey(event.target.value)
+                }}
+                placeholder="sk-..."
+                disabled={saving}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowKey((prev) => !prev)}
+                title={
+                  showKey ? t("actions.hideApiKey") : t("actions.showApiKey")
+                }
+              >
+                {showKey ? (
+                  <EyeOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </div>
+            <p className="text-2xs text-muted-foreground">
+              {t("deepseek.apiKeyHint")}
+            </p>
+          </div>
+        </>
+      )}
+
+      <AgentPanelSaveBar>
         <Button
           type="button"
           size="sm"
@@ -327,7 +479,7 @@ export function DeepSeekConfigPanel({
             </>
           )}
         </Button>
-      </div>
-    </div>
+      </AgentPanelSaveBar>
+    </AgentPanelCard>
   )
 }

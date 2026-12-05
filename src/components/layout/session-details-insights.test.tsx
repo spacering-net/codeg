@@ -11,6 +11,7 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import type { DbConversationSummary } from "@/lib/types"
 import type { MessageNavEntry } from "@/components/message/conversation-message-nav"
 import {
   publishTranscriptInsights,
@@ -24,16 +25,71 @@ import {
 vi.mock("@/components/message/session-viewer-host", () => ({
   SessionViewerHost: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
+const { activateConversationPane } = vi.hoisted(() => ({
+  activateConversationPane: vi.fn(),
+}))
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({
     openFilePreview: vi.fn(),
     openSessionFileDiff: vi.fn(),
   }),
+  useOptionalWorkspaceActions: () => ({ activateConversationPane }),
 }))
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: { path: "/repo" } }),
 }))
+vi.mock("@/components/agent-icon", () => ({
+  AgentIcon: () => <span data-testid="agent-icon" />,
+}))
+const { mockAsks, mockDetach } = vi.hoisted(() => ({
+  mockAsks: vi.fn<(parentId: number | null, kind: string) => unknown>(
+    () => null
+  ),
+  mockDetach: vi.fn(),
+}))
+vi.mock("@/hooks/use-ask-conversations", () => ({
+  useLinkedConversations: (parentId: number | null, kind: string) =>
+    mockAsks(parentId, kind),
+}))
+vi.mock("@/components/conversations/use-detach-ask-conversation", () => ({
+  useDetachAskConversation: () => mockDetach,
+}))
+// The real composer probes its agent and mounts the whole message input; the
+// stub shows what it is handed and sends a fixed draft.
+const { askComposerProps, ASK_DRAFT, ASK_PICK } = vi.hoisted(() => ({
+  askComposerProps: [] as Array<Record<string, unknown>>,
+  ASK_DRAFT: { blocks: [{ type: "text", text: "why?" }], displayText: "why?" },
+  ASK_PICK: {
+    agentType: "claude_code",
+    modeId: "plan",
+    configValues: { model: "opus" },
+  },
+}))
+vi.mock("@/components/message/selection-ask-composer", () => ({
+  SelectionAskComposer: (props: {
+    selection: string
+    placeholder?: string
+    onSubmit: (draft: unknown, pick: unknown) => boolean
+    onClose: () => void
+  }) => {
+    askComposerProps.push(props)
+    return (
+      <div data-testid="ask-composer" data-placeholder={props.placeholder}>
+        <button
+          type="button"
+          onClick={() => props.onSubmit(ASK_DRAFT, ASK_PICK)}
+        >
+          send-ask
+        </button>
+        <button type="button" onClick={props.onClose}>
+          close-ask
+        </button>
+      </div>
+    )
+  },
+}))
 
+import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
 import { SessionDetailsInsights } from "./session-details-insights"
 
 const CONVERSATION = 7
@@ -89,7 +145,11 @@ function publish(value: TranscriptInsights) {
 function panel(active = true, conversationId = CONVERSATION) {
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <SessionDetailsInsights conversationId={conversationId} active={active} />
+      <SessionDetailsInsights
+        conversationId={conversationId}
+        dbConversationId={null}
+        active={active}
+      />
     </NextIntlClientProvider>
   )
 }
@@ -104,6 +164,10 @@ function navDemand(): number {
 
 beforeEach(() => {
   localStorage.clear()
+  mockAsks.mockReset()
+  mockAsks.mockReturnValue(null)
+  mockDetach.mockReset()
+  activateConversationPane.mockReset()
 })
 
 afterEach(() => {
@@ -203,6 +267,363 @@ describe("SessionDetailsInsights", () => {
     })
   })
 
+  describe("ask conversations", () => {
+    const PARENT = 70
+    const ask = {
+      id: 71,
+      folder_id: 1,
+      title: "What does this do?",
+      title_locked: false,
+      agent_type: "codex",
+      status: "in_progress",
+      kind: "regular",
+      model: null,
+      git_branch: null,
+      external_id: null,
+      message_count: 2,
+      child_count: 0,
+      created_at: "2026-11-25T10:00:00.000Z",
+      updated_at: "2026-11-25T10:00:00.000Z",
+      pinned_at: null,
+      parent_id: PARENT,
+    } as unknown as DbConversationSummary
+
+    function renderAsks() {
+      mockAsks.mockImplementation((id, kind) =>
+        id === PARENT && kind === "ask" ? [ask] : null
+      )
+      return render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SessionDetailsInsights
+            conversationId={CONVERSATION}
+            dbConversationId={PARENT}
+            active
+          />
+        </NextIntlClientProvider>
+      )
+    }
+
+    describe("asking about the conversation", () => {
+      const TARGET = {
+        agentType: "codex",
+        folderId: 3,
+        workingDir: "/repo",
+        title: "Fix the cache",
+      } as const
+
+      function renderAskable(
+        parent: number | null = PARENT,
+        target: typeof TARGET | null = TARGET
+      ) {
+        const at = (p: number | null) => (
+          <NextIntlClientProvider locale="en" messages={enMessages}>
+            <SessionDetailsInsights
+              conversationId={CONVERSATION}
+              dbConversationId={p}
+              askTarget={target}
+              active
+            />
+          </NextIntlClientProvider>
+        )
+        const view = render(at(parent))
+        return { ...view, at }
+      }
+
+      beforeEach(() => {
+        askComposerProps.length = 0
+      })
+
+      afterEach(() => {
+        act(() =>
+          useAskConversationDrawerStore.setState({
+            target: null,
+            discardArmed: false,
+            creatingKey: null,
+          })
+        )
+      })
+
+      it("is there with no asks yet, the way to ask in it", () => {
+        renderAskable()
+        expect(
+          screen.getByRole("button", { name: /Ask conversations/ })
+        ).toHaveTextContent("0 conversations")
+        expect(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        ).toBeInTheDocument()
+        expect(screen.queryByTestId("ask-composer")).not.toBeInTheDocument()
+      })
+
+      it("is not there before the conversation is", () => {
+        renderAskable(null)
+        expect(
+          screen.queryByRole("button", { name: /Ask conversations/ })
+        ).not.toBeInTheDocument()
+        expect(
+          screen.queryByRole("button", { name: "Ask about this session…" })
+        ).not.toBeInTheDocument()
+      })
+
+      it("offers no asking while there is nowhere to open one", () => {
+        renderAskable(PARENT, null)
+        expect(
+          screen.getByRole("button", { name: /Ask conversations/ })
+        ).toBeInTheDocument()
+        expect(
+          screen.queryByRole("button", { name: "Ask about this session…" })
+        ).not.toBeInTheDocument()
+      })
+
+      it("opens the composer on the conversation's agent, quoting nothing", () => {
+        renderAskable()
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        expect(screen.getByTestId("ask-composer")).toHaveAttribute(
+          "data-placeholder",
+          "Ask about this session…"
+        )
+        expect(askComposerProps[askComposerProps.length - 1]).toMatchObject({
+          selection: "",
+          mention: { conversationId: PARENT, label: "Fix the cache" },
+          defaultAgentType: "codex",
+          defaultPath: "/repo",
+        })
+      })
+
+      it("sends the question to a new ask in the drawer, linked here", () => {
+        renderAskable()
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
+        expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+          kind: "ask",
+          parentConversationId: PARENT,
+          conversationId: null,
+          agentType: "claude_code",
+          folderId: 3,
+          workingDir: "/repo",
+          initialSend: { draft: ASK_DRAFT, modeId: "plan" },
+        })
+        // Sent, the composer folds back to its row, and the conversation
+        // column the drawer lives in comes out from under a maximized file.
+        expect(screen.queryByTestId("ask-composer")).not.toBeInTheDocument()
+        expect(activateConversationPane).toHaveBeenCalledTimes(1)
+      })
+
+      it("keeps the question while the drawer holds another unsent one", () => {
+        renderAskable()
+        act(() =>
+          useAskConversationDrawerStore.setState({
+            target: {
+              contextKey: "ask-drawer-new-x",
+              kind: "ask",
+              parentConversationId: PARENT,
+              conversationId: null,
+              agentType: "codex",
+              folderId: 3,
+              workingDir: "/repo",
+              initialSend: {
+                draft: { blocks: [], displayText: "" },
+                modeId: null,
+              },
+            },
+          })
+        )
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
+        expect(
+          useAskConversationDrawerStore.getState().target?.contextKey
+        ).toBe("ask-drawer-new-x")
+        expect(screen.getByTestId("ask-composer")).toBeInTheDocument()
+        expect(activateConversationPane).not.toHaveBeenCalled()
+      })
+
+      it("keeps a question being typed while folded, drops it on close", () => {
+        renderAskable()
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        const header = screen.getByRole("button", { name: /Ask conversations/ })
+        fireEvent.click(header)
+        expect(screen.getByTestId("ask-composer")).not.toBeVisible()
+        fireEvent.click(header)
+        expect(screen.getByTestId("ask-composer")).toBeVisible()
+        fireEvent.click(screen.getByRole("button", { name: "close-ask" }))
+        expect(screen.queryByTestId("ask-composer")).not.toBeInTheDocument()
+      })
+
+      it("starts over on another conversation", () => {
+        const { rerender, at } = renderAskable()
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        rerender(at(80))
+        expect(screen.queryByTestId("ask-composer")).not.toBeInTheDocument()
+      })
+    })
+
+    it("puts the agent's icon in the header icon's column, its status a dot on it", () => {
+      renderAsks()
+      const row = screen.getByText("What does this do?").closest("li")!
+      const icon = within(row).getByTestId("agent-icon")
+      // The icon's column is the first thing in the row, as the header's is.
+      const column = icon.closest("span.w-5")!
+      expect(column).toHaveAttribute("aria-hidden", "true")
+      expect(column.nextElementSibling).toHaveTextContent("What does this do?")
+      // The status rides the icon's corner.
+      const dot = icon.parentElement!.querySelector(".absolute.rounded-full")
+      expect(dot).not.toBeNull()
+      expect(dot).toHaveClass("motion-safe:animate-pulse")
+    })
+
+    it("offers converting only, and asks before it does", () => {
+      renderAsks()
+      expect(
+        screen.queryByRole("button", { name: "More actions" })
+      ).not.toBeInTheDocument()
+      fireEvent.click(
+        screen.getByRole("button", { name: "Convert to normal conversation" })
+      )
+      const dialog = screen.getByRole("alertdialog")
+      expect(dialog).toHaveTextContent("What does this do?")
+      expect(mockDetach).not.toHaveBeenCalled()
+      fireEvent.click(within(dialog).getByRole("button", { name: "Convert" }))
+      expect(mockDetach).toHaveBeenCalledWith(71)
+    })
+
+    it("drops a pending confirmation when another conversation takes the panel", () => {
+      const other = { ...ask, id: 81, parent_id: 80 } as DbConversationSummary
+      const { rerender } = renderAsks()
+      mockAsks.mockImplementation((id, kind) =>
+        kind !== "ask"
+          ? null
+          : id === PARENT
+            ? [ask]
+            : id === 80
+              ? [other]
+              : null
+      )
+      fireEvent.click(
+        screen.getByRole("button", { name: "Convert to normal conversation" })
+      )
+      expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+      const at = (parent: number) => (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SessionDetailsInsights
+            conversationId={CONVERSATION}
+            dbConversationId={parent}
+            active
+          />
+        </NextIntlClientProvider>
+      )
+      rerender(at(80))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      // Nor does it come back with the first conversation.
+      rerender(at(PARENT))
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(mockDetach).not.toHaveBeenCalled()
+    })
+
+    it("converts nothing when the dialog is cancelled", () => {
+      renderAsks()
+      fireEvent.click(
+        screen.getByRole("button", { name: "Convert to normal conversation" })
+      )
+      fireEvent.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", {
+          name: "Cancel",
+        })
+      )
+      expect(mockDetach).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("check conversations", () => {
+    const PARENT = 70
+    const check = {
+      id: 91,
+      folder_id: 1,
+      title: "Check: the cache is cleared on save",
+      title_locked: true,
+      agent_type: "codex",
+      status: "completed",
+      kind: "check",
+      model: null,
+      git_branch: null,
+      external_id: null,
+      message_count: 2,
+      child_count: 0,
+      created_at: "2026-11-25T10:00:00.000Z",
+      updated_at: "2026-11-25T10:00:00.000Z",
+      pinned_at: null,
+      parent_id: PARENT,
+    } as unknown as DbConversationSummary
+
+    function renderChecks() {
+      mockAsks.mockImplementation((id, kind) =>
+        id === PARENT && kind === "check" ? [check] : null
+      )
+      return render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SessionDetailsInsights
+            conversationId={CONVERSATION}
+            dbConversationId={PARENT}
+            active
+          />
+        </NextIntlClientProvider>
+      )
+    }
+
+    afterEach(() => {
+      act(() => useAskConversationDrawerStore.setState({ target: null }))
+    })
+
+    it("lists the checks in a card of their own", () => {
+      renderChecks()
+      const header = screen.getByRole("button", {
+        name: /Check conversations/,
+      })
+      expect(header).toHaveTextContent("1 conversation")
+      expect(
+        screen.getByText("Check: the cache is cleared on save")
+      ).toBeInTheDocument()
+      // The asks' section stays, empty: it is where a question is asked.
+      expect(
+        screen.getByRole("button", { name: /Ask conversations/ })
+      ).toHaveTextContent("0 conversations")
+    })
+
+    it("opens a check in the drawer, as a check", () => {
+      renderChecks()
+      fireEvent.click(screen.getByText("Check: the cache is cleared on save"))
+      expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+        kind: "check",
+        parentConversationId: PARENT,
+        conversationId: 91,
+        agentType: "codex",
+        folderId: 1,
+      })
+      expect(activateConversationPane).toHaveBeenCalledTimes(1)
+    })
+
+    it("converts a check only once confirmed", () => {
+      renderChecks()
+      fireEvent.click(
+        screen.getByRole("button", { name: "Convert to normal conversation" })
+      )
+      fireEvent.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", {
+          name: "Convert",
+        })
+      )
+      expect(mockDetach).toHaveBeenCalledWith(91)
+    })
+  })
+
   describe("message navigator", () => {
     const nav = {
       count: 2,
@@ -270,7 +691,12 @@ describe("SessionDetailsInsights", () => {
         hasChanges: true,
       })
       const entries = [withFiles("u1", 1), withFiles("u2", 2)]
-      const latest = () => screen.getByText("message 2").closest("button")!
+      // The chevron that opens and closes the latest message's row.
+      const latest = () =>
+        screen
+          .getByText("message 2")
+          .closest("button")!
+          .parentElement!.querySelector("[data-testid='nav-message-toggle']")!
       publish(insights({ nav: { count: 2, entries } }))
       const view = render(panel(true, CONVERSATION))
       expect(latest()).toHaveAttribute("aria-expanded", "true")

@@ -1,14 +1,17 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   Bot,
   GitCommitHorizontal,
   Loader2,
+  MessagesSquare,
   Pin,
   ScrollText,
+  Sparkles,
+  type LucideIcon,
 } from "lucide-react"
 import {
   AgentSelect,
@@ -47,9 +50,13 @@ import { Textarea } from "@/components/ui/textarea"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import {
   deleteCommitMessageSettings,
+  deletePrTextSettings,
   getCommitMessageSettings,
+  getFolder,
+  getPrTextSettings,
   listOpenFolderDetails,
   setCommitMessageSettings,
+  setPrTextSettings,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -58,6 +65,7 @@ import type {
   AssistantAgentConfig,
   CommitMessageSettings,
   FolderDetail,
+  PrTextSettings,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -65,10 +73,89 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 /** The scope picker's id for the global settings; real folders start at 1. */
 const GLOBAL_SCOPE = 0
 
-const DEFAULT_SETTINGS: CommitMessageSettings = {
-  agent: null,
-  instructions: "",
-  auto_commit: false,
+/** Which generator's settings the dialog edits. Both have an agent and
+ *  standing instructions; each has switches of its own. */
+type GeneratorKind = "commit" | "pr"
+
+/** What the form edits, whichever generator: the shared fields, and the
+ *  generator's own switches by name. */
+interface FormSettings {
+  agent: AssistantAgentConfig | null
+  instructions: string
+  flags: Record<string, boolean>
+}
+
+interface SwitchDef {
+  key: string
+  icon: LucideIcon
+}
+
+interface GeneratorDef {
+  /** Prefix of the form controls' ids. */
+  idPrefix: string
+  switches: SwitchDef[]
+  defaults: FormSettings
+  /** Called lazily, so a test mocking one generator's API never touches the
+   *  other's. */
+  load: (folderId: number | null) => Promise<FormSettings | null>
+  save: (folderId: number | null, settings: FormSettings) => Promise<unknown>
+  remove: (folderId: number) => Promise<void>
+}
+
+const fromCommit = (s: CommitMessageSettings): FormSettings => ({
+  agent: s.agent,
+  instructions: s.instructions,
+  flags: { autoCommit: s.auto_commit },
+})
+
+const fromPr = (s: PrTextSettings): FormSettings => ({
+  agent: s.agent,
+  instructions: s.instructions,
+  flags: {
+    includeIssueComments: s.include_issue_comments,
+    autoGenerate: s.auto_generate,
+  },
+})
+
+const GENERATORS: Record<GeneratorKind, GeneratorDef> = {
+  commit: {
+    idPrefix: "commit-message",
+    switches: [{ key: "autoCommit", icon: GitCommitHorizontal }],
+    defaults: { agent: null, instructions: "", flags: { autoCommit: false } },
+    load: (folderId) =>
+      getCommitMessageSettings(folderId).then((s) =>
+        s ? fromCommit(s) : null
+      ),
+    save: (folderId, s) =>
+      setCommitMessageSettings(folderId, {
+        agent: s.agent,
+        instructions: s.instructions,
+        auto_commit: s.flags.autoCommit === true,
+      }),
+    remove: (folderId) => deleteCommitMessageSettings(folderId),
+  },
+  pr: {
+    idPrefix: "pr-text",
+    switches: [
+      { key: "includeIssueComments", icon: MessagesSquare },
+      { key: "autoGenerate", icon: Sparkles },
+    ],
+    defaults: {
+      agent: null,
+      instructions: "",
+      flags: { includeIssueComments: true, autoGenerate: false },
+    },
+    load: (folderId) =>
+      getPrTextSettings(folderId).then((s) => (s ? fromPr(s) : null)),
+    save: (folderId, s) =>
+      setPrTextSettings(folderId, {
+        agent: s.agent,
+        instructions: s.instructions,
+        include_issue_comments: s.flags.includeIssueComments !== false,
+        auto_generate: s.flags.autoGenerate === true,
+      }),
+    remove: (folderId) => deletePrTextSettings(folderId),
+  },
 }
 
 interface CommitMessageSettingsDialogProps {
@@ -88,11 +175,29 @@ interface CommitMessageSettingsDialogProps {
  * user's standing instructions. Opened from where the generator is used, not
  * from Settings.
  */
-export function CommitMessageSettingsDialog({
+export function CommitMessageSettingsDialog(
+  props: CommitMessageSettingsDialogProps
+) {
+  return <TextGenerationSettingsDialog kind="commit" {...props} />
+}
+
+/**
+ * How a task's pull request title and description are written (the ✨ in the
+ * delivery dialog) — the same scopes, agent choice and instructions as the
+ * commit message settings, with its own switches: whether the issues'
+ * comments are read, and whether a delivery dialog writes one as it opens.
+ * With no agent picked, the agent the task ran with writes it.
+ */
+export function PrTextSettingsDialog(props: CommitMessageSettingsDialogProps) {
+  return <TextGenerationSettingsDialog kind="pr" {...props} />
+}
+
+function TextGenerationSettingsDialog({
+  kind,
   open,
   onOpenChange,
   folderId,
-}: CommitMessageSettingsDialogProps) {
+}: CommitMessageSettingsDialogProps & { kind: GeneratorKind }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* Header, scrolling body and footer as three bands, as in the
@@ -102,6 +207,7 @@ export function CommitMessageSettingsDialog({
         {/* Mounted per open, so every open loads what is saved now. */}
         {open ? (
           <CommitMessageSettingsScoped
+            kind={kind}
             initialFolderId={folderId}
             onClose={() => onOpenChange(false)}
           />
@@ -112,28 +218,44 @@ export function CommitMessageSettingsDialog({
 }
 
 function CommitMessageSettingsScoped({
+  kind,
   initialFolderId,
   onClose,
 }: {
+  kind: GeneratorKind
   initialFolderId: number | null
   onClose: () => void
 }) {
   const [scope, setScope] = useState<number>(initialFolderId ?? GLOBAL_SCOPE)
+  // Until the scope is first switched: the dialog opened on a folder, and a
+  // folder that follows the global settings opens on them instead — they are
+  // what applies there. A folder picked in the scope picker stays put, so its
+  // settings can be made its own.
+  const [opening, setOpening] = useState(initialFolderId != null)
+  const changeScope = useCallback((next: number) => {
+    setOpening(false)
+    setScope(next)
+  }, [])
   // Switching the scope remounts the body: a clean load of that scope.
   return (
     <CommitMessageSettingsBody
       key={scope}
+      kind={kind}
       folderId={scope}
-      onScopeChange={setScope}
+      openedOn={initialFolderId}
+      globalIfFollowing={opening}
+      onScopeChange={changeScope}
       onClose={onClose}
     />
   )
 }
 
 /** The workspace's project folders — the scopes a folder's own settings can
- *  be saved for. A window without the workspace loaded (the commit window)
- *  asks for them. */
-function useProjectFolders(): FolderDetail[] {
+ *  be saved for — and the folder the dialog opened on, should it no longer be
+ *  open there (a task's project removed from the workspace): it stays
+ *  pickable after the dialog opens on the global settings. A window without
+ *  the workspace loaded (the commit window) asks for them. */
+function useProjectFolders(openedOn: number | null): FolderDetail[] {
   const workspaceFolders = useAppWorkspaceStore((s) => s.folders)
   const [fetched, setFetched] = useState<FolderDetail[] | null>(null)
   const fetchNeeded = workspaceFolders.length === 0
@@ -149,35 +271,77 @@ function useProjectFolders(): FolderDetail[] {
       cancelled = true
     }
   }, [fetchNeeded])
-  return useMemo(
+  const listed = useMemo(
     () =>
       (fetchNeeded ? (fetched ?? []) : workspaceFolders).filter(
         (f) => f.parent_id == null && f.kind === "regular"
       ),
     [fetchNeeded, fetched, workspaceFolders]
   )
+  const [openedFolder, setOpenedFolder] = useState<FolderDetail | null>(null)
+  const openedListed = openedOn != null && listed.some((f) => f.id === openedOn)
+  useEffect(() => {
+    if (openedOn == null || openedListed) return
+    let cancelled = false
+    Promise.resolve()
+      .then(() => getFolder(openedOn))
+      .then((folder) => {
+        if (!cancelled) setOpenedFolder(folder)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [openedOn, openedListed])
+  return useMemo(
+    () =>
+      openedFolder && !listed.some((f) => f.id === openedFolder.id)
+        ? [...listed, openedFolder]
+        : listed,
+    [listed, openedFolder]
+  )
 }
 
 function CommitMessageSettingsBody({
+  kind,
   folderId,
+  openedOn,
+  globalIfFollowing,
   onScopeChange,
   onClose,
 }: {
+  kind: GeneratorKind
   /** `GLOBAL_SCOPE` edits the global settings. */
   folderId: number
+  /** The folder the dialog was opened for, if any. */
+  openedOn: number | null
+  /** A folder without settings of its own switches to the global scope. */
+  globalIfFollowing: boolean
   onScopeChange: (folderId: number) => void
   onClose: () => void
 }) {
-  const t = useTranslations("CommitMessageGeneration.dialog")
+  const generator = GENERATORS[kind]
+  const tCommit = useTranslations("CommitMessageGeneration.dialog")
+  const tPr = useTranslations("PrTextGeneration.dialog")
+  // Both namespaces carry every key the form shares; the switches' own keys
+  // are read through `switchText`.
+  const t = (kind === "commit" ? tCommit : tPr) as unknown as typeof tCommit
+  /** A switch's title and hint, from its generator's own namespace. */
+  const switchText = (key: string, hint: boolean): string => {
+    const translate = (kind === "commit" ? tCommit : tPr) as unknown as (
+      key: string
+    ) => string
+    return translate(hint ? `${key}Hint` : key)
+  }
   const tm = useTranslations("AcpAgentSettings.multiAgent")
   const ta = useTranslations("AcpAgentSettings.multiAgent.assistants")
   const { agents } = useAcpAgents()
-  const projectFolders = useProjectFolders()
+  const projectFolders = useProjectFolders(openedOn)
   const isGlobal = folderId === GLOBAL_SCOPE
 
   // What applies to the scope now: a folder's own settings, or the global
   // ones it follows (so switching it to its own starts from them).
-  const [loaded, setLoaded] = useState<CommitMessageSettings | null>(null)
+  const [loaded, setLoaded] = useState<FormSettings | null>(null)
   // Folder scope only: whether the folder follows the global settings or has
   // its own — seeded from what is saved.
   const [source, setSource] = useState<"global" | "custom">("custom")
@@ -192,7 +356,7 @@ function CommitMessageSettingsBody({
    *  "unavailable (was X)" mark names after a model switch withdrew one. */
   const [pickedLabels, setPickedLabels] = useState<Record<string, string>>({})
   const [invalidIds, setInvalidIds] = useState<ReadonlySet<string>>(new Set())
-  const [autoCommit, setAutoCommit] = useState(false)
+  const [flags, setFlags] = useState<Record<string, boolean>>({})
   const [instructions, setInstructions] = useState("")
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -201,20 +365,24 @@ function CommitMessageSettingsBody({
   useEffect(() => {
     let cancelled = false
     Promise.all([
-      isGlobal ? Promise.resolve(null) : getCommitMessageSettings(folderId),
-      getCommitMessageSettings(null),
+      isGlobal ? Promise.resolve(null) : generator.load(folderId),
+      generator.load(null),
     ])
       .then(([own, global]) => {
         if (cancelled) return
+        if (!isGlobal && own == null && globalIfFollowing) {
+          onScopeChange(GLOBAL_SCOPE)
+          return
+        }
         const settings = (isGlobal ? global : (own ?? global)) ?? {
-          ...DEFAULT_SETTINGS,
+          ...generator.defaults,
         }
         setLoaded(settings)
         setSource(isGlobal || own != null ? "custom" : "global")
         setPinned(settings.agent != null)
         setAgentType(settings.agent?.agent_type ?? null)
         setSelection(selectionFromOptions(settings.agent?.agent_options))
-        setAutoCommit(settings.auto_commit)
+        setFlags({ ...generator.defaults.flags, ...settings.flags })
         setInstructions(settings.instructions)
       })
       .catch((error) => {
@@ -224,7 +392,7 @@ function CommitMessageSettingsBody({
     return () => {
       cancelled = true
     }
-  }, [folderId, isGlobal, t])
+  }, [folderId, generator, globalIfFollowing, isGlobal, onScopeChange, t])
 
   // The form is live for the global scope and for a folder with settings of
   // its own; a folder following the global ones shows none, and probes none.
@@ -383,12 +551,12 @@ function CommitMessageSettingsBody({
     setSaving(true)
     try {
       if (follow) {
-        await deleteCommitMessageSettings(folderId)
+        await generator.remove(folderId)
       } else {
-        await setCommitMessageSettings(isGlobal ? null : folderId, {
+        await generator.save(isGlobal ? null : folderId, {
           agent: picked?.ok ? picked.agent : null,
           instructions: instructions.trim(),
-          auto_commit: autoCommit,
+          flags,
         })
       }
       onClose()
@@ -500,10 +668,10 @@ function CommitMessageSettingsBody({
                   description={
                     pinned ? t("pinAgentHint") : t("followSessionHint")
                   }
-                  htmlFor="commit-message-pin-agent"
+                  htmlFor={`${generator.idPrefix}-pin-agent`}
                   control={
                     <Switch
-                      id="commit-message-pin-agent"
+                      id={`${generator.idPrefix}-pin-agent`}
                       checked={pinned}
                       disabled={saving}
                       onCheckedChange={(next) => {
@@ -551,20 +719,28 @@ function CommitMessageSettingsBody({
               </SettingCard>
 
               <SettingCard>
-                <SettingRow
-                  icon={GitCommitHorizontal}
-                  title={t("autoCommit")}
-                  description={t("autoCommitHint")}
-                  htmlFor="commit-message-auto-commit"
-                  control={
-                    <Switch
-                      id="commit-message-auto-commit"
-                      checked={autoCommit}
-                      disabled={saving}
-                      onCheckedChange={setAutoCommit}
+                {generator.switches.map(({ key, icon }) => {
+                  const id = `${generator.idPrefix}-${key}`
+                  return (
+                    <SettingRow
+                      key={key}
+                      icon={icon}
+                      title={switchText(key, false)}
+                      description={switchText(key, true)}
+                      htmlFor={id}
+                      control={
+                        <Switch
+                          id={id}
+                          checked={flags[key] === true}
+                          disabled={saving}
+                          onCheckedChange={(next) =>
+                            setFlags((prev) => ({ ...prev, [key]: next }))
+                          }
+                        />
+                      }
                     />
-                  }
-                />
+                  )
+                })}
               </SettingCard>
 
               <SettingCard>
@@ -572,10 +748,10 @@ function CommitMessageSettingsBody({
                   icon={ScrollText}
                   title={t("instructions")}
                   description={t("instructionsHint")}
-                  htmlFor="commit-message-instructions"
+                  htmlFor={`${generator.idPrefix}-instructions`}
                 >
                   <Textarea
-                    id="commit-message-instructions"
+                    id={`${generator.idPrefix}-instructions`}
                     dir="auto"
                     value={instructions}
                     onChange={(event) => setInstructions(event.target.value)}

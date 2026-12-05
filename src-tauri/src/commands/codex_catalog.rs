@@ -68,9 +68,10 @@ async fn current_owner(db: &AppDatabase) -> Result<Owner, CatalogError> {
     let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
         .await
         .map_err(db_error)?;
-    let Some(id) = setting.and_then(|s| s.model_provider_id) else {
+    let Some(setting) = setting.filter(|s| s.model_provider_id.is_some()) else {
         return Ok(Owner::Panel);
     };
+    let id = setting.model_provider_id.unwrap_or_default();
     let provider = model_provider_service::get_by_id(&db.conn, id)
         .await
         .map_err(db_error)?
@@ -81,11 +82,22 @@ async fn current_owner(db: &AppDatabase) -> Result<Owner, CatalogError> {
             )
             .with_param("id", id.to_string())
         })?;
+    // Codex talks the provider's Responses endpoint; its model list is the
+    // binding's own.
+    let binding =
+        crate::acp::provider_binding::ResolvedBinding::of(AgentType::Codex, &setting, &provider)
+            .ok_or_else(|| {
+                err(
+                    "provider_endpoint_missing",
+                    format!("model provider {id} has no OpenAI Responses endpoint"),
+                )
+                .with_param("id", id.to_string())
+            })?;
     Ok(Owner::Provider {
         id,
-        api_url: provider.api_url,
-        api_key: provider.api_key,
-        model: provider.model,
+        api_url: binding.base_url,
+        api_key: binding.api_key,
+        model: binding.model,
     })
 }
 

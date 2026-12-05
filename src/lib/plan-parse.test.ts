@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  antigravityUpdateStepsEntries,
   extractPlanMarkdown,
   isPlanLikeToolName,
   isPlanModeToolName,
@@ -8,6 +9,7 @@ import {
   normalizePriority,
   normalizeStatus,
   parseTodosFromJson,
+  planEntriesForToolCall,
 } from "./plan-parse"
 
 describe("normalizeStatus", () => {
@@ -223,5 +225,47 @@ describe("parseTodosFromJson", () => {
     expect(parseTodosFromJson("not json")).toEqual([])
     expect(parseTodosFromJson(JSON.stringify({ other: 1 }))).toEqual([])
     expect(parseTodosFromJson("")).toEqual([])
+  })
+})
+
+describe("Antigravity update_steps", () => {
+  const input = JSON.stringify({
+    steps: [
+      { status: "in_progress", title: "Launch research subagents" },
+      { status: "pending", title: "Collect and synthesize findings" },
+      { status: "done", title: "Plan" },
+    ],
+  })
+
+  it("converts in history exactly when it does live", () => {
+    expect(isPlanLikeToolName("update_steps")).toBe(true)
+    expect(
+      planEntriesForToolCall("update_steps", input).map((e) => e.status)
+    ).toEqual(["in_progress", "pending", "completed"])
+    // Only its own `steps` list counts, as live.
+    expect(
+      planEntriesForToolCall(
+        "update_steps",
+        JSON.stringify({ steps: [], todos: [{ content: "A" }] })
+      )
+    ).toEqual([])
+    // Other plan tools keep their own lists; `steps` is not one of them.
+    expect(parseTodosFromJson(input)).toEqual([])
+    expect(
+      planEntriesForToolCall(
+        "TodoWrite",
+        JSON.stringify({ todos: [{ content: "A" }] })
+      )
+    ).toHaveLength(1)
+  })
+
+  it("reads the live call only under its own name, with a non-empty list", () => {
+    expect(antigravityUpdateStepsEntries("update_steps", input)).toHaveLength(3)
+    expect(antigravityUpdateStepsEntries("Run update_steps", input)).toBeNull()
+    expect(antigravityUpdateStepsEntries("other", input)).toBeNull()
+    expect(
+      antigravityUpdateStepsEntries("update_steps", '{"steps":[]}')
+    ).toBeNull()
+    expect(antigravityUpdateStepsEntries("update_steps", "not json")).toBeNull()
   })
 })

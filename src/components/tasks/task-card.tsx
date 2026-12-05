@@ -12,6 +12,7 @@ import {
   FolderX,
   GitMerge,
   Loader2,
+  Sparkles,
 } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import { BrowserLink } from "@/components/ui/browser-link"
@@ -19,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { formatScheduleFull, formatScheduleShort } from "@/lib/task-schedule"
 import { cn } from "@/lib/utils"
+import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import {
   isDeferred,
   isMergeQueued,
@@ -404,6 +406,28 @@ export function ScheduleChip({ task }: { task: WorkTask }) {
 }
 
 /**
+ * A task an assistant dispatched: that it did, and which assistant. It
+ * lands as the board's settings say, like any other task.
+ */
+export function PersonalAgentChip({ task }: { task: WorkTask }) {
+  const t = useTranslations("Tasks")
+  if (task.personal_agent_dispatch_id == null) return null
+  const executor = task.config?.executor_name ?? null
+  const label = executor
+    ? t("badgePersonalAgentExecutor", { executor })
+    : t("badgePersonalAgent")
+  return (
+    <span
+      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-violet-700 dark:text-violet-300"
+      title={label}
+    >
+      <Sparkles className="size-2.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">{label}</span>
+    </span>
+  )
+}
+
+/**
  * One board card. The whole card opens the detail sheet; the footer carries
  * the shared action set (see `buildTaskActions`): one filled primary on the
  * left, round icon buttons for the secondaries on the right.
@@ -443,7 +467,21 @@ export function TaskCard({
   const combinedItems =
     source?.items != null && source.items.length > 1 ? source.items : null
 
-  const { primary, secondaries } = buildTaskActions(task, t, handlers)
+  // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
+  // record of its own — read once per project, shared by its cards.
+  const folderProvider = useFolderForgeProvider(
+    task.status === "review" &&
+      task.source_meta == null &&
+      task.delivery == null
+      ? task.folder_id
+      : null
+  )
+  const { primary, companion, secondaries } = buildTaskActions(
+    task,
+    t,
+    handlers,
+    folderProvider
+  )
 
   return (
     <div
@@ -505,6 +543,7 @@ export function TaskCard({
         ) : null}
         {when ? <span className="shrink-0">{when}</span> : null}
         <ScheduleChip task={task} />
+        <PersonalAgentChip task={task} />
         <MergeQueuedChip task={task} rank={mergeQueueRank} />
         <PreflightChip task={task} />
         <WorktreeRemovedChip task={task} />
@@ -599,16 +638,18 @@ export function TaskCard({
           it by the same 12px the buttons clear the card's left, right and
           bottom edges, so the footer sits on one even inset. */}
       {primary || secondaries.length > 0 ? (
-        <div className="mt-3 flex items-center gap-1 border-t border-border/60 pt-3">
+        <div className="@container mt-3 flex items-center gap-1 border-t border-border/60 pt-3">
           {primary ? (
             // The one thing in the row that may give way: a failed card carries
             // four round secondaries, and on the narrowest board a long
             // locale's "retry" would push them out of the card. The label
             // truncates instead (spelled out whole on hover).
+            // Beside a companion it holds its width instead: "merge" cut to
+            // "合." reads as nothing, and the companion is the one to give way.
             <Button
               type="button"
               size="xs"
-              className="min-w-0 shrink"
+              className={companion ? "shrink-0" : "min-w-0 shrink"}
               title={primary.hint ?? primary.label}
               onClick={(e) => {
                 // The card itself opens the detail sheet — keep actions local.
@@ -618,6 +659,30 @@ export function TaskCard({
             >
               <primary.icon className="size-3" aria-hidden="true" />
               <span className="truncate">{primary.label}</span>
+            </Button>
+          ) : null}
+          {companion ? (
+            // The other way to accept it, right beside the merge: outlined and
+            // always shown. It gives way first — its label truncates, and on
+            // the narrowest board column it is the icon alone (named on hover
+            // and to assistive tech), round like the secondaries.
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="min-w-0 shrink @max-[13rem]:size-6 @max-[13rem]:shrink-0 @max-[13rem]:justify-center @max-[13rem]:rounded-full @max-[13rem]:px-0"
+              title={companion.hint ?? companion.label}
+              aria-label={companion.label}
+              onClick={(e) => {
+                // The card itself opens the detail sheet — keep actions local.
+                e.stopPropagation()
+                companion.onClick()
+              }}
+            >
+              <companion.icon className="size-3" aria-hidden="true" />
+              <span className="truncate @max-[13rem]:hidden">
+                {companion.label}
+              </span>
             </Button>
           ) : null}
           {/* Secondaries are icon-only and round: they are one-per-status at

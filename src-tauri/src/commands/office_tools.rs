@@ -789,7 +789,7 @@ async fn stream_install_or_kill_tree(
             // the process is still alive — same rationale as the timeout path —
             // then abort the readers (which may never EOF) and surface the error.
             if let Some(pid) = pid {
-                if let Err(err) = kill_tree::tokio::kill_tree(pid).await {
+                if let Err(err) = crate::process_tree::tokio::kill_tree(pid).await {
                     tracing::error!("[office] kill_tree failed for install pid {pid}: {err}");
                 }
             }
@@ -805,7 +805,7 @@ async fn stream_install_or_kill_tree(
             // forever, defeating the timeout. The timeout diagnostic doesn't
             // need the collected tails, so abort the readers and return.
             if let Some(pid) = pid {
-                if let Err(err) = kill_tree::tokio::kill_tree(pid).await {
+                if let Err(err) = crate::process_tree::tokio::kill_tree(pid).await {
                     tracing::error!("[office] kill_tree failed for install pid {pid}: {err}");
                 }
             }

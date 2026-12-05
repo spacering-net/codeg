@@ -2,6 +2,7 @@ pub mod acp_native;
 mod agent_env;
 pub mod antigravity;
 pub mod claude;
+mod claude_rewind;
 pub mod cline;
 pub mod codebuddy;
 pub mod codex;
@@ -25,7 +26,7 @@ mod summary_cache;
 mod trae_usage;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub use agent_env::{AgentEnv, AgentEnvs};
@@ -322,14 +323,35 @@ pub fn external_transcript_sources() -> Vec<ExternalSource> {
             indexes: &[],
         },
         ExternalSource {
-            // Antigravity keeps one SQLite trajectory + `.meta` sidecar per
-            // session under `<GEMINI_HOME>/antigravity-acp/conversations`
-            // (default `~/.gemini/...`). The root points at `conversations`
-            // and NOT at `antigravity-acp` itself, whose siblings are the
-            // OAuth token files (`acp_token.json`, `acp_business_token.json`)
-            // — those must never end up in a backup archive.
+            // Antigravity CLI (`agy acp`) 把会话轨迹存放在
+            // `<GEMINI_HOME>/antigravity-cli/conversations/<id>.db`。
+            // 根目录仅指向 `conversations` 子目录而非 `antigravity-cli` 本身，
+            // 避免将同级凭据、缓存或设置文件打进备份包。
+            //
+            // The CLI's shared `conversation_summaries.db` is deliberately NOT
+            // archived: it indexes every conversation, so a whole-file restore
+            // either skips the restored sessions' rows or replaces the rows of
+            // sessions created since the backup. Nothing needs it — each
+            // trajectory `.db` records its own workspace in
+            // `trajectory_metadata_blob`, which the parser reads.
             agent: "antigravity",
             root: antigravity::resolve_antigravity_sessions_dir(),
+            is_file: false,
+            sqlite: true,
+            include_top: None,
+            indexes: &[],
+        },
+        ExternalSource {
+            // Sessions the standalone `agy_acp_server` wrote under
+            // `<GEMINI_HOME>/antigravity-acp/conversations` (`.db` + `.meta`).
+            // codeg still lists them and copies each into the CLI's tree only
+            // when it is reopened, so one never reopened lives here alone and
+            // must still reach a backup. As above, the root is `conversations`
+            // and never `antigravity-acp`, whose siblings are the old server's
+            // OAuth token files. Restores back into the legacy tree, which the
+            // parser keeps reading.
+            agent: "antigravity-acp",
+            root: antigravity::resolve_antigravity_legacy_sessions_dir(),
             is_file: false,
             sqlite: true,
             include_top: None,
@@ -387,6 +409,37 @@ pub enum ParseError {
 pub trait AgentParser {
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError>;
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError>;
+
+    /// Whether the AGENT'S OWN record of `conversation_id` holds `needle`
+    /// verbatim — read raw, before anything strips codeg's internal frames
+    /// out of it. The personal agent's ledger asks it for a send's operation
+    /// id: found, the agent received that prompt (`personal_agent::ledger`).
+    ///
+    /// `None` when there is no such record to ask: the parser reads codeg's
+    /// own transcript (written before the prompt went out, so it proves
+    /// nothing), or the session's file cannot be found. Only parsers over a
+    /// store the agent writes itself answer.
+    fn own_record_contains(&self, _conversation_id: &str, _needle: &str) -> Option<bool> {
+        None
+    }
+}
+
+/// Whether the file at `path` holds `needle` on one of its lines, read line by
+/// line so a long transcript is never held whole. `None` when it cannot be
+/// read.
+pub(crate) fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    for line in std::io::BufReader::new(file).split(b'\n') {
+        let line = line.ok()?;
+        if line
+            .windows(needle.len().max(1))
+            .any(|w| w == needle.as_bytes())
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// The ONE place a history parser is constructed.
@@ -489,6 +542,12 @@ pub(crate) fn sanitized(inner: impl AgentParser + 'static) -> Box<dyn AgentParse
 struct RouteSanitized(Box<dyn AgentParser>);
 
 impl AgentParser for RouteSanitized {
+    // Raw on purpose: the operation frame this is asked for is exactly what
+    // the sanitizing below removes.
+    fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
+        self.0.own_record_contains(conversation_id, needle)
+    }
+
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut summaries = self.0.list_conversations()?;
         for summary in &mut summaries {
@@ -570,9 +629,8 @@ fn sanitize_text(text: &mut String) -> bool {
 /// it on unix, and Node's does not. Resolving another account's home here would
 /// mean duplicating that lookup to guess at a directory, so the value is passed
 /// through instead — and because a literal `~user/...` is not an absolute path,
-/// every consumer of this treats it as unresolvable and fails closed (the fs
-/// sandbox refuses the slot; the Antigravity settings sync refuses the write).
-/// The cost is that this rare form is unsupported, not that it resolves wrongly.
+/// the fs sandbox treats it as unresolvable and refuses the slot. The cost is
+/// that this rare form is unsupported, not that it resolves wrongly.
 ///
 /// Deliberately NOT applied everywhere. Antigravity runs `os.path.expanduser`
 /// on `GEMINI_HOME` (`acp_server/paths.py`) and DeepSeek expands `DSH_HOME`
@@ -607,6 +665,165 @@ pub fn truncate_str(s: &str, max_len: usize) -> String {
         let truncated: String = s.chars().take(max_len).collect();
         format!("{}...", truncated)
     }
+}
+
+/// How deep [`subagent_transcript_paths`] descends below `subagents/`. The
+/// layouts written today are one level (`agent-<id>.jsonl`) or three
+/// (`workflows/<runId>/agent-<id>.jsonl`); the bound only stops a pathological
+/// tree from turning one parse into an unbounded walk.
+const SUBAGENT_DIR_MAX_DEPTH: usize = 8;
+
+/// Every `.jsonl` under `<session>/subagents/` (the session transcript path
+/// minus its extension), at any depth, sorted so attribution is identical on
+/// every parse of the same session.
+///
+/// Claude Code files a sub-agent's transcript under a per-agent SUBDIRECTORY
+/// when it has one (`setAgentTranscriptSubdir`): a Workflow run's agents land
+/// in `subagents/workflows/<runId>/agent-<id>.jsonl`, beside the flat
+/// `subagents/agent-<id>.jsonl` a `Task` call writes, and the CLI's own listing
+/// reads the directory recursively. Reading only its top level skipped every
+/// workflow agent's spend — a reported session had 60 such files holding 3,148
+/// model calls that no total included. Its forks (Qoder, CodeBuddy) share the
+/// layout, so they share the walk.
+///
+/// Below the top level only `agent-*.jsonl` is a transcript: a workflow run's
+/// directory also holds its `journal.jsonl` (the run's step log, in both
+/// Claude Code and CodeBuddy), and the CLI itself only recognises an
+/// `agent-<id>.jsonl` there. The top level keeps taking any `.jsonl`, as it
+/// always did — CodeBuddy names a backgrounded worker's file by its task id.
+///
+/// Only real directories are descended into (`DirEntry::file_type` does not
+/// resolve links). Besides stopping a link cycle, that is what keeps a resumed
+/// workflow from counting twice: Claude Code links the resuming session's
+/// `subagents/workflows/<runId>` to the directory the run started in, whose
+/// own session already counts it.
+pub(crate) fn subagent_transcript_paths(session_path: &Path) -> Vec<PathBuf> {
+    subagent_transcripts_in(&session_path.with_extension("").join("subagents"))
+}
+
+/// [`subagent_transcript_paths`] for a `subagents/` directory named directly.
+pub(crate) fn subagent_transcripts_in(subagents_dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if depth < SUBAGENT_DIR_MAX_DEPTH {
+                    walk(&path, depth + 1, out);
+                }
+            } else if path.extension().is_some_and(|x| x == "jsonl")
+                && (depth == 0
+                    || path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("agent-")))
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(subagents_dir, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// Add `extra` to the assistant turn that was speaking at `at` — the latest one
+/// starting no later than it — or, when none had started yet, to the earliest
+/// one after it. Without `at`, the last assistant turn; a session with no
+/// assistant turn at all has nowhere to put it.
+///
+/// For spend no turn of its own carries — a sub-agent's, a summary request's,
+/// a reply the transcript no longer shows. It is this session's spend, placed
+/// by its own time so a session running across midnight attributes it to the
+/// day it actually happened. A fact takes the date (and model) of the turn it
+/// rides on, so spend from a day with no turn of its own still takes its
+/// turn's day — facts are per turn. Turns are compared by timestamp, not by
+/// their order in the transcript, which some agents keep by sequence.
+///
+/// Returns whether a turn took it; see [`add_unplaced_usage_to_total`] for
+/// what to do with spend that found none.
+pub(crate) fn add_usage_to_turn_current_at(
+    turns: &mut [MessageTurn],
+    at: Option<DateTime<Utc>>,
+    extra: &TurnUsage,
+) -> bool {
+    let replies = || {
+        turns
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| matches!(t.role, TurnRole::Assistant))
+    };
+    let target = match at {
+        Some(at) => replies()
+            .filter(|(_, t)| t.timestamp <= at)
+            // Latest start; on a tie, the later turn.
+            .max_by_key(|(i, t)| (t.timestamp, *i))
+            .or_else(|| {
+                replies()
+                    .filter(|(_, t)| t.timestamp > at)
+                    .min_by_key(|(i, t)| (t.timestamp, *i))
+            })
+            .map(|(i, _)| i),
+        None => replies().next_back().map(|(i, _)| i),
+    };
+    let Some(turn) = target.and_then(|i| turns.get_mut(i)) else {
+        return false;
+    };
+    turn.usage = Some(match turn.usage.take() {
+        Some(own) => sum_usage(&own, extra),
+        None => extra.clone(),
+    });
+    true
+}
+
+fn sum_usage(a: &TurnUsage, b: &TurnUsage) -> TurnUsage {
+    TurnUsage {
+        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+        cache_creation_input_tokens: a
+            .cache_creation_input_tokens
+            .saturating_add(b.cache_creation_input_tokens),
+        cache_read_input_tokens: a
+            .cache_read_input_tokens
+            .saturating_add(b.cache_read_input_tokens),
+    }
+}
+
+/// Fold spend that no turn could take into the session total.
+///
+/// A session with no assistant turn — one whose rendered branch is only a
+/// summary, say — leaves [`add_usage_to_turn_current_at`] nowhere to put it,
+/// and with no turn carrying usage, the session total is exactly what
+/// `commands::token_usage::facts_from_detail` records instead.
+pub(crate) fn add_unplaced_usage_to_total(
+    stats: Option<SessionStats>,
+    unplaced: &TurnUsage,
+) -> Option<SessionStats> {
+    let tokens = unplaced
+        .input_tokens
+        .saturating_add(unplaced.output_tokens)
+        .saturating_add(unplaced.cache_creation_input_tokens)
+        .saturating_add(unplaced.cache_read_input_tokens);
+    if tokens == 0 {
+        return stats;
+    }
+    let mut stats = stats.unwrap_or(SessionStats {
+        total_usage: None,
+        total_tokens: None,
+        total_duration_ms: 0,
+        context_window_used_tokens: None,
+        context_window_max_tokens: None,
+        context_window_usage_percent: None,
+    });
+    stats.total_usage = Some(match stats.total_usage.take() {
+        Some(total) => sum_usage(&total, unplaced),
+        None => unplaced.clone(),
+    });
+    stats.total_tokens = Some(stats.total_tokens.unwrap_or(0).saturating_add(tokens));
+    Some(stats)
 }
 
 /// True when `id` is safe to embed as a single filename component beneath a
@@ -1847,6 +2064,55 @@ mod route_sanitizer_tests {
         AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
     };
 
+    /// The ledger's question — did the agent get this prompt? — is answered
+    /// from the agent's OWN record only, read raw so the operation frame the
+    /// display strips still counts; codeg's own transcript never answers.
+    #[test]
+    fn only_the_agents_own_record_says_whether_it_got_a_prompt() {
+        use super::AgentEnv;
+        use crate::models::AgentType;
+        let dir = tempfile::tempdir().unwrap();
+        let frame = crate::acp::agent_mentions::render_operation_frame("pa-abc123").unwrap();
+        let line = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": format!("go on{frame}") }] }
+        });
+        // Claude Code: <projects>/<project>/<session>.jsonl.
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(projects.join("-repo")).unwrap();
+        std::fs::write(projects.join("-repo").join("s-1.jsonl"), format!("{line}\n")).unwrap();
+        let claude = super::sanitized(super::claude::ClaudeParser::with_base_dir(projects));
+        assert_eq!(claude.own_record_contains("s-1", "pa-abc123"), Some(true));
+        assert_eq!(claude.own_record_contains("s-1", "pa-other"), Some(false));
+        assert_eq!(claude.own_record_contains("s-missing", "pa-abc123"), None);
+        // Codex: every rollout of the thread, a revert's new file included.
+        let day = dir.path().join("sessions").join("2026").join("11").join("07");
+        std::fs::create_dir_all(&day).unwrap();
+        let thread = "0199a1b2-0000-7000-8000-000000000001";
+        std::fs::write(
+            day.join(format!("rollout-2026-11-07T10-00-00-{thread}.jsonl")),
+            "{\"type\":\"session_meta\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            day.join(format!(
+                "rollout-2026-11-07T11-00-00-{thread}_0199a1b2-0000-7000-8000-000000000002.jsonl"
+            )),
+            format!("{line}\n"),
+        )
+        .unwrap();
+        let codex = super::sanitized(super::codex::CodexParser::with_base_dir(dir.path().join("sessions")));
+        assert_eq!(codex.own_record_contains(thread, "pa-abc123"), Some(true));
+        assert_eq!(codex.own_record_contains(thread, "pa-other"), Some(false));
+        assert_eq!(
+            codex.own_record_contains("0199a1b2-0000-7000-8000-00000000000f", "pa-abc123"),
+            None
+        );
+        // codeg's own transcript of an agent without a store of its own.
+        let native = super::build_agent_parser(AgentType::ZCode, &AgentEnv::inherited());
+        assert_eq!(native.own_record_contains("s-1", "pa-abc123"), None);
+    }
+
     /// The exact bytes `append_agent_routes` puts on the wire — the same thing
     /// every MCP-capable agent then persists into its own transcript.
     fn routing_frame(agent_wire: &str) -> String {
@@ -2181,6 +2447,41 @@ mod route_sanitizer_tests {
         assert_eq!(detail.summary.message_count, 2);
     }
 
+    /// A task dispatch's brief rides in the task's own prompt blocks, after the
+    /// task and before the work-task context codeg adds: the ingress scrub
+    /// takes its separators, and Claude's parser trims each text block, taking
+    /// its last newline. History shows the task and that context, not the
+    /// brief.
+    #[test]
+    fn a_brief_inside_a_tasks_own_prompt_never_surfaces_in_history() {
+        let task = "TASK-WORK: look at the bug and report.";
+        let context = "—— Work task context ——\nYou are working inside a dedicated git worktree.";
+        let brief =
+            crate::acp::agent_mentions::render_assistant_brief("Researcher", "Answer briefly.")
+                .expect("brief");
+        let mut user = turn(TurnRole::User, task);
+        user.blocks.push(ContentBlock::Text {
+            text: brief.replace('\u{1e}', "").trim().to_string(),
+        });
+        user.blocks.push(ContentBlock::Text {
+            text: context.into(),
+        });
+        let detail = sanitized(Fixture {
+            summary: summary(Some(task), 2),
+            turns: vec![user, turn(TurnRole::Assistant, "done")],
+        });
+        let texts: Vec<&str> = detail.turns[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec![task, context]);
+        assert_eq!(detail.summary.message_count, 2);
+    }
+
     #[test]
     fn assistant_turns_and_look_alike_user_prose_are_left_alone() {
         // Only a complete frame that re-renders byte-for-byte is removed, so
@@ -2254,9 +2555,91 @@ mod tests {
     use super::{
         backfill_turn_durations, fold_reference_links, infer_context_window_max_tokens,
         is_safe_subagent_id, latest_turn_total_usage_tokens, merge_context_window_stats,
-        path_eq_for_matching, title_from_user_text,
+        path_eq_for_matching, subagent_transcript_paths, title_from_user_text,
     };
     use crate::models::{MessageTurn, SessionStats, TurnRole, TurnUsage};
+
+    #[test]
+    fn folded_spend_rides_the_turn_speaking_then_matched_by_time_not_order() {
+        let at = |s: &str| s.parse::<chrono::DateTime<Utc>>().unwrap();
+        let reply = |ts: &str| MessageTurn {
+            id: ts.to_string(),
+            role: TurnRole::Assistant,
+            blocks: Vec::new(),
+            timestamp: at(ts),
+            usage: None,
+            duration_ms: None,
+            model: None,
+            completed_at: None,
+            agent_message_id: None,
+        };
+        let spend = TurnUsage {
+            input_tokens: 5,
+            ..Default::default()
+        };
+        // Kept in sequence order, not time order.
+        let mut turns = vec![
+            reply("2026-03-01T23:50:00Z"),
+            reply("2026-03-02T00:01:00Z"),
+            reply("2026-03-01T23:55:00Z"),
+        ];
+        // Speaking at 23:59 was the 23:55 reply — not the nearer 00:01 one,
+        // which would move the spend to the next day.
+        assert!(super::add_usage_to_turn_current_at(
+            &mut turns,
+            Some(at("2026-03-01T23:59:00Z")),
+            &spend
+        ));
+        assert!(turns[2].usage.is_some() && turns[0].usage.is_none() && turns[1].usage.is_none());
+        // Older than every reply: the first one, not the last.
+        super::add_usage_to_turn_current_at(&mut turns, Some(at("2026-03-01T08:00:00Z")), &spend);
+        assert!(turns[0].usage.is_some());
+        // Nowhere to go: reported, not dropped silently.
+        let mut none: Vec<MessageTurn> = Vec::new();
+        assert!(!super::add_usage_to_turn_current_at(
+            &mut none, None, &spend
+        ));
+    }
+
+    #[test]
+    fn subagent_transcripts_are_found_at_any_depth_but_only_as_agent_files_below_the_top() {
+        let root = std::env::temp_dir().join(format!("codeg-subwalk-{}", uuid::Uuid::new_v4()));
+        let session = root.join("sess.jsonl");
+        let sub = root.join("sess").join("subagents");
+        let run = sub.join("workflows").join("wf_1");
+        std::fs::create_dir_all(&run).unwrap();
+        for file in [
+            sub.join("agent-a.jsonl"),
+            sub.join("task-7.jsonl"),
+            sub.join("agent-a.meta.json"),
+            run.join("agent-w.jsonl"),
+            run.join("journal.jsonl"),
+        ] {
+            std::fs::write(&file, "{}\n").unwrap();
+        }
+        // A resumed run's directory is a link to where the run started, whose
+        // own session counts it: never followed.
+        #[cfg(unix)]
+        {
+            let elsewhere = root.join("other").join("wf_2");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::fs::write(elsewhere.join("agent-x.jsonl"), "{}\n").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, sub.join("workflows").join("wf_2")).unwrap();
+        }
+
+        let found = subagent_transcript_paths(&session);
+        assert_eq!(
+            found,
+            vec![
+                sub.join("agent-a.jsonl"),
+                sub.join("task-7.jsonl"),
+                run.join("agent-w.jsonl"),
+            ]
+        );
+        assert!(subagent_transcript_paths(&root.join("missing.jsonl")).is_empty());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     /// A turn that starts and ends at `start_s`/`end_s` seconds past a fixed
     /// epoch, so a test reads as a small timeline.
