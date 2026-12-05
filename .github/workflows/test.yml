@@ -126,9 +126,9 @@ jobs:
         # lib tests, bins, integration tests), each rustc several GB. On the
         # 16 GB Linux runner with its stock 4 GB swap that starved the VM:
         # the runner lost contact mid-compile ("The runner has received a
-        # shutdown signal", exit 143). macOS grows swap on demand and Windows
-        # has its pagefile, so only Linux needs this. The preinstalled SDKs
-        # removed first are never used here and make room for the swapfile.
+        # shutdown signal", exit 143). macOS grows swap on demand; Windows
+        # gets its own step below. The preinstalled SDKs removed first are
+        # never used here and make room for the swapfile.
         if: runner.os == 'Linux'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -140,6 +140,19 @@ jobs:
           sudo swapon /swapfile
           free -h
           df -h /
+
+      - name: Enlarge the pagefile on the Windows runner
+        # Windows does not grow past its commit limit (RAM + pagefile): an
+        # allocation beyond it just fails. The desktop cell's rustc processes
+        # for codeg_lib and its lib tests ran the 16 GB runner out of it
+        # ("rustc-LLVM ERROR: out of memory" while compiling `codeg` (lib
+        # test)). A 16 GB pagefile on the temporary D: drive raises the limit
+        # without a reboot.
+        if: runner.os == 'Windows'
+        uses: al-cheb/configure-pagefile-action@v1.5
+        with:
+          minimum-size: 16GB
+          disk-root: "D:"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
