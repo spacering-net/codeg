@@ -31,7 +31,10 @@ import { useSettingsPatch } from "./use-settings"
 const AFTER: Partial<
   Record<
     ProposalRule,
-    { key: PersonalAgentPrefKey; unit: "hours" | "minutes" | "days" | "times" }
+    {
+      key: PersonalAgentPrefKey
+      unit: "hours" | "minutes" | "days" | "requestDays"
+    }
   >
 > = {
   failed: { key: "rule_failed_hours", unit: "hours" },
@@ -40,15 +43,15 @@ const AFTER: Partial<
   pr_review: { key: "rule_pr_review_days", unit: "days" },
   uncommitted: { key: "rule_uncommitted_hours", unit: "hours" },
   idle: { key: "rule_idle_days", unit: "days" },
-  repeat: { key: "rule_repeat_count", unit: "times" },
+  repeat: { key: "rule_repeat_count", unit: "requestDays" },
 }
 
 /** The most each threshold takes (`PrefKind::Count`). */
-const MAX: Record<"hours" | "minutes" | "days" | "times", number> = {
+const MAX: Record<"hours" | "minutes" | "days" | "requestDays", number> = {
   hours: 720,
   minutes: 1440,
   days: 90,
-  times: 20,
+  requestDays: 20,
 }
 
 export function ProposalRules({
@@ -133,7 +136,7 @@ function RuleRow({
     if (draft == null || !after) return
     const n = Number(draft)
     setDraft(null)
-    const min = after.unit === "times" ? 2 : 0
+    const min = after.unit === "requestDays" ? 2 : 0
     if (
       Number.isInteger(n) &&
       n >= min &&

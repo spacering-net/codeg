@@ -49,15 +49,33 @@ export {
   type SessionViewerRequest,
 } from "@/components/message/session-viewer-host-context"
 
-export function SessionViewerHost({ children }: { children: React.ReactNode }) {
+export function SessionViewerHost({
+  children,
+  onOpen,
+}: {
+  children: React.ReactNode
+  /**
+   * Told each time a viewer opens. For a page that keeps side panels of its
+   * own beside this host's (the assistants page's session and work drawers):
+   * they are siblings, not ancestors, so the new viewer neither stacks over
+   * them nor lifts what they hold over a native browser page — the page
+   * closes them, the same one-slot rule as above.
+   */
+  onOpen?: (request: SessionViewerRequest) => void
+}) {
   const [request, setRequest] = React.useState<SessionViewerRequest | null>(
     null
   )
   const [open, setOpen] = React.useState(false)
+  const onOpenRef = React.useRef(onOpen)
+  React.useEffect(() => {
+    onOpenRef.current = onOpen
+  })
 
   const value = React.useMemo<SessionViewerHostValue>(
     () => ({
       open: (next) => {
+        onOpenRef.current?.(next)
         setRequest(next)
         setOpen(true)
       },

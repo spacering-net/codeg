@@ -1195,9 +1195,9 @@ pub fn material_text(m: &Material, tz: Tz) -> String {
             .enumerate()
             .map(|(i, c)| {
                 let what = match c.kind.as_str() {
-                    "failed" => format!("dispatch #{} failed", c.id),
-                    "matter" => format!("matter #{} waits on the assistant", c.id),
-                    "later" => format!("matter #{}, left for later", c.id),
+                    "failed" => format!("dispatch d{} failed", c.id),
+                    "matter" => format!("matter i{} waits on the assistant", c.id),
+                    "later" => format!("matter i{}, left for later", c.id),
                     _ => format!("routine #{} did not get done today", c.id),
                 };
                 let mut s = format!(
@@ -1315,7 +1315,7 @@ pub fn material_text(m: &Material, tz: Tz) -> String {
             .iter()
             .map(|l| match l.kind.as_str() {
                 "item" => format!(
-                    "- matter #{} \"{}\" ({}) — untouched {} · open: {}",
+                    "- matter i{} \"{}\" ({}) — untouched {} · open: {}",
                     l.id,
                     l.title,
                     l.bot_id

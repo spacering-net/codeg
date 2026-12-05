@@ -1173,6 +1173,13 @@ mod tests {
             replaces_id: None,
             replaces_run_seq: None,
             replaced_by: None,
+            bundle_version: Some(1),
+            delivered_version: Some(1),
+            sending_version: None,
+            sending_op: None,
+            sending_run_seq: None,
+            send_failed_version: None,
+            notes: None,
         }
     }
 

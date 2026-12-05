@@ -773,7 +773,7 @@ impl Drop for Running {
                 signal: "SIGKILL".to_string(),
                 include_target: true,
             };
-            let _ = kill_tree::blocking::kill_tree_with_config(pid, &config);
+            let _ = crate::process_tree::blocking::kill_tree_with_config(pid, &config);
             #[cfg(unix)]
             if let Ok(group) = libc::pid_t::try_from(pid) {
                 // SAFETY: a plain syscall on the group the command leads (it
@@ -798,7 +798,7 @@ async fn stop(child: &mut tokio::process::Child, pid: Option<u32>) {
             signal: "SIGKILL".to_string(),
             include_target: true,
         };
-        let _ = kill_tree::tokio::kill_tree_with_config(pid, &config).await;
+        let _ = crate::process_tree::tokio::kill_tree_with_config(pid, &config).await;
         #[cfg(unix)]
         if let Ok(group) = libc::pid_t::try_from(pid) {
             // SAFETY: a plain syscall on the group this child leads (it was

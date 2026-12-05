@@ -123,6 +123,15 @@ pub struct FollowupCall {
     pub message: String,
     #[serde(default)]
     pub intent: Option<String>,
+    /// The turn that asked for it: a delivery's call's batch, or — called
+    /// outside a card or codeg's own step — the turn running then. A card's
+    /// or codeg's own (a row of the activity) is no turn's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking_batch: Option<i32>,
+    /// What rides after the text: the attachments of the owner's words it
+    /// brings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::acp::types::PromptInputBlock>,
 }
 
 /// What a follow-up acts on — for a conversation, written before the claim,
@@ -293,7 +302,7 @@ impl PersonalAgentEngine {
             Ok(Some(d)) => d,
             _ => {
                 // Nothing left to have acted on.
-                let why = format!("dispatch #{} is gone", call.dispatch_id);
+                let why = format!("dispatch d{} is gone", call.dispatch_id);
                 let _ = svc::op_unattempted_to_not_executed(&self.db.conn, op_id, &why).await;
                 return match svc::get_op(&self.db.conn, op_id).await {
                     Ok(Some(now)) if now.state.not_executed() => OpOutcome::NotExecuted(why),
@@ -510,6 +519,10 @@ impl PersonalAgentEngine {
         let Ok(Some(op)) = svc::get_op(&self.db.conn, op_id).await else {
             return;
         };
+        // A follow-up carrying additions to a bundle: the send settles by it.
+        if op.kind == "followup" {
+            self.after_handoff_op(op_id, outcome).await;
+        }
         // A forge action's card follows it its own way (7.4).
         if op.kind == "forge" {
             self.after_forge_op(&op, outcome).await;
@@ -615,7 +628,7 @@ impl PersonalAgentEngine {
                 &format!("ledger:{op_id}:arrived"),
                 None,
                 format!(
-                    "Your follow-up of dispatch #{dispatch_id} did reach it after all: the \
+                    "Your follow-up of dispatch d{dispatch_id} did reach it after all: the \
                      executor confirmed it. Nothing needs sending again."
                 ),
                 Some(json!({ "op_id": op_id, "dispatch_id": dispatch_id })),
@@ -663,7 +676,8 @@ impl PersonalAgentEngine {
         let title = d
             .as_ref()
             .map(|d| d.title.clone())
-            .unwrap_or_else(|| format!("dispatch #{}", call.dispatch_id));
+            // Gone: the owner knows no number for it.
+            .unwrap_or_else(|| "Earlier work".to_string());
         let mut row = NewRow::new(TimelineKind::Notice, title.clone());
         row.segment_id = self.state.lock().await.connection_segment;
         row.batch_id = (op.batch_id != 0).then_some(op.batch_id);
@@ -726,7 +740,7 @@ impl PersonalAgentEngine {
             &format!("ledger:{op_id}:unknown"),
             None,
             format!(
-                "codeg cannot tell whether your follow-up of dispatch #{} reached it: {why}. It \
+                "codeg cannot tell whether your follow-up of dispatch d{} reached it: {why}. It \
                  was not sent again; the owner has a card to look, send it again, or let it be.",
                 call.dispatch_id
             ),
@@ -760,7 +774,7 @@ impl PersonalAgentEngine {
                             &format!("ledger:{op_id}:not_sent"),
                             None,
                             format!(
-                                "Your follow-up of dispatch #{} did not go out: codeg stopped \
+                                "Your follow-up of dispatch d{} did not go out: codeg stopped \
                                  before sending it. Send it again if it still matters.",
                                 call.dispatch_id
                             ),

@@ -86,6 +86,19 @@ describe("isAsyncLaunchAckText", () => {
     ).toBe(true)
   })
 
+  it("matches Google Antigravity's invoke_subagent receipt", () => {
+    expect(isAsyncLaunchAckText("Created the following subagent:")).toBe(true)
+    expect(
+      isAsyncLaunchAckText(
+        'Created the following subagent:\n{\n  "conversationId":  "bd3cabb7-c298-4ced-ac05-8b72585fd4d4"\n}'
+      )
+    ).toBe(true)
+    // A report that merely quotes it is not a launch.
+    expect(
+      isAsyncLaunchAckText("Done. Created the following subagent: none")
+    ).toBe(false)
+  })
+
   it("matches Grok's spawn_subagent background ack (leading position only)", () => {
     expect(
       isAsyncLaunchAckText(

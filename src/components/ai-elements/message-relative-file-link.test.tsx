@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   isDesktop: vi.fn(() => false),
   getActiveRemoteConnectionId: vi.fn(() => null),
+  route: null as { isConversations: boolean } | null,
 }))
 
 vi.mock("next-intl", () => ({
@@ -39,11 +40,24 @@ vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: { path: "/repo" } }),
 }))
 
+vi.mock("@/contexts/workbench-route-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/contexts/workbench-route-context")
+  >()),
+  useOptionalWorkbenchRoute: () => mocks.route,
+}))
+
 vi.mock("@/contexts/workspace-context", () => ({
   useOptionalWorkspaceActions: () => null,
   useWorkspaceActions: () => ({ openFilePreview: mocks.openFilePreview }),
 }))
 
+import {
+  SessionViewerHostContext,
+  type SessionViewerRequest,
+} from "@/components/message/session-viewer-host-context"
+
+import { MarkdownImageProvider } from "./markdown-local-image"
 import { MessageResponse } from "./message"
 import { ReasoningMarkdown } from "./reasoning"
 
@@ -62,6 +76,7 @@ describe("MessageResponse — relative local file links (real Streamdown)", () =
     mocks.toastError.mockReset()
     mocks.isDesktop.mockReturnValue(false)
     mocks.getActiveRemoteConnectionId.mockReturnValue(null)
+    mocks.route = null
     vi.spyOn(window, "open").mockReturnValue(null)
   })
 
@@ -258,5 +273,56 @@ describe("MessageResponse — relative local file links (real Streamdown)", () =
       })
     })
     expect(mocks.openFilePreview).toHaveBeenCalledTimes(1)
+  })
+
+  it("anchors a relative link at the transcript's own root, not the active folder", async () => {
+    // An assistant's reply names files in its working directory; the folder
+    // active in the workspace (`/repo` here) is another project.
+    const { container } = render(
+      <MarkdownImageProvider rootPath="/home/me/assistant">
+        <MessageResponse>{"see [notes](./notes/a.md:3)"}</MessageResponse>
+      </MarkdownImageProvider>
+    )
+    await waitFor(() => {
+      expect(fileBadgeButton(container)).toBeTruthy()
+    })
+
+    fireEvent.click(fileBadgeButton(container))
+    await waitFor(() => {
+      expect(mocks.openFilePreview).toHaveBeenCalledWith(
+        "/home/me/assistant/notes/a.md",
+        { line: 3 }
+      )
+    })
+  })
+
+  it("opens a file in the transcript's side panel under a full-page route", async () => {
+    // The assistants page and the task board cover the file column: a file
+    // a message links opens in the drawer beside it instead.
+    mocks.route = { isConversations: false }
+    const requests: SessionViewerRequest[] = []
+    const { container } = render(
+      <SessionViewerHostContext.Provider
+        value={{ open: (request) => requests.push(request) }}
+      >
+        <MarkdownImageProvider rootPath="/home/me/assistant">
+          <MessageResponse>{"see [notes](notes/a.md)"}</MessageResponse>
+        </MarkdownImageProvider>
+      </SessionViewerHostContext.Provider>
+    )
+    await waitFor(() => {
+      expect(fileBadgeButton(container)).toBeTruthy()
+    })
+
+    fireEvent.click(fileBadgeButton(container))
+    await waitFor(() => {
+      expect(requests).toHaveLength(1)
+    })
+    expect(requests[0]).toMatchObject({
+      kind: "file",
+      path: "/home/me/assistant/notes/a.md",
+      line: null,
+    })
+    expect(mocks.openFilePreview).not.toHaveBeenCalled()
   })
 })

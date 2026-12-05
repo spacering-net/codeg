@@ -27,6 +27,7 @@ pub mod personal_agent_brief;
 pub mod personal_agent_check;
 pub mod personal_agent_dispatch;
 pub mod personal_agent_event;
+pub mod personal_agent_handoff_source;
 pub mod personal_agent_history_cursor;
 pub mod personal_agent_history_doc;
 pub mod personal_agent_item;

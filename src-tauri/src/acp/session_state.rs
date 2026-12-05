@@ -21,8 +21,8 @@ use crate::acp::question::PendingQuestionState;
 use crate::acp::types::{
     AcpEvent, AsyncTaskRecord, AvailableCommandInfo, BackgroundOutstandingTask, ConfigStaleKind,
     ConnectionStatus, EventEnvelope, GrokModelCatalog, GrokModelSpec, PromptCapabilitiesInfo,
-    RemoteControlInfo, SessionConfigOptionInfo, SessionFailureRecord, SessionModeStateInfo,
-    ToolApprovalInfo, ToolCallImageInfo,
+    RemoteControlInfo, SessionConfigKindInfo, SessionConfigOptionInfo, SessionFailureRecord,
+    SessionModeStateInfo, ToolApprovalInfo, ToolCallImageInfo,
 };
 use crate::models::agent::AgentType;
 use crate::models::message::MessageRole;
@@ -504,6 +504,14 @@ pub struct SessionState {
     ///
     /// Backend-internal — not serialized, not carried on `to_snapshot()`.
     pub trae_pat_sign_in: bool,
+    /// 仅 Google Antigravity 使用：当用户在设置面板选择了非交互认证方式
+    /// （`gemini-api-key` 或 `agent-platform`）时，在 `initialize` 之后、
+    /// `session/new` 之前主动发送一次 ACP `authenticate`，避免 `agy acp`
+    /// 因未设置 `acp-auth-state.json` 而返回 `-32000 Authentication required`
+    /// 或继续沿用之前缓存的认证方式。
+    ///
+    /// 仅后端内部使用，不序列化。
+    pub antigravity_auth_method: Option<&'static str>,
     /// Pi's native `enabledModels` scope for this launch. The ACP adapter
     /// advertises every authenticated model, so the connection layer applies
     /// this Pi-only preference before publishing the model selector.
@@ -512,6 +520,14 @@ pub struct SessionState {
     pub pi_enabled_model_patterns: Option<Vec<String>>,
     pub prompt_capabilities: Option<PromptCapabilitiesInfo>,
     pub fork_supported: bool,
+    /// Whether the agent offers `_session/rewind` (`AcpEvent::RewindSupported`).
+    pub rewind_supported: bool,
+    /// A rewound session waiting for the edited message that replaces what it
+    /// cut (see `crate::acp::rewind::RewindHold`). While it holds, every other
+    /// prompt, fork and rewind on this connection is turned away as busy.
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub rewind_hold: Option<crate::acp::rewind::RewindHold>,
     pub available_commands: Vec<AvailableCommandInfo>,
     pub usage: Option<UsageInfo>,
     /// The follow-up prompt the agent last predicted (`AcpEvent::PromptSuggestion`),
@@ -539,6 +555,20 @@ pub struct SessionState {
     /// to another session, since codeg closes the session a fork leaves and
     /// its CLI with it. Carried on `to_snapshot()`.
     pub remote_control: Option<RemoteControlInfo>,
+    /// A Claude plan was approved with a fresh context while Remote Control
+    /// was on, and the turn has not ended: once the adapter has replaced the
+    /// session's query — its `usage_update` of 0 tokens, which only a
+    /// replacement that exists sends — Remote Control has ended with the old
+    /// query (`connection::clear_context_plan_option`). A cancel that comes
+    /// first keeps the old query, and so Remote Control; the turn's end
+    /// forgets it. A turn that ends without the report is ambiguous — a Stop
+    /// before the adapter acted on the answer kept the old query, one during
+    /// the replacement (or a replacement that failed) did not — and nothing
+    /// on the wire tells them apart, so Remote Control is kept: a stale strip
+    /// costs a dead link, which its off button clears, while clearing a live
+    /// one would unpin the connection for a sweep that ends the remote
+    /// session. Backend-internal.
+    pub clear_context_restart_pending: bool,
     /// True once the agent's initial selectors handshake (modes +
     /// config_options) has finished and `SelectorsReady` has fired. Persisted
     /// on the snapshot so a frontend that reconnects after refresh can see
@@ -838,8 +868,9 @@ pub struct SessionState {
     pub turn_in_flight: bool,
 
     /// Whether the open turn is one the AGENT started on its own (Grok's
-    /// follow-up to a background workflow), which the idle loop renders as a
-    /// turn so its content isn't dropped between turns. Such a turn never took
+    /// follow-up to a background workflow, Codex's `/goal` continuation),
+    /// which the idle loop renders as a turn so its content isn't dropped
+    /// between turns. Such a turn never took
     /// the `turn_in_flight` gate, so its `TurnComplete` must leave the gate
     /// alone: a prompt the manager admitted while it ran owns it. Set only by
     /// [`Self::begin_agent_initiated_turn`]; cleared by `TurnComplete`. Not
@@ -1035,15 +1066,19 @@ impl SessionState {
             agent_chosen_config_values: BTreeMap::new(),
             env_pinned_config_option_ids: Vec::new(),
             trae_pat_sign_in: false,
+            antigravity_auth_method: None,
             pi_enabled_model_patterns: None,
             prompt_capabilities: None,
             fork_supported: false,
+            rewind_supported: false,
+            rewind_hold: None,
             available_commands: Vec::new(),
             usage: None,
             prompt_suggestion: None,
             wants_prompt_suggestions,
             claude_settings: None,
             remote_control: None,
+            clear_context_restart_pending: false,
             selectors_ready: false,
             selectors_settling: true,
             selection_conversation_id: None,
@@ -1400,6 +1435,14 @@ impl SessionState {
                 if let Some(modes) = self.modes.as_mut() {
                     modes.current_mode_id = mode_id.clone();
                 }
+                // And the other way round from `SessionConfigOptions` below: a
+                // `session/set_mode` that Antigravity 1.5.2 answers with `{}`
+                // pushes no option list, so its mode selector would keep the
+                // old mode — on screen, and in the row, where the next connect
+                // replays the selector over this switch (#1309).
+                if let Some(options) = self.config_options.as_mut() {
+                    point_mode_options_at(options, mode_id);
+                }
             }
             AcpEvent::ComposerModeChanged { mode_id, explicit } => {
                 self.composer_mode_id = mode_id.clone();
@@ -1408,6 +1451,23 @@ impl SessionState {
                 }
             }
             AcpEvent::SessionConfigOptions { config_options } => {
+                // The composer shows an agent's mode as its `mode` config
+                // option whenever it has config options, so a pick goes out as
+                // `session/set_config_option` — and Google Antigravity 1.5.2
+                // answers that without a `current_mode_update`. Follow the
+                // option here, or `modes` keeps the old mode: the row would
+                // save it as the conversation's mode and the next connect would
+                // `session/set_mode` the agent back to it (#1309).
+                if let Some(mode_id) = self
+                    .modes
+                    .as_ref()
+                    .and_then(|modes| mode_option_value(config_options, modes))
+                {
+                    self.current_mode = Some(mode_id.clone());
+                    if let Some(modes) = self.modes.as_mut() {
+                        modes.current_mode_id = mode_id;
+                    }
+                }
                 self.config_options = Some(config_options.clone());
             }
             AcpEvent::SessionConfigStale { stale, kind } => {
@@ -1421,6 +1481,9 @@ impl SessionState {
             }
             AcpEvent::ForkSupported { supported } => {
                 self.fork_supported = *supported;
+            }
+            AcpEvent::RewindSupported { supported } => {
+                self.rewind_supported = *supported;
             }
             AcpEvent::AvailableCommands { commands } => {
                 self.available_commands = commands.clone();
@@ -1623,6 +1686,9 @@ impl SessionState {
                 }
             }
             AcpEvent::TurnComplete { stop_reason, .. } => {
+                // The fresh context continues the approving turn; one that
+                // ended without it kept the old query.
+                self.clear_context_restart_pending = false;
                 // Diagnostic only (no behavior change): pairs with the
                 // StatusChanged log above. This is the ACTUAL point the turn
                 // settles (`self.status` flips to `Connected` right below,
@@ -2827,6 +2893,7 @@ impl SessionState {
             prompt_suggestion: self.prompt_suggestion.clone(),
             remote_control: self.remote_control.clone(),
             fork_supported: self.fork_supported,
+            rewind_supported: self.rewind_supported,
             available_commands: self.available_commands.clone(),
             selectors_ready: self.selectors_ready,
             composer_mode_id: self.composer_mode_id.clone(),
@@ -3053,6 +3120,10 @@ pub struct LiveSessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<RemoteControlInfo>,
     pub fork_supported: bool,
+    /// Omitted when false, so the common snapshot keeps its pre-feature wire
+    /// shape; the frontend reads a missing key as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind_supported: bool,
     pub available_commands: Vec<AvailableCommandInfo>,
     pub selectors_ready: bool,
     /// The composer's pending mode pick (see `SessionState.composer_mode_id`).
@@ -3233,6 +3304,55 @@ pub(crate) fn extract_tool_call_id(tool_call: &serde_json::Value) -> String {
         .to_string()
 }
 
+/// The session mode an agent's mode selector (a `select` config option under
+/// the `mode` category or id) currently holds — only when it names one of the
+/// session's own modes. Grok publishes reasoning effort under `category:"mode"`
+/// too, and its values are no mode of the session, so it never moves one.
+pub(crate) fn mode_option_value(
+    config_options: &[SessionConfigOptionInfo],
+    modes: &SessionModeStateInfo,
+) -> Option<String> {
+    config_options
+        .iter()
+        .filter(|o| is_mode_option(o))
+        .find_map(|o| match &o.kind {
+            SessionConfigKindInfo::Select(sel)
+                if modes
+                    .available_modes
+                    .iter()
+                    .any(|m| m.id == sel.current_value) =>
+            {
+                Some(sel.current_value.clone())
+            }
+            _ => None,
+        })
+}
+
+/// Whether an option is an agent's mode selector by its signals alone: a
+/// `select` under the `mode` category or id. Callers still check its value
+/// against the session's modes.
+fn is_mode_option(option: &SessionConfigOptionInfo) -> bool {
+    option.category.as_deref() == Some("mode") || option.id == "mode"
+}
+
+/// Point every mode selector that lists `mode_id` among its rows at it. One
+/// that does not list it (Grok's effort under `category:"mode"`) is left alone.
+fn point_mode_options_at(options: &mut [SessionConfigOptionInfo], mode_id: &str) {
+    for option in options.iter_mut().filter(|o| is_mode_option(o)) {
+        let SessionConfigKindInfo::Select(sel) = &mut option.kind else {
+            continue;
+        };
+        let listed = sel.options.iter().any(|o| o.value == mode_id)
+            || sel
+                .groups
+                .iter()
+                .any(|g| g.options.iter().any(|o| o.value == mode_id));
+        if listed {
+            sel.current_value = mode_id.to_string();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3345,6 +3465,7 @@ mod tests {
         // terminal records active deliberately).
         s.apply_event(&failure("s:notice", 1, "error", "auth expired"));
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sid".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -3609,6 +3730,7 @@ mod tests {
         // The manager admits a prompt mid-way.
         s.turn_in_flight = true;
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "cancelled".into(),
             agent_type: "grok".into(),
@@ -3622,6 +3744,7 @@ mod tests {
             status: ConnectionStatus::Prompting,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "grok".into(),
@@ -3668,6 +3791,7 @@ mod tests {
             [LiveContentBlock::Text { text, .. }] if text == "You're welcome."
         ));
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -3773,6 +3897,7 @@ mod tests {
         }
         fn turn_complete(stop_reason: &str) -> AcpEvent {
             AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "sid".into(),
                 stop_reason: stop_reason.into(),
                 agent_type: "claude_code".into(),
@@ -3883,6 +4008,7 @@ mod tests {
         // The notice still waits for the clean turn boundary; the terminal
         // error survives it, exactly as before.
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sid".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -3901,6 +4027,7 @@ mod tests {
         });
         assert!(s.pending_plan_approval.is_some());
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sid".into(),
             stop_reason: "end_turn".into(),
             agent_type: "grok".into(),
@@ -4158,6 +4285,7 @@ mod tests {
         s.apply_event(&text_user_message("user-1", "hi"));
         assert!(s.pending_user_message.is_some());
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sess".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4307,6 +4435,7 @@ mod tests {
         let on = || AcpEvent::RemoteControl {
             remote_control: Some(RemoteControlInfo {
                 session_url: Some("https://claude.ai/code/session_01".into()),
+                at_startup: false,
             }),
         };
         let mut s = fresh_state();
@@ -4543,6 +4672,7 @@ mod tests {
         s.apply_event(&settle("tc-1", "completed"));
         let live = s.delegation_progress().expect("live progress");
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -4552,6 +4682,7 @@ mod tests {
         assert_eq!(s.delegation_progress(), Some(live));
         // A repeated TurnComplete (the cancel path's late response) keeps it.
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5003,6 +5134,7 @@ mod tests {
             parent_tool_use_id: Some("toolu_p".into()),
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sess-1".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5441,6 +5573,7 @@ mod tests {
         assert!(s.pending_permission.is_some());
         assert_eq!(s.active_tool_calls.len(), 1);
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5523,6 +5656,7 @@ mod tests {
         s.apply_event(&running("child-b", true));
         s.apply_event(&running("child-a", true));
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5575,6 +5709,7 @@ mod tests {
         assert!(s.active_delegations.contains_key("pt-1"));
 
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5694,6 +5829,7 @@ mod tests {
             turn_error: None,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5722,6 +5858,7 @@ mod tests {
             turn_error: None,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5750,6 +5887,7 @@ mod tests {
             turn_error: None,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5786,6 +5924,7 @@ mod tests {
             turn_error: None,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5815,6 +5954,7 @@ mod tests {
             turn_error: None,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5839,6 +5979,7 @@ mod tests {
             turn_error: None,
         });
         let complete = AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5868,6 +6009,7 @@ mod tests {
         });
         assert!(s.live_message.is_none(), "empty chunk opens no live message");
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "codex".into(),
@@ -5894,6 +6036,7 @@ mod tests {
             turn_error: None,
         });
         let complete = AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "cancelled".into(),
             agent_type: "codex".into(),
@@ -6015,6 +6158,7 @@ mod tests {
         });
         // Not turn-scoped: a finished turn keeps its approvals.
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -6120,6 +6264,101 @@ mod tests {
             "edit",
             "ModeChanged must keep modes.current_mode_id consistent for snapshot consumers"
         );
+    }
+
+    fn select_option(id: &str, category: Option<&str>, current: &str) -> SessionConfigOptionInfo {
+        SessionConfigOptionInfo {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            category: category.map(Into::into),
+            kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                current_value: current.into(),
+                options: vec![],
+                groups: vec![],
+            }),
+            recommended_value: None,
+        }
+    }
+
+    /// #1309: Antigravity answers `session/set_mode` with `{}`, so the mode
+    /// selector follows the switch here. A `mode`-category option that does
+    /// not list the mode (Grok's effort) is left alone.
+    #[test]
+    fn mode_changed_points_the_mode_selector_at_the_mode() {
+        let row = |value: &str| crate::acp::types::SessionConfigSelectOptionInfo {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            reasoning_efforts: None,
+        };
+        let listing = |id: &str, current: &str, values: &[&str]| {
+            let mut option = select_option(id, Some("mode"), current);
+            if let SessionConfigKindInfo::Select(sel) = &mut option.kind {
+                sel.options = values.iter().map(|v| row(v)).collect();
+            }
+            option
+        };
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![
+                listing("mode", "default", &["default", "yolo"]),
+                listing("reasoning_effort", "high", &["low", "high"]),
+            ],
+        });
+        s.apply_event(&AcpEvent::ModeChanged {
+            mode_id: "yolo".into(),
+        });
+        let values = crate::acp::connection::current_config_option_values(
+            s.config_options.as_deref().unwrap(),
+        );
+        assert_eq!(values.get("mode").map(String::as_str), Some("yolo"));
+        assert_eq!(
+            values.get("reasoning_effort").map(String::as_str),
+            Some("high")
+        );
+    }
+
+    /// #1309: Antigravity 1.5.2 answers `set_config_option("mode", "yolo")`
+    /// with the new option list and no `current_mode_update`. The session's
+    /// mode has to follow the mode selector, or the row saves `default` as
+    /// the conversation's mode next to `mode: yolo`.
+    #[test]
+    fn mode_selector_value_moves_the_session_mode() {
+        let mode = |id: &str| SessionModeInfo {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+        };
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::SessionModes {
+            modes: SessionModeStateInfo {
+                current_mode_id: "default".into(),
+                available_modes: vec![mode("default"), mode("auto_edit"), mode("yolo")],
+            },
+        });
+        s.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![
+                select_option("model", Some("model"), "gemini-3.8-flash"),
+                select_option("mode", Some("mode"), "yolo"),
+            ],
+        });
+        assert_eq!(s.modes.as_ref().unwrap().current_mode_id, "yolo");
+        assert_eq!(s.current_mode.as_deref(), Some("yolo"));
+        let saved = crate::acp::selection::selection_snapshot(&s);
+        assert_eq!(saved.mode_id.as_deref(), Some("yolo"));
+        assert_eq!(
+            saved.config_values.get("mode").map(String::as_str),
+            Some("yolo")
+        );
+
+        // A `mode`-category option whose value is no mode of the session
+        // (Grok's reasoning effort) leaves the mode alone.
+        s.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![select_option("reasoning_effort", Some("mode"), "high")],
+        });
+        assert_eq!(s.modes.as_ref().unwrap().current_mode_id, "yolo");
+        assert_eq!(s.current_mode.as_deref(), Some("yolo"));
     }
 
     #[test]
@@ -6705,6 +6944,7 @@ mod tests {
         assert_eq!(s.active_tool_calls.len(), 1);
 
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),

@@ -3,7 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { DeepSeekConfigPanel } from "./deepseek-config-panel"
-import type { AcpAgentInfo } from "@/lib/types"
+import type { AcpAgentInfo, ModelProviderInfo } from "@/lib/types"
 import enMessages from "@/i18n/messages/en.json"
 
 function renderPanel(env: Record<string, string> = {}) {
@@ -19,6 +19,7 @@ function renderPanel(env: Record<string, string> = {}) {
           } as unknown as AcpAgentInfo
         }
         saving={false}
+        providers={[]}
         onSaveEnv={onSaveEnv}
       />
     </NextIntlClientProvider>
@@ -153,6 +154,7 @@ describe("DeepSeekConfigPanel", () => {
         <DeepSeekConfigPanel
           agent={{ agent_type: "deepseek", enabled: true, env } as AcpAgentInfo}
           saving={false}
+          providers={[]}
           onSaveEnv={onSaveEnv}
         />
       </NextIntlClientProvider>
@@ -213,5 +215,69 @@ describe("DeepSeekConfigPanel", () => {
     // at the first turn of a session.
     expect(screen.getByRole("button", { name: /save/i })).toBeDisabled()
     expect(screen.getByText(/Enter a full http\(s\) URL/i)).toBeInTheDocument()
+  })
+
+  it("binds a model provider's Anthropic endpoint and key, keeping the launch model", async () => {
+    const provider: ModelProviderInfo = {
+      id: 5,
+      name: "DeepSeek",
+      api_key: "sk-provider",
+      api_key_masked: "",
+      endpoints: [
+        { protocol: "openai_chat", baseUrl: "https://api.deepseek.com/v1" },
+        {
+          protocol: "anthropic_messages",
+          baseUrl: "https://api.deepseek.com/anthropic",
+        },
+      ],
+      models: [],
+      preset_id: "deepseek",
+      bound_agents: [],
+      created_at: "",
+      updated_at: "",
+    }
+    const onSaveEnv = vi.fn().mockResolvedValue(0)
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <DeepSeekConfigPanel
+          agent={
+            {
+              agent_type: "deepseek",
+              enabled: true,
+              env: { DEEPSEEK_ACP_MODEL: "deepseek-v4" },
+              model_provider_id: 5,
+            } as unknown as AcpAgentInfo
+          }
+          saving={false}
+          providers={[provider]}
+          onSaveEnv={onSaveEnv}
+        />
+      </NextIntlClientProvider>
+    )
+    // Bound: the typed endpoint and key give way to the provider's.
+    expect(field("deepseek-base-url")).toBeNull()
+    expect(screen.getByText("https://api.deepseek.com/anthropic")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+    const [env, enabled, binding] = onSaveEnv.mock.calls[0]
+    expect(env).toEqual({
+      DEEPSEEK_ACP_MODEL: "deepseek-v4",
+      DEEPSEEK_API_KEY: "sk-provider",
+      DEEPSEEK_BASE_URL: "https://api.deepseek.com/anthropic",
+    })
+    expect(enabled).toBe(true)
+    expect(binding).toEqual({
+      modelProviderId: 5,
+      modelProviderProtocol: "anthropic_messages",
+      modelProviderModel: "deepseek-v4",
+    })
+  })
+
+  it("saves a typed endpoint unbound", async () => {
+    const { onSaveEnv } = renderPanel()
+    fireEvent.change(field("deepseek-api-key"), { target: { value: "sk-a" } })
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(onSaveEnv).toHaveBeenCalledTimes(1))
+    expect(onSaveEnv.mock.calls[0][2]).toBeNull()
   })
 })

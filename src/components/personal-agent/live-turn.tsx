@@ -12,7 +12,7 @@
  * events and pushes the step it is on (`replyView`).
  */
 
-import { useEffect } from "react"
+import { useEffect, useMemo } from "react"
 import { toast } from "sonner"
 
 import { AskQuestionCard } from "@/components/chat/ask-question-card"
@@ -28,6 +28,13 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import type { AgentType } from "@/lib/types"
+
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useIgnoredPrompts,
+} from "./ignored-actions"
+import { usePageScope } from "./shared"
 
 /** Attach the page to the personal agent's live connection while it exists. */
 export function usePersonalAgentAttachment(
@@ -64,38 +71,79 @@ export function BlockingPrompts({
 }) {
   const conn = useConnectionStateById(connectionId)
   const botId = useBotId()
+  const { rowsById } = usePageScope()
+  // One the owner ignored as it stands, by its row: folded away.
+  const ignored = useIgnoredPrompts()
+  // Each prompt's row on the timeline, by what it was asked under: what
+  // its [Ignore] lets go of.
+  const promptRows = useMemo(() => {
+    const out = new Map<string, number>()
+    for (const r of rowsById.values()) {
+      if ((r.kind === "permission" || r.kind === "question") && r.ref_id) {
+        out.set(r.ref_id, r.id)
+      }
+    }
+    return out
+  }, [rowsById])
   if (!conn) return null
   const fail = (error: unknown) => toast.error(toErrorMessage(error))
+  const fold = (id: string, prompt: React.ReactNode) =>
+    ignored.has(id) ? (
+      <IgnoredFold band={false} contentClassName="min-w-0">
+        {prompt}
+      </IgnoredFold>
+    ) : (
+      <div className="flex min-w-0 flex-col gap-1">
+        {prompt}
+        <div className="flex empty:hidden">
+          <CardIgnoreButton
+            rowId={promptRows.get(id) ?? null}
+            askedUnder={id}
+          />
+        </div>
+      </div>
+    )
   return (
     <>
-      {conn.pendingPermission ? (
-        <PermissionDialog
-          permission={conn.pendingPermission}
-          agentType={agentType}
-          onRespond={(requestId, optionId) => {
-            personalAgentRespondPermission(requestId, optionId, botId).catch(
-              fail
-            )
-          }}
-        />
-      ) : null}
+      {conn.pendingPermission
+        ? fold(
+            conn.pendingPermission.request_id,
+            <PermissionDialog
+              permission={conn.pendingPermission}
+              agentType={agentType}
+              onRespond={(requestId, optionId) => {
+                personalAgentRespondPermission(
+                  requestId,
+                  optionId,
+                  botId
+                ).catch(fail)
+              }}
+            />
+          )
+        : null}
       {conn.pendingAskQuestion &&
-      !questionsShown?.has(conn.pendingAskQuestion.question_id) ? (
-        <AskQuestionCard
-          question={conn.pendingAskQuestion}
-          onAnswer={(questionId, answer) =>
-            personalAgentAnswerQuestion(questionId, answer, botId)
-          }
-        />
-      ) : null}
-      {conn.pendingPlanApproval ? (
-        <PlanApprovalCard
-          approval={conn.pendingPlanApproval}
-          onAnswer={(approvalId, answer) =>
-            personalAgentAnswerPlan(approvalId, answer, botId)
-          }
-        />
-      ) : null}
+      !questionsShown?.has(conn.pendingAskQuestion.question_id)
+        ? fold(
+            conn.pendingAskQuestion.question_id,
+            <AskQuestionCard
+              question={conn.pendingAskQuestion}
+              onAnswer={(questionId, answer) =>
+                personalAgentAnswerQuestion(questionId, answer, botId)
+              }
+            />
+          )
+        : null}
+      {conn.pendingPlanApproval
+        ? fold(
+            conn.pendingPlanApproval.approval_id,
+            <PlanApprovalCard
+              approval={conn.pendingPlanApproval}
+              onAnswer={(approvalId, answer) =>
+                personalAgentAnswerPlan(approvalId, answer, botId)
+              }
+            />
+          )
+        : null}
     </>
   )
 }

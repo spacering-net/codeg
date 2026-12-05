@@ -6,7 +6,11 @@
  * item it named once (repository, account, number). What was done and where
  * (the comment's full text, a merge's head, its checks and what vouches for
  * the version), with its link; or why not. When the owner asked to approve
- * such actions first: [Approve] [Decline]. When codeg cannot tell whether it
+ * such actions first: [Approve] [Decline], and at the end [Ignore] — the
+ * card left as it is, answerable later, but waiting on nobody until it
+ * moves on (the face, the roster and the activity let it go); its buttons
+ * then folded under "Ignored", a click away. When codeg
+ * cannot tell whether it
  * went through: [Look] [Do it again] [Let it be] — doing it again looks on
  * the forge first, so one that went through is not done twice.
  */
@@ -14,6 +18,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
+  ArrowUpRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -42,6 +47,11 @@ import type {
 import { cn } from "@/lib/utils"
 
 import { CollapsedText } from "./event-card"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
@@ -74,6 +84,7 @@ const CODES: readonly ForgeRefusalCode[] = [
   "draft",
   "after_acceptance",
   "not_accepted",
+  "requirement_updated",
   "not_delivered",
   "checks_unreadable",
   "checks_partial",
@@ -141,6 +152,8 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const noticeId = Number(row.ref_id)
   const [busy, setBusy] = useState<NoticeAction | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  // Ignored as it stands: its buttons folded away.
+  const ignored = useCardIgnored(row.id)
 
   const action = oneOf(ACTIONS, data.action) ?? "comment"
   const state = oneOf(STATES, data.state) ?? "open"
@@ -168,6 +181,8 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
     result && typeof result.url === "string" && result.url ? result.url : null
   const targetUrl = typeof target.url === "string" ? target.url : null
   const link = resultUrl ?? targetUrl
+  // Where the link opens, named on its button: the forge it is on.
+  const site = target.provider || target.host || "web"
 
   const answer = async (a: NoticeAction) => {
     if (!Number.isFinite(noticeId) || busy) return
@@ -227,6 +242,101 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
   const detail =
     state === "refused" && code && error && error !== problem ? error : null
   const shownError = failed ?? (state === "open" ? error : null)
+  // Ignored while it waits — to approve, or in doubt: its buttons folded
+  // away, under a line that says so and unfolds them.
+  const folded = (state === "open" || state === "unknown") && ignored
+
+  const buttons = (
+    <>
+      {state === "open" ? (
+        <>
+          <Button
+            size="sm"
+            disabled={disabled}
+            onClick={() => void answer("accept")}
+            data-pa-forge-act="accept"
+          >
+            {spin("accept")}
+            {t("approve")}
+          </Button>
+          {/* Where it would act, beside the call on it. */}
+          {link ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void openUrl(link)}
+              data-pa-forge-act="open"
+            >
+              {t("open", { site })}
+              <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => void answer("dismiss")}
+            data-pa-forge-act="dismiss"
+          >
+            {t("decline")}
+          </Button>
+          {why === "suggest" ? (
+            <MuteKindButton noticeId={noticeId} disabled={disabled} />
+          ) : null}
+        </>
+      ) : null}
+      {state === "unknown" ? (
+        <>
+          <Button
+            size="sm"
+            disabled={disabled}
+            onClick={() => void answer("retry")}
+            data-pa-forge-act="retry"
+          >
+            {spin("retry")}
+            {t("again")}
+          </Button>
+          {targetUrl ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void openUrl(targetUrl)}
+              data-pa-forge-act="look"
+            >
+              {t("look")}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => void answer("dismiss")}
+            data-pa-forge-act="dismiss"
+          >
+            {t("letBe")}
+          </Button>
+        </>
+      ) : link && state !== "open" ? (
+        // Alone on the card: a button that looks one.
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void openUrl(link)}
+          data-pa-forge-act="open"
+        >
+          {t("open", { site })}
+          <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
+        </Button>
+      ) : null}
+      {/* Not now, and not a no: at the end, apart from the call on it. */}
+      {state === "open" || state === "unknown" ? (
+        <CardIgnoreButton
+          rowId={row.id}
+          shownPhase={state === "open" ? "approve" : "unknown"}
+        />
+      ) : null}
+    </>
+  )
 
   return (
     <MessageRow
@@ -351,86 +461,11 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
           </SheetPart>
         ) : null}
         {state === "open" || state === "unknown" || link ? (
-          <SheetActions>
-            {state === "open" ? (
-              <>
-                <Button
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => void answer("accept")}
-                  data-pa-forge-act="accept"
-                >
-                  {spin("accept")}
-                  {t("approve")}
-                </Button>
-                {/* Where it would act, beside the call on it. */}
-                {link ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => void openUrl(link)}
-                    data-pa-forge-act="open"
-                  >
-                    {t("open")}
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={() => void answer("dismiss")}
-                  data-pa-forge-act="dismiss"
-                >
-                  {t("decline")}
-                </Button>
-                {why === "suggest" ? (
-                  <MuteKindButton noticeId={noticeId} disabled={disabled} />
-                ) : null}
-              </>
-            ) : null}
-            {state === "unknown" ? (
-              <>
-                <Button
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => void answer("retry")}
-                  data-pa-forge-act="retry"
-                >
-                  {spin("retry")}
-                  {t("again")}
-                </Button>
-                {targetUrl ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => void openUrl(targetUrl)}
-                    data-pa-forge-act="look"
-                  >
-                    {t("look")}
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={() => void answer("dismiss")}
-                  data-pa-forge-act="dismiss"
-                >
-                  {t("letBe")}
-                </Button>
-              </>
-            ) : link && state !== "open" ? (
-              // Alone on the card: a button that looks one.
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void openUrl(link)}
-                data-pa-forge-act="open"
-              >
-                {t("open")}
-              </Button>
-            ) : null}
-          </SheetActions>
+          folded ? (
+            <IgnoredFold>{buttons}</IgnoredFold>
+          ) : (
+            <SheetActions>{buttons}</SheetActions>
+          )
         ) : null}
         {data.muted || shownError ? (
           <SheetNote>

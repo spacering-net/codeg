@@ -274,8 +274,8 @@ pub fn new_bot_uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Soft-delete a worker. The primary is never deleted. False when there was
-/// no such worker left.
+/// Soft-delete a worker (the primary goes by [`delete_primary`]). False
+/// when there was no such worker left.
 pub async fn delete_worker(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
     let now = Utc::now();
     let res = agent::Entity::update_many()
@@ -291,6 +291,51 @@ pub async fn delete_worker(conn: &DatabaseConnection, id: i32) -> Result<bool, D
         .exec(conn)
         .await?;
     Ok(res.rows_affected == 1)
+}
+
+/// Soft-delete the primary `id` — only while no work assistant is left
+/// (checked in the same statement, so one made meanwhile keeps it). False
+/// when it was not deleted: gone already, or a work assistant is there.
+/// A new primary can be set up after it: the one-primary index counts
+/// live rows only.
+pub async fn delete_primary(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
+    let now = Utc::now();
+    let res = agent::Entity::update_many()
+        .col_expr(agent::Column::DeletedAt, Expr::value(now))
+        .col_expr(agent::Column::UpdatedAt, Expr::value(now))
+        .col_expr(
+            agent::Column::Revision,
+            Expr::col(agent::Column::Revision).add(1),
+        )
+        .filter(agent::Column::Id.eq(id))
+        .filter(agent::Column::Kind.eq(BotKind::Primary))
+        .filter(agent::Column::DeletedAt.is_null())
+        .filter(Expr::cust(
+            "NOT EXISTS (SELECT 1 FROM \"personal_agent\" AS w \
+             WHERE w.\"kind\" = 'worker' AND w.\"deleted_at\" IS NULL)",
+        ))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected == 1)
+}
+
+/// A deleted primary's events, their keys scoped to it the way a worker's
+/// are (`bot<id>:`): the primary's own keys are unscoped, and a primary set
+/// up after it would otherwise find its news taken for the old one's.
+pub async fn scope_events_of_deleted_primary(
+    conn: &DatabaseConnection,
+    id: i32,
+) -> Result<u64, DbError> {
+    let res = event::Entity::update_many()
+        .col_expr(
+            event::Column::SourceKey,
+            Expr::cust_with_values("? || \"source_key\"", [format!("bot{id}:")]),
+        )
+        .filter(event::Column::BotId.eq(id))
+        .filter(event::Column::SourceKey.not_like(format!("bot{id}:%")))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected)
 }
 
 /// The columns a save writes. `None` leaves a column as it is (an update) —
@@ -1375,6 +1420,223 @@ pub async fn insert_row(
     Ok(row.into_active(bot, Utc::now()).insert(conn).await?)
 }
 
+/// [`insert_row`] on any connection: a transaction that writes what the row
+/// is for with it.
+pub async fn insert_row_on<C: ConnectionTrait>(
+    conn: &C,
+    bot: i32,
+    row: NewRow,
+) -> Result<timeline::Model, DbError> {
+    require_bot(bot)?;
+    Ok(row.into_active(bot, Utc::now()).insert(conn).await?)
+}
+
+/// The cards of the check sent for round `round_id` of work `of` (7.5) —
+/// on whichever timeline: the round may have moved to another assistant
+/// since — the likeliest first: the ones naming the round
+/// (`data.check_round_id`), the latest first; then older cards, which name
+/// only the round's number — one a round after a void or stale one reuses —
+/// written since the round opened (`since`), the latest first.
+pub async fn check_cards_of(
+    conn: &DatabaseConnection,
+    of: i32,
+    round_id: i32,
+    round: i32,
+    since: DateTime<Utc>,
+) -> Result<Vec<timeline::Model>, DbError> {
+    let at = |key: &str| {
+        format!("(CASE WHEN json_valid(data) THEN json_extract(data, '$.{key}') END)")
+    };
+    let cards = || {
+        timeline::Entity::find()
+            .filter(timeline::Column::Kind.eq(TimelineKind::Dispatch))
+            .filter(timeline::Column::DispatchId.is_not_null())
+            .filter(Expr::cust_with_values(
+                format!("{} = ?", at("check_for")),
+                [sea_orm::Value::from(of)],
+            ))
+            .order_by_desc(timeline::Column::Id)
+    };
+    let mut out = cards()
+        .filter(Expr::cust_with_values(
+            format!("{} = ?", at("check_round_id")),
+            [sea_orm::Value::from(round_id)],
+        ))
+        .all(conn)
+        .await?;
+    out.extend(
+        cards()
+            .filter(Expr::cust(format!("{} IS NULL", at("check_round_id"))))
+            .filter(Expr::cust_with_values(
+                format!("{} = ?", at("check_round")),
+                [sea_orm::Value::from(round)],
+            ))
+            .filter(timeline::Column::CreatedAt.gte(since))
+            .all(conn)
+            .await?,
+    );
+    Ok(out)
+}
+
+/// codeg's checks (`is_check`) sent in folder `folder` since `since`.
+pub async fn checks_in_folder_since(
+    conn: &DatabaseConnection,
+    folder: i32,
+    since: DateTime<Utc>,
+) -> Result<Vec<dispatch::Model>, DbError> {
+    Ok(dispatch::Entity::find()
+        .filter(dispatch::Column::IsCheck.eq(true))
+        .filter(dispatch::Column::FolderId.eq(folder))
+        .filter(dispatch::Column::CreatedAt.gte(since))
+        .order_by_asc(dispatch::Column::Id)
+        .all(conn)
+        .await?)
+}
+
+/// Assistant `bot`'s event of source key `key` (unique: scoped as
+/// [`scoped_source_key`] scopes it).
+pub async fn event_by_source_key(
+    conn: &DatabaseConnection,
+    bot: i32,
+    key: &str,
+) -> Result<Option<event::Model>, DbError> {
+    Ok(event::Entity::find()
+        .filter(event::Column::BotId.eq(bot))
+        .filter(event::Column::SourceKey.eq(key))
+        .one(conn)
+        .await?)
+}
+
+/// Assistant `bot`'s latest event of `kind` about matter `item_id` (its
+/// payload's `item_id`): what the clock raised when it came due.
+pub async fn latest_event_for_item(
+    conn: &DatabaseConnection,
+    bot: i32,
+    kind: &str,
+    item_id: i32,
+) -> Result<Option<event::Model>, DbError> {
+    Ok(event::Entity::find()
+        .filter(event::Column::BotId.eq(bot))
+        .filter(event::Column::Kind.eq(kind))
+        .filter(Expr::cust_with_values(
+            "(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.item_id') END) = ?",
+            [sea_orm::Value::from(item_id)],
+        ))
+        .order_by_desc(event::Column::Id)
+        .one(conn)
+        .await?)
+}
+
+/// The latest of the owner's messages to `bot` quoting row `row_id`: what
+/// handed a reminder card over before the card kept which message did.
+pub async fn latest_owner_reply_to(
+    conn: &DatabaseConnection,
+    bot: i32,
+    row_id: i32,
+) -> Result<Option<timeline::Model>, DbError> {
+    Ok(timeline::Entity::find()
+        .filter(timeline::Column::BotId.eq(bot))
+        .filter(timeline::Column::Kind.eq(TimelineKind::Owner))
+        .filter(timeline::Column::ReplyTo.eq(row_id))
+        .order_by_desc(timeline::Column::Id)
+        .one(conn)
+        .await?)
+}
+
+/// Mark owner row `from` as sent again as `copy`, inside `txn` — only
+/// when it was not already: of two sends again at once, one copy stands.
+/// Whether it was marked.
+pub async fn mark_resent(
+    txn: &impl ConnectionTrait,
+    from: i32,
+    copy: i32,
+) -> Result<bool, DbError> {
+    let res = timeline::Entity::update_many()
+        .col_expr(
+            timeline::Column::Data,
+            Expr::cust_with_values(
+                "json_set(CASE WHEN json_valid(data) THEN data ELSE '{}' END, '$.resent_as', ?)",
+                [sea_orm::Value::from(copy)],
+            ),
+        )
+        .col_expr(timeline::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(timeline::Column::Id.eq(from))
+        .filter(Expr::cust(
+            "(CASE WHEN json_valid(data) THEN json_extract(data, '$.resent_as') END) IS NULL",
+        ))
+        // Handed again from its reminder since (6.5): that hand-over has it.
+        .filter(Expr::cust(
+            "(CASE WHEN json_valid(data) THEN json_extract(data, '$.rehanded_as') END) IS NULL",
+        ))
+        .exec(txn)
+        .await?;
+    Ok(res.rows_affected == 1)
+}
+
+/// Insert `row`, owner row `from` sent again, marking `from` so in the same
+/// transaction ([`mark_resent`]): `None`, nothing written, when it was sent
+/// again already.
+pub async fn insert_resent_row(
+    conn: &DatabaseConnection,
+    bot: i32,
+    row: NewRow,
+    from: i32,
+) -> Result<Option<timeline::Model>, DbError> {
+    use sea_orm::TransactionTrait;
+    require_bot(bot)?;
+    let txn = conn.begin().await?;
+    let inserted = row.into_active(bot, Utc::now()).insert(&txn).await?;
+    if !mark_resent(&txn, from, inserted.id).await? {
+        txn.rollback().await?;
+        return Ok(None);
+    }
+    txn.commit().await?;
+    Ok(Some(inserted))
+}
+
+
+/// What a reminder card handed to the assistant writes with the owner's
+/// message, in its transaction (M0-4): the card answered, the message's id
+/// on it (`hand_row_id`), the matter waiting on the assistant.
+#[derive(Debug, Clone, Copy)]
+pub struct HandOver {
+    pub notice_id: i32,
+    pub item_id: i32,
+    /// The matter as the hand-over read it: one written since — by its
+    /// assistant, the panel — refuses it.
+    pub item_updated_at: DateTime<Utc>,
+}
+
+/// Why a hand-over was not written (`DbError::Conflict`'s words): its card
+/// answered meanwhile, or its matter changed or settled.
+pub const HAND_CARD_ANSWERED: &str = "the card was answered already";
+pub const HAND_MATTER_CHANGED: &str = "the matter changed since it was read";
+/// ... the card moved on since it was read (handed again meanwhile, or
+/// the message written once already).
+pub const CARD_MOVED: &str = "the card moved on since it was read";
+
+/// What a card's write with the owner's message checks and writes besides,
+/// in its transaction.
+#[derive(Debug, Clone, Copy)]
+pub enum CardGuard {
+    /// A reminder card handed over (M0-4).
+    HandOver(HandOver),
+    /// A reminder card handed over again, its turn on it over (6.5): still
+    /// handed by `prev` (the message that handed it last; `None` for an
+    /// older card that does not say), its notice acted on — and `last`, the
+    /// message of those that had it (`prev`, or the copy it was sent again
+    /// as), neither sent again nor handed again since: claimed by this
+    /// hand-over (`rehanded_as`), as a send again claims it (`resent_as`).
+    HandAgain {
+        hand: HandOver,
+        prev: Option<i32>,
+        last: Option<i32>,
+    },
+    /// A card the message is written from once (`key` unset on its data,
+    /// set by the write): a second press finds it set.
+    Once(&'static str),
+}
+
 /// Insert `row` and, in the same transaction, set row `other`'s data to
 /// `data` (the assistant's own rows only): both are written, or neither.
 /// Returns the new row and `other` as written.
@@ -1384,24 +1646,113 @@ pub async fn insert_row_writing(
     row: NewRow,
     other: i32,
     data: serde_json::Value,
+    guard: Option<&CardGuard>,
 ) -> Result<(timeline::Model, Option<timeline::Model>), DbError> {
     use sea_orm::TransactionTrait;
     require_bot(bot)?;
     let now = Utc::now();
     let txn = conn.begin().await?;
     let inserted = row.into_active(bot, now).insert(&txn).await?;
-    let written = timeline::Entity::update_many()
+    let mut data = data;
+    let hand = match guard {
+        Some(CardGuard::HandOver(h)) | Some(CardGuard::HandAgain { hand: h, .. }) => Some(*h),
+        _ => None,
+    };
+    if hand.is_some() {
+        // The card keeps which message handed it over: what the panel reads
+        // to tell whether the assistant has it yet, and is done with it.
+        if let Some(map) = data.as_object_mut() {
+            map.insert("hand_row_id".into(), inserted.id.into());
+        }
+    }
+    let at = |key: &str| format!("(CASE WHEN json_valid(data) THEN json_extract(data, '$.{key}') END)");
+    let mut write = timeline::Entity::update_many()
         .col_expr(timeline::Column::UpdatedAt, Expr::value(now))
         .col_expr(timeline::Column::Data, Expr::value(Some(data.to_string())))
         .filter(timeline::Column::Id.eq(other))
-        .filter(timeline::Column::BotId.eq(bot))
+        .filter(timeline::Column::BotId.eq(bot));
+    match guard {
+        Some(CardGuard::HandAgain { prev, .. }) => {
+            write = write.filter(Expr::cust_with_values(
+                format!("{} IS ?", at("hand_row_id")),
+                [sea_orm::Value::from(*prev)],
+            ));
+        }
+        Some(CardGuard::Once(key)) => {
+            write = write.filter(Expr::cust(format!("{} IS NULL", at(key))));
+        }
+        _ => {}
+    }
+    let written = write.exec(&txn).await?;
+    let mut claimed_last = true;
+    if written.rows_affected == 1 {
+        if let Some(CardGuard::HandAgain { last: Some(last), .. }) = guard {
+            claimed_last = timeline::Entity::update_many()
+                .col_expr(
+                    timeline::Column::Data,
+                    Expr::cust_with_values(
+                        "json_set(CASE WHEN json_valid(data) THEN data ELSE '{}' END, '$.rehanded_as', ?)",
+                        [sea_orm::Value::from(inserted.id)],
+                    ),
+                )
+                .col_expr(timeline::Column::UpdatedAt, Expr::value(now))
+                .filter(timeline::Column::Id.eq(*last))
+                .filter(timeline::Column::BotId.eq(bot))
+                .filter(Expr::cust(format!("{} IS NULL", at("resent_as"))))
+                .filter(Expr::cust(format!("{} IS NULL", at("rehanded_as"))))
+                .exec(&txn)
+                .await?
+                .rows_affected
+                == 1;
+        }
+    }
+    if written.rows_affected != 1 || !claimed_last {
+        return Err(match guard {
+            Some(CardGuard::HandAgain { .. }) | Some(CardGuard::Once(_)) => {
+                DbError::Conflict(CARD_MOVED.into())
+            }
+            _ => DbError::Validation(format!("no row #{other} of this assistant")),
+        });
+    }
+    if let Some(hand) = hand {
+        // The card answered — the first answer wins — and its matter the
+        // assistant's now, with the message: all of it or none. Handed
+        // again, the card was answered already: it still is.
+        let first = matches!(guard, Some(CardGuard::HandOver(_)));
+        let acted = notice::Entity::update_many()
+            .col_expr(notice::Column::State, Expr::value(NoticeState::Acted))
+            .col_expr(notice::Column::ActedAt, Expr::value(Some(now)))
+            .col_expr(notice::Column::UpdatedAt, Expr::value(now))
+            .filter(notice::Column::Id.eq(hand.notice_id))
+            .filter(notice::Column::State.eq(if first {
+                NoticeState::Open
+            } else {
+                NoticeState::Acted
+            }))
+            .exec(&txn)
+            .await?;
+        if acted.rows_affected != 1 {
+            return Err(DbError::Conflict(HAND_CARD_ANSWERED.into()));
+        }
+        let moved = item_update_stmt(
+            hand.item_id,
+            ItemWrite {
+                waits_for: Some(Some(WaitsFor::Agent)),
+                ..Default::default()
+            },
+        )
+        .filter(item::Column::BotId.eq(bot))
+        .filter(item::Column::UpdatedAt.eq(hand.item_updated_at))
+        .filter(item::Column::Status.is_in([ItemStatus::Open, ItemStatus::Waiting]))
         .exec(&txn)
         .await?;
-    if written.rows_affected != 1 {
-        return Err(DbError::Validation(format!("no row #{other} of this assistant")));
+        if moved.rows_affected != 1 {
+            return Err(DbError::Conflict(HAND_MATTER_CHANGED.into()));
+        }
     }
+    // Read back before it commits: once it has, nothing here can fail.
+    let other = timeline::Entity::find_by_id(other).one(&txn).await?;
     txn.commit().await?;
-    let other = get_row(conn, other).await?;
     Ok((inserted, other))
 }
 
@@ -1446,6 +1797,7 @@ pub async fn checkpoint_reply_row(
     conn: &DatabaseConnection,
     id: i32,
     data: serde_json::Value,
+    ver: u64,
 ) -> Result<bool, DbError> {
     let res = timeline::Entity::update_many()
         .col_expr(timeline::Column::Data, Expr::value(data.to_string()))
@@ -1453,6 +1805,11 @@ pub async fn checkpoint_reply_row(
         .filter(timeline::Column::Id.eq(id))
         .filter(timeline::Column::Kind.eq(TimelineKind::Reply))
         .filter(still_running())
+        // Never an older copy over a newer one.
+        .filter(Expr::cust_with_values(
+            "COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.ver') END, -1) < ?",
+            [sea_orm::Value::from(ver as i64)],
+        ))
         .exec(conn)
         .await?;
     Ok(res.rows_affected == 1)
@@ -1711,6 +2068,90 @@ pub async fn update_row_data(
     Ok(())
 }
 
+/// Merge `patch`'s keys into row `id`'s data (an object), leaving the rest as
+/// it is — what was written there meanwhile included.
+pub async fn merge_row_data(
+    conn: &DatabaseConnection,
+    id: i32,
+    patch: &serde_json::Value,
+) -> Result<(), DbError> {
+    timeline::Entity::update_many()
+        .col_expr(timeline::Column::UpdatedAt, Expr::value(Utc::now()))
+        .col_expr(
+            timeline::Column::Data,
+            Expr::cust_with_values(
+                "json_patch(CASE WHEN json_valid(data) AND json_type(data) = 'object' \
+                 THEN data ELSE '{}' END, json(?))",
+                [sea_orm::Value::from(patch.to_string())],
+            ),
+        )
+        .filter(timeline::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+/// Row `id`'s data written whole — only while its `state` is still
+/// `expect`, the check and the write one statement. Whether it wrote.
+pub async fn write_row_data_if(
+    conn: &DatabaseConnection,
+    id: i32,
+    expect: &str,
+    data: &serde_json::Value,
+) -> Result<bool, DbError> {
+    let res = timeline::Entity::update_many()
+        .col_expr(timeline::Column::UpdatedAt, Expr::value(Utc::now()))
+        .col_expr(timeline::Column::Data, Expr::value(Some(data.to_string())))
+        .filter(timeline::Column::Id.eq(id))
+        .filter(Expr::cust_with_values(
+            "(CASE WHEN json_valid(data) THEN json_extract(data, '$.state') END) IS ?",
+            [sea_orm::Value::from(expect.to_string())],
+        ))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
+/// Settle a request's row: its data's `state` set to `state` (and its
+/// `answer`, when there is one) only while the state is still `expect` —
+/// the check and the write one statement, so of two answers to one request
+/// the second never overwrites the first. Only those two keys are written:
+/// what else the row says (the copies it was mirrored to, written
+/// meanwhile) stays. Whether it wrote.
+pub async fn settle_row_if(
+    conn: &DatabaseConnection,
+    id: i32,
+    expect: &str,
+    state: &str,
+    answer: Option<&serde_json::Value>,
+) -> Result<bool, DbError> {
+    let data = match answer {
+        Some(a) => Expr::cust_with_values(
+            "json_set(CASE WHEN json_valid(data) THEN data ELSE '{}' END, '$.state', ?, \
+             '$.answer', json(?))",
+            [
+                sea_orm::Value::from(state.to_string()),
+                sea_orm::Value::from(a.to_string()),
+            ],
+        ),
+        None => Expr::cust_with_values(
+            "json_set(CASE WHEN json_valid(data) THEN data ELSE '{}' END, '$.state', ?)",
+            [sea_orm::Value::from(state.to_string())],
+        ),
+    };
+    let res = timeline::Entity::update_many()
+        .col_expr(timeline::Column::UpdatedAt, Expr::value(Utc::now()))
+        .col_expr(timeline::Column::Data, data)
+        .filter(timeline::Column::Id.eq(id))
+        .filter(Expr::cust_with_values(
+            "(CASE WHEN json_valid(data) THEN json_extract(data, '$.state') END) IS ?",
+            [sea_orm::Value::from(expect.to_string())],
+        ))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 /// The owner's messages waiting for a delivery, oldest first.
 pub async fn queued_owner_rows(
     conn: &DatabaseConnection,
@@ -1825,7 +2266,7 @@ pub enum ReadMark {
 /// Move owner rows to `to`, but only those still in `from` — so a row
 /// another path already settled keeps its state. Returns the rows moved.
 pub async fn move_owner_rows(
-    conn: &DatabaseConnection,
+    conn: &impl ConnectionTrait,
     ids: &[i32],
     from: &[OwnerStatus],
     to: OwnerStatus,
@@ -2123,7 +2564,9 @@ pub async fn scoped_source_key(
     let primary = agent::Entity::find_by_id(bot)
         .one(conn)
         .await?
-        .is_none_or(|b| b.kind == BotKind::Primary);
+        // A deleted primary's keys are scoped like a worker's
+        // (`scope_events_of_deleted_primary`).
+        .is_none_or(|b| b.kind == BotKind::Primary && b.deleted_at.is_none());
     Ok(if primary {
         key.to_string()
     } else {
@@ -2243,6 +2686,22 @@ pub async fn latest_event_of_coalesce(
         .await?)
 }
 
+/// This assistant's events under `coalesce_key` not yet handed to any
+/// delivery, oldest first.
+pub async fn pending_events_of_coalesce(
+    conn: &DatabaseConnection,
+    bot: i32,
+    coalesce_key: &str,
+) -> Result<Vec<event::Model>, DbError> {
+    Ok(event::Entity::find()
+        .filter(event::Column::BotId.eq(bot))
+        .filter(event::Column::CoalesceKey.eq(coalesce_key))
+        .filter(event::Column::State.eq(EventState::Pending))
+        .order_by_asc(event::Column::Id)
+        .all(conn)
+        .await?)
+}
+
 /// An event of this assistant's, by id: `None` for one of another's.
 pub async fn get_event_of(
     conn: &DatabaseConnection,
@@ -2266,6 +2725,77 @@ async fn delivered_event_ids(conn: &DatabaseConnection, batch_id: i32) -> Result
         .into_iter()
         .map(|e| e.id)
         .collect())
+}
+
+/// The pending news of dispatched work that the turn of `batch_id` was handed
+/// mid-turn (`dispatch_wait`) and reported, through the events of the result
+/// cards `rows`: settled with that batch — each such event and the older
+/// pending news of the same work, which only it would have said again — so
+/// no later delivery tells it once more. Only pending events move: one a
+/// delivery has taken meanwhile is that delivery's. Returns the event ids
+/// settled.
+pub async fn settle_waited_events(
+    conn: &DatabaseConnection,
+    bot: i32,
+    rows: &[i32],
+    batch_id: i32,
+) -> Result<Vec<i32>, DbError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let event_ids: Vec<i32> = timeline::Entity::find()
+        .filter(timeline::Column::BotId.eq(bot))
+        .filter(timeline::Column::Kind.eq(TimelineKind::Result))
+        .filter(timeline::Column::Id.is_in(rows.to_vec()))
+        .all(conn)
+        .await?
+        .into_iter()
+        .filter_map(|r| r.event_id)
+        .collect();
+    if event_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let events = event::Entity::find()
+        .filter(event::Column::BotId.eq(bot))
+        .filter(event::Column::Id.is_in(event_ids))
+        .filter(event::Column::Kind.eq("dispatch_status"))
+        .all(conn)
+        .await?;
+    // Read first, then one guarded update — no read-then-write transaction
+    // (see the module docs). The caller holds the pump, so no delivery takes
+    // these events between the read and the write.
+    let mut settled: Vec<i32> = Vec::new();
+    for e in events {
+        let Some(key) = e.coalesce_key.as_deref() else {
+            continue;
+        };
+        settled.extend(
+            event::Entity::find()
+                .filter(event::Column::BotId.eq(bot))
+                .filter(event::Column::CoalesceKey.eq(key))
+                .filter(event::Column::State.eq(EventState::Pending))
+                .filter(event::Column::Id.lte(e.id))
+                .all(conn)
+                .await?
+                .into_iter()
+                .map(|e| e.id),
+        );
+    }
+    settled.sort_unstable();
+    settled.dedup();
+    if settled.is_empty() {
+        return Ok(settled);
+    }
+    event::Entity::update_many()
+        .col_expr(event::Column::State, Expr::value(EventState::Done))
+        .col_expr(event::Column::BatchId, Expr::value(batch_id))
+        .col_expr(event::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(event::Column::BotId.eq(bot))
+        .filter(event::Column::Id.is_in(settled.clone()))
+        .filter(event::Column::State.eq(EventState::Pending))
+        .exec(conn)
+        .await?;
+    Ok(settled)
 }
 
 /// The events a batch carried are handled.
@@ -2456,6 +2986,135 @@ pub async fn insert_new_event(
     }
 }
 
+/// What came of a nudge ([`insert_nudge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nudged {
+    /// Woken now.
+    Asked,
+    /// Woken with this nudge already (the same window).
+    Already,
+    /// Answered meanwhile, not waited on any more, or not delivered.
+    Changed,
+    /// Its receiver still has it (queued, or in its turn).
+    Taken,
+}
+
+/// Wake `to` again about message `message_id`, which `from` sent and its
+/// matter `item_id` waits on (6.5) — in one transaction holding the write
+/// lock from its first statement, so an answer or the owner's "stop
+/// waiting" either lands before it (and it wakes nobody) or after: the
+/// message still delivered and waited for, the matter still waiting, the
+/// receiver done with its event for it. `event` is the nudge, keyed by its
+/// window: one in it already is the same nudge.
+pub async fn insert_nudge(
+    conn: &DatabaseConnection,
+    to: i32,
+    from: i32,
+    message_id: i32,
+    item_id: i32,
+    event: NewEvent,
+) -> Result<Nudged, DbError> {
+    use crate::db::entities::personal_agent_message::{self as message, MessageState};
+    use sea_orm::TransactionTrait;
+    require_bot(to)?;
+    let source_key = scoped_source_key(conn, to, &event.source_key).await?;
+    let message_key = scoped_source_key(conn, to, &format!("message:{message_id}")).await?;
+    let txn = conn.begin().await?;
+    // First statement, a write (of nothing new): the message as it is now
+    // stays so until this ends.
+    let held = message::Entity::update_many()
+        .col_expr(message::Column::UpdatedAt, Expr::col(message::Column::UpdatedAt).into())
+        .filter(message::Column::Id.eq(message_id))
+        .filter(message::Column::FromBotId.eq(from))
+        .filter(message::Column::ToBotId.eq(to))
+        .filter(message::Column::State.eq(MessageState::Delivered))
+        .filter(message::Column::WantsReply.eq(true))
+        .exec(&txn)
+        .await?;
+    if held.rows_affected != 1 {
+        txn.rollback().await?;
+        return Ok(Nudged::Changed);
+    }
+    let waiting = item::Entity::find_by_id(item_id)
+        .filter(item::Column::BotId.eq(from))
+        .filter(item::Column::Kind.eq(ItemKind::Message))
+        .filter(item::Column::Status.is_in([ItemStatus::Open, ItemStatus::Waiting]))
+        .one(&txn)
+        .await?
+        .is_some();
+    if !waiting {
+        txn.rollback().await?;
+        return Ok(Nudged::Changed);
+    }
+    // Its receiver done with it, as the activity reads it
+    // (`Standing::Ended`): its event over, handed to a turn no longer
+    // running, or none there (it is written with the message and never
+    // deleted: one missing has nothing under way of it). Waiting for a
+    // turn, or in one running: still with it.
+    let taken = match event::Entity::find()
+        .filter(event::Column::BotId.eq(to))
+        .filter(event::Column::SourceKey.eq(message_key))
+        .one(&txn)
+        .await?
+    {
+        Some(e) => match e.state {
+            EventState::Done => false,
+            EventState::Pending => true,
+            EventState::Delivered => match e.batch_id {
+                Some(b) => batch::Entity::find_by_id(b)
+                    .one(&txn)
+                    .await?
+                    .is_some_and(|b| b.status == BatchStatus::Running),
+                None => false,
+            },
+        },
+        None => false,
+    };
+    if taken {
+        txn.rollback().await?;
+        return Ok(Nudged::Taken);
+    }
+    let now = Utc::now();
+    let inserted = event::ActiveModel {
+        id: NotSet,
+        kind: Set(event.kind),
+        source_key: Set(source_key),
+        coalesce_key: Set(event.coalesce_key),
+        summary: Set(event.summary),
+        payload: Set(event.payload.map(|p| p.to_string())),
+        wake: Set(event.wake),
+        state: Set(EventState::Pending),
+        batch_id: Set(None),
+        requeues: Set(0),
+        requeued_from: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        bot_id: Set(Some(to)),
+        origin_bot_id: Set(event.lineage.origin_bot_id),
+        origin_row_id: Set(event.lineage.origin_row_id),
+        thread_id: Set(event.lineage.thread_id),
+    }
+    .insert(&txn)
+    .await;
+    let out = match inserted {
+        Ok(_) => Nudged::Asked,
+        Err(e)
+            if matches!(
+                e.sql_err(),
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+            ) =>
+        {
+            Nudged::Already
+        }
+        Err(e) => {
+            txn.rollback().await?;
+            return Err(e.into());
+        }
+    };
+    txn.commit().await?;
+    Ok(out)
+}
+
 /// An event to queue.
 #[derive(Debug, Clone)]
 pub struct NewEvent {
@@ -2522,10 +3181,22 @@ pub async fn create_item_timed(
 ) -> Result<item::Model, DbError> {
     require_bot(bot)?;
     let now = Utc::now();
+    // Only the assistant writes one settled from the start (`item_update`
+    // with a status of done or dropped).
+    let how = match status {
+        ItemStatus::Done => Some("done"),
+        ItemStatus::Dropped => Some("dropped"),
+        _ => None,
+    };
     let row = item::ActiveModel {
         id: NotSet,
         kind: Set(kind),
         dispatch_id: Set(dispatch_id),
+        closed_at: Set(how.map(|_| now)),
+        closed_by: Set(how.map(|_| Closer::Agent.as_str().to_string())),
+        closed_how: Set(how.map(str::to_string)),
+        answer_row_id: Set(None),
+        answer_state: Set(None),
         status: Set(status),
         waits_for: Set(waits_for),
         summary: Set(summary),
@@ -2581,6 +3252,141 @@ pub struct ItemWrite {
     /// A matter's time, whole: its due time, repeat, what happens then,
     /// what to do, and when its current time fired.
     pub time: Option<ItemTime>,
+    /// Who settles it and how, when `status` settles it: written only on
+    /// the move from open or waiting, never over an earlier settling's.
+    pub closing: Option<Closing>,
+    /// The owner's answer to a question, set (`Some(Some)`) or cleared
+    /// (`Some(None)`). Left out, a write of `status` or `waits_for` clears
+    /// it: whatever moved the matter ended what the answer was waiting on.
+    pub answer: Option<Option<AnswerLink>>,
+}
+
+/// Who settled a matter (`personal_agent_item.closed_by`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closer {
+    /// The owner, on the panel or a card.
+    Owner,
+    /// The assistant, with `item_update`.
+    Agent,
+    /// codeg, as what the matter waited on came (an answer, a reply, ...).
+    Codeg,
+}
+
+impl Closer {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Closer::Owner => "owner",
+            Closer::Agent => "agent",
+            Closer::Codeg => "codeg",
+        }
+    }
+}
+
+/// How a matter came to be settled (`closed_by`, `closed_how`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closing {
+    pub by: Closer,
+    /// `done`, `dropped`, `withdrawn`, `stopped_waiting`, `plan_canceled`,
+    /// `answered`, `replied`, `gone`, `used_up`, `expired`, `merged`,
+    /// `replaced`.
+    pub how: &'static str,
+}
+
+impl Closing {
+    pub const fn new(by: Closer, how: &'static str) -> Self {
+        Self { by, how }
+    }
+}
+
+/// An owner's answer linked to a question (`answer_row_id`,
+/// `answer_state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnswerLink {
+    pub row_id: Option<i32>,
+    pub state: AnswerState,
+}
+
+/// How the owner's answer to a question stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerState {
+    /// Sent, the assistant has it: the question waits for it to be read.
+    Linked,
+    /// The turn that had it did not finish: back with the owner.
+    Interrupted,
+}
+
+impl AnswerState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnswerState::Linked => "linked",
+            AnswerState::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn parse(s: Option<&str>) -> Option<Self> {
+        match s {
+            Some("linked") => Some(AnswerState::Linked),
+            Some("interrupted") => Some(AnswerState::Interrupted),
+            _ => None,
+        }
+    }
+}
+
+/// Write a matter's move to `to` on `update`, with how it was settled:
+/// stamped only when the row is still open or waiting before the write
+/// (in SQLite the right-hand side of an `UPDATE ... SET` reads the row as
+/// it was), so a settled matter written settled again keeps who settled it
+/// first; cleared when it opens again.
+pub fn closing_exprs(
+    mut update: sea_orm::UpdateMany<item::Entity>,
+    to: ItemStatus,
+    closing: Option<Closing>,
+    now: DateTime<Utc>,
+) -> sea_orm::UpdateMany<item::Entity> {
+    if matches!(to, ItemStatus::Open | ItemStatus::Waiting) {
+        return update
+            .col_expr(item::Column::ClosedAt, Expr::value(None::<DateTime<Utc>>))
+            .col_expr(item::Column::ClosedBy, Expr::value(None::<String>))
+            .col_expr(item::Column::ClosedHow, Expr::value(None::<String>));
+    }
+    const WAS_OPEN: &str = "status IN ('open', 'waiting')";
+    update = update.col_expr(
+        item::Column::ClosedAt,
+        Expr::cust_with_values(
+            format!("CASE WHEN {WAS_OPEN} THEN ? ELSE closed_at END"),
+            [sea_orm::Value::from(now)],
+        ),
+    );
+    update = update.col_expr(
+        item::Column::ClosedBy,
+        Expr::cust_with_values(
+            format!("CASE WHEN {WAS_OPEN} THEN ? ELSE closed_by END"),
+            [sea_orm::Value::from(closing.map(|c| c.by.as_str().to_string()))],
+        ),
+    );
+    update.col_expr(
+        item::Column::ClosedHow,
+        Expr::cust_with_values(
+            format!("CASE WHEN {WAS_OPEN} THEN ? ELSE closed_how END"),
+            [sea_orm::Value::from(closing.map(|c| c.how.to_string()))],
+        ),
+    )
+}
+
+/// Write `answer` on `update`: set, or cleared (`None`).
+fn answer_exprs(
+    update: sea_orm::UpdateMany<item::Entity>,
+    answer: Option<AnswerLink>,
+) -> sea_orm::UpdateMany<item::Entity> {
+    update
+        .col_expr(
+            item::Column::AnswerRowId,
+            Expr::value(answer.and_then(|a| a.row_id)),
+        )
+        .col_expr(
+            item::Column::AnswerState,
+            Expr::value(answer.map(|a| a.state.as_str().to_string())),
+        )
 }
 
 /// When a matter is due and what happens then (6.1); all `None`, it has no
@@ -2640,11 +3446,20 @@ pub async fn update_item(
 /// (`fresh` false) changes its rule, what happens and what to do, never
 /// its due time or whether it fired — those are the clock's.
 fn item_update_stmt(id: i32, write: ItemWrite) -> sea_orm::UpdateMany<item::Entity> {
+    let now = Utc::now();
     let mut update = item::Entity::update_many()
-        .col_expr(item::Column::UpdatedAt, Expr::value(Utc::now()))
+        .col_expr(item::Column::UpdatedAt, Expr::value(now))
         .filter(item::Column::Id.eq(id));
     if let Some(v) = write.status {
         update = update.col_expr(item::Column::Status, Expr::value(v));
+        update = closing_exprs(update, v, write.closing, now);
+    }
+    match write.answer {
+        Some(a) => update = answer_exprs(update, a),
+        None if write.status.is_some() || write.waits_for.is_some() => {
+            update = answer_exprs(update, None)
+        }
+        None => {}
     }
     if let Some(v) = write.waits_for {
         update = update.col_expr(item::Column::WaitsFor, Expr::value(v));
@@ -2679,41 +3494,207 @@ pub struct CardClose {
     pub until: Option<DateTime<Utc>>,
 }
 
-/// Change `bot`'s matter `id` as `write` says, in one transaction with
-/// what goes with it: its open reminder cards closed (`close`), the line
-/// the assistant reads about it queued (`note`). Only if its due time is
-/// still `expect_due` when that is given — a time worked out from an
-/// earlier read never lands after the clock moved it. `None` when it was
-/// not (the matter changed meanwhile). The matter and the card rows that
-/// changed.
+/// The owner's change of a matter as it can be taken back (`undo_item_op`):
+/// written into the payload of the line the assistant reads about it.
+#[derive(Debug, Clone)]
+pub struct UndoDraft {
+    /// `done`, `drop`, `later`, `snooze`.
+    pub op: &'static str,
+    /// Where the owner made it: `panel`, `assistant_card`, `reminder_card`,
+    /// `rule_card`. Only the panel's is taken back.
+    pub source: &'static str,
+    /// The matter as the change read it — the row it changes, since the
+    /// change is made only if the row is still that one (`expect_updated`).
+    pub before: item::Model,
+}
+
+/// A message the matter waits for an answer to, taken back with the
+/// owner's drop when it still can be: queued, its event never handed out.
+#[derive(Debug, Clone)]
+pub struct Withdraw {
+    pub message_id: i32,
+    pub to_bot: i32,
+    /// How the matter closes, and the line the assistant reads, when it was
+    /// taken back.
+    pub withdrawn: (Closing, String),
+    /// ... and when it could not be.
+    pub kept: (Closing, String),
+}
+
+/// A change of a matter and what goes with it (`update_item_with`).
+#[derive(Debug, Clone, Default)]
+pub struct ItemChange {
+    pub write: ItemWrite,
+    /// Only if its due time is still this.
+    pub expect_due: Option<Option<DateTime<Utc>>>,
+    /// Only if it was not written since this.
+    pub expect_updated: Option<DateTime<Utc>>,
+    /// Its open reminder cards closed so.
+    pub close: Option<CardClose>,
+    /// The line the assistant reads about it.
+    pub note: Option<NewEvent>,
+    /// Recorded on the note so it can be taken back.
+    pub undo: Option<UndoDraft>,
+    pub withdraw: Option<Withdraw>,
+}
+
+/// What `update_item_with` wrote.
+#[derive(Debug, Clone)]
+pub struct ItemChanged {
+    pub item: item::Model,
+    /// The card rows that changed.
+    pub rows: Vec<timeline::Model>,
+    /// The note's event: with an undo, the token that takes the change back.
+    pub note_id: Option<i32>,
+    /// With `withdraw`: whether the message was taken back.
+    pub withdrawn: Option<bool>,
+}
+
+/// A matter's fields an undo puts back, as JSON.
+pub fn item_snapshot(m: &item::Model) -> serde_json::Value {
+    serde_json::json!({
+        "status": m.status,
+        "waits_for": m.waits_for,
+        "due_at": m.due_at,
+        "repeat": m.repeat,
+        "at_due": m.at_due,
+        "act_spec": m.act_spec,
+        "fired_at": m.fired_at,
+        "closed_at": m.closed_at,
+        "closed_by": m.closed_by,
+        "closed_how": m.closed_how,
+        "answer_row_id": m.answer_row_id,
+        "answer_state": m.answer_state,
+    })
+}
+
+/// Take back message `message_id` inside `txn` before its receiver started
+/// on it: its event (stored under `key`) settled unread while still waiting
+/// and never handed out, then the message stopped — both or neither. Its
+/// first statement writes: the caller reads what it needs (`key`) before
+/// the transaction, so the transaction never reads before it holds the
+/// write lock.
+pub(crate) async fn withdraw_in(
+    txn: &sea_orm::DatabaseTransaction,
+    message_id: i32,
+    key: String,
+    now: DateTime<Utc>,
+) -> Result<bool, DbError> {
+    use crate::db::entities::personal_agent_message::{self as message, MessageState};
+    use sea_orm::TransactionTrait;
+    let sp = txn.begin().await?;
+    let taken = event::Entity::update_many()
+        .col_expr(event::Column::State, Expr::value(EventState::Done))
+        .col_expr(event::Column::UpdatedAt, Expr::value(now))
+        .filter(event::Column::SourceKey.eq(key))
+        .filter(event::Column::State.eq(EventState::Pending))
+        .filter(event::Column::RequeuedFrom.is_null())
+        .exec(&sp)
+        .await?;
+    let moved = if taken.rows_affected == 1 {
+        message::Entity::update_many()
+            .col_expr(message::Column::State, Expr::value(MessageState::Stopped))
+            .col_expr(message::Column::UpdatedAt, Expr::value(now))
+            .filter(message::Column::Id.eq(message_id))
+            .filter(message::Column::State.eq(MessageState::Queued))
+            .exec(&sp)
+            .await?
+            .rows_affected
+    } else {
+        0
+    };
+    if moved == 1 {
+        sp.commit().await?;
+        Ok(true)
+    } else {
+        sp.rollback().await?;
+        Ok(false)
+    }
+}
+
+/// Change `bot`'s matter `id` as `change.write` says, in one transaction
+/// with what goes with it: its open reminder cards closed (`close`), a
+/// message it waits on taken back (`withdraw`), the line the assistant
+/// reads about it queued (`note`) — with, for the owner's change, what
+/// takes it back (`undo`). Only if its due time is still `expect_due` and
+/// it was not written since `expect_updated`, when those are given: a
+/// change worked out from an earlier read never lands on a matter that
+/// moved meanwhile. `None` when it had (or is not this assistant's).
 pub async fn update_item_with(
     conn: &DatabaseConnection,
     bot: i32,
     id: i32,
-    write: ItemWrite,
-    expect_due: Option<Option<DateTime<Utc>>>,
-    close: Option<CardClose>,
-    note: Option<NewEvent>,
-) -> Result<Option<(item::Model, Vec<timeline::Model>)>, DbError> {
+    change: ItemChange,
+) -> Result<Option<ItemChanged>, DbError> {
     use sea_orm::TransactionTrait;
     require_bot(bot)?;
+    let ItemChange {
+        mut write,
+        expect_due,
+        expect_updated,
+        close,
+        mut note,
+        undo,
+        withdraw,
+    } = change;
     let note_key = match &note {
         Some(n) => Some(scoped_source_key(conn, bot, &n.source_key).await?),
         None => None,
     };
+    // Read before the transaction: inside it, the first statement writes,
+    // so it holds the write lock before it reads anything (WAL refuses a
+    // write from a snapshot another write overtook).
+    let withdraw_key = match &withdraw {
+        Some(w) => Some(
+            super::personal_agent_message_service::stored_event_key(conn, w.to_bot, w.message_id)
+                .await?,
+        ),
+        None => None,
+    };
+    // Its time set by hand — moved, taken away, or dropped with it — while
+    // it waited on the owner's answer: the answer's row, as it was before
+    // this write (which may clear the link: a new time also sets what it
+    // waits for).
+    let sets_time = write.time.is_some() || write.status == Some(ItemStatus::Dropped);
+    let linked = |m: &item::Model| {
+        (m.answer_state.as_deref() == Some("linked")).then_some(m.answer_row_id).flatten()
+    };
+    // Read before the transaction, as the keys above are; read again in it
+    // after the write, for a link made in between.
+    let answered_before = if sets_time {
+        item::Entity::find_by_id(id).one(conn).await?.as_ref().and_then(linked)
+    } else {
+        None
+    };
     let now = Utc::now();
     let txn = conn.begin().await?;
+    let mut withdrawn = None;
+    if let (Some(w), Some(key)) = (&withdraw, withdraw_key) {
+        // Tried first, its first statement a write: the matter's CAS below
+        // rolls this back with the rest when it misses.
+        let took = withdraw_in(&txn, w.message_id, key, now).await?;
+        let (closing, line) = if took { &w.withdrawn } else { &w.kept };
+        write.closing = Some(*closing);
+        if let Some(n) = note.as_mut() {
+            n.summary = line.clone();
+        }
+        withdrawn = Some(took);
+    }
     let mut update = item_update_stmt(id, write).filter(item::Column::BotId.eq(bot));
     update = match expect_due {
         Some(Some(d)) => update.filter(item::Column::DueAt.eq(d)),
         Some(None) => update.filter(item::Column::DueAt.is_null()),
         None => update,
     };
+    if let Some(at) = expect_updated {
+        update = update.filter(item::Column::UpdatedAt.eq(at));
+    }
     if update.exec(&txn).await?.rows_affected != 1 {
         txn.rollback().await?;
         return Ok(None);
     }
     let mut rows = Vec::new();
+    let mut cards = Vec::new();
     if let Some(close) = close {
         let open = notice::Entity::find()
             .filter(notice::Column::BotId.eq(bot))
@@ -2730,24 +3711,49 @@ pub async fn update_item_with(
                 .filter(notice::Column::Id.eq(n.id))
                 .exec(&txn)
                 .await?;
-            let Some(row_id) = n.timeline_id else {
+            // No row to put back (none, or gone): the card alone, which an
+            // undo opens again as it was.
+            let row = match n.timeline_id {
+                Some(row_id) => timeline::Entity::find_by_id(row_id).one(&txn).await?,
+                None => None,
+            };
+            let Some(row) = row else {
+                cards.push(serde_json::json!({
+                    "notice_id": n.id,
+                    "from_state": NoticeState::Open,
+                    "to_state": close.to,
+                    "row_id": null,
+                }));
                 continue;
             };
-            let Some(row) = timeline::Entity::find_by_id(row_id).one(&txn).await? else {
-                continue;
-            };
+            let row_id = row.id;
             let mut data = row
                 .data
                 .as_deref()
                 .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
                 .filter(serde_json::Value::is_object)
                 .unwrap_or_else(|| serde_json::json!({}));
+            cards.push(serde_json::json!({
+                "notice_id": n.id,
+                "from_state": NoticeState::Open,
+                "to_state": close.to,
+                "row_id": row_id,
+                "row_before": {
+                    "state": data.get("state").cloned().unwrap_or(serde_json::Value::Null),
+                    "until": data.get("until").cloned().unwrap_or(serde_json::Value::Null),
+                    "error": data.get("error").cloned().unwrap_or(serde_json::Value::Null),
+                    "error_key": data.get("error_key").cloned().unwrap_or(serde_json::Value::Null),
+                    "error_params": data.get("error_params").cloned().unwrap_or(serde_json::Value::Null),
+                },
+            }));
             data["state"] = close.state.clone().into();
             data["until"] = close
                 .until
                 .map(|u| serde_json::json!(u))
                 .unwrap_or(serde_json::Value::Null);
             data["error"] = serde_json::Value::Null;
+            data["error_key"] = serde_json::Value::Null;
+            data["error_params"] = serde_json::Value::Null;
             timeline::Entity::update_many()
                 .col_expr(timeline::Column::Data, Expr::value(Some(data.to_string())))
                 .col_expr(timeline::Column::UpdatedAt, Expr::value(now))
@@ -2759,14 +3765,57 @@ pub async fn update_item_with(
             }
         }
     }
+    let Some(item) = item::Entity::find_by_id(id).one(&txn).await? else {
+        txn.rollback().await?;
+        return Ok(None);
+    };
+    // Set by hand while it waited on the owner's answer: that time stands,
+    // not the one it had before the answer, should the answer's turn not
+    // finish. An undo of this act puts it back as the answer stands then.
+    let mut answer_prior = None;
+    if sets_time {
+        let row = undo
+            .as_ref()
+            .and_then(|u| linked(&u.before))
+            .or(answered_before)
+            .or_else(|| linked(&item));
+        if let Some(row_id) = row {
+            answer_prior =
+                super::personal_agent_matter_service::take_answer_prior(&txn, row_id).await?;
+        }
+    }
+    let mut note_id = None;
     if let (Some(n), Some(key)) = (note, note_key) {
-        event::ActiveModel {
+        let mut payload = n.payload;
+        if let Some(u) = &undo {
+            let payload = payload.get_or_insert_with(|| serde_json::json!({ "item_id": id }));
+            payload["undo"] = serde_json::json!({
+                "op": u.op,
+                "source": u.source,
+                "message": withdraw.as_ref().map(|w| serde_json::json!({
+                    "id": w.message_id,
+                    "to_bot_id": w.to_bot,
+                    "outcome": if withdrawn == Some(true) { "withdrawn" } else { "stopped_waiting" },
+                })),
+                "before": item_snapshot(&u.before),
+                "after": {
+                    "updated_at": item.updated_at,
+                    "status": item.status,
+                    "waits_for": item.waits_for,
+                    "due_at": item.due_at,
+                    "fired_at": item.fired_at,
+                },
+                "cards": cards,
+                "answer_prior": answer_prior,
+            });
+        }
+        let made = event::ActiveModel {
             id: NotSet,
             kind: Set(n.kind),
             source_key: Set(key),
             coalesce_key: Set(n.coalesce_key),
             summary: Set(n.summary),
-            payload: Set(n.payload.map(|p| p.to_string())),
+            payload: Set(payload.map(|p| p.to_string())),
             wake: Set(n.wake),
             state: Set(EventState::Pending),
             batch_id: Set(None),
@@ -2781,13 +3830,15 @@ pub async fn update_item_with(
         }
         .insert(&txn)
         .await?;
+        note_id = Some(made.id);
     }
-    let Some(item) = item::Entity::find_by_id(id).one(&txn).await? else {
-        txn.rollback().await?;
-        return Ok(None);
-    };
     txn.commit().await?;
-    Ok(Some((item, rows)))
+    Ok(Some(ItemChanged {
+        item,
+        rows,
+        note_id,
+        withdrawn,
+    }))
 }
 
 /// `bot`'s matters due by `now` with something to happen then: open or
@@ -3065,7 +4116,10 @@ pub async fn swap_mention(
         .filter(item::Column::Mention.eq(was))
         .filter(item::Column::Status.is_in([ItemStatus::Open, ItemStatus::Waiting]));
     if let Some(s) = status {
+        // Closed by its mentions: used up (done) or past its end (dropped).
+        let how = if s == ItemStatus::Done { "used_up" } else { "expired" };
         update = update.col_expr(item::Column::Status, Expr::value(s));
+        update = closing_exprs(update, s, Some(Closing::new(Closer::Codeg, how)), Utc::now());
     }
     Ok(update.exec(conn).await?.rows_affected > 0)
 }
@@ -3099,6 +4153,11 @@ pub async fn create_mention_item(
         act_spec: Set(None),
         fired_at: Set(None),
         mention: Set(Some(mention)),
+        closed_at: Set(None),
+        closed_by: Set(None),
+        closed_how: Set(None),
+        answer_row_id: Set(None),
+        answer_state: Set(None),
     }
     .insert(conn)
     .await?)
@@ -3135,8 +4194,11 @@ pub struct NewDispatch {
     /// Where the chain it belongs to started, the thread it is on, and the
     /// input it was dispatched for.
     pub lineage: Lineage,
-    /// What done looks like (7.5).
-    pub done_when: Option<String>,
+    /// The dispatching assistant's notes: its understanding or suggestions.
+    pub notes: Option<String>,
+    /// Its handoff bundle's first version: the owner's words and what came
+    /// with them. Written with it.
+    pub sources: Vec<crate::db::service::personal_agent_handoff_service::NewSource>,
     /// A round codeg starts to fix a watched pull request (7.4), as JSON.
     pub pr_fix: Option<String>,
     /// codeg's own check of other work (7.5).
@@ -3159,17 +4221,56 @@ pub async fn create_dispatch(
     conn: &DatabaseConnection,
     new: NewDispatch,
 ) -> Result<dispatch::Model, DbError> {
-    create_dispatch_on(conn, new).await
+    use sea_orm::TransactionTrait;
+    let txn = conn.begin().await?;
+    let made = create_dispatch_on(&txn, new).await?;
+    txn.commit().await?;
+    Ok(made)
 }
 
 /// [`create_dispatch`] on any connection — a transaction that writes what
-/// the dispatch is for with it.
+/// the dispatch is for with it. Its bundle is written with it.
 pub async fn create_dispatch_on<C: ConnectionTrait>(
     conn: &C,
-    new: NewDispatch,
+    mut new: NewDispatch,
 ) -> Result<dispatch::Model, DbError> {
     require_bot(new.bot_id)?;
-    Ok(dispatch_active(new).insert(conn).await?)
+    let sources = std::mem::take(&mut new.sources);
+    let made = dispatch_active(new).insert(conn).await?;
+    write_bundle(conn, made.id, &sources).await?;
+    Ok(made)
+}
+
+/// The first version of dispatch `id`'s bundle.
+async fn write_bundle<C: ConnectionTrait>(
+    conn: &C,
+    id: i32,
+    sources: &[crate::db::service::personal_agent_handoff_service::NewSource],
+) -> Result<(), DbError> {
+    use crate::db::entities::personal_agent_handoff_source::HolderKind;
+    if sources.is_empty() {
+        return Ok(());
+    }
+    crate::db::service::personal_agent_handoff_service::create_bundle(
+        conn,
+        (HolderKind::Dispatch, id),
+        sources,
+    )
+    .await
+}
+
+/// Keep on dispatch `id` the prompt its work was started with.
+pub async fn set_dispatch_prompt(
+    conn: &DatabaseConnection,
+    id: i32,
+    prompt: &str,
+) -> Result<(), DbError> {
+    dispatch::Entity::update_many()
+        .col_expr(dispatch::Column::Prompt, Expr::value(prompt.to_string()))
+        .filter(dispatch::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
+    Ok(())
 }
 
 fn dispatch_active(new: NewDispatch) -> dispatch::ActiveModel {
@@ -3202,12 +4303,21 @@ fn dispatch_active(new: NewDispatch) -> dispatch::ActiveModel {
         updated_at: Set(now),
         finished_at: Set(None),
         round_op_id: Set(None),
-        done_when: Set(new.done_when),
+        done_when: Set(None),
         pr_fix: Set(new.pr_fix),
         is_check: Set(new.is_check),
         replaces_id: Set(None),
         replaces_run_seq: Set(None),
         replaced_by: Set(None),
+        // codeg's own checks carry no bundle; every other dispatch starts
+        // at its first version, which it is started with.
+        bundle_version: Set((!new.is_check).then_some(1)),
+        delivered_version: Set((!new.is_check).then_some(1)),
+        sending_version: Set(None),
+        sending_op: Set(None),
+        sending_run_seq: Set(None),
+        send_failed_version: Set(None),
+        notes: Set(new.notes),
     }
 }
 
@@ -3322,12 +4432,15 @@ pub async fn create_dispatch_ledgered(
     let bot = new.bot_id;
     let now = Utc::now();
     let txn = conn.begin().await?;
+    let mut new = new;
+    let sources = std::mem::take(&mut new.sources);
     let mut active = dispatch_active(new);
     if let Some(h) = handover {
         active.replaces_id = Set(Some(h.predecessor));
         active.replaces_run_seq = Set(h.task.map(|(_, run)| run));
     }
     let made = active.insert(&txn).await?;
+    write_bundle(&txn, made.id, &sources).await?;
     if let Some(h) = handover {
         if let Err(e) = hand_over_in(&txn, bot, &made, h, now).await {
             let _ = txn.rollback().await;
@@ -3465,7 +4578,12 @@ async fn hand_over_in(
             return Err(DbError::Conflict("its task moved on".into()));
         }
     }
-    item::Entity::update_many()
+    closing_exprs(
+        item::Entity::update_many(),
+        ItemStatus::Done,
+        Some(Closing::new(Closer::Codeg, "replaced")),
+        now,
+    )
         .col_expr(item::Column::Status, Expr::value(ItemStatus::Done))
         .col_expr(item::Column::WaitsFor, Expr::value(Option::<WaitsFor>::None))
         .col_expr(item::Column::UpdatedAt, Expr::value(now))
@@ -3491,6 +4609,11 @@ async fn hand_over_in(
         act_spec: Set(None),
         fired_at: Set(None),
         mention: Set(None),
+        closed_at: Set(None),
+        closed_by: Set(None),
+        closed_how: Set(None),
+        answer_row_id: Set(None),
+        answer_state: Set(None),
     }
     .insert(txn)
     .await?;
@@ -3521,12 +4644,20 @@ pub async fn release_claim(
         return Ok(false);
     }
     if let Some((status, waits_for)) = reopen {
-        item::Entity::update_many()
+        closing_exprs(item::Entity::update_many(), status, None, now)
             .col_expr(item::Column::Status, Expr::value(status))
             .col_expr(item::Column::WaitsFor, Expr::value(Some(waits_for)))
             .col_expr(item::Column::UpdatedAt, Expr::value(now))
             .filter(item::Column::DispatchId.eq(id))
-            .filter(item::Column::Status.eq(ItemStatus::Done))
+            // Done with it — or given up when it was stopped, which a new
+            // round of the same work moves on like done.
+            .filter(
+                Condition::any().add(item::Column::Status.eq(ItemStatus::Done)).add(
+                    Condition::all()
+                        .add(item::Column::Status.eq(ItemStatus::Dropped))
+                        .add(item::Column::ClosedHow.eq("stopped")),
+                ),
+            )
             .exec(&txn)
             .await?;
     }
@@ -3556,10 +4687,54 @@ pub async fn update_item_unless_taken_over(
     dispatch_id: i32,
     write: ItemWrite,
 ) -> Result<bool, DbError> {
+    update_item_unless_taken_over_if(conn, item_id, dispatch_id, OwnerGuard::None, write).await
+}
+
+/// What a progress write of a matter keeps from being written over: the
+/// owner's settling of it since it was read.
+#[derive(Debug, Clone, Copy)]
+pub enum OwnerGuard {
+    /// Nothing.
+    None,
+    /// Read as the owner had not closed it: not once they have.
+    NotClosed,
+    /// Read as the owner closed it then: not once that closing is another.
+    ClosedAt(DateTime<Utc>),
+}
+
+/// [`update_item_unless_taken_over`], kept by `guard` from writing over the
+/// owner's settling of the matter since it was read — a give-up between the
+/// read and the write. Anything else written meanwhile (its words, its
+/// reopening) does not stop it. Whether it wrote.
+pub async fn update_item_unless_taken_over_if(
+    conn: &DatabaseConnection,
+    item_id: i32,
+    dispatch_id: i32,
+    guard: OwnerGuard,
+    write: ItemWrite,
+) -> Result<bool, DbError> {
     use crate::db::entities::work_task;
     use sea_orm::TransactionTrait;
     let txn = conn.begin().await?;
-    item_update_stmt(item_id, write).exec(&txn).await?;
+    let mut update = item_update_stmt(item_id, write);
+    match guard {
+        OwnerGuard::None => {}
+        OwnerGuard::NotClosed => {
+            update = update.filter(
+                Condition::any()
+                    .add(item::Column::ClosedBy.is_null())
+                    .add(item::Column::ClosedBy.ne("owner"))
+                    .add(item::Column::Status.is_in([ItemStatus::Open, ItemStatus::Waiting])),
+            );
+        }
+        OwnerGuard::ClosedAt(at) => {
+            update = update.filter(item::Column::ClosedAt.eq(at));
+        }
+    }
+    if update.exec(&txn).await?.rows_affected == 0 {
+        txn.rollback().await?;
+        return Ok(false);
+    }
     let d = dispatch::Entity::find_by_id(dispatch_id).one(&txn).await?;
     let taken = match d.and_then(|d| d.replaced_by.map(|by| (by, d.work_task_id))) {
         None => false,
@@ -3590,22 +4765,22 @@ async fn refused_handover(conn: &DatabaseConnection, h: &Handover) -> DbError {
     let p = h.predecessor;
     match get_dispatch(conn, p).await {
         Ok(Some(d)) => match d.replaced_by {
-            Some(by) => DbError::Conflict(format!("dispatch #{p} was taken over by #{by} already")),
+            Some(by) => DbError::Conflict(format!("dispatch d{p} was taken over by d{by} already")),
             None if !matches!(
                 d.state,
                 DispatchState::Failed | DispatchState::Interrupted | DispatchState::Canceled
             ) => DbError::Conflict(format!(
-                "dispatch #{p} is {} now, not failed or stopped: nothing to take over",
+                "dispatch d{p} is {} now, not failed or stopped: nothing to take over",
                 sea_orm::ActiveEnum::to_value(&d.state)
             )),
             None if pending_followup(conn, p).await => DbError::Conflict(format!(
-                "dispatch #{p} has a follow-up on its way; let it run, or wait for it"
+                "dispatch d{p} has a follow-up on its way; let it run, or wait for it"
             )),
             None => DbError::Conflict(format!(
-                "dispatch #{p}'s board task was run again: that run is not yours to take over"
+                "dispatch d{p}'s board task was run again: that run is not yours to take over"
             )),
         },
-        _ => DbError::Conflict(format!("dispatch #{p} does not exist")),
+        _ => DbError::Conflict(format!("dispatch d{p} does not exist")),
     }
 }
 
@@ -3794,7 +4969,7 @@ pub async fn op_settle(
 /// `not_executed`. The same test as [`op_attempted`]'s, so of the two racing
 /// for one entry exactly one wins — a send this refuses is never written.
 pub async fn op_unattempted_to_not_executed(
-    conn: &DatabaseConnection,
+    conn: &impl ConnectionTrait,
     op_id: &str,
     detail: &str,
 ) -> Result<bool, DbError> {
@@ -4153,6 +5328,57 @@ pub struct DispatchWrite {
     pub expect_round_op: Option<String>,
     /// The pull-request fix round it carries (7.4), or none.
     pub pr_fix: Option<Option<String>>,
+    /// Only while it runs on this connection.
+    pub expect_connection: Option<String>,
+    /// Only while its round is this operation's (`None`: none).
+    pub expect_round_op_is: Option<Option<String>>,
+}
+
+/// How hooking a board task up to the dispatch it runs went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bind {
+    Bound,
+    /// The dispatch was stopped (no longer live) before its task was made.
+    Stopped,
+    /// It runs another task already: made by an earlier start of it.
+    Already(i32),
+}
+
+/// Hook board task `task_id` up to dispatch `dispatch_id`, inside the
+/// transaction that makes the task: only while the dispatch is live and
+/// runs no task yet. So a task exists only with its dispatch on it — a stop
+/// finds it there — and one start that lost a race to another makes none.
+pub async fn bind_work_task_in(
+    txn: &impl ConnectionTrait,
+    dispatch_id: i32,
+    task_id: i32,
+) -> Result<Bind, DbError> {
+    let res = dispatch::Entity::update_many()
+        .col_expr(dispatch::Column::WorkTaskId, Expr::value(Some(task_id)))
+        .col_expr(dispatch::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(dispatch::Column::Id.eq(dispatch_id))
+        .filter(dispatch::Column::State.is_in([
+            DispatchState::Queued,
+            DispatchState::Running,
+            DispatchState::WaitingInput,
+            DispatchState::Review,
+        ]))
+        .filter(dispatch::Column::WorkTaskId.is_null())
+        .exec(txn)
+        .await?;
+    if res.rows_affected == 1 {
+        return Ok(Bind::Bound);
+    }
+    let d = dispatch::Entity::find_by_id(dispatch_id).one(txn).await?;
+    Ok(match d.and_then(|d| d.work_task_id.filter(|_| {
+        matches!(
+            d.state,
+            DispatchState::Queued | DispatchState::Running | DispatchState::WaitingInput | DispatchState::Review
+        )
+    })) {
+        Some(t) => Bind::Already(t),
+        None => Bind::Stopped,
+    })
 }
 
 /// Update a dispatch. With `expect`, only while it is in one of those states
@@ -4173,6 +5399,14 @@ pub async fn update_dispatch(
     }
     if let Some(op) = write.expect_round_op {
         update = update.filter(dispatch::Column::RoundOpId.eq(op));
+    }
+    if let Some(conn) = write.expect_connection {
+        update = update.filter(dispatch::Column::ConnectionId.eq(conn));
+    }
+    match write.expect_round_op_is {
+        Some(Some(op)) => update = update.filter(dispatch::Column::RoundOpId.eq(op)),
+        Some(None) => update = update.filter(dispatch::Column::RoundOpId.is_null()),
+        None => {}
     }
     if let Some(v) = write.round_op_id {
         update = update.col_expr(dispatch::Column::RoundOpId, Expr::value(v));
@@ -4360,21 +5594,282 @@ pub async fn dispatches_since(
         .await?)
 }
 
-/// The dispatches batch `batch_id` made or continued (a follow-up it sent
-/// moves `source_batch_id` to it).
+/// The dispatches batch `batch_id` runs: the last it continued (a
+/// follow-up it sent moves `source_batch_id` to it; one made in it starts
+/// there), or one on record with no `source_batch_id` that it made. One a
+/// later batch continued since is that batch's.
 pub async fn dispatches_run_by_batch(
     conn: &DatabaseConnection,
     batch_id: i32,
 ) -> Result<Vec<dispatch::Model>, DbError> {
     Ok(dispatch::Entity::find()
-        .filter(
-            Condition::any()
-                .add(dispatch::Column::OriginBatchId.eq(batch_id))
-                .add(dispatch::Column::SourceBatchId.eq(batch_id)),
-        )
+        .filter(run_by_batch(batch_id))
         .order_by_asc(dispatch::Column::Id)
         .all(conn)
         .await?)
+}
+
+/// What came of claiming failed work for the owner's act on it from a row
+/// of the activity (6.5): [`claim_failed_work`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum FailedClaim {
+    /// Still failed as the row read it: the act is the owner's, and the
+    /// rule cards of this failure, open, are theirs with it (`Acting` now —
+    /// what the act came to settles them).
+    Claimed {
+        cards: Vec<notice::Model>,
+        /// This claim's own mark (when it was taken): what settles it, and
+        /// only it — one taken over since is the newer act's.
+        token: DateTime<Utc>,
+    },
+    /// Changed since the row read it: no longer failed, taken over, failed
+    /// again since.
+    Changed,
+    /// The owner gave it up after it failed (its matter closed by them).
+    GivenUp,
+    /// The rule card of this failure is being acted on, or was: it has it.
+    OnCard,
+    /// Acted on from a row already (another window's press).
+    Taken,
+}
+
+/// The ledger entry an act on failed work `dispatch_id` from a row claims
+/// it by, for its failure as of `seen` (its version): one per failure.
+pub fn failed_claim_id(dispatch_id: i32, seen: DateTime<Utc>) -> String {
+    format!("pa-row-failed-{dispatch_id}-{}", seen.timestamp_millis())
+}
+
+/// Let go of a claim on failed work ([`claim_failed_work`]) whose act did
+/// not go through — this claim's (`token`), not one that took it over
+/// since: it can be pressed again.
+pub async fn release_failed_claim(
+    conn: &DatabaseConnection,
+    op_id: &str,
+    token: DateTime<Utc>,
+) -> Result<(), DbError> {
+    action::Entity::delete_many()
+        .filter(action::Column::OpId.eq(op_id))
+        .filter(action::Column::Kind.eq(FAILED_CLAIM_KIND))
+        .filter(action::Column::State.eq(ActionState::Prepared))
+        .filter(action::Column::UpdatedAt.eq(token))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+/// The ledger kind of a row's claim on failed work.
+pub const FAILED_CLAIM_KIND: &str = "row_failed_claim";
+
+/// How long a claim on failed work whose act never said how it came out
+/// (cut off by a restart) holds: after it, the failure can be acted on
+/// again.
+pub const FAILED_CLAIM_STALE_MINUTES: i64 = 10;
+
+/// Claim failed work `dispatch_id`'s failure as of `seen` for an act on it
+/// from its rule card: the same claim a row's act takes
+/// ([`claim_failed_work`]) — its token, `None` when taken already.
+pub async fn take_failed_claim(
+    conn: &DatabaseConnection,
+    bot: i32,
+    dispatch_id: i32,
+    seen: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, DbError> {
+    require_bot(bot)?;
+    claim_failed_in(conn, bot, dispatch_id, seen).await
+}
+
+/// The claim, written in `conn` (a transaction's): one per failure — taken
+/// already, `None`, unless the act of the one there never said how it
+/// came out and it is stale ([`FAILED_CLAIM_STALE_MINUTES`]): it is this
+/// one's then. Its token: the mark it was taken with.
+async fn claim_failed_in(
+    conn: &impl ConnectionTrait,
+    bot: i32,
+    dispatch_id: i32,
+    seen: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, DbError> {
+    let now = Utc::now();
+    let claim = failed_claim_id(dispatch_id, seen);
+    let inserted = action::ActiveModel {
+        id: NotSet,
+        bot_id: Set(Some(bot)),
+        batch_id: Set(0),
+        key: Set(claim.clone()),
+        kind: Set(FAILED_CLAIM_KIND.to_string()),
+        state: Set(ActionState::Prepared),
+        ref_id: Set(Some(dispatch_id.to_string())),
+        created_at: Set(now),
+        updated_at: Set(now),
+        op_id: Set(Some(claim.clone())),
+        payload: Set(None),
+        observed: Set(None),
+        target: Set(None),
+        notice_id: Set(None),
+        attempted_at: Set(None),
+        detail: Set(None),
+    }
+    .insert(conn)
+    .await;
+    match inserted {
+        Ok(_) => Ok(Some(now)),
+        Err(e) if is_unique_violation(&e) => {
+            let stale = now - chrono::Duration::minutes(FAILED_CLAIM_STALE_MINUTES);
+            let taken_over = action::Entity::update_many()
+                .col_expr(action::Column::UpdatedAt, Expr::value(now))
+                .filter(action::Column::OpId.eq(claim))
+                .filter(action::Column::Kind.eq(FAILED_CLAIM_KIND))
+                .filter(action::Column::State.eq(ActionState::Prepared))
+                .filter(action::Column::UpdatedAt.lt(stale))
+                .exec(conn)
+                .await?;
+            Ok((taken_over.rows_affected == 1).then_some(now))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The act a claim on failed work was for went through: the claim holds
+/// for good — this claim's (`token`); one taken over since is the newer
+/// act's to settle.
+pub async fn finish_failed_claim(
+    conn: &DatabaseConnection,
+    op_id: &str,
+    token: DateTime<Utc>,
+) -> Result<(), DbError> {
+    action::Entity::update_many()
+        .col_expr(action::Column::State, Expr::value(ActionState::Committed))
+        .filter(action::Column::OpId.eq(op_id))
+        .filter(action::Column::Kind.eq(FAILED_CLAIM_KIND))
+        .filter(action::Column::State.eq(ActionState::Prepared))
+        .filter(action::Column::UpdatedAt.eq(token))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether failure `op_id` ([`failed_claim_id`]) is claimed now: its act
+/// went through, or is under way (not stale).
+pub async fn failed_claim_holds(conn: &DatabaseConnection, op_id: &str) -> Result<bool, DbError> {
+    let stale = Utc::now() - chrono::Duration::minutes(FAILED_CLAIM_STALE_MINUTES);
+    Ok(action::Entity::find()
+        .filter(action::Column::OpId.eq(op_id))
+        .filter(action::Column::Kind.eq(FAILED_CLAIM_KIND))
+        .filter(
+            Condition::any()
+                .add(action::Column::State.eq(ActionState::Committed))
+                .add(action::Column::UpdatedAt.gte(stale)),
+        )
+        .one(conn)
+        .await?
+        .is_some())
+}
+
+/// Claim failed work `dispatch_id` of `bot`'s, as a row read it (`seen`, its
+/// version; it failed at `failed_at`), for the owner's act on it — in one
+/// transaction that holds the write lock from its first statement: still
+/// failed as read, not given up since, and its rule card of this failure
+/// (raised since it failed) taken from open to acting, or refused for one
+/// acting or acted already. The card's own [Retry] and
+/// [Hand to] claim the same card: one of the two has it.
+pub async fn claim_failed_work(
+    conn: &DatabaseConnection,
+    bot: i32,
+    dispatch_id: i32,
+    task_id: Option<i32>,
+    seen: DateTime<Utc>,
+    failed_at: DateTime<Utc>,
+) -> Result<FailedClaim, DbError> {
+    use sea_orm::TransactionTrait;
+    let txn = conn.begin().await?;
+    // First statement, a write (of nothing new): from here nothing below
+    // changes before the transaction ends.
+    let held = dispatch::Entity::update_many()
+        .col_expr(dispatch::Column::UpdatedAt, Expr::col(dispatch::Column::UpdatedAt).into())
+        .filter(dispatch::Column::Id.eq(dispatch_id))
+        .filter(dispatch::Column::BotId.eq(bot))
+        .filter(dispatch::Column::UpdatedAt.eq(seen))
+        .filter(dispatch::Column::State.is_in([DispatchState::Failed, DispatchState::Interrupted]))
+        .exec(&txn)
+        .await?;
+    if held.rows_affected != 1 {
+        txn.rollback().await?;
+        return Ok(FailedClaim::Changed);
+    }
+    let given_up = item::Entity::find()
+        .filter(item::Column::DispatchId.eq(dispatch_id))
+        .filter(item::Column::Kind.eq(ItemKind::Dispatch))
+        .filter(item::Column::Status.is_in([ItemStatus::Done, ItemStatus::Dropped]))
+        .filter(item::Column::ClosedBy.eq("owner"))
+        .filter(item::Column::ClosedAt.gte(failed_at))
+        .one(&txn)
+        .await?
+        .is_some();
+    if given_up {
+        txn.rollback().await?;
+        return Ok(FailedClaim::GivenUp);
+    }
+    // Its rule cards of this failure, raised since it failed: of the work,
+    // or of its board task.
+    let mut subjects = vec![format!("rule:failed:dispatch:{dispatch_id}")];
+    subjects.extend(task_id.map(|t| format!("rule:failed:task:{t}")));
+    let cards = notice::Entity::find()
+        .filter(notice::Column::BotId.eq(bot))
+        .filter(notice::Column::Kind.eq(NoticeKind::Rule))
+        .filter(notice::Column::SubjectKey.is_in(subjects))
+        .filter(notice::Column::CreatedAt.gte(failed_at))
+        .order_by_desc(notice::Column::Id)
+        .all(&txn)
+        .await?;
+    if cards
+        .iter()
+        .any(|n| matches!(n.state, NoticeState::Acting | NoticeState::Acted))
+    {
+        txn.rollback().await?;
+        return Ok(FailedClaim::OnCard);
+    }
+    let mut claimed = Vec::new();
+    for n in cards.into_iter().filter(|n| n.state == NoticeState::Open) {
+        let now = Utc::now();
+        let moved = notice::Entity::update_many()
+            .col_expr(notice::Column::State, Expr::value(NoticeState::Acting))
+            .col_expr(notice::Column::UpdatedAt, Expr::value(now))
+            .filter(notice::Column::Id.eq(n.id))
+            .filter(notice::Column::State.eq(NoticeState::Open))
+            .exec(&txn)
+            .await?;
+        if moved.rows_affected != 1 {
+            txn.rollback().await?;
+            return Ok(FailedClaim::OnCard);
+        }
+        claimed.push(notice::Model {
+            state: NoticeState::Acting,
+            updated_at: now,
+            ..n
+        });
+    }
+    // The failure claimed, kept: a second press — in another window, before
+    // any card of it is raised, its rule off — finds it taken, and the rule
+    // raises no card of it after.
+    let Some(token) = claim_failed_in(&txn, bot, dispatch_id, seen).await? else {
+        txn.rollback().await?;
+        return Ok(FailedClaim::Taken);
+    };
+    txn.commit().await?;
+    Ok(FailedClaim::Claimed {
+        cards: claimed,
+        token,
+    })
+}
+
+/// [`dispatches_run_by_batch`]'s condition, for a write that holds to it.
+pub fn run_by_batch(batch_id: i32) -> Condition {
+    Condition::any()
+        .add(dispatch::Column::SourceBatchId.eq(batch_id))
+        .add(
+            Condition::all()
+                .add(dispatch::Column::SourceBatchId.is_null())
+                .add(dispatch::Column::OriginBatchId.eq(batch_id)),
+        )
 }
 
 /// The dispatches made on thread `thread_id`, by any assistant.
@@ -4476,18 +5971,46 @@ fn ask_state_filter(states: &[&str]) -> String {
 /// its assistant (`event`; its source key is made from the notice's id, so
 /// one wait is told once), in one transaction. The event's payload gets the
 /// card's `ask_id` and `row_id`; the row's `ref_id` is the notice's id.
+/// The round a conversation's question is of: its dispatch still running
+/// or waiting on that connection and that round's operation.
+#[derive(Debug, Clone)]
+pub struct RoundGuard {
+    pub dispatch_id: i32,
+    pub connection_id: String,
+    pub op: Option<String>,
+}
+
 pub async fn create_ask(
     conn: &DatabaseConnection,
     bot: i32,
     new: NewNotice,
     mut row: NewRow,
     event: NewEvent,
-) -> Result<(notice::Model, timeline::Model, event::Model), DbError> {
+    round: Option<RoundGuard>,
+) -> Result<Option<(notice::Model, timeline::Model, event::Model)>, DbError> {
     use sea_orm::TransactionTrait;
     require_bot(bot)?;
     let prefix = scoped_source_key(conn, bot, "ask:").await?;
     let now = Utc::now();
     let txn = conn.begin().await?;
+    // The round's check is the first statement, a write that changes nothing:
+    // it takes the write lock, so a stop cannot come between the check and
+    // the card. Its round over (stopped, followed up): no card, no event.
+    if let Some(r) = round {
+        let mut still = dispatch::Entity::update_many()
+            .col_expr(dispatch::Column::UpdatedAt, Expr::col(dispatch::Column::UpdatedAt).into())
+            .filter(dispatch::Column::Id.eq(r.dispatch_id))
+            .filter(dispatch::Column::State.is_in([DispatchState::Running, DispatchState::WaitingInput]))
+            .filter(dispatch::Column::ConnectionId.eq(r.connection_id));
+        still = match r.op {
+            Some(op) => still.filter(dispatch::Column::RoundOpId.eq(op)),
+            None => still.filter(dispatch::Column::RoundOpId.is_null()),
+        };
+        if still.exec(&txn).await?.rows_affected != 1 {
+            txn.rollback().await?;
+            return Ok(None);
+        }
+    }
     let made = notice::ActiveModel {
         id: NotSet,
         bot_id: Set(Some(bot)),
@@ -4553,7 +6076,7 @@ pub async fn create_ask(
         event_id: Some(ev.id),
         ..card
     };
-    Ok((made, card, ev))
+    Ok(Some((made, card, ev)))
 }
 
 /// The ask card raised for one underlying request (`subject`: connection
@@ -4567,6 +6090,22 @@ pub async fn ask_by_subject(
         .filter(notice::Column::SubjectKey.eq(subject))
         .order_by_desc(notice::Column::Id)
         .one(conn)
+        .await?)
+}
+
+/// The ask cards raised for dispatch `dispatch_id`'s work, oldest first.
+pub async fn asks_of_dispatch(
+    conn: &DatabaseConnection,
+    dispatch_id: i32,
+) -> Result<Vec<notice::Model>, DbError> {
+    Ok(notice::Entity::find()
+        .filter(notice::Column::Kind.eq(NoticeKind::Ask))
+        .filter(Expr::cust_with_values(
+            "json_extract(payload, '$.dispatch_id') = ?",
+            [dispatch_id],
+        ))
+        .order_by_asc(notice::Column::Id)
+        .all(conn)
         .await?)
 }
 
@@ -4685,6 +6224,45 @@ pub async fn result_rows_of_dispatch(
         .filter(timeline::Column::DispatchId.eq(dispatch_id))
         .order_by_asc(timeline::Column::Id)
         .all(conn)
+        .await?)
+}
+
+/// The result card of dispatch `dispatch_id` at version `seen`: the newest
+/// one telling of the round and the state the dispatch is in, while it is
+/// still at that version — read in one statement. A run failed again since
+/// (a newer version) returns nothing, and so does a version whose own card
+/// was never written: an earlier round's card is not its card.
+pub async fn latest_result_row_at(
+    conn: &DatabaseConnection,
+    dispatch_id: i32,
+    seen: DateTime<Utc>,
+) -> Result<Option<timeline::Model>, DbError> {
+    let still = sea_orm::sea_query::Query::select()
+        .expr(Expr::val(1))
+        .from(dispatch::Entity)
+        .and_where(dispatch::Column::Id.eq(dispatch_id))
+        .and_where(dispatch::Column::UpdatedAt.eq(seen))
+        // Its card tells of the round it is at — its turns; a board task's
+        // run — and of the state it is in. One written before every card
+        // told its round (a check's) goes by its state.
+        .and_where(Expr::cust(format!(
+            "(json_extract({data}, '$.round') IS NULL \
+             OR json_extract({data}, '$.round') = CASE WHEN {d}.\"mode\" = 'task' \
+             THEN COALESCE((SELECT \"run_seq\" FROM \"work_task\" \
+             WHERE \"work_task\".\"id\" = {d}.\"work_task_id\"), 0) \
+             ELSE {d}.\"turns\" END) \
+             AND json_extract({data}, '$.state') = {d}.\"state\"",
+            data = "CASE WHEN json_valid(\"personal_agent_timeline\".\"data\") \
+                    THEN \"personal_agent_timeline\".\"data\" ELSE '{}' END",
+            d = "\"personal_agent_dispatch\"",
+        )))
+        .to_owned();
+    Ok(timeline::Entity::find()
+        .filter(timeline::Column::Kind.eq(TimelineKind::Result))
+        .filter(timeline::Column::DispatchId.eq(dispatch_id))
+        .filter(Expr::exists(still))
+        .order_by_desc(timeline::Column::Id)
+        .one(conn)
         .await?)
 }
 

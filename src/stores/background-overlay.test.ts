@@ -483,6 +483,72 @@ describe("RESOLVE_BACKGROUND_TASK (in-memory launch-card flip)", () => {
     expect(session(7)!.pendingBackgroundSettlements).toHaveLength(1)
   })
 
+  it("flips a launch card in a reply the agent ran on its own (still an overlay turn)", () => {
+    // Antigravity: a sub-agent's report wakes the parent, whose reply (an
+    // overlay turn) launches another sub-agent with a pending marker.
+    const pending = `${BACKGROUND_TASK_MARKER}${JSON.stringify({
+      task_id: "child-b",
+      status: null,
+      summary: null,
+      result: null,
+    })}`
+    actions().applyBackgroundActivity(
+      7,
+      [launchCardTurn("agy-bg-msg-1", "toolu_01", pending)],
+      100
+    )
+    const before = session(7)!.backgroundTurns[0]
+
+    actions().resolveBackgroundTask(7, settlement)
+
+    const entry = session(7)!.backgroundTurns[0]
+    expect(entry).not.toBe(before)
+    expect(entry.watermark).toBe(100)
+    expect(
+      parseBackgroundTaskMarker(ackOutput([entry.turn], "toolu_01"))
+    ).toMatchObject({ status: "completed", result: settlement.result })
+    expect(session(7)!.pendingBackgroundSettlements).toEqual([])
+  })
+
+  it("applies a settlement queued before the overlay reply holding its card arrives", () => {
+    // The sub-agent reported while the reply that launched it was still
+    // being written: the settle found no card and was queued.
+    actions().applyBackgroundActivity(7, [turn("bg-0", "earlier")], 50)
+    actions().resolveBackgroundTask(7, settlement)
+    expect(session(7)!.pendingBackgroundSettlements).toHaveLength(1)
+
+    const pending = `${BACKGROUND_TASK_MARKER}${JSON.stringify({
+      task_id: "child-b",
+      status: null,
+      summary: null,
+      result: null,
+    })}`
+    actions().applyBackgroundActivity(
+      7,
+      [launchCardTurn("agy-bg-msg-2", "toolu_01", pending)],
+      100
+    )
+
+    const entry = session(7)!.backgroundTurns.find(
+      (e) => e.turn.id === "agy-bg-msg-2"
+    )!
+    expect(
+      parseBackgroundTaskMarker(ackOutput([entry.turn], "toolu_01"))
+    ).toMatchObject({ status: "completed", result: settlement.result })
+    // Still queued: the reply may re-arrive under its id without it.
+    actions().applyBackgroundActivity(
+      7,
+      [launchCardTurn("agy-bg-msg-2", "toolu_01", pending)],
+      120
+    )
+    const again = session(7)!.backgroundTurns.find(
+      (e) => e.turn.id === "agy-bg-msg-2"
+    )!
+    expect(
+      parseBackgroundTaskMarker(ackOutput([again.turn], "toolu_01"))
+    ).toMatchObject({ status: "completed" })
+  })
+
   it("de-dupes a re-settle by toolUseId (resumed sub-agent notifies again)", () => {
     actions().appendOptimisticTurn(
       7,

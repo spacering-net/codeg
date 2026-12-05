@@ -26,13 +26,13 @@ use crate::models::system::AppLocale;
 use crate::web::event_bridge::EventEmitter;
 
 /// The lock a worker's directory is made under, across processes:
-/// `personal-agent-bots/<uid>.lock`.
+/// `personal-agent-bots/<uid>.lock` ([`workdir::BOTS_DIR`]).
 fn lock_path(data_dir: &Path, uid: &str) -> PathBuf {
     data_dir.join(workdir::BOTS_DIR).join(format!("{uid}.lock"))
 }
 
 /// The prefix of the directories one is built in before it is renamed into
-/// place: `personal-agent-bots/<uid>.staging-…`.
+/// place: `personal-agent-bots/<uid>.staging-…` ([`workdir::BOTS_DIR`]).
 fn staging_prefix(uid: &str) -> String {
     format!("{uid}.staging-")
 }

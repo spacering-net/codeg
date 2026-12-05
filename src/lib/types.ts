@@ -225,6 +225,11 @@ export type ContentBlock =
       status?: ToolCallStatus | null
       /** Real tool/page name when this card is not Codex image generation. */
       label?: string | null
+      /**
+       * Text an ordinary tool returned next to its image. Never a prompt: that
+       * is `revised_prompt`, which only image generation sets.
+       */
+      output_text?: string | null
     }
   | {
       type: "tool_use"
@@ -1103,7 +1108,9 @@ export type ConversationStatus =
  *  `personal` rows are the personal agent's own session segments, shown on its
  *  page only; `ask` rows ("ask about this selection") nest under the
  *  conversation they were asked from (`parent_id`) and are listed in its
- *  Session Details. */
+ *  Session Details; `check` rows — the personal agent checking a message of a
+ *  conversation ("is this right?") — nest and are listed the same way under
+ *  the conversation the message is in. */
 export type ConversationKind =
   | "regular"
   | "chat"
@@ -1111,6 +1118,7 @@ export type ConversationKind =
   | "delegate"
   | "personal"
   | "ask"
+  | "check"
 
 /** Mirrors Rust `FolderKind` (src-tauri/src/db/entities/folder.rs).
  *  `personal` is the personal agent's working directory: hidden everywhere,
@@ -1199,12 +1207,6 @@ export const ALL_AGENT_TYPES: BuiltinAgentType[] = [
   "zcode",
   "trae",
   "command_code",
-]
-
-export const MODEL_PROVIDER_AGENT_TYPES: BuiltinAgentType[] = [
-  "claude_code",
-  "codex",
-  "gemini",
 ]
 
 /**
@@ -1993,12 +1995,22 @@ export type BotColor =
   | "magenta"
   | "gray"
 
+/** A text avatar's colour on an assistant: one of the faces' colours (what
+ *  the face editor offers), or one of the ten the collaboration settings'
+ *  assistants had, which the avatars made before carry. */
+export type AvatarTextColor = BotColor | AssistantAvatarColor
+
 /** An assistant's avatar: a face (shape and colour), or one of the avatars
  *  the collaboration settings' assistants had, which the assistants made
- *  before 1.6 carry. */
+ *  before 1.6 carry — a monogram or an emoji now in a face's colour. */
 export type BotAvatar =
   | { kind: "face"; shape: BotShape; color: BotColor }
-  | AssistantAvatar
+  | { kind: "monogram"; color: AvatarTextColor }
+  | { kind: "emoji"; emoji: string; color: AvatarTextColor }
+  | { kind: "image"; data_url: string }
+
+/** Any avatar but a face: what `AssistantAvatar` draws. */
+export type DiscAvatar = Exclude<BotAvatar, { kind: "face" }>
 
 export interface PersonalAgentInfo {
   id: number
@@ -2158,10 +2170,20 @@ export type ReplyStep =
       awaiting?: boolean
     }
 
-/** The reply in flight, as a snapshot carries it. */
+/** One text run of a reply's turn: its step's ordinal, and what it says. */
+export interface ReplyText {
+  n: number
+  text: string
+}
+
+/** The reply in flight, as a snapshot carries it: the step it is on, every
+ *  text run so far (the one being written last), and the version of that
+ *  copy — a later copy of the same reply has a greater one. */
 export interface LiveReply {
   row_id: number
   current: ReplyStep | null
+  texts: ReplyText[]
+  ver: number
 }
 
 export interface SegmentInfo {
@@ -2266,6 +2288,22 @@ export interface ThreadView {
   dispatches: ThreadDispatch[]
 }
 
+/** What a dispatch was handed: its bundle of the owner's words, as far as
+ *  it goes and as far as its work has it. */
+export interface DispatchHandoff {
+  version: number
+  delivered_version?: number | null
+  /** The owner's own words, the first of them, cut. */
+  owner_excerpt: string | null
+  /** With no words of the owner's: what codeg has the work do, cut. */
+  task_excerpt?: string | null
+  notes: string | null
+  /** The inputs it came from (#83, m4, …). */
+  sources: string[]
+  /** Added to since its work last got it: on its way. */
+  pending?: boolean
+}
+
 export interface DispatchInfo {
   id: number
   mode: DispatchMode
@@ -2296,8 +2334,8 @@ export interface DispatchInfo {
   /** How many of its work's questions and plan approvals its assistant
    *  answered for the owner (7.3.1). */
   answered_for_you: number
-  /** What done looks like, as its assistant wrote it (7.5). */
-  done_when?: string | null
+  /** What it was handed: the owner's words and the assistant's notes. */
+  handoff?: DispatchHandoff | null
   /** Its latest round of acceptance, when it has one (7.5). */
   acceptance?: AcceptanceInfo | null
   /** For a check codeg sent out: the dispatch it checks, and which round. */
@@ -2305,6 +2343,9 @@ export interface DispatchInfo {
   check_round?: number | null
   /** The routine whose run handed it out (6.9). */
   routine_id?: number | null
+  /** Stopped: who stopped it, and the assistant's reason. */
+  stopped_by?: StoppedBy
+  stop_reason?: string
 }
 
 /** Where a round of acceptance stands (7.5). */
@@ -2401,6 +2442,7 @@ export type ForgeRefusalCode =
   | "draft"
   | "after_acceptance"
   | "not_accepted"
+  | "requirement_updated"
   | "not_delivered"
   | "checks_unreadable"
   | "checks_partial"
@@ -2720,6 +2762,9 @@ export interface PrFacts {
 export interface TaskFacts {
   task_id: number
   status: WorkTaskStatus
+  /** Its run and version, as a card's [Stop] read them. */
+  run_seq: number
+  updated_at: string
   /** The project it belongs to. */
   folder_id: number
   branch: string | null
@@ -2802,6 +2847,91 @@ export interface ItemInfo {
   fired_at: string | null
   /** A `when_mentioned` matter's keywords and how it comes up (6.8). */
   mention?: ItemMention | null
+  /** When it was settled, by whom and how: none while open, and for one
+   *  settled before this was kept. */
+  closed_at?: string | null
+  closed_by?: ItemClosedBy | null
+  closed_how?: ItemClosedHow | null
+  /** A question's: the owner's message answering it, and how it stands
+   *  (`linked`: the assistant has it; `interrupted`: its turn did not
+   *  finish). */
+  answer_row_id?: number | null
+  answer_state?: "linked" | "interrupted" | null
+  /** A message's: the assistant it waits on. */
+  peer?: ItemPeer | null
+  /** A message's: what was written, from its line (not codeg's summary of
+   *  it), and which way it went. Absent for an older read: show `summary`. */
+  written?: string
+  direction?: "in" | "out"
+}
+
+/** Who stopped a piece of work: the owner on its card or in the
+ *  conversation, in its own session, on the board; or its assistant. */
+export type StoppedBy =
+  | "owner"
+  | "owner_in_session"
+  | "owner_on_board"
+  | "agent"
+
+/** What a [Stop] came to. */
+export interface StopReply {
+  outcome:
+    | "stopped"
+    | "already_stopped"
+    | "past_stopping"
+    | "board_refused"
+    | "changed"
+  by?: StoppedBy
+  reason?: string
+  state?: DispatchState
+  /** The dispatch as the stop wrote it. */
+  updated_at?: string
+}
+
+/** Who settled a matter. */
+export type ItemClosedBy = "owner" | "agent" | "codeg"
+
+/** How a matter was settled. */
+export type ItemClosedHow =
+  | "done"
+  | "skipped"
+  | "stopped"
+  | "dropped"
+  | "withdrawn"
+  | "stopped_waiting"
+  | "plan_canceled"
+  | "answered"
+  | "replied"
+  | "gone"
+  | "used_up"
+  | "expired"
+  | "merged"
+  | "replaced"
+
+/** The assistant a message's matter waits on (its name when it was
+ *  deleted, `gone`). */
+export interface ItemPeer {
+  id: number
+  name: string | null
+  avatar: unknown
+  gone: boolean
+}
+
+/** The owner's act on a matter: the matter as it is now, what takes the
+ *  panel's act back, and — a message's dropped — whether the message was
+ *  taken back. */
+export interface ItemActResult {
+  item: ItemInfo
+  undo: number | null
+  withdrawn: boolean | null
+}
+
+/** What an owner's message answering a question keeps on its row
+ *  (`data.answers_item`). */
+export interface OwnerAnswersItem {
+  id: number
+  summary: string
+  linked_at: string
 }
 
 /** How a matter that comes up when the owner mentions something does. */
@@ -2964,6 +3094,11 @@ export interface PersonalAgentPrefs {
   outsider_comments: "auto" | "ask"
   /** Rounds codeg starts by itself to fix one pull request; 0 is never. */
   ci_rounds: number
+  /** Hours a watched pull request's checks may run with no result before
+   *  it is the owner's (1–48, 6.6). */
+  pr_checks_wait_hours: number
+  /** Days it may wait for its review before it is (1–14). */
+  pr_review_wait_days: number
   /** The owner's time zone: `system` (follow the system's) or an IANA
    *  name (1.12). */
   time_zone: string
@@ -3212,6 +3347,9 @@ export type TodayRowKind =
   | "pr_ready"
   | "pr"
   | "pr_merged"
+  // One codeg gave up reading today (not found, read after read): the
+  // activity's done today alone (6.6).
+  | "pr_gone"
   // A routine (6.9): one that runs later today, a run under way, a report.
   | "routine"
   | "routine_run"
@@ -3220,6 +3358,8 @@ export type TodayRowKind =
   // matter gone quiet, a new project.
   | "rule"
   | "routine_report"
+  /** A matter settled today, with who did it and how. */
+  | "matter_closed"
 
 export interface TodayRow {
   /** The same thing keeps the same key across reads. */
@@ -3261,6 +3401,19 @@ export interface TodayRow {
   round?: number | null
   /** An acceptance waiting on the owner whose task is queued to merge. */
   queued?: boolean
+  /** A matter settled today (`matter_closed`): who settled it and how;
+   *  the matter's kind is `state`. */
+  closed_by?: ItemClosedBy | null
+  closed_how?: ItemClosedHow | null
+  /** ... a message's: the assistant it waited on. */
+  peer?: ItemPeer | null
+  /** ... what takes the owner's act on the panel back
+   *  (`personalAgentItemUndo`), while it still can be. */
+  matter_undo?: number | null
+  /** ... a message's: what was written, from its line, and which way it
+   *  went. */
+  written?: string
+  direction?: "in" | "out"
 }
 
 /** "Today": every assistant's, in four groups. */
@@ -3296,10 +3449,159 @@ export interface ActivityRow {
   routine: Routine | null
   /** The card of a matter's latest firing with no "today" row. */
   card_row_id: number | null
+  /** Its reminder card while it is open: what [Hand to ...] answers. */
+  card_notice_id?: number | null
+  /** ... handed to its assistant: what [Hand it again] answers. */
+  hand_notice_id?: number
+  /** Rows of the same chain it stands for: a message its sender waits on
+   *  an answer to while the receiver does this work for it. */
+  folded?: ActivityRow[]
+  /** Why it is in its group: what it waits on (5.2). */
+  why?: RowWhy
+  /** Under way: what [Stop] stops (every row under way has one). */
+  stop?: RowStop
+  /** The card it is, as its buttons answer it. */
+  notice?: RowNotice
+  /** The watched pull request it is of. */
+  pr?: RowPr
+  /** The routine run that handed out its work. */
+  run?: RunRef
+  /** A board task's row: the task as it read it — what an act on it from
+   *  the row holds to. */
+  task?: RowTask
+  /** What it asks the owner, answered on the row (7.5). */
+  ask?: RowAsk
+  /** A row waiting on the owner: what [Ignore] sends back — the row as it
+   *  stands. Ignored, it is out of every list until it moves on. */
+  dismiss?: string
+}
+
+/** Whose commands answer a row's ask: the assistant's own request
+ *  (`personalAgent*`), a session's (`acp*` on its connection), an
+ *  executor's forwarded to the owner (`personalAgentAskAnswer`). */
+export type AskVia = "assistant" | "session" | "ask"
+
+/** What a row waiting on the owner asks, as it is answered there (7.5). */
+export type RowAsk =
+  | {
+      kind: "permission"
+      via: AskVia
+      connection_id?: string
+      request_id: string
+      tool_call: unknown
+      options: PermissionOptionInfo[]
+      queued?: number
+    }
+  | {
+      kind: "question"
+      via: AskVia
+      connection_id?: string
+      ask_id?: number
+      question_id: string
+      questions: QuestionSpec[] | null
+    }
+  | {
+      kind: "plan"
+      via: AskVia
+      connection_id?: string
+      ask_id?: number
+      approval_id: string
+      plan: string
+    }
+  | {
+      kind: "choice"
+      notice_id: number
+      options: { key: string; label: string }[]
+    }
+
+/** A board task as a row read it. */
+export interface RowTask {
+  id: number
+  run_seq: number
+  updated_at: string
+  /** The assistant's work it is of; null, the owner's own. */
+  dispatch_id: number | null
+}
+
+/** Why a row is in its group, for its chip (5.2). */
+export type RowWhy =
+  | { kind: "no_reply"; peer: number }
+  | { kind: "unfinished" }
+  | { kind: "nobody_fixing"; cause: "checks" | "conflict" }
+  | { kind: "fix_pending" }
+  | { kind: "fixing" }
+  | { kind: "platform_blocked" }
+  | { kind: "merge_queued" }
+  | { kind: "merging" }
+  | { kind: "check_preparing" }
+  | { kind: "check_settling" }
+  | { kind: "queued"; bot: number }
+  | { kind: "redelivering"; bot: number }
+  | { kind: "in_turn"; bot: number }
+  | { kind: "looking"; bot: number }
+  | { kind: "no_trigger" }
+  | { kind: "failed" }
+  /** A watched pull request codeg cannot read (6.6): `auth`, `no_account`,
+   *  `config`, `network`, `api`, `timeout`. */
+  | { kind: "read_failed"; error: string }
+  | { kind: "checks_slow"; hours: number }
+  | { kind: "review_pending" }
+  | { kind: "review_slow"; days: number }
+
+/** What [Stop] on a row under way stops. */
+export type RowStop =
+  | { kind: "dispatch"; id: number }
+  | { kind: "task"; id: number; run_seq?: number | null }
+  | { kind: "turn"; bot: number; batch: number }
+
+export interface RowNotice {
+  id: number
+  kind: string
+  phase?: string
+  /** An acceptance's: it says what sending the work back would. */
+  has_message?: boolean
+  /** Its notice as it stands: what an Ignore on the row answers to. */
+  updated_at?: string
+}
+
+export interface RowPr {
+  watch_id: number
+  number: number
+  provider: string
+  url?: string
+  head_sha?: string
+  is_mr: boolean
+}
+
+export interface RunRef {
+  run_id: number
+  routine_id: number
+  title: string
+}
+
+/** The activity's five groups (5.1), by whose turn it is. */
+export interface ActivityGroups {
+  /** The owner's: nobody else moves it on. */
+  needs: ActivityRow[]
+  /** The assistants' suggestions: one line, not counted. */
+  suggestions: ActivityRow[]
+  /** An agent's, at it now: each with what stops it. */
+  running: ActivityRow[]
+  /** Something outside's: codeg goes on with it on its own. */
+  watch: ActivityRow[]
+  next: ActivityRow[]
+  done: ActivityRow[]
+  /** `needs` counted: no suggestion among it. */
+  waiting: number
+  pill: { count: number; first: string | null }
 }
 
 /** The activity tab's one list (C1). */
 export interface PersonalAgentActivity {
+  /** The five groups; an older codeg sends the four below alone. */
+  groups?: ActivityGroups
+  /** What this codeg's list can do (`groups_v2`, ...). */
+  capabilities?: string[]
   needs: ActivityRow[]
   watching: ActivityRow[]
   next: ActivityRow[]
@@ -3311,6 +3613,16 @@ export interface PersonalAgentActivity {
   brief: TodayBrief | null
   /** Acceptance cards on the timeline nothing can be done on any more. */
   stale_acceptance: number[]
+  /** Open cards on the timeline the owner ignored as they stand: waiting
+   *  on nobody. Left out by an older codeg. */
+  ignored_cards?: number[]
+  /** What the assistant's own prompts among `ignored_cards` were asked
+   *  under (a permission's request id, a question's, a plan approval's).
+   *  Left out by an older codeg. */
+  ignored_prompts?: string[]
+  /** The work (dispatch ids) the owner ignored that still stands as it did
+   *  then: its card says it was. Left out by an older codeg. */
+  ignored_work?: number[]
   dispatches: DispatchInfo[]
   day_start: string
   day_end: string
@@ -3814,12 +4126,16 @@ export interface StepLine {
   exit_code?: number
   hits?: number
   dispatch_id?: number
+  /** That dispatch's board task: what the owner knows it by. */
+  work_task_id?: number
+  /** That dispatch's title: what work with no board task is shown by. */
+  work_title?: string
 }
 
 export interface BotActivity {
   step: StepLine
   /** The handed-out work it is from (its brain at rest). */
-  work?: { dispatch_id: number; title: string }
+  work?: { dispatch_id: number; work_task_id?: number; title: string }
   /** The brain's turn: picks the wording that rotates. */
   turn?: number
 }
@@ -3835,6 +4151,9 @@ export interface BotHandWork {
   ladder: Ladder
   /** Its pull request, watched. */
   pr: PrFacts | null
+  /** The owner ignored it as it stands (its row waiting on them, or its
+   *  card): still on its hands, not a line that waits on them. */
+  ignored?: boolean
 }
 
 export interface BotAwaitedReply {
@@ -3919,8 +4238,15 @@ export interface BotMade {
 export interface BotImpact {
   bot_id: number
   name: string
+  /** It is the primary: its running work is stopped (nobody to hand it
+   *  to), and it can be deleted only once `workers` is empty. */
+  primary?: boolean
+  /** The primary's only: the work assistants still there, to delete first. */
+  workers?: { bot_id: number; name: string }[]
   running: {
     dispatch_id: number
+    /** Its board task: what the owner knows it by. */
+    work_task_id: number | null
     title: string
     mode: DispatchMode
     state: DispatchState
@@ -4083,7 +4409,14 @@ export interface PersonalAgentStats {
  *  it is about (0: the primary, before it is set up). */
 export type PersonalAgentChange = { bot_id?: number } & (
   | { kind: "timeline"; rows: TimelineRow[] }
-  | { kind: "reply"; row_id: number; current: ReplyStep | null }
+  | {
+      kind: "reply"
+      row_id: number
+      current: ReplyStep | null
+      /** Every text run so far, whole (not what changed). */
+      texts: ReplyText[]
+      ver: number
+    }
   | { kind: "status" }
   | { kind: "agent" }
   | { kind: "dispatch"; id: number }
@@ -5367,6 +5700,12 @@ export interface RemoteControlInfo {
   /** The remote session's claude.ai/code URL; `null` when Claude Code turned
    *  Remote Control on without returning one. */
   session_url: string | null
+  /** Remote Control started with the session on its own
+   *  (`remoteControlAtStartup`, or a rollout the user may never have chosen;
+   *  claude-agent-acp 0.113.0) rather than by the user's `/remote-control`.
+   *  Nobody handed the session over, so it does not keep the connection from
+   *  the idle teardown (`isConnectionBusy`). Absent when false. */
+  at_startup?: boolean
 }
 
 export interface SessionUsageUpdateInfo {
@@ -5528,6 +5867,7 @@ export type AcpEvent =
       type: "turn_complete"
       session_id: string
       stop_reason: string
+      origin?: "agent_initiated" | "agent_initiated_superseded"
     }
   | {
       // Synthetic notification-only event (chat-channel "user message" push).
@@ -5597,6 +5937,12 @@ export type AcpEvent =
     }
   | {
       type: "fork_supported"
+      supported: boolean
+    }
+  | {
+      /** Whether the agent offers `_session/rewind`, behind a sent message's
+       *  "edit and resend" (claude-agent-acp 0.112.0, codex-acp 2.12.0). */
+      type: "rewind_supported"
       supported: boolean
     }
   | {
@@ -6376,6 +6722,8 @@ export interface LiveSessionSnapshot {
    *  event). Absent when it is off. */
   remote_control?: RemoteControlInfo | null
   fork_supported: boolean
+  /** See the `rewind_supported` event. Omitted when false. */
+  rewind_supported?: boolean
   available_commands: AvailableCommandInfo[]
   selectors_ready: boolean
   /** The composer's pending mode pick (see the `composer_mode_changed`
@@ -6518,6 +6866,12 @@ export interface AcpAgentInfo {
    *  Claude Code only. */
   claude_model_picker?: string[] | null
   model_provider_id: number | null
+  /** The format the bound provider is talked to in. */
+  model_provider_protocol?: ProviderProtocol | null
+  /** The agent's own model value for the bound provider, in its format:
+   *  Claude Code's `ClaudeProviderModel` JSON, Codex's `CodexModelConfig`
+   *  JSON, else a model id. */
+  model_provider_model?: string | null
   /** Display icon for a custom ACP agent — normally an inlined
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
@@ -7502,6 +7856,34 @@ export interface GeneratedCommitMessage {
   auto_commit: boolean
 }
 
+/** How a task's pull request title and description are written
+ *  (`work_task::pr_text` on the backend): globally, or for one project
+ *  folder, whose own settings replace the global ones whole. */
+export interface PrTextSettings {
+  /** The agent that writes them, with every option it offers picked. `null`
+   *  follows the agent the task ran with. */
+  agent: AssistantAgentConfig | null
+  /** Standing instructions, e.g. "write in Chinese". */
+  instructions: string
+  /** Read the latest comments of the issues the task came from. */
+  include_issue_comments: boolean
+  /** Write one as a delivery dialog opens with an empty description. */
+  auto_generate: boolean
+}
+
+/** Something the generation's context could not include in full. */
+export type PrTextNote =
+  | "commentsUnavailable"
+  | "diffTrimmed"
+  | "contextTrimmed"
+
+export interface GeneratedPrText {
+  title: string
+  body: string
+  agent_type: AgentType
+  notes: PrTextNote[]
+}
+
 export interface GitRemote {
   name: string
   url: string
@@ -7811,30 +8193,6 @@ export interface PreflightResult {
 
 // ─── OpenCode Plugins ───
 
-// ─── Leaked temp reclamation ───
-
-/** One reclaimable artifact left by an agent launch from before temp isolation. */
-export interface LeakedTempEntry {
-  path: string
-  bytes: number
-  age_hours: number
-  is_dir: boolean
-}
-
-export interface LeakedTempScan {
-  root: string
-  entries: LeakedTempEntry[]
-  total_bytes: number
-  /** Matched the leak shape but is still in use, or too recent to touch. */
-  skipped: number
-}
-
-export interface LeakedTempReclaim {
-  removed: number
-  freed_bytes: number
-  failed: string[]
-}
-
 /**
  * What an OpenCode plugin entry names: an npm or git package (OpenCode
  * installs it itself when a session starts), a local plugin directory, or a
@@ -7961,24 +8319,49 @@ export interface ChatChannelMessageLog {
   created_at: string
 }
 
+/** The wire format a provider endpoint speaks (Rust `ProviderProtocol`). */
+export type ProviderProtocol =
+  | "anthropic_messages"
+  | "openai_chat"
+  | "openai_responses"
+  | "gemini"
+
+export const PROVIDER_PROTOCOLS: readonly ProviderProtocol[] = [
+  "anthropic_messages",
+  "openai_chat",
+  "openai_responses",
+  "gemini",
+]
+
+/** One format a provider serves, at its base URL. */
+export interface ProviderEndpoint {
+  protocol: ProviderProtocol
+  baseUrl: string
+}
+
+/** A model a provider serves: a suggestion for the agents bound to it. */
+export interface ProviderModelEntry {
+  id: string
+  name?: string
+  contextWindow?: number
+}
+
+export interface ProviderBoundAgent {
+  agentType: AgentType
+  protocol: ProviderProtocol | null
+}
+
 export interface ModelProviderInfo {
   id: number
   name: string
-  api_url: string
   api_key: string
   api_key_masked: string
-  agent_type: AgentType
-  /**
-   * Model value, interpretation depends on agent_type:
-   * - claude_code: JSON `ClaudeProviderModel` — {main, reasoning, haiku,
-   *   sonnet, opus, fable}, the custom model option trio and `pickerModels`
-   *   (`parseClaudeProviderModel`)
-   * - codex: JSON `CodexModelConfig` — {customs, excludedOfficials?,
-   *   default?, catalog?} (`parseCodexModelConfig`, which also reads a legacy
-   *   bare slug)
-   * - gemini / others: plain model name string
-   */
-  model: string | null
+  /** One base URL per format the provider serves. */
+  endpoints: ProviderEndpoint[]
+  models: ProviderModelEntry[]
+  preset_id: string | null
+  /** The agents bound to it, and the format each talks it in. */
+  bound_agents: ProviderBoundAgent[]
   created_at: string
   updated_at: string
 }
