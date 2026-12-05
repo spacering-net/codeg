@@ -296,10 +296,11 @@ pub(crate) fn parse(answer: &str) -> Option<(String, String)> {
     let title = title_of(lines.next()?)?;
     let rest: Vec<&str> = lines.collect();
     let mut body = rest.join("\n").trim().to_string();
-    // A label line the agent put over the description.
-    if let Some(first) = body.lines().next() {
+    // A label line the agent put over the description. Only a label when
+    // something follows it: a one-word description ("正文") is the text.
+    if let Some((first, after)) = body.split_once('\n') {
         if body_label().is_match(first.trim()) {
-            body = body[first.len()..].trim().to_string();
+            body = after.trim().to_string();
         }
     }
     Some((title, body))
