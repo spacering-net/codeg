@@ -1,0 +1,270 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rquickjs::module::WriteOptions;
+use rquickjs::{Context, Ctx, Error, Function, Module, Object, Promise, Runtime, Value};
+use serde_json::Value as Json;
+
+use super::common::invalid;
+use super::schema::RpcContract;
+use crate::app_error::{AppCommandError, AppErrorCode};
+
+pub(super) const MAX_MODULE_BYTES: usize = 256 * 1024;
+const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionLane {
+    Critical,
+    Rpc,
+    Observer,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ByteBudget {
+    pub input: usize,
+    pub output: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RuntimeCallSpec {
+    pub lane: ExecutionLane,
+    pub budget: ByteBudget,
+    pub timeout: Duration,
+    pub null_on_undefined: bool,
+    pub conversation_id: Option<i32>,
+}
+
+impl RuntimeCallSpec {
+    pub(super) fn new(lane: ExecutionLane, conversation_id: Option<i32>) -> Self {
+        Self {
+            lane,
+            budget: ByteBudget {
+                input: 64 * 1024,
+                output: 64 * 1024,
+            },
+            timeout: Duration::from_millis(500),
+            null_on_undefined: lane != ExecutionLane::Rpc,
+            conversation_id,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ExecutionOutput {
+    pub value: Json,
+    pub events: Vec<Json>,
+    pub timeline_appends: Vec<Json>,
+}
+
+/// Only this module can construct bytecode, from source using the same QuickJS build.
+#[derive(Clone, Debug)]
+pub(super) struct Bytecode(Arc<[u8]>);
+
+impl Bytecode {
+    pub fn compile(entry: &str, code: &str) -> Result<Self, AppCommandError> {
+        if code.len() > MAX_MODULE_BYTES || code.trim().is_empty() || code.contains('\0') {
+            return Err(invalid("Invalid plugin server module"));
+        }
+        let (_runtime, context) = isolated(Instant::now() + Duration::from_millis(500))?;
+        context
+            .with(|ctx| Module::declare(ctx, entry, code)?.write(WriteOptions::default()))
+            .map(|bytes| Self(bytes.into()))
+            .map_err(|_| invalid("Could not compile the plugin server module"))
+    }
+
+    pub fn execute(
+        &self,
+        api_version: u32,
+        method: &str,
+        input: &Json,
+        settings: Option<&Json>,
+        contract: Option<&RpcContract>,
+        spec: RuntimeCallSpec,
+    ) -> Result<ExecutionOutput, AppCommandError> {
+        let input_json = serde_json::to_vec(input).map_err(|_| invalid("Invalid plugin input"))?;
+        if input_json.len() > spec.budget.input {
+            return Err(invalid("Plugin input exceeds its size limit"));
+        }
+        if let Some(contract) = contract {
+            contract.check_input(method, input)?;
+        }
+        let settings =
+            serde_json::to_vec(&settings).map_err(|_| invalid("Invalid plugin settings"))?;
+        let deadline = Instant::now() + spec.timeout;
+        let (_runtime, context) = isolated(deadline)?;
+        let output = context.with(|ctx| -> rquickjs::Result<String> {
+            let invocation_context = if api_version >= 2 {
+                let invocation_context = Object::new(ctx.clone())?;
+                invocation_context.set(
+                    "conversationId",
+                    spec.conversation_id.map_or_else(
+                        || Value::new_null(ctx.clone()),
+                        |id| Value::new_int(ctx.clone(), id),
+                    ),
+                )?;
+                let freeze: Function<'_> = ctx.eval("Object.freeze")?;
+                Some(freeze.call::<_, Object<'_>>((invocation_context,))?)
+            } else {
+                None
+            };
+            // SAFETY: Bytecode is private and is produced only by Module::write in this process.
+            let module = unsafe { Module::load(ctx.clone(), &self.0) }?;
+            let (module, initialized) = module.eval()?;
+            resolve(&ctx, initialized, deadline)?;
+            let handle: Function<'_> = module.get("handle")?;
+            let input = ctx.json_parse(input_json)?;
+            let settings = ctx.json_parse(settings)?;
+            let result: Value<'_> = if let Some(invocation_context) = invocation_context {
+                handle.call((method, input, settings, invocation_context))?
+            } else {
+                handle.call((method, input, settings))?
+            };
+            let result = match result.as_promise() {
+                Some(promise) => resolve(&ctx, promise.clone(), deadline)?,
+                None => result,
+            };
+            if result.is_undefined() && spec.null_on_undefined {
+                return Ok("null".into());
+            }
+            ctx.json_stringify(result)?
+                .ok_or_else(|| Error::new_from_js("undefined", "JSON"))?
+                .to_string()
+        });
+        if Instant::now() >= deadline {
+            return Err(AppCommandError::new(
+                AppErrorCode::TaskExecutionFailed,
+                "The plugin exceeded its execution time limit",
+            ));
+        }
+        let output = output.map_err(|_| failed())?;
+        if output.len() > spec.budget.output {
+            return Err(invalid("Plugin response exceeds its size limit"));
+        }
+        let value = serde_json::from_str(&output).map_err(|_| failed())?;
+        if let Some(contract) = contract {
+            contract.check_output(method, &value)?;
+        }
+        Ok(ExecutionOutput {
+            value,
+            events: Vec::new(),
+            timeline_appends: Vec::new(),
+        })
+    }
+}
+
+fn isolated(deadline: Instant) -> Result<(Runtime, Context), AppCommandError> {
+    let runtime = Runtime::new().map_err(|_| failed())?;
+    runtime.set_memory_limit(MEMORY_LIMIT);
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    let context = Context::full(&runtime).map_err(|_| failed())?;
+    Ok((runtime, context))
+}
+
+fn resolve<'js>(
+    ctx: &Ctx<'js>,
+    promise: Promise<'js>,
+    deadline: Instant,
+) -> rquickjs::Result<Value<'js>> {
+    while Instant::now() < deadline {
+        if let Some(result) = promise.result() {
+            return result;
+        }
+        if !ctx.execute_pending_job() {
+            break;
+        }
+    }
+    Err(Error::WouldBlock)
+}
+
+fn failed() -> AppCommandError {
+    AppCommandError::new(
+        AppErrorCode::TaskExecutionFailed,
+        "The plugin failed to return a JSON response",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn call_with_settings(
+        entry: &str,
+        code: &str,
+        method: &str,
+        input: &Json,
+        settings: Option<&Json>,
+        contract: Option<&RpcContract>,
+    ) -> Result<Json, AppCommandError> {
+        Bytecode::compile(entry, code)?
+            .execute(
+                1,
+                method,
+                input,
+                settings,
+                contract,
+                RuntimeCallSpec::new(ExecutionLane::Rpc, None),
+            )
+            .map(|result| result.value)
+    }
+
+    #[test]
+    fn cached_bytecode_isolates_globals_and_passes_frozen_context() {
+        let module = Bytecode::compile("fixture.mjs", "let count = 0; export function handle(_method, _input, _settings, ctx) { return [++count, ctx.conversationId, Object.isFrozen(ctx)]; }").unwrap();
+        for id in [Some(42), None] {
+            let result = module
+                .execute(
+                    2,
+                    "run",
+                    &Json::Null,
+                    None,
+                    None,
+                    RuntimeCallSpec::new(ExecutionLane::Rpc, id),
+                )
+                .unwrap();
+            assert_eq!(result.value, json!([1, id, true]));
+        }
+        assert!(Bytecode::compile("fixture.mjs", "export function handle( {").is_err());
+    }
+    #[test]
+    fn resolves_json_promises_without_ambient_host_apis() {
+        let output = call_with_settings(
+            "fixture.mjs",
+            "export async function handle(method, input) { return [method, input, typeof fetch, typeof process]; }",
+            "echo",
+            &json!({ "value": 42 }),
+            None,
+            None,
+        ).unwrap();
+        assert_eq!(
+            output,
+            json!(["echo", { "value": 42 }, "undefined", "undefined"])
+        );
+    }
+
+    #[test]
+    fn interrupts_a_nonterminating_handler() {
+        let error = call_with_settings(
+            "fixture.mjs",
+            "export function handle() { while (true) {} }",
+            "loop",
+            &Json::Null,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("execution time limit"));
+    }
+
+    #[test]
+    fn rejects_excessive_responses_and_unknown_imports() {
+        for code in [
+            "export const handle = () => 'a'.repeat(65536)",
+            "import fs from 'node:fs'; export const handle = () => fs",
+        ] {
+            assert!(
+                call_with_settings("fixture.mjs", code, "test", &Json::Null, None, None).is_err()
+            );
+        }
+    }
+}
