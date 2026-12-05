@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   CONNECTION_IDLE_RELEASE_DEFAULT_MINUTES,
+  CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE,
   CONNECTION_IDLE_RELEASE_STORAGE_KEY,
 } from "@/lib/constants"
 import {
   IDLE_RELEASE_CHANGED_EVENT,
   isKnownIdleReleaseMinutes,
+  pickOverCapWarm,
   readIdleReleaseMinutes,
   writeIdleReleaseMinutes,
 } from "@/lib/idle-release"
@@ -111,5 +113,52 @@ describe("idle agent release", () => {
     expect(isKnownIdleReleaseMinutes(CONNECTION_IDLE_RELEASE_DEFAULT_MINUTES)).toBe(true)
     expect(isKnownIdleReleaseMinutes(0)).toBe(true)
     expect(isKnownIdleReleaseMinutes(7)).toBe(false)
+  })
+})
+
+describe("the cap on warm background tabs", () => {
+  it("leaves every tab alone while the count is within the cap", () => {
+    expect(pickOverCapWarm([], 3)).toEqual([])
+    expect(
+      pickOverCapWarm(
+        [
+          { key: "a", lastActive: 3 },
+          { key: "b", lastActive: 2 },
+          { key: "c", lastActive: 1 },
+        ],
+        3,
+      ),
+    ).toEqual([])
+  })
+
+  it("gives up the least recently active tabs first", () => {
+    const warm = [
+      { key: "newest", lastActive: 500 },
+      { key: "oldest", lastActive: 100 },
+      { key: "middle", lastActive: 300 },
+      { key: "older", lastActive: 200 },
+    ]
+    expect(pickOverCapWarm(warm, 2)).toEqual(["older", "oldest"])
+  })
+
+  it("keeps the given order between equal timestamps", () => {
+    const warm = [
+      { key: "first", lastActive: 5 },
+      { key: "second", lastActive: 5 },
+      { key: "third", lastActive: 5 },
+    ]
+    expect(pickOverCapWarm(warm, 1)).toEqual(["second", "third"])
+  })
+
+  it("reads a missing cap as no cap, not as release everything", () => {
+    const warm = [{ key: "a", lastActive: 1 }]
+    expect(pickOverCapWarm(warm, 0)).toEqual([])
+    expect(pickOverCapWarm(warm, -2)).toEqual([])
+    expect(pickOverCapWarm(warm, Number.NaN)).toEqual([])
+  })
+
+  it("ships a cap that bounds the peak without starving the user", () => {
+    expect(CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE).toBeGreaterThan(0)
+    expect(CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE).toBeLessThanOrEqual(6)
   })
 })

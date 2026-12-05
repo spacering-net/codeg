@@ -148,11 +148,12 @@ import {
   localizeConfigValueLabel,
 } from "@/lib/agent-label-vocabulary"
 import {
+  CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE,
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
-import { readIdleReleaseMinutes } from "@/lib/idle-release"
+import { pickOverCapWarm, readIdleReleaseMinutes } from "@/lib/idle-release"
 import {
   notifyDesktop,
   withDesktopNotificationsSuppressed,
@@ -7510,6 +7511,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     // idle sweep reap its agent (see CONNECTION_IDLE_RELEASE_* in
     // constants.ts). Only consulted when the user opted into a release window.
     const lastActiveAt = new Map<string, number>()
+    // Tabs pushed past the cap: warm in the store, but not among the most
+    // recently active ones. A separate set because a timestamp alone would be
+    // re-seeded on the next sighting and the tab would come straight back; a
+    // suppressed key stays untouchable until the user activates it again.
+    const suppressed = new Set<string>()
     let disposed = false
     const timer = setInterval(() => {
       const now = Date.now()
@@ -7530,22 +7536,54 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (conn.isDelegationChild) return
         if (contextKey === currentActiveKey) {
           lastActiveAt.set(contextKey, now)
-        } else if (releaseMinutes > 0) {
+          // The active tab is never over the cap: clicking a released tab is
+          // the whole way back in, so it must be touchable at once.
+          suppressed.delete(contextKey)
+        } else {
           const last = lastActiveAt.get(contextKey)
           if (last === undefined) {
             // First sighting after mount or restart: give it a full window
-            // rather than releasing on the strength of a cold start.
+            // rather than releasing on the strength of a cold start. Recorded
+            // even with the window off, so the cap below still sees a real
+            // order to sort by instead of a pile of ties.
             lastActiveAt.set(contextKey, now)
-          } else if (now - last >= releaseMinutes * 60_000) {
+          } else if (releaseMinutes > 0 && now - last >= releaseMinutes * 60_000) {
             // Deliberately no touch: the sweep disconnects it within one idle
             // timeout. The tab stays open and re-attaches on the next click.
             return
           }
         }
+        // Over the cap: same deliberate silence as the window above.
+        if (contextKey !== currentActiveKey && suppressed.has(contextKey)) return
         toTouch.push({ contextKey, connectionId: conn.connectionId })
       }
       if (currentActiveKey) consider(currentActiveKey)
       for (const contextKey of currentOpenTabKeys) consider(contextKey)
+      // Bound the *count* of warm background tabs, not just their age. A time
+      // window cannot: six tabs opened inside one window are six agent trees at
+      // once, and that peak is what turns into gigabytes. The surplus (least
+      // recently active) stops being touched here, so the backend sweep reaps
+      // those agents on its next pass and clicking the tab re-attaches.
+      const inactive = toTouch.filter(
+        (entry) => entry.contextKey !== currentActiveKey,
+      )
+      if (inactive.length > CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE) {
+        const over = new Set(
+          pickOverCapWarm(
+            inactive.map((entry) => ({
+              key: entry.contextKey,
+              lastActive: lastActiveAt.get(entry.contextKey) ?? 0,
+            })),
+            CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE,
+          ),
+        )
+        if (over.size > 0) {
+          for (const key of over) suppressed.add(key)
+          for (let index = toTouch.length - 1; index >= 0; index -= 1) {
+            if (over.has(toTouch[index].contextKey)) toTouch.splice(index, 1)
+          }
+        }
+      }
       // Keep the recency map bounded, so a tab closed for hours does not carry
       // a stale timestamp into its next incarnation.
       if (lastActiveAt.size > 0) {
@@ -7555,6 +7593,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             !currentOpenTabKeys.has(contextKey)
           ) {
             lastActiveAt.delete(contextKey)
+            suppressed.delete(contextKey)
           }
         }
       }

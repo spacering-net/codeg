@@ -76,3 +76,26 @@ export function writeIdleReleaseMinutes(minutes: number): void {
 export function isKnownIdleReleaseMinutes(minutes: number): boolean {
   return (CONNECTION_IDLE_RELEASE_OPTIONS as readonly number[]).includes(minutes)
 }
+
+/**
+ * Which warm-but-inactive tabs to stop keeping alive so that at most `cap` of
+ * them stay warm.
+ *
+ * The time window bounds how long a background tab stays warm; this bounds how
+ * many do at once, which is what the peak memory actually tracks. Pure on
+ * purpose: the keepalive timer's policy is then testable without fake timers.
+ *
+ * `cap <= 0` or a non-finite cap means "no cap" (return nothing) — a cap of
+ * zero would otherwise read as "release every open tab", which is not a state
+ * the setting can express. Ties keep input order, so callers get a stable
+ * answer for equal timestamps.
+ */
+export function pickOverCapWarm(
+  warm: readonly { key: string; lastActive: number }[],
+  cap: number,
+): string[] {
+  if (!Number.isFinite(cap) || cap <= 0) return []
+  if (warm.length <= cap) return []
+  const ordered = [...warm].sort((a, b) => b.lastActive - a.lastActive)
+  return ordered.slice(cap).map((entry) => entry.key)
+}

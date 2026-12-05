@@ -25,3 +25,12 @@ export const CONNECTION_IDLE_RELEASE_DEFAULT_MINUTES = 30
 export const CONNECTION_IDLE_RELEASE_OPTIONS = [0, 10, 30, 60, 120] as const
 export const CONNECTION_IDLE_RELEASE_STORAGE_KEY =
   "codeg_connection_idle_release_minutes"
+
+// The window above bounds how *long* a background tab stays warm; this bounds
+// how *many* do. Time alone cannot bound the peak: six tabs opened inside one
+// window are six agent trees at once, and that is what turns into gigabytes
+// (measured: ~310MB per warm agent tree on the same box, ~1.9GB for six).
+// Keeping at most this many inactive-but-warm tabs bounds the peak no matter
+// how fast tabs are opened; the rest re-attach in ~4s when clicked. The active
+// tab is never counted and never released.
+export const CONNECTION_IDLE_RELEASE_MAX_WARM_INACTIVE = 3
