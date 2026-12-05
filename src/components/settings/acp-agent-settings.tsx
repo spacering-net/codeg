@@ -54,7 +54,9 @@ import {
   AgentPanelGroup,
   AgentPanelSaveBar,
 } from "@/components/settings/agent-panel-layout"
+import { ExtraAgentSignIn } from "@/components/settings/extra-agent-sign-in"
 import { CustomAgentMcpToggle } from "@/components/settings/custom-agent-mcp-toggle"
+import { AgentAccounts } from "@/components/settings/agent-accounts"
 import { CustomAgentSkillsToggle } from "@/components/settings/custom-agent-skills-toggle"
 import {
   AlertDialog,
@@ -108,6 +110,7 @@ import {
   acpPrepareNpxAgent,
   acpReorderAgents,
   acpDeleteCustomAgent,
+  acpListCustomAgents,
   acpUninstallAgent,
   acpUpdateAgentConfig,
   acpUpdateClaudeModelPicker,
@@ -129,6 +132,7 @@ import type {
   AdapterInfo,
   AgentLatestRelease,
   AgentType,
+  BuiltinAgentType,
   CheckStatus,
   CodexGranularApproval,
   CodexSandboxStructuredConfig,
@@ -245,6 +249,25 @@ import { MiniMaxCodeConfigPanel } from "./minimax-code-config-panel"
 import { KimiCodeConfigPanel } from "./kimi-code-config-panel"
 import { PiConfigPanel } from "./pi-config-panel"
 import { QoderConfigPanel } from "./qoder-config-panel"
+
+function familyLabelFromIsolator(key: string): string {
+  if (key.startsWith("CLAUDE")) return "Claude"
+  if (key.startsWith("CODEX")) return "Codex"
+  if (key.startsWith("GROK")) return "Grok"
+  if (key.startsWith("GEMINI")) return "Gemini"
+  if (key.startsWith("OPENCODE")) return "OpenCode"
+  return key
+}
+
+/** The built-in agent an extra slot's home variable belongs to. */
+function builtinAgentFromIsolator(key: string): BuiltinAgentType | null {
+  if (key.startsWith("CLAUDE")) return "claude_code"
+  if (key.startsWith("CODEX")) return "codex"
+  if (key.startsWith("GROK")) return "grok"
+  if (key.startsWith("GEMINI")) return "gemini"
+  if (key.startsWith("OPENCODE")) return "open_code"
+  return null
+}
 
 interface AgentCheckState {
   result?: PreflightResult
@@ -5325,6 +5348,10 @@ export function AcpAgentSettings() {
     null
   )
   const [removingCustomAgent, setRemovingCustomAgent] = useState(false)
+  const [slotLogin, setSlotLogin] = useState<{
+    registryId: string
+    isolator: { key: string; home: string } | null
+  } | null>(null)
   const [loadingError, setLoadingError] = useState<string | null>(null)
   const [checkState, setCheckState] = useState<
     Partial<Record<AgentType, AgentCheckState>>
@@ -5482,6 +5509,34 @@ export function AcpAgentSettings() {
   // The release the DeepSeek editors are judged on: installed, else pinned.
   const deepseekVersion =
     selectedAgent?.installed_version ?? selectedAgent?.registry_version ?? null
+
+  const selectedRegistryId = selectedAgent
+    ? customAgentId(selectedAgent.agent_type)
+    : null
+  const extraSlotIsolator =
+    slotLogin && slotLogin.registryId === selectedRegistryId
+      ? slotLogin.isolator
+      : null
+  useEffect(() => {
+    if (!selectedRegistryId) return
+    let cancelled = false
+    void acpListCustomAgents()
+      .then((rows) => {
+        if (cancelled) return
+        const row = rows.find((item) => item.registryId === selectedRegistryId)
+        setSlotLogin({
+          registryId: selectedRegistryId,
+          isolator: row?.isolatedLogin ?? null,
+        })
+      })
+      .catch(() => {
+        if (!cancelled)
+          setSlotLogin({ registryId: selectedRegistryId, isolator: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedRegistryId, selectedAgent])
   const agentTypesKey = useMemo(
     () =>
       [...new Set(agents.map((agent) => agent.agent_type))].sort().join(","),
@@ -9322,6 +9377,12 @@ export function AcpAgentSettings() {
               />
 
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {!isCustomAgentType(selectedAgent.agent_type) && (
+                  <AgentAccounts
+                    key={selectedAgent.agent_type}
+                    agentType={selectedAgent.agent_type}
+                  />
+                )}
                 <div className="space-y-2">
                   {selectedCurrent?.error && (
                     <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400 flex items-start gap-2">
@@ -13207,6 +13268,18 @@ base_url = "https://api.openai.com/v1"`}
                   // stack of settings rather than four differently-shaped
                   // boxes.
                   <>
+                    {extraSlotIsolator &&
+                    customAgentId(selectedAgent.agent_type) ? (
+                      <ExtraAgentSignIn
+                        key={selectedAgent.agent_type}
+                        registryId={customAgentId(selectedAgent.agent_type)!}
+                        family={familyLabelFromIsolator(extraSlotIsolator.key)}
+                        builtinAgent={builtinAgentFromIsolator(
+                          extraSlotIsolator.key
+                        )}
+                        home={extraSlotIsolator.home}
+                      />
+                    ) : null}
                     <AgentPanelCard
                       icon={Pencil}
                       title={t("customAgentEdit")}
