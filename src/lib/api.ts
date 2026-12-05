@@ -608,6 +608,72 @@ export async function acpHandoff(
   }
 }
 
+export interface AutoHandoffSettings {
+  enabled: boolean
+  fallbackAgents: AgentType[]
+  minRemainingPercent: number
+  maxConsecutiveHandoffs: number
+}
+
+export interface AutoHandoffAgentPrefs {
+  modeId?: string | null
+  configValues?: Record<string, string>
+}
+
+export interface AutoHandoffRequest {
+  conversationId: number
+  sourceAgentType: AgentType
+  sourceAccountId: string | null
+  sourceExternalId: string
+  failureCategory?: string | null
+  failureSeverity?: string | null
+  failureMessage: string
+  preferredModeId?: string | null
+  preferredConfigValues?: Record<string, string>
+  fallbackPrefs?: Partial<Record<AgentType, AutoHandoffAgentPrefs>>
+  resumePrompt?: string | null
+}
+
+export type AutoHandoffTrigger = "usage_limit" | "account_access"
+
+export type AutoHandoffOutcome =
+  | {
+      status: "handed_off"
+      result: HandoffResult
+      trigger: AutoHandoffTrigger
+      targetLabel: string
+      sameFamily: boolean
+    }
+  | {
+      status: "exhausted"
+      nextResetAt?: number | null
+      reason: string
+    }
+  | {
+      status: "skipped"
+      reason: string
+    }
+
+export async function getAutoHandoffSettings(): Promise<AutoHandoffSettings> {
+  return getTransport().call("get_auto_handoff_settings")
+}
+
+export async function setAutoHandoffSettings(
+  settings: AutoHandoffSettings
+): Promise<AutoHandoffSettings> {
+  return getTransport().call("set_auto_handoff_settings", { settings })
+}
+
+export async function acpAutoHandoff(
+  request: AutoHandoffRequest
+): Promise<AutoHandoffOutcome> {
+  return getTransport().call(
+    "acp_auto_handoff",
+    { request },
+    { timeoutMs: 180_000 }
+  )
+}
+
 /**
  * Stop one AIR async task (`_session/async_task/stop`).
  *

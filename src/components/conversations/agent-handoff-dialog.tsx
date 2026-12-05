@@ -26,7 +26,7 @@ import { toErrorMessage } from "@/lib/app-error"
 import type { AgentType } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationRuntimeActions } from "@/stores/conversation-runtime-store"
-import { useTabStore } from "@/stores/tab-store"
+import { applyHandoffResultInTab } from "@/lib/apply-handoff-result"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import { beginConversationHandoff } from "@/stores/conversation-handoff-store"
 
@@ -186,48 +186,13 @@ export function AgentHandoffDialog({
       if (getActiveRemoteConnectionId() !== backend) return
       // The existing tab keeps its id, draft, pin and split position. Do not
       // close/reopen it: that discards live composer state and queued input.
-      const tabs = useTabStore.getState()
-      let tab = tabs.rawTabs.find(
-        (item) => item.conversationId === conversationId
-      )
-      if (!tab) {
-        tabs.openTab(
-          result.folderId,
-          conversationId,
-          result.toAgentType,
-          false,
-          title ?? undefined
-        )
-        tab = useTabStore
-          .getState()
-          .rawTabs.find((item) => item.conversationId === conversationId)
-      }
-      const runtimeId = tab?.runtimeConversationId ?? conversationId
-      runtime.setExternalId(runtimeId, result.externalId)
-      if (tab) {
-        await acp.disconnect(tab.id)
-        acp.clearAcpLoadError(tab.id)
-        await acp.adoptOwnedConnection({
-          contextKey: tab.id,
-          connectionId: result.connectionId,
-          agentType: result.toAgentType,
-          agentAccountId: result.agentAccountId,
-          workingDir: result.workingDir,
-          sessionId: result.externalId,
-          conversationId,
-        })
-        tabs.bindConversationTab(
-          tab.id,
-          conversationId,
-          result.toAgentType,
-          title ?? tab.title,
-          tab.runtimeConversationId,
-          result.folderId,
-          result.workingDir
-        )
-      }
-      await useAppWorkspaceStore.getState().refreshConversations()
-      runtime.refetchDetail(runtimeId)
+      await applyHandoffResultInTab({
+        conversationId,
+        result,
+        title,
+        acp,
+        runtime,
+      })
       toast.success(t("success", { target: getAgentLabel(result.toAgentType) }))
       if ((result.path !== "native" || note.trim()) && !result.responseStarted)
         toast.info(t("continueAfterRetry"))

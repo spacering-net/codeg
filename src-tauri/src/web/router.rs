@@ -1518,6 +1518,18 @@ pub fn build_router_with_srn(
         )
         .route("/acp_handoff", post(handlers::handoff::acp_handoff))
         .route(
+            "/get_auto_handoff_settings",
+            post(handlers::handoff::get_auto_handoff_settings),
+        )
+        .route(
+            "/set_auto_handoff_settings",
+            post(handlers::handoff::set_auto_handoff_settings),
+        )
+        .route(
+            "/acp_auto_handoff",
+            post(handlers::handoff::acp_auto_handoff),
+        )
+        .route(
             "/acp_stop_async_task",
             post(handlers::acp::acp_stop_async_task),
         )

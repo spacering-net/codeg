@@ -2,6 +2,7 @@ pub mod acp;
 #[cfg(feature = "tauri-runtime")]
 pub mod app_update;
 pub mod assistants;
+pub mod auto_handoff;
 pub mod automation;
 pub mod background;
 pub mod backup;

@@ -723,6 +723,12 @@ export const BROWSER_TOOLS_SETTINGS_CHANGED_EVENT =
  *  Rust `DELEGATION_SETTINGS_CHANGED_EVENT`. */
 export const DELEGATION_SETTINGS_CHANGED_EVENT = "delegation-settings://changed"
 
+/** Announces an automatic hand-off settings write so open conversation tabs
+ *  and other windows stay in sync. Mirrors Rust
+ *  `AUTO_HANDOFF_SETTINGS_CHANGED_EVENT`. */
+export const AUTO_HANDOFF_SETTINGS_CHANGED_EVENT =
+  "auto-handoff-settings://changed"
+
 /** Payload for the global `tabs://changed` side-channel that keeps every
  *  client's open-tab set in sync across desktop + browsers. Mirrors the Rust
  *  `TabsChanged` struct. The full conversation-bound tab set is sent as a

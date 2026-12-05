@@ -830,6 +830,28 @@
     "modelHintDefault": "空欄の場合はシステム既定モデルを使用します。",
     "generalConfigDescriptionClaude": "API URL、API Key、Claude モデルを設定し、ネイティブ JSON 設定と同期します。",
     "generalConfigDescriptionDefault": "API URL、API Key、Model を設定し、ネイティブ JSON 設定を管理します。",
+    "autoHandoff": {
+      "title": "利用上限時の自動引き継ぎ",
+      "description": "アカウントが利用上限に達したかアクセスを失った際、現在のタブ内でそのまま会話を続行します。",
+      "enable": "自動引き継ぎを有効にする",
+      "enableHint": "同じエージェントの別アカウントを優先し（モデルと設定を維持）、次に下のフォールバックエージェントを試します。",
+      "minRemaining": "最小残量クォータ (%)",
+      "minRemainingHint": "範囲: {min}-{max}%。この閾値を下回るアカウントはスキップします。",
+      "maxConsecutive": "連続自動引き継ぎの上限",
+      "maxConsecutiveHint": "範囲: {min}-{max}。30分間の移動ウィンドウにおける1会話あたりの上限です。",
+      "fallbacksTitle": "フォールバックエージェント（優先順）",
+      "fallbacksHint": "現在のエージェントの別アカウントがすべて利用不可または制限中の場合のみ使用します。",
+      "fallbacksEmpty": "別エージェントのフォールバックは未設定です。同じエージェントの別アカウントのみを試します。",
+      "accountsBadge": "{count} アカウント",
+      "moveUp": "{agent} を上へ移動",
+      "moveDown": "{agent} を下へ移動",
+      "removeFallback": "{agent} を削除",
+      "save": "保存",
+      "saving": "保存中...",
+      "saved": "自動引き継ぎ設定を保存しました",
+      "saveFailed": "自動引き継ぎ設定の保存に失敗しました",
+      "loadFailed": "自動引き継ぎ設定の読み込みに失敗しました: {detail}"
+    },
     "multiAgent": {
       "title": "マルチエージェント連携",
       "description": "アクティブなエージェントがサブタスクを他のエージェントに委任できるようにします。",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "提案された計画",
         "planning": "計画中…"
+      },
+      "autoHandoff": {
+        "continued": "{target} へ自動で引き継ぎました",
+        "exhausted": "利用可能なアカウントとフォールバックエージェントはすべて制限中です。",
+        "exhaustedWithReset": "利用可能なアカウントはすべて制限中です。次のリセット: {reset}。"
       },
       "agentHandoff": {
         "menuLabel": "エージェントまたはアカウントを切り替え",

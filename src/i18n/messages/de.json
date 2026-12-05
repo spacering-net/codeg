@@ -830,6 +830,28 @@
     "modelHintDefault": "Leer lassen, um das System-Standardmodell zu verwenden.",
     "generalConfigDescriptionClaude": "API-URL, API-Key und Claude-Modelle festlegen; synchron mit der nativen JSON-Konfiguration.",
     "generalConfigDescriptionDefault": "API URL, API Key und Model festlegen und die native JSON-Konfiguration verwalten.",
+    "autoHandoff": {
+      "title": "Automatische Übergabe bei Nutzungslimit",
+      "description": "Setzt eine aktive Unterhaltung im selben Tab fort, wenn ein Konto sein Nutzungslimit erreicht oder den Zugriff verliert.",
+      "enable": "Automatische Übergabe aktivieren",
+      "enableHint": "Probiert zuerst andere Konten desselben Agenten (behält Modell- und Sitzungseinstellungen bei), danach die Fallback-Agenten unten.",
+      "minRemaining": "Mindest-Restkontingent (%)",
+      "minRemainingHint": "Bereich: {min}-{max}%. Überspringt Konten unterhalb dieses Schwellenwerts.",
+      "maxConsecutive": "Max. aufeinanderfolgende Übergaben",
+      "maxConsecutiveHint": "Bereich: {min}-{max}. Sicherheitsgrenze pro Unterhaltung in einem 30-Minuten-Fenster.",
+      "fallbacksTitle": "Fallback-Agenten (nach Priorität)",
+      "fallbacksHint": "Wird nur verwendet, wenn alle anderen Konten des aktuellen Agenten begrenzt oder nicht verfügbar sind.",
+      "fallbacksEmpty": "Keine Fallback-Agenten konfiguriert. Es werden nur andere Konten desselben Agenten versucht.",
+      "accountsBadge": "{count} Konten",
+      "moveUp": "{agent} nach oben",
+      "moveDown": "{agent} nach unten",
+      "removeFallback": "{agent} entfernen",
+      "save": "Speichern",
+      "saving": "Speichern...",
+      "saved": "Einstellungen für automatische Übergabe gespeichert",
+      "saveFailed": "Einstellungen konnten nicht gespeichert werden",
+      "loadFailed": "Einstellungen konnten nicht geladen werden: {detail}"
+    },
     "multiAgent": {
       "title": "Multi-Agent-Zusammenarbeit",
       "description": "Erlaubt aktiven Agenten, Teilaufgaben an andere Agenten zu delegieren.",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "Vorgeschlagener Plan",
         "planning": "Wird geplant…"
+      },
+      "autoHandoff": {
+        "continued": "Automatisch mit {target} fortgesetzt",
+        "exhausted": "Alle verfügbaren Konten und Fallback-Agenten sind derzeit begrenzt.",
+        "exhaustedWithReset": "Alle verfügbaren Konten sind begrenzt. Nächster Reset {reset}."
       },
       "agentHandoff": {
         "menuLabel": "Agent oder Konto wechseln",

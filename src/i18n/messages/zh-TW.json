@@ -830,6 +830,28 @@
     "modelHintDefault": "留空則使用系統預設模型。",
     "generalConfigDescriptionClaude": "快捷配置 API URL、API Key 與 Claude 模型，與原生 JSON 配置同步。",
     "generalConfigDescriptionDefault": "配置 API URL、API Key、Model，並管理原生 JSON 配置。",
+    "autoHandoff": {
+      "title": "額度耗盡自動接力",
+      "description": "當帳號達到使用限制或失去存取權限時，在目前分頁中原地切換並繼續對話。",
+      "enable": "啟用自動接力",
+      "enableHint": "優先切換至同一 Agent 的其他帳號（保留模型與工作階段設定），再依序嘗試下方備選 Agent。",
+      "minRemaining": "最低剩餘額度 (%)",
+      "minRemainingHint": "範圍：{min}-{max}%。略過剩餘額度低於此門檻的帳號。",
+      "maxConsecutive": "連續自動接力上限",
+      "maxConsecutiveHint": "範圍：{min}-{max}。單一對話在 30 分鐘滑動視窗內的安全上限。",
+      "fallbacksTitle": "備選 Agent（依優先順序）",
+      "fallbacksHint": "僅在目前 Agent 的其他帳號全部無法使用或受限時使用。",
+      "fallbacksEmpty": "未設定跨 Agent 備選，僅會嘗試同一 Agent 的其他帳號。",
+      "accountsBadge": "{count} 個帳號",
+      "moveUp": "上移 {agent}",
+      "moveDown": "下移 {agent}",
+      "removeFallback": "移除 {agent}",
+      "save": "儲存",
+      "saving": "正在儲存...",
+      "saved": "已儲存自動接力設定",
+      "saveFailed": "儲存自動接力設定失敗",
+      "loadFailed": "載入自動接力設定失敗：{detail}"
+    },
     "multiAgent": {
       "title": "多智慧體協同",
       "description": "允許活躍的智慧體將子任務委派給其他智慧體。",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "計劃提案",
         "planning": "規劃中…"
+      },
+      "autoHandoff": {
+        "continued": "已自動接力至 {target}",
+        "exhausted": "所有可用帳號與備選 Agent 目前均已受限。",
+        "exhaustedWithReset": "所有可用帳號均已受限，預計重置時間：{reset}。"
       },
       "agentHandoff": {
         "menuLabel": "切換智慧體或帳戶",

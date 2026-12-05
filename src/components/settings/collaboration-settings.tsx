@@ -25,6 +25,7 @@ import { useTranslations } from "next-intl"
 
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { DelegationSettingsSection } from "@/components/settings/delegation-settings"
+import { AutoHandoffSettingsSection } from "@/components/settings/auto-handoff-settings"
 import { AgentToolsSettingsSection } from "@/components/settings/agent-tools-settings"
 
 export function CollaborationSettings() {
@@ -41,6 +42,8 @@ export function CollaborationSettings() {
         </section>
 
         <DelegationSettingsSection />
+
+        <AutoHandoffSettingsSection />
 
         <AgentToolsSettingsSection />
       </div>

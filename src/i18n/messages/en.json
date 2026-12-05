@@ -830,6 +830,28 @@
     "modelHintDefault": "Leave empty to use system default model.",
     "generalConfigDescriptionClaude": "Set API URL, API Key and Claude models; synced with the native JSON config.",
     "generalConfigDescriptionDefault": "Set API URL, API Key and Model, and manage the native JSON config.",
+    "autoHandoff": {
+      "title": "Automatic Hand-Off on Usage Limit",
+      "description": "Continue an active conversation in place when an account hits its usage limit or loses access.",
+      "enable": "Enable automatic hand-off",
+      "enableHint": "Tries other accounts of the same agent first (keeping model and session settings), then the fallback agents below.",
+      "minRemaining": "Minimum remaining quota (%)",
+      "minRemainingHint": "Range: {min}-{max}%. Skip quota-reporting accounts below this threshold.",
+      "maxConsecutive": "Max consecutive auto-handoffs",
+      "maxConsecutiveHint": "Range: {min}-{max}. Safety cap per conversation over a 30-minute rolling window.",
+      "fallbacksTitle": "Fallback agents (in priority order)",
+      "fallbacksHint": "Used only after all alternate accounts of the current agent are unavailable or rate-limited.",
+      "fallbacksEmpty": "No cross-agent fallbacks configured. Only alternate accounts of the same agent will be tried.",
+      "accountsBadge": "{count} accounts",
+      "moveUp": "Move {agent} up",
+      "moveDown": "Move {agent} down",
+      "removeFallback": "Remove {agent}",
+      "save": "Save",
+      "saving": "Saving...",
+      "saved": "Automatic hand-off settings saved",
+      "saveFailed": "Failed to save automatic hand-off settings",
+      "loadFailed": "Failed to load automatic hand-off settings: {detail}"
+    },
     "multiAgent": {
       "title": "Multi-Agent Collaboration",
       "description": "Allow active agents to delegate sub-tasks to other agents.",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "Proposed plan",
         "planning": "Planning…"
+      },
+      "autoHandoff": {
+        "continued": "Auto-continued on {target}",
+        "exhausted": "All eligible accounts and fallback agents are currently limited.",
+        "exhaustedWithReset": "All eligible accounts are limited. Next reset {reset}."
       },
       "agentHandoff": {
         "menuLabel": "Switch agent or account",

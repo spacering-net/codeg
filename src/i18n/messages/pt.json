@@ -830,6 +830,28 @@
     "modelHintDefault": "Deixe em branco para usar o modelo padrão do sistema.",
     "generalConfigDescriptionClaude": "Configure API URL, API Key e modelos Claude; sincronizado com a configuração JSON nativa.",
     "generalConfigDescriptionDefault": "Configure API URL, API Key e Model e gerencie a configuração JSON nativa.",
+    "autoHandoff": {
+      "title": "Continuação automática no limite de uso",
+      "description": "Continua uma conversa ativa na mesma aba quando uma conta atinge o limite de uso ou perde acesso.",
+      "enable": "Ativar continuação automática",
+      "enableHint": "Tenta primeiro outras contas do mesmo agente (mantendo modelo e opções), depois os agentes alternativos abaixo.",
+      "minRemaining": "Cota restante mínima (%)",
+      "minRemainingHint": "Faixa: {min}-{max}%. Ignora contas abaixo deste limite.",
+      "maxConsecutive": "Máximo de trocas automáticas seguidas",
+      "maxConsecutiveHint": "Faixa: {min}-{max}. Limite de segurança por conversa em uma janela de 30 minutos.",
+      "fallbacksTitle": "Agentes alternativos (em ordem de prioridade)",
+      "fallbacksHint": "Usados apenas quando todas as contas do agente atual estiverem limitadas ou indisponíveis.",
+      "fallbacksEmpty": "Nenhum agente alternativo configurado. Apenas outras contas do mesmo agente serão tentadas.",
+      "accountsBadge": "{count} contas",
+      "moveUp": "Mover {agent} para cima",
+      "moveDown": "Mover {agent} para baixo",
+      "removeFallback": "Remover {agent}",
+      "save": "Salvar",
+      "saving": "Salvando...",
+      "saved": "Configurações de continuação automática salvas",
+      "saveFailed": "Falha ao salvar as configurações de continuação automática",
+      "loadFailed": "Falha ao carregar as configurações de continuação automática: {detail}"
+    },
     "multiAgent": {
       "title": "Colaboração multiagente",
       "description": "Permite que agentes ativos deleguem subtarefas a outros agentes.",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "Plano proposto",
         "planning": "A planear…"
+      },
+      "autoHandoff": {
+        "continued": "Continuado automaticamente em {target}",
+        "exhausted": "Todas as contas e agentes alternativos elegíveis estão limitados no momento.",
+        "exhaustedWithReset": "Todas as contas elegíveis estão limitadas. Próxima redefinição {reset}."
       },
       "agentHandoff": {
         "menuLabel": "Trocar agente ou conta",

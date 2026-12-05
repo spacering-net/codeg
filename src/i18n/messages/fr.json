@@ -830,6 +830,28 @@
     "modelHintDefault": "Laissez vide pour utiliser le modèle système par défaut.",
     "generalConfigDescriptionClaude": "Configurez l'API URL, l'API Key et les modèles Claude ; synchronisé avec la configuration JSON native.",
     "generalConfigDescriptionDefault": "Configurez l'API URL, l'API Key et le Model, et gérez la configuration JSON native.",
+    "autoHandoff": {
+      "title": "Relais automatique en cas de limite",
+      "description": "Poursuit une conversation active dans le même onglet lorsqu'un compte atteint sa limite d'utilisation ou perd l'accès.",
+      "enable": "Activer le relais automatique",
+      "enableHint": "Essaie d'abord les autres comptes du même agent (en conservant modèle et réglages), puis les agents de secours ci-dessous.",
+      "minRemaining": "Quota restant minimal (%)",
+      "minRemainingHint": "Plage : {min}-{max}%. Ignore les comptes sous ce seuil.",
+      "maxConsecutive": "Relais automatiques consécutifs max",
+      "maxConsecutiveHint": "Plage : {min}-{max}. Plafond de sécurité par conversation sur 30 minutes glissantes.",
+      "fallbacksTitle": "Agents de secours (par ordre de priorité)",
+      "fallbacksHint": "Utilisés uniquement lorsque tous les autres comptes de l'agent actuel sont limités ou indisponibles.",
+      "fallbacksEmpty": "Aucun agent de secours configuré. Seuls les autres comptes du même agent seront essayés.",
+      "accountsBadge": "{count} comptes",
+      "moveUp": "Monter {agent}",
+      "moveDown": "Descendre {agent}",
+      "removeFallback": "Retirer {agent}",
+      "save": "Enregistrer",
+      "saving": "Enregistrement...",
+      "saved": "Paramètres de relais automatique enregistrés",
+      "saveFailed": "Échec de l'enregistrement des paramètres de relais automatique",
+      "loadFailed": "Échec du chargement des paramètres de relais automatique : {detail}"
+    },
     "multiAgent": {
       "title": "Collaboration multi-agent",
       "description": "Permet aux agents actifs de déléguer des sous-tâches à d’autres agents.",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "Plan proposé",
         "planning": "Planification…"
+      },
+      "autoHandoff": {
+        "continued": "Poursuite automatique sur {target}",
+        "exhausted": "Tous les comptes et agents de secours éligibles sont actuellement limités.",
+        "exhaustedWithReset": "Tous les comptes éligibles sont limités. Prochaine réinitialisation {reset}."
       },
       "agentHandoff": {
         "menuLabel": "Changer d’agent ou de compte",

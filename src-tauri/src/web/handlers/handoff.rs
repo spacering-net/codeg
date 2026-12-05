@@ -4,8 +4,13 @@ use std::sync::Arc;
 use axum::{extract::Extension, Json};
 use serde::Deserialize;
 
+use crate::acp::auto_handoff::AutoHandoffSettings;
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
+use crate::commands::auto_handoff::{
+    auto_handoff_core, get_auto_handoff_settings_core, set_auto_handoff_settings_core,
+    AutoHandoffOutcome, AutoHandoffRequest,
+};
 use crate::commands::handoff::{
     handoff_core, handoff_plan_core, HandoffPlan, HandoffRequest, HandoffResult,
 };
@@ -74,6 +79,48 @@ pub async fn acp_handoff(
                 preferred_mode_id: params.preferred_mode_id,
                 preferred_config_values: params.preferred_config_values.unwrap_or_default(),
             },
+        )
+        .await?,
+    ))
+}
+
+pub async fn get_auto_handoff_settings(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<AutoHandoffSettings>, AppCommandError> {
+    Ok(Json(get_auto_handoff_settings_core(&state.db).await?))
+}
+
+#[derive(Deserialize)]
+pub struct SetAutoHandoffSettingsParams {
+    pub settings: AutoHandoffSettings,
+}
+
+pub async fn set_auto_handoff_settings(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetAutoHandoffSettingsParams>,
+) -> Result<Json<AutoHandoffSettings>, AppCommandError> {
+    Ok(Json(
+        set_auto_handoff_settings_core(&state.db, &state.emitter, params.settings).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct AcpAutoHandoffParams {
+    pub request: AutoHandoffRequest,
+}
+
+pub async fn acp_auto_handoff(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpAutoHandoffParams>,
+) -> Result<Json<AutoHandoffOutcome>, AppCommandError> {
+    Ok(Json(
+        auto_handoff_core(
+            &state.db,
+            &state.connection_manager,
+            &state.emitter,
+            &state.data_dir,
+            "web".to_string(),
+            params.request,
         )
         .await?,
     ))

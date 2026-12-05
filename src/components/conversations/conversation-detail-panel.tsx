@@ -71,6 +71,7 @@ import { PiProjectTrustBanner } from "@/components/chat/pi-project-trust-banner"
 import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentHandoffDialog } from "@/components/conversations/agent-handoff-dialog"
+import { useAutoHandoff } from "@/hooks/use-auto-handoff"
 import { isHandoffBriefingText } from "@/lib/agent-handoff"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
@@ -2753,6 +2754,32 @@ const ConversationTabView = memo(function ConversationTabView({
     },
     [acpActions, tabId]
   )
+
+  const autoHandoffRuntime = useMemo(
+    () => ({ setExternalId, refetchDetail }),
+    [setExternalId, refetchDetail]
+  )
+  useAutoHandoff({
+    conversationId: dbConversationId,
+    sourceAgentType: selectedAgent,
+    sourceAccountId: selectedAccountId,
+    sourceExternalId: conn.sessionId,
+    accountPreferenceKey,
+    title: ownTab?.title,
+    canRecoverSession,
+    isTopLevelConversation,
+    handoffBusy,
+    handoffDialogOpen: handoffOpen,
+    hasSentMessage,
+    connectionStatus: conn.status,
+    hasPendingUserMessage: conn.pendingUserMessage !== null,
+    sessionFailures: conn.sessionFailures,
+    connectionError: conn.error,
+    modes: conn.modes,
+    configOptions: conn.configOptions,
+    acp: acpActions,
+    runtime: autoHandoffRuntime,
+  })
 
   // The docked composer is the only place a quote can land, so the selection
   // bubble offers "quote" exactly when that composer is on screen (see

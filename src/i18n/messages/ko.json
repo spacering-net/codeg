@@ -830,6 +830,28 @@
     "modelHintDefault": "비워두면 시스템 기본 모델을 사용합니다.",
     "generalConfigDescriptionClaude": "API URL, API Key, Claude 모델을 설정하고 네이티브 JSON 구성과 동기화합니다.",
     "generalConfigDescriptionDefault": "API URL, API Key, Model을 설정하고 네이티브 JSON 구성을 관리합니다.",
+    "autoHandoff": {
+      "title": "사용량 한도 자동 이어받기",
+      "description": "계정이 사용량 한도에 도달하거나 액세스를 잃으면 현재 탭에서 그대로 대화를 이어갑니다.",
+      "enable": "자동 이어받기 활성화",
+      "enableHint": "같은 에이전트의 다른 계정을 먼저 시도하고(모델 및 세션 설정 유지), 이후 아래 대체 에이전트를 순서대로 시도합니다.",
+      "minRemaining": "최소 남은 할당량 (%)",
+      "minRemainingHint": "범위: {min}-{max}%. 이 기준 미만인 계정은 건너뜁니다.",
+      "maxConsecutive": "최대 연속 자동 이어받기",
+      "maxConsecutiveHint": "범위: {min}-{max}. 30분 이동 창 내 대화당 안전 상한입니다.",
+      "fallbacksTitle": "대체 에이전트 (우선순위 순)",
+      "fallbacksHint": "현재 에이전트의 다른 계정을 모두 사용할 수 없거나 제한된 경우에만 사용합니다.",
+      "fallbacksEmpty": "교차 에이전트 대체가 설정되지 않았습니다. 같은 에이전트의 다른 계정만 시도합니다.",
+      "accountsBadge": "계정 {count}개",
+      "moveUp": "{agent} 위로 이동",
+      "moveDown": "{agent} 아래로 이동",
+      "removeFallback": "{agent} 제거",
+      "save": "저장",
+      "saving": "저장 중...",
+      "saved": "자동 이어받기 설정이 저장되었습니다",
+      "saveFailed": "자동 이어받기 설정 저장에 실패했습니다",
+      "loadFailed": "자동 이어받기 설정을 불러오지 못했습니다: {detail}"
+    },
     "multiAgent": {
       "title": "다중 에이전트 협업",
       "description": "활성 에이전트가 하위 작업을 다른 에이전트에게 위임할 수 있도록 합니다.",
@@ -4553,6 +4575,11 @@
       "proposedPlan": {
         "title": "제안된 계획",
         "planning": "계획 중…"
+      },
+      "autoHandoff": {
+        "continued": "{target}(으)로 자동 이어받았습니다",
+        "exhausted": "사용 가능한 모든 계정과 대체 에이전트가 현재 제한되어 있습니다.",
+        "exhaustedWithReset": "사용 가능한 모든 계정이 제한되었습니다. 다음 초기화: {reset}."
       },
       "agentHandoff": {
         "menuLabel": "에이전트 또는 계정 전환",
