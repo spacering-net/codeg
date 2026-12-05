@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { mergeRows, movesUnseen } from "./personal-agent-context"
+import { changeBelongs, mergeRows, movesUnseen } from "./personal-agent-context"
 import type { TimelineRow } from "@/lib/types"
 
 function row(id: number, updated: string, body = `r${id}`): TimelineRow {
@@ -107,5 +107,19 @@ describe("movesUnseen", () => {
       movesUnseen(as({ kind: "reply", data: { state: "discarded" } }))
     ).toBe(false)
     expect(movesUnseen(as({ kind: "owner" }))).toBe(false)
+  })
+})
+
+describe("changeBelongs", () => {
+  it("never takes a deleted primary's late news (`-id`) for the primary's", () => {
+    // Its page still on it: not its own any more.
+    expect(changeBelongs({ bot_id: -7 }, null, 7)).toBe("no")
+    // Another set up since: not that one's either.
+    expect(changeBelongs({ bot_id: -7 }, null, 8)).toBe("no")
+    // None known: read again, never taken as it is.
+    expect(changeBelongs({ bot_id: -7 }, null, null)).toBe("unknown")
+    expect(changeBelongs({ bot_id: -7 }, 9, 7)).toBe("no")
+    // 0 is still the primary before it is set up.
+    expect(changeBelongs({ bot_id: 0 }, null, null)).toBe("yes")
   })
 })

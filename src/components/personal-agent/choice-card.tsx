@@ -32,6 +32,11 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
+import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useCardIgnored,
+} from "./ignored-actions"
 import { CardMessage, SheetNote, SheetPart, str, usePageScope } from "./shared"
 
 type NoticeItem = Extract<MessageItem, { kind: "notice" }>
@@ -116,6 +121,8 @@ export function ChoiceCard({ item }: { item: NoticeItem }) {
   const other = str(data, "other") ?? t("other")
   const otherKey = String.fromCharCode(65 + options.length)
   const answer = (data.answer ?? null) as Record<string, unknown> | null
+  // Ignored as it stands: its choices folded under the question.
+  const folded = useCardIgnored(row.id) && !answered
   const [unfolded, setUnfolded] = useState(false)
   const [choosingProject, setChoosingProject] = useState<string | null>(null)
   const [writing, setWriting] = useState(false)
@@ -164,117 +171,127 @@ export function ChoiceCard({ item }: { item: NoticeItem }) {
         })
     : null
 
+  const choices = (
+    <div
+      role="group"
+      aria-label={question}
+      className="flex flex-col gap-2"
+      data-pa-choices
+    >
+      {options.map((o) => {
+        const chosen = answer?.key === o.key
+        return (
+          <div key={o.key}>
+            <button
+              type="button"
+              disabled={answered || readOnly || busy != null}
+              data-pa-choice={o.key}
+              onClick={() => pick(o)}
+              aria-expanded={o.project ? choosingProject === o.key : undefined}
+              className={choiceRowClass(chosen)}
+            >
+              <ChoiceKey letter={o.key} chosen={chosen} />
+              <span className="min-w-0 flex-1 break-words">{o.label}</span>
+              {busy === o.key ? (
+                <SyncedSpinner small className="size-3.5" />
+              ) : o.project && !answered ? (
+                <ChevronDown
+                  aria-hidden
+                  className={cn(
+                    "size-4 shrink-0 text-muted-foreground transition-transform",
+                    choosingProject !== o.key && "-rotate-90 rtl:rotate-90"
+                  )}
+                />
+              ) : null}
+            </button>
+            {choosingProject === o.key ? (
+              // Under the choice's words.
+              <div
+                className="mt-2 ms-11.5 flex flex-wrap gap-1.5"
+                data-pa-choice-projects
+              >
+                {projects.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">
+                    {t("noProjects")}
+                  </span>
+                ) : (
+                  projects.map((f) => (
+                    <Button
+                      key={f.id}
+                      size="xs"
+                      variant="outline"
+                      disabled={busy != null}
+                      onClick={() => void send({ key: o.key, projectId: f.id })}
+                    >
+                      {f.name}
+                    </Button>
+                  ))
+                )}
+              </div>
+            ) : null}
+          </div>
+        )
+      })}
+      {answered ? null : writing ? (
+        <form
+          className={CHOICE_WRITE_CLASS}
+          onSubmit={(e) => {
+            e.preventDefault()
+            const v = text.trim()
+            if (v) void send({ key: otherKey, text: v })
+          }}
+        >
+          <ChoiceKey letter={otherKey} />
+          <Input
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={t("otherPlaceholder")}
+            aria-label={other}
+            className={CHOICE_INPUT_CLASS}
+            data-pa-choice-other-input
+          />
+          <Button
+            type="submit"
+            size="icon-sm"
+            disabled={!text.trim() || busy != null}
+            aria-label={t("send")}
+          >
+            <Send aria-hidden />
+          </Button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          disabled={readOnly || busy != null}
+          data-pa-choice={otherKey}
+          onClick={() => setWriting(true)}
+          className={CHOICE_OTHER_CLASS}
+        >
+          <ChoiceKey letter={otherKey} />
+          <span className="min-w-0 flex-1 break-words">{other}</span>
+          <PenLine aria-hidden className="size-3.5 shrink-0 opacity-60" />
+        </button>
+      )}
+    </div>
+  )
   const body = (
     <>
-      <p className="mb-3 text-sm leading-6 font-medium break-words">
-        {question}
-      </p>
-      <div
-        role="group"
-        aria-label={question}
-        className="flex flex-col gap-2"
-        data-pa-choices
-      >
-        {options.map((o) => {
-          const chosen = answer?.key === o.key
-          return (
-            <div key={o.key}>
-              <button
-                type="button"
-                disabled={answered || readOnly || busy != null}
-                data-pa-choice={o.key}
-                onClick={() => pick(o)}
-                aria-expanded={
-                  o.project ? choosingProject === o.key : undefined
-                }
-                className={choiceRowClass(chosen)}
-              >
-                <ChoiceKey letter={o.key} chosen={chosen} />
-                <span className="min-w-0 flex-1 break-words">{o.label}</span>
-                {busy === o.key ? (
-                  <SyncedSpinner small className="size-3.5" />
-                ) : o.project && !answered ? (
-                  <ChevronDown
-                    aria-hidden
-                    className={cn(
-                      "size-4 shrink-0 text-muted-foreground transition-transform",
-                      choosingProject !== o.key && "-rotate-90 rtl:rotate-90"
-                    )}
-                  />
-                ) : null}
-              </button>
-              {choosingProject === o.key ? (
-                // Under the choice's words.
-                <div
-                  className="mt-2 ms-11.5 flex flex-wrap gap-1.5"
-                  data-pa-choice-projects
-                >
-                  {projects.length === 0 ? (
-                    <span className="text-xs text-muted-foreground">
-                      {t("noProjects")}
-                    </span>
-                  ) : (
-                    projects.map((f) => (
-                      <Button
-                        key={f.id}
-                        size="xs"
-                        variant="outline"
-                        disabled={busy != null}
-                        onClick={() =>
-                          void send({ key: o.key, projectId: f.id })
-                        }
-                      >
-                        {f.name}
-                      </Button>
-                    ))
-                  )}
-                </div>
-              ) : null}
-            </div>
-          )
-        })}
-        {answered ? null : writing ? (
-          <form
-            className={CHOICE_WRITE_CLASS}
-            onSubmit={(e) => {
-              e.preventDefault()
-              const v = text.trim()
-              if (v) void send({ key: otherKey, text: v })
-            }}
-          >
-            <ChoiceKey letter={otherKey} />
-            <Input
-              autoFocus
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder={t("otherPlaceholder")}
-              aria-label={other}
-              className={CHOICE_INPUT_CLASS}
-              data-pa-choice-other-input
-            />
-            <Button
-              type="submit"
-              size="icon-sm"
-              disabled={!text.trim() || busy != null}
-              aria-label={t("send")}
-            >
-              <Send aria-hidden />
-            </Button>
-          </form>
-        ) : (
-          <button
-            type="button"
-            disabled={readOnly || busy != null}
-            data-pa-choice={otherKey}
-            onClick={() => setWriting(true)}
-            className={CHOICE_OTHER_CLASS}
-          >
-            <ChoiceKey letter={otherKey} />
-            <span className="min-w-0 flex-1 break-words">{other}</span>
-            <PenLine aria-hidden className="size-3.5 shrink-0 opacity-60" />
-          </button>
+      <div className="mb-3 flex items-start gap-2">
+        <p className="min-w-0 flex-1 text-sm leading-6 font-medium break-words">
+          {question}
+        </p>
+        {answered || folded ? null : (
+          <CardIgnoreButton rowId={row.id} className="-my-1" />
         )}
       </div>
+      {folded ? (
+        <IgnoredFold band={false} contentClassName="min-w-0">
+          {choices}
+        </IgnoredFold>
+      ) : (
+        choices
+      )}
     </>
   )
 
@@ -292,7 +309,15 @@ export function ChoiceCard({ item }: { item: NoticeItem }) {
         data-pa-choice-card
         tabIndex={answered ? undefined : 0}
         onKeyDown={(e) => {
-          if (answered || writing || e.metaKey || e.ctrlKey || e.altKey) return
+          if (
+            answered ||
+            folded ||
+            writing ||
+            e.metaKey ||
+            e.ctrlKey ||
+            e.altKey
+          )
+            return
           const k = e.key.toUpperCase()
           const o = options.find((x) => x.key === k)
           if (o) {

@@ -156,6 +156,13 @@ impl LiveHub {
         self.lock().slots.entry(bot).or_default().flash = Some((face, until));
     }
 
+    /// No face shown for `bot` any more.
+    fn clear_flash(&self, bot: i32) {
+        if let Some(slot) = self.lock().slots.get_mut(&bot) {
+            slot.flash = None;
+        }
+    }
+
     fn flash_of(&self, bot: i32) -> Option<(FaceState, DateTime<Utc>)> {
         self.lock().slots.get(&bot).and_then(|s| s.flash)
     }
@@ -194,6 +201,12 @@ impl LiveHub {
 /// What the database says of an assistant.
 pub(super) struct DbFacts {
     pub(super) needs: Vec<NeedsYou>,
+    /// The cards among them the owner ignored as they stand
+    /// ([`super::activity_dismiss::card_mark`]): waiting on nobody — not in
+    /// `needs`, nor in the face or the roster — but still what stands for
+    /// their thing on the activity (a pull request ready to merge, a task
+    /// in review), where they are hidden in its place.
+    pub(super) ignored_needs: Vec<NeedsYou>,
     unread: u32,
     has_open_items: bool,
     pub(super) hand: Vec<HandWork>,
@@ -236,16 +249,17 @@ fn payload_of(raw: &str) -> serde_json::Value {
 /// [`needs_of`] for a test: what waits on the owner from the cards alone.
 #[cfg(test)]
 pub(crate) async fn needs_for_test(db: &AppDatabase, bot: i32) -> Vec<NeedsYou> {
-    needs_of(db, bot, &[], &HashMap::new()).await
+    needs_of(db, bot, &[], &HashMap::new()).await.0
 }
 
-/// The cards and the work waiting on the owner, oldest first.
+/// The cards and the work waiting on the owner, oldest first; and apart,
+/// the cards among them the owner ignored as they stand.
 async fn needs_of(
     db: &AppDatabase,
     bot: i32,
     hand: &[HandWork],
     hand_since: &HashMap<i32, DateTime<Utc>>,
-) -> Vec<NeedsYou> {
+) -> (Vec<NeedsYou>, Vec<NeedsYou>) {
     let mut needs = Vec::new();
     for r in svc::pending_prompt_rows(&db.conn, bot)
         .await
@@ -266,16 +280,32 @@ async fn needs_of(
             mirror: data.get("mirror_of").is_some_and(|m| !m.is_null()),
             dispatch_id: None,
             forwarded: false,
+            notice_id: None,
+            watch_id: None,
+            phase: None,
+            has_message: false,
+            notice_updated_at: None,
         });
     }
     let open = svc::notices_in_state(&db.conn, bot, NoticeState::Open)
         .await
         .or_failed();
+    // A card the owner ignored as it stands waits on nobody
+    // ([`super::activity_dismiss::card_mark`]): kept apart.
+    let ignored = super::activity_dismiss::load(&db.conn).await;
+    let mut ignored_needs = Vec::new();
     let cards: Vec<_> = open
         .into_iter()
         .filter_map(|n| {
             let payload = payload_of(&n.payload);
-            let suggested = payload["why"].as_str() == Some("suggest");
+            // The assistant's own suggestion waits on nobody (5.2): one that
+            // says so (a forge action in its call), or its own proposal of a
+            // dispatch, a follow-up or a message, by its topic — "today"
+            // lists it with the suggestions.
+            let why = payload["why"].as_str().or(payload["call"]["why"].as_str());
+            let suggested = why == Some("suggest")
+                || (n.kind == NoticeKind::Proposal
+                    && n.subject_key.as_deref().is_some_and(|k| k.starts_with("suggest:")));
             let kind = match n.kind {
                 NoticeKind::Proposal if !suggested => "confirm",
                 NoticeKind::Changed if !suggested => "changed",
@@ -285,8 +315,12 @@ async fn needs_of(
                 // The owner's call on an acceptance, or a check to run again
                 // (7.5).
                 NoticeKind::Acceptance => "acceptance",
-                // A forge action to approve, or one in doubt (7.4).
-                NoticeKind::Forge if suggested => return None,
+                // A forge action to approve, or one in doubt (7.4) — a
+                // suggested one only once it is in doubt: approved, it is the
+                // owner's to settle.
+                NoticeKind::Forge if suggested && payload["phase"].as_str() != Some("unknown") => {
+                    return None
+                }
                 NoticeKind::Forge => match payload["phase"].as_str() {
                     Some("approve") => "confirm",
                     Some("unknown") => "uncertain",
@@ -338,7 +372,27 @@ async fn needs_of(
             .and_then(|id| rows.get(&id))
             .map(|b| first_line(b, LAST_LINE_CHARS))
             .unwrap_or_default();
-        needs.push(NeedsYou {
+        let payload = payload_of(&n.payload);
+        // A watched pull request's card, or the approval of a merge of one
+        // (`watch-merge:{watch}:{head}`).
+        let watch_id = match n.kind {
+            NoticeKind::Pr => payload["watch_id"].as_i64().and_then(|w| i32::try_from(w).ok()),
+            NoticeKind::Forge => n
+                .subject_key
+                .as_deref()
+                .and_then(|k| k.strip_prefix("watch-merge:"))
+                .and_then(|k| k.split(':').next())
+                .and_then(|w| w.parse().ok()),
+            _ => None,
+        };
+        let phase = payload["phase"]
+            .as_str()
+            .or(payload["state"].as_str())
+            .map(str::to_string);
+        let has_message = payload["message"]
+            .as_str()
+            .is_some_and(|m| !m.trim().is_empty());
+        let need = NeedsYou {
             kind: kind.into(),
             text,
             since: n.created_at,
@@ -347,7 +401,17 @@ async fn needs_of(
             mirror: false,
             dispatch_id: None,
             forwarded: false,
-        });
+            notice_id: Some(n.id),
+            watch_id,
+            phase,
+            has_message,
+            notice_updated_at: Some(n.updated_at),
+        };
+        if ignored.contains(&super::activity_dismiss::card_mark(n.id, n.updated_at)) {
+            ignored_needs.push(need);
+        } else {
+            needs.push(need);
+        }
     }
     // An executor's question or plan approval is the owner's once it is
     // forwarded to them; one the assistant is answering is not (7.3.1).
@@ -371,7 +435,19 @@ async fn needs_of(
         } else {
             "plan"
         };
-        needs.push(NeedsYou {
+        // Its card, as an [Ignore] on its row answers it — the card as it
+        // stands, so wherever it shows (its copy where the work came from
+        // too) it reads ignored, and waits on nobody. A copy answers to its
+        // card, not one of its own.
+        let card = match data["ask_id"].as_i64().and_then(|v| i32::try_from(v).ok()) {
+            Some(id) => svc::get_notice(&db.conn, id)
+                .await
+                .or_failed()
+                .filter(|n| n.state == NoticeState::Open),
+            None => None,
+        };
+        let own = card.as_ref().filter(|_| !mirror);
+        let need = NeedsYou {
             kind: kind.into(),
             text: first_line(&r.body, LAST_LINE_CHARS),
             since: r.created_at,
@@ -380,7 +456,23 @@ async fn needs_of(
             mirror,
             dispatch_id: if mirror { None } else { dispatch_id },
             forwarded: true,
-        });
+            notice_id: own.map(|n| n.id),
+            watch_id: None,
+            phase: own.and_then(|n| {
+                let payload = payload_of(&n.payload);
+                payload["phase"]
+                    .as_str()
+                    .or(payload["state"].as_str())
+                    .map(str::to_string)
+            }),
+            has_message: false,
+            notice_updated_at: own.map(|n| n.updated_at),
+        };
+        if card.is_some_and(|n| ignored.contains(&super::activity_dismiss::card_mark(n.id, n.updated_at))) {
+            ignored_needs.push(need);
+        } else {
+            needs.push(need);
+        }
     }
     for w in hand
         .iter()
@@ -388,7 +480,11 @@ async fn needs_of(
     {
         needs.push(NeedsYou {
             kind: "input".into(),
-            text: format!("#{} {}", w.dispatch_id, w.title),
+            // As the owner knows it: its board task, else its title.
+            text: match w.work_task_id {
+                Some(t) => format!("#{t} {}", w.title),
+                None => w.title.clone(),
+            },
             since: hand_since
                 .get(&w.dispatch_id)
                 .copied()
@@ -398,10 +494,16 @@ async fn needs_of(
             mirror: false,
             dispatch_id: Some(w.dispatch_id),
             forwarded: false,
+            notice_id: None,
+            watch_id: None,
+            phase: None,
+            has_message: false,
+            notice_updated_at: None,
         });
     }
     needs.sort_by_key(|n| n.since);
-    needs
+    ignored_needs.sort_by_key(|n| n.since);
+    (needs, ignored_needs)
 }
 
 /// What the database says of assistant `row`.
@@ -438,9 +540,21 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
             dispatches.iter().collect();
         super::acceptance::views_of(db, &refs, &tasks).await
     };
+    // Work the owner ignored as it stands: its board task as it was then,
+    // or — no board task's — the work itself.
+    let dismissed = if dispatches.is_empty() {
+        Default::default()
+    } else {
+        super::activity_dismiss::load(&db.conn).await
+    };
     let mut hand: Vec<HandWork> = dispatches
         .into_iter()
         .map(|d| {
+            let at = d
+                .work_task_id
+                .and_then(|id| tasks.get(&id))
+                .map_or(d.updated_at, |t| t.updated_at);
+            let ignored = dismissed.contains(&super::activity_dismiss::hand_mark(d.id, at));
             let pr = d.work_task_id.and_then(|id| prs.get(&id)).cloned();
             let ladder = super::acceptance::ladder_with(
                 super::watch::with_pr(
@@ -461,21 +575,18 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
                 work_task_id: d.work_task_id,
                 conversation_id: d.conversation_id,
                 ladder,
+                is_check: d.is_check,
+                ignored,
             }
         })
         .collect();
     hand.reverse();
-    let needs = needs_of(db, bot, &hand, &hand_since).await;
+    let (needs, ignored_needs) = needs_of(db, bot, &hand, &hand_since).await;
     let unread = svc::count_unseen(&db.conn, bot).await.or_failed() as u32;
     let has_open_items = svc::has_open_matters(&db.conn, bot).await.or_failed();
     let mut awaiting = Vec::new();
     let mut names: HashMap<i32, String> = HashMap::new();
-    for m in msvc::live_messages_from(&db.conn, bot)
-        .await
-        .or_failed()
-        .into_iter()
-        .filter(|m| m.wants_reply)
-    {
+    for m in msvc::awaited_messages_from(&db.conn, bot).await.or_failed() {
         if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(m.to_bot_id) {
             let name = svc::get_bot_any(&db.conn, m.to_bot_id)
                 .await
@@ -511,6 +622,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
         .is_empty();
     DbFacts {
         needs,
+        ignored_needs,
         unread,
         has_open_items,
         hand,
@@ -578,8 +690,11 @@ pub(super) fn finish(
         None => engine.as_ref().and_then(|e| e.work_activity.clone()),
         Some((_, None)) => None,
     };
+    // A turn running now is newer than any face shown for one just ended:
+    // a message sent again within the few seconds of the last turn's face
+    // moves it as the new turn goes, not held smiling over it.
     let flash_now = flash
-        .filter(|(_, until)| *until > now)
+        .filter(|(_, until)| *until > now && turn.is_none())
         .map(|(face, until)| FaceFlash { face, until });
     let face = if needs.is_some() {
         FaceState::Waiting
@@ -682,6 +797,8 @@ async fn session_step(
         exit_code: None,
         hits: None,
         dispatch_id: None,
+        work_task_id: None,
+        work_title: None,
     };
     match block {
         LiveContentBlock::ToolCallRef { tool_call_id } => {
@@ -742,6 +859,8 @@ impl PersonalAgentEngine {
                     exit_code: None,
                     hits: None,
                     dispatch_id: None,
+                    work_task_id: None,
+                    work_title: None,
                 }),
             )),
             Some(t) => {
@@ -753,6 +872,13 @@ impl PersonalAgentEngine {
                         .current_step(token)
                         .map(|raw| line_of(&raw, names)),
                     _ => None,
+                };
+                let step = match step {
+                    Some(mut line) => {
+                        with_work(&self.db, std::slice::from_mut(&mut line)).await;
+                        Some(line)
+                    }
+                    None => None,
                 };
                 Some((t.batch_id, step))
             }
@@ -797,7 +923,9 @@ impl PersonalAgentEngine {
                             step,
                             work: Some(ActivityWork {
                                 dispatch_id: w.dispatch_id,
+                                work_task_id: w.work_task_id,
                                 title: w.title.clone(),
+                                is_check: w.is_check,
                             }),
                             turn: None,
                         },
@@ -820,6 +948,15 @@ impl PersonalAgentEngine {
             let bot = self.bot().await;
             host.live.flash(bot, face);
             host.touch(bot);
+        }
+    }
+
+    /// A turn of this assistant begins: the face shown for the last one is
+    /// over (so it does not come back should this one end with none — a
+    /// stop the owner asked for).
+    pub(super) async fn end_face_flash(&self) {
+        if let Some(host) = self.host_ref() {
+            host.live.clear_flash(self.bot().await);
         }
     }
 
@@ -1087,10 +1224,40 @@ impl PersonalAgentEngine {
         item_id: i32,
         act: &str,
         until: Option<&str>,
-    ) -> Result<crate::db::entities::personal_agent_item::Model, String> {
+    ) -> Result<crate::db::entities::personal_agent_item::Model, super::refusal::Refusal> {
+        self.settle_item_from(item_id, act, until, super::reminders::OpSource::Panel)
+            .await
+            .map(|a| a.item)
+    }
+
+    /// [`Self::settle_item`], from where the owner did it (`source`), with
+    /// what takes it back.
+    pub async fn settle_item_from(
+        &self,
+        item_id: i32,
+        act: &str,
+        until: Option<&str>,
+        source: super::reminders::OpSource,
+    ) -> Result<super::reminders::ItemActed, super::refusal::Refusal> {
+        self.settle_item_seen(item_id, act, until, source, None).await
+    }
+
+    /// [`Self::settle_item_from`], from a button that read the matter at
+    /// `seen` (its `updated_at`): refused when it was written since.
+    pub async fn settle_item_seen(
+        &self,
+        item_id: i32,
+        act: &str,
+        until: Option<&str>,
+        source: super::reminders::OpSource,
+        seen: Option<DateTime<Utc>>,
+    ) -> Result<super::reminders::ItemActed, super::refusal::Refusal> {
         let (tz, mornings) = self.owner_day().await;
-        let op = super::reminders::ItemOp::parse(act, until, tz, super::clock::now(), mornings)?;
-        self.item_op(item_id, op).await
+        let op = super::reminders::ItemOp::parse(act, until, tz, super::clock::now(), mornings)
+            .map_err(|e| {
+                super::refusal::Refusal::new(super::refusal::keys::BAD_TIME, e)
+            })?;
+        self.item_op_seen(item_id, op, source, seen).await
     }
 }
 
@@ -1122,5 +1289,31 @@ pub async fn turn_steps(db: &AppDatabase, bot: Option<i32>) -> Vec<StepLine> {
     };
     let raws = state.read().await.reply_turns.steps(&token);
     let names = names(db).await;
-    raws.iter().map(|r| line_of(r, &names)).collect()
+    let mut lines: Vec<StepLine> = raws.iter().map(|r| line_of(r, &names)).collect();
+    with_work(db, &mut lines).await;
+    lines
+}
+
+/// The work steps name by its dispatch, as the owner knows it: its board
+/// task, else its title.
+async fn with_work(db: &AppDatabase, lines: &mut [StepLine]) {
+    let mut found: HashMap<i32, Option<(Option<i32>, String)>> = HashMap::new();
+    for line in lines.iter_mut() {
+        let Some(id) = line.dispatch_id else {
+            continue;
+        };
+        let work = match found.get(&id) {
+            Some(w) => w.clone(),
+            None => {
+                let d = svc::get_dispatch(&db.conn, id).await.ok().flatten();
+                let w = d.map(|d| (d.work_task_id, d.title));
+                found.insert(id, w.clone());
+                w
+            }
+        };
+        if let Some((task, title)) = work {
+            line.work_task_id = task;
+            line.work_title = Some(title);
+        }
+    }
 }

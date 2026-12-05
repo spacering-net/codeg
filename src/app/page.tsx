@@ -9,6 +9,17 @@ import {
   unauthorizedSource,
 } from "@/lib/transport/web-auth"
 
+// A full page load, not `router.replace`. By the time this page knows the
+// token is missing or rejected, the root layout's components (the presence
+// heartbeat, for one) have already called the server from here, been refused,
+// and marked the shared web transport unauthorized. A client-side move keeps
+// that state, so the session-expired dialog would come up over the login form,
+// and its "Go to login" does nothing on /login. `redirectToCodegLogin` loads
+// the page in full for the same reason.
+function goToLogin() {
+  window.location.replace("/login")
+}
+
 export default function Page() {
   const router = useRouter()
   useEffect(() => {
@@ -23,7 +34,8 @@ export default function Page() {
       // (CODEG_AUTH=proxy-jwt); an unreachable server leaves that to the
       // in-app connection dialog, as with a token.
       void probeProxyAuthentication().then((result) => {
-        router.replace(result === "unauthorized" ? "/login" : "/workspace")
+        if (result === "unauthorized") goToLogin()
+        else router.replace("/workspace")
       })
       return
     }
@@ -47,7 +59,7 @@ export default function Page() {
         ) {
           // Token genuinely rejected → clear it and re-authenticate.
           localStorage.removeItem("codeg_token")
-          router.replace("/login")
+          goToLogin()
           return
         }
         // Server reachable but unhealthy (5xx / proxy error), or a proxy in

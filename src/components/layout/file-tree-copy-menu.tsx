@@ -22,6 +22,9 @@ import { copyTextFromMenu } from "@/lib/utils"
  * `remote` covers both the browser and a remote-desktop window: there the
  * workspace lives on another host, so the copy would land on the *server's*
  * clipboard rather than the user's.
+ *
+ * `relativePath` is null for an entry outside any root it could be relative
+ * to (a file a message names, elsewhere on the disk): that row is disabled.
  */
 export function FileTreeCopySubContent({
   name,
@@ -32,7 +35,7 @@ export function FileTreeCopySubContent({
 }: {
   /** Display name of the entry, for the copy-the-file-itself toasts. */
   name: string
-  relativePath: string
+  relativePath: string | null
   absolutePath: string
   kind: "file" | "dir"
   remote: boolean
@@ -63,7 +66,12 @@ export function FileTreeCopySubContent({
 
   return (
     <ContextMenuSubContent>
-      <ContextMenuItem onSelect={() => void copyPath(relativePath)}>
+      <ContextMenuItem
+        disabled={relativePath == null}
+        onSelect={() => {
+          if (relativePath != null) void copyPath(relativePath)
+        }}
+      >
         {t("copyRelativePath")}
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => void copyPath(absolutePath)}>

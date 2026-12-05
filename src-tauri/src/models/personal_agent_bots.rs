@@ -128,18 +128,21 @@ impl BotAvatar {
     }
 
     /// The collaboration settings' avatar that stands for this one: itself
-    /// when it is one, else a monogram in the nearest of their colours.
+    /// when it is one, else a monogram in the nearest of their colours. A
+    /// monogram or an emoji takes a face's colour as well as one of theirs
+    /// (the face editor offers the faces' colours for both): the nearest of
+    /// theirs, then.
     pub fn as_assistant(&self) -> AssistantAvatar {
         match self {
             BotAvatar::Face { color, .. } => AssistantAvatar::Monogram {
                 color: assistant_color(color).to_string(),
             },
             BotAvatar::Monogram { color } => AssistantAvatar::Monogram {
-                color: color.clone(),
+                color: text_color(color),
             },
             BotAvatar::Emoji { emoji, color } => AssistantAvatar::Emoji {
                 emoji: emoji.clone(),
-                color: color.clone(),
+                color: text_color(color),
             },
             BotAvatar::Image { data_url } => AssistantAvatar::Image {
                 data_url: data_url.clone(),
@@ -155,6 +158,17 @@ impl From<AssistantAvatar> for BotAvatar {
             AssistantAvatar::Emoji { emoji, color } => BotAvatar::Emoji { emoji, color },
             AssistantAvatar::Image { data_url } => BotAvatar::Image { data_url },
         }
+    }
+}
+
+/// A text avatar's colour as the collaboration settings' avatars name
+/// theirs: a face's, the nearest of theirs; one of theirs (or anything
+/// else, which their check refuses) as it is.
+fn text_color(color: &str) -> String {
+    if BOT_COLORS.contains(&color) {
+        assistant_color(color).to_string()
+    } else {
+        color.to_string()
     }
 }
 
@@ -206,11 +220,17 @@ pub struct PickedOption {
     pub from: PickedFrom,
 }
 
-/// What deleting a work assistant touches, for the confirmation (4.14).
+/// What deleting an assistant touches, for the confirmation (4.14).
 #[derive(Debug, Clone, Serialize)]
 pub struct BotImpact {
     pub bot_id: i32,
     pub name: String,
+    /// It is the primary: its running work is stopped (there is nobody to
+    /// hand it to), and it can be deleted only once `workers` is empty.
+    pub primary: bool,
+    /// The primary's only: the work assistants still there, which have to
+    /// be deleted first.
+    pub workers: Vec<ImpactBot>,
     /// Work it handed out that is still going.
     pub running: Vec<ImpactWork>,
     /// Messages to it not answered yet: they go back to their senders.
@@ -223,6 +243,12 @@ pub struct BotImpact {
     pub workdir: String,
     /// The owner picked the directory: deleting it is not offered.
     pub workdir_custom: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImpactBot {
+    pub bot_id: i32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,6 +270,8 @@ pub struct ImpactPlanStep {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImpactWork {
     pub dispatch_id: i32,
+    /// Its board task: what the owner knows it by.
+    pub work_task_id: Option<i32>,
     pub title: String,
     pub mode: DispatchMode,
     pub state: DispatchState,
@@ -307,6 +335,48 @@ mod tests {
             }
         }
         assert!(seen >= 4, "no tool offers a shape and a colour");
+    }
+
+    /// A monogram or an emoji takes any face colour (the face editor offers
+    /// them for both), and still the collaboration settings' colours the
+    /// ones made before carry; nothing else.
+    #[test]
+    fn a_text_avatar_takes_the_faces_colours_and_the_old_ones() {
+        for color in BOT_COLORS.iter().chain(super::super::assistant::ASSISTANT_AVATAR_COLORS) {
+            let mono = BotAvatar::Monogram {
+                color: (*color).into(),
+            };
+            assert!(mono.validate().is_ok(), "monogram in {color}");
+            let emoji = BotAvatar::Emoji {
+                emoji: "🦉".into(),
+                color: (*color).into(),
+            };
+            assert!(emoji.validate().is_ok(), "emoji in {color}");
+        }
+        for color in ["#ff0000", "crimson", ""] {
+            assert!(BotAvatar::Monogram { color: color.into() }.validate().is_err());
+            assert!(BotAvatar::Emoji {
+                emoji: "🦉".into(),
+                color: color.into()
+            }
+            .validate()
+            .is_err());
+        }
+        assert_eq!(
+            BotAvatar::Emoji {
+                emoji: "🦉".into(),
+                color: "magenta".into()
+            }
+            .as_assistant(),
+            AssistantAvatar::Emoji {
+                emoji: "🦉".into(),
+                color: "pink".into()
+            }
+        );
+        assert_eq!(
+            BotAvatar::Monogram { color: "sky".into() }.as_assistant(),
+            AssistantAvatar::Monogram { color: "sky".into() }
+        );
     }
 
     #[test]

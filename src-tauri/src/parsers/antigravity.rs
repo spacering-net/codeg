@@ -1,5 +1,6 @@
-//! Transcript reader for Google Antigravity's first-party ACP server
-//! (`agy_acp_server`).
+//! Transcript reader for Google Antigravity — both the CLI's own `agy acp`
+//! sessions (the current backend) and the standalone `agy_acp_server` archives
+//! codeg used before.
 //!
 //! LAYOUT. Everything hangs off the *Gemini home* — `$GEMINI_HOME` when set and
 //! non-empty, else `~/.gemini`. Unlike Gemini CLI's `GEMINI_CLI_HOME` (which
@@ -7,25 +8,33 @@
 //! `.gemini` directory itself, so setting it relocates the whole tree:
 //!
 //! ```text
-//! <home>/antigravity-acp/                 this server's private subtree
-//! ├── settings.json                       auth.type + gcp.{project,location}
-//! ├── acp_token.json, acp_business_token.json   OAuth tokens (never archived)
-//! ├── trusted_workspaces.json
+//! <home>/antigravity-cli/                 the CLI's subtree (agy acp writes here)
+//! ├── conversation_summaries.db           title / workspace_uris / step_count
+//! ├── settings.json                       the CLI's own settings
 //! └── conversations/
-//!     ├── <session id>.db                 SQLite trajectory
+//!     └── <session id>.db                 SQLite trajectory (no .meta sidecar)
+//!
+//! <home>/antigravity-acp/                 LEGACY standalone server (read-only)
+//! ├── settings.json, acp_token.json, …
+//! └── conversations/
+//!     ├── <session id>.db
 //!     └── <session id>.meta               sidecar JSON (cwd, mode_id, …)
 //! ```
 //!
 //! FORMAT. The `.db` is a plain SQLite file with a single `steps(idx,
 //! step_payload)` table; each payload is a serialized `gemini_coder.Step`
-//! protobuf. A brand-new session's DB is pre-created EMPTY (0 bytes) before the
-//! Go harness writes the schema, so "no such table: steps" is a normal state,
-//! not a corruption — it reads as an empty conversation.
+//! protobuf. The CLI and the old server use the same schema. A brand-new
+//! session's DB is pre-created EMPTY (0 bytes) before the harness writes the
+//! schema, so "no such table: steps" is a normal state, not a corruption — it
+//! reads as an empty conversation.
 //!
-//! The `.meta` sidecar carries `cwd` (and `mode_id` / `allowed_tool_calls`) but
-//! NO title: the server synthesizes `Session <first 8 chars>` for its own
-//! `session/list`, which is not worth mirroring, so the title comes from the
-//! first user prompt like every other parser.
+//! The CLI keeps no per-session `.meta`; its workspace comes from
+//! `conversation_summaries.workspace_uris` (the same column its own
+//! `session/list` reads). The legacy `.meta` sidecar still supplies `cwd` (and
+//! `mode_id` / `allowed_tool_calls`) for old sessions. The title is the one the
+//! CLI generates and keeps in `conversation_summaries.title` — the same string
+//! it publishes live as `session_info_update.title` — and the first user
+//! prompt only until it has one (`read_summary_title`).
 //!
 //! WHY A HAND-WRITTEN PROTO SUBSET. The real `Step` has ~130 fields, almost all
 //! of them one arm of a `oneof step` over Google-internal `exa.cortex_pb`
@@ -44,6 +53,7 @@
 pub(crate) mod background;
 mod failure;
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -51,8 +61,8 @@ use prost::Message as _;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::models::{
-    AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
-    TurnUsage,
+    AgentExecutionStats, AgentTimelineEntry, AgentToolCall, AgentType, ContentBlock,
+    ConversationDetail, ConversationSummary, MessageTurn, TurnRole, TurnUsage,
 };
 use crate::parsers::expand_home_prefix;
 use crate::parsers::{
@@ -70,7 +80,10 @@ const TOOL_INPUT_CAP: usize = 8_000;
 const TEXT_CAP: usize = 200_000;
 
 const SESSIONS_DIR_NAME: &str = "conversations";
+const BRAIN_DIR_NAME: &str = "brain";
 const ACP_SUBDIR: &str = "antigravity-acp";
+const CLI_SUBDIR: &str = "antigravity-cli";
+const SUMMARY_DB_NAME: &str = "conversation_summaries.db";
 const METADATA_FILE_SUFFIX: &str = "meta";
 
 // ---------------------------------------------------------------------------
@@ -96,12 +109,11 @@ pub(crate) fn resolve_gemini_home_for_env(env: &AgentEnv) -> PathBuf {
 /// The same resolution for an EXPLICIT `GEMINI_HOME`, so a caller holding a
 /// launch environment does not have to rebuild the rules by hand.
 ///
-/// It exists because rebuilding them by hand is exactly what went wrong:
-/// `acp::connection`'s settings-file writer used a bare `PathBuf::from`, which
-/// dropped the `~` expansion above and sent every `GEMINI_HOME=~/...` user's
-/// `auth.type` into a literal `~` directory beside codeg's working directory
-/// while the server read `$HOME/...` and kept failing `Authentication
-/// required`.
+/// It exists because rebuilding them by hand once went wrong: a bare
+/// `PathBuf::from` drops the `~` expansion above and points a
+/// `GEMINI_HOME=~/...` launch at a literal `~` directory beside codeg's
+/// working directory. `--gemini-dir` and the migration target both go through
+/// here (`acp::connection::antigravity_gemini_dir_arg`).
 /// `home_dir` is the home the value's `~` is expanded against, and that the
 /// `~/.gemini` default hangs off. A caller holding a launch environment must
 /// pass the CHILD's home (`acp::file_system_runtime::child_home_dir`), not
@@ -128,20 +140,28 @@ fn resolve_gemini_home_from(
     }
 }
 
-/// `<home>/antigravity-acp` — the ACP server's private directory. Also holds
-/// `settings.json` (see `acp::connection::sync_antigravity_settings_file`) and
-/// the OAuth token files.
-pub(crate) fn resolve_antigravity_acp_dir() -> PathBuf {
-    resolve_gemini_home().join(ACP_SUBDIR)
-}
-
-/// `<home>/antigravity-acp/conversations` — the session trajectories.
+/// `<home>/antigravity-cli/conversations` — the Antigravity CLI's session
+/// trajectories, which `agy acp` writes too.
 pub(crate) fn resolve_antigravity_sessions_dir() -> PathBuf {
     resolve_antigravity_sessions_dir_for_env(&AgentEnv::inherited())
 }
 
-/// [`resolve_antigravity_sessions_dir`] for the server launched with `env`.
+/// [`resolve_antigravity_sessions_dir`] for the CLI launched with `env`.
 pub(crate) fn resolve_antigravity_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
+    resolve_gemini_home_for_env(env)
+        .join(CLI_SUBDIR)
+        .join(SESSIONS_DIR_NAME)
+}
+
+/// `<home>/antigravity-acp/conversations` — the sessions the standalone
+/// `agy_acp_server` wrote, read (and backed up) until each is migrated into the
+/// CLI's tree on open.
+pub(crate) fn resolve_antigravity_legacy_sessions_dir() -> PathBuf {
+    resolve_antigravity_legacy_sessions_dir_for_env(&AgentEnv::inherited())
+}
+
+/// [`resolve_antigravity_legacy_sessions_dir`] for the CLI launched with `env`.
+pub(crate) fn resolve_antigravity_legacy_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_gemini_home_for_env(env)
         .join(ACP_SUBDIR)
         .join(SESSIONS_DIR_NAME)
@@ -158,6 +178,223 @@ pub(crate) fn resolve_antigravity_shared_config_dir() -> PathBuf {
 /// installed twice.
 pub(crate) fn resolve_antigravity_cli_dir() -> PathBuf {
     resolve_gemini_home().join("antigravity-cli")
+}
+
+/// 按需将旧版独立 `agy_acp_server` 下的会话迁移到原生 `agy acp` 目录。
+///
+/// 旧版服务端将会话保存在 `<gemini_home>/antigravity-acp/conversations/<id>.db`
+/// （以及可选的 `antigravity-acp/brain/<id>/`），而原生 `agy acp` 仅读写
+/// `<gemini_home>/antigravity-cli/`。两者轨迹库表结构完全一致，因此在打开
+/// 旧会话前将其按页备份（完整合并 WAL）到新目录即可恢复续聊，同时保留旧目录
+/// 原始文件与 `.meta` 侧车文件（供历史解析器回退读取原始工作区路径）。
+///
+/// 返回值：
+/// - `Ok(true)`：本次成功执行了迁移；
+/// - `Ok(false)`：无需迁移（目标已存在非空 DB、旧会话不存在/为空、或 id 非法）；
+/// - `Err(_)`：迁移过程中发生 SQLite 或文件系统错误。
+pub(crate) fn migrate_legacy_session_to_cli(
+    gemini_home: &Path,
+    session_id: &str,
+) -> Result<bool, String> {
+    if !is_safe_session_id(session_id) {
+        return Ok(false);
+    }
+
+    let legacy_dir = gemini_home.join(ACP_SUBDIR);
+    let cli_dir = gemini_home.join(CLI_SUBDIR);
+    let legacy_db = legacy_dir
+        .join(SESSIONS_DIR_NAME)
+        .join(format!("{session_id}.db"));
+    let cli_conversations = cli_dir.join(SESSIONS_DIR_NAME);
+    let cli_db = cli_conversations.join(format!("{session_id}.db"));
+
+    // 目标已存在非空轨迹库时不覆盖，避免抹掉新会话中的续聊记录。
+    if is_non_empty_file(&cli_db) {
+        return Ok(false);
+    }
+    // 旧目录不存在有效轨迹库则无需迁移。
+    if !is_non_empty_file(&legacy_db) {
+        return Ok(false);
+    }
+
+    std::fs::create_dir_all(&cli_conversations)
+        .map_err(|e| format!("创建目标会话目录失败 ({}): {e}", cli_conversations.display()))?;
+
+    let nonce = next_migration_nonce();
+    let tmp_db = cli_conversations.join(format!(
+        ".{session_id}.migrate-{}-{nonce}.tmp",
+        std::process::id()
+    ));
+
+    if let Err(err) = copy_legacy_sqlite_db(&legacy_db, &tmp_db) {
+        let _ = std::fs::remove_file(&tmp_db);
+        return Err(err);
+    }
+
+    // 二次确认：若并发启动已写入非空目标文件，放弃覆盖并清理临时文件。
+    if is_non_empty_file(&cli_db) {
+        let _ = std::fs::remove_file(&tmp_db);
+        return Ok(false);
+    }
+
+    #[cfg(windows)]
+    if cli_db.is_file() {
+        let _ = std::fs::remove_file(&cli_db);
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_db, &cli_db) {
+        let _ = std::fs::remove_file(&tmp_db);
+        return Err(format!(
+            "原子写入迁移轨迹库失败 ({} -> {}): {err}",
+            tmp_db.display(),
+            cli_db.display()
+        ));
+    }
+
+    // 顺带迁移旧会话的 brain 产物目录（best-effort，不阻断主会话加载）。
+    migrate_legacy_brain_dir(
+        &legacy_dir.join(BRAIN_DIR_NAME).join(session_id),
+        &cli_dir.join(BRAIN_DIR_NAME).join(session_id),
+        session_id,
+    );
+
+    Ok(true)
+}
+
+/// 仅允许单个普通路径组件作为会话 ID，防止路径穿越。
+fn is_safe_session_id(session_id: &str) -> bool {
+    if session_id.is_empty() || session_id.contains('/') || session_id.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(session_id).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+fn is_non_empty_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.len() > 0)
+        .unwrap_or(false)
+}
+
+fn next_migration_nonce() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 将旧版 SQLite 轨迹库导出为自包含的单文件副本。
+///
+/// 优先使用 SQLite Online Backup API（自动合并 `-wal` 中的未 checkpoint 页），
+/// 先尝试只读打开，遇 `SQLITE_READONLY_RECOVERY` 时回退读写模式（与解析器一致）。
+/// 若源库不存在非空 `-wal` 且 SQLite 备份异常，则回退普通文件拷贝。
+fn copy_legacy_sqlite_db(src: &Path, dest: &Path) -> Result<(), String> {
+    let try_backup = |flags: OpenFlags| -> Result<(), rusqlite::Error> {
+        let _ = std::fs::remove_file(dest);
+        let conn = Connection::open_with_flags(src, flags)?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+        conn.backup(rusqlite::DatabaseName::Main, dest, None)
+    };
+
+    let backup_err = match try_backup(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    {
+        Ok(()) => None,
+        Err(_) => try_backup(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .err(),
+    };
+
+    if let Some(err) = backup_err {
+        let mut wal_os = src.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let has_pending_wal = is_non_empty_file(Path::new(&wal_os));
+        if has_pending_wal {
+            return Err(format!(
+                "SQLite 备份旧轨迹库失败且存在未合并 WAL ({}): {err}",
+                src.display()
+            ));
+        }
+        let _ = std::fs::remove_file(dest);
+        std::fs::copy(src, dest).map_err(|copy_err| {
+            format!(
+                "复制旧轨迹库失败 ({}): sqlite={err}; copy={copy_err}",
+                src.display()
+            )
+        })?;
+    }
+
+    if !is_non_empty_file(dest) {
+        return Err(format!(
+            "迁移后的轨迹库为空文件 ({})",
+            dest.display()
+        ));
+    }
+    Ok(())
+}
+
+/// 迁移旧会话的 `brain/<session_id>` 目录（若源存在且目标不存在）。
+fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
+    if !src.is_dir() || dest.exists() {
+        return;
+    }
+    let Some(parent) = dest.parent() else {
+        return;
+    };
+    if let Err(err) = std::fs::create_dir_all(parent) {
+        tracing::warn!(
+            "[antigravity] 创建目标 brain 父目录失败 ({}): {err}",
+            parent.display()
+        );
+        return;
+    }
+    let nonce = next_migration_nonce();
+    let tmp_dir = parent.join(format!(
+        ".{session_id}.brain-migrate-{}-{nonce}.tmp",
+        std::process::id()
+    ));
+    if let Err(err) = copy_dir_recursive(src, &tmp_dir) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        tracing::warn!(
+            "[antigravity] 复制旧 brain 目录失败 ({} -> {}): {err}",
+            src.display(),
+            dest.display()
+        );
+        return;
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+    if let Err(err) = std::fs::rename(&tmp_dir, dest) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        tracing::warn!(
+            "[antigravity] 提交迁移 brain 目录失败 ({} -> {}): {err}",
+            tmp_dir.display(),
+            dest.display()
+        );
+    }
+}
+
+/// 递归复制普通目录与文件，跳过符号链接以防循环或逃逸目录树。
+fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let meta = std::fs::symlink_metadata(&src_path)?;
+        let file_type = meta.file_type();
+        if file_type.is_symlink() {
+            continue;
+        }
+        let dest_path = dest.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dest_path)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&src_path, &dest_path)?;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -199,8 +436,8 @@ struct ModelUsageStats {
 }
 
 /// `exa.codeium_common_pb.ModelInfo` — only the two human-readable names.
-/// `generator_model` next to it is an ENUM, not a string, so it is useless as a
-/// display model and deliberately not decoded.
+/// Only the standalone server wrote it into step metadata; `agy acp` leaves it
+/// out and names the model in `gen_metadata` instead (see [`GenMetadata`]).
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct ModelInfo {
     #[prost(string, tag = "8")]
@@ -220,8 +457,37 @@ struct StepMetadata {
     completed_at: Option<Timestamp>,
     #[prost(message, optional, tag = "9")]
     model_usage: Option<ModelUsageStats>,
+    /// `generator_model` — the model ENUM the step was generated with. Not a
+    /// display name, but the key that finds one in [`GenMetadata`].
+    #[prost(int32, tag = "11")]
+    generator_model: i32,
+    /// The execution (one per prompt) the step belongs to — the
+    /// `gen_metadata` rows carry the same id.
+    #[prost(string, tag = "12")]
+    execution_id: String,
     #[prost(message, optional, tag = "24")]
     model_info: Option<ModelInfo>,
+}
+
+/// One `gen_metadata.data` row: what a model call was sent with. Only the
+/// model is read — `agy acp` writes no `model_info` into step metadata, so
+/// this is where its sessions name the model (`request.model_name`, e.g.
+/// `gemini-3.8-flash-low`, the same spelling the old `model_info` used).
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct GenMetadata {
+    #[prost(message, optional, tag = "3")]
+    request: Option<GenRequest>,
+    #[prost(string, tag = "4")]
+    execution_id: String,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct GenRequest {
+    /// The model enum — the same value as the step's `generator_model`.
+    #[prost(int32, tag = "1")]
+    model: i32,
+    #[prost(string, tag = "28")]
+    model_name: String,
 }
 
 /// `exa.codeium_common_pb.TextOrScopeItem` — one chunk of a structured prompt.
@@ -466,6 +732,13 @@ struct AntigravityAskQuestions {
     items: Vec<AntigravityAskItem>,
 }
 
+/// The `CHECKPOINT` step (step type 23) a context compaction leaves: agy
+/// 1.5.20 stores one, `DONE`, when `/compact` summarized the conversation (the
+/// summary and the prompts it kept ride in fields this parser does not need).
+/// A failed summarization stores an `error_message` step instead.
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct CheckpointStep {}
+
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct ErrorMessageStep {
     #[prost(message, optional, tag = "3")]
@@ -478,11 +751,33 @@ struct ErrorMessageStep {
 // independent of the human-readable (and possibly truncated) result text.
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct SystemMessage {
+    /// The display form of the message (`Message from <Role> (<type>)` plus its
+    /// body), checked against 1.5.20. Field 1 of the step is the same text as
+    /// one flat `[Message] … content=` line for the model; this keeps the body
+    /// apart from that envelope.
+    #[prost(message, optional, tag = "2")]
+    display: Option<SystemMessageDisplay>,
     #[prost(string, tag = "3")]
     kind: String,
     #[prost(message, optional, tag = "4")]
     message: Option<TaskMessage>,
 }
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct SystemMessageDisplay {
+    #[prost(message, optional, tag = "10")]
+    body: Option<SystemMessageBody>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct SystemMessageBody {
+    #[prost(string, tag = "1")]
+    text: String,
+}
+
+/// `kind` of a message one agent sent another with `send_message` — a
+/// sub-agent's report to its parent, or the parent's task to a sub-agent.
+const AGENT_MESSAGE_KIND: &str = "agent_message";
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct TaskMessage {
@@ -523,8 +818,32 @@ struct GenericResult {
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct GenericRender {
+    /// The card's subject. Several tools write it more than once (a command's
+    /// summary line, then its sandbox badge); protobuf merges repeated
+    /// occurrences of a singular message, which is harmless here because only
+    /// `invoke_subagent` fills field 5.
+    #[prost(message, optional, tag = "9")]
+    subject: Option<GenericRenderSubject>,
     #[prost(message, optional, tag = "10")]
     details: Option<GenericRenderDetails>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct GenericRenderSubject {
+    /// The sub-agent an `invoke_subagent` call created (1.5.20).
+    #[prost(message, optional, tag = "5")]
+    subagent: Option<LaunchedSubagent>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct LaunchedSubagent {
+    /// The child's own conversation id — the name of its trajectory `.db`.
+    #[prost(string, tag = "1")]
+    conversation_id: String,
+    #[prost(string, tag = "2")]
+    role: String,
+    #[prost(string, tag = "3")]
+    type_name: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -569,6 +888,8 @@ struct Step {
     error_message: Option<ErrorMessageStep>,
     #[prost(message, optional, tag = "28")]
     run_command: Option<RunCommand>,
+    #[prost(message, optional, tag = "30")]
+    checkpoint: Option<CheckpointStep>,
     #[prost(message, optional, tag = "40")]
     read_url_content: Option<ReadUrlContent>,
     #[prost(message, optional, tag = "42")]
@@ -604,6 +925,16 @@ impl Step {
         (notification.kind == "task_notification").then_some(notification.message.as_ref()?)
     }
 
+    /// A message delivered to this trajectory that wakes its planner: a native
+    /// task's notification, or a sub-agent's `send_message` — the same
+    /// envelope, read the same way.
+    fn delivered_message(&self) -> Option<&TaskMessage> {
+        self.task_message().or_else(|| {
+            self.agent_message()?;
+            self.system_message.as_ref()?.message.as_ref()
+        })
+    }
+
     fn final_answer(&self) -> bool {
         self.status == STEP_STATUS_DONE
             && self.planner_response.as_ref().is_some_and(|planner| {
@@ -623,6 +954,34 @@ impl Step {
             .as_ref()?
             .command
             .as_ref()
+    }
+
+    /// The sub-agent this step's `invoke_subagent` call created.
+    fn launched_subagent(&self) -> Option<&LaunchedSubagent> {
+        self.generic_result()?
+            .render
+            .as_ref()?
+            .subject
+            .as_ref()?
+            .subagent
+            .as_ref()
+            .filter(|child| crate::parsers::is_safe_subagent_id(&child.conversation_id))
+    }
+
+    /// A `send_message` delivered to this trajectory: `(sender, body)`.
+    fn agent_message(&self) -> Option<(&str, &str)> {
+        let notification = self.system_message.as_ref()?;
+        if notification.kind != AGENT_MESSAGE_KIND {
+            return None;
+        }
+        let sender = notification.message.as_ref()?.sender.as_str();
+        let body = notification.display.as_ref()?.body.as_ref()?.text.as_str();
+        (!sender.is_empty() && !body.trim().is_empty()).then_some((sender, body))
+    }
+
+    /// Whether this step is a context compaction that went through.
+    fn compacted(&self) -> bool {
+        self.checkpoint.is_some() && self.status == STEP_STATUS_DONE
     }
 
     fn exit_code(&self) -> Option<i64> {
@@ -711,24 +1070,7 @@ pub(crate) fn newest_round_failure(
     session_id: &str,
     since: DateTime<Utc>,
 ) -> Option<(usize, TurnFailure)> {
-    if !crate::parsers::is_safe_subagent_id(session_id) {
-        return None;
-    }
-    let fallback = default_trajectory_dir();
-    let (steps, _) = read_trajectory(&session_db_path(
-        sessions_dir,
-        fallback.as_deref(),
-        session_id,
-    ));
-    let prompt = steps.iter().rposition(|step| step.user_input.is_some())?;
-    let prompted_at = steps[prompt]
-        .metadata
-        .as_ref()
-        .and_then(|m| m.created_at.as_ref())
-        .and_then(Timestamp::to_utc)?;
-    if prompted_at < since {
-        return None;
-    }
+    let (steps, prompt) = newest_round(sessions_dir, session_id, since)?;
     let mut failure = None;
     for (position, step) in steps.iter().enumerate().skip(prompt + 1) {
         if let Some(found) = step.turn_failure() {
@@ -743,20 +1085,202 @@ pub(crate) fn newest_round_failure(
     failure
 }
 
+/// The position of the context compaction the turn that just ended made, read
+/// off the trajectory of `session_id` (see [`newest_round_failure`] for
+/// `since`).
+///
+/// agy 1.5.20 runs `/compact` without a word on the ACP channel: the turn
+/// streams one `usage_update` (the summarization call's) and ends `end_turn`.
+/// The trajectory's `CHECKPOINT` step, on disk before the prompt response is
+/// sent, is the only sign it compacted.
+pub(crate) fn newest_round_compaction(
+    sessions_dir: &Path,
+    session_id: &str,
+    since: DateTime<Utc>,
+) -> Option<usize> {
+    let (steps, prompt) = newest_round(sessions_dir, session_id, since)?;
+    steps
+        .iter()
+        .enumerate()
+        .skip(prompt + 1)
+        .rev()
+        .find_map(|(position, step)| step.compacted().then_some(position))
+}
+
+/// The steps of `session_id`'s trajectory and the position of its newest
+/// prompt, provided that prompt was stored at or after `since` — i.e. it is
+/// the turn that just ended, not an earlier one.
+fn newest_round(
+    sessions_dir: &Path,
+    session_id: &str,
+    since: DateTime<Utc>,
+) -> Option<(Vec<Step>, usize)> {
+    if !crate::parsers::is_safe_subagent_id(session_id) {
+        return None;
+    }
+    let fallback = default_trajectory_dir();
+    // Steps only: neither reader needs a model, so skip `gen_metadata`.
+    let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
+    let (steps, _) = open_trajectory(&db_path)
+        .map(|conn| read_steps(&conn, &db_path))
+        .unwrap_or_default();
+    let prompt = steps.iter().rposition(|step| step.user_input.is_some())?;
+    let prompted_at = steps[prompt]
+        .metadata
+        .as_ref()
+        .and_then(|m| m.created_at.as_ref())
+        .and_then(Timestamp::to_utc)?;
+    (prompted_at >= since).then_some((steps, prompt))
+}
+
+/// The shared context-compaction card (`_meta.contextCompaction`, see the
+/// frontend's `lib/context-compaction.ts`) for a `CHECKPOINT` step: agy
+/// records no token counts on it, so it is the bare marker. The `ToolUse` needs
+/// its paired `ToolResult`, or the card reads as still running.
+fn compaction_blocks(tool_use_id: String) -> Vec<ContentBlock> {
+    vec![
+        ContentBlock::ToolUse {
+            tool_use_id: Some(tool_use_id.clone()),
+            tool_name: "context_compaction".to_string(),
+            input_preview: None,
+            status: None,
+            meta: Some(serde_json::json!({ "contextCompaction": { "version": 1 } })),
+        },
+        ContentBlock::ToolResult {
+            tool_use_id: Some(tool_use_id),
+            output_preview: None,
+            is_error: false,
+            agent_stats: None,
+            images: Vec::new(),
+            exit_code: None,
+        },
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Parser
 // ---------------------------------------------------------------------------
 
-/// With the relative `--app-data-dir antigravity-acp`, agy 1.5.13
-/// can write beneath the OS home even with GEMINI_HOME in its environment.
-/// Resolve only the requested session; a different configured profile must
-/// not be merged wholesale with the default profile.
+/// `agy` keeps its tree beneath the OS home unless told otherwise (1.5.13
+/// wrote there even with GEMINI_HOME in its environment; codeg now passes
+/// `--gemini-dir` instead). Resolve only the requested session there; a
+/// different configured profile must not be merged wholesale with the
+/// default profile.
 fn default_trajectory_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| {
         home.join(".gemini")
-            .join(ACP_SUBDIR)
+            .join(CLI_SUBDIR)
             .join(SESSIONS_DIR_NAME)
     })
+}
+
+/// Every sub-agent `session_id` has launched so far, as `(invoke_subagent call
+/// id, child conversation id)`, read off its trajectory: the live stream names
+/// neither side of that link on any one frame (see
+/// `acp::connection::antigravity_live_stamps`).
+pub(crate) fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(String, String)> {
+    if !crate::parsers::is_safe_subagent_id(session_id) {
+        return Vec::new();
+    }
+    let fallback = default_trajectory_dir();
+    let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
+    let (steps, _) = open_trajectory(&db_path)
+        .map(|conn| read_steps(&conn, &db_path))
+        .unwrap_or_default();
+    steps
+        .iter()
+        .filter_map(|step| {
+            let call = correlating_call(step)
+                .filter(|call| call.name == INVOKE_SUBAGENT_TOOL_NAME && !call.id.is_empty())?;
+            let child = step.launched_subagent()?;
+            Some((call.id.clone(), child.conversation_id.clone()))
+        })
+        .collect()
+}
+
+/// Write a trajectory that launched `child` with call `call_id`, as agy 1.5.20
+/// records it — for the live path's tests, which cannot build a [`Step`].
+#[cfg(test)]
+pub(crate) fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, child: &str) {
+    let call = ChatToolCall {
+        id: call_id.into(),
+        name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+        arguments_json: String::from("{}"),
+    };
+    let step = Step {
+        status: STEP_STATUS_DONE,
+        metadata: Some(StepMetadata {
+            tool_call: Some(call),
+            ..Default::default()
+        }),
+        generic_tool: Some(GenericTool {
+            result: Some(GenericResult {
+                text: String::from("Created the following subagent"),
+                render: Some(GenericRender {
+                    subject: Some(GenericRenderSubject {
+                        subagent: Some(LaunchedSubagent {
+                            conversation_id: child.into(),
+                            ..Default::default()
+                        }),
+                    }),
+                    details: None,
+                }),
+            }),
+        }),
+        ..Default::default()
+    };
+    let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps (idx, step_payload) VALUES ((SELECT coalesce(max(idx) + 1, 0) FROM steps), ?1)",
+        [step.encode_to_vec()],
+    )
+    .unwrap();
+}
+
+/// Write a trajectory whose newest round, prompted at `prompted_at` (Unix
+/// seconds), is a `/compact` that went through — for the live path's tests.
+#[cfg(test)]
+pub(crate) fn write_test_compaction_round(dir: &Path, session_id: &str, prompted_at: i64) {
+    let at = |seconds| {
+        Some(StepMetadata {
+            created_at: Some(Timestamp { seconds, nanos: 0 }),
+            ..Default::default()
+        })
+    };
+    let steps = [
+        Step {
+            metadata: at(prompted_at),
+            user_input: Some(UserInput {
+                query: "/compact".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: at(prompted_at + 1),
+            checkpoint: Some(CheckpointStep {}),
+            ..Default::default()
+        },
+    ];
+    let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+        [],
+    )
+    .unwrap();
+    for step in steps {
+        conn.execute(
+            "INSERT INTO steps (idx, step_payload) VALUES ((SELECT coalesce(max(idx) + 1, 0) FROM steps), ?1)",
+            [step.encode_to_vec()],
+        )
+        .unwrap();
+    }
 }
 
 fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathBuf {
@@ -773,6 +1297,11 @@ fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathB
 
 pub struct AntigravityParser {
     base_dir: PathBuf,
+    /// Sessions the standalone `agy_acp_server` wrote before codeg switched to
+    /// `agy acp`. Still listed so that history does not disappear.
+    legacy_dir: Option<PathBuf>,
+    /// The CLI's default tree under the OS home, consulted only for a session
+    /// the caller already identified (see [`default_trajectory_dir`]).
     fallback: Option<PathBuf>,
 }
 
@@ -781,11 +1310,16 @@ impl AntigravityParser {
         Self::for_env(&AgentEnv::inherited())
     }
 
-    /// The history of the Antigravity server launched with `env`.
+    /// The history of the Antigravity CLI launched with `env`.
     pub fn for_env(env: &AgentEnv) -> Self {
+        let base_dir = resolve_antigravity_sessions_dir_for_env(env);
+        let legacy = resolve_antigravity_legacy_sessions_dir_for_env(env);
+        let legacy_dir = (legacy != base_dir).then_some(legacy);
+        let fallback = default_trajectory_dir().filter(|dir| *dir != base_dir);
         Self {
-            base_dir: resolve_antigravity_sessions_dir_for_env(env),
-            fallback: default_trajectory_dir(),
+            base_dir,
+            legacy_dir,
+            fallback,
         }
     }
 
@@ -795,24 +1329,88 @@ impl AntigravityParser {
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
         Self {
             base_dir,
+            legacy_dir: None,
             fallback: None,
         }
     }
 
-    fn db_path(&self, conversation_id: &str) -> PathBuf {
-        session_db_path(&self.base_dir, self.fallback.as_deref(), conversation_id)
+    fn dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.base_dir).chain(self.legacy_dir.iter())
     }
 
-    fn meta_path(&self, conversation_id: &str) -> PathBuf {
-        self.db_path(conversation_id)
-            .with_extension(METADATA_FILE_SUFFIX)
+    fn resolve_db(&self, conversation_id: &str) -> Option<PathBuf> {
+        self.dirs()
+            .chain(self.fallback.iter())
+            .map(|dir| dir.join(format!("{conversation_id}.db")))
+            .find(|path| path.is_file())
     }
 
-    fn build(&self, conversation_id: &str) -> SessionParse {
-        let (steps, watermark) = read_trajectory(&self.db_path(conversation_id));
-        let mut parsed = project_steps(&steps);
+    fn resolve_meta(&self, conversation_id: &str) -> Option<PathBuf> {
+        self.dirs()
+            .map(|dir| dir.join(format!("{conversation_id}.{METADATA_FILE_SUFFIX}")))
+            .find(|path| path.is_file())
+    }
+
+    /// `<cli>/conversation_summaries.db`, the CLI's own index beside the
+    /// `conversations/` directory. The standalone server kept no such index;
+    /// its cwd came from the `.meta` sidecar.
+    fn summary_db_path(&self) -> PathBuf {
+        self.base_dir
+            .parent()
+            .map(|parent| parent.join(SUMMARY_DB_NAME))
+            .unwrap_or_default()
+    }
+
+    fn build(
+        &self,
+        conversation_id: &str,
+        db_path: &Path,
+        summary_index: Option<&SummaryIndex>,
+        depth: TrajectoryRead,
+    ) -> SessionParse {
+        let (steps, watermark) = read_trajectory(db_path, depth);
+        let trajectory_meta = read_trajectory_metadata(db_path);
+        let parent = trajectory_meta
+            .as_ref()
+            .and_then(TrajectoryMetadata::parent)
+            .filter(|parent| parent != conversation_id);
+        let mut parsed = project_steps_in(&steps, parent.as_deref());
         parsed.watermark = watermark;
-        parsed.cwd = read_sidecar_cwd(&self.meta_path(conversation_id));
+        parsed.parent_conversation_id = parent;
+        // 优先读与该 `.db` 同目录的 `.meta` sidecar（旧 standalone server 格式），
+        // 再读轨迹库自身的 `trajectory_metadata_blob`，然后查
+        // `conversation_summaries.db`（新 CLI 格式），最后才回退到旧目录同名
+        // `.meta`，避免其意外覆盖新 CLI 会话的工作区。
+        let sibling_meta = db_path.with_extension(METADATA_FILE_SUFFIX);
+        parsed.cwd = sibling_meta
+            .is_file()
+            .then(|| read_sidecar_cwd(&sibling_meta))
+            .flatten()
+            // The CLI's own trajectory records its workspace, so a session
+            // restored from a backup (or copied between machines) without the
+            // shared `conversation_summaries.db` row still knows its folder.
+            .or_else(|| trajectory_meta.as_ref().and_then(TrajectoryMetadata::cwd))
+            .or_else(|| {
+                if let Some(index) = summary_index {
+                    index.cwds.get(conversation_id).cloned()
+                } else {
+                    read_summary_cwd(&self.summary_db_path(), conversation_id)
+                }
+            })
+            .or_else(|| {
+                self.resolve_meta(conversation_id)
+                    .and_then(|path| read_sidecar_cwd(&path))
+            });
+        // The index the listing loaded is the configured tree's, and the
+        // listing reads no other CLI tree. A single session may have been
+        // resolved from the default tree (`fallback`), whose own summaries
+        // index is the one that names it.
+        parsed.agent_title = if let Some(index) = summary_index {
+            index.titles.get(conversation_id).cloned()
+        } else {
+            summary_db_beside(db_path)
+                .and_then(|summary_db| read_summary_title(&summary_db, conversation_id))
+        };
         parsed
     }
 
@@ -822,17 +1420,139 @@ impl AntigravityParser {
             agent_type: AgentType::Antigravity,
             folder_name: parsed.cwd.as_deref().map(folder_name_from_path),
             folder_path: parsed.cwd.clone(),
-            title: parsed.first_user_text.clone(),
+            title: parsed
+                .agent_title
+                .clone()
+                .or_else(|| parsed.first_user_text.clone()),
             started_at: parsed.first_ts.unwrap_or_else(Utc::now),
             ended_at: parsed.last_ts,
             message_count: parsed.message_count,
             model: parsed.model.clone(),
             git_branch: None,
-            parent_id: None,
+            // A sub-agent's trajectory sits beside its parent's; naming the
+            // parent keeps it out of the import list (it is reached through
+            // the parent's Agent card instead), as the Grok / Codex children
+            // already are.
+            parent_id: parsed.parent_conversation_id.clone(),
             parent_tool_use_id: None,
             delegation_call_id: None,
         }
     }
+
+    /// Fill each `invoke_subagent` card with the child's own work, read from
+    /// the child's trajectory: the nested tool calls and the arrival-order
+    /// timeline the Agent card renders, as the Grok / Qoder parsers do for
+    /// their sub-agent sessions. The card already names the child (its
+    /// `antigravitySubagent` meta), so opening the full transcript needs none
+    /// of this; this is what makes the card readable without opening it.
+    fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
+        for launch in &parsed.subagent_launches {
+            let Some(db_path) = self.resolve_db(&launch.child_id) else {
+                continue;
+            };
+            let (steps, _) = read_trajectory(&db_path, TrajectoryRead::Summary);
+            let child = project_steps_in(&steps, Some(parent_id));
+            let Some(stats) = subagent_stats(&child.turns, launch) else {
+                continue;
+            };
+            for block in parsed.turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
+                if let ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } = block
+                {
+                    if *id == launch.call_id {
+                        *agent_stats = Some(stats);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Agent card's `agent_stats` for one sub-agent, from the child's projected
+/// turns: every tool call it made (with its result) and its thinking / text /
+/// tool activity in arrival order. `None` when the child did nothing yet.
+fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> Option<AgentExecutionStats> {
+    // Bounds the card, not the child: a long-running sub-agent can make
+    // hundreds of calls, and the full transcript is one click away.
+    const MAX_CHILD_TEXT: usize = 4_000;
+    let results: HashMap<&str, (&Option<String>, bool)> = child_turns
+        .iter()
+        .flat_map(|turn| turn.blocks.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id: Some(id),
+                output_preview,
+                is_error,
+                ..
+            } => Some((id.as_str(), (output_preview, *is_error))),
+            _ => None,
+        })
+        .collect();
+    let mut tool_calls = Vec::new();
+    let mut timeline = Vec::new();
+    for turn in child_turns.iter().filter(|t| matches!(t.role, TurnRole::Assistant)) {
+        for block in &turn.blocks {
+            match block {
+                ContentBlock::Thinking { text } | ContentBlock::Text { text }
+                    if !text.trim().is_empty() =>
+                {
+                    let entry_type = if matches!(block, ContentBlock::Thinking { .. }) {
+                        "thinking"
+                    } else {
+                        "text"
+                    };
+                    timeline.push(AgentTimelineEntry {
+                        entry_type: entry_type.to_string(),
+                        text: Some(truncate_str(text, MAX_CHILD_TEXT)),
+                        child_index: None,
+                    });
+                }
+                ContentBlock::ToolUse {
+                    tool_use_id,
+                    tool_name,
+                    input_preview,
+                    ..
+                } => {
+                    let (output_preview, is_error) = tool_use_id
+                        .as_deref()
+                        .and_then(|id| results.get(id))
+                        .map(|(output, is_error)| {
+                            (
+                                output.as_deref().map(|o| truncate_str(o, MAX_CHILD_TEXT)),
+                                *is_error,
+                            )
+                        })
+                        .unwrap_or((None, false));
+                    timeline.push(AgentTimelineEntry {
+                        entry_type: String::from("tool_call"),
+                        text: None,
+                        child_index: Some(tool_calls.len()),
+                    });
+                    tool_calls.push(AgentToolCall {
+                        tool_name: tool_name.clone(),
+                        input_preview: input_preview.clone(),
+                        output_preview,
+                        is_error,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    if tool_calls.is_empty() && timeline.is_empty() {
+        return None;
+    }
+    Some(AgentExecutionStats {
+        agent_type: launch.type_name.clone(),
+        total_tool_use_count: u32::try_from(tool_calls.len()).ok().filter(|n| *n > 0),
+        tool_calls,
+        timeline,
+        ..Default::default()
+    })
 }
 
 impl Default for AntigravityParser {
@@ -844,29 +1564,45 @@ impl Default for AntigravityParser {
 impl AgentParser for AntigravityParser {
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut conversations = Vec::new();
-        // Discovery belongs to the configured profile. The fallback is only
-        // used when loading a session that the caller already identified.
-        let Ok(entries) = std::fs::read_dir(&self.base_dir) else {
-            return Ok(conversations);
-        };
+        let mut seen = HashSet::new();
+        // 一次性读取 `conversation_summaries.db` 的工作区索引，避免列表扫描时
+        // 为每个会话反复开关 SQLite 连接（N+1 I/O）。
+        let summary_index = load_summary_index(&self.summary_db_path());
 
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("db") {
-                continue;
-            }
-            let Some(conversation_id) = path.file_stem().map(|s| s.to_string_lossy().into_owned())
-            else {
+        for dir in self.dirs() {
+            let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
             };
-            let parsed = self.build(&conversation_id);
-            // A session whose DB is still the pre-created empty file (or which
-            // was cleared) has no content to show — matching the other parsers'
-            // "metadata-only is not listed" rule.
-            if parsed.turns.is_empty() {
-                continue;
+
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("db") {
+                    continue;
+                }
+                let Some(conversation_id) =
+                    path.file_stem().map(|s| s.to_string_lossy().into_owned())
+                else {
+                    continue;
+                };
+                // The CLI directory is scanned first; an id present in both
+                // trees is the same conversation, and the CLI copy is current.
+                if !seen.insert(conversation_id.clone()) {
+                    continue;
+                }
+                let parsed = self.build(
+                    &conversation_id,
+                    &path,
+                    Some(&summary_index),
+                    TrajectoryRead::Summary,
+                );
+                // A session whose DB is still the pre-created empty file (or
+                // which was cleared) has no content to show — matching the
+                // other parsers' "metadata-only is not listed" rule.
+                if parsed.turns.is_empty() {
+                    continue;
+                }
+                conversations.push(self.summary_from(&conversation_id, &parsed));
             }
-            conversations.push(self.summary_from(&conversation_id, &parsed));
         }
 
         conversations.sort_by_key(|c| std::cmp::Reverse(c.started_at));
@@ -874,14 +1610,16 @@ impl AgentParser for AntigravityParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        if !crate::parsers::is_safe_subagent_id(conversation_id)
-            || !self.db_path(conversation_id).is_file()
-        {
+        let db_path = crate::parsers::is_safe_subagent_id(conversation_id)
+            .then(|| self.resolve_db(conversation_id))
+            .flatten();
+        let Some(db_path) = db_path else {
             return Err(ParseError::ConversationNotFound(
                 conversation_id.to_string(),
             ));
-        }
-        let parsed = self.build(conversation_id);
+        };
+        let mut parsed = self.build(conversation_id, &db_path, None, TrajectoryRead::Full);
+        self.attach_subagent_stats(conversation_id, &mut parsed);
 
         let mut turns = parsed.turns.clone();
         relocate_orphaned_tool_results(&mut turns);
@@ -892,10 +1630,25 @@ impl AgentParser for AntigravityParser {
         // per-turn sum: usage is recorded per step and every step re-sends the
         // whole prefix, so summing would re-count the cached prompt once per
         // step. Capacity is inferred from the model name — the trajectory
-        // records no window size of its own.
-        let max_tokens = infer_context_window_max_tokens(parsed.model.as_deref());
+        // records no window size of its own (see `agy_context_window`).
+        let mut unplaced = TurnUsage::default();
+        for (at, usage) in &parsed.spend_elsewhere {
+            if !crate::parsers::add_usage_to_turn_current_at(&mut turns, *at, usage) {
+                unplaced = TurnUsage {
+                    input_tokens: unplaced.input_tokens.saturating_add(usage.input_tokens),
+                    output_tokens: unplaced.output_tokens.saturating_add(usage.output_tokens),
+                    cache_creation_input_tokens: unplaced
+                        .cache_creation_input_tokens
+                        .saturating_add(usage.cache_creation_input_tokens),
+                    cache_read_input_tokens: unplaced
+                        .cache_read_input_tokens
+                        .saturating_add(usage.cache_read_input_tokens),
+                };
+            }
+        }
+        let max_tokens = agy_context_window(parsed.model.as_deref());
         let session_stats = merge_context_window_stats(
-            compute_session_stats(&turns),
+            crate::parsers::add_unplaced_usage_to_total(compute_session_stats(&turns), &unplaced),
             parsed.last_step_input_side,
             max_tokens,
         );
@@ -913,14 +1666,213 @@ impl AgentParser for AntigravityParser {
 // Reading
 // ---------------------------------------------------------------------------
 
+/// How much of `gen_metadata` a read takes in. Its rows carry each model
+/// request whole (tens of KB each, several times the steps), and the listing
+/// wants only the session's model, so it reads just the latest row naming one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrajectoryRead {
+    /// The listing: only the step the session's model is read off is given
+    /// its model — the same one [`TrajectoryRead::Full`] gives it.
+    Summary,
+    /// The conversation itself: every reply its own model (and the token
+    /// statistics' per-model split, read from it).
+    Full,
+}
+
 /// Read every `steps` row in `idx` order. Returns an empty vec — never an
 /// error — for the states that are normal rather than broken: the 0-byte DB a
 /// brand-new session starts as (no `steps` table yet), a file the ACP server
 /// currently holds, or a payload that fails to decode.
-fn read_trajectory(db_path: &Path) -> (Vec<Step>, Option<u64>) {
+fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> (Vec<Step>, Option<u64>) {
     let Some(conn) = open_trajectory(db_path) else {
         return (Vec::new(), None);
     };
+    let (mut steps, watermark) = read_steps(&conn, db_path);
+    match depth {
+        TrajectoryRead::Full => backfill_step_models(&mut steps, &read_gen_models(&conn)),
+        TrajectoryRead::Summary => {
+            // Its model not found from that step, the full read may still
+            // find one on an earlier step: take the full read then.
+            if !backfill_last_step_model(&mut steps, &conn) {
+                backfill_step_models(&mut steps, &read_gen_models(&conn));
+            }
+        }
+    }
+    (steps, watermark)
+}
+
+/// The listing's half of [`backfill_step_models`]: only the step the
+/// session's model is read off — the last one [`project_steps`] takes a model
+/// from (not a prompt, not a failure line) that names one or was generated —
+/// and, for that step, only the newest `gen_metadata` rows down to the one
+/// [`GenModels`] would answer it with. A last step that names its own model
+/// (the standalone server's `model_info`) reads none. `false` when that step
+/// is left without a model: the session's model is then an earlier step's,
+/// if any, which only the full read finds.
+fn backfill_last_step_model(steps: &mut [Step], conn: &Connection) -> bool {
+    let Some(metadata) = steps
+        .iter_mut()
+        .rev()
+        .filter(|step| step.user_input.is_none() && step.turn_failure().is_none())
+        .filter_map(|step| step.metadata.as_mut())
+        .find(|metadata| {
+            metadata.generator_model != 0
+                || metadata
+                    .model_info
+                    .as_ref()
+                    .and_then(display_model_name)
+                    .is_some()
+        })
+    else {
+        return true;
+    };
+    if metadata
+        .model_info
+        .as_ref()
+        .and_then(display_model_name)
+        .is_some()
+    {
+        return true;
+    }
+    let Some(name) = read_call_model(conn, &metadata.execution_id, metadata.generator_model)
+    else {
+        return false;
+    };
+    metadata.model_info = Some(ModelInfo {
+        model_name: name,
+        display_name: String::new(),
+    });
+    true
+}
+
+/// What [`GenModels`] answers `(execution, model)` with, read newest first:
+/// the latest row of that call — where the read stops, a few rows from the end
+/// — else the latest of that execution, else the latest of that enum (a scan
+/// to the start only when the call has no row).
+fn read_call_model(conn: &Connection, execution: &str, model: i32) -> Option<String> {
+    let mut stmt = conn
+        .prepare("SELECT data FROM gen_metadata ORDER BY idx DESC")
+        .ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    let mut by_execution = None;
+    let mut by_enum = None;
+    while let Ok(Some(row)) = rows.next() {
+        let Ok(data) = row.get::<_, Vec<u8>>(0) else {
+            continue;
+        };
+        let Ok(gen) = GenMetadata::decode(data.as_slice()) else {
+            continue;
+        };
+        let Some(request) = gen.request else {
+            continue;
+        };
+        let name = request.model_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let same_execution = !gen.execution_id.is_empty() && gen.execution_id == execution;
+        let same_enum = request.model != 0 && request.model == model;
+        if same_execution && same_enum {
+            return Some(name.to_string());
+        }
+        if same_execution && by_execution.is_none() {
+            by_execution = Some(name.to_string());
+        }
+        if same_enum && by_enum.is_none() {
+            by_enum = Some(name.to_string());
+        }
+    }
+    by_execution.or(by_enum)
+}
+
+/// Model names from `gen_metadata`. Several keys because neither half is
+/// unique alone: one execution (prompt) can call more than one model, and an
+/// enum can be a placeholder that names a different model after a switch.
+/// Later rows win, so a key reused across a switch reads as the newer model.
+#[derive(Default)]
+struct GenModels {
+    by_call: HashMap<(String, i32), String>,
+    by_execution: HashMap<String, String>,
+    by_enum: HashMap<i32, String>,
+}
+
+/// Read every `gen_metadata` row that names its model. A missing table (the
+/// standalone server's older stores) or an undecodable row just yields fewer
+/// entries — the model is display data, never a reason to drop the session.
+fn read_gen_models(conn: &Connection) -> GenModels {
+    let mut models = GenModels::default();
+    let Ok(mut stmt) = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx") else {
+        return models;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)) else {
+        return models;
+    };
+    for data in rows.flatten() {
+        let Ok(gen) = GenMetadata::decode(data.as_slice()) else {
+            continue;
+        };
+        let Some(request) = gen.request else {
+            continue;
+        };
+        let name = request.model_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if request.model != 0 {
+            models.by_enum.insert(request.model, name.to_string());
+        }
+        if !gen.execution_id.is_empty() {
+            if request.model != 0 {
+                models
+                    .by_call
+                    .insert((gen.execution_id.clone(), request.model), name.to_string());
+            }
+            models
+                .by_execution
+                .insert(gen.execution_id, name.to_string());
+        }
+    }
+    models
+}
+
+/// Give each generated step that carries no `model_info` (every `agy acp`
+/// step) the name `gen_metadata` recorded for it — by its execution and model
+/// enum together, then by either alone. Only steps with a `generator_model` qualify, which
+/// is exactly the set the standalone server stamped `model_info` on.
+fn backfill_step_models(steps: &mut [Step], models: &GenModels) {
+    if models.by_enum.is_empty() && models.by_execution.is_empty() {
+        return;
+    }
+    let lookup = |execution: &str, model: i32| {
+        models
+            .by_call
+            .get(&(execution.to_string(), model))
+            .or_else(|| models.by_execution.get(execution))
+            .or_else(|| models.by_enum.get(&model))
+    };
+    for step in steps {
+        let Some(metadata) = step.metadata.as_mut() else {
+            continue;
+        };
+        if metadata.generator_model == 0
+            || metadata
+                .model_info
+                .as_ref()
+                .and_then(display_model_name)
+                .is_some()
+        {
+            continue;
+        }
+        if let Some(name) = lookup(&metadata.execution_id, metadata.generator_model) {
+            metadata.model_info = Some(ModelInfo {
+                model_name: name.clone(),
+                display_name: String::new(),
+            });
+        }
+    }
+}
+
+fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>) {
     let Ok(mut stmt) = conn.prepare("SELECT idx, step_payload FROM steps ORDER BY idx") else {
         return (Vec::new(), None);
     };
@@ -1010,6 +1962,219 @@ fn read_sidecar_cwd(meta_path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `trajectory_metadata_blob.data` — the per-conversation metadata record, a
+/// protobuf in the trajectory `.db` itself. Only the workspace is read.
+///
+/// Field 7 is REPEATED: `agy acp` (1.5.18) writes the session folder once,
+/// while the standalone server wrote the session folder first and then every
+/// skill directory it scanned (`…/.gemini/skills`, `…/.agents/skills`, …), so
+/// the FIRST entry is the folder — a singular field would keep the last one
+/// and name a skills directory instead. Checked against every legacy session
+/// on a real machine that has the record: the first entry equalled the
+/// `.meta` sidecar's `cwd` in all 27. Field 1 (CLI only) is the workspace set,
+/// whose first URI is the same folder; the CLI's values also match
+/// `conversation_summaries.workspace_uris`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct TrajectoryMetadata {
+    #[prost(message, optional, tag = "1")]
+    workspaces: Option<TrajectoryWorkspaces>,
+    /// The conversation that launched this one with `invoke_subagent`; empty
+    /// for a conversation the user started (1.5.20: a sub-agent's own
+    /// trajectory sits beside its parent's in `conversations/`).
+    #[prost(string, tag = "5")]
+    parent_conversation_id: String,
+    #[prost(string, repeated, tag = "7")]
+    workspace_uris: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct TrajectoryWorkspaces {
+    #[prost(string, tag = "1")]
+    primary_uri: String,
+}
+
+/// A CLI session's own record of itself, from its trajectory `.db`.
+fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
+    let conn = open_trajectory(db_path)?;
+    let data: Vec<u8> = conn
+        .query_row(
+            "SELECT data FROM trajectory_metadata_blob ORDER BY id = 'main' DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    TrajectoryMetadata::decode(data.as_slice()).ok()
+}
+
+impl TrajectoryMetadata {
+    /// The workspace folder the session ran in.
+    fn cwd(&self) -> Option<String> {
+        self.workspace_uris
+            .iter()
+            .take(1)
+            .chain(self.workspaces.as_ref().map(|w| &w.primary_uri))
+            .find_map(|uri| file_uri_to_path(uri))
+    }
+
+    /// The conversation that launched this one, when it is a sub-agent's.
+    fn parent(&self) -> Option<String> {
+        let parent = self.parent_conversation_id.trim();
+        crate::parsers::is_safe_subagent_id(parent).then(|| parent.to_string())
+    }
+}
+
+/// 打开 CLI 的 `conversation_summaries.db`（表为 `conversation_summaries`，
+/// 不存在轨迹库的 `steps` 表，不能复用 `try_open_trajectory`）。
+fn open_summary_db(summary_db: &Path) -> Option<Connection> {
+    if !summary_db.is_file() || std::fs::metadata(summary_db).ok()?.len() == 0 {
+        return None;
+    }
+    try_open_summary_db(
+        summary_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .or_else(|| {
+        try_open_summary_db(
+            summary_db,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    })
+}
+
+fn try_open_summary_db(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
+    let conn = Connection::open_with_flags(db_path, flags).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+    conn.prepare("SELECT 1 FROM conversation_summaries LIMIT 1")
+        .ok()?;
+    Some(conn)
+}
+
+/// What `list_conversations` reads from `conversation_summaries.db` up front,
+/// over one connection, instead of opening it once per session.
+#[derive(Default)]
+struct SummaryIndex {
+    /// Each session's primary workspace folder.
+    cwds: HashMap<String, String>,
+    /// Each session's own title ([`read_summary_title`]).
+    titles: HashMap<String, String>,
+}
+
+/// 批量加载 `conversation_summaries.db` 中所有会话的首个工作区路径和标题，供
+/// `list_conversations` 复用单次连接。两列分开查询：一列读不到不影响另一列。
+fn load_summary_index(summary_db: &Path) -> SummaryIndex {
+    let Some(conn) = open_summary_db(summary_db) else {
+        return SummaryIndex::default();
+    };
+    SummaryIndex {
+        cwds: load_summary_cwds(&conn),
+        titles: load_summary_titles(&conn),
+    }
+}
+
+fn load_summary_cwds(conn: &Connection) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE workspace_uris != ''",
+    ) else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return map;
+    };
+    for (id, raw) in rows.flatten() {
+        if let Some(path) = parse_primary_workspace_uri(&raw) {
+            map.insert(id, path);
+        }
+    }
+    map
+}
+
+/// The workspace the CLI session ran in, from `conversation_summaries`.
+/// `workspace_uris` is a JSON array of `file://` URIs (the CLI's own
+/// `session/list` reads the same column); the first entry is the session's
+/// primary folder.
+fn read_summary_cwd(summary_db: &Path, conversation_id: &str) -> Option<String> {
+    let conn = open_summary_db(summary_db)?;
+    let raw: String = conn
+        .query_row(
+            "SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    parse_primary_workspace_uri(&raw)
+}
+
+fn load_summary_titles(conn: &Connection) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(mut stmt) =
+        conn.prepare("SELECT conversation_id, title FROM conversation_summaries WHERE title != ''")
+    else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return map;
+    };
+    for (id, raw) in rows.flatten() {
+        if let Some(title) = summary_title(&raw) {
+            map.insert(id, title);
+        }
+    }
+    map
+}
+
+/// The title the CLI gave the session, from `conversation_summaries.title`:
+/// the short name agy generates from the conversation (empty until it has
+/// one). agy publishes the same string live as `session_info_update.title`,
+/// which codeg writes to the row at once, so the history parser has to read
+/// it too: titling the session by its first prompt instead had every detail
+/// fetch write that prompt back over the generated name (issue #1375).
+fn read_summary_title(summary_db: &Path, conversation_id: &str) -> Option<String> {
+    let conn = open_summary_db(summary_db)?;
+    let raw: String = conn
+        .query_row(
+            "SELECT title FROM conversation_summaries WHERE conversation_id = ?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    summary_title(&raw)
+}
+
+/// `<cli>/conversation_summaries.db` beside the `<cli>/conversations/<id>.db`
+/// transcript at `db_path`.
+fn summary_db_beside(db_path: &Path) -> Option<PathBuf> {
+    Some(db_path.parent()?.parent()?.join(SUMMARY_DB_NAME))
+}
+
+/// A stored title as codeg shows it: normalized the way the wire copy is
+/// (`acp::session_title::wire_title`), so the two producers write one string.
+fn summary_title(raw: &str) -> Option<String> {
+    crate::acp::session_title::native_title_from_session_info(Some(raw))
+}
+
+fn parse_primary_workspace_uri(raw: &str) -> Option<String> {
+    let uris: Vec<String> = serde_json::from_str(raw).ok()?;
+    uris.into_iter().find_map(|uri| file_uri_to_path(&uri))
+}
+
+/// 将 CLI 记录的 `file://` URI（含 `file://localhost/...`、百分号编码、
+/// Windows 盘符 `file:///C:/...`）转为本地文件系统路径。
+fn file_uri_to_path(uri: &str) -> Option<String> {
+    let parsed = url::Url::parse(uri).ok()?;
+    if parsed.scheme() != "file" {
+        return None;
+    }
+    parsed
+        .to_file_path()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 // ---------------------------------------------------------------------------
 // Projection
 // ---------------------------------------------------------------------------
@@ -1019,8 +2184,11 @@ struct SessionParse {
     watermark: Option<u64>,
     turns: Vec<MessageTurn>,
     cwd: Option<String>,
-    /// First user prompt, already truncated for use as the title.
+    /// First user prompt, already truncated for use as the title when the CLI
+    /// has not named the session ([`Self::agent_title`]).
     first_user_text: Option<String>,
+    /// The CLI's own title for the session (`conversation_summaries.title`).
+    agent_title: Option<String>,
     /// Latest `metadata.model_info` name.
     model: Option<String>,
     /// The latest single step's input side (`input + cache_read`) — the
@@ -1030,6 +2198,21 @@ struct SessionParse {
     last_ts: Option<DateTime<Utc>>,
     /// User prompts + assistant text messages: the list view's activity count.
     message_count: u32,
+    /// Spend no turn carries: `(when, usage)` — steps of a turn that rendered
+    /// nothing, and a failing step's own call.
+    spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
+    /// The conversation that launched this one, when it is a sub-agent's.
+    parent_conversation_id: Option<String>,
+    /// Every `invoke_subagent` call whose child is known, in launch order.
+    subagent_launches: Vec<SubagentLaunch>,
+}
+
+/// One `invoke_subagent` call and the child conversation it created.
+#[derive(Clone, Debug)]
+struct SubagentLaunch {
+    call_id: String,
+    child_id: String,
+    type_name: Option<String>,
 }
 
 /// Accumulator for the assistant turn currently being built.
@@ -1048,6 +2231,13 @@ impl PendingAssistant {
         self.blocks.is_empty()
     }
 
+    /// The usage of a turn being dropped for having nothing to show: its steps
+    /// were billed all the same.
+    fn unshown_spend(&self) -> Option<(Option<DateTime<Utc>>, TurnUsage)> {
+        (self.is_empty() && self.has_usage)
+            .then(|| (self.last_ts.or(self.first_ts), self.usage.clone()))
+    }
+
     fn finish(&mut self, id: String, fallback_ts: DateTime<Utc>) -> MessageTurn {
         let timestamp = self.first_ts.unwrap_or(fallback_ts);
         MessageTurn {
@@ -1055,11 +2245,11 @@ impl PendingAssistant {
             role: TurnRole::Assistant,
             blocks: std::mem::take(&mut self.blocks),
             timestamp,
-            usage: self.has_usage.then(|| std::mem::take(&mut self.usage)),
+            usage: std::mem::take(&mut self.has_usage).then(|| std::mem::take(&mut self.usage)),
             duration_ms: None,
             model: self.model.take(),
             completed_at: self.last_ts,
-        agent_message_id: None,
+            agent_message_id: None,
         }
     }
 }
@@ -1077,8 +2267,43 @@ fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
 }
 
 fn project_steps(steps: &[Step]) -> SessionParse {
+    project_steps_in(steps, None)
+}
+
+/// Project a trajectory into turns. `parent` is the conversation that launched
+/// this one when it is a sub-agent's: the task that parent sent it (an
+/// `agent_message` from the parent) is then the child's user turn.
+fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
     let mut parsed = SessionParse::default();
     let mut pending = PendingAssistant::default();
+    // Every sub-agent this trajectory launched, by the `invoke_subagent` call
+    // that launched it, and what each reported back. The launch settles at
+    // once (the child runs on asynchronously) and its report arrives later as
+    // an `agent_message` from the child — so the report has to be known when
+    // the launch's result is projected, which is before the loop reaches it.
+    let mut launches: HashMap<&str, &LaunchedSubagent> = HashMap::new();
+    for step in steps {
+        let Some(call) = correlating_call(step).filter(|call| {
+            call.name == INVOKE_SUBAGENT_TOOL_NAME && !call.id.is_empty()
+        }) else {
+            continue;
+        };
+        if let Some(child) = step.launched_subagent() {
+            launches.insert(call.id.as_str(), child);
+        }
+    }
+    let mut reports: HashMap<&str, Vec<&str>> = HashMap::new();
+    if !launches.is_empty() {
+        let children: HashSet<&str> = launches
+            .values()
+            .map(|child| child.conversation_id.as_str())
+            .collect();
+        for (sender, body) in steps.iter().filter_map(Step::agent_message) {
+            if children.contains(sender) {
+                reports.entry(sender).or_default().push(body);
+            }
+        }
+    }
     // Tool-call ids already announced by a `planner_response`, so a tool step
     // that repeats its own `metadata.tool_call` does not render a second card.
     let mut announced: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1143,9 +2368,16 @@ fn project_steps(steps: &[Step]) -> SessionParse {
         // the user came back, and `backfill_turn_durations` would then report
         // the idle gap — possibly hours — as the response's duration.
         let wake = step
-            .task_message()
+            .delivered_message()
             .filter(|msg| msg.priority == 3 && yielded && !msg.id.is_empty());
-        if step.user_input.is_some() || wake.is_some() {
+        // A sub-agent's task, sent by the conversation that launched it: in the
+        // child's own transcript that is what the user turn is for.
+        let parent_task = parent.and_then(|parent| {
+            step.agent_message()
+                .filter(|(sender, _)| *sender == parent)
+                .map(|(_, body)| body)
+        });
+        if step.user_input.is_some() || wake.is_some() || parent_task.is_some() {
             if !pending.is_empty() {
                 let fallback = pending.last_ts.or(ts).unwrap_or_else(Utc::now);
                 let id = background_id
@@ -1154,12 +2386,18 @@ fn project_steps(steps: &[Step]) -> SessionParse {
                 parsed.turns.push(pending.finish(id, fallback));
                 turn_index += 1;
             }
+            parsed.spend_elsewhere.extend(pending.unshown_spend());
             pending = PendingAssistant::default();
             background_id = wake.map(|msg| format!("agy-bg-{}", msg.id));
             yielded = false;
         }
-        if let Some(user_input) = step.user_input.as_ref() {
-            let Some(text) = user_input_text(user_input) else {
+        let prompt = match (step.user_input.as_ref(), parent_task) {
+            (Some(user_input), _) => Some(user_input_text(user_input)),
+            (None, Some(task)) => Some(Some(task.to_string())),
+            (None, None) => None,
+        };
+        if let Some(text) = prompt {
+            let Some(text) = text else {
                 continue;
             };
             parsed
@@ -1187,6 +2425,22 @@ fn project_steps(steps: &[Step]) -> SessionParse {
         // server's account, not the model's words, and nothing was called.
         // The work before it stays its own assistant turn.
         if let Some(failure) = step.turn_failure() {
+            // What the failing call itself cost, should the step report it.
+            if let Some(usage) = step.metadata.as_ref().and_then(|m| m.model_usage.as_ref()) {
+                parsed.spend_elsewhere.push((
+                    ts,
+                    TurnUsage {
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        cache_creation_input_tokens: usage.cache_write_tokens,
+                        cache_read_input_tokens: usage.cache_read_tokens,
+                    },
+                ));
+            }
+            if let Some(unshown) = pending.unshown_spend() {
+                parsed.spend_elsewhere.push(unshown);
+                pending = PendingAssistant::default();
+            }
             if !pending.is_empty() {
                 let fallback = pending.last_ts.or(ts).unwrap_or_else(Utc::now);
                 let id = background_id
@@ -1293,6 +2547,15 @@ fn project_steps(steps: &[Step]) -> SessionParse {
             continue;
         }
 
+        // A compaction (`/compact`) closes nothing and says nothing; it is
+        // shown as the shared compaction card, in the turn that made it.
+        if step.compacted() {
+            pending
+                .blocks
+                .extend(compaction_blocks(format!("agy-{idx}-compaction")));
+            continue;
+        }
+
         // Everything else is a tool execution. `metadata.tool_call` is the
         // correlation key the planner announced; when it was NOT announced
         // (a server-injected step, or a flow that skips the announcement)
@@ -1334,9 +2597,43 @@ fn project_steps(steps: &[Step]) -> SessionParse {
                 pending.blocks.push(tool_use_block(call));
             }
         }
+        // A sub-agent launch: the card names the child it created (so it can
+        // open the child's transcript) and reads as the child's lifecycle —
+        // settled with what it reported, or still pending — not as the
+        // harness's "Created the following subagent: {…}" receipt.
+        let launch = call
+            .and_then(|call| launches.get(call.id.as_str()).map(|child| (call, *child)));
+        let output = match launch {
+            Some((call, child)) => {
+                // The launch's card is normally in this turn; a user prompt or a
+                // wake-up between the announcement and its result leaves it in
+                // an earlier one.
+                if !stamp_subagent_meta(&mut pending.blocks, &call.id, &child.conversation_id) {
+                    for turn in parsed.turns.iter_mut().rev() {
+                        if stamp_subagent_meta(&mut turn.blocks, &call.id, &child.conversation_id) {
+                            break;
+                        }
+                    }
+                }
+                parsed.subagent_launches.push(SubagentLaunch {
+                    call_id: call.id.clone(),
+                    child_id: child.conversation_id.clone(),
+                    type_name: Some(child.type_name.trim().to_string())
+                        .filter(|name| !name.is_empty()),
+                });
+                let report = reports
+                    .get(child.conversation_id.as_str())
+                    .and_then(|bodies| subagent_report(bodies.iter().copied()));
+                Some(subagent_lifecycle_marker(
+                    &child.conversation_id,
+                    report.as_deref(),
+                ))
+            }
+            None => outcome.output,
+        };
         pending.blocks.push(ContentBlock::ToolResult {
             tool_use_id: call.map(|c| c.id.clone()).filter(|id| !id.is_empty()),
-            output_preview: outcome.output,
+            output_preview: output,
             is_error: outcome.is_error,
             agent_stats: None,
             images: Vec::new(),
@@ -1346,6 +2643,7 @@ fn project_steps(steps: &[Step]) -> SessionParse {
         });
     }
 
+    parsed.spend_elsewhere.extend(pending.unshown_spend());
     if !pending.is_empty() {
         let fallback = parsed.last_ts.unwrap_or_else(Utc::now);
         let turn = pending.finish(
@@ -1356,6 +2654,28 @@ fn project_steps(steps: &[Step]) -> SessionParse {
     }
 
     parsed
+}
+
+/// The context window Antigravity serves a model with, for the HISTORY gauge.
+///
+/// The window is Antigravity's, not the model vendor's: `agy acp` (1.5.19)
+/// sends `usage_update {used: 0, size}` on `session/new` and after every model
+/// switch, and reports 250000 for both Claude models (Opus 4.6 Thinking,
+/// Sonnet 4.6 Thinking) and 131072 for GPT-OSS 120B. Both differ from the
+/// generic table (200K Claude, nothing for GPT-OSS), so a reopened session
+/// would show a different window than the live one. Gemini's 1048576 already
+/// matches the generic table. Matched on the lowercased prefix, because the
+/// trajectory may name the model by its id (`claude-opus-4-6-thinking`) or by
+/// its display name (`Claude Opus 4.6 (Thinking)`).
+fn agy_context_window(model: Option<&str>) -> Option<u64> {
+    let normalized = model?.trim().to_ascii_lowercase();
+    if normalized.starts_with("claude") {
+        return Some(250_000);
+    }
+    if normalized.starts_with("gpt-oss") {
+        return Some(131_072);
+    }
+    infer_context_window_max_tokens(model)
 }
 
 fn display_model_name(info: &ModelInfo) -> Option<String> {
@@ -1465,13 +2785,226 @@ fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
     Some((display, serde_json::Value::Object(input).to_string()))
 }
 
+/// Antigravity's native sub-agent launcher.
+pub(crate) const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+
+/// The opening of agy's launch receipt (`Created the following subagent:\n{…}`,
+/// once its clock lines are off). The live path gives a launch this as its
+/// output — agy sends none — and the Agent card reads it, like Claude Code's
+/// "Async agent launched successfully", as a sub-agent running in the
+/// background (`isAsyncLaunchAckText`, `src/lib/background-agent.ts`).
+pub(crate) const SUBAGENT_LAUNCH_ACK: &str = "Created the following subagent:";
+
+/// The tool name a sub-agent launch is shown under — the name every Agent card
+/// path (`tool-call-normalization`, the activity timeline, the background-task
+/// lookup) already keys on, as the Grok and OpenCode parsers rename theirs.
+const SUBAGENT_DISPLAY_TOOL_NAME: &str = "Agent";
+
+/// `ToolUse.meta` key naming the child conversation an `invoke_subagent` call
+/// created: `{"antigravitySubagent": {"childSessionId": "<id>"}}`. The Agent
+/// card opens that conversation's transcript from it
+/// (`use-agent-call-model.ts::parseChildSessionId`); the live path stamps the
+/// same key (`acp::connection`).
+pub(crate) const SUBAGENT_META_KEY: &str = "antigravitySubagent";
+
+/// The `meta` value for [`SUBAGENT_META_KEY`].
+pub(crate) fn subagent_meta(child_id: &str) -> serde_json::Value {
+    serde_json::json!({ "childSessionId": child_id })
+}
+
+/// A sub-agent launch's card output: the background-task lifecycle marker the
+/// Agent card reads (`parseBackgroundTaskMarker`, `src/lib/background-agent.ts`)
+/// — settled with the child's report once it has sent one, "launched · result
+/// pending" before. The launch itself settles at once while the child runs on,
+/// so a launch is exactly what the marker describes: an asynchronous sub-agent
+/// with a lifecycle of its own. The live watcher
+/// (`background::Reader`) settles the same card with the same report, so a card
+/// flipped live and one re-read from disk agree.
+pub(crate) fn subagent_lifecycle_marker(child_id: &str, report: Option<&str>) -> String {
+    let payload = serde_json::json!({
+        "task_id": child_id,
+        "status": report.map(|_| "completed"),
+        "summary": serde_json::Value::Null,
+        "result": report,
+    });
+    format!("{}{payload}", crate::parsers::claude::BACKGROUND_TASK_MARKER)
+}
+
+/// What a child reported, as its launch card shows it: every message it sent
+/// the parent, in order, capped like any tool output.
+pub(crate) fn subagent_report<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    non_empty_capped(bodies.into_iter().collect::<Vec<_>>().join("\n\n---\n\n"))
+}
+
+/// `invoke_subagent`'s PascalCase arguments in the keys the Agent card reads:
+/// `TypeName` (the sub-agent definition, e.g. `research`) is its type, `Role`
+/// (a short title the model gives it) its description, `Prompt` its task.
+/// `Model` is kept as the card's model chip. `None` for anything that is not
+/// that shape, so an unrelated tool is never reshaped.
+pub(crate) fn canonical_subagent_input(
+    input: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let object = input.as_object()?;
+    let text = |key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let prompt = text("Prompt");
+    let type_name = text("TypeName");
+    if prompt.is_none() && type_name.is_none() {
+        return None;
+    }
+    let mut canonical = serde_json::Map::new();
+    for (key, value) in [
+        ("description", text("Role")),
+        ("prompt", prompt),
+        ("subagent_type", type_name),
+        ("model", text("Model")),
+    ] {
+        if let Some(value) = value {
+            canonical.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+        }
+    }
+    Some(serde_json::Value::Object(canonical))
+}
+
+/// agy's native file tools in the keys the Read / Write / Edit cards read.
+///
+/// agy (1.5.20) names their arguments in PascalCase — `read_file {Path,
+/// StartLine, EndLine}`, `write_file {Path, Content}`, `edit_file {Path,
+/// Target, Replacement}` — on the wire and in the trajectory alike, so neither
+/// path showed the file, the written content or the diff. Keys this does not
+/// know are kept as they are. `None` for every other tool (and for an input
+/// without a `Path`), which is left untouched.
+///
+/// 1.5.22 added a multi-site form, `edit_file {Path, Edits: [{Target,
+/// Replacement}, …]}`. Its replacements become one `old_string` /
+/// `new_string` pair, joined with the line live diffs put between two hunks
+/// of one file (`acp::connection::HUNK_SEPARATOR`), so the Edit card draws
+/// every replacement with the elision marked between them.
+pub(crate) fn canonical_file_tool_input(
+    name: &str,
+    input: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let renames: &[(&str, &str)] = match name {
+        "read_file" => &[("Path", "file_path")],
+        "write_file" => &[("Path", "file_path"), ("Content", "content")],
+        "edit_file" => &[
+            ("Path", "file_path"),
+            ("Target", "old_string"),
+            ("Replacement", "new_string"),
+            ("ReplaceAll", "replace_all"),
+        ],
+        _ => return None,
+    };
+    let object = input.as_object()?;
+    object.get("Path")?.as_str()?;
+    let mut canonical = serde_json::Map::new();
+    for (key, value) in object {
+        let key = renames
+            .iter()
+            .find(|(from, _)| from == key)
+            .map_or(key.as_str(), |(_, to)| to);
+        canonical.insert(key.to_string(), value.clone());
+    }
+    // A ranged read in the Read card's terms: `offset` is the first line
+    // (1-based, as `StartLine` is), `limit` how many lines from it.
+    if name == "read_file" {
+        let line = |key: &str| object.get(key).and_then(serde_json::Value::as_u64);
+        if let Some(start) = line("StartLine") {
+            canonical.insert("offset".into(), start.into());
+            if let Some(end) = line("EndLine").filter(|end| *end >= start) {
+                canonical.insert("limit".into(), (end - start + 1).into());
+            }
+        }
+    }
+    if name == "edit_file" && !canonical.contains_key("old_string") {
+        if let Some((old, new)) = object.get("Edits").and_then(joined_edit_hunks) {
+            canonical.remove("Edits");
+            canonical.insert("old_string".into(), old.into());
+            canonical.insert("new_string".into(), new.into());
+        }
+    }
+    Some(serde_json::Value::Object(canonical))
+}
+
+/// `edit_file`'s `Edits` as one old/new pair (see
+/// [`canonical_file_tool_input`]). `None` unless it is a non-empty list whose
+/// every entry has a string `Target` and `Replacement`.
+fn joined_edit_hunks(edits: &serde_json::Value) -> Option<(String, String)> {
+    let hunks = edits.as_array().filter(|hunks| !hunks.is_empty())?;
+    let (mut old, mut new) = (String::new(), String::new());
+    for (i, hunk) in hunks.iter().enumerate() {
+        let target = hunk.get("Target")?.as_str()?;
+        let replacement = hunk.get("Replacement")?.as_str()?;
+        if i > 0 {
+            for side in [&mut old, &mut new] {
+                if !side.ends_with('\n') {
+                    side.push('\n');
+                }
+                side.push_str(crate::acp::connection::HUNK_SEPARATOR);
+                side.push('\n');
+            }
+        }
+        old.push_str(target);
+        new.push_str(replacement);
+    }
+    Some((old, new))
+}
+
+/// Name the child on the launch's `ToolUse`, wherever in `blocks` it is.
+/// `false` when the launch's card is not among them.
+fn stamp_subagent_meta(blocks: &mut [ContentBlock], call_id: &str, child_id: &str) -> bool {
+    for block in blocks.iter_mut().rev() {
+        if let ContentBlock::ToolUse {
+            tool_use_id: Some(id),
+            meta,
+            ..
+        } = block
+        {
+            if id == call_id {
+                let mut object = match meta.take() {
+                    Some(serde_json::Value::Object(object)) => object,
+                    _ => serde_json::Map::new(),
+                };
+                object.insert(SUBAGENT_META_KEY.to_string(), subagent_meta(child_id));
+                *meta = Some(serde_json::Value::Object(object));
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
-    let (name, input) = match unwrap_mcp_dispatch(call) {
-        Some((name, input)) => (name, Some(input)),
-        None => (
+    let raw_input =
+        || (!call.arguments_json.trim().is_empty()).then(|| call.arguments_json.clone());
+    let parsed_input = || serde_json::from_str::<serde_json::Value>(call.arguments_json.trim()).ok();
+    let (name, input) = if call.name == INVOKE_SUBAGENT_TOOL_NAME {
+        // The card is the Agent card whatever the arguments hold — as live,
+        // where the name alone decides — with the raw ones kept when they are
+        // not the shape the card's keys come from.
+        (
+            SUBAGENT_DISPLAY_TOOL_NAME.to_string(),
+            parsed_input()
+                .as_ref()
+                .and_then(canonical_subagent_input)
+                .map(|input| input.to_string())
+                .or_else(raw_input),
+        )
+    } else if let Some((name, input)) = unwrap_mcp_dispatch(call) {
+        (name, Some(input))
+    } else {
+        (
             call.name.clone(),
-            (!call.arguments_json.trim().is_empty()).then(|| call.arguments_json.clone()),
-        ),
+            parsed_input()
+                .and_then(|input| canonical_file_tool_input(&call.name, &input))
+                .map(|input| input.to_string())
+                .or_else(raw_input),
+        )
     };
     ContentBlock::ToolUse {
         tool_use_id: (!call.id.is_empty()).then(|| call.id.clone()),
@@ -1520,11 +3053,13 @@ fn step_outcome(step: &Step) -> Option<StepOutcome> {
 
     if let Some(result) = step.generic_result() {
         let command = step.command_result();
+        // A command's own output is the structured body, kept verbatim; only
+        // the model-facing result text carries the harness's clock lines.
         let text = command
             .map(|run| run.output.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or(&result.text);
-        if !text.is_empty() || command.is_some() {
+            .unwrap_or_else(|| strip_tool_timing_header(&result.text));
+        if !result.text.is_empty() || !text.is_empty() || command.is_some() {
             return Some(StepOutcome {
                 output: non_empty_capped(text.to_owned()),
                 is_error: status_error
@@ -1753,6 +3288,37 @@ fn step_outcome(step: &Step) -> Option<StepOutcome> {
     })
 }
 
+/// Drop the clock lines the 1.5 harness opens every tool's model-facing result
+/// with (`Created At: <rfc3339>\nCompleted At: <rfc3339>\n`, the second absent
+/// while the tool still runs). They are for the model's sense of time; on a
+/// card they bury the one line that matters (`OK`, the file, the answer). Only
+/// a leading run of exactly those lines goes — the same words further down are
+/// the tool's own output.
+pub(crate) fn strip_tool_timing_header(text: &str) -> &str {
+    // `2026-11-30T09:58:39+08:00`: only a line whose value reads as that
+    // clock is the harness's — a command can print "Created At: …" itself.
+    let is_clock = |value: &str| {
+        let bytes = value.trim_end().as_bytes();
+        bytes.len() >= 19
+            && bytes[..4].iter().all(u8::is_ascii_digit)
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes[10] == b'T'
+            && bytes[13] == b':'
+    };
+    let mut rest = text;
+    for label in ["Created At: ", "Completed At: "] {
+        if let Some(after) = rest.strip_prefix(label) {
+            let (value, tail) = after.split_once('\n').unwrap_or((after, ""));
+            if !is_clock(value) {
+                break;
+            }
+            rest = tail;
+        }
+    }
+    rest
+}
+
 /// A harness `ToolResponse.response_json` as readable text.
 ///
 /// The harness wraps a tool's payload as `{"result": "<text>"}`, which is a
@@ -1848,6 +3414,57 @@ mod tests {
             parser.get_conversation("nope"),
             Err(ParseError::ConversationNotFound(_))
         ));
+    }
+
+    /// A step billed for a turn that rendered nothing still counts.
+    #[test]
+    fn a_billed_turn_with_nothing_to_show_keeps_its_spend() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = |at: i64, query: &str| Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: query.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let billed = |at: i64, input: u64, response: &str| Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: input,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                }),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: response.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let steps = vec![
+            user(1_700_000_000, "first"),
+            billed(1_700_000_010, 300, ""),
+            user(1_700_000_020, "second"),
+            billed(1_700_000_030, 40, "answer"),
+        ];
+        write_steps(dir.path(), "s1", &steps);
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation("s1")
+            .unwrap();
+        let input: u64 = detail
+            .turns
+            .iter()
+            .filter_map(|t| t.usage.as_ref())
+            .map(|u| u.input_tokens)
+            .sum();
+        assert_eq!(input, 300 + 40);
     }
 
     #[test]
@@ -1971,6 +3588,32 @@ mod tests {
         assert_eq!(usage.cache_read_input_tokens, 900);
         let stats = detail.session_stats.expect("session stats");
         assert_eq!(stats.context_window_used_tokens, Some(1_000));
+    }
+
+    // The history gauge uses the window `agy acp` itself reports in
+    // `usage_update.size` (1.5.19), not the model vendor's.
+    #[test]
+    fn history_window_matches_what_agy_reports_live() {
+        for claude in [
+            "claude-opus-4-6-thinking",
+            "claude-sonnet-4-6",
+            "Claude Opus 4.6 (Thinking)",
+        ] {
+            assert_eq!(agy_context_window(Some(claude)), Some(250_000), "{claude}");
+        }
+        assert_eq!(
+            agy_context_window(Some("gpt-oss-120b-medium")),
+            Some(131_072)
+        );
+        assert_eq!(
+            agy_context_window(Some("GPT-OSS 120B (Medium)")),
+            Some(131_072)
+        );
+        assert_eq!(
+            agy_context_window(Some("gemini-3.8-flash")),
+            Some(1_048_576)
+        );
+        assert_eq!(agy_context_window(None), None);
     }
 
     // A turn ends when its own last step ended — NOT when the user came back.
@@ -2242,6 +3885,204 @@ mod tests {
         }
     }
 
+    /// `agy acp` stamps no `model_info` on its steps; the model is named only
+    /// in `gen_metadata`, joined through the step's execution id and model
+    /// enum. Shape measured on agy 1.5.18 / 1.5.19 trajectories. The two
+    /// prompts share one (placeholder) enum across a model switch, so each
+    /// reply must take its own execution's model, not the latest one.
+    #[test]
+    fn agy_replies_take_their_model_from_gen_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = |at: i64, text: &str, execution: &str| {
+            let mut step = reply_step(at, text);
+            let metadata = step.metadata.as_mut().unwrap();
+            metadata.generator_model = 1320;
+            metadata.execution_id = execution.into();
+            step
+        };
+        write_steps(
+            dir.path(),
+            "s-agy-model",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                generated(1_700_000_002, "hello", "exec-1"),
+                prompt_step(1_700_000_010, "again"),
+                generated(1_700_000_012, "hello again", "exec-2"),
+            ],
+        );
+        let conn = Connection::open(dir.path().join("s-agy-model.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0)",
+            [],
+        )
+        .unwrap();
+        let rows = [
+            // A title/summary call: no request, so it names no model.
+            GenMetadata {
+                request: None,
+                execution_id: "exec-1".into(),
+            },
+            GenMetadata {
+                request: Some(GenRequest {
+                    model: 1320,
+                    model_name: "gemini-3.8-flash-low".into(),
+                }),
+                execution_id: "exec-1".into(),
+            },
+            GenMetadata {
+                request: Some(GenRequest {
+                    model: 1320,
+                    model_name: "gemini-3.1-pro-low".into(),
+                }),
+                execution_id: "exec-2".into(),
+            },
+        ];
+        for (idx, row) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO gen_metadata (idx, data) VALUES (?1, ?2)",
+                rusqlite::params![idx as i64, row.encode_to_vec()],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let detail = parser.get_conversation("s-agy-model").unwrap();
+        let models: Vec<_> = detail
+            .turns
+            .iter()
+            .filter(|turn| matches!(turn.role, TurnRole::Assistant))
+            .map(|turn| turn.model.as_deref())
+            .collect();
+        assert_eq!(
+            models,
+            vec![Some("gemini-3.8-flash-low"), Some("gemini-3.1-pro-low")]
+        );
+        assert_eq!(detail.summary.model.as_deref(), Some("gemini-3.1-pro-low"));
+        // The listing reads only the latest named row, and ends on the same
+        // model as the full read.
+        let listed = parser.list_conversations().unwrap();
+        let listed = listed.iter().find(|c| c.id == "s-agy-model").unwrap();
+        assert_eq!(listed.model, detail.summary.model);
+
+        // A store with no `gen_metadata` table (older standalone-server
+        // files) still parses, just without a model.
+        write_steps(
+            dir.path(),
+            "s-no-gen",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                generated(1_700_000_002, "hello", "exec-1"),
+            ],
+        );
+        let detail = parser.get_conversation("s-no-gen").unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        assert!(detail.turns.iter().all(|turn| turn.model.is_none()));
+        let listed = parser.list_conversations().unwrap();
+        let listed = listed.iter().find(|c| c.id == "s-no-gen").unwrap();
+        assert_eq!(listed.model, None);
+    }
+
+    /// The listing reads `gen_metadata` only for the step the session's model
+    /// is read off, and lands on the full read's model: past a last turn that
+    /// failed on another model (a failure line names no model), and past the
+    /// rows of later calls that are not that step's.
+    #[test]
+    fn the_listing_reads_the_model_the_full_read_ends_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = |mut step: Step, model: i32, execution: &str| {
+            let metadata = step.metadata.as_mut().unwrap();
+            metadata.generator_model = model;
+            metadata.execution_id = execution.into();
+            step
+        };
+        write_steps(
+            dir.path(),
+            "s-agy-tail",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                stamp(reply_step(1_700_000_002, "hello"), 1320, "exec-1"),
+                prompt_step(1_700_000_010, "again"),
+                stamp(error_step(1_700_000_012, true), 1321, "exec-2"),
+            ],
+        );
+        let conn = Connection::open(dir.path().join("s-agy-tail.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0)",
+            [],
+        )
+        .unwrap();
+        let row = |model: i32, name: &str, execution: &str| GenMetadata {
+            request: Some(GenRequest {
+                model,
+                model_name: name.into(),
+            }),
+            execution_id: execution.into(),
+        };
+        let rows = [
+            row(1320, "gemini-3.8-flash-low", "exec-1"),
+            // A second call of the same prompt on another model.
+            row(1400, "gemini-3.8-flash-lite", "exec-1"),
+            row(1321, "gemini-3.1-pro-high", "exec-2"),
+            GenMetadata {
+                request: None,
+                execution_id: "exec-2".into(),
+            },
+        ];
+        for (idx, row) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO gen_metadata (idx, data) VALUES (?1, ?2)",
+                rusqlite::params![idx as i64, row.encode_to_vec()],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let detail = parser.get_conversation("s-agy-tail").unwrap();
+        assert_eq!(
+            detail.summary.model.as_deref(),
+            Some("gemini-3.8-flash-low")
+        );
+        let listed = parser.list_conversations().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].model, detail.summary.model);
+
+        // The last reply's call left no row at all (neither its execution nor
+        // its enum): the full read names the session by an earlier reply,
+        // and so does the listing.
+        write_steps(
+            dir.path(),
+            "s-agy-unmatched",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                stamp(reply_step(1_700_000_002, "hello"), 1320, "exec-1"),
+                prompt_step(1_700_000_010, "again"),
+                stamp(reply_step(1_700_000_012, "hello again"), 1999, "exec-9"),
+            ],
+        );
+        let conn = Connection::open(dir.path().join("s-agy-unmatched.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO gen_metadata (idx, data) VALUES (0, ?1)",
+            rusqlite::params![row(1320, "gemini-3.8-flash-low", "exec-1").encode_to_vec()],
+        )
+        .unwrap();
+        drop(conn);
+        let detail = parser.get_conversation("s-agy-unmatched").unwrap();
+        assert_eq!(
+            detail.summary.model.as_deref(),
+            Some("gemini-3.8-flash-low")
+        );
+        let listed = parser.list_conversations().unwrap();
+        let listed = listed.iter().find(|c| c.id == "s-agy-unmatched").unwrap();
+        assert_eq!(listed.model, detail.summary.model);
+    }
+
     // A turn the executor died in before the model said anything (the 403
     // refusal of a user's location) is the prompt and the failure line — in
     // the server's words, not the generic "terminated due to error", and not a
@@ -2359,6 +4200,137 @@ mod tests {
         );
         assert_eq!(
             newest_round_failure(dir.path(), "s-ok", at(1_700_000_000)),
+            None
+        );
+    }
+
+    /// A `CHECKPOINT` step as agy 1.5.20 stores one for `/compact`.
+    fn checkpoint_step(at: i64, status: i32) -> Step {
+        Step {
+            status,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: 11_000,
+                    output_tokens: 30,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            checkpoint: Some(CheckpointStep {}),
+            ..Default::default()
+        }
+    }
+
+    // `/compact` leaves nothing but its `CHECKPOINT` step; a reopened session
+    // shows it as the shared compaction card in the `/compact` turn, and the
+    // conversation goes on after it.
+    #[test]
+    fn a_compaction_checkpoint_is_the_shared_compaction_card() {
+        let dir = tempfile::tempdir().unwrap();
+        write_steps(
+            dir.path(),
+            "s-compact",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                reply_step(1_700_000_001, "hello"),
+                prompt_step(1_700_000_010, "/compact"),
+                checkpoint_step(1_700_000_011, STEP_STATUS_DONE),
+                prompt_step(1_700_000_020, "after"),
+                reply_step(1_700_000_021, "still here"),
+            ],
+        );
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let detail = parser.get_conversation("s-compact").unwrap();
+        let shape: Vec<String> = detail
+            .turns
+            .iter()
+            .map(|turn| match (&turn.role, turn.blocks.as_slice()) {
+                (TurnRole::User, [ContentBlock::Text { text }]) => format!("user:{text}"),
+                (TurnRole::Assistant, [ContentBlock::Text { text }]) => format!("reply:{text}"),
+                (
+                    TurnRole::Assistant,
+                    [ContentBlock::ToolUse {
+                        tool_use_id: Some(call),
+                        meta: Some(meta),
+                        ..
+                    }, ContentBlock::ToolResult {
+                        tool_use_id: Some(result),
+                        is_error: false,
+                        ..
+                    }],
+                ) if call == result => format!("compaction:{}", meta["contextCompaction"]),
+                other => panic!("unexpected turn {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "user:hi",
+                "reply:hello",
+                "user:/compact",
+                r#"compaction:{"version":1}"#,
+                "user:after",
+                "reply:still here",
+            ]
+        );
+        // The summarization call is billed to the turn that made it.
+        let compaction = &detail.turns[3];
+        assert_eq!(
+            compaction.usage.as_ref().map(|u| u.input_tokens),
+            Some(11_000)
+        );
+    }
+
+    #[test]
+    fn the_newest_round_compaction_is_read_for_the_turn_that_just_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |seconds| Utc.timestamp_opt(seconds, 0).single().unwrap();
+        write_steps(
+            dir.path(),
+            "s-live",
+            &[
+                prompt_step(1_700_000_000, "hi"),
+                reply_step(1_700_000_001, "hello"),
+                prompt_step(1_700_000_010, "/compact"),
+                checkpoint_step(1_700_000_011, STEP_STATUS_DONE),
+            ],
+        );
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-live", at(1_700_000_010)),
+            Some(3)
+        );
+        // A prompt stored before the turn began is an EARLIER round's.
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-live", at(1_700_000_011)),
+            None
+        );
+        assert_eq!(newest_round_compaction(dir.path(), "missing", at(0)), None);
+        // A checkpoint that did not finish is no compaction.
+        write_steps(
+            dir.path(),
+            "s-error",
+            &[
+                prompt_step(1_700_000_000, "/compact"),
+                checkpoint_step(1_700_000_001, STEP_STATUS_ERROR),
+            ],
+        );
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-error", at(1_700_000_000)),
+            None
+        );
+        // An earlier round's compaction is not this turn's.
+        write_steps(
+            dir.path(),
+            "s-earlier",
+            &[
+                prompt_step(1_700_000_000, "/compact"),
+                checkpoint_step(1_700_000_001, STEP_STATUS_DONE),
+                prompt_step(1_700_000_010, "hi"),
+            ],
+        );
+        assert_eq!(
+            newest_round_compaction(dir.path(), "s-earlier", at(1_700_000_010)),
             None
         );
     }
@@ -2698,15 +4670,328 @@ mod tests {
 
     /// #948: built with an agent's launch env, the parser reads where THAT
     /// env puts the agent's files, not where codeg's own environment does.
+    /// The CLI's tree leads; the old standalone server's tree stays readable.
     #[test]
     fn for_env_reads_the_home_of_the_launch_env() {
         let env = AgentEnv::with_overrides(&[("GEMINI_HOME", "/relocated/agy")]);
+        let parser = AntigravityParser::for_env(&env);
         assert_eq!(
-            AntigravityParser::for_env(&env).base_dir,
+            parser.base_dir,
             PathBuf::from("/relocated/agy")
-                .join("antigravity-acp")
+                .join("antigravity-cli")
                 .join("conversations")
         );
+        assert_eq!(
+            parser.legacy_dir,
+            Some(
+                PathBuf::from("/relocated/agy")
+                    .join("antigravity-acp")
+                    .join("conversations")
+            )
+        );
+    }
+
+    #[test]
+    fn decodes_the_cli_file_uris() {
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                file_uri_to_path("file:///Users/me/my%20repo").as_deref(),
+                Some("/Users/me/my repo")
+            );
+            assert_eq!(
+                file_uri_to_path("file://localhost/Users/me/my%20repo").as_deref(),
+                Some("/Users/me/my repo")
+            );
+        }
+        assert_eq!(file_uri_to_path("https://example.com/repo"), None);
+    }
+
+    #[test]
+    fn reads_workspace_cwd_from_cli_conversation_summaries_db() {
+        let root = tempfile::tempdir().unwrap();
+        let cli_dir = root.path().join("antigravity-cli");
+        let conv_dir = cli_dir.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+
+        // 写入不含 `steps` 表的真实 `conversation_summaries.db`
+        let summary_db = cli_dir.join(SUMMARY_DB_NAME);
+        let conn = Connection::open(&summary_db).unwrap();
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        let workspace_path = root.path().join("my repo");
+        std::fs::create_dir_all(&workspace_path).unwrap();
+        let uri = url::Url::from_directory_path(&workspace_path)
+            .unwrap()
+            .to_string();
+        let expected_path = file_uri_to_path(&uri).unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?1, ?2)",
+            rusqlite::params!["cli-session-1", serde_json::to_string(&vec![uri]).unwrap()],
+        )
+        .unwrap();
+        drop(conn);
+
+        // 写入对应的会话轨迹 DB（无 .meta sidecar）
+        let db_path = conv_dir.join("cli-session-1.db");
+        let step_conn = Connection::open(&db_path).unwrap();
+        step_conn
+            .execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                [],
+            )
+            .unwrap();
+        let user_step = Step {
+            user_input: Some(UserInput {
+                query: "hello from agy acp".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        step_conn
+            .execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                [user_step.encode_to_vec()],
+            )
+            .unwrap();
+        drop(step_conn);
+
+        let parser = AntigravityParser::with_base_dir(conv_dir);
+        let listed = parser.list_conversations().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "cli-session-1");
+        assert_eq!(listed[0].folder_path.as_deref(), Some(expected_path.as_str()));
+
+        let detail = parser.get_conversation("cli-session-1").unwrap();
+        assert_eq!(
+            detail.summary.folder_path.as_deref(),
+            Some(expected_path.as_str())
+        );
+    }
+
+    /// A CLI tree under `root` (`<root>/antigravity-cli`) holding one session
+    /// per `(id, title, first prompt)`, its title stored as agy stores it in
+    /// `conversation_summaries.db` (empty until agy names the session).
+    /// Returns the tree's `conversations/` directory.
+    fn write_titled_cli_sessions(root: &Path, sessions: &[(&str, &str, &str)]) -> PathBuf {
+        let cli_dir = root.join("antigravity-cli");
+        let conv_dir = cli_dir.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+
+        let conn = Connection::open(cli_dir.join(SUMMARY_DB_NAME)).unwrap();
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, \
+             title TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', \
+             workspace_uris TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (id, title, prompt) in sessions {
+            conn.execute(
+                "INSERT INTO conversation_summaries \
+                 (conversation_id, title, preview, workspace_uris) VALUES (?1, ?2, ?3, '[]')",
+                rusqlite::params![id, title, prompt],
+            )
+            .unwrap();
+            let steps = Connection::open(conv_dir.join(format!("{id}.db"))).unwrap();
+            steps
+                .execute(
+                    "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                    [],
+                )
+                .unwrap();
+            let user_step = Step {
+                user_input: Some(UserInput {
+                    query: (*prompt).into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            steps
+                .execute(
+                    "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                    [user_step.encode_to_vec()],
+                )
+                .unwrap();
+        }
+        conv_dir
+    }
+
+    /// agy names a session itself and publishes that name live, which codeg
+    /// writes to the row; the history parser must read the same name, or each
+    /// detail fetch writes the first prompt back over it (issue #1375). A
+    /// session agy has not named yet keeps its first prompt.
+    #[test]
+    fn titles_a_cli_session_by_the_title_agy_generated() {
+        let root = tempfile::tempdir().unwrap();
+        let published = "  多子智能体文件夹快速查看  ";
+        let conv_dir = write_titled_cli_sessions(
+            root.path(),
+            &[
+                ("named", published, "多个子智能体快速看下文件夹"),
+                ("unnamed", "", "hello from agy acp"),
+            ],
+        );
+
+        // The title the live path writes for agy's publish.
+        let live = crate::acp::session_title::wire_title(AgentType::Antigravity, Some(published));
+        assert_eq!(live.as_deref(), Some("多子智能体文件夹快速查看"));
+
+        let parser = AntigravityParser::with_base_dir(conv_dir);
+        let listed = parser.list_conversations().unwrap();
+        let listed_title = |id: &str| {
+            listed
+                .iter()
+                .find(|c| c.id == id)
+                .and_then(|c| c.title.clone())
+        };
+        assert_eq!(listed_title("named"), live);
+        assert_eq!(
+            listed_title("unnamed").as_deref(),
+            Some("hello from agy acp")
+        );
+
+        assert_eq!(
+            parser.get_conversation("named").unwrap().summary.title,
+            live
+        );
+        assert_eq!(
+            parser
+                .get_conversation("unnamed")
+                .unwrap()
+                .summary
+                .title
+                .as_deref(),
+            Some("hello from agy acp")
+        );
+    }
+
+    /// A session opened from the CLI's default tree (`fallback`, when
+    /// `GEMINI_HOME` points elsewhere) is named by THAT tree's summaries
+    /// index, not the configured one's, which does not know it.
+    #[test]
+    fn a_session_read_from_the_default_tree_takes_that_trees_title() {
+        let configured = tempfile::tempdir().unwrap();
+        let default_home = tempfile::tempdir().unwrap();
+        let base_dir = write_titled_cli_sessions(configured.path(), &[]);
+        let fallback = write_titled_cli_sessions(
+            default_home.path(),
+            &[("elsewhere", "Generated Name", "the first prompt")],
+        );
+
+        let parser = AntigravityParser {
+            base_dir,
+            legacy_dir: None,
+            fallback: Some(fallback),
+        };
+        assert_eq!(
+            parser
+                .get_conversation("elsewhere")
+                .unwrap()
+                .summary
+                .title
+                .as_deref(),
+            Some("Generated Name")
+        );
+    }
+
+    /// A CLI session restored without the shared `conversation_summaries.db`
+    /// row (which backups no longer carry) still knows its folder from its own
+    /// `trajectory_metadata_blob` — and a legacy record, whose repeated field 7
+    /// lists the folder FIRST and then the skill directories, names the folder
+    /// rather than the last skills directory.
+    #[test]
+    fn reads_workspace_cwd_from_the_trajectory_metadata_blob() {
+        let root = tempfile::tempdir().unwrap();
+        let conv_dir = root.path().join("antigravity-cli").join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        let workspace = root.path().join("my repo");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let uri = url::Url::from_directory_path(&workspace).unwrap().to_string();
+        let expected = file_uri_to_path(&uri).unwrap();
+        let skills_uri = url::Url::from_directory_path(workspace.join(".agents").join("skills"))
+            .unwrap()
+            .to_string();
+
+        let cases = [
+            (
+                "cli-blob",
+                TrajectoryMetadata {
+                    workspaces: Some(TrajectoryWorkspaces {
+                        primary_uri: uri.clone(),
+                    }),
+                    workspace_uris: vec![uri.clone()],
+                    ..Default::default()
+                },
+            ),
+            (
+                "legacy-blob",
+                TrajectoryMetadata {
+                    workspaces: None,
+                    workspace_uris: vec![uri.clone(), skills_uri.clone()],
+                    ..Default::default()
+                },
+            ),
+            (
+                "workspace-set-only",
+                TrajectoryMetadata {
+                    workspaces: Some(TrajectoryWorkspaces {
+                        primary_uri: uri.clone(),
+                    }),
+                    workspace_uris: Vec::new(),
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (id, meta) in &cases {
+            let conn = Connection::open(conv_dir.join(format!("{id}.db"))).unwrap();
+            conn.execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+                [],
+            )
+            .unwrap();
+            let step = Step {
+                user_input: Some(UserInput {
+                    query: format!("hello from {id}"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            conn.execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                [step.encode_to_vec()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+                [meta.encode_to_vec()],
+            )
+            .unwrap();
+        }
+
+        let parser = AntigravityParser::with_base_dir(conv_dir);
+        let listed = parser.list_conversations().unwrap();
+        assert_eq!(listed.len(), cases.len());
+        for summary in &listed {
+            assert_eq!(
+                summary.folder_path.as_deref(),
+                Some(expected.as_str()),
+                "{}",
+                summary.id
+            );
+        }
+        for (id, _) in &cases {
+            let detail = parser.get_conversation(id).unwrap();
+            assert_eq!(detail.summary.folder_path.as_deref(), Some(expected.as_str()), "{id}");
+        }
     }
 
     /// One question of an `ask_question` step, options numbered from `"1"` the
@@ -2753,7 +5038,9 @@ mod tests {
             ..Default::default()
         };
         write_steps(dir.path(), "test-session", &[step]);
-        let parsed = project_steps(&read_trajectory(&dir.path().join("test-session.db")).0);
+        let parsed = project_steps(
+            &read_trajectory(&dir.path().join("test-session.db"), TrajectoryRead::Full).0,
+        );
         let blocks: Vec<&ContentBlock> = parsed.turns.iter().flat_map(|t| &t.blocks).collect();
         let name = blocks
             .iter()
@@ -2874,6 +5161,187 @@ mod tests {
         assert_eq!(partly["answers"][1]["selected"], serde_json::json!([]));
     }
 
+    #[test]
+    fn migrate_legacy_session_copies_db_and_brain_and_stays_idempotent() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy_conv = root.path().join(ACP_SUBDIR).join(SESSIONS_DIR_NAME);
+        let legacy_brain = root
+            .path()
+            .join(ACP_SUBDIR)
+            .join(BRAIN_DIR_NAME)
+            .join("legacy-1");
+        std::fs::create_dir_all(&legacy_conv).unwrap();
+        std::fs::create_dir_all(legacy_brain.join("nested")).unwrap();
+
+        let step = Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(1_700_000_000),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: "来自旧版 acp server 的会话".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        write_steps(&legacy_conv, "legacy-1", &[step]);
+        std::fs::write(
+            legacy_conv.join("legacy-1.meta"),
+            r#"{"cwd":"/Users/demo/project","mode_id":"yolo"}"#,
+        )
+        .unwrap();
+        std::fs::write(legacy_brain.join("nested").join("note.md"), "artifact").unwrap();
+
+        // 首次迁移：应将 .db 与 brain 迁移至 antigravity-cli，并保留旧目录原件。
+        assert!(migrate_legacy_session_to_cli(root.path(), "legacy-1").unwrap());
+
+        let cli_db = root
+            .path()
+            .join(CLI_SUBDIR)
+            .join(SESSIONS_DIR_NAME)
+            .join("legacy-1.db");
+        let cli_note = root
+            .path()
+            .join(CLI_SUBDIR)
+            .join(BRAIN_DIR_NAME)
+            .join("legacy-1")
+            .join("nested")
+            .join("note.md");
+        assert!(cli_db.is_file());
+        assert_eq!(std::fs::read_to_string(&cli_note).unwrap(), "artifact");
+        assert!(legacy_conv.join("legacy-1.db").is_file());
+        assert!(legacy_conv.join("legacy-1.meta").is_file());
+
+        // 迁移后解析器列表不应去重失败或丢失原始工作区 cwd。
+        let env = AgentEnv::with_overrides(&[(
+            "GEMINI_HOME",
+            root.path().to_string_lossy().as_ref(),
+        )]);
+        let parser = AntigravityParser::for_env(&env);
+        let list = parser.list_conversations().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "legacy-1");
+        assert_eq!(list[0].folder_path.as_deref(), Some("/Users/demo/project"));
+        assert_eq!(
+            list[0].title.as_deref(),
+            Some("来自旧版 acp server 的会话")
+        );
+
+        // 再次调用应保持幂等，不覆盖新目录中后续追加的新步骤。
+        let cli_conn = Connection::open(&cli_db).unwrap();
+        let new_step = Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(1_700_000_010),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: "新 acp 续聊回复".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cli_conn
+            .execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (1, ?1)",
+                rusqlite::params![new_step.encode_to_vec()],
+            )
+            .unwrap();
+        drop(cli_conn);
+
+        assert!(!migrate_legacy_session_to_cli(root.path(), "legacy-1").unwrap());
+        let detail = parser.get_conversation("legacy-1").unwrap();
+        assert_eq!(detail.turns.len(), 2);
+    }
+
+    #[test]
+    fn migrate_legacy_session_includes_uncheckpointed_wal_data() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy_conv = root.path().join(ACP_SUBDIR).join(SESSIONS_DIR_NAME);
+        std::fs::create_dir_all(&legacy_conv).unwrap();
+
+        let legacy_db = legacy_conv.join("wal-session.db");
+        let conn = Connection::open(&legacy_db).unwrap();
+        // 启用 WAL 且关闭自动 checkpoint，确保最新提交留在 -wal 中。
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        conn.execute(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+            [],
+        )
+        .unwrap();
+        let step = Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(1_700_000_100),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: "WAL 未刷盘的消息".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+            rusqlite::params![step.encode_to_vec()],
+        )
+        .unwrap();
+
+        // 保持连接打开（WAL 未 checkpoint），执行迁移后目标库应完整包含该消息。
+        assert!(migrate_legacy_session_to_cli(root.path(), "wal-session").unwrap());
+        drop(conn);
+
+        let cli_db = root
+            .path()
+            .join(CLI_SUBDIR)
+            .join(SESSIONS_DIR_NAME)
+            .join("wal-session.db");
+        let (steps, _) = read_trajectory(&cli_db, TrajectoryRead::Full);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].user_input.as_ref().map(|u| u.query.as_str()),
+            Some("WAL 未刷盘的消息")
+        );
+    }
+
+    #[test]
+    fn migrate_legacy_session_replaces_empty_placeholder_and_rejects_unsafe_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy_conv = root.path().join(ACP_SUBDIR).join(SESSIONS_DIR_NAME);
+        let cli_conv = root.path().join(CLI_SUBDIR).join(SESSIONS_DIR_NAME);
+        std::fs::create_dir_all(&legacy_conv).unwrap();
+        std::fs::create_dir_all(&cli_conv).unwrap();
+
+        // 合法旧会话 + 目标 0 字节占位文件：应允许覆盖。
+        let step = Step {
+            user_input: Some(UserInput {
+                query: "恢复内容".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        write_steps(&legacy_conv, "placeholder-1", &[step]);
+        std::fs::write(cli_conv.join("placeholder-1.db"), b"").unwrap();
+        assert!(migrate_legacy_session_to_cli(root.path(), "placeholder-1").unwrap());
+        assert_eq!(
+            read_trajectory(&cli_conv.join("placeholder-1.db"), TrajectoryRead::Full)
+                .0
+                .len(),
+            1
+        );
+
+        // 旧会话不存在或为 0 字节时跳过。
+        std::fs::write(legacy_conv.join("empty-old.db"), b"").unwrap();
+        assert!(!migrate_legacy_session_to_cli(root.path(), "empty-old").unwrap());
+        assert!(!migrate_legacy_session_to_cli(root.path(), "missing").unwrap());
+
+        // 非法路径 ID 直接拒绝，不越界访问。
+        for bad in ["", ".", "..", "../escape", "a/b", r"a\b"] {
+            assert!(
+                !migrate_legacy_session_to_cli(root.path(), bad).unwrap(),
+                "非法 session_id 应被忽略: {bad:?}"
+            );
+        }
+    }
     /// 1.5.2 stores a dismissed (or stopped) question as a cancelled step with
     /// nothing chosen and no `skipped`: still a decline, not "no selection". A
     /// cancelled step that kept an earlier answer keeps it.
@@ -2900,5 +5368,479 @@ mod tests {
             partly["answers"][0]["selected"],
             serde_json::json!(["Frontend"])
         );
+    }
+
+    // -- 1.5.20 sub-agents and checklists (shapes from a real `agy acp` run) --
+
+    const PARENT: &str = "c639982f-303e-48d9-853a-0dadcc585f7a";
+    const CHILD: &str = "bd3cabb7-c298-4ced-ac05-8b72585fd4d4";
+
+    fn agent_message(at: i64, sender: &str, recipient: &str, body: &str) -> Step {
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            system_message: Some(SystemMessage {
+                display: Some(SystemMessageDisplay {
+                    body: Some(SystemMessageBody { text: body.into() }),
+                }),
+                kind: AGENT_MESSAGE_KIND.into(),
+                message: Some(TaskMessage {
+                    id: format!("msg-{at}"),
+                    recipient: recipient.into(),
+                    sender: sender.into(),
+                    priority: 3,
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn generic_step(at: i64, call: &ChatToolCall, text: &str, render: Option<GenericRender>) -> Step {
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                tool_call: Some(call.clone()),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: text.into(),
+                    render,
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn planner(at: i64, response: &str, tool_calls: Vec<ChatToolCall>) -> Step {
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: response.into(),
+                tool_calls,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn write_parent_reference(dir: &Path, session_id: &str, parent: &str) {
+        let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+        conn.execute(
+            "CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+            [],
+        )
+        .unwrap();
+        let meta = TrajectoryMetadata {
+            parent_conversation_id: parent.into(),
+            workspace_uris: vec!["file:///work/proj".into()],
+            ..Default::default()
+        };
+        conn.execute(
+            "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+            [meta.encode_to_vec()],
+        )
+        .unwrap();
+    }
+
+    fn invoke_call() -> ChatToolCall {
+        ChatToolCall {
+            id: "call_invoke".into(),
+            name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+            arguments_json: r#"{"Model":"flash","Prompt":"List the files","Role":"File Researcher","TypeName":"research"}"#.into(),
+        }
+    }
+
+    fn launched(child: &str) -> GenericRender {
+        GenericRender {
+            subject: Some(GenericRenderSubject {
+                subagent: Some(LaunchedSubagent {
+                    conversation_id: child.into(),
+                    role: "File Researcher".into(),
+                    type_name: "research".into(),
+                }),
+            }),
+            details: None,
+        }
+    }
+
+    /// An `invoke_subagent` call is the Agent card: renamed, its PascalCase
+    /// arguments in the card's keys, the child named on its meta, and its
+    /// result the child's report — not the harness's launch receipt. The
+    /// report's own step renders nothing of its own.
+    #[test]
+    fn a_subagent_launch_is_an_agent_card_reading_the_childs_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        let steps = vec![
+            Step {
+                metadata: Some(StepMetadata {
+                    created_at: ts(1_700_000_000),
+                    ..Default::default()
+                }),
+                user_input: Some(UserInput {
+                    query: "survey the repo".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            planner(1_700_000_001, "", vec![call.clone()]),
+            generic_step(
+                1_700_000_002,
+                &call,
+                "Created At: 2026-11-30T09:58:40+08:00\nCompleted At: 2026-11-30T09:58:43+08:00\nCreated the following subagent:\n{}",
+                Some(launched(CHILD)),
+            ),
+            planner(1_700_000_003, "Waiting for the report.", Vec::new()),
+            agent_message(1_700_000_004, CHILD, PARENT, "Two files: README.md, main.py"),
+            planner(1_700_000_005, "Done.", Vec::new()),
+        ];
+        write_steps(dir.path(), PARENT, &steps);
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        let blocks: Vec<&ContentBlock> = detail.turns.iter().flat_map(|t| &t.blocks).collect();
+        let (name, input, meta) = blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolUse {
+                    tool_name,
+                    input_preview,
+                    meta,
+                    ..
+                } => Some((tool_name, input_preview, meta)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(name, "Agent");
+        let input: serde_json::Value = serde_json::from_str(input.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            input,
+            serde_json::json!({
+                "description": "File Researcher",
+                "prompt": "List the files",
+                "subagent_type": "research",
+                "model": "flash",
+            })
+        );
+        assert_eq!(
+            meta.as_ref().unwrap()[SUBAGENT_META_KEY]["childSessionId"],
+            CHILD
+        );
+        let output = blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    output_preview,
+                    is_error,
+                    ..
+                } if id == "call_invoke" => Some((output_preview.clone(), *is_error)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            output,
+            (
+                Some(subagent_lifecycle_marker(CHILD, Some("Two files: README.md, main.py"))),
+                false
+            )
+        );
+        let marker: serde_json::Value = serde_json::from_str(
+            output
+                .0
+                .as_deref()
+                .unwrap()
+                .strip_prefix(crate::parsers::claude::BACKGROUND_TASK_MARKER)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            marker,
+            serde_json::json!({
+                "task_id": CHILD,
+                "status": "completed",
+                "summary": null,
+                "result": "Two files: README.md, main.py",
+            })
+        );
+        // The report reached the card; it is not repeated as text anywhere.
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["survey the repo", "Waiting for the report.", "Done."]);
+    }
+
+    /// The child's own trajectory: hidden from the listing (it names its
+    /// parent), its task from the parent is its user turn, and its work fills
+    /// the parent's Agent card.
+    #[test]
+    fn a_subagent_trajectory_is_listed_under_its_parent_and_fills_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                Step {
+                    metadata: Some(StepMetadata {
+                        created_at: ts(1_700_000_000),
+                        ..Default::default()
+                    }),
+                    user_input: Some(UserInput {
+                        query: "survey the repo".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                planner(1_700_000_001, "", vec![call.clone()]),
+                generic_step(1_700_000_002, &call, "Created the following subagent", Some(launched(CHILD))),
+            ],
+        );
+        let ls = ChatToolCall {
+            id: "call_ls".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"ls"}"#.into(),
+        };
+        write_steps(
+            dir.path(),
+            CHILD,
+            &[
+                agent_message(1_700_000_003, PARENT, CHILD, "List the files"),
+                planner(1_700_000_004, "Listing.", vec![ls.clone()]),
+                generic_step(
+                    1_700_000_005,
+                    &ls,
+                    "Created At: 2026-11-30T10:00:01+08:00\nCompleted At: 2026-11-30T10:00:02+08:00\nREADME.md",
+                    None,
+                ),
+                planner(1_700_000_006, "Reported.", Vec::new()),
+            ],
+        );
+        write_parent_reference(dir.path(), CHILD, PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let listed = parser.list_conversations().unwrap();
+        let child = listed.iter().find(|c| c.id == CHILD).unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(PARENT));
+        assert_eq!(child.title.as_deref(), Some("List the files"));
+        assert_eq!(listed.iter().find(|c| c.id == PARENT).unwrap().parent_id, None);
+
+        let child_detail = parser.get_conversation(CHILD).unwrap();
+        assert!(matches!(child_detail.turns[0].role, TurnRole::User));
+
+        let detail = parser.get_conversation(PARENT).unwrap();
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } if id == "call_invoke" => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("the child's work fills the card");
+        assert_eq!(stats.agent_type.as_deref(), Some("research"));
+        assert_eq!(stats.tool_calls.len(), 1);
+        assert_eq!(stats.tool_calls[0].tool_name, "run_command");
+        assert_eq!(stats.tool_calls[0].output_preview.as_deref(), Some("README.md"));
+        let shape: Vec<&str> = stats.timeline.iter().map(|e| e.entry_type.as_str()).collect();
+        assert_eq!(shape, ["text", "tool_call", "text"]);
+        // The card opens the child through its meta, which the frontend reads
+        // as Antigravity's; grok's stats key stays empty.
+        assert_eq!(stats.child_session_id, None);
+    }
+
+    /// `update_steps` keeps its own name and arguments — the frontend turns it
+    /// into the plan card — and its receipt loses the harness's clock lines.
+    #[test]
+    fn update_steps_keeps_its_checklist_and_drops_the_clock_lines() {
+        let call = ChatToolCall {
+            id: "call_steps".into(),
+            name: "update_steps".into(),
+            arguments_json: r#"{"steps":[{"status":"in_progress","title":"Investigate"}]}"#.into(),
+        };
+        let parsed = project_steps(&[
+            planner(1, "", vec![call.clone()]),
+            generic_step(
+                2,
+                &call,
+                "Created At: 2026-11-30T09:58:39+08:00\nCompleted At: 2026-11-30T09:58:43+08:00\nOK",
+                None,
+            ),
+        ]);
+        let blocks = &parsed.turns[0].blocks;
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::ToolUse { tool_name, input_preview: Some(input), .. }
+                if tool_name == "update_steps" && input.contains("\"steps\"")
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::ToolResult { output_preview: Some(out), .. } if out == "OK"
+        ));
+    }
+
+    /// agy's file tools name their arguments in PascalCase; the cards read
+    /// Claude's keys.
+    #[test]
+    fn native_file_tools_take_the_cards_keys() {
+        let parsed = project_steps(&[planner(
+            1,
+            "",
+            vec![
+                ChatToolCall {
+                    id: "r".into(),
+                    name: "read_file".into(),
+                    arguments_json: r#"{"Path":"/w/a.ts","StartLine":5,"EndLine":9}"#.into(),
+                },
+                ChatToolCall {
+                    id: "w".into(),
+                    name: "write_file".into(),
+                    arguments_json: r#"{"Path":"/w/n.txt","Content":"hello"}"#.into(),
+                },
+                ChatToolCall {
+                    id: "e".into(),
+                    name: "edit_file".into(),
+                    arguments_json: r#"{"Path":"/w/n.txt","Target":"hello","Replacement":"hi"}"#.into(),
+                },
+                // 1.5.22's multi-site form.
+                ChatToolCall {
+                    id: "m".into(),
+                    name: "edit_file".into(),
+                    arguments_json: r#"{"Path":"/w/n.txt","Edits":[{"Target":"a","Replacement":"A"},{"Target":"z","Replacement":"Z"}]}"#.into(),
+                },
+            ],
+        )]);
+        let inputs: Vec<serde_json::Value> = parsed.turns[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::ToolUse { input_preview, .. } => {
+                    serde_json::from_str(input_preview.as_deref()?).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                serde_json::json!({"file_path":"/w/a.ts","StartLine":5,"EndLine":9,"offset":5,"limit":5}),
+                serde_json::json!({"file_path":"/w/n.txt","content":"hello"}),
+                serde_json::json!({"file_path":"/w/n.txt","old_string":"hello","new_string":"hi"}),
+                serde_json::json!({"file_path":"/w/n.txt","old_string":"a\n⋯\nz","new_string":"A\n⋯\nZ"}),
+            ]
+        );
+        // An `Edits` list it cannot read whole is left as it is.
+        let broken = serde_json::json!({"Path": "/w/n.txt", "Edits": [{"Target": "a"}]});
+        assert_eq!(
+            canonical_file_tool_input("edit_file", &broken),
+            Some(serde_json::json!({"file_path": "/w/n.txt", "Edits": [{"Target": "a"}]}))
+        );
+        assert_eq!(
+            canonical_file_tool_input("run_command", &serde_json::json!({"Path": "/x"})),
+            None
+        );
+    }
+
+    /// A turn boundary between the launch's announcement and its result still
+    /// names the child on the launch's card.
+    #[test]
+    fn a_launch_settled_in_a_later_turn_still_names_its_child() {
+        let call = invoke_call();
+        let parsed = project_steps(&[
+            planner(1, "", vec![call.clone()]),
+            Step {
+                metadata: Some(StepMetadata {
+                    created_at: ts(2),
+                    ..Default::default()
+                }),
+                user_input: Some(UserInput {
+                    query: "and then?".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            generic_step(3, &call, "Created", Some(launched(CHILD))),
+        ]);
+        let meta = parsed.turns[0]
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                ContentBlock::ToolUse { meta, .. } => meta.clone(),
+                _ => None,
+            })
+            .expect("the launch's card carries the child");
+        assert_eq!(meta[SUBAGENT_META_KEY]["childSessionId"], CHILD);
+        // No report yet: launched, its result pending — never "done".
+        let pending = parsed
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult { output_preview, .. } => output_preview.clone(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pending, subagent_lifecycle_marker(CHILD, None));
+        assert!(pending.contains(r#""status":null"#));
+    }
+
+    #[test]
+    fn the_timing_header_strip_takes_only_a_leading_run() {
+        const A: &str = "2026-11-30T09:58:39+08:00";
+        assert_eq!(
+            strip_tool_timing_header(&format!("Created At: {A}\nCompleted At: {A}\nbody")),
+            "body"
+        );
+        assert_eq!(
+            strip_tool_timing_header(&format!("Created At: {A}\nstill running")),
+            "still running"
+        );
+        assert_eq!(strip_tool_timing_header(&format!("Created At: {A}")), "");
+        assert_eq!(
+            strip_tool_timing_header(&format!("body\nCreated At: {A}\n")),
+            format!("body\nCreated At: {A}\n")
+        );
+        assert_eq!(strip_tool_timing_header(&format!("Completed At: {A}\nx")), "x");
+        // A command's own output that happens to start the same way stays.
+        assert_eq!(
+            strip_tool_timing_header("Created At: the dawn of time\nx"),
+            "Created At: the dawn of time\nx"
+        );
+    }
+
+    #[test]
+    fn subagent_launches_pair_each_call_with_the_child_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                planner(1, "", vec![call.clone()]),
+                generic_step(2, &call, "Created", Some(launched(CHILD))),
+            ],
+        );
+        assert_eq!(
+            subagent_launches(dir.path(), PARENT),
+            vec![("call_invoke".to_string(), CHILD.to_string())]
+        );
+        assert!(subagent_launches(dir.path(), "../escape").is_empty());
     }
 }

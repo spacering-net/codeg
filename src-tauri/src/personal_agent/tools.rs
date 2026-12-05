@@ -4,7 +4,9 @@
 //! by a per-launch token alone, and `--features` is a string in the agent's
 //! MCP config, so any connection's companion could send one of these frames.
 //! Only the personal agent's current connection gets an answer. Every tool
-//! returns at once — none waits for a turn or a person.
+//! returns at once — none waits for a turn or a person — but
+//! `dispatch_wait`, which waits a bounded while for news of the assistant's
+//! own work, changing nothing (the listener drops it when its caller goes).
 //!
 //! A refusal is an answer (`ok: false`), not an error: the model reads why and
 //! corrects the call.
@@ -52,6 +54,15 @@ impl ToolOutcome {
             data: Value::Null,
         }
     }
+
+    /// Refused, with what the structure says of it.
+    pub fn refused_with(text: impl Into<String>, data: Value) -> Self {
+        Self {
+            ok: false,
+            text: text.into(),
+            data,
+        }
+    }
 }
 
 fn int(args: &Value, key: &str) -> Option<i64> {
@@ -94,6 +105,23 @@ fn reference(args: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// A list of input references (`["#58", "m12"]`); one written alone is a
+/// list of one.
+fn references(args: &Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                Value::Number(n) => Some(n.to_string()),
+                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => reference(args, key).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
 fn as_i32(v: i64) -> Option<i32> {
     i32::try_from(v).ok()
 }
@@ -112,6 +140,21 @@ pub async fn call(parent_connection_id: &str, tool: &str, args: Value) -> ToolOu
         );
     };
     answer(&engine, tool, args).await
+}
+
+/// A row's data as the assistant reads it back: a reply's earlier runs
+/// (`texts`) and the run a line was written after (`turn.said`) taken out —
+/// what it said on the way, which its conclusion may have put right. The
+/// conclusion is the row's text; where a line went in its turn (`turn.n`)
+/// stays.
+pub(super) fn without_process_talk(mut data: Value) -> Value {
+    if let Some(map) = data.as_object_mut() {
+        map.remove("texts");
+        if let Some(turn) = map.get_mut("turn").and_then(Value::as_object_mut) {
+            turn.remove("said");
+        }
+    }
+    data
 }
 
 /// A card's data as an assistant reads it: every field about an executor
@@ -201,6 +244,17 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 Some("session") => DispatchMode::Session,
                 _ => return ToolOutcome::refused("`mode` must be task, chat or session"),
             };
+            let replaces = match given(&args, "replaces") {
+                None => None,
+                Some(v) => match super::marked_id(v, 'd') {
+                    Some(id) => Some(id),
+                    None => {
+                        return ToolOutcome::refused(
+                            "`replaces` is the dispatch this retries: its number (d12 is 12)",
+                        )
+                    }
+                },
+            };
             let report = match string(&args, "deliverable").as_deref() {
                 None | Some("change") => false,
                 Some("report") => true,
@@ -209,12 +263,13 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             let req = DispatchRequest {
                 mode,
                 title: string(&args, "title").unwrap_or_default(),
-                prompt: string(&args, "prompt").unwrap_or_default(),
                 project_id: int(&args, "project_id").and_then(as_i32),
                 report: report || (mode != DispatchMode::Task && args.get("deliverable").is_some()),
                 on_done: string(&args, "on_done"),
-                done_when: string(&args, "done_when"),
-                replaces: int(&args, "replaces").and_then(as_i32),
+                sources: references(&args, "sources"),
+                notes: string(&args, "notes"),
+                resolved: None,
+                replaces,
             };
             let mut valid = match engine.validate_dispatch(&req).await {
                 Ok(v) => v,
@@ -229,6 +284,17 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 Err(e) => return ToolOutcome::refused(e),
             };
             valid.lineage = engine.lineage_of(input.as_ref()).await;
+            // What it hands over, resolved now: a card keeps it so.
+            valid.sources = match Box::pin(engine.handoff_sources(
+                &req.sources,
+                input.as_ref(),
+                valid.notes.as_deref(),
+            ))
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => return ToolOutcome::refused(e),
+            };
             // Only the assistant's idea: a card, run if the owner accepts.
             if let Some(reason) = suggestion(&args) {
                 return match reason {
@@ -247,6 +313,10 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             };
             // Work already going on the same line: a reminder, not a refusal.
             let note = engine.same_line_note(valid.mode, valid.folder_id).await;
+            let note = match (note, valid.folder_note.clone()) {
+                (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+                (a, b) => a.or(b),
+            };
             // The owner may have asked to confirm such dispatches first.
             match engine.dispatch_or_confirm(valid, auth).await {
                 Ok(Ok(made)) => {
@@ -272,16 +342,46 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             }
         }
         "dispatch_followup" => {
-            let Some(id) = int(&args, "dispatch_id").and_then(as_i32) else {
+            let Some(id) = args.get("dispatch_id").and_then(|v| super::marked_id(v, 'd')) else {
                 return ToolOutcome::refused("`dispatch_id` is required");
             };
             let message = string(&args, "message").unwrap_or_default();
             // A follow-up stays with the dispatch's own chain; a `for` it
             // names must still be one of this assistant's inputs.
+            let mut input = None;
             if let Some(named) = reference(&args, "for") {
-                if let Err(e) = engine.input_for(Some(&named), Unnamed::Refuse).await {
-                    return ToolOutcome::refused(e);
+                match engine.input_for(Some(&named), Unnamed::Refuse).await {
+                    Ok(i) => input = i,
+                    Err(e) => return ToolOutcome::refused(e),
                 }
+            }
+            // Inputs it adds to the work's bundle: the owner's words go to
+            // the work as they are, the message with them as notes.
+            let named = references(&args, "sources");
+            if !named.is_empty() {
+                let mut sources = match engine.named_inputs(&named, input.as_ref()).await {
+                    Ok(s) => s,
+                    Err(e) => return ToolOutcome::refused(e),
+                };
+                if !message.trim().is_empty() {
+                    sources.push(super::handoff::note_source(engine.bot().await, &message));
+                }
+                // Only the assistant's idea: a card, added if the owner
+                // accepts.
+                if let Some(reason) = suggestion(&args) {
+                    return match reason {
+                        Ok(reason) => match engine.suggestions_closed().await {
+                            Some(no) => no,
+                            None => engine.suggest_addition(id, sources, reason).await,
+                        },
+                        Err(no) => no,
+                    };
+                }
+                return match engine.add_or_confirm(id, sources).await {
+                    Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
+                    Ok(Err(card)) => card.outcome("follow-up"),
+                    Err(e) => ToolOutcome::refused(e),
+                };
             }
             if let Some(reason) = suggestion(&args) {
                 return match reason {
@@ -310,6 +410,16 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             }
         }
         "dispatch_answer" => engine.dispatch_answer_call(&args).await,
+        "dispatch_wait" => {
+            let Some(id) = args.get("dispatch_id").and_then(|v| super::marked_id(v, 'd')) else {
+                return ToolOutcome::refused("`dispatch_id` is required");
+            };
+            // Not told: as long as one call waits. 0: a look, no wait.
+            let wait = int(&args, "wait_ms")
+                .map(|ms| std::time::Duration::from_millis(ms.max(0) as u64));
+            engine.dispatch_wait(id, wait).await
+        }
+        "dispatch_stop" => engine.dispatch_stop_call(&args).await,
         "acceptance_decide" => engine.acceptance_decide_call(&args).await,
         "prefs_update" => engine.prefs_update_call(&args).await,
         "bot_create" => engine.bot_create_call(&args).await,
@@ -361,6 +471,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 reply_to: reference(&args, "reply_to"),
                 wants_reply: args.get("wants_reply").and_then(|v| v.as_bool()),
                 for_input: reference(&args, "for"),
+                sources: references(&args, "sources"),
             };
             if let Some(reason) = suggestion(&args) {
                 return match reason {
@@ -429,7 +540,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                     None => None,
                 };
                 let mut line = format!(
-                    "#{} [{}] {} · {}",
+                    "i{} [{}] {} · {}",
                     i.id,
                     enum_str(&i.kind),
                     i.summary,
@@ -446,11 +557,14 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 }
                 if let Some(d) = &dispatch {
                     line.push_str(&format!(
-                        " · dispatch #{} {} ({})",
+                        " · dispatch d{} {} ({})",
                         d.id,
                         enum_str(&d.state),
                         enum_str(&d.mode)
                     ));
+                    if let Some(t) = d.work_task_id {
+                        line.push_str(&format!(" · board task #{t}"));
+                    }
                 }
                 lines.push(line);
                 rows.push(json!({
@@ -477,18 +591,18 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             ToolOutcome::ok(text, json!({ "items": rows }))
         }
         "item_read" => {
-            let Some(id) = int(&args, "item_id").and_then(as_i32) else {
+            let Some(id) = args.get("item_id").and_then(|v| super::marked_id(v, 'i')) else {
                 return ToolOutcome::refused("`item_id` is required");
             };
             let Ok(Some(item)) = svc::get_item_of(&db.conn, bot, id).await else {
-                return ToolOutcome::refused(format!("item #{id} does not exist"));
+                return ToolOutcome::refused(format!("item i{id} does not exist"));
             };
             let dispatch = match item.dispatch_id {
                 Some(did) => svc::get_dispatch(&db.conn, did).await.ok().flatten(),
                 None => None,
             };
             let mut text = format!(
-                "#{} [{}] {}\nstatus: {}",
+                "i{} [{}] {}\nstatus: {}",
                 item.id,
                 enum_str(&item.kind),
                 item.summary,
@@ -519,7 +633,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             }
             let dispatch_json = dispatch.as_ref().map(|d| {
                 text.push_str(&format!(
-                    "\ndispatch #{}: {} · {}",
+                    "\ndispatch d{}: {} · {}",
                     d.id,
                     enum_str(&d.mode),
                     enum_str(&d.state),
@@ -584,10 +698,21 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
             let on_done = string(&args, "on_done").map(|s| s.chars().take(2_000).collect::<String>());
             let (tz, mornings) = engine.owner_day().await;
             let now = super::clock::now();
-            match int(&args, "item_id").and_then(as_i32) {
+            let item_id = match given(&args, "item_id") {
+                None => None,
+                Some(v) => match super::marked_id(v, 'i') {
+                    Some(id) => Some(id),
+                    None => {
+                        return ToolOutcome::refused(
+                            "`item_id` is the matter's number (i7 is 7); leave it out to add a new one",
+                        )
+                    }
+                },
+            };
+            match item_id {
                 Some(id) => {
                     let Ok(Some(item)) = svc::get_item_of(&db.conn, bot, id).await else {
-                        return ToolOutcome::refused(format!("item #{id} does not exist"));
+                        return ToolOutcome::refused(format!("item i{id} does not exist"));
                     };
                     // A matter a mention brings up has no time; its words
                     // and how it comes up change here (6.8).
@@ -650,6 +775,12 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                                 summary,
                                 on_done: on_done.map(Some),
                                 time: time.clone(),
+                                closing: match status {
+                                    Some(ItemStatus::Done) => Some(svc::Closing::new(svc::Closer::Agent, "done")),
+                                    Some(ItemStatus::Dropped) => Some(svc::Closing::new(svc::Closer::Agent, "dropped")),
+                                    _ => None,
+                                },
+                                answer: None,
                             },
                             card,
                             None,
@@ -657,7 +788,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         .await;
                     match updated {
                         Ok(i) => {
-                            let mut text = format!("Updated #{}: {} · {}", i.id, i.summary, enum_str(&i.status));
+                            let mut text = format!("Updated i{}: {} · {}", i.id, i.summary, enum_str(&i.status));
                             if let Some(t) = again {
                                 text.push_str(&format!(
                                     " — done for this time; it comes up again {}",
@@ -718,7 +849,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                                 engine.emit(PersonalAgentChange::Item { id: i.id });
                                 ToolOutcome::ok(
                                     format!(
-                                        "Added #{}: {}{}",
+                                        "Added i{}: {}{}",
                                         i.id,
                                         i.summary,
                                         mention_answer(&i, now)
@@ -742,6 +873,15 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         (None, Some(_)) => Some(WaitsFor::Time),
                         (w, _) => w,
                     };
+                    // A question comes from the reply that asks it; any other
+                    // matter from what the owner wrote.
+                    let origin = match kind {
+                        ItemKind::Question => match engine.turn_reply_row().await {
+                            Some(r) => Some(r),
+                            None => engine.turn_owner_row().await,
+                        },
+                        _ => engine.turn_owner_row().await,
+                    };
                     match svc::create_item_timed(
                         &db.conn,
                         bot,
@@ -751,7 +891,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         waits_for,
                         summary,
                         on_done,
-                        engine.turn_owner_row().await,
+                        origin,
                         time,
                     )
                     .await
@@ -759,7 +899,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         Ok(i) => {
                             engine.emit(PersonalAgentChange::Item { id: i.id });
                             ToolOutcome::ok(
-                                format!("Added #{}: {}{}", i.id, i.summary, time_answer(&i, tz, now)),
+                                format!("Added i{}: {}{}", i.id, i.summary, time_answer(&i, tz, now)),
                                 item_answer(&i, tz, now),
                             )
                         }
@@ -804,7 +944,7 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                     "kind": row.kind,
                     "at": row.created_at,
                     "text": body,
-                    "data": row.data.map(without_executors),
+                    "data": row.data.map(without_executors).map(without_process_talk),
                 }));
             }
             let mut text = if lines.is_empty() {
@@ -891,7 +1031,7 @@ fn has_time_args(args: &Value) -> bool {
 fn dispatched(d: &crate::db::entities::personal_agent_dispatch::Model, earlier: bool) -> ToolOutcome {
     let text = if earlier {
         format!(
-            "Already dispatched: the turn this delivery repeats made this same dispatch, #{} \
+            "Already dispatched: the turn this delivery repeats made this same dispatch, d{} \
              \"{}\" ({}, {}); nothing new was started.",
             d.id,
             d.title,
@@ -900,11 +1040,14 @@ fn dispatched(d: &crate::db::entities::personal_agent_dispatch::Model, earlier: 
         )
     } else {
         format!(
-            "Dispatched #{} \"{}\" as a {}: a work session of yours does it on its own; its \
+            "Dispatched d{} \"{}\" as a {}{}: a work session of yours does it on its own; its \
              progress comes back to you as events, and the owner already sees a card for it.",
             d.id,
             d.title,
             enum_str(&d.mode),
+            d.work_task_id
+                .map(|t| format!(" (board task #{t})"))
+                .unwrap_or_default(),
         )
     };
     ToolOutcome::ok(text, json!({ "dispatch_id": d.id, "state": d.state, "earlier": earlier }))

@@ -161,7 +161,7 @@ impl PersonalAgentEngine {
                         Err(e) => json!({ "state": "failed", "attempt": attempt, "max": max, "error": e }),
                     };
                     if let Err(e) = &sent {
-                        tracing::info!("[personal_agent] dispatch #{} was not retried: {e}", d.id);
+                        tracing::info!("[personal_agent] dispatch d{} was not retried: {e}", d.id);
                     }
                     self.note_retry(d.id, note).await;
                 }
@@ -200,6 +200,7 @@ impl PersonalAgentEngine {
                     dispatch_id: d.id,
                     message: RETRY_MESSAGE.into(),
                     intent: None,
+                    sources: Vec::new(),
                 },
                 display,
                 d.title.clone(),
@@ -210,7 +211,7 @@ impl PersonalAgentEngine {
             )
             .await;
         if let Err(e) = raised {
-            tracing::warn!("[personal_agent] no retry card for dispatch #{}: {e}", d.id);
+            tracing::warn!("[personal_agent] no retry card for dispatch d{}: {e}", d.id);
         }
     }
 

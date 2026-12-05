@@ -467,7 +467,8 @@ impl PersonalAgentEngine {
                 origin_batch_id: None,
                 on_done: None,
                 lineage: svc::Lineage::default(),
-                done_when: None,
+                notes: None,
+                sources: Vec::new(),
                 pr_fix: None,
                 is_check: true,
             },
@@ -814,7 +815,7 @@ impl PersonalAgentEngine {
         };
         let mut summary = format!(
             "At the owner's request codeg checked {what} of conversation \
-             codeg://session/{} (dispatch #{}, card #{}): {found}.",
+             codeg://session/{} (dispatch d{}, card #{}): {found}.",
             check.conversation_id,
             check.dispatch_id.unwrap_or(0),
             check.notice_id.unwrap_or(0),

@@ -252,12 +252,88 @@ describe("PermissionDialog", () => {
     expect(onRespond).toHaveBeenCalledWith("req-abc", "allow")
   })
 
-  it("falls back to a JSON preview when the tool_call has no structured fields", () => {
-    // Tool calls with no command / file changes / plan / web / etc. should
-    // hit the `jsonPreview` branch so the user still sees raw input.
+  it("lists an unrecognized tool's parameters one by one, line breaks kept", () => {
+    // #1390: an MCP tool's call (Antigravity's shape: its arguments under
+    // `arguments`, its own sentence in `_meta.prompt`) reads field by field,
+    // not as escaped JSON — and nothing is unwrapped away.
+    const permission: PendingPermission = {
+      request_id: "req-mcp",
+      tool_call: {
+        title: "codeg-mcp_bot_message",
+        kind: "other",
+        rawInput: {
+          arguments: {
+            to: "Dev",
+            text: 'First line\nSecond "quoted" line',
+            wants_reply: true,
+          },
+        },
+        _meta: { prompt: "Writing to Dev" },
+      },
+      options: baseOptions,
+    }
+    const { container } = renderWithIntl(
+      <PermissionDialog permission={permission} onRespond={() => {}} />
+    )
+    const list = container.querySelector("dl")!
+    const rows = Array.from(list.querySelectorAll("dt")).map((dt) => [
+      dt.textContent,
+      dt.nextElementSibling?.textContent,
+    ])
+    expect(rows).toEqual([
+      ["arguments›to", "Dev"],
+      ["arguments›text", 'First line\nSecond "quoted" line'],
+      ["arguments›wants_reply", "true"],
+    ])
+    expect(screen.getByText("Writing to Dev")).toBeInTheDocument()
+    // The whole request stays at hand, folded away below the list.
+    const pre = container.querySelector("details pre")
+    expect(pre?.textContent).toContain("codeg-mcp_bot_message")
+    expect(container.querySelectorAll("pre")).toHaveLength(1)
+  })
+
+  it("redraws the field list for the next request, a dotted name apart from a nested one", () => {
+    const request = (id: string, rawInput: unknown): PendingPermission => ({
+      request_id: id,
+      tool_call: { title: "some_tool", kind: "other", rawInput },
+      options: baseOptions,
+    })
+    const fields = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll("dl dt")).map((dt) => [
+        dt.textContent,
+        dt.nextElementSibling?.textContent,
+      ])
+    const { container, rerender } = renderWithIntl(
+      <PermissionDialog
+        permission={request("r1", {
+          "target.name": "a",
+          target: { name: "b" },
+        })}
+        onRespond={() => {}}
+      />
+    )
+    expect(fields(container)).toEqual([
+      ["target.name", "a"],
+      ["target›name", "b"],
+    ])
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PermissionDialog
+          permission={request("r2", { target: { name: "c" } })}
+          onRespond={() => {}}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(fields(container)).toEqual([["target›name", "c"]])
+  })
+
+  it("falls back to a JSON preview when the input is not an object of fields", () => {
+    // Tool calls with no command / file changes / plan / web / etc. and no
+    // input object to list should hit the `jsonPreview` branch so the user
+    // still sees raw input.
     const permission: PendingPermission = {
       request_id: "req-3",
-      tool_call: { kind: "unknown_tool", payload: { hello: "world" } },
+      tool_call: { kind: "unknown_tool", payload: {}, note: "hello world" },
       options: baseOptions,
     }
     const { container } = renderWithIntl(

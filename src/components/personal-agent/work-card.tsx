@@ -6,12 +6,14 @@
  * - the news about it leads with the full row (`WorkRow`): how it runs (its
  *   glyph), what the work is, how and where ("Kanban task · my-app" —
  *   after the assistant's name when it is another's, handed over), where
- *   it stands, and a chevron when the row opens the work's session (in the
- *   drawer on the right) — in a well of its own (`WORK_WELL`);
- * - the reply that handed it out carries a pill (`WorkPill`): its glyph and
- *   what it is, then how it stands as an icon and how long it has been
- *   going while it runs, and the same chevron — no more, as the news below
- *   says the rest.
+ *   it stands, and an arrow out when the row opens the work's session (in
+ *   the drawer on the right) — in a well of its own (`WORK_WELL`);
+ * - work that is not news of its own (a check, a pull request's round, a
+ *   follow-up that never went out) is a pill in the reply that handed it
+ *   out (`WorkPill`): its glyph and what it is, then how it stands as an
+ *   icon and how long it has been going while it runs, and the same
+ *   arrow — no more. Other work is a card under that reply from the
+ *   start (`WorkCard`), which its news takes the place of.
  *
  * Both are a thing on the bubble (`INSET_SURFACE`: a white card on its
  * grey, a wash on a card), a step deeper under the pointer and when pressed
@@ -22,7 +24,7 @@
 
 import { useTranslations } from "next-intl"
 import {
-  ChevronRight,
+  ArrowUpRight,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -111,7 +113,7 @@ export function WorkRow({
       className={cn(
         "group/work flex w-full min-w-0 items-center gap-2.5 text-start transition-colors focus-visible:outline-none disabled:cursor-default",
         flat
-          ? "px-3.5 py-3"
+          ? "px-3 py-3"
           : "py-2.5 ps-2.5 pe-2 focus-visible:bg-(--pa-object-hover)",
         !flat && INSET_SURFACE,
         onOpen && (flat ? SHEET_ROW_HOVER : INSET_HOVER)
@@ -131,7 +133,7 @@ export function WorkRow({
       </span>
       {chip}
       {onOpen ? (
-        <ChevronRight
+        <ArrowUpRight
           className={cn(
             "size-4 shrink-0 text-muted-foreground/50 transition-colors rtl:-scale-x-100",
             "group-hover/work:text-muted-foreground group-focus-visible/work:text-muted-foreground"
@@ -192,7 +194,7 @@ function WorkRowWithControls({
       <span
         className={cn(
           "pointer-events-none relative flex w-full min-w-0 items-center gap-2.5",
-          flat ? "px-3.5 py-3" : "py-2.5 ps-2.5 pe-2"
+          flat ? "px-3 py-3" : "py-2.5 ps-2.5 pe-2"
         )}
       >
         <WorkGlyph mode={mode} size={AVATAR_SIZE} />
@@ -226,7 +228,7 @@ function WorkRowWithControls({
           </span>
         ) : null}
         {onOpen ? (
-          <ChevronRight
+          <ArrowUpRight
             className={cn(
               "size-4 shrink-0 text-muted-foreground/50 transition-colors rtl:-scale-x-100",
               "group-hover/work:text-muted-foreground"
@@ -270,6 +272,24 @@ function iconTone(state: DispatchState | null): string {
     default:
       return "text-muted-foreground"
   }
+}
+
+/** How a piece of work stands, as its icon on its tone (a still one: a
+ *  folded news line's, D8). */
+export function StateIcon({
+  state,
+  className,
+}: {
+  state: DispatchState | null
+  className?: string
+}) {
+  const Icon = state ? STATE_ICON[state] : CircleDashed
+  return (
+    <Icon
+      aria-hidden
+      className={cn("size-3.5 shrink-0", iconTone(state), className)}
+    />
+  )
 }
 
 export function WorkPill({
@@ -356,7 +376,7 @@ export function WorkPill({
         ) : null}
       </span>
       {onOpen ? (
-        <ChevronRight
+        <ArrowUpRight
           className="-ms-0.5 -me-1 size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/work:text-muted-foreground group-focus-visible/work:text-muted-foreground rtl:-scale-x-100"
           aria-hidden
         />

@@ -51,6 +51,9 @@ export const ACTIVITY_GAP_MS = 400
 /** How often it is read while the window is shown. */
 export const ACTIVITY_POLL_MS = 10_000
 const WORK_TASK_CHANGED_EVENT = "task://changed"
+/** A session's request raised or answered (the backend's global
+ *  side-channel, 7.5). */
+const ACTIVITY_ASKS_EVENT = "activity://asks"
 
 /** The rows of a timeline change that can be in the activity: cards, asks,
  *  handed-out work and its results. */
@@ -210,6 +213,9 @@ function start(): Session {
     })
   )
   hold(subscribe(WORK_TASK_CHANGED_EVENT, () => request()))
+  // A session's request raised or answered anywhere (7.5): the rows that
+  // ask it — told to every client, on every transport.
+  hold(subscribe(ACTIVITY_ASKS_EVENT, () => request()))
   try {
     const off = onTransportReconnect(() => request())
     if (off) offs.push(off)
@@ -311,6 +317,29 @@ export function useActivityRead(
   }, [active, mark])
   const read = usePersonalAgentActivity((s) => s.reads[botKey(bot)])
   return active && read != null ? read : null
+}
+
+/** `bot`'s activity as last read, without holding a read of its own (the
+ *  page's list holds one). */
+export function usePersonalAgentActivityView(
+  bot: number | null
+): PersonalAgentActivity | null {
+  return usePersonalAgentActivity((s) => s.reads[botKey(bot)]?.view ?? null)
+}
+
+/** Whether the card on timeline row `rowId` can be ignored as it stands —
+ *  `"open"` — or was (`"ignored"`), as the last read of `bot`'s activity
+ *  says; `"unsupported"` before one is read, or from a codeg that cannot.
+ *  Without holding a read of its own (the page's list holds one). */
+export function useCardIgnore(
+  bot: number | null,
+  rowId: number
+): "open" | "ignored" | "unsupported" {
+  return usePersonalAgentActivity((s) => {
+    const view = s.reads[botKey(bot)]?.view
+    if (!view?.capabilities?.includes("card_ignore")) return "unsupported"
+    return view.ignored_cards?.includes(rowId) ? "ignored" : "open"
+  })
 }
 
 /** Tests: forget every holder and what was read. */

@@ -699,29 +699,35 @@ async fn check_binary_environment(
             // installed. `dir_entry` describes the shape of the archive codeg
             // downloads; it says nothing about whether a system binary can be
             // launched.
-            Ok(None)
-                if crate::commands::acp::resolve_system_agent_binary_for(agent_type, cmd)
-                    .is_some() =>
-            {
+            Ok(None) => {
+                let found = crate::commands::acp::resolve_system_agent_binary_for(agent_type, cmd);
+                let (status, message) = match found {
+                    Some(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy())
+                            .unwrap_or_else(|| cmd.into());
+                        (
+                            CheckStatus::Pass,
+                            format!(
+                                "Using the system-installed {name} (codeg-managed download also available)"
+                            ),
+                        )
+                    }
+                    None => (
+                        CheckStatus::Warn,
+                        "Binary is not installed. Download it from Agent Settings before connecting."
+                            .into(),
+                    ),
+                };
                 CheckItem {
                     check_id: "binary_cached".into(),
                     label: "Binary cache".into(),
-                    status: CheckStatus::Pass,
-                    message: format!(
-                        "Using the system-installed {cmd} (codeg-managed download also available)"
-                    ),
+                    status,
+                    message,
                     fixes: vec![],
                 }
             }
-            Ok(None) => CheckItem {
-                check_id: "binary_cached".into(),
-                label: "Binary cache".into(),
-                status: CheckStatus::Warn,
-                message:
-                    "Binary is not installed. Download it from Agent Settings before connecting."
-                        .into(),
-                fixes: vec![],
-            },
             Err(_) => CheckItem {
                 check_id: "binary_cached".into(),
                 label: "Binary cache".into(),
@@ -974,7 +980,7 @@ mod adapter_tests {
         );
         assert_eq!(
             info.adapter_package,
-            "@agentclientprotocol/claude-agent-acp@0.110.1"
+            "@agentclientprotocol/claude-agent-acp@0.114.0"
         );
         assert_eq!(info.adapter_cmd, "claude-agent-acp");
         assert!(!info.adapter_installed);
@@ -988,7 +994,7 @@ mod adapter_tests {
     #[test]
     fn codex_adapter_info_uses_codex_home() {
         let info = info_for(AgentType::Codex, None, true);
-        assert_eq!(info.adapter_package, "@agentclientprotocol/codex-acp@2.10.0");
+        assert_eq!(info.adapter_package, "@agentclientprotocol/codex-acp@2.13.0");
         assert_eq!(info.adapter_cmd, "codex-acp");
         assert!(info.adapter_installed);
         assert_eq!(info.native_cmd, "codex");

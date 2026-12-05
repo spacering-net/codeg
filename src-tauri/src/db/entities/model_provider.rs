@@ -11,6 +11,11 @@ pub struct Model {
     pub agent_types_json: String,
     pub agent_type: String,
     pub model: Option<String>,
+    /// `[{protocol, baseUrl}]` — see `models::model_provider::ProviderEndpoint`.
+    pub endpoints_json: String,
+    /// `[{id, name?, contextWindow?}]` — the provider's models, as suggestions.
+    pub models_json: Option<String>,
+    pub preset_id: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

@@ -1,11 +1,12 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { useMemo } from "react"
+import { createContext, useContext, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { parseLocalFileTarget } from "@/components/ai-elements/link-safety"
+import { useTranscriptRoot } from "@/components/ai-elements/markdown-local-image"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -28,7 +29,7 @@ import {
   toAbsoluteFilePath,
   toFolderRelativePath,
 } from "@/lib/file-path-display"
-import { isLocalDesktop, revealItemInDir } from "@/lib/platform"
+import { isLocalDesktop, openLocalFile, revealItemInDir } from "@/lib/platform"
 import { copyTextFromMenu } from "@/lib/utils"
 
 /** The two path forms offered by the badge's action menu. */
@@ -52,7 +53,7 @@ export interface FileReferencePaths {
  * Returns null when the target isn't a local file at all (a web link, an
  * embedded `codeg://` attachment badge) or when a relative target can't be made
  * absolute for lack of an active folder — in those cases the badge shows no
- * action button, since none of the three actions could do anything.
+ * action button, since none of its path actions could do anything.
  *
  * Parsing goes through link-safety's {@link parseLocalFileTarget} so the menu
  * resolves the same path a click on the badge would open (line suffixes like
@@ -100,6 +101,25 @@ export function systemFileManagerLabelKey():
   return "openInFileManager"
 }
 
+/** What a page's own file menu is handed: the badge's target as written,
+ *  and the paths this module resolved it to (null when it could not). */
+export interface FileReferenceMenuProps {
+  target: string
+  paths: FileReferencePaths | null
+  /** The root `paths.relative` is under — where a download fetches from. */
+  downloadRoot: string | null
+}
+
+/**
+ * A page that offers its own right-click for the files its messages link —
+ * the assistants page, its output tab's document menu — puts it here; the
+ * badges under it show that menu in place of this module's. Resolution
+ * stays this module's, so both menus name the file a click opens.
+ */
+export const FileReferenceMenuContext = createContext<
+  ((props: FileReferenceMenuProps) => ReactNode) | null
+>(null)
+
 /**
  * The menu body. Mounted only while the menu is open, so a badge sitting in the
  * transcript pays for neither the active-folder subscription, the path
@@ -108,24 +128,52 @@ export function systemFileManagerLabelKey():
 function FileReferenceActionsMenu({ target }: { target: string }) {
   const t = useTranslations("Folder.chat.fileActions")
   const { activeFolder } = useActiveFolder()
-  // Resolved the way the opener resolves it, so the relative path below and
-  // the download that uses it name the file a click opens.
-  const folderPath = activeFolder?.path
-    ? normalizeAbsPath(activeFolder.path)
-    : undefined
-  const paths = useMemo(
-    () => resolveFileReferenceTarget(target, folderPath),
-    [target, folderPath]
-  )
+  const activeFolderPath = activeFolder?.path
+  const transcriptRoot = useTranscriptRoot()
+  // Resolved the way the opener resolves it — a relative path against the
+  // transcript's own root when it has one, else the active folder — so the
+  // relative path below and the download that uses it name the file a click
+  // opens. A file outside that root but inside the active folder (an
+  // absolute link into the workspace) keeps its relative form there.
+  const { paths, folderPath } = useMemo(() => {
+    const active = activeFolderPath
+      ? normalizeAbsPath(activeFolderPath)
+      : undefined
+    const base = transcriptRoot ? normalizeAbsPath(transcriptRoot) : active
+    const resolved = resolveFileReferenceTarget(target, base)
+    if (
+      resolved &&
+      !resolved.relative &&
+      active &&
+      active !== base &&
+      !isHomeRelativePath(resolved.absolute)
+    ) {
+      const relative = toFolderRelativePath(resolved.absolute, active)
+      if (relative && relative !== resolved.absolute) {
+        return { paths: { ...resolved, relative }, folderPath: active }
+      }
+    }
+    return { paths: resolved, folderPath: base }
+  }, [target, transcriptRoot, activeFolderPath])
+  const renderPageMenu = useContext(FileReferenceMenuContext)
+  if (renderPageMenu) {
+    return renderPageMenu({
+      target,
+      paths,
+      downloadRoot: folderPath ?? null,
+    })
+  }
 
-  const handleReveal = () => {
+  // Both system rows share this resolution, so the default app and the file
+  // manager cannot end up pointing at different files (line suffixes, `~`).
+  const handleOpen = (openTarget: (path: string) => Promise<void>) => {
     if (!paths) return
     void (async () => {
       try {
         const absolute = isHomeRelativePath(paths.absolute)
           ? await expandHomePath(paths.absolute)
           : paths.absolute
-        await revealItemInDir(absolute)
+        await openTarget(absolute)
       } catch (error) {
         toast.error(t("openFailed"), { description: toErrorMessage(error) })
       }
@@ -172,12 +220,23 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
 
   return (
     <>
-      {/* `revealItemInDir` is a no-op in web mode and for a desktop window
-          bound to a remote workspace, so the row is hidden rather than dead. */}
+      {/* The file sits on another machine in a web or remote window, where
+          neither system row could do anything — hidden rather than dead. */}
       {isLocalDesktop() && (
-        <ContextMenuItem disabled={!paths} onSelect={handleReveal}>
-          {t(systemFileManagerLabelKey())}
-        </ContextMenuItem>
+        <>
+          <ContextMenuItem
+            disabled={!paths}
+            onSelect={() => handleOpen(openLocalFile)}
+          >
+            {t("openWithDefaultApp")}
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={!paths}
+            onSelect={() => handleOpen(revealItemInDir)}
+          >
+            {t(systemFileManagerLabelKey())}
+          </ContextMenuItem>
+        </>
       )}
       <ContextMenuItem
         disabled={!paths?.relative}
@@ -207,7 +266,8 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
 /**
  * Wraps an inline file badge in the transcript (user messages via
  * PlainTextWithBadges, assistant markdown via MarkdownLink) so that right-
- * clicking the file name opens its actions: reveal in the OS file manager, copy
+ * clicking the file name opens its actions: open with the default application,
+ * reveal in the OS file manager (both only in a local desktop window), copy
  * relative path, copy absolute path, and — where the file lives on another host
  * — download it. A non-file target renders its children untouched, with no menu
  * attached.
