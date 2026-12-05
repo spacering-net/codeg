@@ -5,8 +5,10 @@
 pub mod compact;
 pub mod engine;
 pub mod git;
+pub mod pr_text;
 
 pub use engine::{
-    build_task_engine, engine, run_task_engine, CleanupBlocked, EngineWorkTaskTools, TaskEngine,
+    build_task_engine, engine, run_task_engine, wait_boot_reconciled, CleanupBlocked,
+    EngineWorkTaskTools, PrText, TaskEngine,
 };
 pub(crate) use engine::worktree_kept;

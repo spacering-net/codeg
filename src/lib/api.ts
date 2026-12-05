@@ -21,20 +21,63 @@ import {
   DEFAULT_FORGE_PAGE_SIZE,
 } from "./forge-list-prefs"
 import { TurnBusyError, isTurnInProgressRejection } from "./turn-busy"
+import { asRewindRefusedError } from "./rewind-refused"
 import { asConversationMovedError } from "./conversation-moved"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
-  LeakedTempReclaim,
-  LeakedTempScan,
+  CardClick,
+  MessageCheck,
   AgentType,
   CliAccessStatus,
   CliToolStatus,
   AgentDelegationDefaults,
   AgentOptionsSnapshot,
-  AssistantDraft,
   AssistantInfo,
-  AssistantPatch,
+  AskAnswerOutcome,
+  AskPlanDecision,
+  ConversationTarget,
+  DispatchInfo,
+  DispatchMode,
+  ItemActResult,
+  ItemInfo,
+  PersonalAgentDraft,
+  PersonalAgentFile,
+  PersonalAgentInfo,
+  PersonalAgentSnapshot,
+  PersonalAgentApplied,
+  PersonalAgentOutputDoc,
+  RosterAct,
+  RosterEntry,
+  StepLine,
+  BotCreateDraft,
+  BotDeleteOptions,
+  BotImpact,
+  BotMade,
+  PersonalAgentSettingChange,
+  PersonalAgentPresence,
+  ProposalRule,
+  ProposalRuleView,
+  PersonalAgentHistoryResults,
+  PersonalAgentHistoryScope,
+  PersonalAgentGrades,
+  PersonalAgentHistoryStatus,
+  PersonalAgentProfile,
+  PersonalAgentProfileOp,
+  PersonalAgentToday,
+  PersonalAgentActivity,
+  Routine,
+  RoutineAction,
+  RoutineDraft,
+  RoutineRun,
+  PersonalAgentMeetProject,
+  PersonalAgentChoicePick,
+  PersonalAgentStats,
+  TimelineChanges,
+  TimelineCursor,
+  TimelinePage,
+  ThreadView,
+  TimelineRow,
   Automation,
   AutomationRun,
   AutomationDraft,
@@ -164,6 +207,8 @@ import type {
   GitCommitResult,
   CommitMessageSettings,
   GeneratedCommitMessage,
+  GeneratedPrText,
+  PrTextSettings,
   GitRemote,
   GitStashEntry,
   PreflightResult,
@@ -213,6 +258,9 @@ import type {
   ChatChannelMessageLog,
   WebhookConfig,
   ModelProviderInfo,
+  ProviderEndpoint,
+  ProviderModelEntry,
+  ProviderProtocol,
   UpdateModelProviderResult,
   OpencodePluginList,
   OpenCodeCatalogProvider,
@@ -223,6 +271,7 @@ import type {
   OfficecliInfo,
   OfficecliSkill,
   SkillSyncReport,
+  StopReply,
   TokenUsageFacets,
   TokenUsageFilter,
   TokenUsageReport,
@@ -350,12 +399,23 @@ export function stripUploadedImagePayloads(
   })
 }
 
+/** An edited message's rewind target, riding on its own prompt: the backend
+ *  cuts the agent's session back to just before the message it replaces and
+ *  admits the prompt in the same step ("edit and resend", claude-agent-acp
+ *  0.112.0 / codex-acp 2.12.0; see `crate::acp::rewind`). The message is
+ *  named by the agent's id for it and checked by its text. */
+export interface PromptRewindTarget {
+  agentMessageId: string
+  text: string
+}
+
 export async function acpPrompt(
   connectionId: string,
   blocks: PromptInputBlock[],
   folderId: number | null = null,
   conversationId: number | null = null,
-  clientMessageId: string | null = null
+  clientMessageId: string | null = null,
+  rewind: PromptRewindTarget | null = null
 ): Promise<void> {
   try {
     await getTransport().call("acp_prompt", {
@@ -369,10 +429,11 @@ export async function acpPrompt(
       folderId,
       conversationId,
       clientMessageId,
+      ...(rewind ? { rewind } : {}),
     })
   } catch (e) {
     if (isTurnInProgressRejection(e)) throw new TurnBusyError()
-    throw asConversationMovedError(e) ?? e
+    throw asConversationMovedError(e) ?? asRewindRefusedError(e) ?? e
   }
 }
 
@@ -583,21 +644,6 @@ export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {
   return getTransport().call("acp_clear_binary_cache", { agentType })
 }
 
-/** Read-only scan of the system temp dir for pre-isolation launch leftovers. */
-export async function acpScanLeakedTemp(): Promise<LeakedTempScan> {
-  return getTransport().call("acp_scan_leaked_temp", {})
-}
-
-/**
- * Delete leaked temp artifacts. The backend re-validates every path
- * immediately before deleting — this list is never trusted as-is.
- */
-export async function acpReclaimLeakedTemp(
-  paths: string[]
-): Promise<LeakedTempReclaim> {
-  return getTransport().call("acp_reclaim_leaked_temp", { paths })
-}
-
 export async function acpDownloadAgentBinary(
   agentType: AgentType,
   taskId: string,
@@ -709,15 +755,27 @@ export async function acpUpdateAgentEnv(
   params: {
     enabled: boolean
     env: Record<string, string>
-    modelProviderId?: number | null
+    /** The provider to bind; absent or null unbinds. */
+    binding?: ProviderBindingArgs | null
   }
 ): Promise<number> {
   return getTransport().call("acp_update_agent_env", {
     agentType,
     enabled: params.enabled,
     env: params.env,
-    modelProviderId: params.modelProviderId ?? null,
+    modelProviderId: params.binding?.modelProviderId ?? null,
+    modelProviderProtocol: params.binding?.modelProviderProtocol ?? null,
+    modelProviderModel: params.binding?.modelProviderModel ?? null,
   })
+}
+
+/** A provider binding as `acp_update_agent_env` takes it: the provider, the
+ *  format to talk it in (the agent's first one it serves when null), and the
+ *  agent's own model value for it. */
+export interface ProviderBindingArgs {
+  modelProviderId: number
+  modelProviderProtocol: ProviderProtocol | null
+  modelProviderModel: string | null
 }
 
 /** Returns the number of running sessions left on stale config by this save
@@ -976,8 +1034,12 @@ export async function listPiModelCapabilities(): Promise<PiModelCatalog> {
  * "inheriting the agent's built-in list", not an error; an unreadable one
  * arrives as `error` so the panel can refuse to edit it.
  */
-export async function loadDeepSeekModelCatalog(): Promise<DeepSeekModelCatalog> {
-  return getTransport().call("acp_load_deepseek_model_catalog", {})
+export async function loadDeepSeekModelCatalog(
+  version?: string | null
+): Promise<DeepSeekModelCatalog> {
+  return getTransport().call("acp_load_deepseek_model_catalog", {
+    version: version ?? null,
+  })
 }
 
 /**
@@ -990,9 +1052,13 @@ export async function loadDeepSeekModelCatalog(): Promise<DeepSeekModelCatalog> 
  * after it, not the ones already running.
  */
 export async function updateDeepSeekModelCatalog(
-  models: DeepSeekCatalogModel[] | null
+  models: DeepSeekCatalogModel[] | null,
+  version?: string | null
 ): Promise<void> {
-  return getTransport().call("acp_update_deepseek_model_catalog", { models })
+  return getTransport().call("acp_update_deepseek_model_catalog", {
+    models,
+    version: version ?? null,
+  })
 }
 
 /**
@@ -1060,64 +1126,25 @@ export type PiProjectTrustState = {
 }
 
 /**
- * What one settings.json sync did. Mirrors `AntigravitySyncReport` in
- * src-tauri/src/acp/connection.rs.
- *
- * `skipped` is the one that matters: the file was left as it was, so the
- * agent's auth is NOT what the panel now shows, and `reason` says why in the
- * same words the log uses.
- */
-export type AntigravitySyncReport = {
-  path: string
-  status: "written" | "already_current" | "skipped"
-  reason: string | null
-}
-
-/**
- * Write the saved Antigravity auth choice into the ACP server's settings.json
- * and report what happened.
- *
- * Call it right after saving the env row. The row is not what authenticates
- * Antigravity — `<GEMINI_HOME>/antigravity-acp/settings.json` is — and the file
- * can legitimately refuse to be rewritten (Hjson with comments, an `auth` key
- * that is not an object). Reporting "saved" without asking would be claiming
- * something that never happened: the launch would go on using the OLD
- * auth.type with the NEW method's credentials scrubbed out from under it.
- */
-export async function acpSyncAntigravitySettings(): Promise<AntigravitySyncReport> {
-  return getTransport().call("acp_sync_antigravity_settings", {})
-}
-
-/**
  * Step one of a browser-free Antigravity sign-in. Mirrors
- * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs, as a union
- * on `alreadySignedIn` — the agent may hold a still-usable token, in which case
- * it authenticates on the spot and there is no link and nothing to complete.
+ * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs.
+ * `agy acp --login` always asks for consent, so there is always a link.
  */
-export type AntigravityLoginStart =
-  | {
-      alreadySignedIn: true
-      handle: null
-      authUrl: null
-      redirectUri: null
-      methodId: string
-      expiresInSecs: number
-    }
-  | {
-      alreadySignedIn: false
-      /** Opaque id for this attempt; pass it back to finish/cancel. */
-      handle: string
-      /** The Google consent URL — open it in any browser, on any machine. */
-      authUrl: string
-      /**
-       * Where the browser will be redirected and fail to connect. Shown so the
-       * dead page reads as an expected step rather than a broken login.
-       */
-      redirectUri: string
-      methodId: string
-      /** Antigravity stops waiting after this many seconds. */
-      expiresInSecs: number
-    }
+export type AntigravityLoginStart = {
+  /** Opaque id for this attempt; pass it back to finish/cancel. */
+  handle: string
+  /** The Google consent URL — open it in any browser, on any machine. */
+  authUrl: string
+  /**
+   * Where the browser lands after consent. The CLI asks the user to paste
+   * that address (or the code) back, so the panel shows it as the expected
+   * next step.
+   */
+  redirectUri: string
+  methodId: string
+  /** codeg ends the waiting sign-in after this many seconds. */
+  expiresInSecs: number
+}
 
 /** Step two's answer. Mirrors `AntigravityLoginOutcome` in the same file. */
 export type AntigravityLoginOutcome = {
@@ -1126,32 +1153,26 @@ export type AntigravityLoginOutcome = {
   message: string | null
   /**
    * Whether the same link still works. True only when codeg rejected the paste
-   * itself — the agent never saw it, so the consent already given is still good
-   * and only the paste needs fixing. False once the redirect went out: the
-   * agent's listener answers exactly one request.
+   * itself — the CLI never saw it, so the consent already given is still good
+   * and only the paste needs fixing. False once the code went out:
+   * `agy acp --login` consumes it and exits.
    */
   retryable: boolean
-  /** Where the credential landed, when codeg can name the file. */
-  credentialPath: string | null
 }
 
 /**
  * Begin signing in to Antigravity on a machine with no browser.
  *
- * Antigravity authenticates through a loopback browser flow the AGENT runs, so
- * on a headless server (codeg deployed on Linux, no desktop) the first session
- * opens a browser that does not exist and then blocks for five minutes. This
- * runs the same flow out of band and hands back the link, so the consent can
- * happen in whatever browser the user does have.
+ * `agy acp --login` prints a Google consent URL and waits on stdin for the
+ * authorization code. The backend spawns that child, scrapes the link, and
+ * hands it back so the consent can happen in whatever browser the user has.
  */
 export async function acpAntigravityLoginStart(
   methodId: string
 ): Promise<AntigravityLoginStart> {
-  // The backend spawns the agent and waits for it: up to 60s for `initialize`
-  // (CPython inside a PAR, unpacked on first run) plus 90s for the printed
-  // link. The transport defaults — 60s on web, 30s through the remote-desktop
-  // proxy — would abort with "Request timed out" while that child is still
-  // starting, so the ceiling has to clear the backend's own with a margin.
+  // The backend spawns `agy acp --login` and waits up to 20s for the printed
+  // link. The remote-desktop proxy's 30s default leaves little margin on a
+  // loaded machine, so the ceiling clears the backend's own generously.
   return getTransport().call(
     "acp_antigravity_login_start",
     { methodId },
@@ -1160,21 +1181,17 @@ export async function acpAntigravityLoginStart(
 }
 
 /**
- * Finish that sign-in with the address the browser was redirected to.
- *
- * That address points at `127.0.0.1` on the *server*, which the user's browser
- * cannot reach — codeg can, so it performs the redirect on their behalf. Only
- * the OAuth parameters are taken from the paste; the target itself comes from
- * the link codeg issued.
+ * Finish that sign-in with the authorization code (or the full address the
+ * browser landed on). The backend writes it to the `agy acp --login` child's
+ * stdin and waits for the CLI to exchange it and store the credential.
  */
 export async function acpAntigravityLoginFinish(
   handle: string,
   redirect: string
 ): Promise<AntigravityLoginOutcome> {
-  // 20s to deliver the redirect plus 180s for the agent's token exchange and
-  // onboarding round-trips. Timing out under that would be the worst case
-  // available: the attempt is already spent, so the sign-in cannot be retried,
-  // and its result would be lost with it.
+  // Up to 180s for the CLI's token exchange. Timing out under that would be the
+  // worst case available: the attempt is already spent, so the sign-in cannot
+  // be retried, and its result would be lost with it.
   return getTransport().call(
     "acp_antigravity_login_finish",
     { handle, redirect },
@@ -1188,24 +1205,14 @@ export async function acpAntigravityLoginCancel(handle: string): Promise<void> {
 }
 
 /**
- * Clear the credential Antigravity is holding, so the next sign-in can reach a
- * different Google account.
- *
- * Without it a signed-in Antigravity cannot switch accounts at all: the agent
- * refreshes its cached token silently, so `acpAntigravityLoginStart` answers
- * `alreadySignedIn` and never produces a consent link.
- *
- * Returns the settings.json sync report rather than a success flag. Signing out
- * removes `auth.type` from that file, so the backend writes the saved method
- * straight back — and a `skipped` report is the warning that it could not, and
- * that every later session will fail with "Authentication required" until the
- * user edits the file themselves.
+ * Clear the credential Antigravity is holding (through the CLI's ACP
+ * `logout`), so the next sign-in can reach a different Google account.
+ * Running Antigravity sessions end first, since they would write it back.
  */
-export async function acpAntigravitySignOut(): Promise<AntigravitySyncReport> {
-  // The backend spawns the agent and puts two requests to it: up to 60s for
-  // `initialize` (CPython inside a PAR, unpacked on first run) plus 60s for the
-  // sign-out itself. The transport defaults — 60s on web, 30s through the
-  // remote-desktop proxy — would abort while that child is still starting.
+export async function acpAntigravitySignOut(): Promise<void> {
+  // The backend spawns `agy acp` and puts two requests to it, 30s each, after
+  // ending any sign-in still exchanging a code. The transport defaults — 60s
+  // on web, 30s through the remote-desktop proxy — could abort mid-way.
   return getTransport().call(
     "acp_antigravity_sign_out",
     {},
@@ -2457,31 +2464,943 @@ export async function assistantList(): Promise<AssistantInfo[]> {
   return getTransport().call("assistant_list", {})
 }
 
-export async function assistantCreate(
-  draft: AssistantDraft
-): Promise<AssistantInfo> {
-  return getTransport().call("assistant_create", { draft })
+// ─── Personal agent ────────────────────────────────────────────────────────
+// Reads work in every process; actions go to the process running the agent
+// and fail elsewhere with `errors.engineElsewhere`.
+
+export async function personalAgentGet(
+  bot?: number | null
+): Promise<PersonalAgentSnapshot> {
+  return getTransport().call("personal_agent_get", { botId: bot ?? null })
 }
 
-/** Apply an edit; only the fields present change. */
-export async function assistantUpdate(
-  id: number,
-  patch: AssistantPatch
-): Promise<AssistantInfo> {
-  return getTransport().call("assistant_update", { id, patch })
+export async function personalAgentSave(
+  draft: PersonalAgentDraft,
+  bot?: number | null
+): Promise<PersonalAgentInfo> {
+  return getTransport().call("personal_agent_save", {
+    draft,
+    botId: bot ?? null,
+  })
 }
 
-/** Soft-delete; resolves to the tombstone. */
-export async function assistantDelete(id: number): Promise<AssistantInfo> {
-  return getTransport().call("assistant_delete", { id })
+/** A page older than `beforeId` (the newest without), never cutting a turn
+ *  — or, with `sinceId`, every row from `sinceId` up to `beforeId` (none and
+ *  `too_far` when that is more than one read returns). */
+export async function personalAgentTimeline(
+  beforeId?: number | null,
+  limit?: number,
+  sinceId?: number | null,
+  bot?: number | null
+): Promise<TimelinePage> {
+  return getTransport().call("personal_agent_timeline", {
+    beforeId: beforeId ?? null,
+    limit: limit ?? null,
+    sinceId: sinceId ?? null,
+    botId: bot ?? null,
+  })
 }
 
-/** Persist the order after a drag (the complete list, first to last);
- *  resolves to the rows whose position changed. */
-export async function assistantReorder(
-  ids: number[]
-): Promise<AssistantInfo[]> {
-  return getTransport().call("assistant_reorder", { ids })
+/** Rows by id (at most 100). */
+export async function personalAgentTimelineRows(
+  ids: number[],
+  bot?: number | null
+): Promise<TimelineRow[]> {
+  return getTransport().call("personal_agent_timeline_rows", {
+    ids,
+    botId: bot ?? null,
+  })
+}
+
+/** Rows changed since `since` (inclusive), or past `after`, from `minId` up. */
+export async function personalAgentTimelineUpdatedSince(
+  since: string | null,
+  after: TimelineCursor | null,
+  minId: number | null,
+  bot?: number | null
+): Promise<TimelineChanges> {
+  return getTransport().call("personal_agent_timeline_updated_since", {
+    since,
+    after,
+    minId,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentSend(
+  text: string,
+  blocks?: unknown[] | null,
+  replyTo?: number | null,
+  bot?: number | null,
+  /** The button of the quoted reply's card it came from (9.2). */
+  card?: CardClick | null,
+  /** The assistant's question it answers (`ItemInfo.id`). */
+  answersItem?: number | null
+): Promise<TimelineRow> {
+  return getTransport().call("personal_agent_send", {
+    text,
+    blocks: blocks && blocks.length > 0 ? blocks : null,
+    replyTo: replyTo ?? null,
+    botId: bot ?? null,
+    card: card ?? null,
+    answersItem: answersItem ?? null,
+  })
+}
+
+/** Record what a button of a card in an assistant's reply did (9.2): the
+ *  reply row, as it now is. */
+export async function personalAgentCardAct(
+  bot: number | null | undefined,
+  rowId: number,
+  element: string,
+  act: { action: "pa.item"; label?: string | null; op?: string | null }
+): Promise<TimelineRow> {
+  return getTransport().call("personal_agent_card_act", {
+    botId: bot ?? null,
+    rowId,
+    element,
+    action: act.action,
+    label: act.label ?? null,
+    op: act.op ?? null,
+  })
+}
+
+export async function personalAgentCancel(bot?: number | null): Promise<void> {
+  return getTransport().call("personal_agent_cancel", { botId: bot ?? null })
+}
+
+/** [Retry] on a failed row of the activity: the work again, or — no
+ *  assistant handed it out — the board's failed task; as the row read it
+ *  (`expectUpdatedAt`), refused when it changed since. */
+export async function personalAgentWorkRetry(
+  bot: number | null,
+  target: { dispatchId: number } | { taskId: number },
+  expectUpdatedAt: string,
+  /** Work that is a board task's: the task's version as the row read it. */
+  expectTaskUpdatedAt?: string | null
+): Promise<{ dispatch_id?: number; task_id?: number; retry_of?: number }> {
+  return getTransport().call("personal_agent_work_retry", {
+    botId: bot ?? null,
+    dispatchId: "dispatchId" in target ? target.dispatchId : null,
+    taskId: "taskId" in target ? target.taskId : null,
+    expectUpdatedAt,
+    expectTaskUpdatedAt: expectTaskUpdatedAt ?? null,
+  })
+}
+
+/** [Hand to {name}] on a failed row: the work's assistant asked to look
+ *  into it, as the row read it. */
+export async function personalAgentDispatchHand(
+  bot: number | null,
+  dispatchId: number,
+  expectUpdatedAt: string
+): Promise<void> {
+  return getTransport().call("personal_agent_dispatch_hand", {
+    botId: bot ?? null,
+    dispatchId,
+    expectUpdatedAt,
+  })
+}
+
+/** What merging a watched pull request from the activity came to. */
+export interface PrMergeOutcome {
+  outcome:
+    | "merging"
+    | "merged"
+    | "failed"
+    | "asked"
+    | "refused"
+    | "unread"
+    | "changed"
+  notice_id?: number
+  why?: string
+}
+
+/** [Merge PR] on the activity: the watched pull request merged at the head
+ *  the row read. */
+export async function personalAgentPrMerge(
+  bot: number | null,
+  watchId: number,
+  headSha: string
+): Promise<PrMergeOutcome> {
+  return getTransport().call("personal_agent_pr_merge", {
+    botId: bot ?? null,
+    watchId,
+    headSha,
+  })
+}
+
+/** [Ask again] on the activity: the message matter `itemId` waits on, its
+ *  receiver's turn over without an answer, asked again. Whether this press
+ *  asked (`false`: asked a moment ago). */
+export async function personalAgentMessageNudge(
+  bot: number | null,
+  itemId: number
+): Promise<boolean> {
+  return getTransport().call("personal_agent_message_nudge", {
+    botId: bot ?? null,
+    itemId,
+  })
+}
+
+/** Stop the assistant's turn of batch `batchId` only — the one a row of the
+ *  activity read: one over already, or another begun since, is left.
+ *  Whether it was stopped. */
+export async function personalAgentCancelTurn(
+  bot: number | null,
+  batchId: number
+): Promise<boolean> {
+  return getTransport().call("personal_agent_cancel_turn", {
+    botId: bot ?? null,
+    batchId,
+  })
+}
+
+/** "Stop everything": all the assistant has going — its turn, the work it
+ *  dispatched, the messages nobody started on. */
+export async function personalAgentStopAll(bot?: number | null): Promise<void> {
+  return getTransport().call("personal_agent_stop_all", { botId: bot ?? null })
+}
+
+/** Change settings item by item: the account's preferences and team, or
+ *  assistant `bot`'s own. Returns what changed. */
+export async function personalAgentSettingsPatch(
+  changes: PersonalAgentSettingChange[],
+  bot?: number | null
+): Promise<PersonalAgentApplied[]> {
+  return getTransport().call("personal_agent_settings_patch", {
+    changes,
+    botId: bot ?? null,
+  })
+}
+
+/** The owner's assistants, primary first. */
+/** The roster: every assistant with how the owner arranged it and its
+ *  live state (8.3). */
+export async function personalAgentBots(): Promise<RosterEntry[]> {
+  return getTransport().call("personal_agent_bots", {})
+}
+
+/** The documents an assistant wrote in its working directory, newest
+ *  first. */
+export async function personalAgentOutputs(
+  botId?: number | null
+): Promise<PersonalAgentOutputDoc[]> {
+  return getTransport().call("personal_agent_outputs", { botId })
+}
+
+/** One of those documents, as text. */
+export async function personalAgentOutputRead(
+  botId: number | null | undefined,
+  path: string
+): Promise<string> {
+  return getTransport().call("personal_agent_output_read", { botId, path })
+}
+
+/** Arrange an assistant on the roster (4.14). */
+export async function personalAgentRosterAct(
+  botId: number,
+  act: RosterAct
+): Promise<void> {
+  return getTransport().call("personal_agent_roster_act", { botId, act })
+}
+
+/** The steps the brain's turn in flight went through. */
+export async function personalAgentTurnSteps(
+  botId?: number | null
+): Promise<StepLine[]> {
+  return getTransport().call("personal_agent_turn_steps", { botId })
+}
+
+/** Settle one of an assistant's open matters: done, dropped, later (it
+ *  waits on time, no due), or snoozed until `until` — `15m`, `1h`,
+ *  `tomorrow` (tomorrow morning) or an ISO 8601 time with its offset. A
+ *  snooze without `until` is `later`. */
+export async function personalAgentItemAct(
+  botId: number | null | undefined,
+  itemId: number,
+  act: "done" | "skip" | "drop" | "later" | "snooze",
+  until?: "15m" | "1h" | "tomorrow" | (string & {}),
+  /** Where the owner did it: the activity panel (taken back with the
+   *  result's `undo`) or a card the assistant drew. */
+  from: "panel" | "card" = "panel",
+  /** The matter's `updated_at` as the button read it: refused
+   *  (`matterErrors.changed`) when it was written since. */
+  expectUpdatedAt: string | null = null
+): Promise<ItemActResult> {
+  return getTransport().call("personal_agent_item_act", {
+    botId,
+    itemId,
+    act,
+    until: until ?? null,
+    from,
+    expectUpdatedAt,
+  })
+}
+
+/** Take back the owner's act on a matter from the panel (`undo`, the token
+ *  the act gave): within ten minutes, while nothing changed since. */
+export async function personalAgentItemUndo(
+  botId: number | null | undefined,
+  itemId: number,
+  undo: number
+): Promise<ItemInfo> {
+  return getTransport().call("personal_agent_item_undo", {
+    botId,
+    itemId,
+    undo,
+  })
+}
+
+/** One codeg window's beat (6.2, 1.12): whether it has the focus, and how
+ *  long since the last key or pointer input in it (`null`: none yet).
+ *  Whether the owner is in codeg after it. */
+export async function personalAgentPresence(
+  window: string,
+  focused: boolean,
+  idleMs: number | null,
+  typedMs: number | null = null,
+  viewing: number | null = null,
+  /** The session (conversation) this window's workspace has in front. */
+  viewingConversation: number | null = null
+): Promise<PersonalAgentPresence> {
+  return getTransport().call("personal_agent_presence", {
+    window,
+    focused,
+    idleMs,
+    typedMs,
+    viewing,
+    viewingConversation,
+  })
+}
+
+/** Hand this device's notification switch and "hide contents" to the
+ *  desktop backend, which posts the assistants' notifications itself
+ *  (1.13). The local shell's: they are this screen's settings. */
+export async function notificationPrefsSync(
+  enabled: boolean,
+  hideBody: boolean
+): Promise<void> {
+  return getShellTransport().call("notification_prefs_sync", {
+    enabled,
+    hideBody,
+  })
+}
+
+/** An assistant's avatar as PNGs (base64, no `data:` prefix): the icon of
+ *  the notifications the desktop backend posts (1.13), and the strip of
+ *  frames its menu bar shows (10.10). `null`: it has none — an old one
+ *  goes. */
+export async function personalAgentAvatarPng(
+  botId: number,
+  png: string | null,
+  tray: string | null
+): Promise<void> {
+  return getTransport().call("personal_agent_avatar_png", {
+    botId,
+    png,
+    tray,
+  })
+}
+
+/** The "about you" page (1.12): the owner's time zone, the record's switch,
+ *  whether they are in codeg, and the hours codeg sees. */
+/** "Today" (6.3): what waits on the owner anywhere in codeg, what the
+ *  assistants keep an eye on, the rest of the day, what was done today. */
+export async function personalAgentToday(): Promise<PersonalAgentToday> {
+  return getTransport().call("personal_agent_today", {})
+}
+
+/** The activity tab's one list (C1): "today", the assistant's open
+ *  matters and its routines, merged into four groups by the server, read
+ *  from one snapshot. A part that could not be read fails it all. */
+export async function personalAgentActivity(
+  bot?: number | null
+): Promise<PersonalAgentActivity> {
+  return getTransport().call("personal_agent_activity", { botId: bot ?? null })
+}
+
+/** The work an ignored row is of: its dispatch — or, a watched pull
+ *  request's row, its watch — and its board task's `updated_at` as the row
+ *  read it (`at` null: as it is now). */
+export interface WorkIgnoreHand {
+  dispatchId: number | null
+  watchId?: number | null
+  at: string | null
+}
+
+/** [Ignore] on a row waiting on the owner: `mark` (`ActivityRow.dismiss`),
+ *  the row as it stood, out of every list until it moves on. `hand`: the
+ *  row is of a piece of the assistant's work, ignored with it as its board
+ *  task stands — as the row read it (`RowTask.updated_at`), or `at` null:
+ *  as it is now — so its assistant's roster line lets it go too. */
+export async function personalAgentActivityDismiss(
+  mark: string,
+  hand?: WorkIgnoreHand | null
+): Promise<void> {
+  return getTransport().call("personal_agent_activity_dismiss", {
+    mark,
+    hand: hand ?? null,
+  })
+}
+
+/** [Ignore] on a card waiting on the owner — in the conversation, or its
+ *  activity row: the card as it stands waits on nobody until it moves on
+ *  (out of the face, the roster and the activity), still answerable. */
+export async function personalAgentNoticeIgnore(
+  noticeId: number,
+  /** What it answers to, as the owner saw it — refused when the card has
+   *  moved on since, so what it is now is never hidden by mistake: where it
+   *  stood (`phase`), its notice as the row read it (`updatedAt`); and the
+   *  row's own mark kept with the card's in one write (`rowMark`), for a
+   *  row that waits on more than the card. */
+  expect: {
+    phase?: string | null
+    updatedAt?: string | null
+    rowMark?: string | null
+    /** The work the row is of, ignored with the card as it stands. */
+    hand?: WorkIgnoreHand | null
+  }
+): Promise<void> {
+  return getTransport().call("personal_agent_notice_ignore", {
+    noticeId,
+    expect,
+  })
+}
+
+/** An assistant's routines, with their latest runs (6.9). */
+export async function personalAgentRoutines(
+  bot?: number | null
+): Promise<Routine[]> {
+  return getTransport().call("personal_agent_routines", { botId: bot ?? null })
+}
+
+/** A routine's runs, newest first. */
+export async function personalAgentRoutineRuns(
+  routineId: number,
+  limit?: number
+): Promise<RoutineRun[]> {
+  return getTransport().call("personal_agent_routine_runs", {
+    routineId,
+    limit: limit ?? null,
+  })
+}
+
+/** Save a routine from the editor: made (and run once as a trial) when
+ *  `routineId` is null, else changed. `noticeId`: the card it came from. */
+export async function personalAgentRoutineSave(
+  bot: number | null | undefined,
+  routineId: number | null,
+  draft: RoutineDraft,
+  noticeId?: number | null
+): Promise<Routine> {
+  return getTransport().call("personal_agent_routine_save", {
+    botId: bot ?? null,
+    routineId,
+    draft,
+    noticeId: noticeId ?? null,
+  })
+}
+
+/** Run a routine now, pause, resume or delete it. */
+/** codeg's proposal rules (6.7): muted from a card, lowered after the
+ *  owner kept dismissing their cards, and how their cards fared. */
+export async function personalAgentRules(): Promise<ProposalRuleView[]> {
+  return getTransport().call("personal_agent_rules", {})
+}
+
+/** Put a rule codeg lowered back where it was. */
+export async function personalAgentRuleReset(
+  rule: ProposalRule
+): Promise<ProposalRuleView[]> {
+  return getTransport().call("personal_agent_rule_reset", { rule })
+}
+
+export async function personalAgentRoutineAct(
+  bot: number | null | undefined,
+  routineId: number,
+  action: RoutineAction
+): Promise<Routine> {
+  return getTransport().call("personal_agent_routine_act", {
+    botId: bot ?? null,
+    routineId,
+    action,
+  })
+}
+
+export async function personalAgentProfile(): Promise<PersonalAgentProfile> {
+  return getTransport().call("personal_agent_profile", {})
+}
+
+/** The owner changes their profile (5.3): their hours, a project codeg is
+ *  not to mind, or clearing what codeg learned. The page comes back anew. */
+export async function personalAgentProfileUpdate(
+  op: PersonalAgentProfileOp
+): Promise<PersonalAgentProfile> {
+  return getTransport().call("personal_agent_profile_update", { op })
+}
+
+/** Each assistant's grade over the last 30 days. */
+export async function personalAgentGrades(): Promise<PersonalAgentGrades> {
+  return getTransport().call("personal_agent_grades", {})
+}
+
+/** The time machine (8.2): what was said and done before, as the
+ *  assistants' `history_search` finds it. `since` is `YYYY-MM-DD` or `7d`. */
+export async function personalAgentHistorySearch(params: {
+  query: string
+  scope?: PersonalAgentHistoryScope
+  since?: string
+  projectId?: number
+  limit?: number
+}): Promise<PersonalAgentHistoryResults> {
+  return getTransport().call("personal_agent_history_search", {
+    query: params.query,
+    scope: params.scope ?? null,
+    since: params.since ?? null,
+    projectId: params.projectId ?? null,
+    limit: params.limit ?? null,
+  })
+}
+
+/** How far the time machine's index is. */
+export async function personalAgentHistoryStatus(): Promise<PersonalAgentHistoryStatus> {
+  return getTransport().call("personal_agent_history_status", {})
+}
+
+/** Build the time machine's index again, from nothing, at once. */
+export async function personalAgentHistoryRebuild(): Promise<PersonalAgentHistoryStatus> {
+  return getTransport().call("personal_agent_history_rebuild", {})
+}
+
+/** Stop one piece of handed-out work from its card (8.5), with what the
+ *  card read: the dispatch's version and, for a board task's, the task's
+ *  run and version — a card that read it before it changed is told
+ *  `changed`, and nothing is stopped. */
+export async function personalAgentDispatchStop(
+  botId: number | null | undefined,
+  dispatchId: number,
+  expect: {
+    updatedAt?: string | null
+    runSeq?: number | null
+    taskUpdatedAt?: string | null
+  } = {}
+): Promise<StopReply> {
+  return getTransport().call("personal_agent_dispatch_stop", {
+    botId,
+    dispatchId,
+    expectUpdatedAt: expect.updatedAt ?? null,
+    expectRunSeq: expect.runSeq ?? null,
+    expectTaskUpdatedAt: expect.taskUpdatedAt ?? null,
+  })
+}
+
+/** The owner answers a piece of work's question or plan approval on an ask
+ *  card (7.3.1): the card of the assistant answering it, or its mirror.
+ *  The first answer wins; a late one is told whose did. */
+export async function personalAgentAskAnswer(params: {
+  askId: number
+  answer?: QuestionAnswer
+  decision?: AskPlanDecision
+  feedback?: string | null
+}): Promise<AskAnswerOutcome> {
+  return getTransport().call("personal_agent_ask_answer", {
+    askId: params.askId,
+    answer: params.answer,
+    decision: params.decision,
+    feedback: params.feedback ?? undefined,
+  })
+}
+
+/** Where a conversation opens: its project and agent (a session link in a
+ *  reply). */
+export async function personalAgentConversationTarget(
+  conversationId: number
+): Promise<ConversationTarget> {
+  return getTransport().call("personal_agent_conversation_target", {
+    conversationId,
+  })
+}
+
+/** Make a work assistant from a name (4.12). */
+export async function personalAgentBotCreate(
+  draft: BotCreateDraft
+): Promise<BotMade> {
+  return getTransport().call("personal_agent_bot_create", { draft })
+}
+
+/** Copy a work assistant (4.14). */
+export async function personalAgentBotCopy(
+  botId: number,
+  name: string,
+  locale: string
+): Promise<BotMade> {
+  return getTransport().call("personal_agent_bot_copy", {
+    botId,
+    name,
+    locale,
+  })
+}
+
+/** What deleting a work assistant touches. */
+export async function personalAgentBotImpact(
+  botId: number
+): Promise<BotImpact> {
+  return getTransport().call("personal_agent_bot_impact", { botId })
+}
+
+export async function personalAgentBotDelete(
+  botId: number,
+  options: BotDeleteOptions
+): Promise<void> {
+  return getTransport().call("personal_agent_bot_delete", { botId, options })
+}
+
+/** An answer on a choice card: a choice's key (with `projectId` when it asks
+ *  for one), or the owner's own words. */
+export async function personalAgentChoiceAnswer(
+  noticeId: number,
+  answer: {
+    key?: string
+    text?: string
+    projectId?: number | null
+    /** A card of several questions, answered whole (none: skipped). */
+    answers?: PersonalAgentChoicePick[]
+  },
+  bot?: number | null
+): Promise<TimelineRow> {
+  return getTransport().call("personal_agent_choice_answer", {
+    noticeId,
+    key: answer.key ?? null,
+    text: answer.text ?? null,
+    projectId: answer.projectId ?? null,
+    answers: answer.answers ?? null,
+    botId: bot ?? null,
+  })
+}
+
+/** The projects the assistants may keep an eye on (`prefs.projects`):
+ *  each open project and its forge as this machine knows it — nothing
+ *  asked of a forge. */
+export async function personalAgentMeetProjects(): Promise<
+  PersonalAgentMeetProject[]
+> {
+  return getTransport().call("personal_agent_meet_projects", {})
+}
+
+/** [Find one] on the card asking to find one thing: codeg looks in the
+ *  projects watched for one thing to help with at once (5.4). */
+export async function personalAgentStarter(
+  noticeId: number,
+  bot?: number | null
+): Promise<TimelineRow> {
+  return getTransport().call("personal_agent_starter", {
+    noticeId,
+    botId: bot ?? null,
+  })
+}
+
+/** A thread between assistants, as assistant `bot` sees it. */
+export async function personalAgentThread(
+  threadId: number,
+  bot?: number | null
+): Promise<ThreadView> {
+  return getTransport().call("personal_agent_thread", {
+    threadId,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentCompact(bot?: number | null): Promise<void> {
+  return getTransport().call("personal_agent_compact", { botId: bot ?? null })
+}
+
+export async function personalAgentNewSession(
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_new_session", {
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentResumeAutoCompact(
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_resume_auto_compact", {
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentKeepalive(
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_keepalive", { botId: bot ?? null })
+}
+
+export async function personalAgentResend(
+  rowId: number,
+  bot?: number | null
+): Promise<TimelineRow> {
+  return getTransport().call("personal_agent_resend", {
+    rowId,
+    botId: bot ?? null,
+  })
+}
+
+/** The owner has seen the timeline up to row `upTo`. */
+export async function personalAgentMarkSeen(
+  upTo: number,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_mark_seen", {
+    upTo,
+    botId: bot ?? null,
+  })
+}
+
+/** The owner's answer on a native card: `accept` runs what it holds as the
+ *  card shows it (a proposal; an uncertain step, again), `dismiss` closes it.
+ *  Resolves to the card's row as it now stands — `acting` while what it runs
+ *  is still on its way. */
+export async function personalAgentNoticeAct(
+  noticeId: number,
+  /** `accept` / `dismiss`; a stop card's `stop:<message id>`; a changed
+   *  card's `undo`, or `undo:<assistant id>` for one assistant it made, and
+   *  a suggested team's `accept:<templates>`; a reminder card's `done`,
+   *  `snooze:<15m|1h|tomorrow>` or `hand_over`; getting to know the owner:
+   *  the projects card's `skip`, the first-thing card's `hand` (with its
+   *  words), `next` and `dismiss`, and `done` or `team` on what the
+   *  assistants do on their own; an acceptance card's `revise` (send it
+   *  back with the card's words), `accept` or `recheck` (7.5). */
+  action: NoticeAction,
+  bot?: number | null,
+  /** `hand_over` and `hand`: the owner's words, posted as their message
+   *  quoting the card. */
+  text?: string,
+  /** `hand_over` from a matter's row: the matter's `updated_at` as the
+   *  button read it — refused (`matterErrors.changed`), nothing handed
+   *  over, when it was written since. */
+  expectUpdatedAt: string | null = null
+): Promise<TimelineRow> {
+  return getTransport().call("personal_agent_notice_act", {
+    noticeId,
+    action,
+    botId: bot ?? null,
+    text: text ?? null,
+    expectUpdatedAt,
+  })
+}
+
+/** What the owner can answer on a native card. */
+export type NoticeAction =
+  | "accept"
+  | "dismiss"
+  | "undo"
+  | `undo:${number}`
+  | `stop:${number}`
+  | "unwatch"
+  | "done"
+  | "snooze:15m"
+  | "snooze:1h"
+  | "snooze:tomorrow"
+  | "hand_over"
+  // [Hand again] on the activity (6.5): a reminder handed over before,
+  // whose assistant's turn on it is over.
+  | "hand_again"
+  | `accept:${string}`
+  | "skip"
+  | "hand"
+  | "next"
+  | "revise"
+  | "recheck"
+  | "retry"
+  | "resume"
+  // codeg's proposal rule cards (6.7): their next steps, and "don't suggest
+  // these" on any suggestion.
+  | "mute"
+  | "check"
+  | "remind"
+  | "open"
+  | "summary"
+  | "close"
+  // A watched pull request's card (7.4): have its task fix it, hand it the
+  // feedback.
+  | "fix"
+  | "forward"
+  | "rebase"
+  // The weekly review's questions (6.6): show changes first; hide or (once
+  // the page deleted it) delete an idle work assistant.
+  | "ask_first"
+  | "hide"
+  | "delete"
+  // A plan's card (7.6): start (or go on), stop, end; a step confirmed or
+  // canceled; a change taken back (`undo:<change>`).
+  | "start"
+  | "stop"
+  | "cancel"
+  | `confirm:${number}`
+  | `cancel_step:${number}`
+  // A tidy-up's or a process skill's card (7.7, 7.8): a draft applied (or
+  // let go with "dismiss"), a skill turned off or on (and "delete").
+  | "apply"
+  | "disable"
+  | "enable"
+
+export async function personalAgentAnswerQuestion(
+  questionId: string,
+  answer: QuestionAnswer,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_answer_question", {
+    questionId,
+    answer,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentAnswerPlan(
+  approvalId: string,
+  answer: PlanApprovalAnswer,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_answer_plan", {
+    approvalId,
+    answer,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentRespondPermission(
+  requestId: string,
+  optionId: string,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_respond_permission", {
+    requestId,
+    optionId,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentItems(
+  status?: "active" | "all" | "done",
+  bot?: number | null
+): Promise<ItemInfo[]> {
+  return getTransport().call("personal_agent_items", {
+    status: status ?? null,
+    botId: bot ?? null,
+  })
+}
+
+/** Dispatches newest first: these `ids`, or the latest `limit` of `mode`. */
+export async function personalAgentDispatches(
+  mode?: DispatchMode | null,
+  limit?: number | null,
+  ids?: number[] | null,
+  bot?: number | null
+): Promise<DispatchInfo[]> {
+  return getTransport().call("personal_agent_dispatches", {
+    mode: mode ?? null,
+    limit: limit ?? null,
+    ids: ids ?? null,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentStats(
+  days?: number,
+  bot?: number | null
+): Promise<PersonalAgentStats> {
+  return getTransport().call("personal_agent_stats", {
+    days: days ?? null,
+    botId: bot ?? null,
+  })
+}
+
+export async function personalAgentFiles(
+  bot?: number | null
+): Promise<PersonalAgentFile[]> {
+  return getTransport().call("personal_agent_files", { botId: bot ?? null })
+}
+
+export async function personalAgentFileSave(
+  name: string,
+  content: string,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_file_save", {
+    name,
+    content,
+    botId: bot ?? null,
+  })
+}
+
+/** A memory entry (`memory/<name>.md`), with the lines of the index that
+ *  link to it; or a process skill (`process-skills/<name>/SKILL.md`), its folder. */
+export async function personalAgentFileDelete(
+  name: string,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_file_delete", {
+    name,
+    botId: bot ?? null,
+  })
+}
+
+/** Turn one of an assistant's process skills (`name`, its folder) on or
+ *  off (7.8): off, it is kept and not loaded. */
+export async function personalAgentSkillSwitch(
+  name: string,
+  on: boolean,
+  bot?: number | null
+): Promise<void> {
+  return getTransport().call("personal_agent_skill_switch", {
+    name,
+    on,
+    botId: bot ?? null,
+  })
+}
+
+/** "Is this right?" (10.3): have a message of an ordinary conversation
+ *  checked — its last check, or (with `again`, once that one is over) a new
+ *  one, handed out by the primary at once. `message` is all of it (its
+ *  fingerprint is of all of it); `asked`, the owner's message it answered;
+ *  `quote`, the sentence of it they selected. */
+export async function personalAgentCheckMessage(args: {
+  conversationId: number
+  message: string
+  asked?: string | null
+  quote?: string | null
+  again?: boolean
+}): Promise<MessageCheck> {
+  return getTransport().call("personal_agent_check_message", {
+    conversationId: args.conversationId,
+    message: args.message,
+    asked: args.asked ?? null,
+    quote: args.quote ?? null,
+    again: args.again ?? false,
+  })
+}
+
+/** The latest check of each message of a conversation (10.3). */
+export async function personalAgentChecks(
+  conversationId: number
+): Promise<MessageCheck[]> {
+  return getTransport().call("personal_agent_checks", { conversationId })
+}
+
+/** `null` returns to the data directory's default. `locale` is the UI's: the
+ *  language of the template files of a directory made anew. */
+export async function personalAgentSetWorkdir(
+  path: string | null,
+  locale?: string,
+  bot?: number | null
+): Promise<PersonalAgentInfo> {
+  return getTransport().call("personal_agent_set_workdir", {
+    path,
+    locale,
+    botId: bot ?? null,
+  })
 }
 
 export async function listConversationTags(): Promise<ConversationTagDetail[]> {
@@ -3820,6 +4739,63 @@ export async function createConversation(
   })
 }
 
+/** What {@link createAskConversation} created, and where. */
+export interface CreateAskConversationResult {
+  conversationId: number
+  folderId: number
+  /** The conversation the ask was filed under — for an ask asked from another
+   *  ask, that ask's own main conversation, not the one passed in. */
+  parentConversationId: number
+}
+
+/**
+ * Create an ask conversation ("ask about this selection") in `folderId` — the
+ * folder its agent is running in — as a child of `parentConversationId`
+ * (`kind: "ask"`), so the sidebar nests it under that conversation and its
+ * Session Details lists it. Asking from inside an ask conversation links to
+ * that one's main conversation.
+ */
+export async function createAskConversation(
+  parentConversationId: number,
+  folderId: number,
+  agentType: AgentType,
+  title?: string
+): Promise<CreateAskConversationResult> {
+  return getTransport().call("create_ask_conversation", {
+    parentConversationId,
+    folderId,
+    agentType,
+    title: title ?? null,
+  })
+}
+
+/** The ask conversations of `parentConversationId`, newest first. */
+export async function listAskConversations(
+  parentConversationId: number
+): Promise<DbConversationSummary[]> {
+  return getTransport().call("list_ask_conversations", {
+    parentConversationId,
+  })
+}
+
+/** The check conversations of `parentConversationId` — the personal agent
+ *  checking a message of it — newest first. */
+export async function listCheckConversations(
+  parentConversationId: number
+): Promise<DbConversationSummary[]> {
+  return getTransport().call("list_check_conversations", {
+    parentConversationId,
+  })
+}
+
+/** Turn an ask (or check) conversation into an ordinary one (it becomes a
+ *  root of the sidebar). */
+export async function detachAskConversation(
+  conversationId: number
+): Promise<void> {
+  return getTransport().call("detach_ask_conversation", { conversationId })
+}
+
 /**
  * Create a folderless "chat mode" conversation. The backend lazily creates a
  * dated per-conversation scratch dir and a dedicated hidden chat folder
@@ -4205,18 +5181,22 @@ export async function workTaskRetry(
 /**
  * canceled → todo (back onto the board; started again explicitly). `note`
  * (optional) reaches the next run's prompt — a cancel usually had a reason.
+ * `continueSession` makes that run resume the canceled session instead of
+ * starting over in a new one.
  */
 export async function workTaskRequeue(
   id: number,
   note?: string | null,
   blocks?: PromptInputBlock[] | null,
-  allowDuplicateSource?: boolean
+  allowDuplicateSource?: boolean,
+  continueSession?: boolean
 ): Promise<void> {
   return getTransport().call("work_task_requeue", {
     id,
     note: note ?? null,
     blocks: stripUploadedTaskBlocks(blocks),
     allowDuplicateSource: allowDuplicateSource ?? false,
+    continueSession: continueSession ?? false,
   })
 }
 
@@ -4263,12 +5243,16 @@ export async function workTaskReturn(
 export async function workTaskCancel(
   id: number,
   reason?: string | null,
-  deleteWorktree = false
+  deleteWorktree = false,
+  /** The run the asking dialog showed: one run again since is left running.
+   *  Omitted: whatever runs now. */
+  expectRunSeq?: number
 ): Promise<void> {
   return getTransport().call("work_task_cancel", {
     id,
     reason: reason ?? null,
     deleteWorktree,
+    ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
   })
 }
 
@@ -4281,13 +5265,17 @@ export async function workTaskMerge(
   id: number,
   message: string | null,
   deleteWorktree: boolean,
-  instructions: string | null = null
+  instructions: string | null = null,
+  /** The run the asking dialog showed: a task run again since is refused.
+   *  Omitted: the run in review now. */
+  expectRunSeq?: number
 ): Promise<boolean> {
   return getTransport().call("work_task_merge", {
     id,
     message,
     deleteWorktree,
     instructions,
+    ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
   })
 }
 
@@ -4322,7 +5310,14 @@ export async function workTaskDeliverPr(
   /** Commit what the worktree holds uncommitted, with this message, before
    *  the push (see `workTaskUncommittedFiles`). Omitted, a dirty worktree is
    *  refused. */
-  commitMessage?: string
+  commitMessage?: string,
+  /** The run the asking dialog showed: a task run again since is refused.
+   *  Omitted: the run in review now. */
+  expectRunSeq?: number,
+  /** The description of a pull request this delivery opens, as the user
+   *  approved it; codeg's closing references and provenance follow it.
+   *  Omitted (or blank): only those, as every delivery always had. */
+  prBody?: string
 ): Promise<string> {
   return getTransport().call("work_task_deliver_pr", {
     id,
@@ -4332,7 +5327,76 @@ export async function workTaskDeliverPr(
     markDone,
     ...(closes === undefined ? {} : { closes }),
     ...(commitMessage === undefined ? {} : { commitMessage }),
+    ...(expectRunSeq === undefined ? {} : { expectRunSeq }),
+    ...(prBody === undefined ? {} : { prBody }),
   })
+}
+
+/**
+ * Have an agent write the title and description of the pull request a task's
+ * delivery opens, from the task, the issues it came from, its rounds and its
+ * diff. Runs as long as the agent takes, like `gitGenerateCommitMessage`;
+ * stop it with `workTaskGeneratePrTextCancel(requestId)`. Nothing is stored:
+ * the answer is the dialog's to show and the user's to deliver.
+ */
+export async function workTaskGeneratePrText(params: {
+  requestId: string
+  taskId: number
+  expectRunSeq: number | null
+  /** The issues ticked in the dialog, while the task's closing list is not
+   *  fixed yet. */
+  closes: number[] | null
+  /** The delivery will commit the worktree's leftovers too. */
+  includeUncommitted: boolean
+  draft: boolean
+  titleHint: string | null
+  bodyHint: string | null
+}): Promise<GeneratedPrText> {
+  return getTransport().call(
+    "work_task_generate_pr_text",
+    {
+      requestId: params.requestId,
+      taskId: params.taskId,
+      expectRunSeq: params.expectRunSeq,
+      closes: params.closes,
+      includeUncommitted: params.includeUncommitted,
+      draft: params.draft,
+      titleHint: params.titleHint,
+      bodyHint: params.bodyHint,
+    },
+    { timeoutMs: 30 * 60_000 }
+  )
+}
+
+/** Stop the generation started under `requestId` (a no-op once it ended). */
+export async function workTaskGeneratePrTextCancel(
+  requestId: string
+): Promise<void> {
+  return getTransport().call("work_task_generate_pr_text_cancel", {
+    requestId,
+  })
+}
+
+/** A project folder's own pull request text settings — `null` while it
+ *  follows the global ones — or with `folderId` null the global settings. */
+export async function getPrTextSettings(
+  folderId: number | null
+): Promise<PrTextSettings | null> {
+  return getTransport().call("get_pr_text_settings", { folderId })
+}
+
+/** Save a project folder's own settings, or with `folderId` null the global
+ *  ones. */
+export async function setPrTextSettings(
+  folderId: number | null,
+  settings: PrTextSettings
+): Promise<PrTextSettings> {
+  return getTransport().call("set_pr_text_settings", { folderId, settings })
+}
+
+/** Drop a project folder's own settings: it follows the global ones again. */
+export async function deletePrTextSettings(folderId: number): Promise<void> {
+  return getTransport().call("delete_pr_text_settings", { folderId })
 }
 
 /** Stop waiting for the background work a running task's agent left going
@@ -5704,38 +6768,38 @@ export async function listModelProviders(): Promise<ModelProviderInfo[]> {
   return getTransport().call("list_model_providers")
 }
 
-export async function createModelProvider(params: {
+export interface ModelProviderInput {
   name: string
-  apiUrl: string
   apiKey: string
-  agentType: string
-  model?: string | null
-}): Promise<ModelProviderInfo> {
+  endpoints: ProviderEndpoint[]
+  models?: ProviderModelEntry[]
+  presetId?: string | null
+}
+
+export async function createModelProvider(
+  input: ModelProviderInput
+): Promise<ModelProviderInfo> {
   return getTransport().call("create_model_provider", {
-    name: params.name,
-    apiUrl: params.apiUrl,
-    apiKey: params.apiKey,
-    agentType: params.agentType,
-    model: params.model ?? null,
+    input: {
+      name: input.name,
+      apiKey: input.apiKey,
+      endpoints: input.endpoints,
+      models: input.models ?? [],
+      presetId: input.presetId ?? null,
+    },
   })
 }
 
-export async function updateModelProvider(params: {
+/** An edit; an omitted field is left as it is. `presetId: ""` clears it. */
+export async function updateModelProvider(input: {
   id: number
-  name?: string | null
-  apiUrl?: string | null
-  apiKey?: string | null
-  agentType?: string | null
-  model?: string | null
+  name?: string
+  apiKey?: string
+  endpoints?: ProviderEndpoint[]
+  models?: ProviderModelEntry[]
+  presetId?: string
 }): Promise<UpdateModelProviderResult> {
-  return getTransport().call("update_model_provider", {
-    id: params.id,
-    name: params.name ?? null,
-    apiUrl: params.apiUrl ?? null,
-    apiKey: params.apiKey ?? null,
-    agentType: params.agentType ?? null,
-    model: params.model ?? null,
-  })
+  return getTransport().call("update_model_provider", { input })
 }
 
 export async function deleteModelProvider(id: number): Promise<void> {

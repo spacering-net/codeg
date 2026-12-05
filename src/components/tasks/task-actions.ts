@@ -20,13 +20,15 @@ import {
 } from "lucide-react"
 import {
   canDefer,
+  canDeliverToPr,
+  deliversIntoOpenPr,
   hasNothingToMerge,
   isDeferred,
   isMergeQueued,
   mustDeliverToPr,
   usesMergeRequests,
 } from "./task-acceptance"
-import type { WorkTask } from "@/lib/types"
+import type { ForgeProviderId, WorkTask } from "@/lib/types"
 
 export interface TaskActionItem {
   icon: LucideIcon
@@ -87,6 +89,10 @@ type ActionLabelKey =
   | "actionMerge"
   | "actionDeliverPrBack"
   | "actionDeliverPrBackMr"
+  | "actionDeliverPr"
+  | "actionDeliverPrMr"
+  | "actionDeliverPrUpdate"
+  | "actionDeliverPrUpdateMr"
   | "actionUnqueueMerge"
   | "actionComplete"
   | "actionArchive"
@@ -112,14 +118,25 @@ type ActionLabelKey =
  * waits under Done. There, a deferred reviewed task leads with "继续处理" — the
  * follow-up that starts its next run — and a deferred failed one keeps its
  * retry; both offer the way back to "needs you" in place of "handle later".
+ *
+ * A reviewed task whose primary is "merge" also gets a `companion` beside it:
+ * the other way to accept it, delivering it as a pull request ("创建 PR", or
+ * "更新 PR" into the one an earlier delivery opened). `folderProvider` — the
+ * project's forge, when known — only words it as a merge request on GitLab.
  */
 export function buildTaskActions(
   task: WorkTask,
   t: (key: ActionLabelKey) => string,
-  handlers: TaskActionHandlers
-): { primary: TaskActionItem | null; secondaries: TaskActionItem[] } {
+  handlers: TaskActionHandlers,
+  folderProvider?: ForgeProviderId | null
+): {
+  primary: TaskActionItem | null
+  companion: TaskActionItem | null
+  secondaries: TaskActionItem[]
+} {
   const secondaries: TaskActionItem[] = []
   let primary: TaskActionItem | null = null
+  let companion: TaskActionItem | null = null
   let primaryOpensSession = false
   // An archived task offers exactly one way back — and still the session
   // viewer appended below, which is what archiving is usually for.
@@ -237,6 +254,22 @@ export function buildTaskActions(
             label: t("actionMerge"),
             onClick: handlers.onMerge,
           }
+          if (canDeliverToPr(task)) {
+            const mr = usesMergeRequests(task, folderProvider)
+            companion = {
+              icon: GitPullRequestArrow,
+              label: t(
+                deliversIntoOpenPr(task)
+                  ? mr
+                    ? "actionDeliverPrUpdateMr"
+                    : "actionDeliverPrUpdate"
+                  : mr
+                    ? "actionDeliverPrMr"
+                    : "actionDeliverPr"
+              ),
+              onClick: handlers.onDeliverPr,
+            }
+          }
         }
         if (canDefer(task)) secondaries.push(deferToggle(task, t, handlers))
         break
@@ -305,7 +338,7 @@ export function buildTaskActions(
       onClick: handlers.onViewSession,
     })
   }
-  return { primary, secondaries }
+  return { primary, companion, secondaries }
 }
 
 /** "以后处理", or — on a task already put aside — the way back to "needs you". */

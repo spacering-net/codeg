@@ -4,7 +4,7 @@
  * state (the editor runs ahead of React by a commit), and one submit means one
  * request even when the send key fires twice.
  */
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { useEffect, useState } from "react"
@@ -122,7 +122,48 @@ describe("TaskRestartDialog", () => {
     mount(task({ status: "canceled" }), "requeue")
     await user.click(screen.getByRole("button", { name: "Requeue" }))
     await waitFor(() => expect(workTaskRequeue).toHaveBeenCalledTimes(1))
-    expect(workTaskRequeue).toHaveBeenCalledWith(7, null, [], false)
+    expect(workTaskRequeue).toHaveBeenCalledWith(7, null, [], false, false)
+  })
+
+  it("requeues into the canceled session by default", async () => {
+    const user = userEvent.setup()
+    mount(task({ status: "canceled", conversation_id: 41 }), "requeue")
+    expect(
+      screen.getByRole("combobox", { name: "Session for the next run" })
+    ).toHaveTextContent("Continue the canceled session")
+    editorText = "also cover the CLI"
+    await user.click(screen.getByRole("button", { name: "Requeue" }))
+    await waitFor(() => expect(workTaskRequeue).toHaveBeenCalledTimes(1))
+    expect(workTaskRequeue).toHaveBeenCalledWith(
+      7,
+      "also cover the CLI",
+      [],
+      false,
+      true
+    )
+  })
+
+  it("requeues into a new session when the user picks starting over", async () => {
+    const user = userEvent.setup()
+    mount(task({ status: "canceled", conversation_id: 41 }), "requeue")
+    await user.click(
+      screen.getByRole("combobox", { name: "Session for the next run" })
+    )
+    const list = await screen.findByRole("listbox")
+    await user.click(
+      within(list).getByRole("option", { name: "Start over in a new session" })
+    )
+    await user.click(screen.getByRole("button", { name: "Requeue" }))
+    await waitFor(() => expect(workTaskRequeue).toHaveBeenCalledTimes(1))
+    expect(workTaskRequeue).toHaveBeenCalledWith(7, null, [], false, false)
+  })
+
+  it("offers no session choice to a retry or to a task that never ran", () => {
+    const { unmount } = mount(task({ conversation_id: 41 }), "retry")
+    expect(screen.queryByRole("combobox")).toBeNull()
+    unmount()
+    mount(task({ status: "canceled", conversation_id: null }), "requeue")
+    expect(screen.queryByRole("combobox")).toBeNull()
   })
 
   it("restarts on a pasted screenshot alone, with no note", async () => {
@@ -196,7 +237,7 @@ describe("TaskRestartDialog", () => {
     })
     // A send key that re-ran into the same refusal would read as a dead key.
     await waitFor(() => expect(workTaskRequeue).toHaveBeenCalledTimes(2))
-    expect(workTaskRequeue).toHaveBeenLastCalledWith(7, null, [], true)
+    expect(workTaskRequeue).toHaveBeenLastCalledWith(7, null, [], true, false)
   })
 
   it("still toasts a failure that has nothing to decide", async () => {

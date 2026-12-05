@@ -4718,10 +4718,11 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // Cursor's CLI (and IDE — the file is shared) reads its user-global MCP config
 // from `~/.cursor/mcp.json` — a JSON file with a top-level `mcpServers`
 // object. The CLI (checked against 2026.10.22-27dcf5f; 2026.11.05-86047df,
-// 2026.11.11-b912975, 2026.11.13-eacade1 and 2026.11.22-e9042b2 start, list
-// and reject the same entries) parses each entry with a Zod union: stdio when
-// it has a `command` and its optional `type` is `"stdio"`, otherwise remote
-// when it has a `url` and its optional `type` is `"http"` or `"sse"`. A remote entry tries
+// 2026.11.11-b912975, 2026.11.13-eacade1, 2026.11.22-e9042b2,
+// 2026.11.30-6facbbb and 2026.12.02-5c6ebdc start, list and reject the same
+// entries) parses each entry with a Zod union: stdio when it has a `command`
+// and its optional `type` is `"stdio"`, otherwise remote when it has a `url`
+// and its optional `type` is `"http"` or `"sse"`. A remote entry tries
 // streamable HTTP first and falls back to SSE unless it says `type: "sse"`,
 // which goes straight to SSE.
 // Unknown keys are stripped, but an entry that fits neither branch, or a
@@ -4730,9 +4731,13 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 //
 // Besides the canonical fields, Cursor models `envFile` and
 // `startupTimeoutSec` (stdio), `auth`, `tls` and `placement` (remote), and
-// `enabledTools` (both). The writer emits the canonical fields plus those,
-// each validated to the shape Cursor takes (`is_cursor_extension_field`), and
-// writes `type` only for SSE. The scan folds Cursor's own copies back into a
+// `enabledTools` and `skills` (both). `skills` is one of `"approve"`,
+// `"auto"` or `"disabled"`; the 2026.12.02-5c6ebdc CLI validates it but never
+// reads it (likely the IDE's, which shares the file). The writer emits the
+// canonical fields plus those, each validated to the shape Cursor takes
+// (`is_cursor_extension_field`), and writes `type` only for SSE. A field
+// Cursor knows with the wrong shape fails the whole file, `skills` included
+// (an unknown mode, or `null`). The scan folds Cursor's own copies back into a
 // server another agent claimed first (`merge_cursor_extension_fields`), a
 // save from the editor keeps Cursor's value for every field the user left
 // alone (`upsert_cursor_server_at`), and no other agent's config receives
@@ -4836,6 +4841,7 @@ pub(crate) fn fits_cursor_stdio(entry: &Map<String, Value>) -> bool {
         && absent_or("envFile", Value::is_string)
         && absent_or("cwd", Value::is_string)
         && absent_or("enabledTools", is_string_array)
+        && absent_or("skills", is_cursor_skills_mode)
 }
 
 /// Whether `entry` passes the remote branch of Cursor's union: a string
@@ -4851,6 +4857,12 @@ pub(crate) fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
             matches!(value.as_str(), Some("server" | "client"))
         })
         && absent_or("enabledTools", is_string_array)
+        && absent_or("skills", is_cursor_skills_mode)
+}
+
+/// Cursor's per-server `skills` mode.
+fn is_cursor_skills_mode(value: &Value) -> bool {
+    matches!(value.as_str(), Some("approve" | "auto" | "disabled"))
 }
 
 fn is_string_map(value: &Value) -> bool {
@@ -4867,6 +4879,7 @@ const CURSOR_EXTENSION_KEYS: &[&str] = &[
     "tls",
     "placement",
     "enabledTools",
+    "skills",
 ];
 
 /// A Cursor field, validated to the shape Cursor's schema takes for this
@@ -4886,6 +4899,7 @@ fn is_cursor_extension_field(key: &str, value: &Value, stdio: bool) -> bool {
         "tls" => !stdio && is_cursor_tls(value),
         "placement" => !stdio && matches!(value.as_str(), Some("server" | "client")),
         "enabledTools" => is_string_array(value),
+        "skills" => is_cursor_skills_mode(value),
         _ => false,
     }
 }
@@ -4998,7 +5012,7 @@ fn without_cursor_only_fields(app: McpAppType, spec: &Value) -> Value {
     }
     if let Some(obj) = spec.as_object_mut() {
         obj.retain(|key, value| match key.as_str() {
-            "envFile" | "startupTimeoutSec" | "tls" | "placement" => false,
+            "envFile" | "startupTimeoutSec" | "tls" | "placement" | "skills" => false,
             "enabledTools" => app == McpAppType::KimiCode,
             "auth" => !is_cursor_style_auth(value),
             _ => true,
@@ -7976,7 +7990,8 @@ mod tests {
             "envFile": "${workspaceFolder}/.env",
             "cwd": "/srv",
             "enabledTools": ["resolve", "get-docs"],
-            "startupTimeoutSec": 90
+            "startupTimeoutSec": 90,
+            "skills": "disabled"
         });
         let remote = json!({
             "type": "sse",
@@ -7985,7 +8000,8 @@ mod tests {
             "auth": {"CLIENT_ID": "${env:ID}", "CLIENT_SECRET": "s", "scopes": ["read"]},
             "tls": {"caBundle": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----"},
             "placement": "client",
-            "enabledTools": []
+            "enabledTools": [],
+            "skills": "auto"
         });
         let http = json!({"type": "http", "url": "https://mcp.example.com/mcp"});
         std::fs::write(
@@ -8061,7 +8077,11 @@ mod tests {
         }
         // Neither branch: Cursor rejects these, and shape decides. A field
         // both branches have fails both.
-        for (key, broken) in [("type", json!(null)), ("enabledTools", json!("all"))] {
+        for (key, broken) in [
+            ("type", json!(null)),
+            ("enabledTools", json!("all")),
+            ("skills", json!("Auto")),
+        ] {
             let mut entry = json!({"command": "node", "url": "https://h/mcp"});
             entry[key] = broken;
             assert_eq!(classify(entry), json!("stdio"), "{key}");
@@ -8113,6 +8133,7 @@ mod tests {
             "startupTimeoutSec": 0,
             "enabledTools": ["ok", 2],
             "placement": "client",
+            "skills": "Auto",
             "disabled": true
         }));
         assert_eq!(stdio, json!({"command": "npx"}));
@@ -8123,6 +8144,7 @@ mod tests {
             "auth": "oauth",
             "tls": {"caBundle": "PEM", "verify": false},
             "placement": "edge",
+            "skills": null,
             "envFile": ".env",
             "startupTimeoutSec": 30
         }));
@@ -8518,7 +8540,7 @@ mod tests {
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
             "auth": {"CLIENT_ID": "id"}, "tls": {"caBundle": "PEM"}, "placement": "client",
             "enabledTools": ["read"], "envFile": ".env", "startupTimeoutSec": 30,
-            "headersHelper": "/bin/headers"
+            "skills": "approve", "headersHelper": "/bin/headers"
         });
         let plain = json!({
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
@@ -8564,6 +8586,7 @@ mod tests {
                 "tls" => (json!({"caBundle": "PEM"}), false),
                 "placement" => (json!("server"), false),
                 "enabledTools" => (json!(["a"]), true),
+                "skills" => (json!("auto"), false),
                 other => panic!("{other:?} was listed with no sample value here"),
             };
             assert!(

@@ -25,6 +25,9 @@ pub mod clipboard;
 pub mod codex_catalog;
 /// The ✨ commit message generator (both runtimes).
 pub mod commit_message;
+/// The ✨ pull request title and description generator of a task's delivery
+/// (both runtimes).
+pub mod pr_text;
 /// Computer use: sharing windows, the helper, the agent reads — the desktop
 /// app's, and codeg-server's where it is let share the screen it runs on.
 pub mod computer;
@@ -81,6 +84,8 @@ pub mod office_tools;
 /// runtimes).
 pub mod opencode_credentials;
 pub mod open_in;
+/// The personal agent's page (both runtimes).
+pub mod personal_agent;
 #[cfg(feature = "tauri-runtime")]
 pub mod notification;
 pub mod pet;

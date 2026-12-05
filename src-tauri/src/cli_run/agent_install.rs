@@ -258,10 +258,16 @@ mod tests {
     #[test]
     fn only_an_agent_codeg_installs_is_taken() {
         assert_eq!(installable("claude_code").unwrap(), AgentType::ClaudeCode);
+        // Antigravity's CLI is a plain executable per release target, so codeg
+        // downloads it like any other managed agent — the CLI can install it
+        // too, which is what a fresh CI runner needs.
+        assert_eq!(installable("antigravity").unwrap(), AgentType::Antigravity);
         for (slug, code) in [
             ("claud", "unknown_agent"),
             ("custom:not-registered", "unknown_agent"),
             ("kiro", "not_installable"),
+            ("trae", "not_installable"),
+            ("minimax_code", "not_installable"),
         ] {
             let err = installable(slug).unwrap_err();
             assert_eq!(err.body.error.code, code, "{slug}");

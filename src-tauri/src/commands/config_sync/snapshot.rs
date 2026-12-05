@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -31,14 +31,17 @@ use crate::app_error::{
     CONFIG_SYNC_I18N_KEY_INVALID_SNAPSHOT, CONFIG_SYNC_I18N_KEY_NEWER_SCHEMA,
     CONFIG_SYNC_I18N_KEY_NO_ROLLBACK,
 };
-use crate::web::event_bridge::{
-    emit_event, AssistantChange, EventEmitter, ASSISTANT_CHANGED_EVENT,
-};
+use crate::web::event_bridge::{emit_event, EventEmitter};
 
 /// Bump only for a change older binaries cannot read. Adding a domain does not
 /// qualify: unknown domains are ignored on read and missing domains decode as
 /// empty, so both directions already degrade gracefully.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// 2: model providers are keyed by wire format (`endpoints`) and bindings
+/// carry their protocol and model. An older build would file every provider
+/// under an empty agent type, folding same-named ones into one, so it is made
+/// to refuse the file instead. Version 1 files still read here.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The default. The security boundary is then the user's own
 /// self-authenticated WebDAV endpoint, which is a real one for a self-hosted
@@ -110,6 +113,10 @@ pub struct ApplyReport {
     /// unique) — so the confirmation can say so.
     #[serde(default)]
     pub renamed: usize,
+    /// Assistants matched whose persona stays their own (`SOUL.md`, theirs
+    /// to keep) — the snapshot's another — so the confirmation can say so.
+    #[serde(default)]
+    pub persona_kept: usize,
     /// `localStorage` appearance values the client that ran this apply should
     /// adopt (see `appearance::appearance_to_adopt`). Returned to that client
     /// only — never broadcast, because every browser has its own storage.
@@ -138,7 +145,9 @@ pub async fn collect_snapshot_core(
 ///
 /// Open windows hold some of this configuration in live stores; once the
 /// transaction has committed, those that track it by broadcast are told to
-/// re-read (`assistant://changed` `Resync`).
+/// re-read — the assistants' roster (`personal-agent://bots`), after the
+/// ones written have a brain where there is a primary and their directories
+/// made (§5, §6.2).
 pub async fn apply_snapshot_core(
     conn: &DatabaseConnection,
     emitter: &EventEmitter,
@@ -165,6 +174,7 @@ pub async fn apply_snapshot_core(
             Ok(applied) => {
                 report.total += applied.written;
                 report.renamed += applied.renamed;
+                report.persona_kept += applied.persona_kept;
                 report
                     .domains
                     .insert(domain.id.to_string(), applied.written);
@@ -178,6 +188,18 @@ pub async fn apply_snapshot_core(
         }
     }
 
+    // The legacy provider map is this apply's alone (`domains::LEGACY_PROVIDER_MAP`).
+    if let Err(e) = tx
+        .execute_unprepared(&format!(
+            "DROP TABLE IF EXISTS temp.{}",
+            super::domains::LEGACY_PROVIDER_MAP
+        ))
+        .await
+    {
+        let _ = tx.rollback().await;
+        return Err(AppCommandError::database_error("Config apply cleanup").with_detail(e.to_string()));
+    }
+
     tx.commit().await.map_err(|e| {
         AppCommandError::database_error("Commit config apply").with_detail(e.to_string())
     })?;
@@ -186,12 +208,32 @@ pub async fn apply_snapshot_core(
         .get(DOMAIN_ASSISTANTS)
         .is_some_and(|&n| n > 0)
     {
-        emit_event(emitter, ASSISTANT_CHANGED_EVENT, AssistantChange::Resync);
+        assistants_imported(conn, emitter).await;
     }
     // Only now, after the commit: a rolled-back apply must not tell the client
     // to restyle itself with values that never landed.
     report.appearance = super::appearance::appearance_to_adopt(snapshot);
     Ok(report)
+}
+
+/// After a package's assistants landed: a brain for each with none, where
+/// there is a primary (§5); a directory for each not made yet, where this
+/// process knows the data directory (§6.2 — else the one that runs them
+/// makes it when first needed); the roster read again.
+async fn assistants_imported(conn: &DatabaseConnection, emitter: &EventEmitter) {
+    let db = crate::db::AppDatabase { conn: conn.clone() };
+    crate::personal_agent::ready::fill_brains(&db, emitter).await;
+    if let Some(dir) = crate::personal_agent::host::data_dir_hint() {
+        crate::personal_agent::ready::ensure_all_ready(&db, &dir).await;
+    }
+    match crate::personal_agent::host::host() {
+        Some(host) => host.emit_roster(),
+        None => emit_event(
+            emitter,
+            crate::models::personal_agent_roster::PERSONAL_AGENT_BOTS_EVENT,
+            crate::models::personal_agent_roster::BotsChange::Roster,
+        ),
+    }
 }
 
 /// Pretty-printed on purpose: the file is the user's own configuration sitting
@@ -557,16 +599,462 @@ mod tests {
     use crate::db::test_helpers::fresh_in_memory_db;
     use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, EntityTrait, Set};
 
+    /// A snapshot taken before providers were keyed by format: one provider
+    /// per agent type, each carrying that agent's model value, bindings by
+    /// `(agentType, name)`. It reads the way the migration converted rows —
+    /// the same-named providers stay two, and each binding lands on the one
+    /// its agent talks, with the model value its provider carried.
+    #[tokio::test]
+    async fn a_snapshot_from_before_protocols_imports_as_the_migration_converts() {
+        let claude_model = r#"{"main":"glm-5.2"}"#;
+        let snapshot = ConfigSnapshot {
+            schema_version: SCHEMA_VERSION,
+            domains: BTreeMap::from([
+                (
+                    "modelProviders".to_string(),
+                    serde_json::json!([
+                        { "name": "GW", "apiUrl": "https://gw/anthropic", "apiKey": "sk",
+                          "agentTypesJson": "[\"claude_code\"]", "agentType": "claude_code",
+                          "model": claude_model },
+                        { "name": "GW", "apiUrl": "https://gw/v1", "apiKey": "sk",
+                          "agentTypesJson": "[\"codex\"]", "agentType": "codex",
+                          "model": "gpt-5.5" },
+                    ]),
+                ),
+                (
+                    "agentSettings".to_string(),
+                    serde_json::json!([
+                        { "agentType": "\"claude_code\"", "registryId": "claude-code",
+                          "enabled": true, "provider": { "agentType": "claude_code", "name": "GW" } },
+                        { "agentType": "\"codex\"", "registryId": "codex",
+                          "enabled": true, "provider": { "agentType": "codex", "name": "GW" } },
+                    ]),
+                ),
+            ]),
+        };
+        let target = fresh_in_memory_db().await;
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("apply");
+
+        let providers = model_provider::Entity::find()
+            .all(&target.conn)
+            .await
+            .expect("providers");
+        assert_eq!(providers.len(), 2);
+        let serving = |protocol: &str| {
+            providers
+                .iter()
+                .find(|p| p.endpoints_json.contains(protocol))
+                .expect("a provider for the format")
+                .id
+        };
+        let settings = agent_setting::Entity::find()
+            .all(&target.conn)
+            .await
+            .expect("settings");
+        let bound = |agent: &str| {
+            settings
+                .iter()
+                .find(|s| s.agent_type == format!("\"{agent}\""))
+                .expect("setting")
+        };
+        let claude = bound("claude_code");
+        assert_eq!(
+            claude.model_provider_id,
+            Some(serving("anthropic_messages"))
+        );
+        assert_eq!(
+            claude.model_provider_protocol.as_deref(),
+            Some("anthropic_messages")
+        );
+        assert_eq!(claude.model_provider_model.as_deref(), Some(claude_model));
+        let codex = bound("codex");
+        assert_eq!(codex.model_provider_id, Some(serving("openai_responses")));
+        assert_eq!(
+            codex.model_provider_protocol.as_deref(),
+            Some("openai_responses")
+        );
+        assert_eq!(codex.model_provider_model.as_deref(), Some("gpt-5.5"));
+
+        // Applying it again lands on the same two rows.
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("second apply");
+        assert_eq!(
+            model_provider::Entity::find()
+                .all(&target.conn)
+                .await
+                .expect("providers")
+                .len(),
+            2
+        );
+    }
+
+    /// A snapshot row from before providers were keyed by format names one
+    /// agent's provider. A same-named local provider serving other formats is
+    /// not taken over (its endpoints are what agents here are bound through):
+    /// the row comes in beside it.
+    #[tokio::test]
+    async fn a_legacy_row_never_takes_over_a_provider_serving_other_formats() {
+        let target = fresh_in_memory_db().await;
+        let local = crate::db::service::model_provider_service::create_single(
+            &target.conn,
+            "GW",
+            crate::models::model_provider::ProviderProtocol::OpenaiResponses,
+            "https://gw/v1",
+            "sk-local",
+        )
+        .await;
+        let snapshot = ConfigSnapshot {
+            schema_version: SCHEMA_VERSION,
+            domains: BTreeMap::from([(
+                "modelProviders".to_string(),
+                serde_json::json!([
+                    { "name": "GW", "apiUrl": "https://gw/anthropic", "apiKey": "sk-snap",
+                      "agentType": "claude_code" },
+                ]),
+            )]),
+        };
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("apply");
+        let providers = model_provider::Entity::find()
+            .all(&target.conn)
+            .await
+            .expect("providers");
+        assert_eq!(providers.len(), 2);
+        let kept = providers.iter().find(|p| p.id == local.id).unwrap();
+        assert_eq!(kept.api_key, "sk-local");
+        assert!(kept.endpoints_json.contains("openai_responses"));
+    }
+
+    /// A legacy row naming one format of a provider that serves more here,
+    /// with the same key, is that provider: only that format's endpoint is
+    /// replaced, the others stay for the agents bound through them.
+    #[tokio::test]
+    async fn a_legacy_row_with_the_same_key_replaces_only_its_own_endpoint() {
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+        let target = fresh_in_memory_db().await;
+        let local = crate::db::service::model_provider_service::create(
+            &target.conn,
+            crate::db::service::model_provider_service::ProviderFields {
+                name: "GW".into(),
+                api_key: "sk".into(),
+                endpoints: vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::AnthropicMessages,
+                        base_url: "https://gw/old".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiResponses,
+                        base_url: "https://gw/v1".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let snapshot = ConfigSnapshot {
+            schema_version: 1,
+            domains: BTreeMap::from([(
+                "modelProviders".to_string(),
+                serde_json::json!([
+                    { "name": "GW", "apiUrl": "https://gw/anthropic", "apiKey": "sk",
+                      "agentType": "claude_code" },
+                ]),
+            )]),
+        };
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("apply");
+        let providers = model_provider::Entity::find()
+            .all(&target.conn)
+            .await
+            .expect("providers");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].id, local.id);
+        assert_eq!(
+            providers[0].endpoints_json,
+            r#"[{"protocol":"anthropic_messages","baseUrl":"https://gw/anthropic"},{"protocol":"openai_responses","baseUrl":"https://gw/v1"}]"#
+        );
+    }
+
+    /// A legacy provider under another key than a same-named local provider
+    /// serving more formats comes in as its own row, its binding lands on it
+    /// (not on the local one), and importing the same file again changes
+    /// nothing.
+    #[tokio::test]
+    async fn a_legacy_provider_under_another_key_keeps_its_own_row_and_binding() {
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+        let target = fresh_in_memory_db().await;
+        let local = crate::db::service::model_provider_service::create(
+            &target.conn,
+            crate::db::service::model_provider_service::ProviderFields {
+                name: "GW".into(),
+                api_key: "sk-a".into(),
+                endpoints: vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::AnthropicMessages,
+                        base_url: "https://gw/a".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiResponses,
+                        base_url: "https://gw/v1".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let snapshot = ConfigSnapshot {
+            schema_version: 1,
+            domains: BTreeMap::from([
+                (
+                    "modelProviders".to_string(),
+                    serde_json::json!([
+                        { "name": "GW", "apiUrl": "https://gw/b", "apiKey": "sk-b",
+                          "agentType": "claude_code", "model": "{\"main\":\"m-b\"}" },
+                    ]),
+                ),
+                (
+                    "agentSettings".to_string(),
+                    serde_json::json!([
+                        { "agentType": "\"claude_code\"", "registryId": "claude-code",
+                          "enabled": true, "provider": { "agentType": "claude_code", "name": "GW" } },
+                    ]),
+                ),
+            ]),
+        };
+        for round in 0..2 {
+            apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+                .await
+                .expect("apply");
+            let providers = model_provider::Entity::find()
+                .all(&target.conn)
+                .await
+                .expect("providers");
+            assert_eq!(providers.len(), 2, "round {round}");
+            let kept = providers.iter().find(|p| p.id == local.id).unwrap();
+            assert_eq!(kept.api_key, "sk-a");
+            let imported = providers.iter().find(|p| p.id != local.id).unwrap();
+            assert_eq!(imported.api_key, "sk-b");
+            let setting = agent_setting::Entity::find()
+                .all(&target.conn)
+                .await
+                .expect("settings")
+                .into_iter()
+                .next()
+                .unwrap();
+            assert_eq!(setting.model_provider_id, Some(imported.id), "round {round}");
+            assert_eq!(
+                setting.model_provider_model.as_deref(),
+                Some(r#"{"main":"m-b"}"#)
+            );
+        }
+    }
+
+    /// Same-named legacy rows over same-named local rows: importing the file
+    /// twice lands each row where it landed the first time, and the binding
+    /// stays on the row its `(agentType, name)` named.
+    #[tokio::test]
+    async fn reimporting_same_named_legacy_rows_changes_nothing() {
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+        let target = fresh_in_memory_db().await;
+        crate::db::service::model_provider_service::create_single(
+            &target.conn,
+            "GW",
+            ProviderProtocol::AnthropicMessages,
+            "https://gw/b",
+            "sk-b",
+        )
+        .await;
+        crate::db::service::model_provider_service::create(
+            &target.conn,
+            crate::db::service::model_provider_service::ProviderFields {
+                name: "GW".into(),
+                api_key: "sk-a".into(),
+                endpoints: vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::AnthropicMessages,
+                        base_url: "https://gw/a".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiResponses,
+                        base_url: "https://gw/v1".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let snapshot = ConfigSnapshot {
+            schema_version: 1,
+            domains: BTreeMap::from([
+                (
+                    "modelProviders".to_string(),
+                    serde_json::json!([
+                        { "name": "GW", "apiUrl": "https://gw/first", "apiKey": "sk-a",
+                          "agentType": "claude_code" },
+                        { "name": "GW", "apiUrl": "https://gw/v1", "apiKey": "sk-a",
+                          "agentType": "codex" },
+                        { "name": "GW", "apiUrl": "https://gw/second", "apiKey": "sk-a",
+                          "agentType": "claude_code" },
+                    ]),
+                ),
+                (
+                    "agentSettings".to_string(),
+                    serde_json::json!([
+                        { "agentType": "\"claude_code\"", "registryId": "claude-code",
+                          "enabled": true, "provider": { "agentType": "claude_code", "name": "GW" } },
+                    ]),
+                ),
+            ]),
+        };
+        let state = |conn: &DatabaseConnection| {
+            let conn = conn.clone();
+            async move {
+                let mut rows: Vec<(i32, String, String)> = model_provider::Entity::find()
+                    .all(&conn)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| (p.id, p.api_key, p.endpoints_json))
+                    .collect();
+                rows.sort();
+                let bound = agent_setting::Entity::find()
+                    .all(&conn)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .and_then(|s| s.model_provider_id);
+                (rows, bound)
+            }
+        };
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("first apply");
+        let first = state(&target.conn).await;
+        // The binding names the last claude_code row, as the older build did.
+        let bound = first.1.expect("bound");
+        let bound_row = first.0.iter().find(|(id, _, _)| *id == bound).unwrap();
+        assert!(bound_row.2.contains("https://gw/second"), "{bound_row:?}");
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("second apply");
+        assert_eq!(state(&target.conn).await, first);
+    }
+
+    /// Identical legacy rows under one `(agentType, name)` are one provider,
+    /// as the older build that wrote them kept it: they land on one row, and
+    /// a second import changes nothing.
+    #[tokio::test]
+    async fn identical_legacy_rows_are_one_provider() {
+        use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+        let target = fresh_in_memory_db().await;
+        crate::db::service::model_provider_service::create_single(
+            &target.conn,
+            "GW",
+            ProviderProtocol::AnthropicMessages,
+            "https://gw/old",
+            "sk-a",
+        )
+        .await;
+        crate::db::service::model_provider_service::create(
+            &target.conn,
+            crate::db::service::model_provider_service::ProviderFields {
+                name: "GW".into(),
+                api_key: "sk-a".into(),
+                endpoints: vec![
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::AnthropicMessages,
+                        base_url: "https://gw/shared".into(),
+                    },
+                    ProviderEndpoint {
+                        protocol: ProviderProtocol::OpenaiResponses,
+                        base_url: "https://gw/v1".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let snapshot = ConfigSnapshot {
+            schema_version: 1,
+            domains: BTreeMap::from([
+                (
+                    "modelProviders".to_string(),
+                    serde_json::json!([
+                        { "name": "GW", "apiUrl": "https://gw/shared", "apiKey": "sk-a",
+                          "agentType": "claude_code" },
+                        { "name": "GW", "apiUrl": "https://gw/v1", "apiKey": "sk-a",
+                          "agentType": "codex" },
+                        { "name": "GW", "apiUrl": "https://gw/shared", "apiKey": "sk-a",
+                          "agentType": "claude_code" },
+                    ]),
+                ),
+                (
+                    "agentSettings".to_string(),
+                    serde_json::json!([
+                        { "agentType": "\"claude_code\"", "registryId": "claude-code",
+                          "enabled": true, "provider": { "agentType": "claude_code", "name": "GW" } },
+                    ]),
+                ),
+            ]),
+        };
+        let state = |conn: &DatabaseConnection| {
+            let conn = conn.clone();
+            async move {
+                let mut rows: Vec<(i32, String, String)> = model_provider::Entity::find()
+                    .all(&conn)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| (p.id, p.api_key, p.endpoints_json))
+                    .collect();
+                rows.sort();
+                let bound = agent_setting::Entity::find()
+                    .all(&conn)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .and_then(|s| s.model_provider_id);
+                (rows, bound)
+            }
+        };
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("first apply");
+        let first = state(&target.conn).await;
+        assert_eq!(first.0.len(), 3, "{:?}", first.0);
+        apply_snapshot_core(&target.conn, &EventEmitter::Noop, &snapshot)
+            .await
+            .expect("second apply");
+        assert_eq!(state(&target.conn).await, first);
+    }
+
     async fn seed_source(conn: &DatabaseConnection) {
         let now = Utc::now();
         let provider = model_provider::ActiveModel {
             id: NotSet,
             name: Set("DeepSeek".to_string()),
-            api_url: Set("https://api.deepseek.com".to_string()),
+            api_url: Set("https://api.deepseek.com/anthropic".to_string()),
             api_key: Set("sk-secret".to_string()),
-            agent_types_json: Set("[\"deepseek\"]".to_string()),
-            agent_type: Set("deepseek".to_string()),
-            model: Set(Some("deepseek-chat".to_string())),
+            agent_types_json: Set("[]".to_string()),
+            agent_type: Set(String::new()),
+            model: Set(None),
+            endpoints_json: Set(
+                r#"[{"protocol":"anthropic_messages","baseUrl":"https://api.deepseek.com/anthropic"}]"#
+                    .to_string(),
+            ),
+            models_json: Set(Some(r#"[{"id":"deepseek-chat"}]"#.to_string())),
+            preset_id: Set(Some("deepseek".to_string())),
             created_at: Set(now),
             updated_at: Set(now),
         }
@@ -583,6 +1071,8 @@ mod tests {
             installed_version: Set(Some("1.2.3-local".to_string())),
             env_json: Set(Some("{\"FOO\":\"bar\"}".to_string())),
             model_provider_id: Set(Some(provider.id)),
+            model_provider_protocol: Set(Some("anthropic_messages".to_string())),
+            model_provider_model: Set(Some("deepseek-chat".to_string())),
             created_at: Set(now),
             updated_at: Set(now),
         }
@@ -631,6 +1121,15 @@ mod tests {
             .expect("providers");
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].api_key, "sk-secret");
+        assert_eq!(
+            providers[0].endpoints_json,
+            r#"[{"protocol":"anthropic_messages","baseUrl":"https://api.deepseek.com/anthropic"}]"#
+        );
+        assert_eq!(
+            providers[0].models_json.as_deref(),
+            Some(r#"[{"id":"deepseek-chat"}]"#)
+        );
+        assert_eq!(providers[0].preset_id.as_deref(), Some("deepseek"));
 
         let settings = agent_setting::Entity::find()
             .all(&target.conn)
@@ -639,6 +1138,14 @@ mod tests {
         assert_eq!(settings.len(), 1);
         // The provider reference was remapped to the TARGET machine's row id.
         assert_eq!(settings[0].model_provider_id, Some(providers[0].id));
+        assert_eq!(
+            settings[0].model_provider_protocol.as_deref(),
+            Some("anthropic_messages")
+        );
+        assert_eq!(
+            settings[0].model_provider_model.as_deref(),
+            Some("deepseek-chat")
+        );
         // Device-local: the source machine's installed CLI version must not
         // travel, or the target would skip its own install/upgrade prompt.
         assert_eq!(settings[0].installed_version, None);
@@ -743,9 +1250,10 @@ mod tests {
         );
     }
 
-    /// Open windows keep assistants in a live store: an apply that wrote any
-    /// tells them to re-read, once it has committed — and stays quiet when it
-    /// wrote none. A rename is reported, so the confirmation can say so.
+    /// Open windows keep the assistants' roster in a live store: an apply
+    /// that wrote any tells them to read it again, once it has committed —
+    /// and stays quiet when it wrote none. A rename is reported, so the
+    /// confirmation can say so.
     #[tokio::test]
     async fn an_apply_writing_assistants_asks_open_windows_to_re_read() {
         use crate::web::event_bridge::WebEventBroadcaster;
@@ -771,9 +1279,12 @@ mod tests {
             .await
             .expect("apply");
         assert_eq!(report.domains.get(DOMAIN_ASSISTANTS), Some(&1));
-        let evt = rx.try_recv().expect("a resync broadcast");
-        assert_eq!(evt.channel, ASSISTANT_CHANGED_EVENT);
-        assert_eq!(evt.payload["kind"], "resync");
+        let evt = rx.try_recv().expect("a roster broadcast");
+        assert_eq!(
+            evt.channel,
+            crate::models::personal_agent_roster::PERSONAL_AGENT_BOTS_EVENT
+        );
+        assert_eq!(evt.payload["kind"], "roster");
         assert!(rx.try_recv().is_err(), "exactly one");
 
         // A second machine's assistant of the same name lands renamed.
@@ -783,7 +1294,7 @@ mod tests {
             .await
             .expect("apply");
         assert_eq!(report.renamed, 1);
-        rx.try_recv().expect("a resync broadcast");
+        rx.try_recv().expect("a roster broadcast");
 
         apply_snapshot_core(&target.conn, &emitter, &with(serde_json::json!([])))
             .await

@@ -7,7 +7,7 @@ import {
   normalizePriority,
   normalizeToolName,
   normalizeStatus,
-  parseTodosFromJson,
+  planEntriesForToolCall,
 } from "@/lib/plan-parse"
 import type { PlanEntryInfo } from "@/lib/types"
 
@@ -60,8 +60,7 @@ function extractPlanEntriesFromPart(part: AdaptedContentPart): PlanEntryInfo[] {
 
   if (part.type === "tool-call") {
     if (!isPlanLikeToolName(part.toolName)) return []
-    if (!part.input) return []
-    return parseTodosFromJson(part.input)
+    return planEntriesForToolCall(part.toolName, part.input)
   }
 
   if (part.type === "goal-run") {

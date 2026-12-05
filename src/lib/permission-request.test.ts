@@ -456,3 +456,91 @@ describe("parsePermissionToolCall — a heading must not restate the command", (
     ).toBe("Write src/a.ts")
   })
 })
+
+describe("parsePermissionToolCall — the generic list of input fields", () => {
+  it("lists every field, a nested object's under its key, and keeps a wrapper's siblings", () => {
+    // A tool whose own parameter is named `arguments`, beside an exact copy
+    // of it: nothing is unwrapped away, so nothing goes unseen.
+    const parsed = parsePermissionToolCall({
+      title: "codeg-mcp_bot_message",
+      kind: "other",
+      rawInput: {
+        arguments: { x: 1 },
+        x: 1,
+        text: "one\ntwo",
+        tags: ["a", "b"],
+        empty: {},
+      },
+      _meta: { prompt: "Writing to Dev", is_mcp_tool_call: true },
+    })
+    expect(parsed.inputFields).toEqual([
+      { path: ["arguments", "x"], value: "1", multiline: false },
+      { path: ["x"], value: "1", multiline: false },
+      { path: ["text"], value: "one\ntwo", multiline: true },
+      { path: ["tags"], value: '[\n  "a",\n  "b"\n]', multiline: true },
+      { path: ["empty"], value: "{}", multiline: false },
+    ])
+    expect(parsed.inputNote).toBe("Writing to Dev")
+  })
+
+  it("keeps a field named with a dot apart from a nested field", () => {
+    const parsed = parsePermissionToolCall({
+      rawInput: { "target.name": "a", target: { name: "b" } },
+    })
+    expect(parsed.inputFields.map((f) => f.path)).toEqual([
+      ["target.name"],
+      ["target", "name"],
+    ])
+  })
+
+  it("lists nothing for an input that is not an object, or too large to list", () => {
+    expect(parsePermissionToolCall({ rawInput: "ls" }).inputFields).toEqual([])
+    expect(parsePermissionToolCall({ rawInput: {} }).inputFields).toEqual([])
+    const many: Record<string, number> = {}
+    for (let i = 0; i < 41; i += 1) many[`k${i}`] = i
+    expect(parsePermissionToolCall({ rawInput: many }).inputFields).toEqual([])
+  })
+})
+
+describe("parsePermissionToolCall — several diff blocks for one file", () => {
+  it("joins them as hunks of one edit instead of keeping the first", () => {
+    // agy 1.5.22 previews a multi-site `edit_file` one block per edit.
+    const parsed = parsePermissionToolCall({
+      toolCallId: "x",
+      kind: "edit",
+      title: "File new.txt",
+      rawInput: {
+        Path: "/w/new.txt",
+        Edits: [
+          { Target: "alpha", Replacement: "ALPHA" },
+          { Target: "epsilon", Replacement: "EPSILON" },
+        ],
+      },
+      locations: [{ path: "/w/new.txt" }],
+      content: [
+        {
+          type: "diff",
+          path: "/w/new.txt",
+          oldText: "alpha",
+          newText: "ALPHA",
+        },
+        {
+          type: "diff",
+          path: "/w/new.txt",
+          oldText: "epsilon",
+          newText: "EPSILON",
+        },
+      ],
+    })
+    expect(parsed.fileChanges).toHaveLength(1)
+    expect(parsed.fileChanges[0].oldText).toBe("alpha\n⋯\nepsilon")
+    expect(parsed.fileChanges[0].newText).toBe("ALPHA\n⋯\nEPSILON")
+    expect(parsed.diffPreview).toContain("-epsilon")
+    expect(parsed.diffPreview).toContain("+EPSILON")
+    // One hunk per block: the separator is not shown as a change.
+    expect(parsed.diffPreview).not.toContain("⋯")
+    expect(parsed.diffPreview?.match(/^@@ /gm)).toHaveLength(2)
+    expect(parsed.additions).toBe(2)
+    expect(parsed.deletions).toBe(2)
+  })
+})

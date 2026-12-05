@@ -2999,7 +2999,7 @@ async fn the_engine_reads_each_agents_environment_from_its_settings() {
         AgentSettingsUpdate {
             enabled: true,
             env_json: Some(r#"{"CODEX_HOME":"/srv/team-codex"}"#.to_string()),
-            model_provider_id: None,
+            binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
         },
     )
     .await

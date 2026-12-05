@@ -48,6 +48,8 @@ vi.mock("@/stores/app-workspace-store", () => {
   return { useAppWorkspaceStore: useStore }
 })
 vi.mock("@/lib/api", () => ({
+  // A reviewed local task's card reads its project's forge to word "create PR".
+  folderForgeRemote: vi.fn().mockResolvedValue(null),
   workTaskArchive: vi.fn(),
   workTaskCreate: vi.fn(),
   workTaskDefer: vi.fn(),

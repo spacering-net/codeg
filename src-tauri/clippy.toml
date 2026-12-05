@@ -1,0 +1,10 @@
+# `kill_tree`'s own walk trusts the parent id each process recorded. Windows
+# hands a freed id to a later process, so there that walk can loop until an
+# allocation aborts codeg, or end processes that are no relation. Call
+# `crate::process_tree`, which uses the crate's walk only on Unix.
+disallowed-methods = [
+    { path = "kill_tree::blocking::kill_tree", reason = "use crate::process_tree::blocking::kill_tree" },
+    { path = "kill_tree::blocking::kill_tree_with_config", reason = "use crate::process_tree::blocking::kill_tree_with_config" },
+    { path = "kill_tree::tokio::kill_tree", reason = "use crate::process_tree::tokio::kill_tree" },
+    { path = "kill_tree::tokio::kill_tree_with_config", reason = "use crate::process_tree::tokio::kill_tree_with_config" },
+]

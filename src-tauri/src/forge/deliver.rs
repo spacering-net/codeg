@@ -849,14 +849,25 @@ fn task_ref(task_id: i32) -> String {
 /// only if the pull request actually merges, and only into the right branch.
 /// That reference is the intended one; the task id beside it is not, hence
 /// [`task_ref`].
-pub fn pull_request_body(issue_url: &str, issue_number: i64, task_id: i32) -> String {
+///
+/// `free` is the description the user approved (see [`with_description`]).
+pub fn pull_request_body(
+    issue_url: &str,
+    issue_number: i64,
+    task_id: i32,
+    free: Option<&str>,
+) -> String {
     let task = task_ref(task_id);
-    format!(
-        "Closes #{issue_number}\n\n\
-         Prepared by [codeg]({CODEG_HOME}) work task {task} \
-         from {issue_url}.\n\n\
-         Review the diff before merging — the task ran against issue text \
-         written by an external author."
+    with_description(
+        free,
+        format!(
+            "Closes #{issue_number}\n\n\
+             Prepared by [codeg]({CODEG_HOME}) work task {task} \
+             from {issue_url}.\n\n\
+             Review the diff before merging — the task ran against issue text \
+             written by an external author."
+        ),
+        1,
     )
 }
 
@@ -868,7 +879,12 @@ pub fn pull_request_body(issue_url: &str, issue_number: i64, task_id: i32) -> St
 /// codeg speaks closes on: a list after one keyword (`Closes #1, #2`) closes
 /// both on GitLab, and only `#1` on Gitea and Forgejo. Like the one-issue
 /// body, it is built from coordinates and the task id alone.
-pub fn issues_pull_request_body(items: &[(i64, &str)], closes: &[i64], task_id: i32) -> String {
+pub fn issues_pull_request_body(
+    items: &[(i64, &str)],
+    closes: &[i64],
+    task_id: i32,
+    free: Option<&str>,
+) -> String {
     let task = task_ref(task_id);
     let mut out = String::new();
     for (number, _) in items.iter().filter(|(number, _)| closes.contains(number)) {
@@ -886,6 +902,9 @@ pub fn issues_pull_request_body(items: &[(i64, &str)], closes: &[i64], task_id: 
         out.push_str(&format!("Related to {}\n", related.join(", ")));
     }
     let urls: Vec<String> = items.iter().map(|(_, url)| url.to_string()).collect();
+    // The paragraphs before the provenance line: the closing lines, then the
+    // related ones — each one paragraph when present.
+    let references = out.trim().split("\n\n").filter(|p| !p.is_empty()).count();
     out.push_str(&format!(
         "\nPrepared by [codeg]({CODEG_HOME}) work task {task} \
          from {}.\n\n\
@@ -893,7 +912,7 @@ pub fn issues_pull_request_body(items: &[(i64, &str)], closes: &[i64], task_id: 
          written by external authors.",
         and_list(&urls)
     ));
-    out
+    with_description(free, out, references)
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -910,11 +929,83 @@ fn and_list(parts: &[String]) -> String {
 /// against, so it says only where the change came from. Built from the task id
 /// alone, like every text codeg posts on its own: nothing an agent wrote
 /// reaches a forge unless its user puts it there.
-pub fn local_pull_request_body(task_id: i32) -> String {
-    format!(
-        "Prepared by [codeg]({CODEG_HOME}) work task {}.",
-        task_ref(task_id)
+///
+/// `free` is the description the user approved (see [`with_description`]).
+pub fn local_pull_request_body(task_id: i32, free: Option<&str>) -> String {
+    with_description(
+        free,
+        format!(
+            "Prepared by [codeg]({CODEG_HOME}) work task {}.",
+            task_ref(task_id)
+        ),
+        0,
     )
+}
+
+/// Most characters of description a pull request codeg opens carries. Far
+/// under every forge's own limit (GitHub's is 65 536), leaving room for the
+/// references and the provenance line after it.
+pub const PR_BODY_CAP: usize = 20_000;
+
+/// Most characters of a pull request title. GitHub and GitLab both stop at
+/// 255–256 and refuse a longer one outright rather than cut it — and GitLab
+/// counts the `Draft: ` it puts in front of a draft's title, hence the room
+/// left below that.
+pub const PR_TITLE_CAP: usize = 240;
+
+/// The title the user gave a pull request, on one line and within
+/// [`PR_TITLE_CAP`]. `None` = blank.
+pub fn normalize_pr_title(title: &str) -> Option<String> {
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    Some(match line.char_indices().nth(PR_TITLE_CAP) {
+        Some((cut, _)) => line[..cut].trim_end().to_string(),
+        None => line,
+    })
+}
+
+/// The description the user approved: theirs as typed, only normalized
+/// (line endings, NULs, surrounding blank space) and capped at
+/// [`PR_BODY_CAP`]. `None` = blank.
+pub fn normalize_pr_body(body: &str) -> Option<String> {
+    let text = body.replace("\r\n", "\n").replace('\r', "\n").replace('\0', "");
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.char_indices().nth(PR_BODY_CAP) {
+        Some((cut, _)) => format!("{}\n\n…", text[..cut].trim_end()),
+        None => text.to_string(),
+    })
+}
+
+/// A body codeg builds, with the user's description in front of it.
+///
+/// `fixed` is codeg's own part — references first, then the provenance line —
+/// as paragraphs separated by blank lines; `provenance_at` is the paragraph
+/// the provenance starts at. Without a description `fixed` is the whole body,
+/// exactly as it always was. With one, the description leads, the references
+/// follow it, and a rule sets the provenance apart, so nobody reads codeg's
+/// line as part of what the author wrote.
+fn with_description(free: Option<&str>, fixed: String, provenance_at: usize) -> String {
+    let Some(free) = free.map(str::trim).filter(|f| !f.is_empty()) else {
+        return fixed;
+    };
+    let paragraphs: Vec<&str> = fixed.split("\n\n").collect();
+    let at = provenance_at.min(paragraphs.len());
+    let (references, provenance) = paragraphs.split_at(at);
+    let mut out = free.to_string();
+    if !references.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&references.join("\n\n"));
+    }
+    if !provenance.is_empty() {
+        out.push_str("\n\n---\n\n");
+        out.push_str(&provenance.join("\n\n"));
+    }
+    out
 }
 
 /// Where the "Prepared by codeg" line in a pull request body, and the footer
@@ -1611,7 +1702,7 @@ mod tests {
 
     #[test]
     fn body_carries_the_closing_keyword() {
-        let body = pull_request_body("https://github.com/acme/app/issues/7", 7, 12);
+        let body = pull_request_body("https://github.com/acme/app/issues/7", 7, 12, None);
         assert!(body.starts_with("Closes #7\n"));
         // The one reference the body is allowed to make is that closing
         // keyword. The task id sits in a code span so the forge does not
@@ -1624,7 +1715,7 @@ mod tests {
     /// author — and its id is written the same unlinkable way.
     #[test]
     fn local_body_names_the_task_and_references_nothing() {
-        let body = local_pull_request_body(12);
+        let body = local_pull_request_body(12, None);
         assert!(body.contains("work task `12`"), "{body}");
         assert!(!body.contains('#'), "no reference of any kind: {body}");
         assert!(!body.contains("Closes"), "{body}");
@@ -1831,7 +1922,7 @@ mod tests {
             (5, "https://github.com/acme/app/issues/5"),
             (9, "https://github.com/acme/app/issues/9"),
         ];
-        let body = issues_pull_request_body(&items, &[3, 9], 12);
+        let body = issues_pull_request_body(&items, &[3, 9], 12, None);
         assert!(body.starts_with("Closes #3\nCloses #9\n\nRelated to #5\n\nPrepared by"), "{body}");
         assert!(body.contains("work task `12`"), "{body}");
         assert!(!body.contains("#12"), "autolinkable task id: {body}");
@@ -1845,12 +1936,83 @@ mod tests {
         assert!(body.ends_with("written by external authors."), "{body}");
         assert!(!body.contains("Closes #3, "), "never a list after one keyword");
 
-        let all = issues_pull_request_body(&items, &[3, 5, 9], 12);
+        let all = issues_pull_request_body(&items, &[3, 5, 9], 12, None);
         assert!(all.starts_with("Closes #3\nCloses #5\nCloses #9\n\nPrepared by"), "{all}");
         assert!(!all.contains("Related to"), "{all}");
-        let none = issues_pull_request_body(&items, &[], 12);
+        let none = issues_pull_request_body(&items, &[], 12, None);
         assert!(none.starts_with("Related to #3, #5, #9\n\nPrepared by"), "{none}");
         assert!(!none.contains("Closes"), "{none}");
+    }
+
+    /// The user's description leads; codeg's references follow it, and a rule
+    /// sets the provenance apart. A blank one is no description at all: the
+    /// body is then exactly the fixed one every delivery always had.
+    #[test]
+    fn a_description_leads_and_the_fixed_part_follows_it() {
+        let url = "https://github.com/acme/app/issues/7";
+        let one = pull_request_body(url, 7, 12, Some("## Summary\n\nFixes the login loop."));
+        assert_eq!(
+            one,
+            format!(
+                "## Summary\n\nFixes the login loop.\n\nCloses #7\n\n---\n\n{}",
+                pull_request_body(url, 7, 12, None)
+                    .strip_prefix("Closes #7\n\n")
+                    .unwrap()
+            )
+        );
+        for blank in [None, Some(""), Some("  \n ")] {
+            assert_eq!(
+                pull_request_body(url, 7, 12, blank),
+                pull_request_body(url, 7, 12, None)
+            );
+            assert_eq!(local_pull_request_body(12, blank), local_pull_request_body(12, None));
+        }
+
+        let local = local_pull_request_body(12, Some("Adds a cache."));
+        assert!(local.starts_with("Adds a cache.\n\n---\n\nPrepared by"), "{local}");
+
+        let items = [
+            (3, "https://github.com/acme/app/issues/3"),
+            (5, "https://github.com/acme/app/issues/5"),
+            (9, "https://github.com/acme/app/issues/9"),
+        ];
+        let several = issues_pull_request_body(&items, &[3, 9], 12, Some("Two fixes."));
+        assert!(
+            several.starts_with(
+                "Two fixes.\n\nCloses #3\nCloses #9\n\nRelated to #5\n\n---\n\nPrepared by"
+            ),
+            "{several}"
+        );
+        assert!(several.ends_with("written by external authors."), "{several}");
+        let related = issues_pull_request_body(&items, &[], 12, Some("Notes."));
+        assert!(
+            related.starts_with("Notes.\n\nRelated to #3, #5, #9\n\n---\n\nPrepared by"),
+            "{related}"
+        );
+    }
+
+    #[test]
+    fn a_title_is_one_line_and_a_description_is_normalized_and_capped() {
+        assert_eq!(
+            normalize_pr_title("  Fix\nthe\tlogin   loop \r\n"),
+            Some("Fix the login loop".to_string())
+        );
+        assert_eq!(normalize_pr_title(" \n\t "), None);
+        let long = "é".repeat(PR_TITLE_CAP + 10);
+        assert_eq!(
+            normalize_pr_title(&long).unwrap().chars().count(),
+            PR_TITLE_CAP
+        );
+
+        assert_eq!(
+            normalize_pr_body("\r\n Line one\r\nLine\0 two\r \n"),
+            Some("Line one\nLine two".to_string())
+        );
+        assert_eq!(normalize_pr_body(" \n "), None);
+        let huge = "字".repeat(PR_BODY_CAP + 5);
+        let capped = normalize_pr_body(&huge).unwrap();
+        assert!(capped.ends_with("\n\n…"), "{capped}");
+        assert_eq!(capped.chars().count(), PR_BODY_CAP + 3);
     }
 
     /// Each issue of a task of several hears the same outcome, plus which
