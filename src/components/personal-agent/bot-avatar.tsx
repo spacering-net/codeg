@@ -224,6 +224,13 @@ const BLINK_MS = 120
 const LOOK_SWAP_MS = 90
 /** Below this size the "z z z" would be specks. */
 const Z_MIN_SIZE = 20
+/** The z's of a sleeping face's sleep: where one starts, how big it is and
+ *  how late it sets off, in the face's own units (its 100 × 100 box). */
+const ZS = [
+  { x: 76, y: 14, s: 18, d: 0 },
+  { x: 86, y: 4, s: 22, d: 1 },
+  { x: 96, y: -6, s: 26, d: 2 },
+] as const
 /** The room round a face's box its drawing has, in the box's units: the
  *  highest it goes — a hop at its peak on a perk at its peak, the last z
  *  of its sleep on its way up — is some 45 above it, the z's some 25 past
@@ -590,7 +597,16 @@ function FaceAvatar({
       role="img"
       aria-label={label ?? name}
       className={cn("pa-face relative inline-flex shrink-0", className)}
-      style={{ width: rem(size), height: rem(size) }}
+      // `--pa-u`: one of its own units (its 100 × 100 box's) in pixels — the
+      // motions of a look are written in them, and move this box, not the
+      // SVG's drawing inside it (globals.css).
+      style={
+        {
+          width: rem(size),
+          height: rem(size),
+          "--pa-u": rem(size / 100),
+        } as React.CSSProperties
+      }
     >
       {/* Its 100 × 100 box with room round it on every side, laid over the
           face so the face sits as ever: its hops and stretches, and the z's
@@ -622,34 +638,33 @@ function FaceAvatar({
             />
           </g>
         </g>
-        {displayed === "sleeping" && size >= Z_MIN_SIZE ? (
-          <g
-            aria-hidden
-            className="fill-muted-foreground"
-            fontWeight={700}
-            fontFamily="inherit"
-          >
-            {[
-              { x: 76, y: 14, s: 18, d: 0 },
-              { x: 86, y: 4, s: 22, d: 1 },
-              { x: 96, y: -6, s: 26, d: 2 },
-            ].map((z) => (
-              <text
+      </svg>
+      {/* The z's of its sleep: spans over the face, not `<text>` in its SVG.
+          Moved in an SVG, every frame of the loop draws the drawing again;
+          a span is a layer of its own, moved by the compositor (globals.css,
+          `.pa-face-z`). Placed in the face's own units, in the room the SVG
+          is laid over it. */}
+      {displayed === "sleeping" && size >= Z_MIN_SIZE
+        ? ZS.map((z) => {
+            const unit = size / 100
+            return (
+              <span
                 key={z.d}
+                aria-hidden
                 className="pa-face-z"
-                x={z.x}
-                y={z.y}
-                fontSize={z.s}
                 style={{
+                  left: rem((z.x + FACE_ROOM) * unit),
+                  // A text's `y` is its baseline; a span's `top` its edge.
+                  top: rem((z.y + FACE_ROOM) * unit - z.s * unit * 0.78),
+                  fontSize: rem(z.s * unit),
                   animationDelay: `calc(var(--motion-breathe) * ${z.d * 0.4})`,
                 }}
               >
                 z
-              </text>
-            ))}
-          </g>
-        ) : null}
-      </svg>
+              </span>
+            )
+          })
+        : null}
       {star ? (
         <svg
           viewBox="0 0 24 24"

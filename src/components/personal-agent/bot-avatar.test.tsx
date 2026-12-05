@@ -575,15 +575,19 @@ describe("the motion of a reply (globals.css)", () => {
   }
 
   it("moves a face's body all the while it replies, thinking too", () => {
-    expect(animated('.pa-face[data-bot-look="thinking"] .pa-face-body')).toBe(
+    // The motion is on the face's own box (an HTML layer the compositor
+    // moves whole), never on the drawing inside its SVG: moved there, every
+    // frame of the loop lays out and paints the SVG again.
+    expect(animated('.pa-face[data-bot-look="thinking"]:not(:has(> .pa-face-pic))')).toBe(
       "pa-face-ponder"
     )
-    expect(animated('.pa-face[data-bot-look="working"] .pa-face-body')).toBe(
+    expect(animated('.pa-face[data-bot-look="working"]:not(:has(> .pa-face-pic))')).toBe(
       "pa-face-bob"
     )
-    expect(animated('.pa-face[data-bot-look="done"] .pa-face-body')).toBe(
+    expect(animated('.pa-face[data-bot-look="done"]:not(:has(> .pa-face-pic))')).toBe(
       "pa-face-hop"
     )
+    expect(css).not.toMatch(/\.pa-face-body\s*\{[^}]*animation:/)
   })
 
   it("moves a picture's too, and hops it once done", () => {

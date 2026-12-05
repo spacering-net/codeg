@@ -5526,6 +5526,15 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
    (`faceToneCss`). */
 .pa-face {
   --pa-dot-ring: var(--background);
+  /* One of the face's own units (its 100 × 100 box's) in pixels, set on the
+     face itself by `bot-avatar.tsx`. The motions below are written in those
+     units and move the face's own box, which is a layer of its own: the
+     compositor moves it whole and nothing is drawn again. Moved inside the
+     SVG instead (as `.pa-face-body` once was) Chromium re-lays-out and
+     repaints the drawing on every frame of the loop — measured here at
+     ~2.4 cores of a 20-core machine for the faces of one idle workspace. */
+  --pa-u: 1px;
+  transform-origin: 50% 94%;
 }
 
 .pa-face-body,
@@ -5557,36 +5566,44 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 
 /* Thinking: tilting its head one way and the other, lifting a little each
    time — moving the whole time it thinks, not only its eyes. */
-.pa-face[data-bot-look="thinking"] .pa-face-body {
+.pa-face[data-bot-look="thinking"]:not(:has(> .pa-face-pic)) {
   animation: pa-face-ponder var(--motion-breathe) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="working"] .pa-face-body {
+.pa-face[data-bot-look="working"]:not(:has(> .pa-face-pic)) {
   animation: pa-face-bob var(--motion-bounce) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="waiting"] .pa-face-body {
+.pa-face[data-bot-look="waiting"]:not(:has(> .pa-face-pic)) {
   animation: pa-face-breathe var(--motion-breathe) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="stuck"] .pa-face-body {
-  animation: pa-face-sway calc(var(--motion-breathe) * 1.5) ease-in-out infinite;
+.pa-face[data-bot-look="stuck"]:not(:has(> .pa-face-pic)) {
+  animation: pa-face-sway calc(var(--motion-breathe) * 1.5) ease-in-out
+    infinite;
 }
 
-.pa-face[data-bot-look="sleeping"] .pa-face-body {
+.pa-face[data-bot-look="sleeping"]:not(:has(> .pa-face-pic)) {
   animation: pa-face-sleep calc(var(--motion-breathe) * 1.25) ease-in-out
     infinite;
 }
 
 /* Done: two hops once it has turned round (`DONE_SPIN_S`). */
-.pa-face[data-bot-look="done"] .pa-face-body {
+.pa-face[data-bot-look="done"]:not(:has(> .pa-face-pic)) {
   animation: pa-face-hop 640ms var(--motion-ease-standard) 800ms 2;
 }
 
+/* A z of a sleeping face's sleep, in the face's own units and a span of its
+   own: moved inside the SVG (as a `<text>`) the whole drawing was laid out
+   and painted again on every frame of the loop. */
 .pa-face-z {
+  position: absolute;
   opacity: 0;
-  transform-box: fill-box;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--muted-foreground);
   animation: pa-face-z calc(var(--motion-breathe) * 1.25) ease-out infinite;
+  will-change: transform, opacity;
 }
 
 /* Waiting or working with a picture, an emoji or a monogram for a face: a
@@ -5632,10 +5649,10 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
     transform: translateY(0) rotate(0deg);
   }
   25% {
-    transform: translateY(-4px) rotate(-7deg);
+    transform: translateY(calc(-4 * var(--pa-u))) rotate(-7deg);
   }
   75% {
-    transform: translateY(-4px) rotate(7deg);
+    transform: translateY(calc(-4 * var(--pa-u))) rotate(7deg);
   }
 }
 
@@ -5720,7 +5737,7 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
     transform: translateY(0) scale(1.07, 0.92);
   }
   42% {
-    transform: translateY(-10px) scale(0.95, 1.06);
+    transform: translateY(calc(-10 * var(--pa-u))) scale(0.95, 1.06);
   }
   64% {
     transform: translateY(0) scale(1.05, 0.94);
@@ -5765,13 +5782,13 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
     transform: translateY(0) scale(1.08, 0.9);
   }
   45% {
-    transform: translateY(-20px) scale(0.94, 1.08);
+    transform: translateY(calc(-20 * var(--pa-u))) scale(0.94, 1.08);
   }
   70% {
     transform: translateY(0) scale(1.06, 0.93);
   }
   85% {
-    transform: translateY(-3px) scale(1, 1);
+    transform: translateY(calc(-3 * var(--pa-u))) scale(1, 1);
   }
 }
 
@@ -5810,14 +5827,15 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 @keyframes pa-face-z {
   0% {
     opacity: 0;
-    transform: translate(0, 4px) scale(0.7);
+    transform: translate(0, calc(4 * var(--pa-u))) scale(0.7);
   }
   25% {
     opacity: 0.9;
   }
   100% {
     opacity: 0;
-    transform: translate(10px, -24px) scale(1.15);
+    transform: translate(calc(10 * var(--pa-u)), calc(-24 * var(--pa-u)))
+      scale(1.15);
   }
 }
 
