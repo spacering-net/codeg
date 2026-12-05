@@ -487,11 +487,23 @@ export function NativeSurfaceHost({
         : null
     observer?.observe(el)
     window.addEventListener("resize", schedule)
-    const poll = window.setInterval(sync, VISIBILITY_POLL_MS)
+    // The poll catches visibility flips that move no geometry, but a hidden
+    // window cannot flip anything the user can see, and each tick costs a
+    // forced layout (getBoundingClientRect + checkVisibility). Skip the reads
+    // while hidden and take one immediate sync on the way back.
+    const poll = window.setInterval(() => {
+      if (document.hidden) return
+      sync()
+    }, VISIBILITY_POLL_MS)
+    const onVisibility = () => {
+      if (!document.hidden) schedule()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
       if (frame) cancelAnimationFrame(frame)
       observer?.disconnect()
       window.removeEventListener("resize", schedule)
+      document.removeEventListener("visibilitychange", onVisibility)
       window.clearInterval(poll)
     }
   }, [backendId, sync])
