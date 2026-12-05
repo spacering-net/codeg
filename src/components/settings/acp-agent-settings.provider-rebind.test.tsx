@@ -81,18 +81,35 @@ function provider(id: number, letter: string): ModelProviderInfo {
   return {
     id,
     name: `Provider ${letter}`,
-    api_url: `https://gateway-${letter.toLowerCase()}.test`,
     api_key: `key-${letter.toLowerCase()}`,
     api_key_masked: "",
-    agent_type: "claude_code",
-    model: JSON.stringify({ main: `model-${letter.toLowerCase()}` }),
+    endpoints: [
+      {
+        protocol: "anthropic_messages",
+        baseUrl: `https://gateway-${letter.toLowerCase()}.test`,
+      },
+    ],
+    models: [],
+    preset_id: null,
+    bound_agents: [],
     created_at: "",
     updated_at: "",
   }
 }
 
+/** A provider Claude cannot bind: it serves only OpenAI Chat. */
+const CHAT_ONLY: ModelProviderInfo = {
+  ...provider(4, "D"),
+  endpoints: [{ protocol: "openai_chat", baseUrl: "https://chat.test/v1" }],
+}
+
 // Row-id order, as `list_all` returns them: A is the oldest, so the head.
-const PROVIDERS = [provider(1, "A"), provider(2, "B"), provider(3, "C")]
+const PROVIDERS = [
+  provider(1, "A"),
+  CHAT_ONLY,
+  provider(2, "B"),
+  provider(3, "C"),
+]
 
 function renderPanel() {
   return render(
@@ -128,8 +145,8 @@ async function expectBoundTo(letter: string) {
   const config = within(labelEl.parentElement as HTMLElement).getByRole(
     "textbox"
   ) as HTMLTextAreaElement
-  expect(JSON.parse(config.value).env.ANTHROPIC_MODEL).toBe(
-    `model-${letter.toLowerCase()}`
+  expect(JSON.parse(config.value).env.ANTHROPIC_BASE_URL).toBe(
+    `https://gateway-${letter.toLowerCase()}.test`
   )
 }
 
@@ -168,14 +185,71 @@ describe("AcpAgentSettings — provider rebind across an auth-mode round trip", 
     expect(acpUpdateAgentEnv).toHaveBeenCalledWith(
       "claude_code",
       expect.objectContaining({
-        modelProviderId: 2,
-        env: expect.objectContaining({ ANTHROPIC_MODEL: "model-b" }),
+        binding: expect.objectContaining({ modelProviderId: 2 }),
+        env: expect.objectContaining({
+          ANTHROPIC_BASE_URL: "https://gateway-b.test",
+        }),
       })
     )
     const [, configPatch] = vi.mocked(acpUpdateAgentConfig).mock.calls[0]
     expect(
-      JSON.parse(configPatch.config_json ?? "{}").env.ANTHROPIC_MODEL
-    ).toBe("model-b")
+      JSON.parse(configPatch.config_json ?? "{}").env.ANTHROPIC_BASE_URL
+    ).toBe("https://gateway-b.test")
+  })
+
+  it("lists only the providers serving Anthropic Messages", async () => {
+    const user = userEvent.setup()
+    await openPanel(claudeAgent({ model_provider_id: 2 }))
+    await user.click(selectUnder("Select Model Provider"))
+    const list = await screen.findByRole("listbox")
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent)
+    ).toEqual(["Provider A", "Provider B", "Provider C"])
+  })
+
+  it("keeps the agent's own model across a provider switch and saves it on the binding", async () => {
+    vi.mocked(acpUpdateAgentEnv).mockClear()
+    const user = userEvent.setup()
+    await openPanel(
+      claudeAgent({
+        model_provider_id: 2,
+        model_provider_protocol: "anthropic_messages",
+        model_provider_model: JSON.stringify({ main: "glm-5.2" }),
+        config_json: JSON.stringify({
+          env: {
+            ANTHROPIC_BASE_URL: "https://gateway-b.test",
+            ANTHROPIC_AUTH_TOKEN: "key-b",
+            ANTHROPIC_MODEL: "glm-5.2",
+          },
+        }),
+      })
+    )
+    await choose(user, "Select Model Provider", "Provider C")
+    await expectBoundTo("C")
+    const labelEl = screen.getByText("Native JSON Config", {
+      selector: "label",
+    })
+    const config = within(labelEl.parentElement as HTMLElement).getByRole(
+      "textbox"
+    ) as HTMLTextAreaElement
+    expect(JSON.parse(config.value).env.ANTHROPIC_MODEL).toBe("glm-5.2")
+
+    await user.click(
+      screen.getByRole("button", { name: "Save Config Management" })
+    )
+    await waitFor(() => expect(acpUpdateAgentEnv).toHaveBeenCalledTimes(1))
+    expect(acpUpdateAgentEnv).toHaveBeenCalledWith(
+      "claude_code",
+      expect.objectContaining({
+        binding: {
+          modelProviderId: 3,
+          modelProviderProtocol: "anthropic_messages",
+          modelProviderModel: JSON.stringify({ main: "glm-5.2" }),
+        },
+      })
+    )
   })
 
   it("returns to the saved binding when nothing was picked", async () => {

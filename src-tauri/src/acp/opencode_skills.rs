@@ -1,6 +1,8 @@
 //! The skills an OpenCode 2 session can load, for the composer's `/` menu.
 //!
-//! OpenCode 2 advertises no skill over ACP, so codeg finds them on disk. The
+//! OpenCode 2 advertised no skill over ACP until 2.4.3, which lists each skill
+//! a session loads as a command once connected, so codeg finds them on disk:
+//! they fill the menu before that and drop out as duplicates after. The
 //! Skills settings page manages OpenCode's own skill folders
 //! (`commands::acp::skill_storage_spec`); the menu reads every folder OpenCode
 //! loads skills from, so it offers each skill a session has. In OpenCode's load

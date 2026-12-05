@@ -389,71 +389,8 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
   onTouchSortingStart,
   onTouchSortingEnd,
 }: FileWorkspaceTabItemProps) {
-  const tAgent = useTranslations("Browser.agent")
-  const tBrowserTab = useTranslations("Browser.tab")
-  const isDiff = tab.kind === "diff" || tab.kind === "rich-diff"
-  const isBrowser = tab.kind === "browser"
-  const isDirty = tab.kind === "file" && Boolean(tab.isDirty)
-  // A browser tab's title follows the page (document.title); the record only
-  // knows the host it was opened with.
-  const browserState = useBrowserTabState(isBrowser ? tab.id : null)
-  // No live state = no page behind the tab yet: restored from a previous run
-  // or unloaded in the background; it loads when switched to. Drawn faded,
-  // the way browsers draw a discarded tab.
-  const unloaded = isBrowser && !browserState
-  const browserUrl = isBrowser
-    ? browserState?.url || tab.browser.initialUrl
-    : null
-  // An empty tab names itself ("New tab") and has no address worth showing:
-  // `about:blank` is the absence of a page, not one the user navigated to.
-  const blankPage = browserUrl !== null && isBlankPageUrl(browserUrl)
-  // What to call it, most specific first: the live page's own title, then the
-  // record's. Except that a tab opened empty took `about:blank` for its
-  // record title — a record is named once, and the address had no host to
-  // offer for the blank page — so the moment it goes somewhere, that title
-  // names the wrong page. The host stands in until the page says its own,
-  // which also covers the stretch of every navigation where the backend has
-  // cleared the live title and `title_changed` has not fired yet.
-  const recordTitle = isBlankPageUrl(tab.title) ? null : tab.title
-  // Host and port, the same answer the record is named with, so a page that
-  // loses its title mid-navigation does not also change what it is called.
-  const browserHost = browserUrl ? displayHostPort(browserUrl) : null
-  // An HTML file being previewed is named the way a browser names a page: by
-  // the document's own <title>, the file name behind it on hover. Read from
-  // the tab's source rather than from the rendered document, so it is the same
-  // answer for both renderers (inline iframe / document guest), it is there
-  // before anything loads, and a background tab has it too. Empty (no <title>
-  // element, or the tab is showing source) = the file name, as before.
-  const htmlTitle = useMemo(
-    () =>
-      previewing && tab.kind === "file" && isHtmlPreviewable(tab.path)
-        ? extractHtmlTitle(tab.content ?? "")
-        : "",
-    [previewing, tab.content, tab.kind, tab.path]
-  )
-  const displayTitle = isBrowser
-    ? browserState?.title ||
-      (blankPage
-        ? tBrowserTab("untitled")
-        : (recordTitle ?? browserHost ?? tab.title))
-    : htmlTitle || tab.title
-  const sharedWith = browserState?.agentGrant?.origin ?? null
-  // A browser tab is the one kind whose label is always truncated (a page
-  // title is a sentence, not a filename) AND whose address is not shown
-  // anywhere in the strip, so hovering gives both — title first, then the
-  // address it is on, one per line. A previewed HTML file is in the same
-  // position and gets the same two lines, its path standing in for the address.
-  const displayHint = isBrowser
-    ? [
-        displayTitle,
-        blankPage ? null : browserUrl,
-        sharedWith && tAgent("shared"),
-      ]
-        .filter(Boolean)
-        .join("\n")
-    : htmlTitle
-      ? [htmlTitle, tab.description ?? tab.path].filter(Boolean).join("\n")
-      : (tab.description ?? tab.title)
+  const label = useFileTabLabel(tab, previewing)
+  const { displayTitle, displayHint, isDirty, unloaded } = label
 
   const handleLongPressStart = useCallback(
     () => onTouchSortingStart(tab.id),
@@ -553,26 +490,7 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
             )}
             title={displayHint}
           >
-            {isBrowser && sharedWith ? (
-              // A shared tab says so from the strip, not only from inside
-              // itself: the page an agent is reading is often not the one the
-              // user is looking at. Replaces the globe rather than joining it
-              // — "an agent can read this" is the fact worth a glyph here,
-              // and the title and address already say it is a web page.
-              <Bot
-                className={cn("h-3.5 w-3.5 shrink-0", AGENT_MARK)}
-                data-agent-shared={sharedWith}
-              />
-            ) : isBrowser ? (
-              <Globe
-                className={cn("h-3.5 w-3.5", unloaded && "opacity-50")}
-                data-unloaded={unloaded ? "true" : undefined}
-              />
-            ) : isDiff ? (
-              <GitCompare className="h-3.5 w-3.5" />
-            ) : (
-              <FileText className="h-3.5 w-3.5" />
-            )}
+            <FileTabIcon label={label} />
             <span
               className={cn(
                 // Embedded: grow + shrink as the tab tightens, but instead of an
@@ -635,3 +553,127 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
     </Reorder.Item>
   )
 })
+
+export interface FileTabLabel {
+  displayTitle: string
+  displayHint: string
+  isBrowser: boolean
+  isDiff: boolean
+  isDirty: boolean
+  /** A browser tab with no page behind it yet (restored or discarded). */
+  unloaded: boolean
+  /** The origin an agent was granted on this browser tab, if any. */
+  sharedWith: string | null
+}
+
+/**
+ * What a file tab is called and how it is hinted — shared by the desktop strip
+ * and the mobile open-tabs list, so both name a tab the same way.
+ */
+export function useFileTabLabel(
+  tab: FileWorkspaceTab,
+  previewing: boolean
+): FileTabLabel {
+  const tAgent = useTranslations("Browser.agent")
+  const tBrowserTab = useTranslations("Browser.tab")
+  const isDiff = tab.kind === "diff" || tab.kind === "rich-diff"
+  const isBrowser = tab.kind === "browser"
+  const isDirty = tab.kind === "file" && Boolean(tab.isDirty)
+  // A browser tab's title follows the page (document.title); the record only
+  // knows the host it was opened with.
+  const browserState = useBrowserTabState(isBrowser ? tab.id : null)
+  // No live state = no page behind the tab yet: restored from a previous run
+  // or unloaded in the background; it loads when switched to. Drawn faded,
+  // the way browsers draw a discarded tab.
+  const unloaded = isBrowser && !browserState
+  const browserUrl = isBrowser
+    ? browserState?.url || tab.browser.initialUrl
+    : null
+  // An empty tab names itself ("New tab") and has no address worth showing:
+  // `about:blank` is the absence of a page, not one the user navigated to.
+  const blankPage = browserUrl !== null && isBlankPageUrl(browserUrl)
+  // What to call it, most specific first: the live page's own title, then the
+  // record's. Except that a tab opened empty took `about:blank` for its
+  // record title — a record is named once, and the address had no host to
+  // offer for the blank page — so the moment it goes somewhere, that title
+  // names the wrong page. The host stands in until the page says its own,
+  // which also covers the stretch of every navigation where the backend has
+  // cleared the live title and `title_changed` has not fired yet.
+  const recordTitle = isBlankPageUrl(tab.title) ? null : tab.title
+  // Host and port, the same answer the record is named with, so a page that
+  // loses its title mid-navigation does not also change what it is called.
+  const browserHost = browserUrl ? displayHostPort(browserUrl) : null
+  // An HTML file being previewed is named the way a browser names a page: by
+  // the document's own <title>, the file name behind it on hover. Read from
+  // the tab's source rather than from the rendered document, so it is the same
+  // answer for both renderers (inline iframe / document guest), it is there
+  // before anything loads, and a background tab has it too. Empty (no <title>
+  // element, or the tab is showing source) = the file name, as before.
+  const htmlTitle = useMemo(
+    () =>
+      previewing && tab.kind === "file" && isHtmlPreviewable(tab.path)
+        ? extractHtmlTitle(tab.content ?? "")
+        : "",
+    [previewing, tab.content, tab.kind, tab.path]
+  )
+  const displayTitle = isBrowser
+    ? browserState?.title ||
+      (blankPage
+        ? tBrowserTab("untitled")
+        : (recordTitle ?? browserHost ?? tab.title))
+    : htmlTitle || tab.title
+  const sharedWith = browserState?.agentGrant?.origin ?? null
+  // A browser tab is the one kind whose label is always truncated (a page
+  // title is a sentence, not a filename) AND whose address is not shown
+  // anywhere in the strip, so hovering gives both — title first, then the
+  // address it is on, one per line. A previewed HTML file is in the same
+  // position and gets the same two lines, its path standing in for the address.
+  const displayHint = isBrowser
+    ? [
+        displayTitle,
+        blankPage ? null : browserUrl,
+        sharedWith && tAgent("shared"),
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : htmlTitle
+      ? [htmlTitle, tab.description ?? tab.path].filter(Boolean).join("\n")
+      : (tab.description ?? tab.title)
+  return {
+    displayTitle,
+    displayHint,
+    isBrowser,
+    isDiff,
+    isDirty,
+    unloaded,
+    sharedWith,
+  }
+}
+
+/** The leading glyph of a file tab (see `useFileTabLabel`). */
+export function FileTabIcon({ label }: { label: FileTabLabel }) {
+  const { isBrowser, isDiff, sharedWith, unloaded } = label
+  if (isBrowser && sharedWith) {
+    // A shared tab says so from the strip, not only from inside itself: the
+    // page an agent is reading is often not the one the user is looking at.
+    // Replaces the globe rather than joining it — "an agent can read this" is
+    // the fact worth a glyph here, and the title and address already say it is
+    // a web page.
+    return (
+      <Bot
+        className={cn("h-3.5 w-3.5 shrink-0", AGENT_MARK)}
+        data-agent-shared={sharedWith}
+      />
+    )
+  }
+  if (isBrowser) {
+    return (
+      <Globe
+        className={cn("h-3.5 w-3.5", unloaded && "opacity-50")}
+        data-unloaded={unloaded ? "true" : undefined}
+      />
+    )
+  }
+  if (isDiff) return <GitCompare className="h-3.5 w-3.5" />
+  return <FileText className="h-3.5 w-3.5" />
+}

@@ -1,11 +1,12 @@
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::None)")]
 #[serde(rename_all = "snake_case")]
 pub enum DispatchMode {
     /// A kanban task in the target project's worktree.
+    #[default]
     #[sea_orm(string_value = "task")]
     Task,
     /// A chat-mode conversation in a scratch directory.
@@ -122,6 +123,23 @@ pub struct Model {
     pub replaces_run_seq: Option<i32>,
     /// The work that took this one over (B1).
     pub replaced_by: Option<i32>,
+    /// Its handoff bundle's version: the owner's words and what came with
+    /// them, as far as they were added. NULL for codeg's own checks only.
+    pub bundle_version: Option<i32>,
+    /// How far of its bundle the work has.
+    pub delivered_version: Option<i32>,
+    /// The version an addition being sent brings it to, the ledger operation
+    /// sending it, and (a board task) the run that send started.
+    pub sending_version: Option<i32>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub sending_op: Option<String>,
+    pub sending_run_seq: Option<i32>,
+    /// A board task's: the version whose additions reached a run that
+    /// failed. That version is not sent again by itself.
+    pub send_failed_version: Option<i32>,
+    /// The dispatching assistant's notes: its understanding or suggestions.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub notes: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

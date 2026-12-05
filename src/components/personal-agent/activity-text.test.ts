@@ -82,17 +82,29 @@ describe("what it is doing", () => {
     )
   })
 
-  it("puts the work it is from in front", () => {
+  it("puts the work it is from in front, as the owner knows it", () => {
+    // A board task by its board number, not the dispatch's.
     expect(
       activityText(
         zh,
         {
           step: step({ kind: "edit", target: "startup.rs" }),
-          work: { dispatch_id: 234, title: "修冷启动白屏" },
+          work: { dispatch_id: 234, work_task_id: 18, title: "修冷启动白屏" },
         },
         NOW
       )
-    ).toBe("#234 修冷启动白屏：正在改 startup.rs")
+    ).toBe("#18 修冷启动白屏：正在改 startup.rs")
+    // Other work by its title alone.
+    expect(
+      activityText(
+        zh,
+        {
+          step: step({ kind: "read", target: "app.log" }),
+          work: { dispatch_id: 235, title: "查日志" },
+        },
+        NOW
+      )
+    ).toBe("查日志：正在读 app.log")
   })
 })
 
@@ -145,9 +157,26 @@ describe("what it did", () => {
           kind: "dispatch",
           target: "Claude Code",
           dispatch_id: 234,
+          work_task_id: 18,
+          work_title: "修冷启动白屏",
         })
       )
-    ).toBe("交给了 Claude Code：#234")
+    ).toBe("交给了 Claude Code：#18")
+    expect(
+      doneText(
+        zh,
+        step({
+          ...done,
+          kind: "followup",
+          dispatch_id: 235,
+          work_title: "查日志",
+        })
+      )
+    ).toBe("跟进了 查日志")
+    // Its work not known: no number of the dispatch's.
+    expect(
+      doneText(zh, step({ ...done, kind: "stop", dispatch_id: 236 }))
+    ).toBe("停掉了工作")
     expect(
       doneText(en, step({ ...done, kind: "message", target: "Reviewer" }))
     ).toBe("Sent a message to Reviewer")

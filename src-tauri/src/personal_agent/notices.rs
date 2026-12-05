@@ -29,6 +29,7 @@ use super::dispatch::{work_of, DispatchAuth, DispatchRequest, FollowupAuth, Vali
 use super::engine::{enum_str, PersonalAgentEngine};
 use super::ledger;
 use super::messages::{MessageAuth, ResolvedMessage};
+use crate::db::service::personal_agent_handoff_service::NewSource;
 use crate::db::entities::personal_agent_dispatch::DispatchMode;
 use crate::db::entities::personal_agent_notice::{
     self as notice_entity, NoticeKind, NoticeLevel, NoticeState,
@@ -62,6 +63,10 @@ pub enum ProposalAction {
         message: String,
         #[serde(default)]
         intent: Option<String>,
+        /// What it adds to the work's bundle, resolved when it was asked
+        /// for: added as it is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<NewSource>,
     },
     /// A message to another assistant, resolved when it was asked for.
     Message { message: ResolvedMessage },
@@ -227,7 +232,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
         if message.trim().is_empty() {
             return Err("`message` is required".into());
         }
@@ -246,6 +251,7 @@ impl PersonalAgentEngine {
                     dispatch_id,
                     message,
                     intent,
+                    sources: Vec::new(),
                 },
                 display,
                 d.title.clone(),
@@ -261,6 +267,117 @@ impl PersonalAgentEngine {
         }))
     }
 
+    /// Add `sources` to dispatch `dispatch_id`'s bundle — or, when the owner
+    /// asked to see follow-ups first, put them on a card, resolved as they
+    /// are. What the work gets of it goes to it once it is free.
+    pub async fn add_or_confirm(
+        self: &Arc<Self>,
+        dispatch_id: i32,
+        sources: Vec<NewSource>,
+    ) -> Result<Result<String, Confirming>, String> {
+        use crate::models::personal_agent_prefs::AskFirst;
+        if self.prefs().await.followups != AskFirst::Ask {
+            return self.add_to_dispatch(dispatch_id, &sources).await.map(Ok);
+        }
+        let notice_id = self
+            .addition_card(dispatch_id, sources, None, None, "confirm")
+            .await?;
+        Ok(Err(Confirming {
+            notice_id,
+            earlier: false,
+        }))
+    }
+
+    /// The assistant's suggestion (`suggest`) of an addition to its work's
+    /// bundle: on a card, added only if the owner accepts.
+    pub(super) async fn suggest_addition(
+        &self,
+        dispatch_id: i32,
+        sources: Vec<NewSource>,
+        reason: String,
+    ) -> super::tools::ToolOutcome {
+        let subject = format!("suggest:{}:sources", ledger::followup_key(dispatch_id, None));
+        if let Some(o) = self.declined_lately(&subject).await {
+            return o;
+        }
+        match self
+            .addition_card(dispatch_id, sources, Some(reason), Some(subject), "proposal")
+            .await
+        {
+            Ok(id) => {
+                self.mark_tonight(id).await;
+                suggested(id, "follow-up")
+            }
+            Err(e) => super::tools::ToolOutcome::refused(e),
+        }
+    }
+
+    /// A card holding an addition to dispatch `dispatch_id`'s bundle.
+    async fn addition_card(
+        &self,
+        dispatch_id: i32,
+        sources: Vec<NewSource>,
+        detail: Option<String>,
+        subject: Option<String>,
+        why: &str,
+    ) -> Result<i32, String> {
+        let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
+        let work = work_of(&d);
+        let message = sources
+            .iter()
+            .map(|s| s.body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let display = json!({
+            "dispatch_id": d.id,
+            "title": d.title,
+            "agent_type": work.agent_type,
+            "mode": d.mode,
+            "message": message,
+            "sources": sources.iter().map(|s| s.input_ref.clone()).collect::<Vec<_>>(),
+        });
+        let batch = self.current_batch().await;
+        self.raise_proposal(
+            ProposalAction::Followup {
+                dispatch_id,
+                message: String::new(),
+                intent: None,
+                sources,
+            },
+            display,
+            d.title.clone(),
+            batch,
+            detail,
+            subject,
+            why,
+        )
+        .await
+    }
+
+    /// Add `sources` to dispatch `dispatch_id`'s bundle, the assistant's (or
+    /// the owner's) own: a round codeg delivers to a pull request by itself
+    /// is theirs again. The tool's answer.
+    pub(super) async fn add_to_dispatch(
+        self: &Arc<Self>,
+        dispatch_id: i32,
+        sources: &[NewSource],
+    ) -> Result<String, String> {
+        let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
+        let version = self.append_handoff(&d, sources).await?;
+        if d.pr_fix.is_some() {
+            super::pr_auto::forget_round(&self.db, &d).await;
+        }
+        Ok(format!(
+            "Added to the handoff (version {version}); it reaches the work as soon as it is free."
+        ))
+    }
+
     /// Send a message to another assistant — or, when the owner asked to
     /// see such messages first, put it on a card, resolved as it is. A
     /// re-delivered turn's same call gets what the first one got, whatever
@@ -270,7 +387,7 @@ impl PersonalAgentEngine {
         call: super::messages::MessageCall,
     ) -> Result<Result<super::messages::MessageSent, Confirming>, String> {
         use crate::models::personal_agent_prefs::AskFirst;
-        let resolved = self.resolve_message(call).await?;
+        let (resolved, unflagged) = self.resolve_call(call).await?;
         let ledger = self.ledger_batch().await;
         let subject = format!("confirm:{}", Self::resolved_key(&resolved));
         if let Some((_, scope)) = &ledger {
@@ -283,6 +400,10 @@ impl PersonalAgentEngine {
             if let Some(sent) = self.sent_before(&resolved, scope).await? {
                 return Ok(Ok(sent));
             }
+        }
+        // What a re-delivered turn sent or put on a card is found first.
+        if let Some(refusal) = unflagged {
+            return Err(refusal);
         }
         if self.prefs().await.messages != AskFirst::Ask {
             let auth = match ledger {
@@ -342,7 +463,8 @@ impl PersonalAgentEngine {
             "mode": v.mode,
             "project": project,
             "title": v.title,
-            "prompt": v.prompt,
+            // What it hands over: the owner's words, the notes.
+            "handoff": super::handoff::card_data(&v.sources, v.notes.as_deref(), 1),
             "deliverable": (v.mode == DispatchMode::Task)
                 .then_some(if v.report { "report" } else { "change" }),
         });
@@ -375,7 +497,7 @@ impl PersonalAgentEngine {
         let d = svc::get_dispatch_of(&self.db.conn, self.bot().await, dispatch_id)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("dispatch #{dispatch_id} does not exist"))?;
+            .ok_or_else(|| format!("dispatch d{dispatch_id} does not exist"))?;
         let work = work_of(&d);
         let display = json!({
             "dispatch_id": d.id,
@@ -390,6 +512,7 @@ impl PersonalAgentEngine {
                 dispatch_id,
                 message,
                 intent,
+                sources: Vec::new(),
             },
             display,
             d.title.clone(),
@@ -459,13 +582,18 @@ impl PersonalAgentEngine {
         call: super::messages::MessageCall,
         reason: String,
     ) -> super::tools::ToolOutcome {
-        let resolved = match self.resolve_message(call).await {
+        let (resolved, unflagged) = match self.resolve_call(call).await {
             Ok(r) => r,
             Err(e) => return super::tools::ToolOutcome::refused(e),
         };
         let subject = format!("suggest:{}", Self::resolved_key(&resolved));
         if let Some(o) = self.declined_lately(&subject).await {
             return o;
+        }
+        // The same suggestion on a card already (put there before this
+        // refusal was) is found first, above.
+        if let Some(refusal) = unflagged {
+            return super::tools::ToolOutcome::refused(refusal);
         }
         let display = json!({
             "to": resolved.to,
@@ -557,6 +685,38 @@ impl PersonalAgentEngine {
         self.act_on_notice_with(notice_id, action, None).await
     }
 
+    /// [`Self::act_on_notice_with`], its refusals as the owner reads them
+    /// where the card says so (a reminder's, 6.1).
+    pub async fn act_on_notice_worded(
+        self: &Arc<Self>,
+        notice_id: i32,
+        action: &str,
+        text: Option<String>,
+    ) -> Result<TimelineRow, super::refusal::Refusal> {
+        self.act_on_notice_seen(notice_id, action, text, None).await
+    }
+
+    /// [`Self::act_on_notice_worded`]; a reminder card's answer from a
+    /// matter's row carries the matter's version as the row read it
+    /// (`seen`), and is refused when the matter was written since.
+    pub async fn act_on_notice_seen(
+        self: &Arc<Self>,
+        notice_id: i32,
+        action: &str,
+        text: Option<String>,
+        seen: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<TimelineRow, super::refusal::Refusal> {
+        if action != "mute" {
+            let notice = svc::get_notice_of(&self.db.conn, self.bot().await, notice_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(n) = notice.filter(|n| n.kind == NoticeKind::Reminder) {
+                return self.act_on_reminder(&n, action, text, seen).await;
+            }
+        }
+        Ok(self.act_on_notice_with(notice_id, action, text).await?)
+    }
+
     /// [`Self::act_on_notice`], with the owner's words some answers carry:
     /// a reminder handed to the assistant (6.1).
     pub async fn act_on_notice_with(
@@ -587,7 +747,12 @@ impl PersonalAgentEngine {
             NoticeKind::Ask => {
                 return Err("a question card is answered with its answer".into());
             }
-            NoticeKind::Reminder => return self.act_on_reminder(&notice, action, text).await,
+            NoticeKind::Reminder => {
+                return self
+                    .act_on_reminder(&notice, action, text, None)
+                    .await
+                    .map_err(String::from)
+            }
             // Getting to know the owner (5.4).
             NoticeKind::Onboarding => return self.act_on_onboarding(&notice, action).await,
             NoticeKind::Starter => return self.act_on_starter(&notice, action, text).await,
@@ -685,8 +850,31 @@ impl PersonalAgentEngine {
             },
             ProposalAction::Followup {
                 dispatch_id,
+                sources,
+                ..
+            } if !sources.is_empty() => {
+                match self.add_to_dispatch(*dispatch_id, sources).await {
+                    Ok(_) => {
+                        let result = json!({ "dispatch_id": dispatch_id });
+                        self.settle_card_state(
+                            notice_id,
+                            &[NoticeState::Acting],
+                            NoticeState::Acted,
+                            "acted",
+                            result.clone(),
+                            None,
+                        )
+                        .await;
+                        Ok(Some(result))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            ProposalAction::Followup {
+                dispatch_id,
                 message,
                 intent,
+                ..
             } => {
                 // The card's own runs only — an uncertain card also names
                 // the step it is about.
@@ -853,7 +1041,7 @@ impl PersonalAgentEngine {
                 )
             }
             ProposalAction::Followup { dispatch_id, .. } => {
-                format!("follow-up of dispatch #{dispatch_id}")
+                format!("follow-up of dispatch d{dispatch_id}")
             }
         };
         // Held for the owner's confirmation by their settings, rather than
@@ -873,7 +1061,7 @@ impl PersonalAgentEngine {
             ),
             (_, "approved") if confirm => match (proposal, result) {
                 (ProposalAction::Dispatch { .. }, Some(r)) if r.get("dispatch_id").is_some() => format!(
-                    "The owner confirmed your {what}; it now runs as dispatch #{}.",
+                    "The owner confirmed your {what}; it now runs as dispatch d{}.",
                     r["dispatch_id"]
                 ),
                 (ProposalAction::Message { .. }, Some(r)) if r.get("message_id").is_some() => {
@@ -884,7 +1072,7 @@ impl PersonalAgentEngine {
             (_, "approved") => {
                 match result.and_then(|r| r.get("dispatch_id")) {
                     Some(id) if matches!(proposal, ProposalAction::Dispatch { .. }) => {
-                        format!("The owner approved your proposed {what}; it now runs as dispatch #{id}.")
+                        format!("The owner approved your proposed {what}; it now runs as dispatch d{id}.")
                     }
                     _ => format!("The owner approved your proposed {what}."),
                 }

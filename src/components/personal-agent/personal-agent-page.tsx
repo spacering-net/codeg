@@ -11,10 +11,13 @@
  * every assistant shares are a button in the window chrome, by the panel's
  * toggle, and what acts on the assistant itself — the session underneath,
  * compacting, a new session — is in the "⋯" by its face on the panel. The
- * assistants are listed on the workspace's sidebar ("Personal assistants");
+ * assistants are listed on the workspace's sidebar ("Assistants");
  * the capsule lists them too, for a collapsed sidebar or a phone. The
  * sessions it reaches — its own, and those of the work it handed out —
- * open in a drawer on the right, over the page.
+ * open in a drawer on the right, over the page; so do the files and web
+ * pages its messages link (the page covers the workspace's file column, as
+ * the task board does), a web page where the built-in browser's preferences
+ * send it there.
  *
  * In place of the conversation, two pages, the side panel standing aside
  * while either is open: the assistant's own page, and the preferences every
@@ -35,6 +38,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,8 +48,11 @@ import { useTranslations } from "next-intl"
 import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
+import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
+import { FileReferenceMenuContext } from "@/components/message/file-reference-actions"
+import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -87,13 +94,13 @@ import { toErrorMessage } from "@/lib/app-error"
 import type { TimelineRow } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { usePersonalAgentRoster } from "@/stores/personal-agent-roster-store"
-import { usePaAccent } from "@/lib/personal-agent-accent"
 import {
   PERSONAL_AGENT_EVENTS,
   usePersonalAgentUi,
 } from "@/stores/personal-agent-ui-store"
 
-import { BotAvatar } from "./bot-avatar"
+import { useAnswerStanding, type AnsweringQuestion } from "./answer-bar"
+import { BotAvatar, faceColorOf } from "./bot-avatar"
 import {
   HistorySearchButton,
   PersonalAgentHistorySearch,
@@ -107,6 +114,7 @@ import {
 } from "./roster"
 import { PersonalAgentComposer } from "./composer"
 import { usePersonalAgentAttachment } from "./live-turn"
+import { ActivityReturnBar } from "./activity-return-bar"
 import { MessageList } from "./message-list"
 import { replyState } from "./message-items"
 import { BotPage } from "./settings/bot-page"
@@ -120,10 +128,12 @@ import {
   type PageScope,
 } from "./shared"
 import { useSessionLinkOpener } from "./session-link"
+import { renderPaFileMenu } from "./file-menu"
 import { PersonalAgentWorkDrawer } from "./work-drawer"
 import { RoutineEditor } from "./routine-editor"
 import { StatusLine } from "./status-line"
 import { useAssistantShortcuts } from "./use-assistant-shortcuts"
+import { AUX_MIN_SIZE, MAIN_MIN_SIZE, useAuxWidth } from "./use-aux-width"
 
 export { PersonalAgentChromeActions } from "./chrome-actions"
 
@@ -368,15 +378,59 @@ export function PersonalAgentPage() {
   const openBotPage = usePersonalAgentUi((s) => s.openBotPage)
   // A page over the conversation: the panel stands aside for it.
   const pageOver = settingsOpen || botPageOpen
+  // The panel as wide as the owner last left it.
+  const {
+    groupRef: auxGroupRef,
+    containerRef: pageRef,
+    share: auxShare,
+    onDragging: onAuxDragging,
+  } = useAuxWidth(auxOpen && !pageOver && !isMobile)
   const [sessionOpen, setSessionOpen] = useState(false)
+  // A file or a web page a message links opens in the viewer host's drawer;
+  // the session and work drawers beside it close, rather than stay under it
+  // (siblings do not stack, and an open one keeps a built-in browser page
+  // hidden).
+  const closeOwnDrawers = useCallback(() => {
+    setSessionOpen(false)
+    setWorkOpen(false)
+  }, [setWorkOpen])
   const [confirmNew, setConfirmNew] = useState(false)
-  const [quoting, setQuoting] = useState<number | null>(null)
+  const [quoting, setQuotingRow] = useState<number | null>(null)
+  // The assistant shown (its real id, the primary's too), for the callbacks
+  // made before it is read.
+  const shownAgent = useRef<number | null>(null)
+  // One of its questions the owner answers ([Answer] on the activity, C1):
+  // kept with the page's store, the assistant's own — a quote or an
+  // answer, never both.
+  const setQuoting = useCallback((rowId: number | null) => {
+    setQuotingRow(rowId)
+    const bot = shownAgent.current
+    if (rowId != null && bot != null) {
+      usePersonalAgentUi.getState().clearPendingAnswer(bot)
+    }
+  }, [])
   // A card's message the owner wants to edit first (9.2): into the
-  // composer, quoting the card.
+  // composer, quoting the card — not while the box is sending (it is
+  // locked): neither the quote nor the text changes then.
   const [draft, setDraft] = useState<{ text: string; n: number } | null>(null)
-  const onDraft = useCallback((rowId: number, text: string) => {
-    setQuoting(rowId)
-    setDraft((d) => ({ text, n: (d?.n ?? 0) + 1 }))
+  const tComposer = useTranslations("PersonalAgent.composer")
+  const onDraft = useCallback(
+    (rowId: number, text: string) => {
+      const bot = shownAgent.current
+      if (bot != null && usePersonalAgentUi.getState().composerSending[bot]) {
+        toast.message(tComposer("draftWhileSending"))
+        return false
+      }
+      setQuoting(rowId)
+      setDraft((d) => ({ text, n: (d?.n ?? 0) + 1 }))
+      return true
+    },
+    [setQuoting, tComposer]
+  )
+  // A send done: its quote goes — only when the page still quotes the row
+  // it went with (another may have been picked meanwhile).
+  const clearSentQuote = useCallback((sent: number) => {
+    setQuotingRow((q) => (q === sent ? null : q))
   }, [])
   const jumpRef = useRef<((rowId: number) => void) | null>(null)
   const sentRef = useRef<(() => void) | null>(null)
@@ -385,7 +439,7 @@ export function PersonalAgentPage() {
   const [shownBot, setShownBot] = useState(botId)
   if (shownBot !== botId) {
     setShownBot(botId)
-    setQuoting(null)
+    setQuotingRow(null)
     setDraft(null)
   }
 
@@ -429,11 +483,9 @@ export function PersonalAgentPage() {
   // owner keeps it shown (the title's capsule lists them either way).
   useRosterUpkeep(readOnly)
   const agentName = agent?.name?.trim() || t("title")
-  // Its face's colour, which the owner's bubbles take; with "follow the
-  // assistant's colour" on, the theme's colour in its conversation too
-  // (10.7).
-  const [accent] = usePaAccent()
-  const faceColor = agent?.avatar?.kind === "face" ? agent.avatar.color : null
+  // Its face's colour (a text avatar's, as one), which the owner's bubbles
+  // take (10.7).
+  const faceColor = faceColorOf(agent?.avatar)
   const liveRowId = liveRowOf(rows, status?.live_reply?.row_id ?? null)
   const rowsById = useMemo(() => {
     const m = new Map<number, TimelineRow>()
@@ -459,6 +511,7 @@ export function PersonalAgentPage() {
       liveRowId,
       connectionId,
       agentType,
+      setQuoting,
       onDraft,
       jumpTo,
       rowsById,
@@ -478,12 +531,59 @@ export function PersonalAgentPage() {
   // assistant and its conversation is drawn.
   const pendingJump = usePersonalAgentUi((s) => s.pendingJump)
   const agentId = agent?.id ?? null
+  useLayoutEffect(() => {
+    shownAgent.current = agentId
+  }, [agentId])
   useEffect(() => {
     if (!pendingJump || loading || pageOver) return
     if (agentId == null || pendingJump.bot !== agentId) return
     usePersonalAgentUi.getState().setPendingJump(null)
     jumpTo(pendingJump.row)
   }, [pendingJump, agentId, loading, pageOver, jumpTo])
+
+  // A question to answer, asked for from the activity: this assistant's
+  // box answers it.
+  const pendingAnswer = usePersonalAgentUi((s) =>
+    agentId == null ? undefined : s.pendingAnswer[agentId]
+  )
+  const answering: AnsweringQuestion | null = useMemo(
+    () =>
+      pendingAnswer
+        ? { itemId: pendingAnswer.itemId, summary: pendingAnswer.summary }
+        : null,
+    [pendingAnswer]
+  )
+  const clearAnswer = useCallback(() => {
+    if (agentId != null)
+      usePersonalAgentUi.getState().clearPendingAnswer(agentId)
+  }, [agentId])
+  // A question picked to answer takes the place of this assistant's quote:
+  // one or the other — a quote kept under it would come back once the
+  // answer is sent, and the next message would reply to it.
+  const [answerSeen, setAnswerSeen] = useState(pendingAnswer)
+  if (answerSeen !== pendingAnswer) {
+    setAnswerSeen(pendingAnswer)
+    if (pendingAnswer) setQuotingRow(null)
+  }
+
+  // The question can no longer be answered — settled, gone, or answered
+  // already (from another window): the bar goes, the words stay. Answered
+  // by this box's own send, its push ahead of the send's return: quietly.
+  const answerStands = useAnswerStanding(answering?.itemId ?? null, agentId)
+  const tAnswer = useTranslations("PersonalAgent.answer")
+  const answeringId = answering?.itemId ?? null
+  useEffect(() => {
+    if (answeringId == null || agentId == null) return
+    if (answerStands === "open" || answerStands === "unknown") return
+    const ui = usePersonalAgentUi.getState()
+    ui.clearPendingAnswer(agentId, answeringId)
+    if (ui.answerSending[agentId]?.itemId === answeringId) return
+    toast.message(
+      answerStands === "answered"
+        ? tAnswer("alreadyAnswered", { name: agentName })
+        : tAnswer("ended")
+    )
+  }, [answeringId, answerStands, tAnswer, agentName, agentId])
 
   // Read for the first time, or switched to before it was read: the shape of
   // a conversation, waiting.
@@ -538,9 +638,6 @@ export function PersonalAgentPage() {
             bar
             className="flex min-w-0 flex-1 flex-col"
             data-pa-face={faceColor ?? undefined}
-            data-pa-accent={
-              (accent === "bot" && faceColor != null) || undefined
-            }
           >
             {readOnly || workOff ? (
               <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col gap-1 px-4 pt-2">
@@ -572,8 +669,19 @@ export function PersonalAgentPage() {
                 ) : null}
               </div>
             ) : null}
+            {/* Come from the activity's drawer to a row's card: the way
+                back (7.6). */}
+            <div className="mx-auto flex w-full chat-content-w shrink-0 flex-col px-4 pt-2 empty:hidden">
+              <ActivityReturnBar />
+            </div>
             <MessageList jumpRef={jumpRef} sentRef={sentRef} />
-            <StatusLine botId={agent.id} name={agentName} />
+            {/* Each assistant's own: how one's turn ended is never shown
+                for another's. */}
+            <StatusLine
+              key={`status-line-${agent.id}`}
+              botId={agent.id}
+              name={agentName}
+            />
             <PersonalAgentComposer
               // Each assistant's own box: what is being written, sent or
               // uploaded for one never lands in another's.
@@ -581,9 +689,12 @@ export function PersonalAgentPage() {
               agent={agent}
               agentName={agentName}
               status={snapshot.status}
-              quoting={quoting}
+              quoting={answering ? null : quoting}
+              answering={answering}
               draft={draft}
               onClearQuote={() => setQuoting(null)}
+              onQuoteSent={clearSentQuote}
+              onClearAnswer={clearAnswer}
               onSent={() => sentRef.current?.()}
             />
           </SwitchVeil>
@@ -599,115 +710,136 @@ export function PersonalAgentPage() {
 
   return (
     <PageScopeContext.Provider value={scope}>
-      <SessionLinkOpenerContext.Provider value={openSession}>
-        <div data-pa-page className="flex h-full min-h-0">
-          {isMobile ? (
-            <div className="min-w-0 flex-1">{conversation}</div>
-          ) : (
-            <ResizablePanelGroup
-              direction="horizontal"
-              className="min-h-0 flex-1"
-            >
-              <ResizablePanel
-                id="personal-agent-main"
-                order={1}
-                // Alone — the panel closed, or a page over the
-                // conversation — the whole width: the group warns of a
-                // layout short of 100%.
-                defaultSize={auxOpen && !pageOver ? 70 : 100}
-                minSize={45}
-              >
-                {conversation}
-              </ResizablePanel>
-              {auxOpen && !pageOver ? (
-                <>
-                  <ResizableHandle />
-                  <ResizablePanel
-                    id="personal-agent-aux"
-                    order={2}
-                    defaultSize={30}
-                    minSize={22}
+      {/* The assistant's sessions run in its working directory: the local
+          images its replies name are read there, or where an absolute path
+          puts them, as in a project's transcript. */}
+      <MarkdownImageProvider rootPath={agent.workdir || null}>
+        <SessionLinkOpenerContext.Provider value={openSession}>
+          {/* The side panel a file or a web page linked in a message opens
+              in — the page covers the workspace's file column. It takes the
+              place of the page's own session and work drawers. */}
+          <SessionViewerHost onOpen={closeOwnDrawers}>
+            {/* A linked file's right-click: the output tab's document
+                menu. */}
+            <FileReferenceMenuContext.Provider value={renderPaFileMenu}>
+              <div ref={pageRef} data-pa-page className="flex h-full min-h-0">
+                {isMobile ? (
+                  <div className="min-w-0 flex-1">{conversation}</div>
+                ) : (
+                  <ResizablePanelGroup
+                    ref={auxGroupRef}
+                    direction="horizontal"
+                    className="min-h-0 flex-1"
                   >
+                    <ResizablePanel
+                      id="personal-agent-main"
+                      order={1}
+                      // Alone — the panel closed, or a page over the
+                      // conversation — the whole width: the group warns of a
+                      // layout short of 100%.
+                      defaultSize={auxOpen && !pageOver ? 100 - auxShare : 100}
+                      minSize={MAIN_MIN_SIZE}
+                    >
+                      {conversation}
+                    </ResizablePanel>
+                    {auxOpen && !pageOver ? (
+                      <>
+                        <ResizableHandle onDragging={onAuxDragging} />
+                        <ResizablePanel
+                          id="personal-agent-aux"
+                          order={2}
+                          defaultSize={auxShare}
+                          minSize={AUX_MIN_SIZE}
+                        >
+                          {aux}
+                        </ResizablePanel>
+                      </>
+                    ) : null}
+                  </ResizablePanelGroup>
+                )}
+              </div>
+              {isMobile ? (
+                <Drawer
+                  open={auxOpen && !pageOver}
+                  onOpenChange={setAuxOpen}
+                  swipeDirection="right"
+                >
+                  <DrawerContent
+                    closeButtonClassName="top-2.5 right-3"
+                    className={SIDE_PANEL_CONTENT_CLASS}
+                  >
+                    <DrawerTitle className="sr-only">
+                      {t("aux.title")}
+                    </DrawerTitle>
+                    <DrawerDescription className="sr-only">
+                      {t("aux.title")}
+                    </DrawerDescription>
                     {aux}
-                  </ResizablePanel>
-                </>
+                  </DrawerContent>
+                </Drawer>
               ) : null}
-            </ResizablePanelGroup>
-          )}
-        </div>
-        {isMobile ? (
-          <Drawer
-            open={auxOpen && !pageOver}
-            onOpenChange={setAuxOpen}
-            swipeDirection="right"
-          >
-            <DrawerContent
-              closeButtonClassName="top-2.5 right-3"
-              className={SIDE_PANEL_CONTENT_CLASS}
-            >
-              <DrawerTitle className="sr-only">{t("aux.title")}</DrawerTitle>
-              <DrawerDescription className="sr-only">
-                {t("aux.title")}
-              </DrawerDescription>
-              {aux}
-            </DrawerContent>
-          </Drawer>
-        ) : null}
-        <PersonalAgentWorkDrawer />
-        <RoutineEditor />
-        <PersonalAgentHistorySearch />
-        <AlertDialog open={confirmNew} onOpenChange={setConfirmNew}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t("newSession.title")}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t("newSession.description")}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t("newSession.cancel")}</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={() => {
-                  personalAgentNewSession(botId)
-                    .then(() => toast.message(t("newSession.queued")))
-                    .catch((e) => toast.error(toErrorMessage(e)))
-                }}
-              >
-                {t("newSession.confirm")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        {segment?.conversation_id != null && agentType ? (
-          <Drawer
-            open={sessionOpen}
-            onOpenChange={setSessionOpen}
-            swipeDirection="right"
-          >
-            <DrawerContent
-              closeButtonClassName="top-2.5 right-3"
-              className={SIDE_PANEL_CONTENT_CLASS}
-            >
-              <DrawerTitle className="sr-only">{t("viewSession")}</DrawerTitle>
-              <DrawerDescription className="sr-only">
-                {t("viewSessionHint")}
-              </DrawerDescription>
-              {sessionOpen ? (
-                <div className="flex h-full min-h-0 flex-col">
-                  <div className="border-b border-border px-4 py-2.5 pr-12 text-sm font-semibold">
-                    {t("sessionTitle", { seq: segment.seq })}
-                  </div>
-                  <LiveTranscriptView
-                    conversationId={segment.conversation_id}
-                    connectionId={connectionId}
-                    agentType={agentType}
-                  />
-                </div>
+              <PersonalAgentWorkDrawer />
+              <RoutineEditor />
+              <PersonalAgentHistorySearch />
+              <AlertDialog open={confirmNew} onOpenChange={setConfirmNew}>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("newSession.title")}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {t("newSession.description")}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>
+                      {t("newSession.cancel")}
+                    </AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => {
+                        personalAgentNewSession(botId)
+                          .then(() => toast.message(t("newSession.queued")))
+                          .catch((e) => toast.error(toErrorMessage(e)))
+                      }}
+                    >
+                      {t("newSession.confirm")}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+              {segment?.conversation_id != null && agentType ? (
+                <Drawer
+                  open={sessionOpen}
+                  onOpenChange={setSessionOpen}
+                  swipeDirection="right"
+                >
+                  <DrawerContent
+                    closeButtonClassName="top-2.5 right-3"
+                    className={SIDE_PANEL_CONTENT_CLASS}
+                  >
+                    <DrawerTitle className="sr-only">
+                      {t("viewSession")}
+                    </DrawerTitle>
+                    <DrawerDescription className="sr-only">
+                      {t("viewSessionHint")}
+                    </DrawerDescription>
+                    {sessionOpen ? (
+                      <div className="flex h-full min-h-0 flex-col">
+                        <div className="border-b border-border px-4 py-2.5 pr-12 text-sm font-semibold">
+                          {t("sessionTitle", { seq: segment.seq })}
+                        </div>
+                        <LiveTranscriptView
+                          conversationId={segment.conversation_id}
+                          connectionId={connectionId}
+                          agentType={agentType}
+                        />
+                      </div>
+                    ) : null}
+                  </DrawerContent>
+                </Drawer>
               ) : null}
-            </DrawerContent>
-          </Drawer>
-        ) : null}
-      </SessionLinkOpenerContext.Provider>
+            </FileReferenceMenuContext.Provider>
+          </SessionViewerHost>
+        </SessionLinkOpenerContext.Provider>
+      </MarkdownImageProvider>
     </PageScopeContext.Provider>
   )
 }

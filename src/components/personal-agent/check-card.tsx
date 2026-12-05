@@ -219,22 +219,23 @@ export function CheckCard({ item }: { item: NoticeItem }) {
                 {message}
               </p>
             ) : null}
+            {/* The way to the rest under the quote, on its text's edge. */}
+            {message ? (
+              <button
+                type="button"
+                className="inline-flex w-fit items-center gap-0.5 rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                aria-expanded={whole}
+                onClick={() => setWhole((v) => !v)}
+              >
+                {whole ? t("collapse") : t("expand")}
+                {whole ? (
+                  <ChevronUp className="size-3.5" aria-hidden />
+                ) : (
+                  <ChevronDown className="size-3.5" aria-hidden />
+                )}
+              </button>
+            ) : null}
           </div>
-          {message ? (
-            <button
-              type="button"
-              className="inline-flex w-fit items-center gap-0.5 rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              aria-expanded={whole}
-              onClick={() => setWhole((v) => !v)}
-            >
-              {whole ? t("collapse") : t("expand")}
-              {whole ? (
-                <ChevronUp className="size-3.5" aria-hidden />
-              ) : (
-                <ChevronDown className="size-3.5" aria-hidden />
-              )}
-            </button>
-          ) : null}
         </SheetPart>
         {/* What it went by: its evidence, as written. */}
         {state === "done" ? (

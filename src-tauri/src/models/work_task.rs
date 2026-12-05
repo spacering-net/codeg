@@ -532,6 +532,12 @@ pub struct WorkTaskMergeState {
     /// Delivery only: the title the user gave the pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_title: Option<String>,
+    /// Delivery only: the description the user approved for the pull request
+    /// it opens, already normalized. Persisted with the title so a pull
+    /// request this delivery opens on a later step (or a retry) carries the
+    /// same words. Absent = the fixed body (every row written before it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_body: Option<String>,
     /// Delivery only: open the pull request as a draft.
     #[serde(default)]
     pub draft: bool,

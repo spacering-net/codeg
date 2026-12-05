@@ -536,17 +536,36 @@ pub fn signal_matches(spec: &EventSpec, owned: bool, s: &signal_entity::Model) -
 }
 
 /// A coding event in a line, for the run's prompt and record.
+/// The work an event is about, for the assistant's tools: " (dispatch
+/// d12)" — the owner reads [`event_words`] without it.
+fn work_of_event(s: &signal_entity::Model) -> String {
+    let f: Value = serde_json::from_str(&s.facts).unwrap_or(Value::Null);
+    match (s.kind.as_str(), f["dispatch_id"].as_i64()) {
+        ("dispatch_ended", Some(d)) => format!(" (dispatch d{d})"),
+        _ => String::new(),
+    }
+}
+
 pub fn event_words(s: &signal_entity::Model) -> String {
     let f: Value = serde_json::from_str(&s.facts).unwrap_or(Value::Null);
     let title = f["title"].as_str().unwrap_or("");
+    // Who stopped it, when it was a stop.
+    let stopped = f["stopped_by"]
+        .as_str()
+        .and_then(|k| super::stop::StoppedBy::from_key(k, f["reason"].as_str()))
+        .map(|by| match by {
+            super::stop::StoppedBy::Agent { .. } => " (stopped by the assistant)".to_string(),
+            _ => " (stopped by the owner)".to_string(),
+        })
+        .unwrap_or_default();
     match s.kind.as_str() {
+        // The owner reads these on the routine's runs: work by its title.
         "dispatch_ended" => format!(
-            "dispatch #{} \"{title}\" ended: {}",
-            f["dispatch_id"],
+            "work \"{title}\" ended: {}{stopped}",
             f["state"].as_str().unwrap_or("?")
         ),
         "task_status" => format!(
-            "board task #{} \"{title}\" is now {}",
+            "board task #{} \"{title}\" is now {}{stopped}",
             f["task_id"],
             f["status"].as_str().unwrap_or("?")
         ),
@@ -624,6 +643,16 @@ fn grams(s: &str) -> HashSet<String> {
 }
 
 /// How alike two requests are: Jaccard over their character trigrams.
+/// On how many of the owner's days (`tz`) these requests came: one kept
+/// making is spread over days — asked again within a day, it is more of the
+/// same work, not something to schedule.
+pub fn request_days(tz: Tz, at: impl IntoIterator<Item = DateTime<Utc>>) -> usize {
+    at.into_iter()
+        .map(|t| t.with_timezone(&tz).date_naive())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 pub fn alike(a: &str, b: &str) -> f64 {
     let (x, y) = (grams(a), grams(b));
     let union = x.union(&y).count();
@@ -634,6 +663,12 @@ pub fn alike(a: &str, b: &str) -> f64 {
 }
 
 /// Whether a reply says only that there was nothing to say.
+/// A run the owner started: the trial right after a routine is made, or
+/// one they ran now. Its report shows even when it found nothing new.
+pub fn owner_started(trigger: &str) -> bool {
+    matches!(trigger, "trial" | "now")
+}
+
 pub fn is_silent(text: &str) -> bool {
     let t: String = text.split_whitespace().collect();
     t == SILENT || t == format!("{SILENT}.")
@@ -1091,8 +1126,8 @@ impl PersonalAgentEngine {
                         },
                     )
                     .await;
-                    self.start_run(r.clone(), run, true, format!("The event: {words}."))
-                        .await;
+                    let event = format!("The event: {words}{}.", work_of_event(s));
+                    self.start_run(r.clone(), run, true, event).await;
                 }
             }
             let cursor = read_to.max(r.signal_cursor);
@@ -1566,12 +1601,26 @@ impl PersonalAgentEngine {
         seq: i32,
         facts: &str,
     ) {
+        // A run the owner started — the trial right after it was made, or
+        // one they ran now — is watched: it says what it found, nothing new
+        // too. Only a run that comes round by itself may stay quiet.
+        let quiet = if owner_started(&run.trigger) {
+            format!(
+                "The owner started this run and is waiting to see what it finds: tell them in \
+                 a sentence or two what you checked and what you found, even when nothing is \
+                 new — do not reply with {SILENT} this time, whatever `What to do` says."
+            )
+        } else {
+            format!(
+                "If you find nothing worth telling the owner, reply with exactly {SILENT} and \
+                 nothing else: codeg then shows nothing and records \"no change\"."
+            )
+        };
         let summary = format!(
             "Routine #{} \"{}\" — run {seq}. {facts}\nWhat to do: {}\ncodeg keeps this routine's \
              schedule: this is its run {seq}, and codeg runs it again when it is due — do not \
              schedule it yourself or wait for the next time. Do it now as your settings allow. \
-             If you find nothing worth telling the owner, reply with exactly {SILENT} and \
-             nothing else: codeg then shows nothing and records \"no change\".",
+             {quiet}",
             r.id,
             r.title,
             r.what.trim()
@@ -1590,6 +1639,7 @@ impl PersonalAgentEngine {
                 "run_id": run.id,
                 "title": r.title,
                 "seq": seq,
+                "trigger": run.trigger,
             })),
             true,
         )
@@ -1653,6 +1703,22 @@ impl PersonalAgentEngine {
             .clone()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| r.what.clone());
+        // The routine's template is codeg's task contract, saying whose it is.
+        let done_when = t
+            .done_when
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("\n\nDone when:\n{w}"))
+            .unwrap_or_default();
+        let contract = super::handoff::contract_source(
+            format!("routine:{}/run:{seq}", r.id),
+            format!(
+                "{prompt}{done_when}\n\n(This is run {seq} of the routine \"{}\" (routine #{}); \
+                 codeg keeps its schedule — do not schedule anything yourself.)",
+                r.title, r.id
+            ),
+        );
         let req = DispatchRequest {
             mode,
             title: t
@@ -1660,18 +1726,12 @@ impl PersonalAgentEngine {
                 .clone()
                 .filter(|x| !x.trim().is_empty())
                 .unwrap_or_else(|| r.title.clone()),
-            prompt: format!(
-                "{prompt}\n\n(This is run {seq} of the routine \"{}\"; codeg keeps its schedule — \
-                 do not schedule anything yourself.)",
-                r.title
-            ),
             project_id: (mode != DispatchMode::Chat)
                 .then_some(t.project_id)
                 .flatten(),
             report: t.deliverable.as_deref() == Some("report"),
-            on_done: None,
-            done_when: t.done_when.clone(),
-            replaces: None,
+            resolved: Some(vec![contract]),
+            ..Default::default()
         };
         let valid = match self.validate_dispatch(&req).await {
             Ok(v) => v,
@@ -2059,14 +2119,11 @@ impl PersonalAgentEngine {
             self.validate_dispatch(&DispatchRequest {
                 mode,
                 title: spec.title.clone(),
-                prompt: t.prompt.clone().unwrap_or_else(|| spec.what.clone()),
                 project_id: (mode != DispatchMode::Chat)
                     .then_some(t.project_id)
                     .flatten(),
                 report: t.deliverable.as_deref() == Some("report"),
-                on_done: None,
-                done_when: t.done_when.clone(),
-                replaces: None,
+                ..Default::default()
             })
             .await?;
         }
@@ -2671,13 +2728,21 @@ impl PersonalAgentEngine {
                 alike_earlier.push(x);
             }
         }
-        if alike_earlier.len() + 1 < prefs.repeat_count() {
+        let owner = self.owner_tz().await;
+        let days = request_days(
+            owner,
+            alike_earlier.iter().map(|x| x.created_at).chain([d.created_at]),
+        );
+        if days < prefs.repeat_count() {
             return None;
         }
-        let owner = self.owner_tz().await;
+        // What it does: the owner's own words it was handed, else the notes.
+        let what = super::handoff::owner_excerpt(&self.bundle_of(d).await, 2_000)
+            .or_else(|| d.notes.clone())
+            .unwrap_or_else(|| d.title.clone());
         let draft = Draft {
             title: Some(d.title.clone()),
-            what: Some(d.prompt.clone()),
+            what: Some(what),
             kind: Some(RoutineKind::Dispatch),
             cron: Some(weekly_at(owner, clock::now())),
             timezone: None,
@@ -2688,18 +2753,18 @@ impl PersonalAgentEngine {
                 title: None,
                 prompt: None,
                 deliverable: d.deliverable.clone(),
-                done_when: d.done_when.clone(),
+                done_when: None,
             }),
             precheck: None,
         };
         let titles: Vec<String> = alike_earlier.iter().map(|x| x.title.clone()).collect();
         let id = self
-            .offer_routine(&d.title, draft, titles, "dispatch", Some(d.id))
+            .offer_routine(&d.title, draft, titles, days, "dispatch", Some(d.id))
             .await?;
         Some(format!(
-            "This is request number {} like it in {REPEAT_DAYS} days, so codeg put card #{id} in front \
-             of the owner offering to make it a routine; you may mention it at the end of your reply.",
-            alike_earlier.len() + 1
+            "Work like this was asked for on {days} different days in {REPEAT_DAYS} days, so codeg \
+             put card #{id} in front of the owner offering to make it a routine; you may mention it \
+             at the end of your reply."
         ))
     }
 
@@ -2720,18 +2785,23 @@ impl PersonalAgentEngine {
         let Ok(earlier) = rsvc::owner_messages_since(&self.db.conn, bot, since, 300).await else {
             return;
         };
-        let alike_earlier: Vec<String> = earlier
+        let alike_earlier: Vec<_> = earlier
             .into_iter()
             .filter(|m| m.id != row_id)
-            .map(|m| m.body)
-            .filter(|b| {
-                b.trim().chars().count() >= REPEAT_MIN_CHARS && alike(b, text) >= REPEAT_ALIKE
+            .filter(|m| {
+                let b = m.body.trim();
+                b.chars().count() >= REPEAT_MIN_CHARS && alike(b, text) >= REPEAT_ALIKE
             })
             .collect();
-        if alike_earlier.len() + 1 < prefs.repeat_count() {
+        let owner = self.owner_tz().await;
+        let days = request_days(
+            owner,
+            alike_earlier.iter().map(|m| m.created_at).chain([clock::now()]),
+        );
+        if days < prefs.repeat_count() {
             return;
         }
-        let owner = self.owner_tz().await;
+        let alike_earlier: Vec<String> = alike_earlier.into_iter().map(|m| m.body).collect();
         let title: String = text
             .lines()
             .next()
@@ -2746,9 +2816,8 @@ impl PersonalAgentEngine {
             cron: Some(weekly_at(owner, clock::now())),
             ..Default::default()
         };
-        let alike_earlier_count = alike_earlier.len();
         if let Some(id) = self
-            .offer_routine(&title, draft, alike_earlier, "message", None)
+            .offer_routine(&title, draft, alike_earlier, days, "message", None)
             .await
         {
             let _ = svc::insert_event(
@@ -2758,10 +2827,9 @@ impl PersonalAgentEngine {
                 &format!("repeat:{id}"),
                 None,
                 format!(
-                    "The owner has asked for something like #{row_id} {} times in {REPEAT_DAYS} days; \
-                     codeg put card #{id} in front of them offering to make it a routine — no need to \
-                     offer it again yourself.",
-                    alike_earlier_count + 1
+                    "The owner has asked for something like #{row_id} on {days} different days in \
+                     {REPEAT_DAYS} days; codeg put card #{id} in front of them offering to make it a \
+                     routine — no need to offer it again yourself."
                 ),
                 Some(json!({ "notice_id": id })),
                 false,
@@ -2776,6 +2844,7 @@ impl PersonalAgentEngine {
         title: &str,
         draft: Draft,
         earlier: Vec<String>,
+        days: usize,
         from: &str,
         dispatch_id: Option<i32>,
     ) -> Option<i32> {
@@ -2797,7 +2866,8 @@ impl PersonalAgentEngine {
             "what": "repeat",
             "state": "open",
             "from": from,
-            "count": earlier.len() + 1,
+            // The owner's days it was asked on: what the card says.
+            "count": days,
             "earlier": earlier.iter().take(5).collect::<Vec<_>>(),
             "draft": draft,
             "dispatch_id": dispatch_id,

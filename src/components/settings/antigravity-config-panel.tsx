@@ -14,39 +14,29 @@ import {
   Copy,
   Eye,
   EyeOff,
-  HardDrive,
   Loader2,
   Save,
+  ShieldCheck,
   ExternalLink,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog"
+  AgentPanelCard,
+  AgentPanelGroup,
+  AgentPanelSaveBar,
+} from "@/components/settings/agent-panel-layout"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import {
   acpAntigravityLoginCancel,
   acpAntigravityLoginFinish,
   acpAntigravityLoginStart,
   acpAntigravitySignOut,
-  acpReclaimLeakedTemp,
-  acpScanLeakedTemp,
-  acpSyncAntigravitySettings,
   type AntigravityLoginOutcome,
   type AntigravityLoginStart,
-  type AntigravitySyncReport,
+  type ProviderBindingArgs,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { copyTextToClipboard } from "@/lib/utils"
@@ -57,13 +47,34 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { AcpAgentInfo, LeakedTempScan } from "@/lib/types"
+import { Switch } from "@/components/ui/switch"
+import {
+  AntigravityModelLevelsEditor,
+  antigravityRowFor,
+  antigravityRowsList,
+  antigravityRowsReplaceList,
+  parseAntigravityBindingModel,
+  serializeAntigravityBindingModel,
+  type AntigravityModelLevels,
+} from "@/components/settings/antigravity-model-levels"
+import { useProviderModels } from "@/hooks/use-provider-models"
+import {
+  effectiveProtocol,
+  endpointUrl,
+  modelsProtocolOf,
+  sharedProtocols,
+} from "@/lib/provider-binding"
+import type {
+  AcpAgentInfo,
+  ModelProviderInfo,
+  ProviderProtocol,
+} from "@/lib/types"
 
-/** codeg-side knob recording the chosen auth method. The agent reads NOTHING
- * from it — its auth intent comes from `auth.type` in
- * `<GEMINI_HOME>/antigravity-acp/settings.json` — so the launch path uses it
- * twice: to write that file, and to scrub the credential vars the other
- * methods use (`apply_antigravity_env_policy` in `acp/connection.rs`). */
+/**
+ * codeg 侧记录所选认证方式的开关。`agy acp` 不会读取它，启动路径用它决定：
+ * 1) 哪些凭据环境变量允许透传给子进程（`apply_antigravity_env_policy`）；
+ * 2) 是否在握手阶段发送非交互式 `authenticate`（`gemini-api-key` / `agent-platform`）。
+ */
 const AGY_AUTH_METHOD_ENV = "AGY_AUTH_METHOD"
 /** The Gemini Developer API key, read when `auth.type = gemini-api-key`. */
 const GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
@@ -73,6 +84,58 @@ const GEMINI_API_KEY_ENV = "GEMINI_API_KEY"
 const GOOGLE_API_KEY_ENV = "GOOGLE_API_KEY"
 const GOOGLE_CLOUD_PROJECT_ENV = "GOOGLE_CLOUD_PROJECT"
 const GOOGLE_CLOUD_LOCATION_ENV = "GOOGLE_CLOUD_LOCATION"
+/** codeg 侧权限模式启动旋钮："1" 启动 `agy acp --dangerously-skip-permissions`
+ * （Turbo 模式，自动批准所有工具权限请求），"0" 或未设置则保持默认，由会话 mode
+ * 与权限规则决定。`agy` 本身不读取该环境变量，由后端启动路径转换为 CLI 参数。 */
+const AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV = "AGY_DANGEROUSLY_SKIP_PERMISSIONS"
+/** codeg-side knob: "1" launches `agy acp --sandbox` (terminal commands run
+ * under the CLI's sandbox restrictions). Read by `antigravity_knob_args`. */
+const AGY_SANDBOX_ENV = "AGY_SANDBOX"
+/** codeg-side knob: "1" launches `agy acp --disable-telemetry`. */
+const AGY_DISABLE_TELEMETRY_ENV = "AGY_DISABLE_TELEMETRY"
+/** The model gateway `agy acp` sends every model call to once it is set —
+ * the model list and each turn, with `AGY_LLM_GATEWAY_API_KEY` as a Bearer
+ * token, in the format the launch names from the binding
+ * (`AGY_LLM_GATEWAY_WIRE_PROTOCOL`). Written for a bound model provider; the
+ * launch then keeps every Google credential away from the CLI
+ * (`antigravity_gateway_bound`). */
+const AGY_LLM_GATEWAY_URL_ENV = "AGY_LLM_GATEWAY_URL"
+const AGY_LLM_GATEWAY_API_KEY_ENV = "AGY_LLM_GATEWAY_API_KEY"
+/** The CLI's default model. The raw editor's, carried on a binding as its
+ * model so a bind does not clear it. */
+const AGY_ACP_DEFAULT_MODEL_ENV = "AGY_ACP_DEFAULT_MODEL"
+
+/** The level rows a panel opens with: the binding's, else the provider's
+ *  stored models with the levels Antigravity's catalog knows for them. */
+interface LevelRows {
+  /** The provider the rows are for; `undefined` asks for them afresh. */
+  providerId: number | null | undefined
+  rows: AntigravityModelLevels[]
+  /** A list the user has (or once had) — stored, then even emptied — rather
+   *  than the provider's models filled in for them. */
+  owned: boolean
+}
+
+/** The rows for `provider`: the stored ones when it is the bound provider,
+ *  else its models with the levels Antigravity's catalog knows. Another
+ *  provider's rows would replace this one's model list with models it may
+ *  not serve. */
+function levelRowsFor(
+  agent: Pick<AcpAgentInfo, "model_provider_id" | "model_provider_model">,
+  provider: ModelProviderInfo | null
+): LevelRows {
+  const stored =
+    provider && provider.id === agent.model_provider_id
+      ? parseAntigravityBindingModel(agent.model_provider_model).models
+      : undefined
+  return {
+    providerId: provider?.id ?? null,
+    rows:
+      stored ??
+      (provider?.models ?? []).map((model) => antigravityRowFor(model.id)),
+    owned: stored !== undefined,
+  }
+}
 
 /** Every key this panel owns, so the settings page can fold the whole set into
  * the raw env draft (see `persistEnv`'s `draftEnvPatch`). */
@@ -82,13 +145,23 @@ export const ANTIGRAVITY_ENV_KEYS = [
   GOOGLE_API_KEY_ENV,
   GOOGLE_CLOUD_PROJECT_ENV,
   GOOGLE_CLOUD_LOCATION_ENV,
+  AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV,
+  AGY_SANDBOX_ENV,
+  AGY_DISABLE_TELEMETRY_ENV,
+] as const
+
+/** The gateway keys, which this panel owns only on a save that binds or
+ * unbinds a provider: with nothing bound they are the raw editor's, so the
+ * settings page folds them into its draft only then. */
+export const ANTIGRAVITY_GATEWAY_ENV_KEYS = [
+  AGY_LLM_GATEWAY_URL_ENV,
+  AGY_LLM_GATEWAY_API_KEY_ENV,
 ] as const
 
 /**
- * The four `auth.type` values Antigravity's ACP server accepts, in the order it
- * advertises them at `initialize`. The pre-rebrand `vertex-ai` spelling is
- * still accepted by the server but never written by codeg — a second name for
- * one method would render as two buttons.
+ * The four auth method ids `agy acp` advertises at `initialize`, in its order.
+ * The pre-rebrand `vertex-ai` spelling is still accepted by the CLI but never
+ * written by codeg — a second name for one method would render as two buttons.
  */
 export type AntigravityAuthMethod =
   | "oauth-personal"
@@ -116,8 +189,37 @@ export function inferAntigravityMethod(
   return isAuthMethod(explicit) ? explicit : "oauth-personal"
 }
 
+export type AntigravityPermissionMode = "default" | "turbo"
+
+/** 读取下次启动将使用的权限模式（与后端 `antigravity_skip_permissions_enabled` 对齐）：
+ * 仅显式 `"1"` / `"true"` 启用 Turbo 模式，其余回退为默认询问模式。 */
+export function antigravityPermissionModeFromEnv(
+  env: Record<string, string>
+): AntigravityPermissionMode {
+  const value = (env[AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV] ?? "")
+    .trim()
+    .toLowerCase()
+  return value === "1" || value === "true" ? "turbo" : "default"
+}
+
+/** Same reading as the backend's `antigravity_knob_args`: only an explicit
+ * `"1"` / `"true"` turns a launch switch on. */
+function knobOn(env: Record<string, string>, key: string): boolean {
+  const value = (env[key] ?? "").trim().toLowerCase()
+  return value === "1" || value === "true"
+}
+
+/** A bound model provider's endpoint and key. */
+export interface AntigravityGateway {
+  url: string
+  apiKey: string
+}
+
 export interface AntigravityFormValues {
   method: AntigravityAuthMethod
+  permissionMode: AntigravityPermissionMode
+  sandbox: boolean
+  disableTelemetry: boolean
   geminiApiKey: string
   googleApiKey: string
   gcpProject: string
@@ -131,20 +233,29 @@ export interface AntigravityFormValues {
  * other one is DELETED rather than left behind. That matters because the
  * method and the credential are not independent here — a `GEMINI_API_KEY` left
  * over from a previous choice would authenticate the user as something they
- * did not pick, and would contradict the `auth.type` the same launch writes to
- * `settings.json`. (The launch path scrubs them again for the same reason; this
- * is the half that keeps the stored row honest.)
+ * did not pick, and would contradict the method the panel shows. (The launch
+ * path scrubs them again for the same reason; this is the half that keeps the
+ * stored row honest.)
  *
  * `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` are kept for BOTH
- * `agent-platform` (which reads them from the environment) and `oauth-business`
- * (which reads project/location from `settings.json` only — the launch path
- * copies them into the `gcp` block from these same values).
+ * `agent-platform` and `oauth-business`, which both read them from the
+ * environment.
+ *
+ * `gateway` is what happens to the two `AGY_LLM_GATEWAY_*` keys: a bound model
+ * provider's endpoint and key are written to them; `"clear"` deletes both —
+ * unbinding, since the URL alone is what puts a launch on the gateway; and
+ * `"keep"` leaves them as the raw editor has them (a gateway set there by
+ * hand, with no provider bound). A bound save leaves the Google method and
+ * its credentials exactly as stored — not even the method a legacy row only
+ * infers is written — so switching back finds them as they were; a gateway
+ * launch keeps them away from the CLI meanwhile.
  *
  * Unrelated keys are preserved untouched.
  */
 export function buildAntigravityEnv(
   prevEnv: Record<string, string>,
-  values: AntigravityFormValues
+  values: AntigravityFormValues,
+  gateway: AntigravityGateway | "clear" | "keep" = "keep"
 ): Record<string, string> {
   const env: Record<string, string> = { ...prevEnv }
   const set = (key: string, value: string) => {
@@ -156,32 +267,49 @@ export function buildAntigravityEnv(
     }
   }
 
-  env[AGY_AUTH_METHOD_ENV] = values.method
-  for (const key of [
-    GEMINI_API_KEY_ENV,
-    GOOGLE_API_KEY_ENV,
-    GOOGLE_CLOUD_PROJECT_ENV,
-    GOOGLE_CLOUD_LOCATION_ENV,
-  ]) {
-    delete env[key]
-  }
+  // 与 Kiro 的 `KIRO_TRUST_ALL_TOOLS` / Cursor 的 `CURSOR_FORCE` 保持一致：
+  // 两种状态都显式写入（"1" / "0"），确保原始 env 草稿同步准确。
+  env[AGY_DANGEROUSLY_SKIP_PERMISSIONS_ENV] =
+    values.permissionMode === "turbo" ? "1" : "0"
+  env[AGY_SANDBOX_ENV] = values.sandbox ? "1" : "0"
+  env[AGY_DISABLE_TELEMETRY_ENV] = values.disableTelemetry ? "1" : "0"
+  if (typeof gateway !== "object") {
+    env[AGY_AUTH_METHOD_ENV] = values.method
+    for (const key of [
+      GEMINI_API_KEY_ENV,
+      GOOGLE_API_KEY_ENV,
+      GOOGLE_CLOUD_PROJECT_ENV,
+      GOOGLE_CLOUD_LOCATION_ENV,
+    ]) {
+      delete env[key]
+    }
 
-  if (values.method === "gemini-api-key") {
-    set(GEMINI_API_KEY_ENV, values.geminiApiKey)
-  }
-  if (values.method === "agent-platform") {
-    set(GOOGLE_API_KEY_ENV, values.googleApiKey)
-    // The API key suppresses project/location server-side, so writing all
-    // three would silently ignore two of them. Keep the row matching what the
-    // server will actually use.
-    if (!values.googleApiKey.trim()) {
+    if (values.method === "gemini-api-key") {
+      set(GEMINI_API_KEY_ENV, values.geminiApiKey)
+    }
+    if (values.method === "agent-platform") {
+      set(GOOGLE_API_KEY_ENV, values.googleApiKey)
+      // The API key suppresses project/location server-side, so writing all
+      // three would silently ignore two of them. Keep the row matching what the
+      // server will actually use.
+      if (!values.googleApiKey.trim()) {
+        set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
+        set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
+      }
+    }
+    if (values.method === "oauth-business") {
       set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
       set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
     }
   }
-  if (values.method === "oauth-business") {
-    set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
-    set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
+
+  if (gateway !== "keep") {
+    delete env[AGY_LLM_GATEWAY_URL_ENV]
+    delete env[AGY_LLM_GATEWAY_API_KEY_ENV]
+  }
+  if (typeof gateway === "object") {
+    set(AGY_LLM_GATEWAY_URL_ENV, gateway.url)
+    set(AGY_LLM_GATEWAY_API_KEY_ENV, gateway.apiKey)
   }
 
   return env
@@ -229,22 +357,18 @@ function usesBrowserSignIn(method: AntigravityAuthMethod): boolean {
   return method === "oauth-personal" || method === "oauth-business"
 }
 
-/** A sign-in that actually produced a link and is waiting to be completed. */
-type PendingLogin = Extract<AntigravityLoginStart, { alreadySignedIn: false }>
+/** A sign-in that produced a link and is waiting to be completed. */
+type PendingLogin = AntigravityLoginStart
 
 /**
  * Sign in to Antigravity from a machine that has no browser.
  *
- * Antigravity's OAuth flow is run by the AGENT: it binds a one-shot listener on
- * `127.0.0.1:<random port>`, opens a browser, and blocks for five minutes. On a
- * headless server that browser does not exist, and `webbrowser.open` returns
- * false without raising — so the first session simply hangs and then fails,
- * with no link anywhere the user could open themselves.
- *
- * This runs that same flow out of band and splits it in two: codeg shows the
- * link, the user consents in whatever browser they do have, and codeg — which
- * IS on the machine where that port is listening — performs the redirect their
- * browser could not. See `src-tauri/src/acp/antigravity_login.rs`.
+ * The Antigravity CLI's own `agy acp --login` is already the browser-free
+ * flow: it prints a Google consent link and waits on stdin for the
+ * authorization code (or the full address the browser lands on). This drives
+ * that child from the panel — show the link, let the user consent in whatever
+ * browser they do have, then write the pasted code back to the process. See
+ * `src-tauri/src/acp/antigravity_login.rs`.
  */
 function HeadlessSignIn({
   method,
@@ -278,11 +402,8 @@ function HeadlessSignIn({
   // Synced from `pending` by the layout effect below `currentMethod`.
   const pendingRef = useRef<PendingLogin | null>(null)
 
-  // The single owner of "this attempt is over". A pending sign-in belongs to
-  // the method it was started for, and behind the handle is an agent process
-  // holding a one-shot listener open. Switching methods — or closing the
-  // settings page — has to reach the backend, because just forgetting the
-  // handle leaves that child blocked for Antigravity's full five minutes.
+  // 唯一负责放弃未完成登录的 cleanup。每个待完成登录背后都有一个等待 stdin 输入的
+  // `agy acp --login` 子进程，切换认证方式或关闭设置页时必须通知后端终止该子进程。
   useEffect(() => {
     return () => {
       const abandoned = pendingRef.current
@@ -335,30 +456,12 @@ function HeadlessSignIn({
     try {
       const started = await acpAntigravityLoginStart(startedFor)
       if (!stillOurs(startedFor)) {
-        // The panel closed, or the user picked a different method, while the
-        // agent was starting up. The handle never reached state, so neither
-        // cleanup effect knows about it — cancel it here or its child sits on
-        // a loopback listener for the full five minutes. Showing it would be
-        // worse still: the link authenticates the OLD method while the form
-        // says the new one.
-        if (!started.alreadySignedIn) {
-          void acpAntigravityLoginCancel(started.handle).catch(() => {})
-        }
+        // 面板已关闭或用户切换到其他认证方式时，立即通知后端终止刚启动的
+        // `agy acp --login` 子进程，避免遗留后台进程或展示旧认证方式的链接。
+        void acpAntigravityLoginCancel(started.handle).catch(() => {})
         return
       }
-      if (started.alreadySignedIn) {
-        // The agent still had a usable token and authenticated on the spot, so
-        // this doubles as a "am I signed in?" check. Reporting it beats letting
-        // the user wait out a link that is never coming.
-        setOutcome({
-          signedIn: true,
-          message: t("antigravity.headless.alreadySignedIn"),
-          retryable: false,
-          credentialPath: null,
-        })
-      } else {
-        setPending(started)
-      }
+      setPending(started)
     } catch (e) {
       if (!stillOurs(startedFor)) return
       // NOT `e instanceof Error`: the web transport throws the backend's
@@ -390,11 +493,11 @@ function HeadlessSignIn({
         toast.success(t("antigravity.headless.signedIn"))
       }
       if (!result.retryable) {
-        // The redirect went out, and the agent's listener answers exactly one
-        // request — so the link on screen is spent whether or not the sign-in
-        // worked. Leaving the paste box would invite a second attempt that
-        // could only fail. `retryable` marks the one case where it is still
-        // live: codeg rejected the paste before sending anything.
+        // The code went out, and `agy acp --login` consumes it and exits — so
+        // the link on screen is spent whether or not the sign-in worked.
+        // Leaving the paste box would invite a second attempt that could only
+        // fail. `retryable` marks the one case where it is still live: codeg
+        // rejected the paste before sending anything.
         pendingRef.current = null
         setPending(null)
         setRedirect("")
@@ -409,7 +512,6 @@ function HeadlessSignIn({
         // works, or the backend answers "no sign-in is waiting" in plain
         // words. Clearing it would strand a still-live attempt.
         retryable: true,
-        credentialPath: null,
       })
     } finally {
       if (mountedRef.current) setBusy(false)
@@ -439,12 +541,10 @@ function HeadlessSignIn({
   }, [pending])
 
   return (
-    <div className="space-y-2 rounded-md border border-dashed p-2.5">
+    <div className="space-y-2 border-t pt-3">
       <div>
-        <p className="text-2xs font-medium">
-          {t("antigravity.headless.title")}
-        </p>
-        <p className="mt-0.5 text-3xs text-muted-foreground">
+        <p className="text-xs font-medium">{t("antigravity.headless.title")}</p>
+        <p className="mt-0.5 text-2xs text-muted-foreground">
           {t("antigravity.headless.description")}
         </p>
       </div>
@@ -452,7 +552,7 @@ function HeadlessSignIn({
       {pending ? (
         <div className="space-y-2">
           <div className="space-y-1">
-            <p className="text-3xs text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {t("antigravity.headless.step1")}
             </p>
             <div className="flex items-start gap-1.5">
@@ -494,7 +594,7 @@ function HeadlessSignIn({
           </div>
 
           <div className="space-y-1">
-            <p className="text-3xs text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {t("antigravity.headless.step2", {
                 redirectUri: pending.redirectUri,
               })}
@@ -540,7 +640,7 @@ function HeadlessSignIn({
       ) : (
         <div className="space-y-1.5">
           {needsSave ? (
-            <p className="text-3xs text-amber-600 dark:text-amber-400">
+            <p className="text-2xs text-amber-600 dark:text-amber-400">
               {t("antigravity.headless.saveFirst")}
             </p>
           ) : null}
@@ -580,18 +680,6 @@ function HeadlessSignIn({
           {outcome.message ? (
             <p className="text-3xs text-muted-foreground">{outcome.message}</p>
           ) : null}
-          {/* The credential is a portable file, so a user with several headless
-              machines can sign in once here and copy it to the rest. */}
-          {outcome.signedIn && outcome.credentialPath ? (
-            <>
-              <p className="text-3xs text-muted-foreground">
-                {t("antigravity.headless.credentialHint")}
-              </p>
-              <code className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-3xs whitespace-nowrap text-muted-foreground">
-                {outcome.credentialPath}
-              </code>
-            </>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -601,27 +689,16 @@ function HeadlessSignIn({
 /**
  * Discard the account Antigravity is signed in as.
  *
- * The other half of signing in, and not an optional one. Antigravity refreshes
- * its cached token by itself, so once a credential exists `authenticate` returns
- * without opening anything and the sign-in above can only report "already signed
- * in" — the first Google account a user picks is the last one they get. Nothing
- * they can reach from outside fixes it either: the credential is a login-keychain
- * item on macOS and a file under `GEMINI_HOME` elsewhere, so it survives
- * uninstalling the Antigravity CLI and reinstalling codeg.
+ * The other half of signing in. Antigravity refreshes its cached credential by
+ * itself, so once one exists every session silently reuses that account.
+ * Nothing the user can reach from outside codeg fixes it either: the CLI keeps
+ * it in the system keyring (or its file fallback), which survives
+ * reinstalling codeg. The backend drives the CLI's own ACP `logout`.
  *
  * Only for the two OAuth methods. The API-key methods read their credential from
- * the environment on every request, so there is nothing stored to discard — and
- * the agent's `logout` would clear the saved `auth.type` for no gain.
+ * the environment on every request, so there is nothing stored to discard.
  */
-function SignOut({
-  disabled,
-  onSignedOut,
-}: {
-  disabled: boolean
-  /** Hands back the settings.json report the sign-out produced, so the panel
-   *  can raise its standing notice when that file could not be rewritten. */
-  onSignedOut: (report: AntigravitySyncReport) => void
-}) {
+function SignOut({ disabled }: { disabled: boolean }) {
   const t = useTranslations("AcpAgentSettings")
   const [busy, setBusy] = useState(false)
   const mountedRef = useRef(true)
@@ -635,14 +712,9 @@ function SignOut({
   const signOut = useCallback(async () => {
     setBusy(true)
     try {
-      const report = await acpAntigravitySignOut()
+      await acpAntigravitySignOut()
       if (!mountedRef.current) return
-      onSignedOut(report)
-      if (report.status === "skipped") {
-        toast.warning(t("toasts.antigravitySyncSkipped"))
-      } else {
-        toast.success(t("antigravity.signOut.done"))
-      }
+      toast.success(t("antigravity.signOut.done"))
     } catch (e) {
       // NOT `String(e)`: the web transport throws the backend's `{code,
       // message}` JSON verbatim, and this is the deployment where the
@@ -651,13 +723,13 @@ function SignOut({
     } finally {
       if (mountedRef.current) setBusy(false)
     }
-  }, [onSignedOut, t])
+  }, [t])
 
   return (
-    <div className="flex items-start justify-between gap-2 rounded-md border border-dashed p-2.5">
+    <div className="flex items-start justify-between gap-2 border-t pt-3">
       <div className="min-w-0">
-        <p className="text-2xs font-medium">{t("antigravity.signOut.title")}</p>
-        <p className="mt-0.5 text-3xs text-muted-foreground">
+        <p className="text-xs font-medium">{t("antigravity.signOut.title")}</p>
+        <p className="mt-0.5 text-2xs text-muted-foreground">
           {t("antigravity.signOut.description")}
         </p>
       </div>
@@ -677,281 +749,102 @@ function SignOut({
 }
 
 /**
- * Dedicated settings panel for Google Antigravity (`agy_acp_server`).
+ * Google Antigravity (`agy acp`) 的专用配置面板。
  *
- * This panel is load-bearing, not cosmetic. Antigravity's `session/new` fails
- * outright with `Authentication required` unless
- * `<GEMINI_HOME>/antigravity-acp/settings.json` declares an `auth.type`
- * (upstream removed environment-based auth selection), and codeg does not
- * implement the ACP `authenticate` request that would otherwise set it. The
- * choice made here is what the launch path writes to that file — so without it
- * the agent cannot start a single session.
+ * 登录凭据由 Antigravity CLI 自身管理（系统钥匙串或文件回退）；此面板负责选择
+ * 认证方式、过滤/透传对应的环境变量（`GEMINI_API_KEY` / `GOOGLE_*`），并驱动
+ * `agy acp --login` 与 ACP `logout`。
  *
- * Model and session mode are deliberately absent: the server reports both as
- * standard ACP config options, so the composer's own selectors own them per
- * session. A second copy here would only create two places to disagree about
- * what a session runs on.
+ * 模型来源也可以改成一个模型供应商的 OpenAI Chat 或 Gemini 接口：`agy acp` 会把模型列表与每个
+ * 回合都发到 `AGY_LLM_GATEWAY_URL`，此时 Google 认证设置原样保留、但不生效。
+ *
+ * 模型与会话模式不放在此处：`agy acp` 通过标准 ACP `configOptions` 上报，
+ * 由输入框选择器按会话独立管理。
  */
-/** Human-readable byte count. Binary units — these are disk sizes. */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  const units = ["KB", "MB", "GB", "TB"]
-  let value = bytes / 1024
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
-  }
-  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`
-}
-
-/**
- * One-time reclamation of temp directories leaked by launches from BEFORE
- * per-launch isolation shipped.
- *
- * Scan-then-confirm rather than a silent sweep, and the copy says why: the
- * directories live in the system temp dir, which every PyInstaller application
- * shares. codeg cannot tell its own leftovers from another app's, so deleting
- * them is the user's call, not codeg's.
- */
-function LeakedTempSection() {
-  const t = useTranslations("AcpAgentSettings")
-  const [scan, setScan] = useState<LeakedTempScan | null>(null)
-  /** Paths the user has explicitly opted in. Starts empty — see the render. */
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [failed, setFailed] = useState<string[]>([])
-  const [busy, setBusy] = useState(false)
-  const [confirming, setConfirming] = useState(false)
-
-  const runScan = useCallback(async () => {
-    setBusy(true)
-    try {
-      setScan(await acpScanLeakedTemp())
-      // A new scan is a new set of paths; carrying ticks across would let a
-      // path the user never looked at arrive pre-approved.
-      setSelected(new Set())
-      setFailed([])
-    } catch (err) {
-      toast.error(toErrorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }, [])
-
-  const chosen = useMemo(
-    () => scan?.entries.filter((entry) => selected.has(entry.path)) ?? [],
-    [scan, selected]
-  )
-  const chosenBytes = chosen.reduce((total, entry) => total + entry.bytes, 0)
-
-  const runReclaim = useCallback(async () => {
-    setConfirming(false)
-    if (chosen.length === 0) return
-    setBusy(true)
-    try {
-      const result = await acpReclaimLeakedTemp(chosen.map((e) => e.path))
-      toast.success(
-        t("antigravity.tempReclaimed", {
-          count: result.removed,
-          size: formatBytes(result.freed_bytes),
-        })
-      )
-      // Every failure, not just the first: "removed 3 of 5" with three
-      // unexplained survivors is the report that wastes the next hour.
-      setFailed(result.failed)
-      setScan(await acpScanLeakedTemp())
-      setSelected(new Set())
-    } catch (err) {
-      toast.error(toErrorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }, [chosen, t])
-
-  const toggle = useCallback((path: string, on: boolean) => {
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (on) next.add(path)
-      else next.delete(path)
-      return next
-    })
-  }, [])
-
-  const allChecked: boolean | "indeterminate" =
-    scan && scan.entries.length > 0 && selected.size === scan.entries.length
-      ? true
-      : selected.size > 0
-        ? "indeterminate"
-        : false
-
-  return (
-    <div className="space-y-1.5 rounded-md border bg-background/60 p-2.5">
-      <div className="flex items-center gap-1.5">
-        <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
-        <span className="text-xs font-medium">
-          {t("antigravity.tempReclaimTitle")}
-        </span>
-      </div>
-      <p className="text-3xs text-muted-foreground">
-        {t("antigravity.tempReclaimHint")}
-      </p>
-
-      {scan ? (
-        <div className="space-y-1">
-          <p className="text-2xs">
-            {scan.entries.length === 0
-              ? t("antigravity.tempReclaimNone")
-              : t("antigravity.tempReclaimFound", {
-                  count: scan.entries.length,
-                  size: formatBytes(scan.total_bytes),
-                })}
-          </p>
-          {scan.skipped > 0 ? (
-            <p className="text-3xs text-muted-foreground">
-              {t("antigravity.tempReclaimSkipped", { count: scan.skipped })}
-            </p>
-          ) : null}
-          <code className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-3xs whitespace-nowrap text-muted-foreground">
-            {scan.root}
-          </code>
-
-          {/* Nothing is pre-ticked, and every path is shown. The hint above
-              says codeg cannot tell its own leftovers from another
-              application's; a single button that deleted all of them would be
-              asking the user to take responsibility for a list they were never
-              shown. */}
-          {scan.entries.length > 0 ? (
-            <div className="rounded border">
-              <label className="flex items-center gap-2 border-b px-2 py-1">
-                <Checkbox
-                  checked={allChecked}
-                  disabled={busy}
-                  onCheckedChange={(value) =>
-                    setSelected(
-                      value === true
-                        ? new Set(scan.entries.map((e) => e.path))
-                        : new Set()
-                    )
-                  }
-                />
-                <span className="text-3xs text-muted-foreground">
-                  {t("antigravity.tempReclaimSelectAll")}
-                </span>
-              </label>
-              <div className="max-h-40 overflow-y-auto">
-                {scan.entries.map((entry) => (
-                  <label
-                    className="flex items-center gap-2 px-2 py-1 hover:bg-muted/50"
-                    key={entry.path}
-                  >
-                    <Checkbox
-                      checked={selected.has(entry.path)}
-                      disabled={busy}
-                      onCheckedChange={(value) =>
-                        toggle(entry.path, value === true)
-                      }
-                    />
-                    <span className="min-w-0 flex-1 truncate font-mono text-3xs">
-                      {entry.path}
-                    </span>
-                    <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
-                      {formatBytes(entry.bytes)}
-                    </span>
-                    <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
-                      {t("antigravity.tempReclaimAgeHours", {
-                        hours: entry.age_hours,
-                      })}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {failed.length > 0 ? (
-            <ul className="space-y-0.5">
-              {failed.map((message) => (
-                <li className="text-3xs text-destructive" key={message}>
-                  {message}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="flex justify-end gap-1.5">
-        <Button
-          className="h-7 gap-1.5 px-2.5 text-xs"
-          disabled={busy}
-          onClick={() => void runScan()}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          {busy && !scan ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : null}
-          {t("antigravity.tempReclaimScan")}
-        </Button>
-        {scan && scan.entries.length > 0 ? (
-          <AlertDialog onOpenChange={setConfirming} open={confirming}>
-            <AlertDialogTrigger asChild>
-              <Button
-                className="h-7 gap-1.5 px-2.5 text-xs"
-                disabled={busy || chosen.length === 0}
-                size="sm"
-                type="button"
-                variant="destructive"
-              >
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                {t("antigravity.tempReclaimDelete")}
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  {t("antigravity.tempReclaimConfirmTitle", {
-                    count: chosen.length,
-                  })}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("antigravity.tempReclaimConfirmBody", {
-                    size: formatBytes(chosenBytes),
-                  })}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>
-                  {t("antigravity.tempReclaimCancel")}
-                </AlertDialogCancel>
-                <AlertDialogAction onClick={() => void runReclaim()}>
-                  {t("antigravity.tempReclaimConfirmAction")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
 export function AntigravityConfigPanel({
   agent,
   saving,
+  providers,
   onSaveEnv,
   onSaved,
 }: {
   agent: AcpAgentInfo
   saving: boolean
-  onSaveEnv: (env: Record<string, string>, enabled: boolean) => Promise<unknown>
+  /** The model providers serving an OpenAI Chat or Gemini endpoint. */
+  providers: readonly ModelProviderInfo[]
+  onSaveEnv: (
+    env: Record<string, string>,
+    enabled: boolean,
+    binding: ProviderBindingArgs | null
+  ) => Promise<unknown>
   onSaved: () => void
 }) {
   const t = useTranslations("AcpAgentSettings")
+  const tProviders = useTranslations("ModelProviderSettings")
+
+  // Where the models come from: Google (sign-in or a Google key), or a model
+  // provider's endpoint.
+  const [source, setSource] = useState<"google" | "model_provider">(() =>
+    agent.model_provider_id != null ? "model_provider" : "google"
+  )
+  const [providerId, setProviderId] = useState<number | null>(
+    () => agent.model_provider_id ?? null
+  )
+  const provider =
+    providers.find((p) => p.id === providerId) ??
+    (source === "model_provider" ? (providers[0] ?? null) : null)
+  // The format: the stored one while the provider serves it, else OpenAI
+  // Chat Completions before Gemini (`provider-binding.ts`).
+  const [protocolChoice, setProtocolChoice] = useState<ProviderProtocol | null>(
+    () => agent.model_provider_protocol ?? null
+  )
+  const { protocol, protocols, providerUrl } = useMemo(() => {
+    const protocol = effectiveProtocol("antigravity", provider, protocolChoice)
+    return {
+      protocol,
+      protocols: provider ? sharedProtocols("antigravity", provider) : [],
+      providerUrl:
+        provider && protocol ? (endpointUrl(provider, protocol) ?? "") : "",
+    }
+  }, [provider, protocolChoice])
+  const bound = source === "model_provider"
+  const providerModelsInput = useMemo(
+    () =>
+      bound && provider && protocol && providerUrl
+        ? {
+            protocol: modelsProtocolOf(protocol),
+            baseUrl: providerUrl,
+            providerId: provider.id,
+            keyHeader: "bearer" as const,
+          }
+        : null,
+    [bound, protocol, provider, providerUrl]
+  )
+  // Edits are kept per provider: the rows follow the provider shown, and
+  // are worked out afresh whenever that changes (a pick, an import that made
+  // the bound one unusable, a list that arrived late).
+  const [levelEdits, setLevelEdits] = useState<LevelRows>(() =>
+    levelRowsFor(agent, provider)
+  )
+  const shownLevels =
+    levelEdits.providerId === (provider?.id ?? null)
+      ? levelEdits
+      : levelRowsFor(agent, provider)
+  const levelRows = shownLevels.rows
+  const levelsOwned = shownLevels.owned
 
   const [method, setMethod] = useState<AntigravityAuthMethod>(() =>
     inferAntigravityMethod(agent.env)
+  )
+  const [permissionMode, setPermissionMode] =
+    useState<AntigravityPermissionMode>(() =>
+      antigravityPermissionModeFromEnv(agent.env)
+    )
+  const [sandbox, setSandbox] = useState(() =>
+    knobOn(agent.env, AGY_SANDBOX_ENV)
+  )
+  const [disableTelemetry, setDisableTelemetry] = useState(() =>
+    knobOn(agent.env, AGY_DISABLE_TELEMETRY_ENV)
   )
   const [geminiApiKey, setGeminiApiKey] = useState(
     () => agent.env[GEMINI_API_KEY_ENV] ?? ""
@@ -967,11 +860,6 @@ export function AntigravityConfigPanel({
   )
   const [showKey, setShowKey] = useState(false)
   const [savingForm, setSavingForm] = useState(false)
-  /** The last save whose settings.json write was REFUSED, or null. Held rather
-   *  than left to the toast: this is a standing disagreement between the form
-   *  and the file the agent reads, and it stays true until someone edits that
-   *  file — a notice that scrolls away after four seconds would not say so. */
-  const [syncSkip, setSyncSkip] = useState<AntigravitySyncReport | null>(null)
 
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -991,12 +879,23 @@ export function AntigravityConfigPanel({
   const persisted = useMemo(
     () => ({
       method: inferAntigravityMethod(agent.env),
+      permissionMode: antigravityPermissionModeFromEnv(agent.env),
+      sandbox: knobOn(agent.env, AGY_SANDBOX_ENV),
+      disableTelemetry: knobOn(agent.env, AGY_DISABLE_TELEMETRY_ENV),
       geminiApiKey: agent.env[GEMINI_API_KEY_ENV] ?? "",
       googleApiKey: agent.env[GOOGLE_API_KEY_ENV] ?? "",
       gcpProject: agent.env[GOOGLE_CLOUD_PROJECT_ENV] ?? "",
       gcpLocation: agent.env[GOOGLE_CLOUD_LOCATION_ENV] ?? "",
+      providerId: agent.model_provider_id ?? null,
+      protocol: agent.model_provider_protocol ?? null,
+      bindingModel: agent.model_provider_model ?? null,
     }),
-    [agent.env]
+    [
+      agent.env,
+      agent.model_provider_id,
+      agent.model_provider_protocol,
+      agent.model_provider_model,
+    ]
   )
   const seeded = useRef(persisted)
   const dirty = useRef(false)
@@ -1004,22 +903,38 @@ export function AntigravityConfigPanel({
     const previous = seeded.current
     const changed =
       previous.method !== persisted.method ||
+      previous.permissionMode !== persisted.permissionMode ||
+      previous.sandbox !== persisted.sandbox ||
+      previous.disableTelemetry !== persisted.disableTelemetry ||
       previous.geminiApiKey !== persisted.geminiApiKey ||
       previous.googleApiKey !== persisted.googleApiKey ||
       previous.gcpProject !== persisted.gcpProject ||
-      previous.gcpLocation !== persisted.gcpLocation
+      previous.gcpLocation !== persisted.gcpLocation ||
+      previous.providerId !== persisted.providerId ||
+      previous.protocol !== persisted.protocol ||
+      previous.bindingModel !== persisted.bindingModel
     if (!changed) return
     seeded.current = persisted
     if (dirty.current) return
     setMethod(persisted.method)
+    setPermissionMode(persisted.permissionMode)
+    setSandbox(persisted.sandbox)
+    setDisableTelemetry(persisted.disableTelemetry)
     setGeminiApiKey(persisted.geminiApiKey)
     setGoogleApiKey(persisted.googleApiKey)
     setGcpProject(persisted.gcpProject)
     setGcpLocation(persisted.gcpLocation)
+    setSource(persisted.providerId != null ? "model_provider" : "google")
+    setProviderId(persisted.providerId)
+    setProtocolChoice(persisted.protocol)
+    setLevelEdits({ providerId: undefined, rows: [], owned: false })
   }, [persisted])
 
   const values: AntigravityFormValues = {
     method,
+    permissionMode,
+    sandbox,
+    disableTelemetry,
     geminiApiKey,
     googleApiKey,
     gcpProject,
@@ -1031,60 +946,66 @@ export function AntigravityConfigPanel({
   })
 
   const incomplete = antigravityIncompleteReason(values)
-  // The sign-in runs against the STORED row, not this form: the backend builds
-  // the agent's environment from the database, so a project typed but not saved
-  // is a project the sign-in will not see. Gating on the draft would let a user
-  // spend a whole Google consent round trip and only then fail license
-  // resolution — the exact friction this section exists to remove.
-  //
-  // The METHOD counts as one of those values, and it is the sharper half. An
-  // unsaved switch to `oauth-personal` needs no credential, so the field check
-  // alone passes it: the sign-in then genuinely succeeds and the panel says
-  // "new sessions will use this account" — while the next launch reads the OLD
-  // method from the database and rewrites `auth.type` back to it
-  // (`sync_antigravity_settings_file`), scrubbing this method's credentials on
-  // the way. The user is returned to the five-minute failure they came here to
-  // escape, having been told they were signed in.
+  // 登录启动时后端使用的是已持久化的数据库配置，而非当前表单草稿；
+  // 如果认证方式或必填项尚未保存，先提示用户保存再开始登录。
   const persistedIncomplete =
     method !== persisted.method
       ? "unsavedMethod"
       : antigravityIncompleteReason({ ...persisted, method })
 
   const save = useCallback(async () => {
+    if (bound && (!provider || !protocol)) return
     setSavingForm(true)
     const submitted = valuesRef.current
     try {
-      await onSaveEnv(buildAntigravityEnv(agent.env, submitted), agent.enabled)
+      if (bound && provider && protocol) {
+        const env = buildAntigravityEnv(agent.env, submitted, {
+          url: providerUrl,
+          apiKey: provider.api_key,
+        })
+        // The default model is the bound provider's. Moving to another one
+        // drops a default the list these rows make does not include: the
+        // launch would lead that list with it, opening sessions on a model
+        // the new provider may not serve. (With no level declared there is
+        // no such list; the gateway's own applies.)
+        const defaultModel = env[AGY_ACP_DEFAULT_MODEL_ENV]?.trim() || undefined
+        if (
+          defaultModel &&
+          provider.id !== agent.model_provider_id &&
+          antigravityRowsReplaceList(levelRows) &&
+          !antigravityRowsList(levelRows, defaultModel)
+        ) {
+          delete env[AGY_ACP_DEFAULT_MODEL_ENV]
+        }
+        await onSaveEnv(env, agent.enabled, {
+          modelProviderId: provider.id,
+          modelProviderProtocol: protocol,
+          modelProviderModel: serializeAntigravityBindingModel({
+            default: env[AGY_ACP_DEFAULT_MODEL_ENV]?.trim() || undefined,
+            models: levelsOwned || levelRows.length > 0 ? levelRows : undefined,
+          }),
+        })
+      } else {
+        // Unbinding drops the provider's gateway; with nothing bound, a
+        // gateway the raw editor holds is the user's and stays.
+        await onSaveEnv(
+          buildAntigravityEnv(
+            agent.env,
+            submitted,
+            agent.model_provider_id != null ? "clear" : "keep"
+          ),
+          agent.enabled,
+          null
+        )
+      }
       // Only the exact values that just landed stop counting as an unsaved
       // edit: the form stays editable while the request is in flight, so
       // anything changed since is NEWER than what was stored.
       if (valuesRef.current === submitted) dirty.current = false
 
-      // Storing the row is only half of a save. What actually authenticates
-      // Antigravity is `auth.type` in the server's settings.json, and that file
-      // is the user's — it can legitimately be Hjson with comments, or hold an
-      // `auth` key of a shape codeg refuses to overwrite — in which case the
-      // launch leaves it alone and only writes a log line. Saying "saved"
-      // regardless was claiming something that had not happened, and the
-      // consequence lands later and elsewhere: switching methods scrubs the
-      // credentials for the NEW method while the server still reads the OLD
-      // auth.type, so the next session fails with no credential for the method
-      // it believes it is using. Ask, and say so while the user is still here.
-      let report: AntigravitySyncReport | null = null
-      try {
-        report = await acpSyncAntigravitySettings()
-      } catch {
-        // The sync is a report, not the save. A transport failure leaves the
-        // row stored and the launch-time sync still to come, so it must not
-        // turn a successful save into a failed one.
-      }
-      if (mountedRef.current)
-        setSyncSkip(report?.status === "skipped" ? report : null)
-      if (report?.status === "skipped") {
-        toast.warning(t("toasts.antigravitySyncSkipped"))
-      } else {
-        toast.success(t("toasts.antigravitySaved"))
-      }
+      // Storing the row is the whole save: `agy acp` owns its credential and
+      // reads no codeg-managed settings file.
+      toast.success(t("toasts.antigravitySaved"))
       onSaved()
     } catch (e) {
       toast.error(
@@ -1093,15 +1014,23 @@ export function AntigravityConfigPanel({
     } finally {
       if (mountedRef.current) setSavingForm(false)
     }
-  }, [agent.enabled, agent.env, onSaveEnv, onSaved, t])
+  }, [
+    agent.enabled,
+    agent.env,
+    agent.model_provider_id,
+    bound,
+    levelRows,
+    levelsOwned,
+    onSaveEnv,
+    onSaved,
+    protocol,
+    provider,
+    providerUrl,
+    t,
+  ])
 
-  // A sign-out clears `auth.type` on its way out and the backend writes the
-  // saved method straight back, so its report lands in the same standing notice
-  // a save's does — and matters more here: if that write was refused the file
-  // now names no method at all, and every session fails until someone edits it.
-  const onSignedOut = useCallback((report: AntigravitySyncReport) => {
-    setSyncSkip(report.status === "skipped" ? report : null)
-  }, [])
+  // The bound provider's models, asked the way `agy acp` sends its key.
+  const providerModels = useProviderModels(providerModelsInput)
 
   const busy = saving || savingForm
   const markDirty = () => {
@@ -1109,222 +1038,327 @@ export function AntigravityConfigPanel({
   }
 
   return (
-    <div className="space-y-3 rounded-md border bg-muted/10 p-3">
-      <div>
-        <label className="text-xs font-medium">{t("configManagement")}</label>
-        <p className="mt-1 text-2xs text-muted-foreground">
-          {t("antigravity.configDescription")}
-        </p>
-      </div>
-
-      <div className="space-y-2 rounded-md border bg-background/60 p-2.5">
-        <div className="space-y-1">
-          <label
-            className="text-2xs text-muted-foreground"
-            htmlFor="antigravity-auth-method"
-          >
-            {t("antigravity.methodLabel")}
-          </label>
-          <Select
-            onValueChange={(value) => {
-              if (!isAuthMethod(value)) return
-              markDirty()
-              setMethod(value)
-            }}
-            value={method}
-          >
-            <SelectTrigger className="h-7 text-xs" id="antigravity-auth-method">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AUTH_METHODS.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {t(`antigravity.methods.${value}`)}
+    <AgentPanelGroup
+      title={t("configManagement")}
+      description={t("antigravity.configDescription")}
+    >
+      <AgentPanelCard>
+        {/* Offered once there is a provider to pick (or one is bound). */}
+        {providers.length > 0 || agent.model_provider_id != null ? (
+          <div className="space-y-1">
+            <label
+              className="text-2xs text-muted-foreground"
+              htmlFor="antigravity-model-source"
+            >
+              {t("antigravity.sourceLabel")}
+            </label>
+            <Select
+              disabled={busy}
+              onValueChange={(value) => {
+                if (value !== "google" && value !== "model_provider") return
+                markDirty()
+                setSource(value)
+              }}
+              value={source}
+            >
+              <SelectTrigger
+                className="h-7 text-xs"
+                id="antigravity-model-source"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="start">
+                <SelectItem value="google">
+                  {t("antigravity.sourceGoogle")}
                 </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p className="text-3xs text-muted-foreground">
-            {t(`antigravity.methodHints.${method}`)}
-          </p>
-        </div>
-
-        {method === "gemini-api-key" ? (
-          <div className="space-y-1">
-            <label
-              className="text-2xs text-muted-foreground"
-              htmlFor="antigravity-gemini-key"
-            >
-              {t("antigravity.geminiApiKeyLabel")}
-            </label>
-            <div className="flex items-center gap-1.5">
-              <Input
-                className="h-7 flex-1 text-xs"
-                id="antigravity-gemini-key"
-                onChange={(e) => {
-                  markDirty()
-                  setGeminiApiKey(e.target.value)
-                }}
-                placeholder="AIza..."
-                type={showKey ? "text" : "password"}
-                value={geminiApiKey}
-              />
-              <Button
-                className="h-7 w-7 shrink-0"
-                onClick={() => setShowKey((v) => !v)}
-                size="icon"
-                title={
-                  showKey ? t("actions.hideApiKey") : t("actions.showApiKey")
-                }
-                type="button"
-                variant="ghost"
-              >
-                {showKey ? (
-                  <EyeOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            </div>
+                <SelectItem value="model_provider">
+                  {t("authModeModelProvider")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         ) : null}
 
-        {method === "agent-platform" ? (
+        {bound ? (
           <div className="space-y-1">
             <label
               className="text-2xs text-muted-foreground"
-              htmlFor="antigravity-google-key"
+              htmlFor="antigravity-model-provider"
             >
-              {t("antigravity.googleApiKeyLabel")}
+              {t("selectModelProvider")}
             </label>
-            <div className="flex items-center gap-1.5">
-              <Input
-                className="h-7 flex-1 text-xs"
-                id="antigravity-google-key"
-                onChange={(e) => {
+            {providers.length > 0 ? (
+              <Select
+                disabled={busy}
+                onValueChange={(value) => {
                   markDirty()
-                  setGoogleApiKey(e.target.value)
+                  setProviderId(Number(value))
                 }}
-                placeholder="AIza..."
-                type={showKey ? "text" : "password"}
-                value={googleApiKey}
-              />
-              <Button
-                className="h-7 w-7 shrink-0"
-                onClick={() => setShowKey((v) => !v)}
-                size="icon"
-                title={
-                  showKey ? t("actions.hideApiKey") : t("actions.showApiKey")
-                }
-                type="button"
-                variant="ghost"
+                value={provider ? String(provider.id) : ""}
               >
-                {showKey ? (
-                  <EyeOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            </div>
-            <p className="text-3xs text-muted-foreground">
-              {t("antigravity.googleApiKeyHint")}
+                <SelectTrigger
+                  className="h-7 text-xs"
+                  id="antigravity-model-provider"
+                >
+                  <SelectValue placeholder={t("selectModelProvider")} />
+                </SelectTrigger>
+                <SelectContent align="start">
+                  {providers.map((p) => (
+                    <SelectItem key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <p className="text-2xs text-muted-foreground">
+                {t("noModelProviderAvailable")}
+              </p>
+            )}
+            {provider && protocols.length > 1 ? (
+              <div className="space-y-1 pt-1">
+                <label
+                  className="text-2xs text-muted-foreground"
+                  htmlFor="antigravity-provider-protocol"
+                >
+                  {tProviders("protocol")}
+                </label>
+                <Select
+                  disabled={busy}
+                  onValueChange={(value) => {
+                    markDirty()
+                    setProtocolChoice(value as ProviderProtocol)
+                  }}
+                  value={protocol ?? ""}
+                >
+                  <SelectTrigger
+                    className="h-7 text-xs"
+                    id="antigravity-provider-protocol"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="start">
+                    {protocols.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {tProviders(`protocols.${p}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+            {provider ? (
+              <p className="truncate font-mono text-2xs text-muted-foreground">
+                {providerUrl}
+              </p>
+            ) : null}
+            <p className="text-2xs text-muted-foreground">
+              {t("antigravity.providerHint")}
             </p>
+            {protocol === "gemini" ? (
+              <p className="text-2xs text-amber-600 dark:text-amber-400">
+                {t("antigravity.geminiFormatHint")}
+              </p>
+            ) : null}
           </div>
-        ) : null}
-
-        {method === "oauth-business" ||
-        (method === "agent-platform" && !googleApiKey.trim()) ? (
-          <div className="grid grid-cols-2 gap-2">
+        ) : (
+          <>
             <div className="space-y-1">
               <label
                 className="text-2xs text-muted-foreground"
-                htmlFor="antigravity-gcp-project"
+                htmlFor="antigravity-auth-method"
               >
-                {t("antigravity.gcpProjectLabel")}
+                {t("antigravity.methodLabel")}
               </label>
-              <Input
-                className="h-7 text-xs"
-                id="antigravity-gcp-project"
-                onChange={(e) => {
+              <Select
+                onValueChange={(value) => {
+                  if (!isAuthMethod(value)) return
                   markDirty()
-                  setGcpProject(e.target.value)
+                  setMethod(value)
                 }}
-                placeholder="my-project"
-                value={gcpProject}
-              />
-            </div>
-            <div className="space-y-1">
-              <label
-                className="text-2xs text-muted-foreground"
-                htmlFor="antigravity-gcp-location"
+                value={method}
               >
-                {t("antigravity.gcpLocationLabel")}
-              </label>
-              <Input
-                className="h-7 text-xs"
-                id="antigravity-gcp-location"
-                onChange={(e) => {
-                  markDirty()
-                  setGcpLocation(e.target.value)
-                }}
-                placeholder="global"
-                value={gcpLocation}
-              />
+                <SelectTrigger
+                  className="h-7 text-xs"
+                  id="antigravity-auth-method"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AUTH_METHODS.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {t(`antigravity.methods.${value}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-2xs text-muted-foreground">
+                {t(`antigravity.methodHints.${method}`)}
+              </p>
             </div>
-          </div>
-        ) : null}
 
-        {incomplete ? (
-          <p className="text-2xs text-amber-600 dark:text-amber-400">
-            {t(`antigravity.${incomplete}`)}
-          </p>
-        ) : null}
+            {method === "gemini-api-key" ? (
+              <div className="space-y-1">
+                <label
+                  className="text-2xs text-muted-foreground"
+                  htmlFor="antigravity-gemini-key"
+                >
+                  {t("antigravity.geminiApiKeyLabel")}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    className="h-7 flex-1 text-xs"
+                    id="antigravity-gemini-key"
+                    onChange={(e) => {
+                      markDirty()
+                      setGeminiApiKey(e.target.value)
+                    }}
+                    placeholder="AIza..."
+                    type={showKey ? "text" : "password"}
+                    value={geminiApiKey}
+                  />
+                  <Button
+                    className="h-7 w-7 shrink-0"
+                    onClick={() => setShowKey((v) => !v)}
+                    size="icon"
+                    title={
+                      showKey
+                        ? t("actions.hideApiKey")
+                        : t("actions.showApiKey")
+                    }
+                    type="button"
+                    variant="ghost"
+                  >
+                    {showKey ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
-        {/* Only for the browser-driven methods, and only once the form can
-            actually produce a working session — Gemini Enterprise resolves a
-            license against gcp.project/location during sign-in, so starting one
-            without them just burns an attempt. `disabled` rather than hidden:
-            the section explains the headless problem, which is exactly what a
-            user who cannot complete the flow needs to read. */}
-        {usesBrowserSignIn(method) ? (
-          <HeadlessSignIn
-            disabled={busy || persistedIncomplete !== null}
-            method={method}
-            needsSave={persistedIncomplete !== null && incomplete === null}
-          />
-        ) : null}
+            {method === "agent-platform" ? (
+              <div className="space-y-1">
+                <label
+                  className="text-2xs text-muted-foreground"
+                  htmlFor="antigravity-google-key"
+                >
+                  {t("antigravity.googleApiKeyLabel")}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    className="h-7 flex-1 text-xs"
+                    id="antigravity-google-key"
+                    onChange={(e) => {
+                      markDirty()
+                      setGoogleApiKey(e.target.value)
+                    }}
+                    placeholder="AIza..."
+                    type={showKey ? "text" : "password"}
+                    value={googleApiKey}
+                  />
+                  <Button
+                    className="h-7 w-7 shrink-0"
+                    onClick={() => setShowKey((v) => !v)}
+                    size="icon"
+                    title={
+                      showKey
+                        ? t("actions.hideApiKey")
+                        : t("actions.showApiKey")
+                    }
+                    type="button"
+                    variant="ghost"
+                  >
+                    {showKey ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </div>
+                <p className="text-2xs text-muted-foreground">
+                  {t("antigravity.googleApiKeyHint")}
+                </p>
+              </div>
+            ) : null}
 
-        {/* Not gated on `persistedIncomplete`, unlike the sign-in beside it:
+            {method === "oauth-business" ||
+            (method === "agent-platform" && !googleApiKey.trim()) ? (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label
+                    className="text-2xs text-muted-foreground"
+                    htmlFor="antigravity-gcp-project"
+                  >
+                    {t("antigravity.gcpProjectLabel")}
+                  </label>
+                  <Input
+                    className="h-7 text-xs"
+                    id="antigravity-gcp-project"
+                    onChange={(e) => {
+                      markDirty()
+                      setGcpProject(e.target.value)
+                    }}
+                    placeholder="my-project"
+                    value={gcpProject}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    className="text-2xs text-muted-foreground"
+                    htmlFor="antigravity-gcp-location"
+                  >
+                    {t("antigravity.gcpLocationLabel")}
+                  </label>
+                  <Input
+                    className="h-7 text-xs"
+                    id="antigravity-gcp-location"
+                    onChange={(e) => {
+                      markDirty()
+                      setGcpLocation(e.target.value)
+                    }}
+                    placeholder="global"
+                    value={gcpLocation}
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            {incomplete ? (
+              <p className="text-2xs text-amber-600 dark:text-amber-400">
+                {t(`antigravity.${incomplete}`)}
+              </p>
+            ) : null}
+
+            {/* Only for personal Google sign-in: `agy acp --login`, which this
+            drives, signs a personal account in and nothing else, so for Gemini
+            Enterprise it would report a success that leaves the Enterprise
+            method unauthenticated (the CLI signs Enterprise in at session
+            start instead — see its method hint). `disabled` rather than hidden
+            while the stored row is not saved yet: the section explains the
+            headless problem, which is exactly what a user who cannot complete
+            the flow needs to read. */}
+            {method === "oauth-personal" ? (
+              <HeadlessSignIn
+                disabled={busy || persistedIncomplete !== null}
+                method={method}
+                needsSave={persistedIncomplete !== null && incomplete === null}
+              />
+            ) : null}
+
+            {/* Not gated on `persistedIncomplete`, unlike the sign-in beside it:
             discarding a credential needs no project, no location and no key,
             and a user whose stored row is half-filled is exactly the one who
             may need to get out of the account it belongs to. */}
-        {usesBrowserSignIn(method) ? (
-          <SignOut disabled={busy} onSignedOut={onSignedOut} />
-        ) : null}
-
-        {/* The save landed in the database but not in the file the server
-            reads, so the choice above is NOT what the next session will
-            authenticate with. Names the file and the reason, because the fix
-            is to edit that file by hand — codeg will not touch it again. */}
-        {syncSkip ? (
-          <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
-            <p className="text-2xs text-amber-600 dark:text-amber-400">
-              {t("antigravity.syncSkipped")}
-            </p>
-            {syncSkip.reason ? (
-              <p className="text-3xs text-muted-foreground">
-                {syncSkip.reason}
-              </p>
-            ) : null}
-            <code className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-3xs whitespace-nowrap text-muted-foreground">
-              {syncSkip.path}
-            </code>
-          </div>
-        ) : null}
+            {usesBrowserSignIn(method) ? <SignOut disabled={busy} /> : null}
+          </>
+        )}
 
         {agent.config_file_path ? (
           <div className="space-y-1">
-            <p className="text-3xs text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {t("antigravity.settingsFileHint")}
             </p>
             <code className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-3xs whitespace-nowrap text-muted-foreground">
@@ -1332,26 +1366,126 @@ export function AntigravityConfigPanel({
             </code>
           </div>
         ) : null}
+      </AgentPanelCard>
 
-        <LeakedTempSection />
-
-        <div className="flex justify-end">
-          <Button
-            className="h-7 gap-1.5 px-2.5 text-xs"
+      {bound && provider ? (
+        <AgentPanelCard
+          description={t("antigravity.levels.description")}
+          title={t("antigravity.levels.title")}
+        >
+          <AntigravityModelLevelsEditor
             disabled={busy}
-            onClick={() => void save()}
-            size="sm"
-            type="button"
+            onChange={(rows) => {
+              markDirty()
+              setLevelEdits({
+                providerId: provider.id,
+                rows,
+                owned: true,
+              })
+            }}
+            rows={levelRows}
+            state={providerModels}
+          />
+        </AgentPanelCard>
+      ) : null}
+
+      {/* 权限模式（Turbo 开关）：映射为 `agy acp --dangerously-skip-permissions` */}
+      <AgentPanelCard
+        icon={ShieldCheck}
+        title={t("antigravity.permissionsTitle")}
+      >
+        <div className="space-y-1">
+          <label
+            className="text-2xs text-muted-foreground"
+            htmlFor="antigravity-permission-mode"
           >
-            {busy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
-            )}
-            {t("antigravity.save")}
-          </Button>
+            {t("antigravity.permissionModeLabel")}
+          </label>
+          <Select
+            disabled={busy}
+            onValueChange={(value) => {
+              if (value !== "default" && value !== "turbo") return
+              markDirty()
+              setPermissionMode(value)
+            }}
+            value={permissionMode}
+          >
+            <SelectTrigger
+              aria-label={t("antigravity.permissionModeLabel")}
+              className="h-7 text-xs"
+              id="antigravity-permission-mode"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectItem value="default">
+                {t("antigravity.permissionModeDefault")}
+              </SelectItem>
+              <SelectItem value="turbo">
+                {t("antigravity.permissionModeTurbo")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-2xs text-muted-foreground">
+            {permissionMode === "turbo"
+              ? t("antigravity.permissionModeTurboHint")
+              : t("antigravity.permissionModeDefaultHint")}
+          </p>
         </div>
-      </div>
-    </div>
+
+        <label className="flex cursor-pointer items-start justify-between gap-2 border-t pt-3">
+          <span className="min-w-0">
+            <span className="block text-xs font-medium">
+              {t("antigravity.sandboxLabel")}
+            </span>
+            <span className="mt-0.5 block text-2xs text-muted-foreground">
+              {t("antigravity.sandboxHint")}
+            </span>
+          </span>
+          <Switch
+            aria-label={t("antigravity.sandboxLabel")}
+            checked={sandbox}
+            disabled={busy}
+            onCheckedChange={(checked) => {
+              markDirty()
+              setSandbox(checked)
+            }}
+          />
+        </label>
+      </AgentPanelCard>
+
+      <AgentPanelCard
+        title={t("antigravity.telemetryTitle")}
+        description={t("antigravity.telemetryHint")}
+        control={
+          <Switch
+            aria-label={t("antigravity.telemetryTitle")}
+            checked={disableTelemetry}
+            disabled={busy}
+            onCheckedChange={(checked) => {
+              markDirty()
+              setDisableTelemetry(checked)
+            }}
+          />
+        }
+      />
+
+      <AgentPanelSaveBar>
+        <Button
+          className="h-7 gap-1.5 px-2.5 text-xs"
+          disabled={busy || (bound && (!provider || !protocol))}
+          onClick={() => void save()}
+          size="sm"
+          type="button"
+        >
+          {busy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Save className="h-3.5 w-3.5" />
+          )}
+          {t("antigravity.save")}
+        </Button>
+      </AgentPanelSaveBar>
+    </AgentPanelGroup>
   )
 }

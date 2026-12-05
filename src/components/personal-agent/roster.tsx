@@ -2,7 +2,7 @@
 
 /**
  * The roster (10.1, 4.14): the owner's assistants, as the workspace's
- * sidebar lists them under "Personal assistants" (`variant="sidebar"`), and
+ * sidebar lists them under "Assistants" (`variant="sidebar"`), and
  * as the page title's capsule opens them in a popover.
  *
  * - First the primary — or, before it is set up, one row that sets it up —
@@ -227,11 +227,14 @@ export function rowLine(
   const needs = live.needs
   // A watched pull request to merge (7.4): the work it came from by name.
   if (live.attention === "needs_you" && needs?.kind === "mergeable") {
-    const work = live.work_on_hand.find((w) => w.ladder === "mergeable")
+    // Shown by its board task's number, as the board shows it.
+    const work = live.work_on_hand.find(
+      (w) => w.ladder === "mergeable" && w.work_task_id != null && !w.ignored
+    )
     return {
       text: work
         ? t("bots.roster.mergeable", {
-            id: work.dispatch_id,
+            id: work.work_task_id ?? 0,
             title: work.title,
           })
         : t("bots.roster.prReady", { text: needs.text }),
@@ -260,12 +263,14 @@ export function rowLine(
     }
   }
   // The piece of its work the owner most needs to know of next: one they
-  // can merge (8.5).
-  const ready = live.work_on_hand.find((w) => w.ladder === "mergeable")
+  // can merge (8.5) — not one they ignored as it stands.
+  const ready = live.work_on_hand.find(
+    (w) => w.ladder === "mergeable" && w.work_task_id != null && !w.ignored
+  )
   if (ready) {
     return {
       text: t("bots.roster.mergeable", {
-        id: ready.dispatch_id,
+        id: ready.work_task_id ?? 0,
         title: ready.title,
       }),
       tone: "ready",
@@ -273,13 +278,16 @@ export function rowLine(
   }
   // A pull request of its work that failed its checks, or conflicts.
   const red = live.work_on_hand.find(
-    (w) => w.ladder === "checks_failed" || w.ladder === "stuck"
+    (w) =>
+      (w.ladder === "checks_failed" || w.ladder === "stuck") &&
+      w.work_task_id != null &&
+      !w.ignored
   )
   if (red) {
     return {
       text: t(
         red.ladder === "stuck" ? "bots.roster.prStuck" : "bots.roster.prFailed",
-        { id: red.dispatch_id, title: red.title }
+        { id: red.work_task_id ?? 0, title: red.title }
       ),
       tone: "plain",
     }
@@ -289,12 +297,16 @@ export function rowLine(
   }
   // One waiting for its checks: how far they are.
   const checking = live.work_on_hand.find(
-    (w) => w.ladder === "waiting_checks" && w.pr && w.pr.total > 0
+    (w) =>
+      w.ladder === "waiting_checks" &&
+      w.pr &&
+      w.pr.total > 0 &&
+      w.work_task_id != null
   )
   if (checking?.pr) {
     return {
       text: t("bots.roster.prChecks", {
-        id: checking.dispatch_id,
+        id: checking.work_task_id ?? 0,
         passed: checking.pr.passed,
         total: checking.pr.total,
       }),
@@ -325,6 +337,12 @@ function lineTone(tone: RowLine["tone"]): string {
         ? "activity-shimmer text-muted-foreground"
         : "text-muted-foreground"
 }
+
+/** The room under each of the sidebar's rows: what the conversation list's
+ *  rows have (a 1.9375rem pill in a 2rem slot), so the two lists stack alike.
+ *  Under the row, not around it, as there: the first sits flush under its
+ *  head. */
+const SIDEBAR_ROW_SLOT = "pb-[0.0625rem]"
 
 /** The rows of a group, each coming in and going out by its height (the
  *  motion tokens' `motion-rows`). A row gone is kept, closing, for the
@@ -389,7 +407,7 @@ function AnimatedRows({
           {/* What folds is this one, clipped to nothing; the room apart
               from the next row is inside it, and folds with it. */}
           <div>
-            <div className="py-0.5">{render(h.entry)}</div>
+            <div className={SIDEBAR_ROW_SLOT}>{render(h.entry)}</div>
           </div>
         </div>
       ))}
@@ -990,7 +1008,8 @@ export function PersonalAgentRoster({
             <ul className="flex flex-col gap-0.5">
               {live.work_on_hand.map((w) => (
                 <li key={w.dispatch_id} className="truncate">
-                  #{w.dispatch_id} {w.title}
+                  {w.work_task_id != null ? `#${w.work_task_id} ` : ""}
+                  {w.title}
                   <span className="text-muted-foreground">
                     {" · "}
                     {w.ladder === "waiting_checks" &&
@@ -1127,16 +1146,17 @@ export function PersonalAgentRoster({
             <OctagonX aria-hidden />
             {tr("menu.stopAll")}
           </ContextMenuItem>
-          {worker ? (
-            <ContextMenuItem
-              disabled={readOnly}
-              variant="destructive"
-              onSelect={() => dialogs.remove(b.id)}
-            >
-              <Trash2 aria-hidden />
-              {tr("menu.delete")}
-            </ContextMenuItem>
-          ) : null}
+          {/* The primary too: its confirmation says to delete the work
+              assistants first while any is there. */}
+          <ContextMenuItem
+            disabled={readOnly}
+            variant="destructive"
+            onSelect={() => dialogs.remove(b.id)}
+            data-pa-roster-delete={b.id}
+          >
+            <Trash2 aria-hidden />
+            {tr("menu.delete")}
+          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
     )
@@ -1194,7 +1214,10 @@ export function PersonalAgentRoster({
             data-pa-roster-slot={line}
             className={cn(
               "pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-primary",
-              line === "before" ? "-top-[3px]" : "-bottom-[3px]"
+              // On the row's own edge: the 1px between rows is too thin to
+              // hold it, and past the row's top it would be clipped (the row
+              // folds inside an overflow-hidden box, `motion-rows`).
+              line === "before" ? "top-0" : "bottom-0"
             )}
           />
         ) : null}
@@ -1317,7 +1340,9 @@ export function PersonalAgentRoster({
   )
 
   /** Before the primary is set up: one row that sets it up — the page's
-   *  first setup, which then gives the others their brains. */
+   *  first setup, which then gives the others their brains. A card of its
+   *  own, so on a first launch it stands apart from the empty sidebar's
+   *  buttons under it. */
   const setupRow = (
     <button
       type="button"
@@ -1328,15 +1353,15 @@ export function PersonalAgentRoster({
       }}
       data-pa-roster-setup
       className={cn(
-        "group/add flex w-full items-center gap-2.5 rounded-full px-2 py-1.5 text-start text-sm transition-colors",
+        "group/add flex w-full items-center gap-2.5 rounded-xl border px-2 py-2 text-start text-sm transition-colors",
         active && viewBot == null
-          ? "bg-accent text-accent-foreground"
-          : "text-foreground/80 hover:bg-muted hover:text-foreground"
+          ? "border-transparent bg-accent text-accent-foreground"
+          : "border-border/70 bg-background text-foreground/80 hover:bg-muted hover:text-foreground dark:bg-muted/50 dark:hover:bg-muted"
       )}
     >
       <span
         aria-hidden
-        className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-background text-muted-foreground transition-colors group-hover/add:text-foreground"
+        className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-muted/60 text-muted-foreground transition-colors group-hover/add:bg-background group-hover/add:text-foreground"
       >
         <Plus className="size-4" />
       </span>
@@ -1449,7 +1474,7 @@ export function PersonalAgentRoster({
         className="flex flex-col px-0.5 pb-1"
       >
         {primary ? (
-          <div className="py-0.5">{row(primary)}</div>
+          <div className={SIDEBAR_ROW_SLOT}>{row(primary)}</div>
         ) : entries ? (
           <div className="py-0.5">{setupRow}</div>
         ) : null}
@@ -1486,7 +1511,7 @@ export function PersonalAgentRoster({
           {hiddenShown.length > 0 ? (
             <div data-pa-roster-group="hidden">
               {hiddenShown.map((b) => (
-                <div key={b.id} className="py-0.5">
+                <div key={b.id} className={SIDEBAR_ROW_SLOT}>
                   {row(b)}
                 </div>
               ))}
