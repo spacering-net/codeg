@@ -3499,37 +3499,26 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 }
 
 /* Active-session composer: a gradient that flows around the input border as the
-   active-conversation cue (replaces the old top-center icon). The ::before
-   overlays the element's existing 1px border — `inset:-1px` reaches the
-   border-box edge and the conic gradient is masked down to a thin ring — so
-   adding/removing this class never changes the box model: no layout shift when
-   the active tab switches. Rotating the gradient's start angle makes it "flow";
-   stops start and end on the same color so the conic seam is invisible. The
-   `, 0deg` fallback keeps `background` valid where @property is unsupported,
-   degrading to a static gradient border. Intentionally NOT gated behind
-   prefers-reduced-motion: this is an explicitly-requested accent and the
-   maintainer runs reduced-motion ON but wants requested motion to play (repo
-   convention, matches the always-on spinners); at most one composer animates at
-   a time over a 1px ring, so the repaint cost is negligible. */
-@property --codeg-flow-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-.codeg-composer-flow::before {
-  content: "";
+   active-conversation cue (replaces the old top-center icon). A clipped ring
+   element (`.codeg-composer-flow-ring`) sits at `inset: -1px` with the same
+   1px border mask (`mask-composite: exclude`) and `container-type: size`,
+   rotating a square conic-gradient `::before` sized to `max(150cqi, 150cqb)`
+   (always larger than the box diagonal) via `transform` alone. Animating an
+   `@property` angle inside `conic-gradient()` is not composited by Chromium
+   and forced a style recalc and paint on every vsync; rotating a static conic
+   layer runs entirely on the GPU compositor with identical visual appearance.
+   Intentionally NOT gated behind prefers-reduced-motion: this is an
+   explicitly-requested accent and the maintainer runs reduced-motion ON but
+   wants requested motion to play (repo convention, matches the always-on
+   spinners). */
+.codeg-composer-flow-ring {
   position: absolute;
   inset: -1px;
   z-index: 1;
   border-radius: inherit;
   padding: 1px;
-  background: conic-gradient(
-    from var(--codeg-flow-angle, 0deg),
-    #ff453a,
-    #32d74b,
-    #0a84ff,
-    #ff453a
-  );
+  overflow: hidden;
+  container-type: size;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
@@ -3539,18 +3528,31 @@ div.monaco-diff-editor.side-by-side .editor.modified {
     linear-gradient(#fff 0 0);
   mask-composite: exclude;
   pointer-events: none;
+}
+.codeg-composer-flow-ring::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(150cqi, 150cqb);
+  height: max(150cqi, 150cqb);
+  background: conic-gradient(#ff453a, #32d74b, #0a84ff, #ff453a);
+  transform: translate(-50%, -50%) rotate(0deg);
   animation: codeg-composer-flow 2.5s linear infinite;
 }
 /* The flow is the "active session, input not focused" cue: the moment the
    composer itself gains focus, hide it so the input reverts to its plain default
    style (the standard focus ring applied in the composer className).
    `display:none` also stops the animation while the input is focused. */
-.codeg-composer-flow:focus-within::before {
+.codeg-composer-flow:focus-within > .codeg-composer-flow-ring {
   display: none;
 }
 @keyframes codeg-composer-flow {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
   to {
-    --codeg-flow-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 
@@ -4159,18 +4161,26 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 
 /* ─── Conversation canvas (ReactFlow) ─── */
 
-/* Running-conversation breathing ring: opacity only, on the card's ring —
-   no transform, no layout work. Guarded by motion-safe at the usage site. */
+/* Running-conversation breathing ring: static shadow on its own overlay ring,
+   animating opacity only so the compositor owns every frame with no main-thread
+   style recalc or repaint. Guarded by motion-safe at the usage site. */
+.canvas-breathe-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 0.75rem;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  animation: canvas-breathe 2.6s ease-in-out infinite;
+}
+
 @keyframes canvas-breathe {
   0%,
   100% {
-    box-shadow:
-      var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000);
+    opacity: 0;
   }
   50% {
-    box-shadow:
-      var(--tw-ring-offset-shadow, 0 0 #0000),
-      0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+    opacity: 1;
   }
 }
 
