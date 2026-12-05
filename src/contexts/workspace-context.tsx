@@ -191,6 +191,12 @@ interface FileWorkspaceTabBase {
   lineEnding?: LineEnding
   saveState?: FileSaveState
   saveError?: string | null
+  /** Non-null when the most recent load for this tab failed via `rejectTab`
+   *  (in which case `content` holds a localized error string, not file text). */
+  loadError?: string | null
+  /** Monotonically increasing buffer revision advanced on every content load,
+   *  external reload, user edit, or plugin write (P1-4 CAS protection). */
+  bufferRevision?: number
   // True iff an external change to this tab's path was observed by the
   // workspace watcher while the tab was inactive or otherwise not yet
   // resolved against disk. Cleared by any successful content reload.
@@ -604,6 +610,8 @@ function loadingTab(
     lineEnding: "none",
     saveState: "idle",
     saveError: null,
+    loadError: null,
+    bufferRevision: 0,
   }
 }
 
@@ -1585,6 +1593,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                   kind === "rich-diff" ? undefined : tab.modifiedContent,
                 saveState: "idle",
                 saveError: null,
+                loadError: null,
               }
             : tab
         )
@@ -1758,6 +1767,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 ...tab,
                 saveState: "error",
                 saveError: errorMessage,
+                loadError: errorMessage,
               }
             : tab
         )
@@ -1875,6 +1885,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                   lineEnding: result.line_ending,
                   saveState: "idle",
                   saveError: null,
+                  loadError: null,
+                  bufferRevision: (tab.bufferRevision ?? 0) + 1,
                   loading: false,
                   stale: false,
                 }
@@ -1992,6 +2004,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             stale: false,
             saveState: "idle",
             saveError: null,
+            loadError: null,
+            bufferRevision: (tab.bufferRevision ?? 0) + 1,
           }
         })
       )
@@ -2233,6 +2247,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                     lineEnding: result.line_ending,
                     saveState: "idle",
                     saveError: null,
+                    loadError: null,
+                    bufferRevision: (tab.bufferRevision ?? 0) + 1,
                     loading: false,
                     stale: false,
                   }
@@ -2949,6 +2965,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           isDirty: content !== savedContent,
           saveState: tab.saveState === "saving" ? "saving" : "idle",
           saveError: null,
+          bufferRevision: (tab.bufferRevision ?? 0) + 1,
         }
       })
 
@@ -3184,6 +3201,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                   lineEnding: result.line_ending,
                   saveState: "idle",
                   saveError: null,
+                  loadError: null,
+                  bufferRevision: (candidate.bufferRevision ?? 0) + 1,
                   loading: false,
                   // A successful reload IS the reconciliation a stale flag
                   // asks for — clearing it here keeps the activation pass
