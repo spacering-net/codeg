@@ -261,7 +261,7 @@ describe("routine cards", () => {
       { zh: true }
     )
     expect(screen.getByText("做成例程？")).toBeTruthy()
-    expect(screen.getByText("30 天里你第 3 次让它做这类事。")).toBeTruthy()
+    expect(screen.getByText("30 天里你有 3 天都让它做过这类事。")).toBeTruthy()
     fireEvent.click(screen.getByText("做成例程"))
     const req = usePersonalAgentUi.getState().routineEditor
     expect(req?.routineId).toBeNull()
@@ -336,6 +336,22 @@ describe("a reply with nothing to say", () => {
       false
     )
   })
+
+  it("is drawn on a run the owner started: the trial, or one run now", () => {
+    for (const trigger of ["trial", "now"]) {
+      const reply = row(
+        {
+          state: "silent",
+          routine: { id: 5, title: "Night CI", seq: 1, trigger },
+        },
+        { kind: "reply", body: "[[silent]]", ref_id: null }
+      )
+      expect(isDiscarded(reply)).toBe(false)
+      expect(buildMessageItems([reply]).some((i) => i.kind === "reply")).toBe(
+        true
+      )
+    }
+  })
 })
 
 function routine(patch: Partial<Routine> = {}): Routine {
@@ -380,69 +396,79 @@ function routine(patch: Partial<Routine> = {}): Routine {
   }
 }
 
-/** A routine's row in the activity's "coming up" (C4), its unfolding kept
- *  by the test as the list keeps it. */
+/** A routine's row in the activity's "routines and reminders" (C4). */
 function RowUnder({ r, readOnly = false }: { r: Routine; readOnly?: boolean }) {
-  const [open, setOpen] = React.useState(false)
   return (
     <div role="list">
-      <RoutineRow
-        r={r}
-        readOnly={readOnly}
-        open={open}
-        onOpenChange={setOpen}
-      />
+      <RoutineRow r={r} readOnly={readOnly} />
     </div>
   )
 }
 
-describe("a routine in coming up (C4)", () => {
-  it("is one row: its name, when it runs and its next run; its facts unfolded", async () => {
+describe("a routine in routines and reminders (C4)", () => {
+  it("is one card: its name, when it runs and its next run, how its last run went, its runs unfolded", async () => {
     const user = userEvent.setup()
     wrap(<RowUnder r={routine()} />)
     const row = document.querySelector<HTMLElement>("[data-pa-routine]")!
     expect(row.getAttribute("data-pa-activity-row")).toBe("routine:5")
-    expect(within(row).getByText("Night CI").className).toContain(
-      "font-semibold"
+    expect(row.querySelector("[data-pa-card-title]")!.textContent).toBe(
+      "Night CI"
     )
-    // When it runs, then its next run; nothing wrong, no second line.
+    // When it runs — what it looks at first too — under its name; its
+    // next run in its state panel; nothing wrong, no warning.
     const line = row.querySelector<HTMLElement>("[data-pa-routine-line]")!
-    expect(line.querySelector('[data-pa-routine-status="next"]')).toBeTruthy()
-    expect(row.querySelector("[data-pa-routine-wrong]")).toBeNull()
-    // Its facts only unfolded: when, how, next, last.
-    expect(row.querySelector("[data-pa-routine-facts]")).toBeNull()
-    const unfold = within(row).getByRole("button", { name: "Show details" })
-    expect(unfold.getAttribute("aria-expanded")).toBe("false")
-    await user.click(unfold)
-    expect(unfold.getAttribute("aria-expanded")).toBe("true")
-    const facts = [
-      ...row.querySelectorAll<HTMLElement>("[data-pa-routine-fact]"),
-    ]
-    expect(facts.map((f) => f.getAttribute("data-pa-routine-fact"))).toEqual([
-      "when",
-      "how",
-      "next",
-      "last",
-    ])
-    expect(screen.getByText(/only with matters waiting over 4 h/)).toBeTruthy()
     expect(
-      row.querySelector('[data-pa-routine-fact="last"]')!.textContent
-    ).toContain("3 runs in all")
-    // Run now, paused, edited, deleted: from its menu.
-    await user.click(screen.getByRole("button", { name: "More actions" }))
-    await user.click(await screen.findByRole("menuitem", { name: "Run now" }))
+      line.querySelector("[data-pa-routine-precheck]")!.textContent
+    ).toMatch(/only with matters waiting over 4 h/)
+    expect(
+      row.querySelector('[data-pa-state] [data-pa-routine-status="next"]')
+    ).toBeTruthy()
+    // On: its word green.
+    expect(row.querySelector("[data-pa-state-badge]")!.className).toContain(
+      "text-emerald-600"
+    )
+    expect(row.querySelector("[data-pa-routine-wrong]")).toBeNull()
+    // Its last run among its panel's facts, in quiet words.
+    const last = row.querySelector<HTMLElement>("[data-pa-routine-last]")!
+    expect(last.getAttribute("data-pa-routine-last")).toBe("silent")
+    expect(last.textContent).toMatch(
+      /^Last run: .+ · No change · 3 runs in all · no change$/
+    )
+    expect(last.className).not.toContain("text-amber")
+    // Its latest runs and what it does: unfolded from its details' line,
+    // first in its "More", which says the same open or not.
+    const more = () => within(row).getByRole("button", { name: "More actions" })
+    const unfold = async () => {
+      await user.click(more())
+      return document.querySelector<HTMLElement>("[data-pa-unfold]")!
+    }
+    let runs = await unfold()
+    expect(runs.textContent).toBe("Run history")
+    expect(runs.getAttribute("aria-pressed")).toBe("false")
+    expect(row.querySelector("[data-pa-routine-runs]")).toBeNull()
+    await user.click(runs)
+    expect(row.querySelectorAll("[data-pa-routine-run]")).toHaveLength(1)
+    runs = await unfold()
+    expect(runs.textContent).toBe("Run history")
+    expect(runs.getAttribute("aria-pressed")).toBe("true")
+    await user.keyboard("{Escape}")
+    // Run now, paused: on its row; edited, deleted: from its "More".
+    const acts = within(row.querySelector<HTMLElement>("[data-pa-card-acts]")!)
+    await user.click(acts.getByRole("button", { name: "Run now" }))
     await waitFor(() =>
       expect(api.personalAgentRoutineAct).toHaveBeenCalledWith(7, 5, "run_now")
     )
-    await user.click(screen.getByRole("button", { name: "More actions" }))
-    await user.click(await screen.findByRole("menuitem", { name: "Pause" }))
+    await waitFor(() => expect(more()).not.toBeDisabled())
+    await user.click(acts.getByRole("button", { name: "Pause the routine" }))
     await waitFor(() =>
       expect(api.personalAgentRoutineAct).toHaveBeenCalledWith(7, 5, "pause")
     )
-    fireEvent.click(screen.getByText("Night CI").closest("button")!)
+    await waitFor(() => expect(more()).not.toBeDisabled())
+    await user.click(more())
+    await user.click(screen.getByRole("button", { name: "Edit the routine" }))
     expect(usePersonalAgentUi.getState().routineEditor?.routineId).toBe(5)
-    await user.click(screen.getByRole("button", { name: "More actions" }))
-    await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
+    await user.click(more())
+    await user.click(screen.getByRole("button", { name: "Delete the routine" }))
     fireEvent.click(
       document.querySelector("[data-pa-routine-delete-confirm]") as Element
     )
@@ -458,9 +484,19 @@ describe("a routine in coming up (C4)", () => {
         r={routine({ last: [{ ...run, ended_at: null, outcome: "running" }] })}
       />
     )
+    const running = document.querySelector<HTMLElement>(
+      '[data-pa-routine-status="running"]'
+    )!
+    expect(running.textContent).toBe("Running")
+    // Its word and its beating dot green; its card's tone still moving.
+    const badge = running.closest<HTMLElement>("[data-pa-state-badge]")!
+    expect(badge.className).toContain("text-emerald-600")
     expect(
-      document.querySelector('[data-pa-routine-status="running"]')!.textContent
-    ).toBe("Running")
+      badge.querySelector("[data-pa-state-live] span")!.className
+    ).toContain("bg-emerald-500")
+    expect(
+      running.closest("[data-pa-state]")!.getAttribute("data-pa-state")
+    ).toBe("sky")
     cleanup()
     wrap(
       <RowUnder
@@ -470,14 +506,26 @@ describe("a routine in coming up (C4)", () => {
     expect(
       document.querySelector('[data-pa-routine-status="running"]')
     ).toBeNull()
-    const wrong = document.querySelector<HTMLElement>(
-      "[data-pa-routine-wrong]"
-    )!
-    expect(wrong.textContent).toBe("Last run: Waiting for you")
-    expect(wrong.className).toContain("text-amber-700")
+    const last = document.querySelector<HTMLElement>("[data-pa-routine-last]")!
+    expect(last.textContent).toContain("Waiting for you")
+    expect(last.className).toContain("text-amber-700")
+    cleanup()
+    // Running again: the run before it is its last.
+    wrap(
+      <RowUnder
+        r={routine({
+          last: [{ ...run, id: 10, ended_at: null, outcome: "running" }, run],
+        })}
+      />
+    )
+    expect(
+      document
+        .querySelector("[data-pa-routine-last]")!
+        .getAttribute("data-pa-routine-last")
+    ).toBe("silent")
   })
 
-  it("a second line only when something is wrong: paused by codeg, or a failed run", async () => {
+  it("says why codeg paused it, and a failed last run in the caution's colour", async () => {
     wrap(
       <RowUnder r={routine({ enabled: false, paused_reason: "failures" })} />,
       { zh: true }
@@ -488,33 +536,62 @@ describe("a routine in coming up (C4)", () => {
     expect(wrong.textContent).toBe("连续失败了 3 次。")
     const pill = document.querySelector<HTMLElement>("[data-pa-routine-state]")!
     expect(pill.textContent).toBe("已暂停")
-    expect(pill.className).toContain("text-amber-700")
-    // Paused: no next run.
+    // Paused: its word and its icon red; its card the caution's.
+    const badge = pill.closest<HTMLElement>("[data-pa-state-badge]")!
+    expect(badge.className).toContain("text-red-600")
+    expect(badge.querySelector("svg")!.getAttribute("class")).toContain(
+      "text-red-600"
+    )
+    expect(pill.closest("[data-pa-state]")!.getAttribute("data-pa-state")).toBe(
+      "amber"
+    )
+    // Paused: no next run, nothing to run now.
     expect(document.querySelector("[data-pa-routine-status]")).toBeNull()
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: "更多操作" }))
-    expect(
-      (await screen.findByRole("menuitem", { name: "立即跑" })).getAttribute(
-        "aria-disabled"
-      )
-    ).toBe("true")
-    await user.click(screen.getByRole("menuitem", { name: "恢复" }))
+    expect(screen.queryByRole("button", { name: "立即运行" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "恢复例程" }))
     await waitFor(() =>
       expect(api.personalAgentRoutineAct).toHaveBeenCalledWith(7, 5, "resume")
     )
     cleanup()
     const run = routine().last[0]
     wrap(<RowUnder r={routine({ last: [{ ...run, outcome: "failed" }] })} />)
-    expect(document.querySelector("[data-pa-routine-wrong]")!.textContent).toBe(
-      "Last run: Failed"
+    const last = document.querySelector<HTMLElement>("[data-pa-routine-last]")!
+    expect(last.textContent).toContain("Failed")
+    expect(last.className).toContain("text-amber-700")
+    // One colour, the line's: no red word in it.
+    expect(last.querySelector(".text-red-700")).toBeNull()
+    expect(document.querySelector("[data-pa-routine-wrong]")).toBeNull()
+  })
+
+  it("paused while a run is under way: says both, and why codeg paused it", () => {
+    const run = routine().last[0]
+    wrap(
+      <RowUnder
+        r={routine({
+          enabled: false,
+          paused_reason: "failures",
+          last: [{ ...run, ended_at: null, outcome: "running" }],
+        })}
+      />
     )
+    expect(document.querySelector("[data-pa-routine-state]")!.textContent).toBe(
+      "Paused"
+    )
+    expect(
+      document.querySelector('[data-pa-routine-status="running"]')!.textContent
+    ).toBe("Running")
+    expect(document.querySelector("[data-pa-routine-wrong]")).toBeTruthy()
   })
 
   it("one paused by its owner: a quiet pill, no reason", () => {
     wrap(<RowUnder r={routine({ enabled: false, paused_reason: "owner" })} />)
     const pill = document.querySelector<HTMLElement>("[data-pa-routine-state]")!
     expect(pill.textContent).toBe("Paused")
-    expect(pill.className).not.toContain("text-amber")
+    expect(pill.closest("[data-pa-state]")!.getAttribute("data-pa-state")).toBe(
+      "muted"
+    )
     expect(document.querySelector("[data-pa-routine-wrong]")).toBeNull()
   })
 
@@ -526,6 +603,7 @@ describe("a routine in coming up (C4)", () => {
           cron: null,
           next_run_at: null,
           event: { kind: "pr_merged" },
+          precheck: null,
         })}
       />
     )
@@ -534,10 +612,19 @@ describe("a routine in coming up (C4)", () => {
     )
   })
 
-  it("read-only: no menu, its facts still there to unfold", () => {
+  it('read-only: no buttons, its "More" only its details, its last run still there', () => {
     wrap(<RowUnder r={routine()} readOnly />)
-    expect(document.querySelector("[data-pa-routine-menu]")).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Show details" }))
+    expect(document.querySelector("[data-pa-card-acts-lead]")).toBeNull()
+    fireEvent.click(document.querySelector<HTMLElement>("[data-pa-row-menu]")!)
+    expect(
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          "[data-pa-row-menu-items] [data-pa-menu-part]"
+        ),
+      ]
+        .map((p) => p.textContent)
+        .filter(Boolean)
+    ).toEqual(["Run history"])
     expect(
       document.querySelector('[data-pa-routine-outcome="silent"]')
     ).toBeTruthy()

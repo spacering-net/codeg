@@ -98,6 +98,10 @@ import {
 } from "./task-message-composer"
 import { TaskTranscriptDialog } from "./task-transcript-dialog"
 import {
+  canContinueSession,
+  TaskRequeueSessionSelect,
+} from "./task-requeue-session-select"
+import {
   taskConversationSettling,
   useOpenTaskConversation,
 } from "./use-open-task-conversation"
@@ -258,6 +262,9 @@ export function TaskDetailSheet({
   /** Set when the resurrection guard refused a restart — see `submitRestart`. */
   const [restartDuplicate, setRestartDuplicate] =
     useState<DuplicateActiveSource | null>(null)
+  /** A requeue's session choice: continue the canceled one (the default) or
+   *  start over. Belongs to one box, like the guard's refusal above. */
+  const [requeueContinue, setRequeueContinue] = useState(true)
   const [intent, setIntent] = useState<FollowUpIntent>(DEFAULT_FOLLOW_UP_INTENT)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteWorktree, setDeleteWorktree] = useState(false)
@@ -441,6 +448,8 @@ export function TaskDetailSheet({
   ) {
     setDupScope({ composerOpen, status: taskStatus })
     setRestartDuplicate(null)
+    // Every box opens on the default, whatever the last one was set to.
+    setRequeueContinue(true)
   }
 
   /// A restart that consumed the note closes the box with it, so the text
@@ -496,10 +505,13 @@ export function TaskDetailSheet({
   }, [task, agentType, conversationSelection])
 
   // The project's forge remote, for an ordinary reviewed task that could be
-  // delivered to a pull request. Read again whenever the sheet opens on one:
-  // what decides it — an account added for the host, a changed `origin` — can
-  // move while the app is open. A task that already knows where it delivers
-  // (its provenance, or a pull request it reached) does not ask.
+  // delivered to a pull request: it only words the button (pull vs merge
+  // request) — the button is offered either way, and the dialog reads the
+  // remote fresh and explains one it cannot deliver to. Read again whenever
+  // the sheet opens on one: an account added for the host or a changed
+  // `origin` can move it while the app is open. A task that already knows
+  // where it delivers (its provenance, or a pull request it reached) does not
+  // ask.
   const remoteFolderId =
     open &&
     task != null &&
@@ -572,6 +584,10 @@ export function TaskDetailSheet({
         : null
   const isRestart =
     !archived && (task.status === "failed" || task.status === "canceled")
+  // A requeue chooses what the next start does with the canceled session —
+  // only when there is one to continue.
+  const offerSessionChoice =
+    isRestart && task.status === "canceled" && canContinueSession(task)
   // A note for a restart (failed / canceled): both stopped for a reason the
   // user usually knows and the agent doesn't. The restart button itself opens
   // the box and the box sends — the same shape as "follow up", instead of a
@@ -638,14 +654,15 @@ export function TaskDetailSheet({
         })
       }
       // A second way to accept, not a replacement: a task that came from an
-      // issue — or from nowhere, in a project whose `origin` lives on a forge —
-      // can still legitimately be landed locally, so both stay on offer and
+      // issue — or from nowhere, whatever its project's `origin` (the dialog
+      // explains one it cannot deliver to) — can still legitimately be landed
+      // locally, so both stay on offer and
       // the merge keeps the filled slot. Once a delivery opened a pull request
       // the task stayed in review after, the next one pushes into it, and the
       // button says so — beside "complete" too, when the round left nothing
       // new: finishing on that pull request is still the way it lands. A
       // pull-request task's own push back is its primary, above.
-      if (!mustDeliverToPr(task) && canDeliverToPr(task, folderRemote)) {
+      if (!mustDeliverToPr(task) && canDeliverToPr(task)) {
         const into = deliversIntoOpenPr(task)
         zoneActions.push({
           icon: GitPullRequestArrow,
@@ -844,7 +861,13 @@ export function TaskDetailSheet({
         if (task.status === "failed") {
           await workTaskRetry(task.id, note, blocks, allowDuplicateSource)
         } else {
-          await workTaskRequeue(task.id, note, blocks, allowDuplicateSource)
+          await workTaskRequeue(
+            task.id,
+            note,
+            blocks,
+            allowDuplicateSource,
+            offerSessionChoice && requeueContinue
+          )
         }
         setRestartDuplicate(null)
         return true
@@ -1233,11 +1256,12 @@ export function TaskDetailSheet({
                           })}
                         </p>
                       ) : null}
-                      {/* One footer for every case: the scenario picker on the
-                          left (reviewed tasks only — a restart's purpose is
-                          already fixed by the button that opened this box) and
-                          the send on the right. A restart sends from here too,
-                          so the button above is purely the disclosure. */}
+                      {/* One footer for every case: a picker on the left —
+                          the scenario for a reviewed task, the session choice
+                          for a requeue (a retry's purpose is already fixed by
+                          the button that opened this box) — and the send on
+                          the right. A restart sends from here too, so the
+                          button above is purely the disclosure. */}
                       <div className="flex items-center gap-2">
                         {isReview ? (
                           <Select
@@ -1275,6 +1299,13 @@ export function TaskDetailSheet({
                               ))}
                             </SelectContent>
                           </Select>
+                        ) : offerSessionChoice ? (
+                          <TaskRequeueSessionSelect
+                            value={requeueContinue}
+                            onChange={setRequeueContinue}
+                            disabled={busy}
+                            className="bg-background"
+                          />
                         ) : null}
                         <div className="flex-1" />
                         <Button

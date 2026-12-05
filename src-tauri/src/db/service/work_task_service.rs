@@ -777,26 +777,54 @@ pub async fn create(
     conn: &DatabaseConnection,
     draft: WorkTaskDraft,
 ) -> Result<WorkTaskInfo, DbError> {
-    create_inner(conn, draft, None).await
+    match create_inner(conn, draft, None).await? {
+        Made::Task(t) => Ok(*t),
+        // Not a dispatch's: nothing to hook up, nothing to refuse it.
+        Made::Bind(_) => Err(DbError::Validation("no dispatch to hook the task up to".into())),
+    }
 }
 
 /// Create a task on behalf of a personal-agent dispatch. The ONLY path that
 /// writes `personal_agent_dispatch_id`, in the same insert as the row itself,
 /// so the task is the dispatch's from its first moment. It lands as the
 /// board's settings say, like any other task.
+/// What creating a personal agent's dispatch's task came to.
+#[derive(Debug)]
+pub enum CreateForDispatch {
+    Created(Box<WorkTaskInfo>),
+    /// The dispatch was stopped first: no task.
+    Stopped,
+    /// An earlier start of the dispatch made its task already: no other.
+    Already(i32),
+}
+
+/// A task for a personal agent's dispatch, hooked up to it in the same
+/// transaction ([`crate::db::service::personal_agent_service::bind_work_task_in`]).
 pub async fn create_for_personal_agent(
     conn: &DatabaseConnection,
     draft: WorkTaskDraft,
     dispatch_id: i32,
-) -> Result<WorkTaskInfo, DbError> {
-    create_inner(conn, draft, Some(dispatch_id)).await
+) -> Result<CreateForDispatch, DbError> {
+    match create_inner(conn, draft, Some(dispatch_id)).await? {
+        Made::Task(t) => Ok(CreateForDispatch::Created(t)),
+        Made::Bind(crate::db::service::personal_agent_service::Bind::Already(t)) => {
+            Ok(CreateForDispatch::Already(t))
+        }
+        Made::Bind(_) => Ok(CreateForDispatch::Stopped),
+    }
+}
+
+/// What `create_inner` made: the task, or — a dispatch's — why not.
+enum Made {
+    Task(Box<WorkTaskInfo>),
+    Bind(crate::db::service::personal_agent_service::Bind),
 }
 
 async fn create_inner(
     conn: &DatabaseConnection,
     draft: WorkTaskDraft,
     dispatch_id: Option<i32>,
-) -> Result<WorkTaskInfo, DbError> {
+) -> Result<Made, DbError> {
     // A dispatched task was written by the personal agent, not typed by the
     // user; the timeline says so.
     let actor = if dispatch_id.is_some() { "agent" } else { "user" };
@@ -833,8 +861,15 @@ async fn create_inner(
         insert_todo_row(&txn, &draft, config_str, max_order, now, None, dispatch_id).await?;
     let payload = dispatch_id.map(|id| serde_json::json!({ "personal_agent_dispatch": id }));
     record_event(&txn, row.id, "created", actor, payload).await?;
+    if let Some(d) = dispatch_id {
+        let bind = crate::db::service::personal_agent_service::bind_work_task_in(&txn, d, row.id).await?;
+        if bind != crate::db::service::personal_agent_service::Bind::Bound {
+            txn.rollback().await?;
+            return Ok(Made::Bind(bind));
+        }
+    }
     txn.commit().await?;
-    Ok(to_info(row))
+    Ok(Made::Task(Box::new(to_info(row))))
 }
 
 /// A task a personal-agent dispatch makes on a pull request (7.4): the
@@ -908,6 +943,17 @@ pub async fn create_on_pull_for_personal_agent(
         Some(serde_json::json!({ "source_key": source.key, "kind": source.kind })),
     )
     .await?;
+    match crate::db::service::personal_agent_service::bind_work_task_in(&txn, dispatch_id, row.id).await? {
+        crate::db::service::personal_agent_service::Bind::Bound => {}
+        crate::db::service::personal_agent_service::Bind::Stopped => {
+            txn.rollback().await?;
+            return Ok(ForgeCreateOutcome::DispatchStopped);
+        }
+        crate::db::service::personal_agent_service::Bind::Already(t) => {
+            txn.rollback().await?;
+            return Ok(ForgeCreateOutcome::DispatchAlready(t));
+        }
+    }
     txn.commit().await?;
     Ok(ForgeCreateOutcome::Created(Box::new(to_info(row))))
 }
@@ -923,6 +969,10 @@ pub enum ForgeCreateOutcome {
     /// new task's own order, each with the newest such task. Never empty; a
     /// task triggered from one item has exactly one entry.
     Duplicate(Vec<SourceConflict>),
+    /// A personal agent's dispatch's task: the dispatch was stopped first.
+    DispatchStopped,
+    /// A personal agent's dispatch's task: an earlier start made it.
+    DispatchAlready(i32),
 }
 
 /// One item of a task being created that ANOTHER live task already handles.
@@ -1525,6 +1575,19 @@ pub async fn update_with(
     active.config = Set(config_str);
     active.updated_at = Set(Utc::now());
     let updated = active.update(&txn).await?;
+    // A bound task's next run may RESUME its session, which holds the work
+    // order as it was when it last ran; the engine's retry prompt reads this
+    // marker to hand the session the edited one.
+    if bound && !work_order_unchanged {
+        record_event(
+            &txn,
+            id,
+            "user_action",
+            "user",
+            Some(serde_json::json!({ "action": "edit", "run_seq": updated.run_seq })),
+        )
+        .await?;
+    }
     txn.commit().await?;
     Ok(to_info(updated))
 }
@@ -1579,7 +1642,7 @@ pub async fn claim_for_run(
     from: WorkTaskStatus,
     actor: &str,
 ) -> Result<Option<i32>, DbError> {
-    claim_inner(conn, id, from, actor, None, false, false).await
+    claim_inner(conn, id, from, actor, None, false, false, None).await
 }
 
 /// `claim_for_run` for a BULK start ("process all"), which must leave a planned
@@ -1596,7 +1659,7 @@ pub async fn claim_unplanned_for_run(
     from: WorkTaskStatus,
     actor: &str,
 ) -> Result<Option<i32>, DbError> {
-    claim_inner(conn, id, from, actor, None, true, false).await
+    claim_inner(conn, id, from, actor, None, true, false, None).await
 }
 
 /// `claim_for_run` plus a `user_action` event written in the SAME transaction
@@ -1617,7 +1680,31 @@ pub async fn claim_for_run_with_action(
     action: Option<serde_json::Value>,
     allow_duplicate_source: bool,
 ) -> Result<Option<i32>, DbError> {
-    claim_inner(conn, id, from, actor, action, false, allow_duplicate_source).await
+    claim_inner(conn, id, from, actor, action, false, allow_duplicate_source, None).await
+}
+
+/// What a claim from a row that read the task holds to (the personal
+/// agent's activity, 6.5): the task as it read it, and whose it is.
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimSeen {
+    /// Its version as read: anything written since (set aside for later,
+    /// run again, edited) and the claim misses.
+    pub updated_at: chrono::DateTime<Utc>,
+    /// The assistant's work it is of: `Some(d)`, that work's; `None`, the
+    /// owner's own — no assistant's at all.
+    pub dispatch_id: Option<i32>,
+}
+
+/// [`claim_for_run_with_action`] of the task as a row read it (`seen`).
+pub async fn claim_for_run_seen(
+    conn: &DatabaseConnection,
+    id: i32,
+    from: WorkTaskStatus,
+    actor: &str,
+    action: Option<serde_json::Value>,
+    seen: ClaimSeen,
+) -> Result<Option<i32>, DbError> {
+    claim_inner(conn, id, from, actor, action, false, false, Some(seen)).await
 }
 
 /// The `user_action` event a claim wrote for ledger operation `op_id` (the
@@ -1656,6 +1743,7 @@ pub async fn user_action_by_op(
 /// instruction to override its plan. `allow_duplicate_source` waives the
 /// resurrection guard (see [`resurrection_guard`]) for a claim the user
 /// explicitly confirmed.
+#[allow(clippy::too_many_arguments)]
 async fn claim_inner(
     conn: &DatabaseConnection,
     id: i32,
@@ -1664,6 +1752,7 @@ async fn claim_inner(
     action: Option<serde_json::Value>,
     only_unplanned: bool,
     allow_duplicate_source: bool,
+    seen: Option<ClaimSeen>,
 ) -> Result<Option<i32>, DbError> {
     let now = Utc::now();
     let txn = conn.begin().await?;
@@ -1713,6 +1802,13 @@ async fn claim_inner(
     if only_unplanned {
         update = update.filter(work_task::Column::ScheduledAt.is_null());
     }
+    if let Some(seen) = seen {
+        update = update.filter(work_task::Column::UpdatedAt.eq(seen.updated_at));
+        update = match seen.dispatch_id {
+            Some(d) => update.filter(work_task::Column::PersonalAgentDispatchId.eq(d)),
+            None => update.filter(work_task::Column::PersonalAgentDispatchId.is_null()),
+        };
+    }
     let res = update.exec(&txn).await?;
     if res.rows_affected != 1 {
         txn.rollback().await?;
@@ -1734,6 +1830,20 @@ async fn claim_inner(
             txn.rollback().await?;
             return Err(duplicate_active_source_error(&other));
         }
+    }
+    // The owner's press runs it again (6.5): its work is no turn's from
+    // here — a stop of the turn that ran it before never takes the new run.
+    // In the claim's own transaction: refused, nothing is written.
+    if let Some(d) = seen.and_then(|s| s.dispatch_id) {
+        use crate::db::entities::personal_agent_dispatch as dispatch;
+        dispatch::Entity::update_many()
+            .col_expr(
+                dispatch::Column::SourceBatchId,
+                Expr::value(Some(crate::personal_agent::dispatch::NO_TURN)),
+            )
+            .filter(dispatch::Column::Id.eq(d))
+            .exec(&txn)
+            .await?;
     }
     let run_seq = claimed.run_seq;
     // The instruction lands before the status change, so a newest-first scan
@@ -2002,8 +2112,17 @@ pub async fn claim_due_scheduled(
 /// the next start, optionally carrying the note the user attached to the
 /// requeue.
 ///
-/// The SESSION is not reused: the conversation link is dropped so the next start
-/// runs the task from the top rather than resuming the run the user canceled.
+/// `continue_session` decides what the next start does with the SESSION, since
+/// `launch_mode_for` reads nothing but the conversation link:
+/// - `true` keeps the link, so the next start resumes the canceled run's
+///   session (`Retry`) with the note on top — a cancel to add something the
+///   run had not been told yet;
+/// - `false` drops it, so the next start runs the task from the top in a new
+///   session — a cancel because the run went the wrong way.
+///
+/// A kept link carries the canceled run's `cancelled` conversation status into
+/// the next generation; `mark_running` resets it, so the reconcile sweep never
+/// reads that leftover as the new run's verdict.
 ///
 /// The note is written in the SAME transaction as the CAS: the moment this
 /// commits the task is schedulable, and an `auto_process` folder's pump can
@@ -2014,12 +2133,14 @@ pub async fn requeue_canceled(
     note: Option<&str>,
     blocks: &[serde_json::Value],
     allow_duplicate_source: bool,
+    continue_session: bool,
 ) -> Result<bool, DbError> {
     let now = Utc::now();
     let txn = conn.begin().await?;
-    // Claim first (write-first), then freeze the conversation the requeue is
-    // about to drop, so reopening it never applies the new-conversation
-    // default (codeg#1179).
+    // Claim first (write-first), then — when the requeue drops the
+    // conversation — freeze it, so reopening it never applies the
+    // new-conversation default (codeg#1179). A kept conversation is still the
+    // task's own and needs no freezing.
     let claimed = work_task::Entity::update_many()
         .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
         .filter(work_task::Column::Id.eq(id))
@@ -2031,10 +2152,12 @@ pub async fn requeue_canceled(
         txn.rollback().await?;
         return Ok(false);
     }
-    if let Some(task) = work_task::Entity::find_by_id(id).one(&txn).await? {
-        freeze_outgoing_task_conversation(&txn, &task, None).await?;
+    if !continue_session {
+        if let Some(task) = work_task::Entity::find_by_id(id).one(&txn).await? {
+            freeze_outgoing_task_conversation(&txn, &task, None).await?;
+        }
     }
-    let res = work_task::Entity::update_many()
+    let mut update = work_task::Entity::update_many()
         .col_expr(
             work_task::Column::Status,
             Expr::value(status_str(WorkTaskStatus::Todo)),
@@ -2047,16 +2170,15 @@ pub async fn requeue_canceled(
             Expr::value(None::<chrono::DateTime<Utc>>),
         )
         .col_expr(work_task::Column::FinishedAt, Expr::value(None::<chrono::DateTime<Utc>>))
-        // Drop the link to the run the user just canceled. `launch_mode_for`
-        // reads exactly this column to decide `Retry` vs `Fresh`, so leaving it
-        // meant the next start silently RESUMED the canceled session instead of
-        // starting the task over, and handed the reconcile sweep a conversation
-        // row whose `cancelled` status belongs to the previous generation. The
-        // worktree is still reused; the old conversation still exists in its
-        // folder. Unlike `retry` (failed -> queued), which deliberately
-        // continues the same session, a requeue puts the task back on the board.
-        .col_expr(work_task::Column::ConversationId, Expr::value(None::<i32>))
-        .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(now));
+    if !continue_session {
+        // Starting over: drop the link to the run the user just canceled.
+        // `launch_mode_for` reads exactly this column to decide `Retry` vs
+        // `Fresh`. The worktree is still reused; the old conversation still
+        // exists in its folder.
+        update = update.col_expr(work_task::Column::ConversationId, Expr::value(None::<i32>));
+    }
+    let res = update
         .filter(work_task::Column::Id.eq(id))
         .filter(work_task::Column::Status.eq(WorkTaskStatus::Canceled))
         .filter(work_task::Column::DeletedAt.is_null())
@@ -2381,6 +2503,22 @@ pub async fn mark_running(
         txn.rollback().await?;
         return Ok(false);
     }
+    // The run's conversation is live from this commit on. A resumed one
+    // (retry, follow-up, a requeue that kept its session) still carries the
+    // status its previous turn ended with until this round's prompt send
+    // flips it, and the reconcile sweep reads that status as THIS
+    // generation's verdict when the connection dies in between — a leftover
+    // `cancelled` would cancel the new run, a leftover `pending_review` would
+    // send it to review. Same transaction, so the sweep can never see the
+    // `running` row beside the old status.
+    crate::db::entities::conversation::Entity::update_many()
+        .col_expr(
+            crate::db::entities::conversation::Column::Status,
+            Expr::value(crate::db::entities::conversation::ConversationStatus::InProgress),
+        )
+        .filter(crate::db::entities::conversation::Column::Id.eq(conversation_id))
+        .exec(&txn)
+        .await?;
     status_changed_event(
         &txn,
         id,
@@ -2508,6 +2646,90 @@ pub async fn cancel_running_generation(
         None,
     )
     .await
+}
+
+/// [`cancel_inner`] inside `txn`: `Ok(Some(run_seq))`, the run it ended
+/// (a cancel leaves `run_seq` as it is), when the conditional write took;
+/// `Ok(None)` only when it did not. Writing the task or its event failing
+/// is an error, never `None`. `updated_at`, when given, is another
+/// condition: a task moved since it was read (put back to do) is not
+/// canceled. The event records the run and, a personal agent's stop,
+/// `pa_stop`.
+#[allow(clippy::too_many_arguments)]
+pub async fn cancel_in<C: ConnectionTrait>(
+    txn: &C,
+    id: i32,
+    expected: &[WorkTaskStatus],
+    run_seq: Option<i32>,
+    updated_at: Option<chrono::DateTime<Utc>>,
+    actor: &str,
+    reason: Option<&str>,
+    pa_stop: Option<PaStop>,
+) -> Result<Option<i32>, DbError> {
+    let now = Utc::now();
+    let mut update = cancel_update(id, expected, now);
+    if let Some(run_seq) = run_seq {
+        update = update.filter(work_task::Column::RunSeq.eq(run_seq));
+    }
+    if let Some(at) = updated_at {
+        update = update.filter(work_task::Column::UpdatedAt.eq(at));
+    }
+    if update.exec(txn).await?.rows_affected != 1 {
+        return Ok(None);
+    }
+    let run = work_task::Entity::find_by_id(id)
+        .one(txn)
+        .await?
+        .map(|t| t.run_seq)
+        .ok_or_else(|| DbError::NotFound(format!("task #{id}, inside its own cancel")))?;
+    let mut extra = serde_json::json!({ "run_seq": run });
+    if let Some(r) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+        extra["reason"] = r.into();
+    }
+    if let Some(p) = pa_stop {
+        extra["pa_stop"] = serde_json::json!({ "dispatch_id": p.dispatch_id, "by": p.by });
+    }
+    status_changed_event(txn, id, actor, None, WorkTaskStatus::Canceled, Some(extra)).await?;
+    Ok(Some(run))
+}
+
+/// The write of a cancel: the columns a cancel clears, on a live row in
+/// one of `expected`.
+fn cancel_update(
+    id: i32,
+    expected: &[WorkTaskStatus],
+    now: chrono::DateTime<Utc>,
+) -> sea_orm::UpdateMany<work_task::Entity> {
+    work_task::Entity::update_many()
+        .col_expr(
+            work_task::Column::Status,
+            Expr::value(status_str(WorkTaskStatus::Canceled)),
+        )
+        .col_expr(work_task::Column::ConnectionId, Expr::value(None::<String>))
+        // A cancel mid-repair abandons the auto-remerge; a later requeue must
+        // not re-fire a stale merge.
+        .col_expr(work_task::Column::PendingMerge, Expr::value(None::<String>))
+        // Same reasoning for a planned start: stopping a task drops its plan,
+        // so a requeue days later cannot resurrect a time nobody remembers
+        // setting and launch an agent unattended. (A running row carries no
+        // plan — every claim consumes it — so this only bites the user path,
+        // but the clear belongs to "canceled", not to one caller.)
+        .col_expr(
+            work_task::Column::ScheduledAt,
+            Expr::value(None::<chrono::DateTime<Utc>>),
+        )
+        // Stopping a task the user had put aside settles the question it was
+        // put aside for; a later requeue starts from "canceled", not from a
+        // "handle later" nobody can see any more.
+        .col_expr(
+            work_task::Column::DeferredAt,
+            Expr::value(None::<chrono::DateTime<Utc>>),
+        )
+        .col_expr(work_task::Column::FinishedAt, Expr::value(Some(now)))
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(work_task::Column::Status.is_in(expected.iter().copied()))
+        .filter(work_task::Column::DeletedAt.is_null())
 }
 
 /// running/awaiting_input → review for the given generation. Captures the
@@ -3737,23 +3959,80 @@ pub async fn cancel(
     id: i32,
     reason: Option<&str>,
 ) -> Result<bool, DbError> {
-    cancel_inner(
-        conn,
-        id,
-        &[
-            WorkTaskStatus::Todo,
-            WorkTaskStatus::Queued,
-            WorkTaskStatus::Preparing,
-            WorkTaskStatus::Running,
-            WorkTaskStatus::AwaitingInput,
-            WorkTaskStatus::Review,
-            WorkTaskStatus::Failed,
-        ],
-        None,
-        "user",
-        reason,
-    )
-    .await
+    cancel_inner(conn, id, CANCELABLE, None, "user", reason).await
+}
+
+/// The states a task can be canceled from: any not terminal, but merging.
+pub const CANCELABLE: &[WorkTaskStatus] = &[
+    WorkTaskStatus::Todo,
+    WorkTaskStatus::Queued,
+    WorkTaskStatus::Preparing,
+    WorkTaskStatus::Running,
+    WorkTaskStatus::AwaitingInput,
+    WorkTaskStatus::Review,
+    WorkTaskStatus::Failed,
+];
+
+/// A personal agent's stop of the dispatch a task runs (`by`: who stopped
+/// it, `owner` / `owner_in_session` / `agent`), recorded on the task's
+/// cancel so every reader of the board's history tells it from a cancel
+/// on the board.
+#[derive(Debug, Clone)]
+pub struct PaStop {
+    pub dispatch_id: i32,
+    pub by: String,
+}
+
+/// What a task's cancel event says: who (`actor`), the run it ended
+/// (`run_seq`, absent on events written before it was kept), and — a
+/// personal agent's stop — which dispatch and who stopped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelRecord {
+    pub actor: String,
+    pub run_seq: Option<i32>,
+    pub pa_stop: Option<(i32, String)>,
+}
+
+/// The latest cancel of task `id`'s run `run_seq`, as its `status_changed`
+/// event records it. One with no run recorded is not taken for any run.
+pub async fn latest_cancel_of_run<C: ConnectionTrait>(
+    conn: &C,
+    id: i32,
+    run_seq: i32,
+) -> Result<Option<CancelRecord>, DbError> {
+    let events = work_task_event::Entity::find()
+        .filter(work_task_event::Column::TaskId.eq(id))
+        .filter(work_task_event::Column::Kind.eq("status_changed"))
+        .order_by_desc(work_task_event::Column::Id)
+        .limit(50)
+        .all(conn)
+        .await?;
+    for ev in events {
+        let payload: serde_json::Value = ev
+            .payload
+            .as_deref()
+            .and_then(|p| serde_json::from_str(p).ok())
+            .unwrap_or_default();
+        if payload["to"].as_str() != Some(status_str(WorkTaskStatus::Canceled)) {
+            continue;
+        }
+        let run = payload["run_seq"].as_i64().and_then(|r| i32::try_from(r).ok());
+        if run != Some(run_seq) {
+            continue;
+        }
+        let pa_stop = payload.get("pa_stop").and_then(|p| {
+            Some((
+                i32::try_from(p["dispatch_id"].as_i64()?).ok()?,
+                p["by"].as_str()?.to_string(),
+            ))
+        });
+        return Ok(Some(CancelRecord {
+            actor: ev.actor,
+            run_seq: run,
+            pa_stop,
+        }));
+    }
+    Ok(None)
 }
 
 /// The single conditional UPDATE behind both cancels: `expected` (and, for an
@@ -3768,53 +4047,17 @@ async fn cancel_inner(
     actor: &str,
     reason: Option<&str>,
 ) -> Result<bool, DbError> {
-    let now = Utc::now();
     let txn = conn.begin().await?;
-    let mut update = work_task::Entity::update_many()
-        .col_expr(
-            work_task::Column::Status,
-            Expr::value(status_str(WorkTaskStatus::Canceled)),
-        )
-        .col_expr(work_task::Column::ConnectionId, Expr::value(None::<String>))
-        // A cancel mid-repair abandons the auto-remerge; a later requeue must
-        // not re-fire a stale merge.
-        .col_expr(work_task::Column::PendingMerge, Expr::value(None::<String>))
-        // Same reasoning for a planned start: stopping a task drops its plan,
-        // so a requeue days later cannot resurrect a time nobody remembers
-        // setting and launch an agent unattended. (A running row carries no
-        // plan — every claim consumes it — so this only bites the user path,
-        // but the clear belongs to "canceled", not to one caller.)
-        .col_expr(
-            work_task::Column::ScheduledAt,
-            Expr::value(None::<chrono::DateTime<Utc>>),
-        )
-        // Stopping a task the user had put aside settles the question it was
-        // put aside for; a later requeue starts from "canceled", not from a
-        // "handle later" nobody can see any more.
-        .col_expr(
-            work_task::Column::DeferredAt,
-            Expr::value(None::<chrono::DateTime<Utc>>),
-        )
-        .col_expr(work_task::Column::FinishedAt, Expr::value(Some(now)))
-        .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
-        .filter(work_task::Column::Id.eq(id))
-        .filter(work_task::Column::Status.is_in(expected.iter().copied()))
-        .filter(work_task::Column::DeletedAt.is_null());
-    if let Some(run_seq) = run_seq {
-        update = update.filter(work_task::Column::RunSeq.eq(run_seq));
+    match cancel_in(&txn, id, expected, run_seq, None, actor, reason, None).await? {
+        Some(_) => {
+            txn.commit().await?;
+            Ok(true)
+        }
+        None => {
+            txn.rollback().await?;
+            Ok(false)
+        }
     }
-    let res = update.exec(&txn).await?;
-    if res.rows_affected != 1 {
-        txn.rollback().await?;
-        return Ok(false);
-    }
-    let extra = reason
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-        .map(|r| serde_json::json!({ "reason": r }));
-    status_changed_event(&txn, id, actor, None, WorkTaskStatus::Canceled, extra).await?;
-    txn.commit().await?;
-    Ok(true)
 }
 
 /// Flag / clear the worktree-cleanup outcome. Never touches `status` — a done
@@ -4564,8 +4807,8 @@ mod tests {
     /// `Retry` over `Fresh`, so the second start resumed the killed session
     /// instead of running the task, on a conversation row still recorded as
     /// `cancelled`, which the reconcile sweep then read as this generation's
-    /// verdict. A requeue puts the task back on the board, so it keeps the
-    /// worktree and drops the session.
+    /// verdict. A requeue that starts over keeps the worktree and drops the
+    /// session (the one that continues is pinned below).
     #[tokio::test]
     async fn a_requeue_drops_the_canceled_run_s_conversation() {
         let db = fresh_in_memory_db().await;
@@ -4587,7 +4830,7 @@ mod tests {
             "cancel keeps the link so the stopped run stays reachable"
         );
 
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false)
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false)
             .await
             .unwrap());
         let row = get_model(&db.conn, t.id).await.unwrap();
@@ -4662,7 +4905,7 @@ mod tests {
             .await
             .unwrap());
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         assert_eq!(
             get_model(&db.conn, t.id).await.unwrap().verdict.as_deref(),
             Some("blocked"),
@@ -4677,7 +4920,7 @@ mod tests {
             .unwrap());
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
         assert!(get_model(&db.conn, t.id).await.unwrap().scheduled_at.is_none());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         assert!(get_model(&db.conn, t.id).await.unwrap().scheduled_at.is_none());
 
         // A due plan claims the task and clears the stale verdict with it.
@@ -4692,7 +4935,7 @@ mod tests {
 
         // The auto-process arm holds the same invariant.
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
             .await
             .unwrap()
@@ -4700,7 +4943,7 @@ mod tests {
         assert!(start_running(&db.conn, t.id, seq, 1, "c2").await.unwrap());
         assert!(set_verdict(&db.conn, t.id, seq, "blocked", None).await.unwrap());
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         assert_eq!(
             auto_claim_next(&db.conn, folder_id, 0).await.unwrap(),
             Some(t.id)
@@ -4825,7 +5068,7 @@ mod tests {
         );
 
         // Requeue resurrects it; the next claim bumps the generation.
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         let seq2 = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
             .await
             .unwrap()
@@ -6249,7 +6492,7 @@ mod tests {
         // …and so does requeueing an archived canceled task.
         assert!(cancel(&db.conn, t.id, None).await.unwrap());
         assert!(set_archived(&db.conn, t.id, true).await.unwrap());
-        assert!(requeue_canceled(&db.conn, t.id, None, &[], false).await.unwrap());
+        assert!(requeue_canceled(&db.conn, t.id, None, &[], false, false).await.unwrap());
         let row = get(&db.conn, t.id).await.unwrap();
         assert_eq!(row.status, WorkTaskStatus::Todo);
         assert!(row.archived_at.is_none());
@@ -6821,6 +7064,7 @@ mod tests {
             match handle.await.expect("join").expect("no lock error") {
                 ForgeCreateOutcome::Created(_) => created += 1,
                 ForgeCreateOutcome::Duplicate(_) => duplicate += 1,
+                other => panic!("not a dispatch's: {other:?}"),
             }
         }
         assert_eq!((created, duplicate), (1, 1));
@@ -6992,7 +7236,7 @@ mod tests {
         assert!(err.to_string().contains("duplicate_active_source"), "{err}");
         assert!(err.to_string().contains(&format!("#{}", single.id)), "{err}");
         set_status(combined.id, WorkTaskStatus::Canceled).await;
-        let err = requeue_canceled(&db.conn, combined.id, None, &[], false)
+        let err = requeue_canceled(&db.conn, combined.id, None, &[], false, false)
             .await
             .expect_err("requeue too");
         assert!(err.to_string().contains("duplicate_active_source"), "{err}");
@@ -7086,7 +7330,7 @@ mod tests {
 
         // Requeue road (canceled → todo): same dance on a fresh terminal task.
         set_status(old.id, WorkTaskStatus::Canceled).await;
-        let err = requeue_canceled(&db.conn, old.id, None, &[], false)
+        let err = requeue_canceled(&db.conn, old.id, None, &[], false, false)
             .await
             .expect_err("requeue must hit the resurrection guard");
         assert!(err.to_string().contains("duplicate_active_source"), "got: {err}");
@@ -7095,7 +7339,7 @@ mod tests {
             WorkTaskStatus::Canceled,
             "the refused requeue must roll back"
         );
-        assert!(requeue_canceled(&db.conn, old.id, None, &[], true).await.unwrap());
+        assert!(requeue_canceled(&db.conn, old.id, None, &[], true, false).await.unwrap());
         assert_eq!(
             get(&db.conn, old.id).await.unwrap().status,
             WorkTaskStatus::Todo
@@ -7166,6 +7410,127 @@ mod tests {
         };
         st.config_values.insert("model".into(), model.into());
         settings_set(&db.conn, folder_id, &st).await.unwrap();
+    }
+
+    /// A requeue that continues the session keeps the link, so the next start
+    /// resumes the canceled run (`Retry`) with the note on top; and that
+    /// run's `mark_running` resets the conversation's leftover `cancelled`, so
+    /// the reconcile sweep cannot read it as the new generation's verdict.
+    #[tokio::test]
+    async fn a_requeue_that_continues_keeps_the_session_and_clears_its_cancel() {
+        use crate::db::entities::conversation::{self, ConversationStatus};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-requeue-continue").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let conv_id =
+            bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, conv_id, "c1")
+            .await
+            .unwrap());
+        assert!(cancel(&db.conn, t.id, None).await.unwrap());
+        crate::db::service::conversation_service::update_status(
+            &db.conn,
+            conv_id,
+            ConversationStatus::Cancelled,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            requeue_canceled(&db.conn, t.id, Some("also cover the CLI"), &[], false, true)
+                .await
+                .unwrap()
+        );
+        let row = get_model(&db.conn, t.id).await.unwrap();
+        assert_eq!(row.status, WorkTaskStatus::Todo);
+        assert_eq!(
+            row.conversation_id,
+            Some(conv_id),
+            "continuing keeps the canceled run's session for the next start"
+        );
+        let conv = conversation::Entity::find_by_id(conv_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            conv.selector_state.is_none(),
+            "a kept conversation is still the task's own — nothing to freeze"
+        );
+        let events = list_events(&db.conn, t.id, 50).await.unwrap();
+        assert!(
+            events.iter().any(|e| e.kind == "user_action"
+                && e.payload.as_ref().and_then(|p| p.get("note")?.as_str())
+                    == Some("also cover the CLI")),
+            "the note still reaches the next run"
+        );
+
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, conv_id, "c2")
+            .await
+            .unwrap());
+        let conv = conversation::Entity::find_by_id(conv_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            conv.status,
+            ConversationStatus::InProgress,
+            "the new generation must not inherit the canceled run's status"
+        );
+    }
+
+    /// A bound task's work-order edit leaves the marker a resumed retry reads
+    /// to re-send the order; a no-op save, or a task with no session to
+    /// resume, leaves none.
+    #[tokio::test]
+    async fn only_a_bound_task_s_work_order_edit_is_marked() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-edit-marker").await;
+        let edits = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                list_events(&conn, id, 100)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|e| {
+                        e.kind == "user_action"
+                            && e.payload.as_ref().and_then(|p| p.get("action")?.as_str())
+                                == Some("edit")
+                    })
+                    .count()
+            }
+        };
+        let mut rewritten = draft(folder_id, "t");
+        rewritten.config["prompt_blocks"] =
+            serde_json::json!([{ "type": "text", "text": "do the other thing" }]);
+
+        let unbound = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        update(&db.conn, unbound.id, rewritten.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            edits(unbound.id).await,
+            0,
+            "a fresh run gets the whole order anyway"
+        );
+
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+        update(&db.conn, t.id, draft(folder_id, "t")).await.unwrap();
+        assert_eq!(edits(t.id).await, 0, "saving it unchanged is not an edit");
+        update(&db.conn, t.id, rewritten).await.unwrap();
+        assert_eq!(edits(t.id).await, 1);
     }
 
     fn cfg_of(info: &WorkTaskInfo) -> WorkTaskConfig {

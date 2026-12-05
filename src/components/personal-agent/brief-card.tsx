@@ -13,6 +13,7 @@
  * it, each thing on it a row as an assistant's list item is (`list-row`).
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   CircleCheck,
@@ -37,17 +38,43 @@ import { cn } from "@/lib/utils"
 import { useRoster } from "@/stores/personal-agent-roster-store"
 
 import { BotAvatar } from "./bot-avatar"
-import { LIST_ROW, ROW_BODY, RowIcon, RowLines } from "./list-row"
+import { LIST_ROW, LIST_SHOWN, ROW_BODY, RowIcon, RowLines } from "./list-row"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
+import { PanelMoreRow } from "./panel-section"
 import { CardMessage, SheetPart, useBotName } from "./shared"
 import { TidyLines, tidyRowsOf } from "./tidy-lines"
 import { BriefRows } from "./today-section"
 
 type NoticeItem = Extract<MessageItem, { kind: "notice" }>
 
-/** Rows a part shows before "…and N more". */
-const PART_SHOWN = 8
+/** A list's first few, as an assistant's list on its card shows
+ *  (`LIST_SHOWN`), and the way to the rest under them: "Show all (N more)",
+ *  then "Show less". `null` for a list that fits. */
+function useListFold<T>(items: readonly T[]): {
+  shown: readonly T[]
+  more: React.ReactNode
+} {
+  const tc = useTranslations("PersonalAgent.card")
+  const [open, setOpen] = useState(false)
+  if (items.length <= LIST_SHOWN) return { shown: items, more: null }
+  return {
+    shown: open ? items : items.slice(0, LIST_SHOWN),
+    more: (
+      <div className="flex">
+        <PanelMoreRow
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          data-pa-brief-more={open ? "collapse" : "expand"}
+        >
+          {open
+            ? tc("listLess")
+            : tc("listMore", { count: items.length - LIST_SHOWN })}
+        </PanelMoreRow>
+      </div>
+    ),
+  }
+}
 
 /** A thing of a part as a row, as an assistant's list item is
  *  (`PaItemCard`): no surface of its own, a hairline over and under it. */
@@ -115,20 +142,19 @@ function RowsPart({
   messages?: BriefTonightMessage[]
 }) {
   const t = useTranslations("PersonalAgent.brief")
+  // Each list its first few, the rest behind "Show all".
+  const rowFold = useListFold(rows)
+  const messageFold = useListFold(messages)
   if (rows.length === 0 && messages.length === 0) return null
   return (
     <Part name={name} title={t(`part.${name}` as "part.needs")}>
       {rows.length > 0 ? (
-        <BriefRows rows={rows.slice(0, PART_SHOWN)} dispatches={dispatches} />
+        <BriefRows rows={[...rowFold.shown]} dispatches={dispatches} />
       ) : null}
-      {rows.length > PART_SHOWN ? (
-        <p className="text-[0.6875rem] text-muted-foreground">
-          {t("more", { count: rows.length - PART_SHOWN })}
-        </p>
-      ) : null}
+      {rowFold.more}
       {messages.length > 0 ? (
         <ul className="flex flex-col">
-          {messages.map((msg) => (
+          {messageFold.shown.map((msg) => (
             <li
               key={msg.id}
               className={LINE_ROW}
@@ -154,6 +180,7 @@ function RowsPart({
           ))}
         </ul>
       ) : null}
+      {messageFold.more}
     </Part>
   )
 }
@@ -232,6 +259,8 @@ function counts(v: BriefWeekCount[]): string {
 /** The week's figures (6.6, 3.1), as codeg gathered them. */
 export function WeekPart({ week }: { week: BriefWeek }) {
   const t = useTranslations("PersonalAgent.brief.week")
+  // Each assistant's tokens: its first few, the rest on asking.
+  const botFold = useListFold(week.tokens_by_bot)
   const most = Math.max(1, ...week.tokens_by_day.map(([, n]) => n))
   const modes = Object.entries(week.by_mode)
     .map(([m, n]) => `${t(`mode.${m}` as "mode.task")} ${n}`)
@@ -398,7 +427,7 @@ export function WeekPart({ week }: { week: BriefWeek }) {
           </div>
           {week.tokens_by_bot.length > 0 ? (
             <ul className="flex flex-col gap-0.5">
-              {week.tokens_by_bot.map((b) => (
+              {botFold.shown.map((b) => (
                 <li
                   key={b.bot_id}
                   className="text-xs leading-5 text-muted-foreground"
@@ -414,6 +443,7 @@ export function WeekPart({ week }: { week: BriefWeek }) {
               ))}
             </ul>
           ) : null}
+          {botFold.more}
         </div>
       ) : null}
     </Part>
@@ -431,6 +461,9 @@ export function BriefCard({ item }: { item: NoticeItem }) {
   const week = m?.week ?? null
   const messages = Array.isArray(m?.tonight_messages) ? m.tonight_messages : []
   const tidied = tidyRowsOf(m?.tidied)
+  const botFold = useListFold(bots)
+  const looseFold = useListFold(loose)
+  const tidyFold = useListFold(tidied)
   const parts: { name: string; rows: TodayRow[] }[] = [
     { name: "needs", rows: rowsOf(m?.needs) },
     { name: "tonight", rows: rowsOf(m?.tonight) },
@@ -469,10 +502,7 @@ export function BriefCard({ item }: { item: NoticeItem }) {
       >
         {shown ? (
           // Its parts on the card, as an assistant's brief is drawn.
-          <SheetPart
-            data-pa-brief-body
-            className="flex flex-col gap-5 pt-3 pb-3.5"
-          >
+          <SheetPart data-pa-brief-body className="flex flex-col gap-5">
             {parts.map((p) => (
               <RowsPart
                 key={p.name}
@@ -482,23 +512,25 @@ export function BriefCard({ item }: { item: NoticeItem }) {
                 messages={p.name === "tonight" ? messages : undefined}
               />
             ))}
-            <TidyLines rows={tidied} />
+            <TidyLines rows={[...tidyFold.shown]} more={tidyFold.more} />
             {bots.length > 0 ? (
               <Part name="bots" title={t("part.bots")}>
                 <ul className="flex flex-col">
-                  {bots.map((b) => (
+                  {botFold.shown.map((b) => (
                     <BotLine key={b.bot_id} line={b} />
                   ))}
                 </ul>
+                {botFold.more}
               </Part>
             ) : null}
             {loose.length > 0 && m ? (
               <Part name="loose" title={t("part.loose")}>
                 <ul className="flex flex-col">
-                  {loose.map((l) => (
+                  {looseFold.shown.map((l) => (
                     <LooseLine key={`${l.kind}:${l.id}`} loose={l} at={m.at} />
                   ))}
                 </ul>
+                {looseFold.more}
               </Part>
             ) : null}
             {y && y.total > 0 ? (

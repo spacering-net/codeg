@@ -26,7 +26,7 @@ use crate::db::entities::personal_agent_timeline::TimelineKind;
 use crate::db::service::personal_agent_service as svc;
 use crate::db::AppDatabase;
 use crate::models::personal_agent::{
-    DispatchInfo, ItemInfo, PersonalAgentDayStat, PersonalAgentDraft, PersonalAgentWorkStat,
+    DispatchInfo, ItemActResult, ItemInfo, PersonalAgentDayStat, PersonalAgentDraft, PersonalAgentWorkStat,
     PersonalAgentFile, PersonalAgentInfo, PersonalAgentSnapshot, PersonalAgentStats,
     PersonalAgentUsagePoint, TimelineChanges, TimelineCursor, TimelinePage, TimelineRow,
 };
@@ -58,6 +58,28 @@ async fn engine(bot_id: Option<i32>) -> Result<Arc<PersonalAgentEngine>, AppComm
 
 fn refused(message: String) -> AppCommandError {
     AppCommandError::invalid_input(message)
+}
+
+/// Run the owner's act `work` on a task of its own and wait for it: a
+/// caller that goes away midway — in server mode a closed tab drops its
+/// request — does not cut it short between two of its writes (a message
+/// recorded but not handed over, a card pressed but not answered, a stop
+/// booked but its work still running).
+pub(crate) async fn on_own_task<T: Send + 'static>(
+    work: impl std::future::Future<Output = Result<T, AppCommandError>> + Send + 'static,
+) -> Result<T, AppCommandError> {
+    tokio::spawn(work)
+        .await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?
+}
+
+/// A refusal the page words in the owner's language when it can.
+fn refusal(r: crate::personal_agent::refusal::Refusal) -> AppCommandError {
+    let err = AppCommandError::invalid_input(r.message);
+    match r.key {
+        Some(key) => err.with_i18n(key, r.params),
+        None => err,
+    }
 }
 
 /// The assistant a page call is about: `bot_id`, which must exist, or — when
@@ -166,18 +188,22 @@ pub async fn personal_agent_items_core(
     let items = svc::list_items(&db.conn, bot, &statuses, 500).await?;
     let mut out = Vec::with_capacity(items.len());
     for i in items {
-        let dispatch_state = match i.dispatch_id {
-            Some(id) => svc::get_dispatch(&db.conn, id).await?.map(|d| d.state),
-            None => None,
-        };
-        out.push(item_info(i, dispatch_state));
+        out.push(item_info_now(db, i).await?);
     }
     Ok(out)
+}
+
+async fn message_source(
+    db: &AppDatabase,
+    i: &crate::db::entities::personal_agent_item::Model,
+) -> crate::personal_agent::today::MessageSource {
+    crate::personal_agent::today::message_source(db, i).await
 }
 
 fn item_info(
     i: crate::db::entities::personal_agent_item::Model,
     dispatch_state: Option<DispatchState>,
+    source: crate::personal_agent::today::MessageSource,
 ) -> ItemInfo {
     ItemInfo {
         id: i.id,
@@ -197,6 +223,14 @@ fn item_info(
         act_spec: i.act_spec.as_deref().and_then(|a| serde_json::from_str(a).ok()),
         fired_at: i.fired_at,
         mention: i.mention.as_deref().and_then(|m| serde_json::from_str(m).ok()),
+        closed_at: i.closed_at,
+        closed_by: i.closed_by,
+        closed_how: i.closed_how,
+        answer_row_id: i.answer_row_id,
+        answer_state: i.answer_state,
+        peer: source.peer,
+        written: source.written,
+        direction: source.direction,
     }
 }
 
@@ -316,7 +350,11 @@ pub(crate) async fn dispatch_infos(
                 .map(|c| c.folder_id),
             None => None,
         };
+        let stopped = crate::personal_agent::stop::stopped_by_of(&d);
+        let handoff = crate::personal_agent::handoff::handoff_info(&db.conn, &d).await;
         out.push(DispatchInfo {
+            stopped_by: stopped.as_ref().map(|b| b.key()),
+            stop_reason: stopped.as_ref().and_then(|b| b.reason()).map(str::to_string),
             id: d.id,
             mode: d.mode,
             work: crate::personal_agent::dispatch::work_of(&d),
@@ -340,7 +378,7 @@ pub(crate) async fn dispatch_infos(
             ladder,
             answered_for_you,
             task,
-            done_when: d.done_when,
+            handoff,
             acceptance,
             check_for: check.map(|r| r.dispatch_id),
             check_round: check.map(|r| r.round),
@@ -671,26 +709,67 @@ pub async fn personal_agent_turn_steps_core(
 }
 
 /// The owner settles one of an assistant's open matters on the panel or a
-/// card: done, dropped, later (it waits with no time), or snoozed `until`
-/// — `15m`, `1h`, `tomorrow` (morning) or a time (6.1). Handed-out work
-/// ends with the work itself.
+/// card (`from`: `panel`, the default, or `card`): done, dropped, later (it
+/// waits with no time), or snoozed `until` — `15m`, `1h`, `tomorrow`
+/// (morning) or a time (6.1). Handed-out work ends with the work itself.
+/// The panel's act comes with what takes it back (`undo`).
+#[allow(clippy::too_many_arguments)]
 pub async fn personal_agent_item_act_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
     item_id: i32,
     act: String,
     until: Option<String>,
+    from: Option<String>,
+    expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<ItemActResult, AppCommandError> {
+    let engine = engine(bot_id).await?;
+    let acted = on_own_task(async move {
+        engine
+            .settle_item_seen(
+                item_id,
+                &act,
+                until.as_deref(),
+                crate::personal_agent::reminders::OpSource::from_page(from.as_deref()),
+                expect_updated_at,
+            )
+            .await
+            .map_err(refusal)
+    })
+    .await?;
+    Ok(ItemActResult {
+        item: item_info_now(db, acted.item).await?,
+        undo: acted.undo,
+        withdrawn: acted.withdrawn,
+    })
+}
+
+/// The owner takes back what they just did to one of an assistant's
+/// matters on the panel (`undo`, the token the act gave): within ten
+/// minutes, and only while nothing changed since.
+pub async fn personal_agent_item_undo_core(
+    db: &AppDatabase,
+    bot_id: Option<i32>,
+    item_id: i32,
+    undo: i32,
 ) -> Result<ItemInfo, AppCommandError> {
     let engine = engine(bot_id).await?;
-    let item = engine
-        .settle_item(item_id, &act, until.as_deref())
-        .await
-        .map_err(refused)?;
+    let item =
+        on_own_task(async move { engine.undo_item(item_id, undo).await.map_err(refusal) }).await?;
+    item_info_now(db, item).await
+}
+
+/// A matter as the page shows it, with its work's state as it is now.
+async fn item_info_now(
+    db: &AppDatabase,
+    item: crate::db::entities::personal_agent_item::Model,
+) -> Result<ItemInfo, AppCommandError> {
     let dispatch_state = match item.dispatch_id {
         Some(id) => svc::get_dispatch(&db.conn, id).await?.map(|d| d.state),
         None => None,
     };
-    Ok(item_info(item, dispatch_state))
+    let source = message_source(db, &item).await;
+    Ok(item_info(item, dispatch_state, source))
 }
 
 /// One codeg window's beat (6.2, 1.12): whether it has the focus, and how
@@ -753,17 +832,39 @@ async fn activity_in(
         .await?
         .is_some_and(|b| b.kind == crate::db::entities::personal_agent::BotKind::Primary);
     let now = crate::personal_agent::clock::now();
-    let (today, mut rows) = crate::personal_agent::today::today_from(db, manager, now, None).await;
+    let (mut today, mut rows) = crate::personal_agent::today::today_from(db, manager, now, None).await;
+    // A pull request ready to merge whose card is gone: the panel's own row
+    // (6.1), the work it delivers read with it.
+    let ready = std::mem::take(&mut today.ready_prs);
+    for d in ready.iter().filter_map(|r| r.dispatch_id) {
+        if !rows.iter().any(|r| r.id == d) {
+            if let Some(m) = svc::get_dispatch(&db.conn, d).await? {
+                rows.push(m);
+            }
+        }
+    }
+    today.watching.extend(ready);
+    today.watching.sort_by_key(|r| std::cmp::Reverse(r.at));
+    // Watched pull requests it gave up reading today: done today says so.
+    let gone = std::mem::take(&mut today.gone_prs);
+    today.done.extend(gone);
+    // What each row waiting on the owner asks, answered on it (7.5).
+    crate::personal_agent::activity_facts::fill_asks(db, manager, &mut today).await;
     // Its open matters, all of them, as they are now — none another's work
     // took over (B1); on the primary's page, every assistant's, as "today"
     // has.
-    let page_bots = if primary {
+    let page_bots: Vec<i32> = if primary {
         svc::list_bots(&db.conn).await?.into_iter().map(|b| b.id).collect()
     } else {
         vec![bot]
     };
+    // And those settled today, with who did it and how (§3.7).
+    today.done.extend(
+        crate::personal_agent::today::closed_matters(db, &page_bots, today.day_start, now).await,
+    );
+    today.done.sort_by_key(|r| std::cmp::Reverse(r.at));
     let mut open = Vec::new();
-    for b in page_bots {
+    for &b in &page_bots {
         open.extend(
             svc::list_items(&db.conn, b, &[ItemStatus::Open, ItemStatus::Waiting], i64::MAX as u64)
                 .await?,
@@ -773,6 +874,7 @@ async fn activity_in(
     let mut item_bots = HashMap::new();
     let mut item_tasks = HashMap::new();
     let mut item_cards = HashMap::new();
+    let mut item_messages = HashMap::new();
     for i in open {
         let dispatch = match i.dispatch_id {
             Some(id) => svc::get_dispatch(&db.conn, id).await?,
@@ -794,27 +896,100 @@ async fn activity_in(
             && matches!(i.waits_for, Some(WaitsFor::Owner | WaitsFor::Agent));
         if fired {
             if let Some((notice, card)) = crate::personal_agent::today::reminder_card(db, &i).await {
-                let state = card
+                let data = card
                     .data
                     .as_deref()
-                    .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+                    .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok());
+                let state = data
+                    .as_ref()
                     .and_then(|d| d["state"].as_str().map(str::to_string));
                 item_cards.insert(
                     i.id,
                     ItemCard {
                         row_id: card.id,
+                        notice_id: notice.id,
                         open: notice.state == NoticeState::Open && state.as_deref() == Some("open"),
                         handed: state.as_deref() == Some("handed"),
+                        woke: state.as_deref() == Some("woke"),
+                        hand_row: data
+                            .as_ref()
+                            .and_then(|d| d["hand_row_id"].as_i64())
+                            .and_then(|r| i32::try_from(r).ok()),
                     },
                 );
             }
         }
         item_bots.insert(i.id, i.bot_id.unwrap_or(bot));
-        items.push(item_info(i, dispatch.map(|d| d.state)));
+        let source = message_source(db, &i).await;
+        if let Some(m) = source.sent {
+            item_messages.insert(i.id, m);
+        }
+        items.push(item_info(i, dispatch.map(|d| d.state), source));
     }
     let routines = crate::personal_agent::routines::routines_of(db, Some(bot))
         .await
         .map_err(AppCommandError::task_execution_failed)?;
+    // Where each input stands, each watched pull request (6.2): from the
+    // database, as the rest.
+    let prefs = crate::personal_agent::today::account_prefs(db).await;
+    let facts = crate::personal_agent::activity_facts::read(
+        db,
+        &today,
+        &items,
+        &item_bots,
+        &item_cards,
+        &item_messages,
+        &prefs,
+        now,
+    )
+    .await;
+    // What stops a row under way, read with the rest (6.2) — here, not in
+    // "today", which a brief keeps: a board task's own work, its check, a
+    // round fixing a pull request.
+    let stoppers: Vec<i32> = today
+        .needs
+        .iter()
+        .chain(&today.watching)
+        .flat_map(|r| [r.work_dispatch_id, r.check_dispatch_id])
+        .flatten()
+        .chain(facts.watches.values().filter_map(|w| w.fixing))
+        .collect();
+    for d in stoppers {
+        if !rows.iter().any(|r| r.id == d) {
+            if let Some(m) = svc::get_dispatch(&db.conn, d).await? {
+                rows.push(m);
+            }
+        }
+    }
+    // The work a stop can reach now.
+    let live_work = rows
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.state,
+                crate::db::entities::personal_agent_dispatch::DispatchState::Queued
+                    | crate::db::entities::personal_agent_dispatch::DispatchState::Running
+                    | crate::db::entities::personal_agent_dispatch::DispatchState::WaitingInput
+            )
+        })
+        .map(|d| d.id)
+        .collect();
+    // Where the work the rows point at came from: a message's matter goes
+    // in the row of the work its receiver does for it.
+    let works = rows
+        .iter()
+        .map(|d| {
+            (
+                d.id,
+                crate::personal_agent::activity_view::WorkSource {
+                    bot: d.bot_id,
+                    for_input: d.for_input.clone(),
+                    thread: d.thread_id,
+                },
+            )
+        })
+        .collect();
+    let dismissed = crate::personal_agent::activity_dismiss::load(&db.conn).await;
     let mut view = merge(Inputs {
         bot,
         primary,
@@ -823,10 +998,26 @@ async fn activity_in(
         item_bots,
         item_tasks,
         item_cards,
+        item_messages,
+        works,
+        facts,
+        live_work,
         routines,
+        dismissed: dismissed.clone(),
         as_of: now,
     });
     view.dispatches = dispatch_infos(db, rows).await?;
+    view.ignored_cards
+        .extend(crate::personal_agent::activity_dismiss::ignored_card_rows(&db.conn, &dismissed).await);
+    let ignored = crate::personal_agent::activity_dismiss::read_ignored(
+        &db.conn,
+        std::mem::take(&mut view.ignored_cards),
+    )
+    .await;
+    view.ignored_cards = ignored.rows;
+    view.ignored_prompts = ignored.prompts;
+    view.ignored_work =
+        crate::personal_agent::activity_dismiss::ignored_work(&db.conn, &dismissed).await;
     Ok(view)
 }
 
@@ -1063,12 +1254,33 @@ pub async fn personal_agent_history_rebuild_core(
 
 /// The owner's [Stop] on a task card (8.5, 4.10): this one piece of work,
 /// where it runs. False when it is past stopping (done, merging).
+/// The owner's [Stop] on a piece of work's card (5.7), with what the card
+/// read: the dispatch's version, and its board task's run and version. A
+/// card that read it before it changed (another window followed it up
+/// meanwhile) is told `changed`, and nothing is stopped.
 pub async fn personal_agent_dispatch_stop_core(
     bot_id: Option<i32>,
     dispatch_id: i32,
-) -> Result<bool, AppCommandError> {
+    expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    expect_run_seq: Option<i32>,
+    expect_task_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<crate::personal_agent::stop::StopReply, AppCommandError> {
+    use crate::personal_agent::stop::{StopExpect, StopReply, StoppedBy};
     let engine = engine(bot_id).await?;
-    engine.stop_one(dispatch_id).await.map_err(refused)
+    let expect = StopExpect {
+        updated_at: expect_updated_at,
+        run_seq: expect_run_seq,
+        task_updated_at: expect_task_updated_at,
+        run_by_batch: None,
+    };
+    on_own_task(async move {
+        engine
+            .stop_one(dispatch_id, StoppedBy::Owner, expect)
+            .await
+            .map(|o| StopReply::from(&o))
+            .map_err(refused)
+    })
+    .await
 }
 
 /// What the owner's answer on a question card came to (7.3.1).
@@ -1195,26 +1407,36 @@ pub async fn personal_agent_send_core(
     blocks: Option<Vec<PromptInputBlock>>,
     reply_to: Option<i32>,
     card: Option<crate::personal_agent::card_acts::CardClick>,
+    answers_item: Option<i32>,
 ) -> Result<TimelineRow, AppCommandError> {
     let engine = engine(bot_id).await?;
     // From a button on one of the assistant's cards (9.2): it quotes that
     // card, and the card keeps the press.
     if let Some(card) = card {
+        if answers_item.is_some() {
+            return Err(refused("a button's message answers no question".to_string()));
+        }
         let Some(row_id) = reply_to else {
             return Err(refused("a button's message quotes its card".to_string()));
         };
         if blocks.is_some_and(|b| !b.is_empty()) {
             return Err(refused("a button's message carries no attachments".to_string()));
         }
-        return engine
-            .send_card_reply(text, row_id, card)
-            .await
-            .map_err(refused);
+        return on_own_task(async move {
+            engine
+                .send_card_reply(text, row_id, card)
+                .await
+                .map_err(refused)
+        })
+        .await;
     }
-    engine
-        .send_owner_message(text, blocks.unwrap_or_default(), reply_to)
-        .await
-        .map_err(refused)
+    on_own_task(async move {
+        engine
+            .send_from_page(text, blocks.unwrap_or_default(), reply_to, answers_item)
+            .await
+            .map_err(refusal)
+    })
+    .await
 }
 
 /// The owner pressed a button on one of the assistant's cards that acts
@@ -1246,6 +1468,344 @@ pub async fn personal_agent_card_act_core(
 /// started on yet (4.10).
 pub async fn personal_agent_cancel_core(bot_id: Option<i32>) -> Result<(), AppCommandError> {
     engine(bot_id).await?.stop().await.map_err(refused)
+}
+
+/// [Stop {name}'s turn] on the activity: the turn of batch `batch_id` only —
+/// one that ended already, or another begun since, is not stopped. Whether
+/// it was stopped.
+pub async fn personal_agent_cancel_turn_core(
+    bot_id: Option<i32>,
+    batch_id: i32,
+) -> Result<bool, AppCommandError> {
+    engine(bot_id).await?.stop_batch(batch_id).await.map_err(refused)
+}
+
+/// [Retry] on a failed row of the activity (6.5): work `dispatch_id` of
+/// assistant `bot_id`'s again (its board task's run, read as
+/// `expect_task_updated_at`, when it is one), or — no assistant handed it
+/// out — the owner's own failed task `task_id`; as the row read it
+/// (`expect_updated_at`, the version): one changed since is refused.
+pub async fn personal_agent_work_retry_core(
+    db: &AppDatabase,
+    bot_id: Option<i32>,
+    dispatch_id: Option<i32>,
+    task_id: Option<i32>,
+    expect_updated_at: chrono::DateTime<chrono::Utc>,
+    expect_task_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<serde_json::Value, AppCommandError> {
+    match (dispatch_id, task_id) {
+        (Some(id), _) => {
+            let engine = engine(bot_id).await?;
+            on_own_task(async move {
+                engine
+                    .retry_work(id, expect_updated_at, expect_task_updated_at)
+                    .await
+                    .map_err(refusal)
+            })
+            .await
+        }
+        (None, Some(task)) => {
+            let db = AppDatabase {
+                conn: db.conn.clone(),
+            };
+            on_own_task(async move {
+                // The owner's own: none of an assistant's work.
+                crate::personal_agent::activity_acts::retry_task(
+                    &db,
+                    task,
+                    crate::db::service::work_task_service::ClaimSeen {
+                        updated_at: expect_updated_at,
+                        dispatch_id: None,
+                    },
+                    None,
+                    Some(format!(
+                        "pa-row-retry-task-{task}-{}",
+                        expect_updated_at.timestamp_millis()
+                    )),
+                )
+                .await
+                .map_err(refusal)?;
+                Ok(serde_json::json!({ "task_id": task }))
+            })
+            .await
+        }
+        (None, None) => Err(refused("name the work or the task to retry".into())),
+    }
+}
+
+/// [Hand to {name}] on a failed row of the activity (6.5): the work's
+/// assistant asked by the owner to look into it, as the row read it.
+pub async fn personal_agent_dispatch_hand_core(
+    bot_id: Option<i32>,
+    dispatch_id: i32,
+    expect_updated_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppCommandError> {
+    let engine = engine(bot_id).await?;
+    on_own_task(async move {
+        engine
+            .hand_failed_work(dispatch_id, expect_updated_at)
+            .await
+            .map_err(refusal)
+    })
+    .await
+}
+
+/// [Merge PR] on the activity (6.5): watched pull request `watch_id` merged
+/// at `head_sha`, the head the row read. What came of it: `merging` (on its
+/// card), `failed`, `asked`, `refused`, `unread`, or `changed` (the head
+/// moved, or it cannot be merged now).
+pub async fn personal_agent_pr_merge_core(
+    bot_id: Option<i32>,
+    watch_id: i32,
+    head_sha: String,
+) -> Result<serde_json::Value, AppCommandError> {
+    let engine = engine(bot_id).await?;
+    on_own_task(async move {
+        engine
+            .merge_watched_pr(watch_id, &head_sha)
+            .await
+            .map_err(refusal)
+    })
+    .await
+}
+
+/// [Ask again] on the activity (6.5): the message assistant `bot_id`'s
+/// matter `item_id` waits on, which its receiver ended its turn on without
+/// answering, asked again. Whether this press asked (`false`: asked a
+/// moment ago).
+pub async fn personal_agent_message_nudge_core(
+    bot_id: Option<i32>,
+    item_id: i32,
+) -> Result<bool, AppCommandError> {
+    engine(bot_id)
+        .await?
+        .nudge_matter(item_id)
+        .await
+        .map_err(refusal)
+}
+
+/// [Ignore] on a row waiting on the owner (the activity): `mark`, the row
+/// as it stood ([`crate::personal_agent::activity_view::dismiss_mark`]),
+/// left out of every list until it moves on.
+///
+/// `hand`: the row is of a piece of the assistant's work (its board task as
+/// the row read it) — that work, ignored as it stands, in the same write:
+/// what the roster says its assistant has on its hands leaves it out too
+/// ([`crate::personal_agent::activity_dismiss::hand_mark`]).
+pub async fn personal_agent_activity_dismiss_core(
+    db: &AppDatabase,
+    mark: String,
+    hand: Option<HandIgnore>,
+) -> Result<(), AppCommandError> {
+    let mark = mark.trim();
+    if mark.is_empty() {
+        return Err(AppCommandError::invalid_input("nothing to ignore"));
+    }
+    let hand = hand_ignore_mark(db, hand.as_ref()).await?;
+    let mut marks = vec![mark];
+    marks.extend(hand.as_ref().map(|(m, _)| m.as_str()));
+    crate::personal_agent::activity_dismiss::dismiss_all(&db.conn, &marks)
+        .await
+        .map_err(AppCommandError::from)?;
+    // What its assistant's roster line says: without it now.
+    if let (Some((_, Some(bot))), Some(host)) = (hand, crate::personal_agent::host::host()) {
+        host.touch(bot);
+    }
+    Ok(())
+}
+
+/// The mark of the work an ignored row or card is of, as it stands
+/// ([`crate::personal_agent::activity_dismiss::hand_mark`]), with its
+/// assistant: its board task as the row read it (`at`) — else as it is now
+/// — or, work that is no board task's, the work itself as it is now.
+/// `None`: no such work.
+async fn hand_ignore_mark(
+    db: &AppDatabase,
+    hand: Option<&HandIgnore>,
+) -> Result<Option<(String, Option<i32>)>, AppCommandError> {
+    let Some(hand) = hand else {
+        return Ok(None);
+    };
+    // A watched pull request's row names its watch: the work it watches.
+    let dispatch_id = match (hand.dispatch_id, hand.watch_id) {
+        (Some(id), _) => Some(id),
+        (None, Some(watch)) => crate::db::entities::personal_agent_watch::Entity::find_by_id(watch)
+            .one(&db.conn)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+            .and_then(|w| w.dispatch_id),
+        (None, None) => None,
+    };
+    let Some(dispatch_id) = dispatch_id else {
+        return Ok(None);
+    };
+    let Some(dispatch) =
+        crate::db::entities::personal_agent_dispatch::Entity::find_by_id(dispatch_id)
+            .one(&db.conn)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let at = match (hand.at, dispatch.work_task_id) {
+        (Some(at), _) => at,
+        (None, Some(task)) => crate::db::entities::work_task::Entity::find_by_id(task)
+            .one(&db.conn)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+            .map_or(dispatch.updated_at, |t| t.updated_at),
+        (None, None) => dispatch.updated_at,
+    };
+    Ok(Some((
+        crate::personal_agent::activity_dismiss::hand_mark(dispatch.id, at),
+        dispatch.bot_id,
+    )))
+}
+
+/// The work an ignored row is of: the dispatch (or, a watched pull
+/// request's row, its watch), and its board task's `updated_at` as the row
+/// read it (`None`: the row did not read it, or the work is no board
+/// task's).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandIgnore {
+    #[serde(default)]
+    pub dispatch_id: Option<i32>,
+    /// A watched pull request's row, which names only its watch.
+    #[serde(default)]
+    pub watch_id: Option<i32>,
+    #[serde(default)]
+    pub at: Option<chrono::DateTime<Utc>>,
+}
+
+/// [Ignore] on a card waiting on the owner — on the card in the
+/// conversation, or on the activity row that stands for it: the card as it
+/// stands ([`crate::personal_agent::activity_dismiss::card_mark`]) waits on
+/// nobody until it moves on — out of the assistant's face and the roster,
+/// the activity and its counts — and can still be answered where it is.
+///
+/// `expect` is the card as the owner saw it, so an Ignore pressed on what it
+/// was never hides what it is now: `phase`, where it stood (its payload's
+/// `phase`, else its `state`); `updated_at`, its notice as the row read it —
+/// refused when either moved since (a merge approved elsewhere whose outcome
+/// cannot be told, a card reopened). `row_mark`:
+/// the row's own mark as well ([`crate::personal_agent::activity_view::dismiss_mark`]),
+/// for a row that waits on more than the card (its pull request unread):
+/// kept with the card's in one write, both or neither.
+pub async fn personal_agent_notice_ignore_core(
+    db: &AppDatabase,
+    notice_id: i32,
+    expect: NoticeIgnoreExpect,
+) -> Result<(), AppCommandError> {
+    let NoticeIgnoreExpect {
+        phase: expect_phase,
+        updated_at: expect_updated_at,
+        row_mark,
+        hand,
+    } = expect;
+    use crate::db::entities::personal_agent_notice::{self as notice, NoticeKind, NoticeState};
+    let card = notice::Entity::find_by_id(notice_id)
+        .one(&db.conn)
+        .await
+        .map_err(|e| AppCommandError::database_error(e.to_string()))?
+        .ok_or_else(|| AppCommandError::not_found("no such card"))?;
+    if card.state != NoticeState::Open {
+        return Err(AppCommandError::invalid_input(
+            "this card no longer waits on you",
+        ));
+    }
+    if let Some(expected) = expect_phase {
+        let payload: serde_json::Value = serde_json::from_str(&card.payload).unwrap_or_default();
+        let phase = payload["phase"].as_str().or(payload["state"].as_str());
+        if phase != Some(expected.as_str()) {
+            return Err(AppCommandError::invalid_input(
+                "this card changed since you saw it; look at it again",
+            ));
+        }
+    }
+    if expect_updated_at
+        .is_some_and(|at| at.timestamp_millis() != card.updated_at.timestamp_millis())
+    {
+        return Err(AppCommandError::invalid_input(
+            "this card changed since you saw it; look at it again",
+        ));
+    }
+    let mark = crate::personal_agent::activity_dismiss::card_mark(card.id, card.updated_at);
+    let row_mark = row_mark.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    // The work the card's row is of, ignored with it: its roster line too —
+    // the work the card itself is of, as its timeline row records it (a pull
+    // request's card: the work its watch was of when it was raised), not
+    // whatever its watch or a matter on its row is of now. A pull request's
+    // card that records none was raised for none. Any other card whose row
+    // records no work (a merge's approval): the work the activity row named
+    // — by its dispatch, never by a watch, which may have moved on.
+    let named = match card.timeline_id {
+        Some(row) => svc::get_row(&db.conn, row)
+            .await
+            .map_err(|e| AppCommandError::database_error(e.to_string()))?
+            .and_then(|r| r.dispatch_id),
+        None => None,
+    };
+    let hand = match (hand, named) {
+        (Some(h), Some(id)) => Some(HandIgnore {
+            dispatch_id: Some(id),
+            watch_id: None,
+            at: if h.dispatch_id == Some(id) { h.at } else { None },
+        }),
+        (Some(_), None) if card.kind == NoticeKind::Pr => None,
+        (Some(h), None) => h.dispatch_id.map(|id| HandIgnore {
+            dispatch_id: Some(id),
+            watch_id: None,
+            at: h.at,
+        }),
+        (None, _) => None,
+    };
+    let hand = hand_ignore_mark(db, hand.as_ref()).await?;
+    let mut marks = vec![mark.as_str()];
+    marks.extend(row_mark.as_deref());
+    marks.extend(hand.as_ref().map(|(m, _)| m.as_str()));
+    crate::personal_agent::activity_dismiss::dismiss_all(&db.conn, &marks)
+        .await
+        .map_err(AppCommandError::from)?;
+    // What its assistant's face and the roster say: without it now — and
+    // those of the assistants it is shown to where its work came from (a
+    // forwarded ask's copies), which waited on it too.
+    if let Some(host) = crate::personal_agent::host::host() {
+        let work_bot = hand.and_then(|(_, bot)| bot);
+        let payload: serde_json::Value = serde_json::from_str(&card.payload).unwrap_or_default();
+        let mirrored = payload["mirrors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["bot_id"].as_i64())
+            .filter_map(|b| i32::try_from(b).ok());
+        let mut touched: Vec<i32> = card.bot_id.into_iter().chain(work_bot).chain(mirrored).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        for bot in touched {
+            host.touch(bot);
+        }
+    }
+    Ok(())
+}
+
+/// What an Ignore on a card answers to, as the owner saw it (all optional:
+/// a field left out is not checked).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeIgnoreExpect {
+    /// Where the card stood: its payload's `phase`, else its `state`.
+    #[serde(default)]
+    pub phase: Option<String>,
+    /// Its notice's `updated_at`, as the activity row read it.
+    #[serde(default)]
+    pub updated_at: Option<chrono::DateTime<Utc>>,
+    /// The row's own mark, kept with the card's.
+    #[serde(default)]
+    pub row_mark: Option<String>,
+    /// The work the row is of, ignored with the card as it stands.
+    #[serde(default)]
+    pub hand: Option<HandIgnore>,
 }
 
 /// "Stop everything": all the assistant has going.
@@ -1347,7 +1907,8 @@ pub async fn personal_agent_resend_core(
     bot_id: Option<i32>,
     row_id: i32,
 ) -> Result<TimelineRow, AppCommandError> {
-    engine(bot_id).await?.resend(row_id).await.map_err(refused)
+    let engine = engine(bot_id).await?;
+    on_own_task(async move { engine.resend(row_id).await.map_err(refused) }).await
 }
 
 /// The owner has seen the page up to row `up_to`. Not an act of the agent's,
@@ -1449,12 +2010,16 @@ pub async fn personal_agent_notice_act_core(
     notice_id: i32,
     action: String,
     text: Option<String>,
+    expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<TimelineRow, AppCommandError> {
-    engine(bot_id)
-        .await?
-        .act_on_notice_with(notice_id, &action, text)
-        .await
-        .map_err(refused)
+    let engine = engine(bot_id).await?;
+    on_own_task(async move {
+        engine
+            .act_on_notice_seen(notice_id, &action, text, expect_updated_at)
+            .await
+            .map_err(refusal)
+    })
+    .await
 }
 
 pub async fn personal_agent_answer_question_core(
@@ -1466,6 +2031,9 @@ pub async fn personal_agent_answer_question_core(
         .await?
         .answer_question(&question_id, answer)
         .await
+        // Answered, too late, or withdrawn: the card settles from the row
+        // either way, so none of them is an error to the page.
+        .map(|_| ())
         .map_err(refused)
 }
 
@@ -1478,6 +2046,7 @@ pub async fn personal_agent_answer_plan_core(
         .await?
         .answer_plan_approval(&approval_id, answer)
         .await
+        .map(|_| ())
         .map_err(refused)
 }
 
@@ -1613,7 +2182,9 @@ pub async fn personal_agent_bot_create_core(
         Some(WorkChoice::Config { config }) => WorkSpec::Config(config),
         Some(WorkChoice::SameAsBrain) | None => WorkSpec::SameAsBrain,
     };
-    made_answer(engine.create_bot(spec).await)
+    // On a task of its own: a closed tab never cuts it short with its
+    // insert already queued (`on_own_task`).
+    on_own_task(async move { made_answer(engine.create_bot(spec).await) }).await
 }
 
 /// Copy a work assistant (4.14).
@@ -1623,7 +2194,10 @@ pub async fn personal_agent_bot_copy_core(
     locale: Option<String>,
 ) -> Result<BotMade, AppCommandError> {
     let engine = engine(None).await?;
-    made_answer(engine.copy_bot(bot_id, &name, locale.as_deref()).await)
+    on_own_task(async move {
+        made_answer(engine.copy_bot(bot_id, &name, locale.as_deref()).await)
+    })
+    .await
 }
 
 /// What deleting a work assistant touches, for the confirmation.
@@ -1639,14 +2213,19 @@ pub async fn personal_agent_bot_delete_core(
     options: crate::models::personal_agent_bots::BotDeleteOptions,
 ) -> Result<(), AppCommandError> {
     let primary = engine(None).await?;
-    let worker = match crate::personal_agent::host::host() {
-        Some(h) => h.existing_worker(bot_id).await,
-        None => None,
-    };
-    primary
-        .delete_bot(bot_id, &options, worker)
-        .await
-        .map_err(refused)
+    // On a task of its own: a closed tab never cuts it short between the
+    // row deleted and the rest of the deletion (`on_own_task`).
+    on_own_task(async move {
+        let worker = match crate::personal_agent::host::host() {
+            Some(h) => h.existing_worker(bot_id).await,
+            None => None,
+        };
+        primary
+            .delete_bot(bot_id, &options, worker)
+            .await
+            .map_err(refused)
+    })
+    .await
 }
 
 /// An answer on a choice card: one of its choices (`key`, with
@@ -1659,17 +2238,20 @@ pub async fn personal_agent_choice_answer_core(
     project_id: Option<i32>,
     answers: Option<Vec<crate::personal_agent::meet::ChoicePick>>,
 ) -> Result<TimelineRow, AppCommandError> {
-    engine(bot_id)
-        .await?
-        .answer_choice(
-            notice_id,
-            key.as_deref(),
-            text.as_deref(),
-            project_id,
-            answers.as_deref(),
-        )
-        .await
-        .map_err(refused)
+    let engine = engine(bot_id).await?;
+    on_own_task(async move {
+        engine
+            .answer_choice(
+                notice_id,
+                key.as_deref(),
+                text.as_deref(),
+                project_id,
+                answers.as_deref(),
+            )
+            .await
+            .map_err(refused)
+    })
+    .await
 }
 
 /// The projects the assistants may keep an eye on (`prefs.projects`, 5.4):
@@ -1752,8 +2334,21 @@ pub async fn personal_agent_item_act(
     item_id: i32,
     act: String,
     until: Option<String>,
+    from: Option<String>,
+    expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<ItemActResult, AppCommandError> {
+    personal_agent_item_act_core(&db, bot_id, item_id, act, until, from, expect_updated_at).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_item_undo(
+    db: State<'_, AppDatabase>,
+    bot_id: Option<i32>,
+    item_id: i32,
+    undo: i32,
 ) -> Result<ItemInfo, AppCommandError> {
-    personal_agent_item_act_core(&db, bot_id, item_id, act, until).await
+    personal_agent_item_undo_core(&db, bot_id, item_id, undo).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1856,6 +2451,26 @@ pub async fn personal_agent_activity(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_activity_dismiss(
+    db: State<'_, AppDatabase>,
+    mark: String,
+    hand: Option<HandIgnore>,
+) -> Result<(), AppCommandError> {
+    personal_agent_activity_dismiss_core(&db, mark, hand).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_notice_ignore(
+    db: State<'_, AppDatabase>,
+    notice_id: i32,
+    expect: Option<NoticeIgnoreExpect>,
+) -> Result<(), AppCommandError> {
+    personal_agent_notice_ignore_core(&db, notice_id, expect.unwrap_or_default()).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn notification_prefs_sync(
     db: State<'_, AppDatabase>,
     enabled: bool,
@@ -1880,8 +2495,18 @@ pub async fn personal_agent_avatar_png(
 pub async fn personal_agent_dispatch_stop(
     bot_id: Option<i32>,
     dispatch_id: i32,
-) -> Result<bool, AppCommandError> {
-    personal_agent_dispatch_stop_core(bot_id, dispatch_id).await
+    expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    expect_run_seq: Option<i32>,
+    expect_task_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<crate::personal_agent::stop::StopReply, AppCommandError> {
+    personal_agent_dispatch_stop_core(
+        bot_id,
+        dispatch_id,
+        expect_updated_at,
+        expect_run_seq,
+        expect_task_updated_at,
+    )
+    .await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -2026,8 +2651,9 @@ pub async fn personal_agent_send(
     blocks: Option<Vec<PromptInputBlock>>,
     reply_to: Option<i32>,
     card: Option<crate::personal_agent::card_acts::CardClick>,
+    answers_item: Option<i32>,
 ) -> Result<TimelineRow, AppCommandError> {
-    personal_agent_send_core(bot_id, text, blocks, reply_to, card).await
+    personal_agent_send_core(bot_id, text, blocks, reply_to, card, answers_item).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -2049,6 +2675,65 @@ pub async fn personal_agent_cancel(
     bot_id: Option<i32>,
 ) -> Result<(), AppCommandError> {
     personal_agent_cancel_core(bot_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_cancel_turn(
+    bot_id: Option<i32>,
+    batch_id: i32,
+) -> Result<bool, AppCommandError> {
+    personal_agent_cancel_turn_core(bot_id, batch_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_work_retry(
+    db: State<'_, AppDatabase>,
+    bot_id: Option<i32>,
+    dispatch_id: Option<i32>,
+    task_id: Option<i32>,
+    expect_updated_at: chrono::DateTime<chrono::Utc>,
+    expect_task_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<serde_json::Value, AppCommandError> {
+    personal_agent_work_retry_core(
+        &db,
+        bot_id,
+        dispatch_id,
+        task_id,
+        expect_updated_at,
+        expect_task_updated_at,
+    )
+    .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_dispatch_hand(
+    bot_id: Option<i32>,
+    dispatch_id: i32,
+    expect_updated_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppCommandError> {
+    personal_agent_dispatch_hand_core(bot_id, dispatch_id, expect_updated_at).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_pr_merge(
+    bot_id: Option<i32>,
+    watch_id: i32,
+    head_sha: String,
+) -> Result<serde_json::Value, AppCommandError> {
+    personal_agent_pr_merge_core(bot_id, watch_id, head_sha).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn personal_agent_message_nudge(
+    bot_id: Option<i32>,
+    item_id: i32,
+) -> Result<bool, AppCommandError> {
+    personal_agent_message_nudge_core(bot_id, item_id).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -2184,8 +2869,9 @@ pub async fn personal_agent_notice_act(
     notice_id: i32,
     action: String,
     text: Option<String>,
+    expect_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<TimelineRow, AppCommandError> {
-    personal_agent_notice_act_core(bot_id, notice_id, action, text).await
+    personal_agent_notice_act_core(bot_id, notice_id, action, text, expect_updated_at).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -2348,4 +3034,36 @@ pub async fn personal_agent_starter(
     notice_id: i32,
 ) -> Result<TimelineRow, AppCommandError> {
     personal_agent_starter_core(bot_id, notice_id).await
+}
+
+#[cfg(test)]
+mod own_task_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The owner's act runs to its end though its caller went away midway
+    /// (a closed tab drops its request).
+    #[tokio::test]
+    async fn an_act_on_its_own_task_ends_though_its_caller_went_away() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        let call = on_own_task(async move {
+            let _ = wait.await;
+            d.store(true, Ordering::SeqCst);
+            Ok::<_, AppCommandError>(())
+        });
+        // The caller gives up before the act is through.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), call)
+            .await
+            .is_err());
+        go.send(()).unwrap();
+        for _ in 0..200 {
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(done.load(Ordering::SeqCst), "it ran to its end");
+    }
 }

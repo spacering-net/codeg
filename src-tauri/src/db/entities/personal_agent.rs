@@ -35,7 +35,8 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub settings: String,
     /// The owner's working directory; `None` is `<data dir>/personal-agent`
-    /// for the primary, `<data dir>/personal-agent-bots/<uid>` for a worker.
+    /// for the primary, `<data dir>/personal-agent-bots/<uid>` for a worker
+    /// (`-dev` names on a debug desktop build: `workdir::default_workdir_of_bot`).
     #[sea_orm(column_type = "Text", nullable)]
     pub workdir: Option<String>,
     /// The hidden `personal` folder backing the working directory.

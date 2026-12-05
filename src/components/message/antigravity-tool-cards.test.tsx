@@ -43,6 +43,7 @@ import {
   StaticConnectionStoreProvider,
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
+import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
   StaticDelegationProvider,
   type DelegationContextValue,
@@ -50,7 +51,10 @@ import {
 import enMessages from "@/i18n/messages/en.json"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { parseInput as parseDelegationInput } from "@/lib/delegation-card"
-import { normalizeToolName } from "@/lib/tool-call-normalization"
+import {
+  inferLiveToolName,
+  normalizeToolName,
+} from "@/lib/tool-call-normalization"
 
 // The delegation row reads its binding from the delegation provider and the
 // child's live state from the connections store; outside the workspace tree
@@ -62,6 +66,8 @@ const STORE: ConnectionStoreApi = {
   getActiveKey: () => null,
   subscribeKey: () => () => {},
   subscribeActiveKey: () => () => {},
+  getAttention: () => EMPTY_ATTENTION_INDEX,
+  subscribeAttention: () => () => {},
 }
 const DELEGATION: DelegationContextValue = {
   findByParentToolUseId: () => undefined,
@@ -148,6 +154,65 @@ describe("Antigravity run_command renders as a terminal", () => {
     // The JSON tree this card used to render.
     expect(container.textContent).not.toContain("combinedOutput")
     expect(container.textContent).not.toContain("formatted_output")
+  })
+})
+
+describe("Antigravity file tools render as edits, not sub-agents", () => {
+  // agy 1.5.20's live edit_file as the backend forwards it: agy's own title
+  // and `{}` rawOutput, the PascalCase arguments rewritten into the Edit
+  // card's keys (`canonical_file_tool_input`). In a checkout whose path has
+  // an `agent` segment it used to render as a "Sub-agent starting…" card
+  // with `{}` under it.
+  const PATH = "/Users/x/work/weiquan-agent/app/providers/deepseek.py"
+  const TITLE = "File weiquan-agent/app/providers/deepseek.py"
+  const INPUT = JSON.stringify({
+    file_path: PATH,
+    new_string: "timeout = 30",
+    old_string: "timeout = 10",
+  })
+
+  it("draws a live edit_file as an edit of its file", () => {
+    const { container } = renderParts([
+      {
+        type: "tool-call",
+        toolCallId: "18f2eaf5-fbbe-4dd2-ae32-464f555f6fe4",
+        toolName: inferLiveToolName({
+          title: TITLE,
+          kind: "edit",
+          rawInput: INPUT,
+        }),
+        input: INPUT,
+        state: "output-available",
+        output: "{}",
+      },
+    ])
+
+    expect(container.textContent).not.toContain(
+      enMessages.Folder.chat.contentParts.agentFallbackTitle
+    )
+    expect(container.textContent).toContain("deepseek.py")
+    expect(container.textContent).toContain("timeout = 30")
+  })
+
+  it("keeps a call it can only name by its path off the sub-agent card", () => {
+    const { container } = renderParts([
+      {
+        type: "tool-call",
+        toolCallId: "18f2eaf5-fbbe-4dd2-ae32-464f555f6fe4",
+        toolName: inferLiveToolName({
+          title: TITLE,
+          kind: "edit",
+          rawInput: "{}",
+        }),
+        input: "{}",
+        state: "output-available",
+        output: "{}",
+      },
+    ])
+
+    expect(container.textContent).not.toContain(
+      enMessages.Folder.chat.contentParts.agentFallbackTitle
+    )
   })
 })
 

@@ -34,6 +34,11 @@ import { MessageRow } from "./message-row"
 import { FLAT_REQUEST } from "./ask-card"
 import { QuoteBar } from "./quote-bar"
 import {
+  CardIgnoreButton,
+  IgnoredFold,
+  useIgnoredPrompts,
+} from "./ignored-actions"
+import {
   CardMessage,
   num,
   SheetPart,
@@ -41,6 +46,8 @@ import {
   useBotName,
   usePageScope,
 } from "./shared"
+
+import { ElsewhereImages } from "./event-card"
 
 type MirrorItem = Extract<MessageItem, { kind: "mirror" }>
 
@@ -60,7 +67,16 @@ function SettledIcon({ state }: { state: string }) {
   return <Icon className="size-3.5 shrink-0" aria-hidden />
 }
 
+/** Asked in another assistant's session, in a folder of its own. */
 export function MirrorCard({ item }: { item: MirrorItem }) {
+  return (
+    <ElsewhereImages>
+      <MirrorCardBody item={item} />
+    </ElsewhereImages>
+  )
+}
+
+function MirrorCardBody({ item }: { item: MirrorItem }) {
   const t = useTranslations("PersonalAgent.mirror")
   const botId = useBotId()
   const { readOnly } = usePageScope()
@@ -81,6 +97,35 @@ export function MirrorCard({ item }: { item: MirrorItem }) {
   const forRow = num(data, "for_row")
   const refId = row.ref_id ?? ""
   const fail = (e: unknown) => toast.error(toErrorMessage(e))
+  // What it asks, answered here — the request's own card.
+  const request =
+    row.kind === "permission" ? (
+      <PermissionDialog
+        permission={{
+          request_id: refId,
+          tool_call: data.tool_call ?? null,
+          options: (data.options as PermissionOptionInfo[]) ?? [],
+        }}
+        agentType={(str(data, "agent_type") as AgentType) ?? "claude_code"}
+        onRespond={(requestId, optionId) => {
+          personalAgentRespondPermission(requestId, optionId, botId).catch(fail)
+        }}
+      />
+    ) : (
+      <AskQuestionCard
+        question={{
+          question_id: refId,
+          questions: (data.questions as QuestionSpec[]) ?? [],
+          created_at: row.created_at,
+        }}
+        onAnswer={(questionId, answer) =>
+          personalAgentAnswerQuestion(questionId, answer, botId)
+        }
+      />
+    )
+  // Ignored as it stands — the request it is a copy of, from its row or
+  // its own [Ignore]: folded away.
+  const ignored = useIgnoredPrompts().has(refId)
   const heading =
     row.kind === "permission"
       ? t("permission", { name })
@@ -110,6 +155,13 @@ export function MirrorCard({ item }: { item: MirrorItem }) {
           <>
             <BotAvatar avatar={avatar} name={name} size={16} />
             <span className="font-medium">{heading}</span>
+            {pending && !readOnly && refId && !ignored ? (
+              <CardIgnoreButton
+                rowId={null}
+                askedUnder={refId}
+                className="-my-1.5"
+              />
+            ) : null}
           </>
         }
       >
@@ -121,39 +173,14 @@ export function MirrorCard({ item }: { item: MirrorItem }) {
         ) : null}
         {/* What it asks: to answer here — the request's own card as a band
             of this one — or as it was asked. */}
-        {pending && !readOnly && refId ? (
-          <SheetPart className={FLAT_REQUEST}>
-            {row.kind === "permission" ? (
-              <PermissionDialog
-                permission={{
-                  request_id: refId,
-                  tool_call: data.tool_call ?? null,
-                  options: (data.options as PermissionOptionInfo[]) ?? [],
-                }}
-                agentType={
-                  (str(data, "agent_type") as AgentType) ?? "claude_code"
-                }
-                onRespond={(requestId, optionId) => {
-                  personalAgentRespondPermission(
-                    requestId,
-                    optionId,
-                    botId
-                  ).catch(fail)
-                }}
-              />
-            ) : (
-              <AskQuestionCard
-                question={{
-                  question_id: refId,
-                  questions: (data.questions as QuestionSpec[]) ?? [],
-                  created_at: row.created_at,
-                }}
-                onAnswer={(questionId, answer) =>
-                  personalAgentAnswerQuestion(questionId, answer, botId)
-                }
-              />
-            )}
-          </SheetPart>
+        {pending && !readOnly && refId && ignored ? (
+          <IgnoredFold
+            contentClassName={cn("-mx-3 -mb-3 min-w-0", FLAT_REQUEST)}
+          >
+            {request}
+          </IgnoredFold>
+        ) : pending && !readOnly && refId ? (
+          <SheetPart className={FLAT_REQUEST}>{request}</SheetPart>
         ) : (
           <SheetPart>
             <p className="text-sm leading-5 break-words">{row.body}</p>

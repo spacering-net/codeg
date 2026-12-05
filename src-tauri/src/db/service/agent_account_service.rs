@@ -632,9 +632,10 @@ mod tests {
             .collect();
         let position = |name: &str| names.iter().position(|n| n == name).expect(name);
         assert!(
-            position("m20261125_000002_agent_account_compatibility")
-                > position("m20261125_000001_personal_agent")
+            position("m20261204_000001_agent_account_compatibility")
+                > position("m20261201_000001_personal_agent_handoff")
         );
+        position("m20261125_000002_agent_account_compatibility");
         position("m20261017_000001_agent_account");
         position("m20261024_000001_agent_account_compatibility");
     }
@@ -656,13 +657,13 @@ mod tests {
         }
 
         // A fresh install of the current upstream schema already includes the
-        // personal-agent and conversation-selector migrations.
+        // personal-agent, model-provider-protocol and conversation-selector migrations.
         struct CurrentMain;
         #[async_trait::async_trait]
         impl MigratorTrait for CurrentMain {
             fn migrations() -> Vec<Box<dyn MigrationTrait>> {
                 migrations_from_fixture(include_str!(
-                    "../../../tests/fixtures/main-eda77d88-migrations.txt"
+                    "../../../tests/fixtures/main-8afe994b-migrations.txt"
                 ))
             }
         }

@@ -106,6 +106,11 @@ pub struct RestartParams {
     /// work item that already has another active task).
     #[serde(default)]
     pub allow_duplicate_source: bool,
+    /// Requeue only: resume the canceled run's session at the next start
+    /// instead of starting over in a new one. Absent → start over (what a
+    /// requeue always did before the choice existed).
+    #[serde(default)]
+    pub continue_session: bool,
 }
 
 /// Plan a to-do task's start. `scheduledAt` is RFC 3339; absent or null clears
@@ -130,6 +135,9 @@ pub struct CancelParams {
     /// Take the worktree (and its work branch) along with the stop.
     #[serde(default)]
     pub delete_worktree: bool,
+    /// The run the dialog asking showed; absent: whatever runs now.
+    #[serde(default)]
+    pub expect_run_seq: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +152,9 @@ pub struct MergeParams {
     /// predates the field, which is what `default` covers.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// The run the dialog asking showed; absent: the one in review now.
+    #[serde(default)]
+    pub expect_run_seq: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +191,13 @@ pub struct DeliverPrParams {
     /// the push. Absent refuses a dirty worktree, as it always did.
     #[serde(default)]
     pub commit_message: Option<String>,
+    /// The run the dialog asking showed; absent: the one in review now.
+    #[serde(default)]
+    pub expect_run_seq: Option<i32>,
+    /// The description the user approved for a pull request this delivery
+    /// opens. Absent (or blank) = the fixed body codeg always wrote.
+    #[serde(default)]
+    pub pr_body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -368,6 +386,7 @@ pub async fn work_task_requeue(
         params.note,
         params.blocks,
         params.allow_duplicate_source,
+        params.continue_session,
     )
     .await
         .map_err(AppCommandError::from)?;
@@ -396,7 +415,12 @@ pub async fn work_task_return(
 pub async fn work_task_cancel(
     Json(params): Json<CancelParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    core::work_task_cancel_core(params.id, params.reason, params.delete_worktree)
+    core::work_task_cancel_core(
+        params.id,
+        params.reason,
+        params.delete_worktree,
+        params.expect_run_seq,
+    )
         .await
         .map_err(AppCommandError::from)?;
     Ok(Json(()))
@@ -421,6 +445,7 @@ pub async fn work_task_merge(
         params.message,
         params.delete_worktree,
         params.instructions,
+        params.expect_run_seq,
     )
     .await
     .map_err(AppCommandError::from)?;
@@ -450,6 +475,8 @@ pub async fn work_task_deliver_pr(
         params.mark_done,
         params.closes,
         params.commit_message,
+        params.expect_run_seq,
+        params.pr_body,
     )
     .await
     .map_err(AppCommandError::from)?;

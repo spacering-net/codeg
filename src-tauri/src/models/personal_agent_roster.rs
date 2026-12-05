@@ -117,6 +117,23 @@ pub struct NeedsYou {
     /// the assistant answering for them (7.3.1).
     #[serde(skip)]
     pub forwarded: bool,
+    /// A card's: its notice, what the activity panel answers it by.
+    #[serde(skip)]
+    pub notice_id: Option<i32>,
+    /// ... a watched pull request's card: the watch.
+    #[serde(skip)]
+    pub watch_id: Option<i32>,
+    /// ... where the card stands (a forge action's or a plan's phase, an
+    /// acceptance's state).
+    #[serde(skip)]
+    pub phase: Option<String>,
+    /// ... an acceptance's: it says what sending the work back would.
+    #[serde(skip)]
+    pub has_message: bool,
+    /// ... a card's notice as it stands: what an Ignore pressed on it
+    /// answers to (refused once it moved on).
+    #[serde(skip)]
+    pub notice_updated_at: Option<DateTime<Utc>>,
 }
 
 /// One step, as the page says it in a short line (8.4). The same shape says
@@ -154,13 +171,26 @@ pub struct StepLine {
     /// A dispatch the step made or followed up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<i32>,
+    /// That dispatch's board task: what the owner knows it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_task_id: Option<i32>,
+    /// That dispatch's title: what work with no board task is shown by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_title: Option<String>,
 }
 
 /// Handed-out work an activity is from.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ActivityWork {
     pub dispatch_id: i32,
+    /// Its board task: what the owner knows it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_task_id: Option<i32>,
     pub title: String,
+    /// codeg's own read-only check of another piece of work (an acceptance
+    /// check or a fact check), under that work's title: not new work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_check: bool,
 }
 
 /// What it is doing now: its brain's step, or — its brain at rest — the
@@ -188,6 +218,15 @@ pub struct HandWork {
     pub ladder: super::personal_agent_overview::Ladder,
     /// Its pull request, watched.
     pub pr: Option<super::personal_agent_overview::PrFacts>,
+    /// codeg's own read-only check of another piece of work (an acceptance
+    /// check or a fact check), under that work's title: not new work.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_check: bool,
+    /// The owner ignored it as it stands (its board task as it was then,
+    /// [`crate::personal_agent::activity_dismiss::hand_mark`]): still on its
+    /// hands, but not a line that waits on them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
 }
 
 /// A message of its another assistant has not answered yet.

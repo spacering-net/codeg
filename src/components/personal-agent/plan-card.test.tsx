@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { PlanStepView, PlanView, TimelineRow } from "@/lib/types"
+import { usePersonalAgentActivity } from "@/stores/personal-agent-activity-store"
 
 const api = vi.hoisted(() => ({
   personalAgentNoticeAct: vi.fn(async () => ({})),
@@ -145,7 +146,10 @@ beforeEach(() => {
   api.personalAgentNoticeAct.mockClear()
   onQuote.mockClear()
 })
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  usePersonalAgentActivity.setState({ reads: {} })
+})
 
 describe("the plan card", () => {
   it("lists the steps with who, what they wait for and where they stand", () => {
@@ -236,6 +240,33 @@ describe("the plan card", () => {
     expect(waitsForOwner(card(plan()))).toBe(false)
     expect(waitsForOwner(card(plan({ state: "stuck" })))).toBe(true)
     expect(waitsForOwner(card(plan({ state: "draft" })))).toBe(true)
+  })
+
+  it("ignored as it stands, its buttons and its steps' fold away together", () => {
+    usePersonalAgentActivity.setState({
+      reads: {
+        primary: {
+          bot: null,
+          at: 1,
+          view: { capabilities: ["card_ignore"], ignored_cards: [41] } as never,
+        },
+      },
+    })
+    const p = plan({
+      steps: [
+        step(1, { state: "done", ready: true }),
+        step(2, { ready: true, confirmed: false, depends_on: [1] }),
+      ],
+      total: 2,
+    })
+    const { container } = draw(card(p))
+    expect(acts(container)).toEqual([])
+    const fold = screen.getByRole("button", { name: "Ignored" })
+    fireEvent.click(fold)
+    expect(acts(container)).toContain("confirm:2")
+    expect(acts(container)).toContain("stop")
+    fireEvent.click(fold)
+    expect(acts(container)).toEqual([])
   })
 
   it("stuck, it says on which step; done, it has nothing to press", () => {

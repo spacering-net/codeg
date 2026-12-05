@@ -11,6 +11,8 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { LiveMessage } from "@/contexts/acp-connections-context"
+import { antigravityStepsOfCall } from "@/lib/plan-parse"
+import { PARENT_TOOL_CALL_META_KEY } from "@/lib/tool-call-normalization"
 import type { PlanEntryInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import {
@@ -32,8 +34,10 @@ interface AgentPlanOverlayProps {
 
 const NO_PLAN_ENTRIES: PlanEntryInfo[] = []
 
-/** The entries of the live reply's latest plan block; a shared empty array
- *  when it has none, so a caller's memo sees no change. */
+/** The entries of the live reply's latest plan — a plan block, or a Google
+ *  Antigravity `update_steps` call, which is its plan (agy sends no ACP plan
+ *  update; the transcript draws the call as a plan card in its place); a
+ *  shared empty array when it has none, so a caller's memo sees no change. */
 export function getLatestPlanEntries(
   message: LiveMessage | null
 ): PlanEntryInfo[] {
@@ -44,9 +48,24 @@ export function getLatestPlanEntries(
     if (block.type === "plan") {
       return block.entries
     }
+    // A sub-agent's own checklist (its calls name their launch) is not the
+    // reply's plan; the transcript nests it in the sub-agent's card.
+    if (block.type === "tool_call" && !isSubagentCall(block.info.meta)) {
+      const steps = antigravityStepsOfCall(block.info)
+      if (steps) return steps
+    }
   }
 
   return NO_PLAN_ENTRIES
+}
+
+function isSubagentCall(meta: unknown): boolean {
+  return (
+    !!meta &&
+    typeof meta === "object" &&
+    typeof (meta as Record<string, unknown>)[PARENT_TOOL_CALL_META_KEY] ===
+      "string"
+  )
 }
 
 function StatusIcon({
