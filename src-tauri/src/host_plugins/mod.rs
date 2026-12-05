@@ -1,0 +1,23 @@
+mod bundle;
+mod catalog;
+mod common;
+pub mod lifecycle;
+mod manifest;
+mod runtime;
+mod schema;
+mod settings;
+pub mod source;
+mod storage;
+
+pub use catalog::{
+    ExpectedPlugin, HostPlugins, InstallPreview, InstalledPlugin, Mutation, PluginUpdate,
+    SettingsChangedEvent, SettingsRequest, TurnActivity,
+};
+pub use common::{PluginUiAction, CATALOG_CHANGED, MAX_MANIFEST_BYTES, SETTINGS_CHANGED};
+pub use lifecycle::PLUGIN_EVENT;
+pub use manifest::{
+    AcpProviderCapabilitySummary, LifecycleHookSummary, Manifest, PluginCapabilitySummary,
+    PluginRiskLevel,
+};
+pub use runtime::{ByteBudget, ExecutionLane, ExecutionOutput, RuntimeCallSpec};
+pub use settings::PluginSettings;
