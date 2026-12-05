@@ -1302,6 +1302,83 @@ function applyGroupInvariants() {
   persistGroupState()
 }
 
+/** Most recently activated tab ids, newest first. Only used to decide which
+ *  background tabs keep their content mounted: a background tab is merely
+ *  `visibility: hidden`, and accumulated nodes slow every switch, so the
+ *  conversation panel keeps the DOM of only the last few. Not persisted —
+ *  starts empty after a reload. */
+const recentTabIdOrder: string[] = []
+const RECENT_TAB_ORDER_LIMIT = 32
+/** The snapshot must keep a stable reference; useSyncExternalStore compares it
+ *  to decide whether anything changed. */
+let recentTabIdOrderSnapshot: readonly string[] = []
+const recentTabIdOrderListeners = new Set<() => void>()
+
+function rememberActiveTab(tabId: string) {
+  if (recentTabIdOrder[0] === tabId) return
+  const i = recentTabIdOrder.indexOf(tabId)
+  if (i >= 0) recentTabIdOrder.splice(i, 1)
+  recentTabIdOrder.unshift(tabId)
+  if (recentTabIdOrder.length > RECENT_TAB_ORDER_LIMIT) {
+    recentTabIdOrder.length = RECENT_TAB_ORDER_LIMIT
+  }
+  recentTabIdOrderSnapshot = [...recentTabIdOrder]
+  for (const listener of recentTabIdOrderListeners) listener()
+}
+
+export function subscribeRecentTabIdOrder(listener: () => void): () => void {
+  recentTabIdOrderListeners.add(listener)
+  return () => {
+    recentTabIdOrderListeners.delete(listener)
+  }
+}
+
+export function getRecentTabIdOrder(): readonly string[] {
+  return recentTabIdOrderSnapshot
+}
+
+/** Tabs with activity that lives only in their mounted view: a running turn, a
+ *  queued message, an in-flight upload, an unsaved message edit. Unmounting one
+ *  loses that state, so the mount budget must not evict them. Reference-counted
+ *  so several sources can pin the same tab. */
+const keepAlivePins = new Map<string, number>()
+/** Stable reference for useSyncExternalStore. */
+let keepAlivePinSnapshot: ReadonlySet<string> = new Set()
+const keepAlivePinListeners = new Set<() => void>()
+
+function publishKeepAlivePins() {
+  const next = new Set(keepAlivePins.keys())
+  const unchanged =
+    next.size === keepAlivePinSnapshot.size &&
+    [...next].every((id) => keepAlivePinSnapshot.has(id))
+  if (unchanged) return
+  keepAlivePinSnapshot = next
+  for (const listener of keepAlivePinListeners) listener()
+}
+
+export function pinKeepAliveTab(tabId: string): void {
+  keepAlivePins.set(tabId, (keepAlivePins.get(tabId) ?? 0) + 1)
+  publishKeepAlivePins()
+}
+
+export function unpinKeepAliveTab(tabId: string): void {
+  const remaining = (keepAlivePins.get(tabId) ?? 0) - 1
+  if (remaining > 0) keepAlivePins.set(tabId, remaining)
+  else keepAlivePins.delete(tabId)
+  publishKeepAlivePins()
+}
+
+export function subscribeKeepAlivePins(listener: () => void): () => void {
+  keepAlivePinListeners.add(listener)
+  return () => {
+    keepAlivePinListeners.delete(listener)
+  }
+}
+
+export function getKeepAlivePinSnapshot(): ReadonlySet<string> {
+  return keepAlivePinSnapshot
+}
+
 /** Focus a tab and realign the per-group selection with it. The shared path
  *  for every activeTabId-only write (rawTabs writes get the same invariant
  *  pass via `recomputeTabs`). */
@@ -1309,6 +1386,7 @@ function focusTab(tabId: string) {
   if (useTabStore.getState().activeTabId !== tabId) {
     useTabStore.setState({ activeTabId: tabId })
   }
+  rememberActiveTab(tabId)
   applyGroupInvariants()
 }
 
@@ -3440,6 +3518,10 @@ export function resetTabStore() {
   recoveryRan = false
   orphanDraftPruneRan = false
   tabsSnapshotLoaded = false
+  // The recent order belongs to this tab set; reset it with the rest.
+  recentTabIdOrder.length = 0
+  recentTabIdOrderSnapshot = []
+  for (const listener of recentTabIdOrderListeners) listener()
   runtime = defaultRuntime()
   lastConversations = useAppWorkspaceStore.getState().conversations
   // Merge (not replace) so the action methods are preserved; only the data
@@ -3756,4 +3838,15 @@ useAppWorkspaceStore.subscribe((next, previous) => {
       ? parentId
       : (fromTabs ?? next.folders[0]?.id ?? "global")
   folderTabs.activateScope(target)
+})
+
+// Every path that sets a new activeTabId (focusTab, opening a pinned tab,
+// falling back after a close…) funnels through here to record switch history.
+// Without it a freshly opened tab bypasses `focusTab`, so the tab it replaced
+// is treated as cold and unmounted immediately.
+useTabStore.subscribe((state, previous) => {
+  const nextActive = state.activeTabId
+  if (nextActive && nextActive !== previous.activeTabId) {
+    rememberActiveTab(nextActive)
+  }
 })
