@@ -25,6 +25,7 @@ import {
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
+import { writeIdleReleaseMinutes } from "@/lib/idle-release"
 import { DelegationProvider } from "@/contexts/delegation-context"
 import { TaskProvider } from "@/contexts/task-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
@@ -10977,5 +10978,96 @@ describe("modeOptionsPointedAt (#1309)", () => {
     expect(next[1]).toBe(options[1])
     expect(modeOptionsPointedAt(options, "default")).toBe(options)
     expect(modeOptionsPointedAt(options, "plan")).toBe(options)
+  })
+})
+
+/**
+ * A held-open tab is touched every 30 s so the backend sweep cannot reap its
+ * agent. That is deliberate — but unbounded: a tab left in the background
+ * keeps a whole agent CLI and its MCP servers alive for as long as the app
+ * runs. `CONNECTION_IDLE_RELEASE_STORAGE_KEY` bounds it. Zero (the default)
+ * must keep the historical behaviour.
+ */
+describe("idle release for held-open tabs", () => {
+
+  /** An owner sitting at `connected`, the state the sweep reclaims. */
+  async function connectOwner(): Promise<void> {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    emitAcpEvent(latestAttachHandlers(), {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      stop_reason: "end_turn",
+    } as EventEnvelope)
+  }
+
+  async function tick(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  it("stops touching a background tab once its window has passed", async () => {
+    vi.useFakeTimers()
+    try {
+      writeIdleReleaseMinutes(10)
+      await connectOwner()
+      h.actions!.setActiveKey("some-other-surface")
+      h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB]))
+      h.acpTouchConnection.mockResolvedValue(true)
+      h.acpTouchConnection.mockClear()
+
+      // Inside the window the tab is kept warm exactly as before.
+      await tick(CONNECTION_KEEPALIVE_INTERVAL_MS)
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+
+      // Past it: no more touches, which is what lets the backend sweep
+      // reclaim the agent. The tab itself stays open.
+      await tick(11 * 60 * 1000)
+      h.acpTouchConnection.mockClear()
+      await tick(CONNECTION_KEEPALIVE_INTERVAL_MS)
+      expect(h.acpTouchConnection).not.toHaveBeenCalled()
+    } finally {
+      writeIdleReleaseMinutes(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps touching the tab the user is looking at", async () => {
+    vi.useFakeTimers()
+    try {
+      writeIdleReleaseMinutes(10)
+      await connectOwner()
+      h.actions!.setActiveKey(TAB)
+      h.acpTouchConnection.mockResolvedValue(true)
+
+      h.acpTouchConnection.mockClear()
+      await tick(20 * 60 * 1000)
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    } finally {
+      writeIdleReleaseMinutes(0)
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps every open tab warm when the setting is off", async () => {
+    vi.useFakeTimers()
+    try {
+      writeIdleReleaseMinutes(0)
+      await connectOwner()
+      h.actions!.setActiveKey("some-other-surface")
+      h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB]))
+      h.acpTouchConnection.mockResolvedValue(true)
+
+      h.acpTouchConnection.mockClear()
+      await tick(20 * 60 * 1000)
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

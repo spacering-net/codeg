@@ -13638,5 +13638,14 @@
       "rateLimited": "SRN a demandé à Codeg d'attendre avant de réessayer.",
       "server": "SRN a répondu par une erreur."
     }
+  },
+  "IdleAgentReleaseSettings": {
+    "title": "Release idle agents",
+    "description": "Keep an open tab's agent running only while you use it. After this long without the tab being active, its agent is released (freeing the process and its MCP servers) and re-attaches when you click the tab or send a message.",
+    "optionOff": "Off — keep every open tab warm",
+    "option10": "After 10 minutes",
+    "option30": "After 30 minutes",
+    "option60": "After 1 hour",
+    "option120": "After 2 hours"
   }
 }
