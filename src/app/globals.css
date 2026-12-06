@@ -3119,6 +3119,34 @@
   transition-property: none !important;
 }
 
+/* Pause infinite decorative animations inside hidden tabs. Scoped to infinite
+   loops only (never `*`) so one-shot transitions and `animationend` listeners
+   (rail growth, collapsibles, slide slots) still settle normally.
+   `animation-play-state: paused` preserves each animation's phase so returning
+   to the tab resumes smoothly without jumping.
+   Two kinds are left running on purpose:
+   - Spinners (`animate-spin`, `motion-spin*`) are set on one phase across the
+     screen at mount (`useSyncedSpin`, rail-icon `turnInStep`); a paused one
+     would come back off that phase, and a ring taking over from it mid-reply
+     would jump. They are composited, so running hidden costs next to nothing.
+   - Nothing is paused for a hidden window (`visibilityState === "hidden"`):
+     the engine produces no frames for a hidden page, so its animations cost
+     nothing there, and pausing them would only knock the spinners off phase. */
+.conversation-tab-hidden .activity-shimmer-light::before,
+.conversation-tab-hidden .codeg-composer-flow::before,
+.conversation-tab-hidden
+  :is(
+    .activity-shimmer-light,
+    .animate-pulse,
+    .animate-ping,
+    .animate-bounce,
+    .motion-typing > span,
+    .motion-skeleton,
+    .forge-progress
+  ) {
+  animation-play-state: paused !important;
+}
+
 /* Same class, the OTHER way a kept-mounted subtree keeps painting: `visibility`
    inherits, so a descendant that declares its own `visibility: visible` opts back
    in — and Monaco's diff editor declares exactly that. DiffEditorWidget writes an

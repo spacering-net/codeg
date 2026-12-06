@@ -35,6 +35,7 @@ interface Props {
   conversationId: number
   threadIndexByTurnId: ReadonlyMap<string, number>
   smooth: boolean
+  held?: boolean
 }
 
 function setup(
@@ -84,6 +85,39 @@ describe("useMessageNavJump", () => {
       smooth: true,
     })
     expect(load).not.toHaveBeenCalled()
+  })
+
+  it("keeps a reveal whose paging settles while the thread is held, and jumps on reveal", async () => {
+    const paging = deferred<boolean>()
+    const load = vi.fn(() => paging.promise)
+    const { result, rerender, scrollToIndex } = setup(load)
+
+    act(() => result.current.select(entry("turn-12", { turnIndex: 12 })))
+    // The tab goes off screen: the thread holds its old rows.
+    rerender({
+      conversationId: 1,
+      threadIndexByTurnId: new Map(),
+      smooth: true,
+      held: true,
+    })
+    await act(async () => paging.resolve(true))
+    await nextFrame()
+    expect(result.current.revealingTurnId).toBe("turn-12")
+    expect(scrollToIndex).not.toHaveBeenCalled()
+
+    // Back on screen with the paged-in rows.
+    rerender({
+      conversationId: 1,
+      threadIndexByTurnId: new Map([["turn-12", 2]]),
+      smooth: true,
+      held: false,
+    })
+    await nextFrame()
+    expect(scrollToIndex).toHaveBeenCalledWith(2, {
+      align: "start",
+      smooth: false,
+    })
+    expect(result.current.revealingTurnId).toBeNull()
   })
 
   it("jumps without gliding when chat animations are off", () => {

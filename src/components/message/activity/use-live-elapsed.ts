@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useSyncExternalStore } from "react"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { useDocumentVisible } from "@/lib/document-visibility"
 
 /**
  * How long a step has been running, as far as this window has watched it:
@@ -39,6 +41,9 @@ function subscribeTick(listener: () => void): () => void {
 const noSubscription = () => () => {}
 
 export function useLiveElapsed(key: string, live: boolean): number | null {
+  const hostHidden = useOverlayHostHidden()
+  const documentVisible = useDocumentVisible()
+  const active = live && !hostHidden && documentVisible
   useEffect(() => {
     if (!live || startedAt.has(key)) return
     startedAt.set(key, Date.now())
@@ -48,7 +53,7 @@ export function useLiveElapsed(key: string, live: boolean): number | null {
     }
   }, [key, live])
   const current = useSyncExternalStore(
-    live ? subscribeTick : noSubscription,
+    active ? subscribeTick : noSubscription,
     () => now,
     () => 0
   )
