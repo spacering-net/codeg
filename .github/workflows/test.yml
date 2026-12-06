@@ -78,14 +78,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-latest, windows-latest]
-        mode: [desktop, server, cli]
-        # macOS only runs the desktop cell; server and cli are covered by
-        # the Linux and Windows cells.
+        mode: [desktop, server, crates]
+        # macOS runs no server cell; the server is covered by the Linux and
+        # Windows cells.
         exclude:
           - os: macos-latest
             mode: server
-          - os: macos-latest
-            mode: cli
         include:
           - mode: desktop
             # `test-utils` exposes test scaffolding (AppState::new_for_test,
@@ -110,14 +108,17 @@ jobs:
             # codeg-server binary, which is exactly the cfg-gated surface
             # that this cell exists to verify.
             clippy_args: "--no-default-features --features server-bin --bin codeg-server --lib"
-          - mode: cli
-            # The `codeg-cli` client (`src/cli/`), which only `cli-bin`
-            # compiles: the server cells leave it out, and the Windows
-            # desktop cell only builds its tests (`--no-run`), so without
-            # this cell they would never run on Windows. The runtime side
-            # (`cli_run`) is in the lib, which the server cells test already.
-            cargo_args: "--no-default-features --features cli-bin --lib cli::"
-            clippy_args: "--no-default-features --features cli-bin --bin codeg-cli --lib"
+          - mode: crates
+            # Every workspace member but the app's package `codeg` (which the
+            # desktop and server cells cover): the crates split out of it
+            # (`crates/`) and the programs `codeg-mcp`, `codeg-cli` and
+            # `codeg-computer-helper` (`apps/`). None of them reaches the
+            # Tauri runtime, so no system libraries are needed, and the
+            # Windows cell runs these tests too. `codeg-history/test-utils`
+            # is the parser scaffolding (`with_base_dir`) its snapshot tests
+            # use.
+            cargo_args: "--locked --workspace --exclude codeg --features codeg-history/test-utils"
+            clippy_args: "--locked --workspace --exclude codeg --all-targets --features codeg-history/test-utils"
     steps:
       - uses: actions/checkout@v4
 
@@ -201,6 +202,18 @@ jobs:
         # advisories are cleared.
         working-directory: src-tauri
         run: cargo clippy ${{ matrix.clippy_args }} -- -D warnings
+
+      - name: Workspace crate boundaries and tracing targets
+        # The crates under `crates/` and `apps/` must not depend on the app
+        # (`codeg`), tauri, wry, axum or sea-orm (codeg-db-schema excepted),
+        # and every tracing macro in them keeps the `codeg_lib::…` target it
+        # had before the split (saved log filters match on it). Resolution
+        # and text checks only, no per-OS variance: Linux only.
+        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'crates'
+        working-directory: src-tauri
+        run: |
+          bash scripts/check-crate-boundaries.sh
+          python3 scripts/check_tracing_targets.py
 
       - name: Web handlers must route through commands/*_core
         # Lock in the dedup from Phase 8: web/handlers/{folders,conversations}.rs
