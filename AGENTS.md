@@ -30,6 +30,8 @@ pnpm build                     # 静态导出构建
 
 ### 后端 Rust（在 `src-tauri/` 目录下执行）
 
+`src-tauri/` 是 Cargo workspace，`default-members = ["."]`：不带 `-p`/`--workspace` 的命令只作用于根包 `codeg`。
+
 ```bash
 # 桌面模式（默认 feature）
 cargo check
@@ -41,26 +43,38 @@ cargo check --no-default-features --features server-bin --bin codeg-server
 cargo test --no-default-features --features server-bin --bin codeg-server --lib
 cargo clippy --no-default-features --features server-bin --bin codeg-server --lib -- -D warnings
 
-# codeg-mcp 协作伴生进程（多智能体委托）
-cargo check --no-default-features --features mcp-bin --bin codeg-mcp
-cargo clippy --no-default-features --features mcp-bin --bin codeg-mcp -- -D warnings
+# 拆出的库与程序包（crates/*、apps/*，CI 的 crates 格）
+cargo test --workspace --exclude codeg --features codeg-history/test-utils
+cargo clippy --workspace --exclude codeg --all-targets --features codeg-history/test-utils -- -D warnings
+cargo check -p codeg-mcp                       # 单个包：codeg-mcp / codeg-cli / codeg-computer-helper / codeg-history …
+cargo clippy -p codeg-mcp --all-targets -- -D warnings
+bash scripts/check-crate-boundaries.sh         # 新包不得依赖 codeg、tauri、wry、axum、sea-orm（db-schema 除外）
+python3 scripts/check_tracing_targets.py       # 新包里的 tracing 宏必须写明原 target（codeg_lib::…）
 
 # 解析器快照评审（输出变化时）
 cargo insta review
-INSTA_UPDATE=auto cargo test --features test-utils     # 自动写新 .snap
+INSTA_UPDATE=auto cargo test -p codeg-history --features test-utils    # 解析器快照（crates/codeg-history/tests）
+INSTA_UPDATE=auto cargo test --features test-utils                     # 根包里的快照
 ```
 
 ## 架构
 
-### 双模式运行
+### 双模式运行与 workspace
 
-项目通过 Cargo feature flags 支持三种二进制：
+`src-tauri/` 是一个 Cargo workspace（方案见 `.docs/rust-workspace-plan.md`）。根包 `codeg`（lib 名 `codeg_lib`）通过 feature flags 产出两种二进制：
 
 - **`codeg`**（`tauri-runtime`，默认）：完整桌面应用，包含 Tauri 窗口管理、系统通知、自动更新等
-- **`codeg-server`**（`--no-default-features --features server-bin`）：独立服务器模式，仅编译 Axum HTTP API + WebSocket
-- **`codeg-mcp`**（`--no-default-features --features mcp-bin`）：per-launch stdio MCP 伴生进程，被注入到代理 CLI 的 MCP 配置中，向 LLM 暴露**异步**子智能体委托工具。
+- **`codeg-server`**（`--no-default-features --features server-bin`）：独立服务器模式，仅编译 Axum HTTP API + WebSocket。`server-bin` 默认不开：Tauri CLI 会把根包里所有 feature 已开的二进制目标打进桌面安装包，不开就不进包。
 
-后两个（以及 `codeg-computer-helper` 的 `computer-helper`）各要一个默认不开的 feature：Tauri CLI 会把所有 feature 已开的二进制目标打进桌面安装包，不开就不进包。
+`apps/` 下是三个独立的程序包，各出一个同名二进制。它们不依赖根包，Tauri CLI 不编译它们；由 `pnpm tauri:prepare-sidecars`（`cargo build --release -p codeg-mcp -p codeg-computer-helper -p codeg-cli`）构建成 sidecar，服务器归档与 Docker 镜像也用 `-p` 单独构建：
+
+- **`codeg-mcp`**：per-launch stdio MCP 伴生进程，被注入到代理 CLI 的 MCP 配置中，向 LLM 暴露**异步**子智能体委托工具。
+- **`codeg-cli`**：命令行客户端（`codeg-cli run …`）。
+- **`codeg-computer-helper`**：computer use 执行端（执行部分在它的默认 feature `exec` 下；根包以 `default-features = false` 依赖它与宿主共用的模块）。
+
+`crates/` 下是从根包拆出的库：`codeg-base`（paths、process、logging 等）、`codeg-protocol`（跨进程的消息与值类型）、`codeg-db-schema`（db entities、migration）、`codeg-history`（parsers、消息与会话模型）。根包在原模块路径重导出它们（`crate::paths`、`crate::parsers::codex` 等路径不变）。依赖只能向下：这些包不得依赖 `codeg`、tauri、wry、axum、sea-orm（`codeg-db-schema` 除外）；包里的 tracing 宏、`#[instrument]` 都显式写原来的 target（`target: "codeg_lib::…"`），保住用户按 target 保存的日志过滤。
+
+**版本**：发版改 `src-tauri/Cargo.toml` 的 `[workspace.package]` 里的 `version`（所有成员继承，`Cargo.lock` 里各成员的版本行随之更新），同时改 `tauri.conf.json`、`package.json`。`release.yml` 可手动触发（`workflow_dispatch`）做发版演练：按 `tauri.conf.json` 的版本构建全部产物并作为 workflow artifact 上传，不建 release、不推镜像。
 
 ### 共享核心
 
@@ -69,17 +83,17 @@ INSTA_UPDATE=auto cargo test --features test-utils     # 自动写新 .snap
 - **`web/router.rs`** — Axum 路由，接受 `Arc<AppState>`
 - **`web/handlers/`** — HTTP API 端点，全部使用 `Extension<Arc<AppState>>`
 
-### Rust 后端（`src-tauri/src/`）
+### Rust 后端（`src-tauri/src/`，以及 `crates/`、`apps/`）
 
 后端负责读取和解析本地文件系统上的代理会话文件：
 
 - **`app_state.rs`** — 共享状态（db、连接管理器、终端管理器、事件广播器）
-- **`models/`** — 共享数据结构
-- **`parsers/`** — 每个智能体一个解析器
+- **`models/`** — 共享数据结构（消息与会话模型在 `crates/codeg-history`）
+- **`parsers/`** — 每个智能体一个解析器（在 `crates/codeg-history/src/parsers/`，根包重导出）
 - **`commands/`** — 业务逻辑，`_core` 函数供两种模式共用，`#[tauri::command]` 函数仅桌面模式
 - **`web/`** — Axum HTTP API + WebSocket + 静态文件服务 + 认证中间件
 - **`acp/`** — Agent Client Protocol 连接管理
-- **`db/`** — SeaORM + SQLite
+- **`db/`** — SeaORM + SQLite（entities 与 migration 在 `crates/codeg-db-schema`）
 
 ### 前端（`src/`）
 

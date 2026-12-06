@@ -6,8 +6,6 @@
 //!
 //! Skipped on non-unix targets (named-pipe windows path tested separately).
 
-#![cfg(unix)]
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -768,7 +766,7 @@ fn reviewer_assistant() -> codeg_lib::acp::delegation::assistants::DelegatableAs
 /// riding the first prompt.
 #[tokio::test]
 async fn end_to_end_uds_assistant_delegation() {
-    use codeg_lib::acp::delegation::companion::{
+    use codeg_mcp::companion::{
         dispatch_line, CompanionContext, CompanionFeatures, InflightCalls, LineAction,
     };
 
