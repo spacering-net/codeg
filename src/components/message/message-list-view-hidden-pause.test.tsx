@@ -20,7 +20,11 @@ import {
 } from "@/stores/conversation-runtime-store"
 import type { ThreadRenderItem } from "./message-list-view"
 
-const { stableT, stats } = vi.hoisted(() => ({
+const { stableT, stats, shell } = vi.hoisted(() => ({
+  shell: {
+    auxPanel: null as null | { isOpen: boolean; activeTab: string },
+    route: null as null | { isConversations: boolean },
+  },
   stableT: (key: string) => key,
   stats: {
     rendersByCid: new Map<number, number>(),
@@ -112,6 +116,17 @@ vi.mock("@/contexts/workspace-context", async (importOriginal) => ({
   useWorkspaceActions: () => ({ openFilePreview: vi.fn() }),
 }))
 
+vi.mock("@/contexts/aux-panel-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/contexts/aux-panel-context")>()),
+  useOptionalAuxPanelContext: () => shell.auxPanel,
+}))
+vi.mock("@/contexts/workbench-route-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/contexts/workbench-route-context")
+  >()),
+  useOptionalWorkbenchRoute: () => shell.route,
+}))
+
 import { MessageListView } from "./message-list-view"
 import { useLiveElapsed } from "./activity/use-live-elapsed"
 
@@ -189,6 +204,8 @@ describe("hidden transcript pause", () => {
     stats.rendersByCid.clear()
     stats.lastItemsByCid.clear()
     stats.threadResizes.length = 0
+    shell.auxPanel = null
+    shell.route = null
   })
 
   afterEach(() => {
@@ -345,6 +362,53 @@ describe("hidden transcript pause", () => {
     hidden = false
     rerender()
     expect(result.current).toBe(15_000)
+  })
+
+  it("keeps feeding an on-screen Session Details panel, but not one a full-page route collapsed", () => {
+    useConversationRuntimeStore.setState({
+      byConversationId: new Map([[1, makeSession(1)]]),
+    })
+    shell.auxPanel = { isOpen: true, activeTab: "session_details" }
+    shell.route = { isConversations: true }
+    // Covered workspace surface (files maximized / full-page route).
+    const view = () => (
+      <OverlayHostHiddenProvider hidden>
+        <MessageListView
+          conversationId={1}
+          agentType="claude_code"
+          availableCommands={[]}
+          connStatus="prompting"
+          isActive
+          isVisible
+          insightsInSidebar
+        />
+      </OverlayHostHiddenProvider>
+    )
+    const stream = (text: string) =>
+      act(() => {
+        useConversationRuntimeStore.getState().actions.setLiveMessage(
+          1,
+          {
+            id: "live-1",
+            role: "assistant",
+            content: [{ type: "text", text }],
+            startedAt: 1_700_000_010_000,
+          },
+          true
+        )
+      })
+
+    const { rerender } = render(view())
+    stats.rendersByCid.clear()
+    stream("files maximized")
+    expect(stats.rendersByCid.get(1) ?? 0).toBe(1)
+
+    // Tasks route: the panel is collapsed though the user's `isOpen` stays.
+    shell.route = { isConversations: false }
+    rerender(view())
+    stats.rendersByCid.clear()
+    stream("tasks route")
+    expect(stats.rendersByCid.get(1) ?? 0).toBe(0)
   })
 
   it("snaps (not springs) to what streamed while held, then goes back to smooth", () => {

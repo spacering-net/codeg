@@ -17,6 +17,7 @@ import {
 } from "@/stores/conversation-runtime-store"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
 import { useDocumentVisible } from "@/lib/document-visibility"
 import { isWindowedDetail } from "@/lib/turn-window"
@@ -1767,12 +1768,17 @@ export function MessageListView({
   const hostHidden = useOverlayHostHidden()
   const documentVisible = useDocumentVisible()
   const auxPanel = useOptionalAuxPanelContext()
+  // `isOpen` is the user's choice, kept while a full-page route (tasks,
+  // automations) collapses the panel; it is only on screen on the
+  // conversations route.
+  const workbenchRoute = useOptionalWorkbenchRoute()
   const sessionDetailsShowing =
     insightsInSidebar &&
     isActive &&
     auxPanel !== null &&
     auxPanel.isOpen &&
-    auxPanel.activeTab === "session_details"
+    auxPanel.activeTab === "session_details" &&
+    (workbenchRoute === null || workbenchRoute.isConversations)
   const surfaceVisible = documentVisible && isVisible && !hostHidden
   const runtimeLive =
     surfaceVisible || (documentVisible && isVisible && sessionDetailsShowing)
@@ -2404,6 +2410,7 @@ export function MessageListView({
     scrollApiRef,
     smooth: chatAnimations,
     loadOlderTurnsThrough,
+    held: !runtimeLive,
   })
 
   // --- Session Details side panel ---------------------------------------------
