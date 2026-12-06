@@ -457,161 +457,42 @@ pub fn badge_icon(n: u32) -> Rgba {
 
 // ── the desktop's tray ──────────────────────────────────────────────────────
 
+/// An assistant in the tray's menu (10.10).
 #[cfg(feature = "tauri-runtime")]
-pub use desktop::TraySink;
+#[derive(Debug, Clone)]
+pub struct TrayBotRow {
+    pub id: i32,
+    /// As the owner named it; empty: the default name.
+    pub name: String,
+    pub primary: bool,
+    pub unread: bool,
+    /// Its face, open-eyed.
+    pub icon: Option<Rgba>,
+}
+
+/// Makes the desktop tray's sink when the host starts, from the process's
+/// app handle and data directory. The tray itself is the root's
+/// (`commands::windows::TraySink`), which installs this at desktop startup
+/// (`commands::windows::install_tray_sink`); with none installed the host
+/// draws no tray, as a process with no tray does.
+#[cfg(feature = "tauri-runtime")]
+pub type TraySinkMaker =
+    fn(crate::web::event_bridge::RetainedAppHandle, PathBuf) -> Arc<dyn MenuBarSink>;
 
 #[cfg(feature = "tauri-runtime")]
-mod desktop {
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+static TRAY_SINK: OnceLock<TraySinkMaker> = OnceLock::new();
 
-    use rand::SeedableRng;
-    use tokio::sync::watch;
+/// Install the desktop tray's sink maker, once per process. A second install
+/// is ignored.
+#[cfg(feature = "tauri-runtime")]
+pub fn install_tray_sink(make: TraySinkMaker) {
+    let _ = TRAY_SINK.set(make);
+}
 
-    use super::{idle_move, load_frames, scaled, Frame, MenuBarSink, Rgba, TrayView, FACE_FRAMES};
-    use crate::commands::windows::{self, TrayBotRow};
-    use crate::web::event_bridge::RetainedAppHandle;
-
-    /// The bar's frames are drawn this big (18 pt at 2×).
-    const BAR_PX: u32 = 36;
-    /// A menu row's picture: Windows draws it as it is; the others scale.
-    const ROW_PX: u32 = if cfg!(target_os = "windows") {
-        16
-    } else {
-        BAR_PX
-    };
-
-    type Frames = Arc<Vec<Rgba>>;
-
-    #[derive(Default)]
-    struct Drawn {
-        last: Option<TrayView>,
-        /// Each assistant's frames, as last read (cleared with each new
-        /// picture).
-        frames: HashMap<i32, Option<Frames>>,
-    }
-
-    /// The desktop's tray and dock.
-    pub struct TraySink {
-        // The process's one retained handle: this lives on worker threads,
-        // where a bare `AppHandle` must not be cloned or dropped.
-        app: RetainedAppHandle,
-        data_dir: PathBuf,
-        face: watch::Sender<Option<Frames>>,
-        drawn: Mutex<Drawn>,
-    }
-
-    impl TraySink {
-        /// The tray's sink, its face animated on its own task.
-        pub fn new(app: RetainedAppHandle, data_dir: PathBuf) -> Arc<Self> {
-            let (face, rx) = watch::channel(None);
-            tokio::spawn(animate(app.clone(), rx));
-            Arc::new(Self {
-                app,
-                data_dir,
-                face,
-                drawn: Mutex::new(Drawn::default()),
-            })
-        }
-
-        fn frames(&self, drawn: &mut Drawn, bot: i32) -> Option<Frames> {
-            drawn
-                .frames
-                .entry(bot)
-                .or_insert_with(|| load_frames(&self.data_dir, bot, BAR_PX).map(Arc::new))
-                .clone()
-        }
-    }
-
-    impl MenuBarSink for TraySink {
-        fn show(&self, view: &TrayView) {
-            let mut drawn = self.drawn.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = drawn.last.take().unwrap_or_default();
-            if prev.pictures != view.pictures {
-                drawn.frames.clear();
-            }
-            let pictures = prev.pictures != view.pictures;
-            if prev.face != view.face || prev.menubar != view.menubar || pictures {
-                let frames = view.face.and_then(|b| self.frames(&mut drawn, b));
-                self.face.send_replace(frames);
-            }
-            if prev.count != view.count || prev.menubar != view.menubar {
-                windows::set_tray_count(&self.app, view.count);
-            }
-            if prev.recent != view.recent || prev.menubar != view.menubar || pictures {
-                let rows = view.menubar.then(|| {
-                    view.recent
-                        .iter()
-                        .map(|r| TrayBotRow {
-                            id: r.id,
-                            name: r.name.clone(),
-                            primary: r.primary,
-                            unread: r.unread,
-                            icon: self
-                                .frames(&mut drawn, r.id)
-                                .and_then(|f| f.first().map(|open| scaled(open, ROW_PX))),
-                        })
-                        .collect()
-                });
-                windows::set_tray_bots(&self.app, rows);
-            }
-            if prev.badge != view.badge {
-                windows::set_dock_badge(&self.app, view.badge);
-            }
-            drawn.last = Some(view.clone());
-        }
-    }
-
-    /// The tray's face while one is shown: open, and now and then a blink
-    /// or a glance (a single picture stays as it is).
-    async fn animate(app: RetainedAppHandle, mut rx: watch::Receiver<Option<Frames>>) {
-        let mut rng = rand::rngs::StdRng::from_entropy();
-        loop {
-            let frames = rx.borrow_and_update().clone();
-            match &frames {
-                None => windows::set_tray_face(&app, None),
-                Some(f) => {
-                    let at = |frame: Frame| f.get(frame as usize).or_else(|| f.first());
-                    windows::set_tray_face(&app, at(Frame::Open));
-                    if f.len() >= FACE_FRAMES {
-                        'moves: loop {
-                            let (wait, steps) = idle_move(&mut rng);
-                            match changed_within(&mut rx, wait).await {
-                                Some(true) => break 'moves,
-                                None => return,
-                                Some(false) => {}
-                            }
-                            for (frame, hold) in steps {
-                                windows::set_tray_face(&app, at(frame));
-                                match changed_within(&mut rx, hold).await {
-                                    Some(true) => break 'moves,
-                                    None => return,
-                                    Some(false) => {}
-                                }
-                            }
-                            windows::set_tray_face(&app, at(Frame::Open));
-                        }
-                        continue;
-                    }
-                }
-            }
-            if rx.changed().await.is_err() {
-                return;
-            }
-        }
-    }
-
-    /// Whether the face changes within `d` (`None`: the tray is gone).
-    async fn changed_within(
-        rx: &mut watch::Receiver<Option<Frames>>,
-        d: std::time::Duration,
-    ) -> Option<bool> {
-        tokio::select! {
-            r = rx.changed() => r.ok().map(|_| true),
-            _ = tokio::time::sleep(d) => Some(false),
-        }
-    }
+/// The desktop tray's sink maker, when one is installed.
+#[cfg(feature = "tauri-runtime")]
+pub(super) fn tray_sink_maker() -> Option<TraySinkMaker> {
+    TRAY_SINK.get().copied()
 }
 
 #[cfg(test)]
@@ -915,5 +796,13 @@ mod tests {
         assert_eq!(white(&many), (12 + 5) * 9);
         assert_ne!(badge_icon(9).data, many.data);
         assert_eq!(badge_icon(10).data, many.data);
+    }
+
+    /// The host makes no tray sink where none is installed (no test installs
+    /// the desktop's): it draws no tray, as a process with no tray does.
+    #[cfg(feature = "tauri-runtime")]
+    #[test]
+    fn with_no_tray_sink_installed_the_host_draws_none() {
+        assert!(tray_sink_maker().is_none());
     }
 }
