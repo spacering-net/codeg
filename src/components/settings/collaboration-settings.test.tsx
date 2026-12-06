@@ -10,6 +10,13 @@ vi.mock("@/lib/api", () => ({
     agent_defaults: {},
   })),
   setDelegationSettings: vi.fn(async (v: unknown) => v),
+  getAutoHandoffSettings: vi.fn(async () => ({
+    enabled: false,
+    fallbackAgents: [],
+    minRemainingPercent: 5,
+    maxConsecutiveHandoffs: 4,
+  })),
+  setAutoHandoffSettings: vi.fn(async (v: unknown) => v),
   acpListAgents: vi.fn(async () => []),
   getFeedbackSettings: vi.fn(async () => ({ enabled: false })),
   setFeedbackSettings: vi.fn(async (v: unknown) => v),
@@ -67,6 +74,7 @@ describe("CollaborationSettings", () => {
 
     for (const heading of [
       "Multi-Agent Collaboration",
+      "Automatic Hand-Off on Usage Limit",
       "In-conversation tools",
     ]) {
       expect(
@@ -75,6 +83,9 @@ describe("CollaborationSettings", () => {
     }
 
     expect(screen.getByLabelText("Enable delegation")).toBeInTheDocument()
+    expect(
+      screen.getByLabelText("Enable automatic hand-off")
+    ).toBeInTheDocument()
     expect(screen.getByLabelText("Live Feedback")).toBeInTheDocument()
     expect(screen.getByLabelText("Ask user question")).toBeInTheDocument()
     expect(screen.getByLabelText("Get session info")).toBeInTheDocument()

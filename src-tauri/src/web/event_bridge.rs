@@ -294,6 +294,10 @@ pub struct WebServiceStatusChanged {
 /// the next save. Payload: `DelegationSettings`.
 pub const DELEGATION_SETTINGS_CHANGED_EVENT: &str = "delegation-settings://changed";
 
+/// Announces an automatic hand-off settings write so open conversation tabs
+/// and other windows stay in sync without polling. Payload: `AutoHandoffSettings`.
+pub const AUTO_HANDOFF_SETTINGS_CHANGED_EVENT: &str = "auto-handoff-settings://changed";
+
 /// Payload for the global [`CONVERSATION_CHANGED_EVENT`] side-channel. Drives
 /// cross-client sidebar sync (membership + status) independent of the
 /// per-connection ACP attach protocol, so clients that are NOT attached to a
