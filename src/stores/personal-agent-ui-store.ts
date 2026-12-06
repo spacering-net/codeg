@@ -307,7 +307,15 @@ export const usePersonalAgentUi = create<PersonalAgentUiState>((set) => ({
   setAuxTab: (auxTab) => set({ auxTab }),
   browserUrl: null,
   openBrowserPage: (url) =>
-    set({ auxOpen: true, auxTab: "browser", browserUrl: url }),
+    // As `showAux`: the panel stands beside the conversation, so a page asked
+    // for brings it back rather than opening behind a settings screen.
+    set({
+      auxOpen: true,
+      auxTab: "browser",
+      browserUrl: url,
+      settings: null,
+      botPage: null,
+    }),
   closeBrowserPage: () =>
     set((s) => ({
       browserUrl: null,
