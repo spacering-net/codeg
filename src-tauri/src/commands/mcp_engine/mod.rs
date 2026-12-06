@@ -35,6 +35,7 @@ pub(crate) mod json_doc;
 pub mod lock;
 pub mod model;
 pub(crate) mod plugin_gate;
+pub mod project;
 pub mod session;
 pub(crate) mod snippet;
 pub(crate) mod store;
@@ -58,6 +59,11 @@ use apply::CodexAccess;
 use model::{codes, McpOpIssue};
 pub use model::{
     McpApplyRequest, McpApplyResult, McpChanged, McpInventory, McpOp, McpSnippet, MCP_CHANGED_EVENT,
+};
+pub use project::{
+    mcp_project_list_core, mcp_project_remove_core, mcp_project_set_enabled_core,
+    mcp_project_upsert_core, ProjectMcpListResult, ProjectMcpServer, ProjectMcpServerInput,
+    ProjectMcpUpsertResult,
 };
 
 /// `lock_busy` → `errors.lockBusy`: the key the page finds the message

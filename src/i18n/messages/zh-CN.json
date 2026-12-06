@@ -8172,7 +8172,8 @@
       "views": {
         "label": "视图",
         "servers": "服务",
-        "agents": "智能体"
+        "agents": "智能体",
+        "project": "项目级"
       },
       "search": {
         "label": "搜索服务",
@@ -8640,6 +8641,50 @@
       },
       "local": {
         "suggestedChromeNote": "把表单填成 Google 官方的 chrome-devtools-mcp——registry 里有同名的仿冒包，这里钉死的是真的那个。它驱动的是另一个 Chrome，codeg 管不到：你会拿到内置浏览器工具没有的网络与性能数据，也拿不到它们的那套防护——没有按标签页共享、没有活动条、没有逐段代码确认。<code>npx</code> 会在第一次运行时从 npm 下载这个包。"
+      },
+      "project": {
+        "scopeLabel": "安装位置",
+        "scopeGlobal": "全局（用户智能体配置）",
+        "scopeGlobalHint": "写入所选智能体各自的全局配置文件。",
+        "scopeProject": "项目内部（.mcp.json）",
+        "scopeProjectHint": "保存到项目根目录的 .mcp.json，仅对该项目生效并自动注入会话。",
+        "projectLabel": "目标项目目录",
+        "selectProject": "选择工作区项目",
+        "selectProjectPlaceholder": "选择一个已打开的项目",
+        "pathPlaceholder": "/path/to/your/project",
+        "browse": "浏览",
+        "browseTitle": "选择项目目录",
+        "targetFile": "配置文件：",
+        "overwriteExisting": "覆盖同名已有服务",
+        "autoInjectHint": "在该项目启动会话时，Codeg 会自动将 .mcp.json 中启用的服务注入给 Antigravity、Grok、OpenCode、Codex、Claude Code、Gemini 等智能体；且工作区回退不会删除 .mcp.json。",
+        "panelTitle": "项目级 MCP 服务",
+        "refresh": "刷新",
+        "serverCount": "{count, number} 个服务",
+        "fileNotCreated": "尚未创建",
+        "parseErrorTitle": "无法解析 .mcp.json",
+        "noProjectSelected": "请先选择项目目录",
+        "noProjectSelectedHint": "在上方选择一个工作区项目或浏览任意文件夹，即可查看与管理该项目内部的 .mcp.json。",
+        "loading": "正在读取项目 MCP 配置…",
+        "emptyTitle": "该项目尚未配置 MCP 服务",
+        "noMatchTitle": "没有匹配搜索条件的项目 MCP 服务",
+        "emptyHint": "可粘贴配置片段或手动添加，保存到该项目的 .mcp.json 中。",
+        "disabledBadge": "已停用",
+        "reservedBadge": "保留名称",
+        "toggleAria": "切换 {name} 启用状态",
+        "editAria": "编辑 {name}",
+        "deleteAria": "移除 {name}",
+        "confirmDelete": "确认移除",
+        "cancelDelete": "取消",
+        "invalidEntry": "{path} 中的该条目不是有效的 MCP 定义。",
+        "removedToast": "已从项目 .mcp.json 移除「{name}」",
+        "saveToProject": "保存到项目",
+        "savedToast": "已将 {count, number} 个 MCP 服务保存到项目 .mcp.json",
+        "savedSingleToast": "已将「{name}」保存到项目 .mcp.json",
+        "allSkippedError": ".mcp.json 中已存在同名服务（{names}），请勾选「覆盖同名已有服务」后再保存。",
+        "alreadyExistsError": ".mcp.json 中已存在「{name}」，请勾选「覆盖同名已有服务」后再保存。",
+        "projectRequired": "请先选择一个目标项目目录。",
+        "editTitle": "编辑项目服务「{key}」",
+        "editDescription": "更新该项目根目录 .mcp.json 中的 MCP 服务定义。"
       }
     },
     "install": {
