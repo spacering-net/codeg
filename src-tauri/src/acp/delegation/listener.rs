@@ -532,7 +532,7 @@ impl DelegationListener {
                 };
                 // Before the card exists: an assistant's engine files the
                 // question under the input it names when it records it.
-                crate::personal_agent::note_ask_for(&parent_conn_id, req.for_input.clone()).await;
+                crate::acp::pa_bridge::note_ask_for(&parent_conn_id, req.for_input.clone()).await;
                 let Some(reg) = self
                     .questions
                     .register_question(&parent_conn_id, req.questions)
@@ -1283,11 +1283,11 @@ impl DelegationListener {
     async fn process_personal_agent(
         &self,
         req: crate::acp::delegation::transport::BrokerPersonalAgentRequest,
-    ) -> crate::personal_agent::tools::ToolOutcome {
+    ) -> crate::acp::pa_bridge::ToolOutcome {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return crate::personal_agent::tools::ToolOutcome::refused("invalid token");
+            return crate::acp::pa_bridge::ToolOutcome::refused("invalid token");
         };
-        crate::personal_agent::tools::call(&entry.parent_connection_id, &req.tool, req.arguments)
+        crate::acp::pa_bridge::call_tool(&entry.parent_connection_id, &req.tool, req.arguments)
             .await
     }
 
