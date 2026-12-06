@@ -422,11 +422,11 @@ pub struct EngineCtx {
 /// `~/.codeg/mcp/backups` under the real user home. Out of codeg's own backup
 /// on purpose (`commands::backup::sections`): the copies hold tokens.
 pub fn default_backup_root() -> PathBuf {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     {
         std::env::temp_dir().join(format!("codeg-test-mcp-backups-{}", std::process::id()))
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-utils")))]
     {
         real_codeg_dir().join("mcp").join("backups")
     }

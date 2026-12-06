@@ -143,13 +143,13 @@ impl From<McpLockError> for AppCommandError {
 /// the system temp dir instead: the writers that take this lock are exercised
 /// there, and a test must leave the real home alone.
 pub fn default_lock_path() -> PathBuf {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     {
         std::env::temp_dir()
             .join(format!("codeg-test-mcp-locks-{}", std::process::id()))
             .join(LOCK_FILE)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-utils")))]
     {
         super::agents::real_codeg_dir()
             .join("locks")

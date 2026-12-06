@@ -54,13 +54,13 @@ pub const FORMAT: u32 = 1;
 /// `~/.codeg/harness/mcp.json`. Unit tests get a file of their own under the
 /// system temp dir: nothing in a test may touch the real home.
 pub fn default_record_path() -> PathBuf {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     {
         std::env::temp_dir()
             .join(format!("codeg-test-harness-{}", std::process::id()))
             .join("mcp.json")
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-utils")))]
     {
         crate::commands::mcp_engine::agents::real_codeg_dir()
             .join("harness")

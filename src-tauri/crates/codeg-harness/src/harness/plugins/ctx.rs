@@ -100,9 +100,9 @@ impl PluginsCtx {
     /// The real store under `~/.codeg`. In a unit test, a directory of the
     /// test run's own under the system temp dir: no test touches the home.
     pub fn user() -> Self {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-utils"))]
         let codeg = std::env::temp_dir().join(format!("codeg-test-plugins-{}", std::process::id()));
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-utils")))]
         let codeg = crate::commands::mcp_engine::agents::real_codeg_dir();
         Self::at(&codeg)
     }

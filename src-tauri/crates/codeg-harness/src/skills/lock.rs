@@ -122,13 +122,13 @@ impl From<SkillsLockError> for AppCommandError {
 /// under the system temp dir: the writers that take this lock run there, and
 /// a test leaves the real home alone.
 pub fn default_lock_path() -> PathBuf {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     {
         std::env::temp_dir()
             .join(format!("codeg-test-skills-locks-{}", std::process::id()))
             .join(LOCK_FILE)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-utils")))]
     {
         crate::commands::mcp_engine::agents::real_codeg_dir()
             .join("locks")
