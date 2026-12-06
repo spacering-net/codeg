@@ -3502,8 +3502,8 @@ div.monaco-diff-editor.side-by-side .editor.modified {
    active-conversation cue (replaces the old top-center icon). A clipped ring
    element (`.codeg-composer-flow-ring`) sits at `inset: -1px` with the same
    1px border mask (`mask-composite: exclude`) and `container-type: size`,
-   rotating a square conic-gradient `::before` sized to `max(150cqi, 150cqb)`
-   (always larger than the box diagonal) via `transform` alone. Animating an
+   rotating a square conic-gradient `::before` sized to the box diagonal via
+   `transform` alone. Animating an
    `@property` angle inside `conic-gradient()` is not composited by Chromium
    and forced a style recalc and paint on every vsync; rotating a static conic
    layer runs entirely on the GPU compositor with identical visual appearance.
@@ -3534,8 +3534,16 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: max(150cqi, 150cqb);
-  height: max(150cqi, 150cqb);
+  /* Just the ring box's diagonal: the content box (100cqi × 100cqb) plus the
+     1px padding on each side stays inside +4px by the triangle inequality, so
+     every corner is covered at any angle without rasterising a bigger layer
+     than the rotation needs. The `max()` pair is the fallback for engines
+     without `hypot()` (Chromium < 120): 1.5× the longer side also clears the
+     diagonal, just with a bigger layer. */
+  width: calc(max(150cqi, 150cqb) + 4px);
+  height: calc(max(150cqi, 150cqb) + 4px);
+  width: calc(hypot(100cqi, 100cqb) + 4px);
+  height: calc(hypot(100cqi, 100cqb) + 4px);
   background: conic-gradient(#ff453a, #32d74b, #0a84ff, #ff453a);
   transform: translate(-50%, -50%) rotate(0deg);
   animation: codeg-composer-flow 2.5s linear infinite;
@@ -4163,11 +4171,12 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 
 /* Running-conversation breathing ring: static shadow on its own overlay ring,
    animating opacity only so the compositor owns every frame with no main-thread
-   style recalc or repaint. Guarded by motion-safe at the usage site. */
+   style recalc or repaint. Guarded by motion-safe at the usage site, which also
+   gives it the card's own corner (`canvas-board-units rounded-xl`) so the halo
+   hugs the card at every corner. */
 .canvas-breathe-ring {
   position: absolute;
   inset: 0;
-  border-radius: 0.75rem;
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
   pointer-events: none;
   opacity: 0;

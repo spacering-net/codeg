@@ -84,7 +84,7 @@ export const ConversationCardNode = memo(function ConversationCardNode({
       {running && (
         <span
           aria-hidden="true"
-          className="canvas-breathe-ring hidden motion-safe:block"
+          className="canvas-breathe-ring canvas-board-units hidden rounded-xl motion-safe:block"
         />
       )}
       <div
