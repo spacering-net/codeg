@@ -37,6 +37,8 @@ pub mod computer_tools;
 pub mod config_sync;
 pub mod conversation_tags;
 pub mod conversations;
+#[cfg(test)]
+mod conversations_manager_tests;
 /// "New folder" in the directory browser (both runtimes).
 pub mod create_directory;
 pub mod custom_agents;
