@@ -63,7 +63,7 @@ async fn locale_now(db: &AppDatabase) -> AppLocale {
             return l;
         }
     }
-    match crate::commands::system_settings::load_system_language_settings(&db.conn).await {
+    match crate::commands::system_settings_store::load_system_language_settings(&db.conn).await {
         Ok(s) if s.mode == crate::models::system::LanguageMode::Manual => s.language,
         _ => AppLocale::En,
     }

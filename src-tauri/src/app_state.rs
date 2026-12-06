@@ -177,7 +177,7 @@ pub fn build_delegation_stack(
         db: db_arc.clone(),
     })
         as Arc<dyn crate::acp::connection::AgentAvailabilityLookup>;
-    let assistants = Arc::new(crate::acp::delegation::assistants::DbAssistantLookup {
+    let assistants = Arc::new(crate::personal_agent::assistant_lookup::DbAssistantLookup {
         db: db_arc.clone(),
         data_dir: assistants_dir,
     }) as Arc<dyn crate::acp::delegation::assistants::AssistantLookup>;

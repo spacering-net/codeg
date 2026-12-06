@@ -66,6 +66,7 @@ personal_agent::due codeg-core
 personal_agent::gist codeg-core
 personal_agent::labels codeg-core
 personal_agent::ownership codeg-core
+personal_agent::read_check codeg-core
 
 # ---- codeg-acp: agent connections and the runtime around them
 acp codeg-acp

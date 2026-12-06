@@ -932,7 +932,7 @@ mod tests {
             AgentType::Codex,
             None,
             None,
-            Some(crate::acp::delegation::spawner::DelegationLink {
+            Some(crate::acp::delegation::link::DelegationLink {
                 parent_conversation_id: parent,
                 parent_tool_use_id: "tool-1".into(),
                 delegation_call_id: "call-1".into(),

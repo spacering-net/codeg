@@ -22,7 +22,7 @@
 //!   folder's git lock, merges only the version accepted; a delivery to a
 //!   pull request pushes only that version and records the head it pushed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -48,17 +48,19 @@ use crate::db::service::personal_agent_verification_service::{NewRound, RoundWri
 use crate::db::AppDatabase;
 use crate::models::personal_agent::{DispatchWorkSnapshot, PersonalAgentChange};
 use crate::models::personal_agent_overview::Ladder;
-use crate::models::personal_agent_prefs::{AccountView, AskFirst, Prefs};
+use crate::models::personal_agent_prefs::AskFirst;
+use crate::work_task::acceptance_gates::account_of;
+
+pub use crate::work_task::acceptance_gates::{
+    delivered, delivery_gate, merge_gate, merge_holds, view_of, wants_acceptance, AcceptView,
+    MERGE_HOLD,
+};
 
 /// The event that wakes an assistant to conclude a round.
 pub const ACCEPT_EVENT: &str = "acceptance";
 /// The event that tells it a round was concluded for it (by codeg or the
 /// owner) and someone waits for its answer.
 pub const SETTLED_EVENT: &str = "acceptance_settled";
-
-/// What the board's merge pump is told when a task waits for its
-/// acceptance: a pause, not a failure — it writes no banner.
-pub const MERGE_HOLD: &str = "waits for its acceptance to pass";
 
 /// Longest check evidence kept.
 const EVIDENCE_CHARS: usize = 4_000;
@@ -155,41 +157,6 @@ pub fn verdict_word(v: CheckVerdict) -> &'static str {
     }
 }
 
-/// Whether a dispatch's work is accepted by its assistant: code work it
-/// dispatched to the board, ready for review with changes to look at, the
-/// owner's setting on. A report, a conversation's work, a forge item's task
-/// are not.
-pub fn wants_acceptance(
-    d: &dispatch_entity::Model,
-    task: &work_task::Model,
-    prefs: &Prefs,
-) -> bool {
-    prefs.accepts()
-        && d.mode == DispatchMode::Task
-        && d.deliverable.as_deref() != Some("report")
-        && d.state != DispatchState::HandedOver
-        && task.personal_agent_dispatch_id == Some(d.id)
-        // A forge task carries text strangers wrote; a round codeg itself
-        // started on a watched pull request is the assistant's own work
-        // (7.4), checked like any.
-        && (task.source_kind.is_none() || d.pr_fix.is_some())
-        && task.files_changed != Some(0)
-}
-
-/// Where a round stands, for the PR ladder (8.5) and the cards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcceptView {
-    /// Being checked, or waiting on its assistant's conclusion.
-    Checking,
-    /// The owner's call.
-    Asked,
-    /// Accepted for the version there now.
-    Accepted,
-    /// Wanted, not open: the worktree changed after its check or its
-    /// acceptance, and nobody checks it again on their own.
-    Changed,
-}
-
 /// The ladder, with acceptance in it: a task in review that waits on its
 /// acceptance is being checked, not ready to merge.
 pub fn ladder_with(ladder: Ladder, view: Option<AcceptView>) -> Ladder {
@@ -232,67 +199,7 @@ pub async fn views_of(
     out
 }
 
-/// One dispatch's view, from its latest round.
-pub fn view_of(latest: Option<&round_entity::Model>, task: &work_task::Model) -> AcceptView {
-    match latest {
-        Some(r) if r.state == VerificationState::Accepted && r.run_seq == task.run_seq => {
-            AcceptView::Accepted
-        }
-        Some(r) if r.state == VerificationState::Asked && r.run_seq == task.run_seq => {
-            AcceptView::Asked
-        }
-        Some(r)
-            if matches!(
-                r.state,
-                VerificationState::Void | VerificationState::Changed
-            ) && r.run_seq == task.run_seq =>
-        {
-            AcceptView::Changed
-        }
-        _ => AcceptView::Checking,
-    }
-}
-
-/// The account's settings, read without an engine (the board asks).
-async fn account_of(db: &AppDatabase) -> AccountView {
-    match svc::primary_bot(&db.conn).await.or_failed() {
-        Some(p) => AccountView::from_settings(&p.settings),
-        None => AccountView::default(),
-    }
-}
-
 // ── the board's side ────────────────────────────────────────────────────────
-
-/// Of `tasks` (in review), those the board's auto-merge must leave alone
-/// for now: their assistant accepts them, and the version there has not
-/// passed (7.5).
-pub async fn merge_holds(db: &AppDatabase, tasks: &[work_task::Model]) -> HashSet<i32> {
-    let mut out = HashSet::new();
-    let ours: Vec<&work_task::Model> = tasks
-        .iter()
-        .filter(|t| t.personal_agent_dispatch_id.is_some())
-        .collect();
-    if ours.is_empty() {
-        return out;
-    }
-    let prefs = account_of(db).await.prefs;
-    for t in ours {
-        let Some(id) = t.personal_agent_dispatch_id else {
-            continue;
-        };
-        let Ok(Some(d)) = svc::get_dispatch(&db.conn, id).await else {
-            continue;
-        };
-        if !wants_acceptance(&d, t, &prefs) {
-            continue;
-        }
-        let latest = vsvc::latest_of(&db.conn, &[d.id]).await.unwrap_or_default();
-        if view_of(latest.get(&d.id), t) != AcceptView::Accepted {
-            out.insert(t.id);
-        }
-    }
-    out
-}
 
 /// Of `tasks`, those in review whose assistant is accepting them and has
 /// not accepted them yet: theirs to settle — or the owner's through its
@@ -334,170 +241,7 @@ pub async fn being_accepted(
     out
 }
 
-/// The board's auto-merge is about to land `task` (under the folder's git
-/// lock): only the version accepted lands. `Ok` lets it go on; the hold
-/// reads as a pause to the pump (it contains [`MERGE_HOLD`]), not a failure.
-/// A worktree that changed after its acceptance marks the round so — its
-/// card offers to check it again.
-pub async fn merge_gate(
-    db: &AppDatabase,
-    task: &work_task::Model,
-    wt_path: &str,
-) -> Result<(), String> {
-    let Some(id) = task.personal_agent_dispatch_id else {
-        return Ok(());
-    };
-    let Ok(Some(d)) = svc::get_dispatch(&db.conn, id).await else {
-        return Ok(());
-    };
-    if !wants_acceptance(&d, task, &account_of(db).await.prefs) {
-        return Ok(());
-    }
-    let latest = vsvc::latest_of(&db.conn, &[d.id]).await.unwrap_or_default();
-    let Some(round) = latest
-        .get(&d.id)
-        .filter(|r| r.state == VerificationState::Accepted && r.run_seq == task.run_seq)
-    else {
-        return Err(format!("this task {MERGE_HOLD}"));
-    };
-    // Accepted against the owner's words before they were added to.
-    if round.bundle_version != d.bundle_version {
-        stale_for_update(db, d.id).await;
-        return Err(format!(
-            "this task {MERGE_HOLD}: the requirement was updated after its acceptance"
-        ));
-    }
-    let now = crate::work_task::git::worktree_fingerprint(wt_path)
-        .await
-        .map_err(|e| format!("this task {MERGE_HOLD}: its worktree could not be read ({e})"))?;
-    if now != round.fingerprint {
-        changed_after(db, round).await;
-        return Err(format!(
-            "this task {MERGE_HOLD}: its worktree changed after it was accepted"
-        ));
-    }
-    let _ = vsvc::write_round(
-        &db.conn,
-        round.id,
-        RoundWrite {
-            version_guaranteed: Some(Some(true)),
-            ..Default::default()
-        },
-    )
-    .await;
-    Ok(())
-}
-
-/// A delivery to a pull request is about to push `task`: when its version
-/// was accepted, only that version goes — and the round it passed in is
-/// returned, for the head the push records. Without an accepted round, the
-/// owner's delivery is theirs.
-pub async fn delivery_gate(
-    db: &AppDatabase,
-    task: &work_task::Model,
-    wt_path: &str,
-) -> Result<Option<i32>, String> {
-    let Some(id) = task.personal_agent_dispatch_id else {
-        return Ok(None);
-    };
-    let latest = vsvc::latest_of(&db.conn, &[id]).await.unwrap_or_default();
-    let Some(round) = latest
-        .get(&id)
-        .filter(|r| r.state == VerificationState::Accepted && r.run_seq == task.run_seq)
-    else {
-        return Ok(None);
-    };
-    let current = svc::get_dispatch(&db.conn, id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|d| d.bundle_version);
-    if current.is_some() && round.bundle_version != current {
-        stale_for_update(db, id).await;
-        return Err(
-            "the requirement was updated after its acceptance — let it be checked again, then \
-             deliver"
-                .to_string(),
-        );
-    }
-    let now = crate::work_task::git::worktree_fingerprint(wt_path)
-        .await
-        .map_err(|e| {
-            format!("could not read the task worktree to compare it with what was accepted: {e}")
-        })?;
-    if now != round.fingerprint {
-        changed_after(db, round).await;
-        return Err(
-            "the task worktree changed after its acceptance — have it checked again (its \
-             acceptance card), then deliver"
-                .to_string(),
-        );
-    }
-    Ok(Some(round.id))
-}
-
-/// The accepted version was pushed: `head` is what the pull request carries.
-pub async fn delivered(db: &AppDatabase, round_id: i32, head: &str) {
-    let _ = vsvc::write_round(
-        &db.conn,
-        round_id,
-        RoundWrite {
-            delivered_head: Some(Some(head.to_string())),
-            ..Default::default()
-        },
-    )
-    .await;
-    if let Some(host) = super::host::host() {
-        if let Ok(Some(r)) = vsvc::get(&db.conn, round_id).await {
-            if let Some(engine) = engine_of(&host, r.bot_id).await {
-                engine.refresh_acceptance_card(&r).await;
-            }
-        }
-    }
-}
-
-/// The owner's words were added to after a round was opened or accepted:
-/// it is stale, and its card says so.
-pub(super) async fn stale_for_update(db: &AppDatabase, dispatch_id: i32) {
-    let staled =
-        crate::db::service::personal_agent_handoff_service::stale_for_update(&db.conn, dispatch_id)
-            .await
-            .unwrap_or_default();
-    tracing::info!(
-        "pa.handoff: dispatch d{dispatch_id}: {} round(s) stale, the requirement was updated",
-        staled.len()
-    );
-    if let Some(host) = super::host::host() {
-        for r in &staled {
-            if let Some(engine) = engine_of(&host, r.bot_id).await {
-                engine.refresh_acceptance_card(r).await;
-            }
-        }
-    }
-}
-
-/// What was accepted is not what is there: the round says so, and its card
-/// offers to check it again.
-async fn changed_after(db: &AppDatabase, round: &round_entity::Model) {
-    let moved = vsvc::move_round(
-        &db.conn,
-        round.id,
-        &[VerificationState::Accepted],
-        VerificationState::Changed,
-        None,
-        RoundWrite::default(),
-    )
-    .await
-    .ok()
-    .flatten();
-    if let (Some(r), Some(host)) = (moved, super::host::host()) {
-        if let Some(engine) = engine_of(&host, r.bot_id).await {
-            engine.round_changed(&r).await;
-        }
-    }
-}
-
-async fn engine_of(
+pub(super) async fn engine_of(
     host: &Arc<super::host::EngineHost>,
     bot: Option<i32>,
 ) -> Option<Arc<PersonalAgentEngine>> {
