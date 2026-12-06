@@ -1,109 +1,58 @@
-//! Application diagnostic logging built on `tracing`.
-//!
-//! One subscriber feeds three sinks: **stderr** (preserves the pre-tracing
-//! `eprintln!` behavior for terminal users), a **daily-rotating JSON-lines
-//! file** under [`crate::paths::codeg_logs_root`], and an **in-memory ring
-//! buffer** ([`hub`]) that the Settings → Logs viewer reads and live-tails.
-//!
-//! - [`init`] wires the subscriber into each of the three binaries and owns
-//!   the level-reload / persisted-level machinery.
-//! - [`hub`] holds the process-global runtime state (ring buffer, reload
-//!   handle, and the event emitter wired in once `AppState` exists).
-//! - [`layer`] is the custom `tracing` layer that converts events into
-//!   [`hub::LogRecord`]s.
-//! - [`budget`] caps how much the file sink may write per day, so no log
-//!   firehose can fill the user's disk before the next rotation.
-//! - [`throttle`] collapses bursts of a near-duplicate line to one per window.
-//! - [`panic_hook`] makes a panic leave a record behind instead of a silent
-//!   abort, writing it to the file sink synchronously so it survives the death
-//!   of the process.
+//! Application diagnostic logging. The stack itself (subscriber, ring buffer,
+//! file budget, panic hook) is [`codeg_base::logging`], re-exported here at
+//! its old paths; what stays in this crate needs the app: reading the
+//! persisted level from the database ([`init::apply_persisted_level`]) and
+//! wiring the live tail to the event emitter ([`attach_event_emitter`]).
 
-pub mod budget;
-pub mod hub;
+pub use codeg_base::logging::*;
+
 pub mod init;
-pub mod layer;
-pub mod panic_hook;
-pub mod throttle;
 
-use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-/// `app_metadata` KV key under which the persisted [`LogSettings`] live.
-pub const LOGGING_LEVEL_KEY: &str = "logging.level";
+use crate::web::event_bridge::{emit_event, EventEmitter};
 
-/// Global side-channel announcing a log-level change so a Logs viewer open in
-/// another window / WS client converges. Mirrors the `*-settings://changed`
-/// constants in [`crate::web::event_bridge`]. Payload: [`LogSettings`].
-pub const LOG_SETTINGS_CHANGED_EVENT: &str = "log-settings://changed";
-
-/// Per-record append event consumed by the Logs viewer's live tail. Payload:
-/// [`hub::LogRecord`]. The broadcaster gates on `receiver_count`, so this costs
-/// nothing when no viewer is attached.
-pub const LOG_APPENDED_EVENT: &str = "logs://appended";
-
-/// Minimum severity captured by the subscriber.
-///
-/// `Off` disables capture entirely. Folding "enabled" into a dedicated variant
-/// avoids a meaningless `enabled = false, level = Debug` two-axis state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LogLevel {
-    Off,
-    Error,
-    Warn,
-    #[default]
-    Info,
-    Debug,
-    Trace,
-}
-
-impl LogLevel {
-    /// The `EnvFilter` directive string for this level (`"off"`..`"trace"`).
-    pub fn directive(self) -> &'static str {
-        match self {
-            LogLevel::Off => "off",
-            LogLevel::Error => "error",
-            LogLevel::Warn => "warn",
-            LogLevel::Info => "info",
-            LogLevel::Debug => "debug",
-            LogLevel::Trace => "trace",
-        }
-    }
-
-    /// Severity rank for "record is at least this severe" filtering in
-    /// `get_recent_logs`. Higher = more severe. Consistent with
-    /// [`hub::level_rank`] (which ranks tracing's uppercase level strings).
-    pub fn rank(self) -> u8 {
-        match self {
-            LogLevel::Off => 0,
-            LogLevel::Trace => 1,
-            LogLevel::Debug => 2,
-            LogLevel::Info => 3,
-            LogLevel::Warn => 4,
-            LogLevel::Error => 5,
-        }
+/// Phase 3: once `AppState` exists, deliver every buffered record to the Logs
+/// viewer on [`LOG_APPENDED_EVENT`]. No-op when no hub is installed.
+pub fn attach_event_emitter(emitter: EventEmitter) {
+    if let Some(hub) = hub::log_hub() {
+        hub.set_emitter(log_emit_fn(emitter));
     }
 }
 
-/// A per-target level override, e.g. `codeg_lib::acp` at `Debug` while the
-/// global level stays `Info`. `target` is a `tracing` target (a Rust module
-/// path); it maps directly to an `EnvFilter` directive `target=level`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TargetDirective {
-    pub target: String,
-    pub level: LogLevel,
+/// The hub's emitter: each record goes out on [`LOG_APPENDED_EVENT`] with the
+/// record itself as the payload.
+fn log_emit_fn(emitter: EventEmitter) -> hub::LogEmitFn {
+    Arc::new(move |rec: &hub::LogRecord| {
+        emit_event(&emitter, LOG_APPENDED_EVENT, rec);
+    })
 }
 
-/// Persisted logging configuration. Stored as a JSON object (not a bare
-/// string) under [`LOGGING_LEVEL_KEY`] so the shape can grow without a
-/// migration.
-///
-/// `targets` is omitted from the serialized form when empty (`skip_serializing_if`)
-/// and defaults on read (`serde(default)`), so a pre-existing `{"level":"info"}`
-/// value still deserializes and the common case still serializes to that exact
-/// shape — no migration needed.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct LogSettings {
-    pub level: LogLevel,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub targets: Vec<TargetDirective>,
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::web::event_bridge::WebEventBroadcaster;
+
+    #[test]
+    fn log_emitter_sends_records_on_the_append_channel() {
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emit = log_emit_fn(EventEmitter::test_web_only(broadcaster.clone()));
+        emit(&hub::LogRecord {
+            seq: 1,
+            timestamp_ms: 0,
+            level: "ERROR",
+            target: "tgt".to_string(),
+            message: "boom".to_string(),
+            fields: Default::default(),
+            spans: Vec::new(),
+        });
+        let evt = rx.try_recv().expect("append event delivered");
+        assert_eq!(evt.channel, LOG_APPENDED_EVENT);
+        let payload = &*evt.payload;
+        assert_eq!(payload["message"], "boom");
+        assert_eq!(payload["level"], "ERROR");
+    }
 }

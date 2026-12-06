@@ -1,6 +1,7 @@
 //! Process-global logging runtime: the in-memory ring buffer the viewer reads,
 //! the reload handle for runtime level changes, and the event emitter wired in
-//! once `AppState` exists.
+//! once `AppState` exists (the app registers a [`LogEmitFn`] through
+//! [`LogHub::set_emitter`]; this crate knows nothing about how it delivers).
 //!
 //! The non-blocking file appender's `WorkerGuard` is **not** held here — it is
 //! returned by [`crate::logging::init`] and kept alive in each binary's `main`
@@ -13,8 +14,11 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use serde::Serialize;
 
 use crate::logging::init::{build_env_filter, ReloadHandle};
-use crate::logging::{LogSettings, LOG_APPENDED_EVENT};
-use crate::web::event_bridge::{emit_event, EventEmitter};
+use crate::logging::LogSettings;
+
+/// Delivers one freshly buffered record to the live-tail viewer. The app wires
+/// it to its event emitter on [`crate::logging::LOG_APPENDED_EVENT`].
+pub type LogEmitFn = Arc<dyn Fn(&LogRecord) + Send + Sync>;
 
 /// Hard cap on retained records regardless of byte total — defense against a
 /// flood of tiny events. Generous: the viewer shows recent history and the
@@ -126,7 +130,7 @@ impl RingBuffer {
 pub struct LogHub {
     seq: AtomicU64,
     buffer: Mutex<RingBuffer>,
-    emitter: RwLock<Option<EventEmitter>>,
+    emitter: RwLock<Option<LogEmitFn>>,
     reload: ReloadHandle,
 }
 
@@ -157,7 +161,7 @@ impl LogHub {
     }
 
     /// Append a record to the ring buffer and, if an emitter is wired, emit it
-    /// on [`LOG_APPENDED_EVENT`].
+    /// on [`crate::logging::LOG_APPENDED_EVENT`].
     ///
     /// The buffer lock is taken and released within the first statement, before
     /// the emitter is cloned out and used — so the emit path (which may itself
@@ -174,7 +178,7 @@ impl LogHub {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(emitter) = emitter {
-            emit_event(&emitter, LOG_APPENDED_EVENT, &rec);
+            emitter(&rec);
         }
     }
 
@@ -188,7 +192,7 @@ impl LogHub {
 
     /// Wire the event emitter in after `AppState` / `AppHandle` exists (the
     /// subscriber is installed far earlier, at process start).
-    pub fn set_emitter(&self, emitter: EventEmitter) {
+    pub fn set_emitter(&self, emitter: LogEmitFn) {
         *self.emitter.write().unwrap_or_else(|e| e.into_inner()) = Some(emitter);
     }
 
@@ -287,12 +291,13 @@ mod tests {
 
     #[tokio::test]
     async fn record_buffers_and_emits_without_deadlock() {
-        use crate::web::event_bridge::{EventEmitter, WebEventBroadcaster};
-
         let hub = LogHub::new_detached();
-        let broadcaster = Arc::new(WebEventBroadcaster::new());
-        let mut rx = broadcaster.subscribe();
-        hub.set_emitter(EventEmitter::test_web_only(broadcaster.clone()));
+        // Stands in for the app's emitter: serializes the record the way the
+        // event bridge does and hands it to a channel.
+        let (tx, mut rx) = tokio::sync::broadcast::channel::<serde_json::Value>(16);
+        hub.set_emitter(Arc::new(move |rec: &LogRecord| {
+            let _ = tx.send(serde_json::to_value(rec).expect("record serializes"));
+        }));
 
         // Must return (no deadlock between the buffer lock and the emit path)
         // and both buffer and emit the record.
@@ -302,9 +307,7 @@ mod tests {
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].message, "boom");
 
-        let evt = rx.try_recv().expect("append event delivered");
-        assert_eq!(evt.channel, LOG_APPENDED_EVENT);
-        let payload = &*evt.payload;
+        let payload = rx.try_recv().expect("append event delivered");
         assert_eq!(payload["message"], "boom");
         assert_eq!(payload["level"], "ERROR");
     }

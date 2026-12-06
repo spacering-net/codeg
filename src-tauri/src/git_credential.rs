@@ -48,16 +48,7 @@ pub(crate) fn bat_double_quote(s: &str) -> String {
     out
 }
 
-/// Make a path absolute without requiring it to exist on disk. Falls back
-/// to the original path if the current directory is unreadable.
-pub fn absolutize(p: &Path) -> PathBuf {
-    if p.is_absolute() {
-        return p.to_path_buf();
-    }
-    std::env::current_dir()
-        .map(|cwd| cwd.join(p))
-        .unwrap_or_else(|_| p.to_path_buf())
-}
+pub use crate::paths::absolutize;
 
 /// Create a credential helper that calls the app binary directly with
 /// `--credential-helper` flag. The app binary opens the DB, looks up

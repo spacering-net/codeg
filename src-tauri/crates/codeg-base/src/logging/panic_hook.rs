@@ -187,7 +187,7 @@ pub(crate) fn set_log_file(dir: &Path, prefix: &str, suffix: &'static str) {
 /// was built (the stderr-only modes, a failed init, and tests, which never
 /// build one). The Settings page lists and opens this directory, so it shows
 /// the files actually being written whatever the environment says later.
-pub(crate) fn log_file_dir() -> Option<&'static Path> {
+pub fn log_file_dir() -> Option<&'static Path> {
     FILE_SINK.get().map(|sink| sink.dir.as_path())
 }
 

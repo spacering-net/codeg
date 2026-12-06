@@ -217,8 +217,12 @@ where
 /// child shell means this process never holds a write descriptor on the file,
 /// so no fork here can inherit one. The mode is set by path, which opens
 /// nothing either.
-#[cfg(all(test, unix))]
-pub(crate) fn write_test_script(path: &std::path::Path, content: &str) {
+///
+/// Test scaffolding, compiled on every Unix build (not only under this
+/// crate's `cfg(test)`) because the app crate's unit tests call it too.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn write_test_script(path: &std::path::Path, content: &str) {
     use std::os::unix::fs::PermissionsExt;
 
     let status = Command::new("/bin/sh")
@@ -263,12 +267,12 @@ pub fn ensure_node_in_path() {
 
     let home = dirs::home_dir();
     if home.is_none() {
-        tracing::info!("[PATH] HOME not set; env-var-only Node.js search (no home-relative paths)");
+        tracing::info!(target: "codeg_lib::process", "[PATH] HOME not set; env-var-only Node.js search (no home-relative paths)");
     }
 
     if let Some(bin_dir) = find_node_bin_dir(home.as_deref()) {
         prepend_to_path(&bin_dir);
-        tracing::info!("[PATH] node not in PATH, prepended {}", bin_dir.display());
+        tracing::info!(target: "codeg_lib::process", "[PATH] node not in PATH, prepended {}", bin_dir.display());
     }
 }
 
@@ -293,7 +297,7 @@ pub fn ensure_node_in_path() {
 /// - **n** (Unix) — `$N_PREFIX` or `/usr/local`
 /// - **Homebrew** (macOS) — `/opt/homebrew/opt/node` or `/usr/local/opt/node`
 /// - **Scoop** (Windows) — `%SCOOP%\apps\nodejs*\current`
-pub(crate) fn node_bin_dir_candidates(home: Option<&std::path::Path>) -> Vec<PathBuf> {
+pub fn node_bin_dir_candidates(home: Option<&std::path::Path>) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     /// Extract a (major, minor, patch) tuple from a version directory name
@@ -594,7 +598,7 @@ fn find_node_bin_dir(home: Option<&std::path::Path>) -> Option<PathBuf> {
 }
 
 /// Prepend a directory to the process `PATH` environment variable.
-pub(crate) fn prepend_to_path(dir: &std::path::Path) {
+pub fn prepend_to_path(dir: &std::path::Path) {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let current = std::env::var_os("PATH").unwrap_or_default();
     let mut new_path = OsString::from(dir);
@@ -607,7 +611,7 @@ pub(crate) fn prepend_to_path(dir: &std::path::Path) {
 ///
 /// Used as a fallback when `npm install -g` fails with EACCES because the
 /// system global prefix (e.g. `/usr/local/lib/node_modules/`) is not writable.
-pub(crate) fn user_npm_prefix() -> Option<PathBuf> {
+pub fn user_npm_prefix() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".codeg").join("npm-global"))
 }
 
@@ -664,10 +668,11 @@ pub fn opt_out_of_low_swap_suspension() {
     match clear_low_swap_action() {
         Ok(Some(0)) => {}
         Ok(Some(before)) => {
-            tracing::info!("[memory] cleared macOS low-swap action {before:#x} (no pause when memory runs out)")
+            tracing::info!(target: "codeg_lib::process", "[memory] cleared macOS low-swap action {before:#x} (no pause when memory runs out)")
         }
         Ok(None) => {}
         Err(err) => tracing::warn!(
+            target: "codeg_lib::process",
             "[memory] macOS may pause codeg when memory runs out; clearing its low-swap action failed: {err}"
         ),
     }
@@ -735,7 +740,7 @@ fn low_swap_action() -> Option<u32> {
 /// localized line would truncate both the live log and the failure-diagnostic
 /// tail. A genuine read error records a short note and stops — `break`, never
 /// `continue`, so a persistent error can't spin.
-pub(crate) async fn collect_lines_lossy<R, F>(mut reader: R, mut on_line: F) -> String
+pub async fn collect_lines_lossy<R, F>(mut reader: R, mut on_line: F) -> String
 where
     R: tokio::io::AsyncBufRead + Unpin,
     F: FnMut(&str),
