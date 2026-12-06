@@ -176,7 +176,7 @@ describe("the composer's Browser section", () => {
   it("opens a page from the menu", async () => {
     renderMenu({ browserTarget: { id: "tab-1", tabId: "tab-1" } })
     await openAddMenu()
-    await openBrowserSection()
+    // No submenu: opening the browser is a top-level row now.
     await choose("Open browser tab")
     expect(surface.openPage).toHaveBeenCalledTimes(1)
   })

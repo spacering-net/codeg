@@ -18,7 +18,10 @@ import {
   reportPageHandoffFailure,
   type HandoffStrings,
 } from "@/components/browser/browser-page-handoff"
-import { useBrowserSurface } from "@/hooks/use-browser-surface"
+import {
+  useBrowserSurface,
+  type BrowserSurfacePlacement,
+} from "@/hooks/use-browser-surface"
 import {
   browserPageCapture,
   browserPageConsole,
@@ -63,6 +66,8 @@ export function assistantComposerHandoffId(agent: {
 export interface ComposerBrowserHandoff {
   /** The built-in browser can run here right now. */
   available: boolean
+  /** Where a page would go from here — null when it would go nowhere. */
+  placement: BrowserSurfacePlacement
   /** A pick is armed on the page; the box is waiting for it. */
   picking: boolean
   openTab: () => void
@@ -212,6 +217,7 @@ export function useComposerBrowserHandoff(
 
   return {
     available: target !== null && surface.available,
+    placement: surface.placement,
     picking,
     openTab,
     pick,
@@ -236,7 +242,6 @@ export function ComposerBrowserSection({
 }) {
   const t = useTranslations("Browser.handoff")
   const tFiles = useTranslations("Folder.fileWorkspace")
-  const tStatus = useTranslations("Folder.statusBar.quickActions")
 
   if (!browser.available) return null
 
@@ -265,10 +270,9 @@ export function ComposerBrowserSection({
           </>
         ) : (
           <>
-            <DropdownMenuItem onSelect={() => browser.openTab()}>
-              <Globe className="size-4" />
-              {tStatus("browserTab")}
-            </DropdownMenuItem>
+            {/* "Open browser tab" is a top-level row in the menu now — one
+                click, where people look for the browser by name. This submenu
+                keeps what acts on a page that is already there. */}
             <DropdownMenuItem onSelect={() => browser.pick()}>
               <SquareDashedMousePointer className="size-4" />
               {t("pickElement")}

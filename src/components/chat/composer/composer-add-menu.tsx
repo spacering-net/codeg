@@ -7,6 +7,7 @@ import {
   FileStack,
   FlaskConical,
   FolderSearch,
+  Globe,
   Lock,
   MessageSquarePlus,
   MessageSquareText,
@@ -105,6 +106,7 @@ export function ComposerAddMenu({
   const shortcuts = attachOnly ? null : shortcutsProp
   const t = useTranslations("Folder.chat.messageInput")
   const tHandoff = useTranslations("Browser.handoff")
+  const tStatus = useTranslations("Folder.statusBar.quickActions")
   // The hand-off itself lives here, not in the section: the menu closes on the
   // click that arms a pick, and this component stays mounted with the box, so
   // the "+" is still there to say a pick is armed (and to end it).
@@ -216,6 +218,15 @@ export function ComposerAddMenu({
               </DropdownMenuItem>
             </>
           )
+        ) : null}
+        {browserTarget && browser.available && browser.placement ? (
+          // One click, at the top level: the browser is a thing people look for
+          // by name, and it is useless hidden behind a submenu whose trigger
+          // reads like a noun ("Browser tab") rather than an action.
+          <DropdownMenuItem onSelect={() => browser.openTab()}>
+            <Globe className="size-4" />
+            {tStatus("browserTab")}
+          </DropdownMenuItem>
         ) : null}
         {browserTarget && browser.available ? (
           <ComposerBrowserSection
