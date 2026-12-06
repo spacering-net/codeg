@@ -31,6 +31,10 @@ use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::EventEmitter;
 
+// Defined in `commands::officecli` (core), where the officecli resolver
+// needs it too; re-exported for this module and its callers.
+pub(crate) use crate::commands::officecli::resolve_command_on_path;
+
 const ACP_AGENTS_UPDATED_EVENT: &str = "app://acp-agents-updated";
 const NPM_PREFIX_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -207,10 +211,6 @@ pub(crate) fn apply_custom_version_to_url(
 /// specific problem at connect rather than reading as "not installed" here.
 pub(crate) async fn is_cmd_available(agent_type: AgentType, cmd: &str) -> bool {
     resolve_npx_command_for(agent_type, cmd).await.is_some()
-}
-
-pub(crate) fn resolve_command_on_path(cmd: &str) -> Option<PathBuf> {
-    which::which(cmd).ok()
 }
 
 /// Resolve a binary agent's user-installed CLI (e.g. `cursor-agent` from
@@ -12881,7 +12881,7 @@ pub async fn acp_prompt(
     };
     // A person typed this in a codeg window: a dispatch they write in is
     // theirs from now on.
-    crate::personal_agent::note_owner_prompt(&connection_id, conversation_id);
+    crate::acp::pa_bridge::note_owner_prompt(&connection_id, conversation_id);
     Ok(())
 }
 
@@ -12993,8 +12993,8 @@ pub async fn acp_cancel(
     // A personal agent's handed-out work: the owner stopping it (D2),
     // through to its end even if this call is dropped.
     let conn = connection_id.clone();
-    let stopped = crate::commands::personal_agent::on_own_task(async move {
-        crate::personal_agent::stop::note_owner_cancel(&conn)
+    let stopped = crate::acp::own_task::on_own_task(async move {
+        crate::acp::pa_bridge::note_owner_cancel(&conn)
             .await
             .map_err(crate::app_error::AppCommandError::task_execution_failed)
     })
