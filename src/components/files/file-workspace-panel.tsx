@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { useBrowserSurface } from "@/hooks/use-browser-surface"
-import { ChevronDown, ChevronRight, Compass, FileCode2, FileIcon } from "lucide-react"
+import {
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  FileCode2,
+  FileIcon,
+} from "lucide-react"
 import type {
   editor as MonacoEditorNs,
   IDisposable,

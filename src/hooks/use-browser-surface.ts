@@ -64,7 +64,10 @@ export interface BrowserSurfaceApi {
    * Put a page on screen on this surface. Returns the workspace tab id it
    * opened (null when it went to the drawer, or nowhere).
    */
-  openPage: (url?: string, options?: { prefer?: "tab" | "drawer" }) => string | null
+  openPage: (
+    url?: string,
+    options?: { prefer?: "tab" | "drawer" }
+  ) => string | null
   /**
    * Act on a live page from here: opens one if this surface has none, waits for
    * its surface to exist, and hands back the backend tab id to pass to
@@ -151,7 +154,9 @@ export function useBrowserSurface(): BrowserSurfaceApi {
       }
 
       openPage(options?.url, options && { prefer: where })
-      const opened = await waitForBrowserTab(options?.timeoutMs ?? PAGE_READY_TIMEOUT_MS)
+      const opened = await waitForBrowserTab(
+        options?.timeoutMs ?? PAGE_READY_TIMEOUT_MS
+      )
       if (!opened) return false
       await action(opened)
       return true

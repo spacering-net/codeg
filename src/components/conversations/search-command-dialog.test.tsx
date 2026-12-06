@@ -188,7 +188,9 @@ describe("SearchCommandDialog — going to a page", () => {
   it("offers a browser tab while the list is empty", async () => {
     renderDialog()
     expect(
-      await screen.findByText(enMessages.Folder.statusBar.quickActions.browserTab)
+      await screen.findByText(
+        enMessages.Folder.statusBar.quickActions.browserTab
+      )
     ).toBeTruthy()
   })
 

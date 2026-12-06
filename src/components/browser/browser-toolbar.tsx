@@ -231,14 +231,16 @@ export function BrowserToolbar({
   useEffect(() => {
     const onRequest = (event: Event) => {
       const input = inputRef.current
-      if (!input || !input.isConnected || input.getClientRects().length === 0) return
+      if (!input || !input.isConnected || input.getClientRects().length === 0)
+        return
       if (!claimBrowserAddressFocus(event)) return
       setEditing(true)
       input.focus()
       input.select()
     }
     window.addEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onRequest)
-    return () => window.removeEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onRequest)
+    return () =>
+      window.removeEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onRequest)
   }, [])
 
   // Focusing the bar hands over the whole address, so it can be overtyped in

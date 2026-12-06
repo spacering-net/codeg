@@ -17,9 +17,9 @@ describe("deciding where a page goes", () => {
   it("uses the transcript drawer on a full-page route, never the hidden column", () => {
     // The assistant page paints over the file column: a tab there opens
     // somewhere the person cannot see, so the drawer wins.
-    expect(decideBrowserSurface({ ...base, conversations: false, drawer: true })).toBe(
-      "drawer"
-    )
+    expect(
+      decideBrowserSurface({ ...base, conversations: false, drawer: true })
+    ).toBe("drawer")
   })
 
   it("refuses rather than opening off screen when nothing can show a page", () => {
@@ -39,14 +39,24 @@ describe("deciding where a page goes", () => {
 
   it("honours a caller that insists on one placement", () => {
     expect(
-      decideBrowserSurface({ ...base, conversations: false, drawer: true, prefer: "tab" })
+      decideBrowserSurface({
+        ...base,
+        conversations: false,
+        drawer: true,
+        prefer: "tab",
+      })
     ).toBe("tab")
     expect(
       decideBrowserSurface({ ...base, drawer: true, prefer: "drawer" })
     ).toBe("drawer")
     // ...but not one this surface does not have.
     expect(
-      decideBrowserSurface({ ...base, conversations: false, drawer: false, prefer: "drawer" })
+      decideBrowserSurface({
+        ...base,
+        conversations: false,
+        drawer: false,
+        prefer: "drawer",
+      })
     ).toBeNull()
   })
 
@@ -54,7 +64,12 @@ describe("deciding where a page goes", () => {
     // A window with no workbench (pet panel, standalone commit window) can
     // still host a transcript drawer.
     expect(
-      decideBrowserSurface({ ...base, conversations: false, workspaceTab: false, drawer: true })
+      decideBrowserSurface({
+        ...base,
+        conversations: false,
+        workspaceTab: false,
+        drawer: true,
+      })
     ).toBe("drawer")
   })
 })

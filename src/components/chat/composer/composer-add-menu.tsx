@@ -161,9 +161,7 @@ export function ComposerAddMenu({
             "relative shrink-0 text-muted-foreground",
             triggerClassName
           )}
-          title={
-            browserPicking ? tHandoff("pickingHint") : t("addActions")
-          }
+          title={browserPicking ? tHandoff("pickingHint") : t("addActions")}
           aria-label={
             browserPicking ? tHandoff("pickingCancel") : t("addActions")
           }

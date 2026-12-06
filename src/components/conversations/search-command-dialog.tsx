@@ -68,7 +68,6 @@ export function SearchCommandDialog({
   const browserSurface = useBrowserSurface()
   const browserT = useTranslations("Folder")
 
-
   const [activeTab, setActiveTab] = useState<SearchTab>("conversations")
   // The search box owns the keyboard: the dialog opens with the cursor in it,
   // and switching tabs or agent filters leaves it there, so typing always

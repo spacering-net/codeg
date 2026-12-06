@@ -2,13 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { CSSProperties } from "react"
-import {
-  Bug,
-  Camera,
-  Globe,
-  SquareDashedMousePointer,
-  X,
-} from "lucide-react"
+import { Bug, Camera, Globe, SquareDashedMousePointer, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 

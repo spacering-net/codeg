@@ -134,9 +134,15 @@ describe("the composer's Browser section", () => {
     expect(screen.getByText("Browser tab")).toBeTruthy()
 
     await openBrowserSection()
-    expect(screen.getByRole("menuitem", { name: "Open browser tab" })).toBeTruthy()
-    expect(screen.getByRole("menuitem", { name: "Pick an element…" })).toBeTruthy()
-    expect(screen.getByRole("menuitem", { name: "Send a screenshot" })).toBeTruthy()
+    expect(
+      screen.getByRole("menuitem", { name: "Open browser tab" })
+    ).toBeTruthy()
+    expect(
+      screen.getByRole("menuitem", { name: "Pick an element…" })
+    ).toBeTruthy()
+    expect(
+      screen.getByRole("menuitem", { name: "Send a screenshot" })
+    ).toBeTruthy()
     expect(
       screen.getByRole("menuitem", { name: "Send the console errors" })
     ).toBeTruthy()
@@ -162,7 +168,9 @@ describe("the composer's Browser section", () => {
     await openAddMenu()
     expect(screen.getByText("Browser tab")).toBeTruthy()
     await openBrowserSection()
-    expect(screen.getByRole("menuitem", { name: "Pick an element…" })).toBeTruthy()
+    expect(
+      screen.getByRole("menuitem", { name: "Pick an element…" })
+    ).toBeTruthy()
   })
 
   it("opens a page from the menu", async () => {
