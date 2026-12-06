@@ -40,6 +40,12 @@ import {
 import type { ComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
 import type { ComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 
+import {
+  ComposerBrowserSection,
+  useComposerBrowserHandoff,
+  type ComposerBrowserTarget,
+} from "./composer-browser-menu"
+
 const NO_COMMANDS: AvailableCommandInfo[] = []
 
 /** The submenu geometry every list in this menu shares. */
@@ -66,6 +72,10 @@ export interface ComposerAddMenuProps {
   /** Attachments only: no quick messages, slash commands or skills (a
    *  surface whose messages must not carry the agent's own commands). */
   attachOnly?: boolean
+  /** Where a page from the built-in browser is delivered, when this composer
+   *  can take one. Omitted (the board's boxes, a surface with no browser)
+   *  drops the Browser section entirely. */
+  browserTarget?: ComposerBrowserTarget | null
   /** Open the live-feedback dialog. Conversation-only; omitted elsewhere. */
   onAddFeedback?: () => void
   feedbackAddDisabled?: boolean
@@ -87,12 +97,19 @@ export function ComposerAddMenu({
   shortcuts: shortcutsProp = null,
   slashCommands = NO_COMMANDS,
   attachOnly = false,
+  browserTarget = null,
   onAddFeedback,
   feedbackAddDisabled,
   triggerClassName,
 }: ComposerAddMenuProps) {
   const shortcuts = attachOnly ? null : shortcutsProp
   const t = useTranslations("Folder.chat.messageInput")
+  const tHandoff = useTranslations("Browser.handoff")
+  // The hand-off itself lives here, not in the section: the menu closes on the
+  // click that arms a pick, and this component stays mounted with the box, so
+  // the "+" is still there to say a pick is armed (and to end it).
+  const browser = useComposerBrowserHandoff(browserTarget)
+  const browserPicking = browser.picking
   const [slashOpen, setSlashOpen] = useState(false)
   const [slashSearch, setSlashSearch] = useState("")
   const slashInputRef = useRef<HTMLInputElement>(null)
@@ -140,11 +157,26 @@ export function ComposerAddMenu({
           variant="ghost"
           // `icon-sm` (32px): the same square as the composer's send button.
           size="icon-sm"
-          className={cn("shrink-0 text-muted-foreground", triggerClassName)}
-          title={t("addActions")}
-          aria-label={t("addActions")}
+          className={cn(
+            "relative shrink-0 text-muted-foreground",
+            triggerClassName
+          )}
+          title={
+            browserPicking ? tHandoff("pickingHint") : t("addActions")
+          }
+          aria-label={
+            browserPicking ? tHandoff("pickingCancel") : t("addActions")
+          }
         >
           <Plus className="size-4" />
+          {/* A pick is armed on the page: the menu that armed it is closed,
+              and this is what says so until the person picks or stops. */}
+          {browserPicking ? (
+            <span
+              aria-hidden
+              className="absolute end-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-violet-500"
+            />
+          ) : null}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="min-w-56 w-auto">
@@ -186,6 +218,12 @@ export function ComposerAddMenu({
               </DropdownMenuItem>
             </>
           )
+        ) : null}
+        {browserTarget && browser.available ? (
+          <ComposerBrowserSection
+            browser={browser}
+            submenuStyle={SUBMENU_STYLE}
+          />
         ) : null}
         {shortcuts ? (
           <DropdownMenuSub>

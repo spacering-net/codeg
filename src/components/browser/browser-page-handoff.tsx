@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import {
   Bug,
@@ -80,6 +80,71 @@ function safeName(label: string, fallback: string): string {
   return cleaned.slice(0, 40) || fallback
 }
 
+/** The `Browser.handoff` strings the delivery says, already in the person's
+ *  own language. Passed in rather than read here, so a caller that is not a
+ *  component (and a test) can hand a page over without a translation
+ *  provider. */
+export interface HandoffStrings {
+  sent: string
+  gone: string
+  failed: string
+}
+
+/**
+ * Hand a page over to the composer that is meant to receive it: the one place
+ * that decides what goes over — the badge's name, the page's address, the
+ * picture and what it is called — and what the person is told about it. The
+ * browser tab's toolbar and the composers' own Browser menus both go through
+ * here, so the two can never disagree about either.
+ *
+ * `tabId` names a conversation's composer; `targetTabId` names one that is not
+ * a conversation (the assistant's box). Either alone is enough.
+ *
+ * Returns whether a composer took it. A cancelled pick — the person called it
+ * off — says nothing to anyone.
+ */
+export function deliverPageHandoff(
+  handoff: PageHandoff,
+  {
+    label,
+    fileName,
+    tabId,
+    targetTabId,
+  }: {
+    /** Names the badge when the page did not name itself (a pick does). */
+    label: string
+    /** Base for the picture's file name. */
+    fileName: string
+    /** The conversation tab whose composer receives it. */
+    tabId?: string
+    /** The composer that is not a conversation tab. */
+    targetTabId?: string
+  },
+  strings: HandoffStrings
+): boolean {
+  if (handoff.cancelled) return false
+  if (!tabId && !targetTabId) return false
+  const accepted = emitAttachPageToSession({
+    tabId,
+    targetTabId,
+    label: handoff.label || label,
+    text: handoff.text,
+    uri: handoff.url,
+    image: imageFile(handoff, safeName(handoff.label || fileName, fileName)),
+  })
+  if (accepted) toast.success(strings.sent)
+  else toast.error(strings.gone)
+  return accepted
+}
+
+/** Say a hand-off failed, in the words every path uses for it. */
+export function reportPageHandoffFailure(
+  error: unknown,
+  strings: HandoffStrings
+): void {
+  toast.error(strings.failed, { description: String(error) })
+}
+
 export function BrowserSendToChatControl({
   tab,
   state,
@@ -114,36 +179,33 @@ export function BrowserSendToChatControl({
     [backendId]
   )
 
+  const strings = useMemo(
+    () => ({ sent: t("sent"), gone: t("gone"), failed: t("failed") }),
+    [t]
+  )
+
   const deliver = useCallback(
     (handoff: PageHandoff, label: string, fileName: string) => {
       if (!conversationTabId) return
-      if (handoff.cancelled) return
       // The conversation this was started for, not whichever is active now —
       // but a person can close it while they are choosing an element, and a
-      // composer that is gone hears nothing. The event says whether one took
-      // it, so "added to the chat" is never said about a page that went
+      // composer that is gone hears nothing. The delivery says whether one
+      // took it, so "added to the chat" is never said about a page that went
       // nowhere.
-      const accepted = emitAttachPageToSession({
-        tabId: conversationTabId,
-        label: handoff.label || label,
-        text: handoff.text,
-        uri: handoff.url,
-        image: imageFile(
-          handoff,
-          safeName(handoff.label || fileName, fileName)
-        ),
-      })
-      if (accepted) toast.success(t("sent"))
-      else toast.error(t("gone"))
+      deliverPageHandoff(
+        handoff,
+        { label, fileName, tabId: conversationTabId },
+        strings
+      )
     },
-    [conversationTabId, t]
+    [conversationTabId, strings]
   )
 
   const failed = useCallback(
     (error: unknown) => {
-      toast.error(t("failed"), { description: String(error) })
+      reportPageHandoffFailure(error, strings)
     },
-    [t]
+    [strings]
   )
 
   const pick = useCallback(() => {
