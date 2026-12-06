@@ -599,6 +599,7 @@ impl Watch {
 mod tests {
     use super::*;
     use crate::models::{AgentType, ContentBlock};
+    use crate::parsers::AgentParser;
 
     fn put(conn: &Connection, idx: i64, step: Step) {
         conn.execute(
