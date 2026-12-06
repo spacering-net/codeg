@@ -1,7 +1,7 @@
-pub mod acp;
+pub use codeg_acp::commands::acp;
 /// An agent's own skills on the Skills page and in the composer menus,
 /// through the skills engine (both runtimes).
-pub mod agent_skills;
+pub use codeg_harness::commands::agent_skills;
 #[cfg(feature = "tauri-runtime")]
 pub mod app_update;
 pub mod assistants;
@@ -25,7 +25,7 @@ pub mod cli_access;
 pub mod clipboard;
 /// Codex's model list: user saves through the commit coordinator, and the
 /// provider-list commands (both runtimes).
-pub mod codex_catalog;
+pub use codeg_acp::commands::codex_catalog;
 /// The ✨ commit message generator (both runtimes).
 pub mod commit_message;
 /// The ✨ pull request title and description generator of a task's delivery
@@ -38,7 +38,7 @@ pub mod computer;
 /// the shared codeg-mcp plumbing reads them.
 pub mod computer_tools;
 pub mod config_sync;
-pub mod conversation_ops;
+pub use codeg_core::commands::conversation_ops;
 pub mod conversation_tags;
 pub mod conversations;
 #[cfg(test)]
@@ -46,55 +46,55 @@ mod conversations_manager_tests;
 /// "New folder" in the directory browser (both runtimes).
 pub mod create_directory;
 pub mod custom_agents;
-pub mod custom_skills;
+pub use codeg_harness::commands::custom_skills;
 pub mod deepseek_settings;
 pub mod delegation;
-pub mod experts;
+pub use codeg_harness::commands::experts;
 pub mod feedback;
 #[cfg(feature = "tauri-runtime")]
 pub mod file_io;
 pub mod folder_commands;
 pub mod folder_links;
-pub mod folders;
-pub mod forge;
+pub use codeg_core::commands::folders;
+pub use codeg_work::commands::forge;
 /// The `ui-render` skill and the agents it is enabled for (Skill Packs > UI).
-pub mod generative_ui;
+pub use codeg_harness::commands::generative_ui;
 /// The Harness browse commands (Discover) and the SpaceRing image proxy
 /// (both runtimes).
-pub mod harness;
+pub use codeg_harness::commands::harness;
 /// Installing MCP servers from Harness, and the record of what was installed
 /// (both runtimes).
-pub mod harness_mcp;
+pub use codeg_harness::commands::harness_mcp;
 /// Installing plugins from Harness, updating, switching and repairing them
 /// (both runtimes).
-pub mod harness_plugins;
+pub use codeg_harness::commands::harness_plugins;
 /// Installing skills from Harness through the skills engine (both
 /// runtimes).
-pub mod harness_skills;
+pub use codeg_harness::commands::harness_skills;
 /// The update check of what was installed from Harness (both runtimes).
-pub mod harness_updates;
+pub use codeg_harness::commands::harness_updates;
 /// Folder commands set to run on the desktop's own machine ("Run on this
 /// computer"), even from a remote-desktop window. Desktop-only by design.
 #[cfg(feature = "tauri-runtime")]
 pub mod local_command;
-pub mod logging;
-pub mod mcp;
+pub use codeg_core::commands::logging;
+pub use codeg_acp::commands::mcp;
 /// The MCP engine behind the Harness page: the per-agent inventory, the
 /// operations that change an agent's MCP servers, and the write lock every
 /// writer of those files takes.
-pub mod mcp_engine;
+pub use codeg_acp::commands::mcp_engine;
 pub mod mcp_service;
-pub mod model_provider;
-pub mod office_tools;
-pub mod officecli;
+pub use codeg_acp::commands::model_provider;
+pub use codeg_harness::commands::office_tools;
+pub use codeg_core::commands::officecli;
 /// OpenCode 2's provider credentials, through OpenCode's own API (both
 /// runtimes).
-pub mod opencode_credentials;
+pub use codeg_acp::commands::opencode_credentials;
 pub mod open_in;
 /// The personal agent's page (both runtimes).
-pub mod personal_agent;
+pub use codeg_personal_agent::commands::personal_agent;
 #[cfg(feature = "tauri-runtime")]
-pub mod notification;
+pub use codeg_core::commands::notification;
 pub mod pet;
 pub mod project_boot;
 pub mod question;
@@ -103,28 +103,28 @@ pub mod quick_messages;
 pub mod remote_proxy;
 #[cfg(feature = "tauri-runtime")]
 pub mod remote_workspace;
-pub mod science;
+pub use codeg_harness::commands::science;
 pub mod session_info;
 /// The desktop's SRN account (`srn_*`). Desktop-only by design: the account
 /// belongs to this app, and no Web route exposes it.
 #[cfg(feature = "tauri-runtime")]
 pub mod srn;
 pub mod system_settings;
-pub mod system_settings_store;
+pub use codeg_core::commands::system_settings_store;
 /// The board-task Tauri commands that take root-package state (desktop).
 #[cfg(feature = "tauri-runtime")]
 pub mod task_board_commands;
-pub mod terminal;
-pub mod token_usage;
+pub use codeg_acp::commands::terminal;
+pub use codeg_core::commands::token_usage;
 pub mod turn_window;
 pub mod version_control;
 #[cfg(feature = "tauri-runtime")]
 pub mod windows;
-pub mod work_task;
+pub use codeg_work::commands::work_task;
 pub mod workspace_file_search;
 pub mod workspace_state;
 #[cfg(feature = "tauri-runtime")]
 pub mod workspace_windows;
 /// What a removed worktree does to the workspace — shared by the branch
 /// selector's delete and the to-do task engine's cleanup.
-pub mod worktree_convergence;
+pub use codeg_core::commands::worktree_convergence;

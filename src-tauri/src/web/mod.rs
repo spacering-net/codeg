@@ -2,14 +2,14 @@ pub mod auth;
 pub mod browser_bridge;
 pub mod browser_tunnel;
 pub mod compression;
-pub mod event_bridge;
+pub use codeg_core::web::event_bridge;
 pub mod handlers;
 pub mod port_probe;
 pub mod proxy_auth;
 pub mod router;
 pub mod shutdown;
 pub mod socket_inherit;
-pub mod upload_limit;
+pub use codeg_core::web::upload_limit;
 pub mod ws;
 pub mod ws_attach;
 

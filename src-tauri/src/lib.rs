@@ -13,15 +13,15 @@
 // allow there as an unused attribute (an error under clippy's -D warnings).
 #![cfg_attr(all(test, debug_assertions), allow(linker_messages))]
 
-pub mod acp;
+pub use codeg_acp::acp;
 pub use codeg_history::acp_transcript;
-pub mod agent_turn_files;
+pub use codeg_acp::agent_turn_files;
 pub use acp::{
     idle_sweep_task, idle_timeout_from_env, lifecycle_subscriber_task, SWEEP_INTERVAL_SECS,
 };
 pub use acp::scratch_dir::scratch_sweep_task;
 pub use network::proxy::init_proxy_from_db;
-mod app_error;
+pub use codeg_core::app_error;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod app_menu;
 pub mod app_state;
@@ -34,51 +34,51 @@ pub mod browser;
 pub mod chat_channel;
 pub mod cli_run;
 pub mod commands;
-pub mod commit_message;
-pub mod computer;
+pub use codeg_work::commit_message;
+pub use codeg_acp::computer;
 pub mod db;
 pub mod deep_link;
-pub mod folder_links;
-pub mod forge;
-pub mod git_credential;
-pub mod git_repo;
+pub use codeg_core::folder_links;
+pub use codeg_work::forge;
+pub use codeg_core::git_credential;
+pub use codeg_core::git_repo;
 /// The SpaceRing Harness catalog: the one client, cache and set of rules
 /// every request to it goes through (both runtimes).
-pub mod harness;
+pub use codeg_harness::harness;
 pub use codeg_protocol::intern;
-pub mod keyring_store;
-pub mod logging;
-pub mod models;
-mod network;
-pub mod office_watch;
-pub mod parsers;
+pub use codeg_core::keyring_store;
+pub use codeg_core::logging;
+pub use codeg_core::models;
+pub use codeg_core::network;
+pub use codeg_core::office_watch;
+pub use codeg_acp::parsers;
 pub use codeg_base::paths;
-pub mod personal_agent;
+pub use codeg_personal_agent::personal_agent;
 pub mod pet_sessions;
 pub mod pet_state_mapper;
 pub mod pets;
 #[cfg(feature = "tauri-runtime")]
 pub mod preferences;
 pub use codeg_base::process;
-pub mod process_tree;
+pub use codeg_core::process_tree;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
-pub mod runtime_lock;
+pub use codeg_core::runtime_lock;
 /// The skills engine: every skill link, copy, status and store write
 /// (both runtimes).
-pub mod skills;
+pub use codeg_harness::skills;
 /// Signing in to SpaceRing (SRN): the account API client (both runtimes)
 /// and the desktop's account (desktop only).
 pub mod srn;
 pub mod supervise;
-pub mod text_generation;
-mod terminal;
+pub use codeg_acp::text_generation;
+pub use codeg_acp::terminal;
 pub use codeg_history::turn_timings;
 pub mod update;
 pub mod web;
-pub mod work_task;
+pub use codeg_work::work_task;
 pub mod workspace_state;
-pub mod workspace_transfer;
+pub use codeg_core::workspace_transfer;
 
 /// Sweep stale ACP binary cache trash created by the rename-aside fallback in
 /// `acp::binary_cache::clear_agent_cache`. Safe to call any time; intended to

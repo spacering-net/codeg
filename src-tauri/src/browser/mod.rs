@@ -59,8 +59,8 @@ pub mod capture;
 // The terminal that prints a dev server's address runs in both runtimes, so
 // the watch that notices it does too — `service_url` is pure text work and
 // `services` is a socket probe plus an event; neither touches a webview.
-pub mod service_url;
-pub mod services;
+pub use codeg_acp::browser::service_url;
+pub use codeg_acp::browser::services;
 pub mod types;
 
 #[cfg(feature = "tauri-runtime")]

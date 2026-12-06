@@ -22,6 +22,11 @@ codeg-base = { path = "crates/codeg-base" }
 codeg-protocol = { path = "crates/codeg-protocol" }
 codeg-db-schema = { path = "crates/codeg-db-schema" }
 codeg-history = { path = "crates/codeg-history" }
+codeg-core = { path = "crates/codeg-core" }
+codeg-acp = { path = "crates/codeg-acp" }
+codeg-work = { path = "crates/codeg-work" }
+codeg-harness = { path = "crates/codeg-harness" }
+codeg-personal-agent = { path = "crates/codeg-personal-agent" }
 codeg-computer-helper = { path = "apps/codeg-computer-helper", default-features = false }
 codeg-mcp = { path = "apps/codeg-mcp" }
 # Third-party, for the members: the versions and features the root package
@@ -77,6 +82,34 @@ which = { version = "7" }
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Com", "Win32_System_Ole", "Win32_System_StationsAndDesktops", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Power"] }
 x11rb = { version = "0.13" }
 zstd = { version = "0.13" }
+# Added with the phase-3 crates (codeg-core … codeg-personal-agent), as the
+# root package declares them; members mark optional ones `optional = true`.
+axum = { version = "0.8", features = ["ws", "multipart"] }
+axum-test = { version = "17", features = ["ws"] }
+boon = { version = "0.6" }
+bzip2 = { version = "0.5" }
+chrono-tz = { version = "0.10" }
+cron = { version = "0.12" }
+flate2 = { version = "1" }
+futures = { version = "0.3" }
+http = { version = "1" }
+hyper = { version = "1" }
+ignore = { version = "0.4" }
+include_dir = { version = "0.7" }
+junction = { version = "1" }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+kill_tree = { version = "0.2", features = ["tokio"] }
+mac-notification-sys = { version = "0.6" }
+semver = { version = "1" }
+serde_yaml = { version = "0.9" }
+tar = { version = "0.4" }
+tauri = { version = "2.12", features = ["tray-icon", "devtools"] }
+tauri-plugin-global-shortcut = { version = "2" }
+tauri-plugin-notification = { version = "2" }
+tauri-plugin-opener = { version = "2" }
+tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
+toml = { version = "0.8" }
+zip = { version = "2" }
 
 [package]
 name = "codeg"
@@ -103,6 +136,12 @@ crate-type = ["rlib"]
 [features]
 default = ["tauri-runtime", "browser-child"]
 tauri-runtime = [
+    # The crates split out in phase 3 carry the desktop paths of their code.
+    "codeg-core/tauri-runtime",
+    "codeg-acp/tauri-runtime",
+    "codeg-work/tauri-runtime",
+    "codeg-harness/tauri-runtime",
+    "codeg-personal-agent/tauri-runtime",
     "dep:tauri",
     "dep:tauri-plugin-opener",
     "dep:tauri-plugin-dialog",
@@ -141,6 +180,11 @@ test-utils = [
     "codeg-protocol/test-utils",
     "codeg-db-schema/test-utils",
     "codeg-history/test-utils",
+    "codeg-core/test-utils",
+    "codeg-acp/test-utils",
+    "codeg-work/test-utils",
+    "codeg-harness/test-utils",
+    "codeg-personal-agent/test-utils",
 ]
 # The `codeg-server` binary. Off unless asked for: the Tauri CLI puts every
 # binary target whose features are on into a bundle, and the desktop app
@@ -196,6 +240,11 @@ codeg-history = { workspace = true }
 # Only the modules codeg itself shares with the helper; the executor (`exec`)
 # and its `x11rb` stay out of the app.
 codeg-computer-helper = { workspace = true }
+codeg-core = { workspace = true }
+codeg-acp = { workspace = true }
+codeg-work = { workspace = true }
+codeg-harness = { workspace = true }
+codeg-personal-agent = { workspace = true }
 # `devtools` is what makes the web inspector exist in a RELEASE build — in a
 # debug one `debug_assertions` already does. It reaches wry through
 # tauri-runtime-wry, which is where a browser tab's child webview is built, and
@@ -425,6 +474,14 @@ codeg-mcp = { workspace = true }
 # the antigravity fixture writers) for the lib's unit tests, which also run
 # without `test-utils` (the server cell).
 codeg-history = { workspace = true, features = ["test-utils"] }
+# The test scaffolding of the phase-3 crates (`db::test_helpers`, the SRN mock,
+# the connection manager's test connections …) for the lib's own tests, which
+# also run without `test-utils` (the server cell).
+codeg-core = { workspace = true, features = ["test-utils"] }
+codeg-acp = { workspace = true, features = ["test-utils"] }
+codeg-work = { workspace = true, features = ["test-utils"] }
+codeg-harness = { workspace = true, features = ["test-utils"] }
+codeg-personal-agent = { workspace = true, features = ["test-utils"] }
 tempfile = "3"
 temp-env = { version = "0.3", features = ["async_closure"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }
