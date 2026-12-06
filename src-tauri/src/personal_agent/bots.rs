@@ -1115,6 +1115,9 @@ impl PersonalAgentEngine {
         }
         // Its engine let go of it: back to before the primary was set up.
         self.forget_primary(id).await;
+        if let Some(host) = self.host_ref() {
+            host.history_poke();
+        }
         let own_default = row.workdir.as_deref().is_none_or(|w| w.trim().is_empty());
         if opts.delete_workdir && own_default {
             let _claim = workdir::WORKDIR_CLAIM.lock().await;

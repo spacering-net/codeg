@@ -19570,6 +19570,126 @@ async fn time_machine_steps() {
     );
 }
 
+#[test]
+fn unconfigured_personal_agent_skips_history_indexing_until_assistant_is_set_up() {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(unconfigured_history_steps())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn unconfigured_history_steps() {
+    use super::history::{self, Makers};
+    use crate::db::service::personal_agent_history_service as store;
+
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = EngineHost::new_for_test(db, tmp.path().to_path_buf());
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    assert!(!host.assistants_set_up().await);
+    assert_eq!(engine.bot().await, 0);
+
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-unconfigured").await;
+    let (cid, detail) = parsed_session(
+        &engine,
+        folder,
+        "Unconfigured session",
+        "search for dormant trigram index",
+        "Nothing should be indexed yet.",
+    )
+    .await;
+    board_task(
+        &engine,
+        folder,
+        "Dormant board task",
+        WorkTaskStatus::Done,
+        |_| {},
+    )
+    .await;
+
+    let makers = Makers::load(&host.db).await;
+    history::read_rows(&host.db, &host.history).await;
+    history::index_session(
+        &host.db,
+        &host.history,
+        &makers,
+        cid,
+        detail.summary.updated_at,
+        &detail,
+    )
+    .await;
+    assert!(!history::read_sessions(&host.db, &host.history, None).await);
+    host.sync_usage().await;
+
+    assert_eq!(
+        store::doc_count(conn).await.unwrap(),
+        0,
+        "no FTS docs should be written before a primary assistant is set up"
+    );
+    assert!(!store::has_docs(conn, "session", cid).await.unwrap());
+    assert!(!store::has_source(conn, "task").await.unwrap());
+
+    // Once the owner sets up a primary assistant, indexing activates immediately.
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain(AgentType::ClaudeCode)),
+            locale: Some("en".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(host.assistants_set_up().await);
+    assert!(engine.bot().await > 0);
+
+    history::read_rows(&host.db, &host.history).await;
+    history::index_session(
+        &host.db,
+        &host.history,
+        &makers,
+        cid,
+        detail.summary.updated_at,
+        &detail,
+    )
+    .await;
+    assert!(store::has_docs(conn, "session", cid).await.unwrap());
+    assert!(store::has_source(conn, "task").await.unwrap());
+
+    let found = history::search(
+        &host.db,
+        None,
+        &history::Query {
+            text: "dormant trigram".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(found.hits.iter().any(|h| h.source == "session" && h.ref_id == cid));
+
+    // Deleting the primary assistant clears the session/task index on tidy
+    // and returns background indexing to dormant.
+    let primary_id = engine.bot().await;
+    engine
+        .delete_bot(primary_id, &BotDeleteOptions::default(), None)
+        .await
+        .unwrap();
+    assert!(!host.assistants_set_up().await);
+    assert_eq!(engine.bot().await, 0);
+    history::tidy(&host.db, &host.history).await;
+    assert_eq!(store::doc_count(conn).await.unwrap(), 0);
+    assert!(!store::has_source(conn, "session").await.unwrap());
+    assert!(!store::has_source(conn, "task").await.unwrap());
+}
+
 // ── 2.11 the profile and the weekly review ──────────────────────────────────
 
 #[test]
