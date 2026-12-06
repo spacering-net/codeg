@@ -973,9 +973,11 @@ describe("BrowserSurfaceHost", () => {
       await vi.advanceTimersByTimeAsync(1_200)
       expect(rect.mock.calls.length).toBeGreaterThanOrEqual(2)
 
+      // Hidden for 1 s, so the check below runs at 2,300 ms: before the next
+      // poll tick (2,500 ms), so only the visibilitychange sync can satisfy it.
       setHidden(true)
       rect.mockClear()
-      await vi.advanceTimersByTimeAsync(1_200)
+      await vi.advanceTimersByTimeAsync(1_000)
       expect(rect).not.toHaveBeenCalled()
 
       setHidden(false)

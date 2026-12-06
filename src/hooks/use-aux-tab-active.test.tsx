@@ -4,7 +4,10 @@ import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 
 // The hook only asks two contexts two questions, so the fakes answer exactly
 // that and nothing else. `panel` is `null` for a tab body rendered on its own.
-const scene: { panel: { isOpen: boolean; activeTab: string } | null; route: { isConversations: boolean } | null } = {
+const scene: {
+  panel: { isOpen: boolean; activeTab: string } | null
+  route: { isConversations: boolean } | null
+} = {
   panel: null,
   route: null,
 }

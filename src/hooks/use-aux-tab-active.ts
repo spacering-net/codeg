@@ -22,5 +22,7 @@ export function useAuxTabActive(tab: AuxPanelTab): boolean {
   const panel = useOptionalAuxPanelContext()
   const route = useOptionalWorkbenchRoute()
   if (!panel) return true
-  return panel.isOpen && panel.activeTab === tab && (route?.isConversations ?? true)
+  return (
+    panel.isOpen && panel.activeTab === tab && (route?.isConversations ?? true)
+  )
 }

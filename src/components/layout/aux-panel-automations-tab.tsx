@@ -113,6 +113,9 @@ export function AutomationsAuxTab() {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!active) return
+    // The reading went stale while the tab was off screen; take a fresh one
+    // as it comes back rather than up to a minute later.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setNow(Date.now())
     const id = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(id)
