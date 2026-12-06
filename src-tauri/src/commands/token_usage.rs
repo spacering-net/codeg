@@ -1297,6 +1297,12 @@ pub async fn token_usage_sync(
     token_usage_sync_core(&db.conn, &emitter, mode.unwrap_or_default()).await
 }
 
+/// `token_usage_sync_core` serializes on a process-global `try_lock`, so two
+/// tests calling it at once — here or elsewhere in the crate — would make one
+/// fail with "already running".
+#[cfg(test)]
+pub(crate) static SYNC_TESTS_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1897,10 +1903,6 @@ mod tests {
         assert_eq!(normalize_tz_offset(-999_999), -12 * 60);
         assert_eq!(normalize_tz_offset(-330), -330);
     }
-
-    /// `token_usage_sync_core` serializes on a process-global `try_lock`, so two
-    /// tests calling it at once would make one fail with "already running".
-    static SYNC_TESTS_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn a_changed_fact_schema_reparses_conversations_a_stamp_calls_current() {

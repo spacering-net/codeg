@@ -920,7 +920,7 @@ impl EngineHost {
         }
     }
 
-    async fn assistants_set_up(&self) -> bool {
+    pub(super) async fn assistants_set_up(&self) -> bool {
         svc::primary_bot(&self.db.conn)
             .await
             .ok()

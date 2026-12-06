@@ -15,7 +15,9 @@
  * page's again.
  *
  * The hops, breaths and blinks are CSS (globals.css): they move the drawing
- * whole, and cost no drawing.
+ * whole, and cost no drawing. Out of sight or with the window hidden they
+ * are paused (`holdFaceWhenUnseen`), not taken away: nothing of a face that
+ * cannot be seen is worth a frame.
  */
 
 import type { BotLook } from "@/lib/types"
@@ -237,4 +239,54 @@ export function __activeFacesForTests(): number {
 export function __resetFaceMotionForTests(): void {
   active.clear()
   frame = 0
+}
+
+/** Whether the window is hidden (a background tab, a minimised window). */
+function windowHidden(): boolean {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  )
+}
+
+/**
+ * Holds `el`'s CSS motion still — `data-offscreen` while no part of it is on
+ * screen, `data-hidden` while the window is hidden — which the stylesheet
+ * answers with `animation-play-state: paused`: the same animation, its time
+ * stopped where it was, so a face the owner cannot see costs no frame and
+ * one that comes back carries on from the pose it held. Nothing shows: a
+ * paused face is one out of sight or under a hidden window. Returns the stop,
+ * which puts it back to moving.
+ */
+export function holdFaceWhenUnseen(el: Element): () => void {
+  let onScreen = true
+  const mark = (name: string, on: boolean) => {
+    if (on) el.setAttribute(name, "")
+    else el.removeAttribute(name)
+  }
+  const sync = () => {
+    mark("data-offscreen", !onScreen)
+    mark("data-hidden", windowHidden())
+  }
+  const io =
+    typeof IntersectionObserver === "function"
+      ? new IntersectionObserver((entries) => {
+          const entry = entries[entries.length - 1]
+          if (!entry) return
+          onScreen = entry.isIntersecting
+          sync()
+        })
+      : null
+  // The face itself is watched: it has a box of its own, and the stylesheet
+  // marks it (`seenBy` is for the drawing, a `<g>` WebKit gives no box).
+  io?.observe(el)
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", sync)
+  }
+  sync()
+  return () => {
+    io?.disconnect()
+    document.removeEventListener("visibilitychange", sync)
+    mark("data-offscreen", false)
+    mark("data-hidden", false)
+  }
 }

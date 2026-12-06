@@ -3119,6 +3119,34 @@
   transition-property: none !important;
 }
 
+/* Pause infinite decorative animations inside hidden tabs. Scoped to infinite
+   loops only (never `*`) so one-shot transitions and `animationend` listeners
+   (rail growth, collapsibles, slide slots) still settle normally.
+   `animation-play-state: paused` preserves each animation's phase so returning
+   to the tab resumes smoothly without jumping.
+   Two kinds are left running on purpose:
+   - Spinners (`animate-spin`, `motion-spin*`) are set on one phase across the
+     screen at mount (`useSyncedSpin`, rail-icon `turnInStep`); a paused one
+     would come back off that phase, and a ring taking over from it mid-reply
+     would jump. They are composited, so running hidden costs next to nothing.
+   - Nothing is paused for a hidden window (`visibilityState === "hidden"`):
+     the engine produces no frames for a hidden page, so its animations cost
+     nothing there, and pausing them would only knock the spinners off phase. */
+.conversation-tab-hidden .activity-shimmer-light::before,
+.conversation-tab-hidden .codeg-composer-flow::before,
+.conversation-tab-hidden
+  :is(
+    .activity-shimmer-light,
+    .animate-pulse,
+    .animate-ping,
+    .animate-bounce,
+    .motion-typing > span,
+    .motion-skeleton,
+    .forge-progress
+  ) {
+  animation-play-state: paused !important;
+}
+
 /* Same class, the OTHER way a kept-mounted subtree keeps painting: `visibility`
    inherits, so a descendant that declares its own `visibility: visible` opts back
    in — and Monaco's diff editor declares exactly that. DiffEditorWidget writes an
@@ -3499,37 +3527,26 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 }
 
 /* Active-session composer: a gradient that flows around the input border as the
-   active-conversation cue (replaces the old top-center icon). The ::before
-   overlays the element's existing 1px border — `inset:-1px` reaches the
-   border-box edge and the conic gradient is masked down to a thin ring — so
-   adding/removing this class never changes the box model: no layout shift when
-   the active tab switches. Rotating the gradient's start angle makes it "flow";
-   stops start and end on the same color so the conic seam is invisible. The
-   `, 0deg` fallback keeps `background` valid where @property is unsupported,
-   degrading to a static gradient border. Intentionally NOT gated behind
-   prefers-reduced-motion: this is an explicitly-requested accent and the
-   maintainer runs reduced-motion ON but wants requested motion to play (repo
-   convention, matches the always-on spinners); at most one composer animates at
-   a time over a 1px ring, so the repaint cost is negligible. */
-@property --codeg-flow-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-.codeg-composer-flow::before {
-  content: "";
+   active-conversation cue (replaces the old top-center icon). A clipped ring
+   element (`.codeg-composer-flow-ring`) sits at `inset: -1px` with the same
+   1px border mask (`mask-composite: exclude`) and `container-type: size`,
+   rotating a square conic-gradient `::before` sized to the box diagonal via
+   `transform` alone. Animating an
+   `@property` angle inside `conic-gradient()` is not composited by Chromium
+   and forced a style recalc and paint on every vsync; rotating a static conic
+   layer runs entirely on the GPU compositor with identical visual appearance.
+   Intentionally NOT gated behind prefers-reduced-motion: this is an
+   explicitly-requested accent and the maintainer runs reduced-motion ON but
+   wants requested motion to play (repo convention, matches the always-on
+   spinners). */
+.codeg-composer-flow-ring {
   position: absolute;
   inset: -1px;
   z-index: 1;
   border-radius: inherit;
   padding: 1px;
-  background: conic-gradient(
-    from var(--codeg-flow-angle, 0deg),
-    #ff453a,
-    #32d74b,
-    #0a84ff,
-    #ff453a
-  );
+  overflow: hidden;
+  container-type: size;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
@@ -3539,18 +3556,39 @@ div.monaco-diff-editor.side-by-side .editor.modified {
     linear-gradient(#fff 0 0);
   mask-composite: exclude;
   pointer-events: none;
+}
+.codeg-composer-flow-ring::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  /* Just the ring box's diagonal: the content box (100cqi × 100cqb) plus the
+     1px padding on each side stays inside +4px by the triangle inequality, so
+     every corner is covered at any angle without rasterising a bigger layer
+     than the rotation needs. The `max()` pair is the fallback for engines
+     without `hypot()` (Chromium < 120): 1.5× the longer side also clears the
+     diagonal, just with a bigger layer. */
+  width: calc(max(150cqi, 150cqb) + 4px);
+  height: calc(max(150cqi, 150cqb) + 4px);
+  width: calc(hypot(100cqi, 100cqb) + 4px);
+  height: calc(hypot(100cqi, 100cqb) + 4px);
+  background: conic-gradient(#ff453a, #32d74b, #0a84ff, #ff453a);
+  transform: translate(-50%, -50%) rotate(0deg);
   animation: codeg-composer-flow 2.5s linear infinite;
 }
 /* The flow is the "active session, input not focused" cue: the moment the
    composer itself gains focus, hide it so the input reverts to its plain default
    style (the standard focus ring applied in the composer className).
    `display:none` also stops the animation while the input is focused. */
-.codeg-composer-flow:focus-within::before {
+.codeg-composer-flow:focus-within > .codeg-composer-flow-ring {
   display: none;
 }
 @keyframes codeg-composer-flow {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
   to {
-    --codeg-flow-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 
@@ -4159,18 +4197,27 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 
 /* ─── Conversation canvas (ReactFlow) ─── */
 
-/* Running-conversation breathing ring: opacity only, on the card's ring —
-   no transform, no layout work. Guarded by motion-safe at the usage site. */
+/* Running-conversation breathing ring: static shadow on its own overlay ring,
+   animating opacity only so the compositor owns every frame with no main-thread
+   style recalc or repaint. Guarded by motion-safe at the usage site, which also
+   gives it the card's own corner (`canvas-board-units rounded-xl`) so the halo
+   hugs the card at every corner. */
+.canvas-breathe-ring {
+  position: absolute;
+  inset: 0;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  animation: canvas-breathe 2.6s ease-in-out infinite;
+}
+
 @keyframes canvas-breathe {
   0%,
   100% {
-    box-shadow:
-      var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000);
+    opacity: 0;
   }
   50% {
-    box-shadow:
-      var(--tw-ring-offset-shadow, 0 0 #0000),
-      0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+    opacity: 1;
   }
 }
 
@@ -5604,18 +5651,33 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 /* ── An assistant's face (10.6, `bot-avatar.tsx`) ───────────────────────────
    The drawing (`bot-shapes.ts`) turns as a whole with the look and toward
    the pointer, drawn again by script; what moves it whole without drawing it
-   again is here. The body (`.pa-face-body`: the drawing) bobs, breathes,
-   sways or hops with the look, and perks up (`.pa-face-perk`, inside it)
-   when the pointer comes over it; the eyes blink (`.pa-face-lids`, a group
-   of the drawing; `data-blink` on the face). All in the SVG's own units (a
-   100 × 100 box), so a motion is the same share of a face at any size: a
-   tenth of it or so, enough to be seen on a 28px face. The body squashes
+   again is here. The box round its SVG (`.pa-face-move`) bobs, breathes,
+   sways or hops with the look; the drawing perks up (`.pa-face-perk`, in
+   the SVG) when the pointer comes over it; the eyes blink (`.pa-face-lids`,
+   a group of the drawing; `data-blink` on the face). All in the face's own
+   units (a 100 × 100 box), so a motion is the same share of a face at any
+   size: a tenth of it or so, enough to be seen on a 28px face. It squashes
    and stretches from its foot. The dot's ring is the background it sits on:
    a parent drawing it on another colour sets `--pa-dot-ring`. The drawing's
    paints are its colour's tones, a stylesheet of their own
    (`faceToneCss`). */
 .pa-face {
   --pa-dot-ring: var(--background);
+  /* One of the face's own units (its 100 × 100 box's) in pixels, set on the
+     face itself by `bot-avatar.tsx`. The motions below are written in those
+     units. */
+  --pa-u: 1px;
+}
+
+/* What a look moves: an HTML box over the face's own, holding its SVG — a
+   layer of its own, so the compositor moves it whole and nothing is drawn
+   again. Moved inside the SVG instead (as `.pa-face-body` once was) Chromium
+   re-lays-out and repaints the drawing on every frame of the loop. The dot,
+   the star and the z's are beside it, not in it, so they stay put; and the
+   face's own box never moves, so where the pointer is is measured from a
+   face at rest. It squashes and stretches from the drawing's foot. */
+.pa-face-move {
+  transform-origin: 50% 94%;
 }
 
 .pa-face-body,
@@ -5647,36 +5709,48 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 
 /* Thinking: tilting its head one way and the other, lifting a little each
    time — moving the whole time it thinks, not only its eyes. */
-.pa-face[data-bot-look="thinking"] .pa-face-body {
+.pa-face[data-bot-look="thinking"] > .pa-face-move {
   animation: pa-face-ponder var(--motion-breathe) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="working"] .pa-face-body {
+.pa-face[data-bot-look="working"] > .pa-face-move {
   animation: pa-face-bob var(--motion-bounce) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="waiting"] .pa-face-body {
+.pa-face[data-bot-look="waiting"] > .pa-face-move {
   animation: pa-face-breathe var(--motion-breathe) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="stuck"] .pa-face-body {
+.pa-face[data-bot-look="stuck"] > .pa-face-move {
   animation: pa-face-sway calc(var(--motion-breathe) * 1.5) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="sleeping"] .pa-face-body {
+.pa-face[data-bot-look="sleeping"] > .pa-face-move {
   animation: pa-face-sleep calc(var(--motion-breathe) * 1.25) ease-in-out
     infinite;
 }
 
 /* Done: two hops once it has turned round (`DONE_SPIN_S`). */
-.pa-face[data-bot-look="done"] .pa-face-body {
+.pa-face[data-bot-look="done"] > .pa-face-move {
   animation: pa-face-hop 640ms var(--motion-ease-standard) 800ms 2;
 }
 
+/* A z of a sleeping face's sleep, in the face's own units and a span of its
+   own: moved inside the SVG (as a `<text>`) the whole drawing was laid out
+   and painted again on every frame of the loop. */
 .pa-face-z {
+  position: absolute;
   opacity: 0;
-  transform-box: fill-box;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--muted-foreground);
+  /* As the `<text>` it was: grown from its top-left. */
+  transform-origin: 0 0;
   animation: pa-face-z calc(var(--motion-breathe) * 1.25) ease-out infinite;
+  /* No `will-change` here: the transform animation already puts each glyph on
+     its own compositor layer, and asking for it up front costs one layer per
+     `<span>` for the whole life of the face — measured as GPU process time
+     with a sleeping agent on screen. */
 }
 
 /* Waiting or working with a picture, an emoji or a monogram for a face: a
@@ -5714,6 +5788,20 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   animation: pa-pic-shake 700ms var(--motion-ease-standard);
 }
 
+/* Out of sight — scrolled out of the roster — or with the window hidden, a
+   face holds where it is: `holdFaceWhenUnseen` (bot-face-motion) marks it,
+   and the animations of everything in it stop where they were rather than
+   being taken away, so the face that comes back carries on from the pose it
+   held. Nothing shows: a paused face is one nobody can see. Important: the
+   rules giving a look its motion are more specific than these, and their
+   `animation` shorthand sets the play state back to running. */
+.pa-face[data-offscreen],
+.pa-face[data-offscreen] *,
+.pa-face[data-hidden],
+.pa-face[data-hidden] * {
+  animation-play-state: paused !important;
+}
+
 /* Thinking: its head tilted one way, then the other, lifted a little. */
 @keyframes pa-face-ponder {
   0%,
@@ -5722,10 +5810,10 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
     transform: translateY(0) rotate(0deg);
   }
   25% {
-    transform: translateY(-4px) rotate(-7deg);
+    transform: translateY(calc(-4 * var(--pa-u))) rotate(-7deg);
   }
   75% {
-    transform: translateY(-4px) rotate(7deg);
+    transform: translateY(calc(-4 * var(--pa-u))) rotate(7deg);
   }
 }
 
@@ -5810,7 +5898,7 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
     transform: translateY(0) scale(1.07, 0.92);
   }
   42% {
-    transform: translateY(-10px) scale(0.95, 1.06);
+    transform: translateY(calc(-10 * var(--pa-u))) scale(0.95, 1.06);
   }
   64% {
     transform: translateY(0) scale(1.05, 0.94);
@@ -5855,13 +5943,13 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
     transform: translateY(0) scale(1.08, 0.9);
   }
   45% {
-    transform: translateY(-20px) scale(0.94, 1.08);
+    transform: translateY(calc(-20 * var(--pa-u))) scale(0.94, 1.08);
   }
   70% {
     transform: translateY(0) scale(1.06, 0.93);
   }
   85% {
-    transform: translateY(-3px) scale(1, 1);
+    transform: translateY(calc(-3 * var(--pa-u))) scale(1, 1);
   }
 }
 
@@ -5900,14 +5988,15 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 @keyframes pa-face-z {
   0% {
     opacity: 0;
-    transform: translate(0, 4px) scale(0.7);
+    transform: translate(0, calc(4 * var(--pa-u))) scale(0.7);
   }
   25% {
     opacity: 0.9;
   }
   100% {
     opacity: 0;
-    transform: translate(10px, -24px) scale(1.15);
+    transform: translate(calc(10 * var(--pa-u)), calc(-24 * var(--pa-u)))
+      scale(1.15);
   }
 }
 
