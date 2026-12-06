@@ -4,13 +4,13 @@
 //!
 //! Moved out of `acp::manager::tests` for the crate layering: the connection
 //! manager goes to a lower crate than `commands::conversations`. They drive the
-//! manager through the helpers its own tests keep (`insert_live_connection`,
-//! `manager_with_fake_fork`).
+//! manager through the fixtures its own tests share (`acp::manager::test_support`,
+//! opened to this package by codeg-acp's `test-utils`).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::acp::manager::tests::{insert_live_connection, manager_with_fake_fork};
+use crate::acp::manager::test_support::{insert_live_connection, manager_with_fake_fork};
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::PromptInputBlock;
 use crate::db::entities::conversation::ConversationStatus;

@@ -122,8 +122,9 @@ pub async fn list_all(conn: &DatabaseConnection) -> Result<Vec<model_provider::M
         .await?)
 }
 
-/// A provider serving one format, for tests.
-#[cfg(test)]
+/// A provider serving one format, for tests (also the tests of the crates
+/// above, through `test-utils`).
+#[cfg(any(test, feature = "test-utils"))]
 pub async fn create_single(
     conn: &DatabaseConnection,
     name: &str,

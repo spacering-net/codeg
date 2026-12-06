@@ -57,6 +57,53 @@ pub mod world;
 #[cfg(test)]
 pub mod tests;
 
+/// What a home of a test's own sets, for this crate's tests
+/// (`tests::with_hermetic_home`) and, through `test-utils`, the root
+/// package's. Not on Windows, where the home is the OS profile folder
+/// whatever the variables say.
+#[cfg(all(any(test, feature = "test-utils"), not(windows)))]
+pub mod test_support {
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    /// Every variable that moves an agent's skill directory away from the home.
+    const RELOCATING_VARS: &[&str] = &[
+        "CODEX_HOME",
+        "OPENCODE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        "HERMES_HOME",
+        "KIMI_CODE_HOME",
+        "PI_CODING_AGENT_DIR",
+        "GROK_HOME",
+        "DSH_HOME",
+        "DSH_AGENTS_HOME",
+        "QODER_CONFIG_DIR",
+        "QODER_CLI_HOME",
+        "QODER_CONFIG_DIR_NAME",
+        "GEMINI_HOME",
+        "GEMINI_CLI_HOME",
+        "KIRO_HOME",
+        "TRAE_HOME",
+        "TRAECLI_HOME",
+        "CURSOR_CONFIG_DIR",
+        "ZCODE_HOME",
+        "CLAUDE_CONFIG_DIR",
+    ];
+
+    /// `HOME` (and `USERPROFILE`) at `home` and every variable that relocates
+    /// an agent's skill directory unset, as `temp_env::async_with_vars` takes
+    /// them: run a test's body under it and the store, the lock and every
+    /// agent's directories resolve inside `home`.
+    pub fn hermetic_home_vars(home: &Path) -> Vec<(&'static str, Option<OsString>)> {
+        let mut vars: Vec<(&'static str, Option<OsString>)> = vec![
+            ("HOME", Some(home.as_os_str().to_owned())),
+            ("USERPROFILE", Some(home.as_os_str().to_owned())),
+        ];
+        vars.extend(RELOCATING_VARS.iter().map(|var| (*var, None)));
+        vars
+    }
+}
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

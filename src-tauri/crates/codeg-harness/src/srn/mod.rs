@@ -59,7 +59,9 @@ pub mod store;
 #[cfg(feature = "tauri-runtime")]
 pub mod types;
 
-#[cfg(test)]
+// Also under `test-utils`: the root package's `srn::web` tests run against
+// the same stand-in.
+#[cfg(any(test, feature = "test-utils"))]
 pub mod test_support;
 #[cfg(all(test, feature = "tauri-runtime"))]
 mod tests;

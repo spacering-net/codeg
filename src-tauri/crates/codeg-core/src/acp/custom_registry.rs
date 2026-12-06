@@ -927,7 +927,8 @@ pub fn all() -> Vec<AgentType> {
 /// clean up — would otherwise clobber each other. Lives outside the test module
 /// because tests in other modules (e.g. chat-command agent parsing) need the
 /// same lock. Tests that only READ a uniquely-named id need no guard.
-#[cfg(test)]
+/// Also under `test-utils`: the crates above take the same lock in their tests.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn hydrate_test_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())

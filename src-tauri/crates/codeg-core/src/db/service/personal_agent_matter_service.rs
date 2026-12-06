@@ -807,8 +807,9 @@ pub async fn item_undo_tokens(
 /// it still would (§4.6, "done today"'s [Undo]): within the window, the
 /// matter not written since, and nothing it set going in the way — the
 /// same checks `undo_item_op` makes. One at a time; "done today" reads
-/// them all at once ([`item_undo_tokens`]).
-#[cfg(test)]
+/// them all at once ([`item_undo_tokens`]). Also under `test-utils`: the
+/// personal-agent tests check the batched read against it.
+#[cfg(any(test, feature = "test-utils"))]
 pub async fn item_undo_token(
     conn: &DatabaseConnection,
     item: &item::Model,

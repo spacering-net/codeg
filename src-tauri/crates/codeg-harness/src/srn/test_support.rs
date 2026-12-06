@@ -5,9 +5,12 @@
 //! scripts instead. It records every request. Nothing here reaches
 //! spacering.net.
 //!
-//! Also the test's browser: [`raw_get`] sends one hand-written request to the
+//! Also the test's browser: `raw_get` sends one hand-written request to the
 //! loopback listener, with exactly the request line and `Host` a test asks
 //! for.
+//!
+//! The stand-in is also under `test-utils`, for the root package's
+//! `srn::web` tests; the browser stays with this crate's own desktop tests.
 
 // The account's tests are desktop-only, like the account; the client's run
 // in both runtimes.
@@ -614,6 +617,7 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
 }
 
 /// Whether connections to `127.0.0.1:<port>` are refused within a second.
+#[cfg(all(test, feature = "tauri-runtime"))]
 pub async fn wait_closed(port: u16) -> bool {
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -628,6 +632,7 @@ pub async fn wait_closed(port: u16) -> bool {
 }
 
 /// What a raw request to the loopback listener got back.
+#[cfg(all(test, feature = "tauri-runtime"))]
 #[derive(Debug)]
 pub struct RawResponse {
     pub status: u16,
@@ -636,6 +641,7 @@ pub struct RawResponse {
     pub body: String,
 }
 
+#[cfg(all(test, feature = "tauri-runtime"))]
 impl RawResponse {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -648,6 +654,7 @@ impl RawResponse {
 /// Sends `GET <target>` to `127.0.0.1:<port>` exactly as written — `host`
 /// is the `Host` header's value, none when `None` — and reads the answer to
 /// its end.
+#[cfg(all(test, feature = "tauri-runtime"))]
 pub async fn raw_get(
     port: u16,
     target: &str,
@@ -656,6 +663,7 @@ pub async fn raw_get(
     raw_request(port, "GET", target, host).await
 }
 
+#[cfg(all(test, feature = "tauri-runtime"))]
 pub async fn raw_request(
     port: u16,
     method: &str,

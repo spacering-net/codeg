@@ -677,7 +677,7 @@ fn write_file(
         None => fsio::write_atomic(&file.path, &file.planned)
             .map_err(|e| io_issue(codes::WRITE_FAILED, &e))?,
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     hooks::written(&file.path);
     Ok(backup)
 }
@@ -959,21 +959,30 @@ pub fn entry_flag(spec: &AgentSpec, legacy: bool) -> Option<super::agents::Entry
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub mod hooks {
     //! Failures a test asks for, on the thread that runs the apply.
+    //!
+    //! [`after_write`] is also under `test-utils`: codeg-harness's MCP tests
+    //! step in between a write and its record through it. The injected write
+    //! failure stays this crate's own (`cfg(test)`).
     use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     type AfterWrite = Box<dyn Fn(&Path)>;
 
+    #[cfg(test)]
     thread_local! {
-        static FAIL_WRITE_OF: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        static FAIL_WRITE_OF: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    }
+
+    thread_local! {
         static AFTER_WRITE: RefCell<Option<AfterWrite>> = const { RefCell::new(None) };
     }
 
     /// Make the write of this file fail.
-    pub fn fail_write_of(path: Option<PathBuf>) {
+    #[cfg(test)]
+    pub fn fail_write_of(path: Option<std::path::PathBuf>) {
         FAIL_WRITE_OF.with(|slot| *slot.borrow_mut() = path);
     }
 
@@ -982,6 +991,7 @@ pub mod hooks {
         AFTER_WRITE.with(|slot| *slot.borrow_mut() = run);
     }
 
+    #[cfg(test)]
     pub(super) fn injected_failure(path: &Path) -> std::io::Result<()> {
         let fails = FAIL_WRITE_OF.with(|slot| slot.borrow().as_deref() == Some(path));
         if fails {

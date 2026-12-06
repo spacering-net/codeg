@@ -1299,8 +1299,9 @@ pub async fn token_usage_sync(
 
 /// `token_usage_sync_core` serializes on a process-global `try_lock`, so two
 /// tests calling it at once — here or elsewhere in the crate — would make one
-/// fail with "already running".
-#[cfg(test)]
+/// fail with "already running". Also under `test-utils`: the personal-agent
+/// tests sync usage too.
+#[cfg(any(test, feature = "test-utils"))]
 pub static SYNC_TESTS_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]

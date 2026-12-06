@@ -676,20 +676,22 @@ pub mod clock {
     use chrono::{DateTime, Utc};
 
     pub fn now() -> DateTime<Utc> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-utils"))]
         if let Some(t) = NOW.with(std::cell::Cell::get) {
             return t;
         }
         Utc::now()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     thread_local! {
         static NOW: std::cell::Cell<Option<DateTime<Utc>>> = const { std::cell::Cell::new(None) };
     }
 
     /// Stop this thread's clock at `t` (`None`: the wall clock again).
-    #[cfg(test)]
+    /// Also under `test-utils`: codeg-acp's tests stop the clock its
+    /// Codex-catalog scheduler reads.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn set(t: Option<DateTime<Utc>>) {
         NOW.with(|now| now.set(t));
     }

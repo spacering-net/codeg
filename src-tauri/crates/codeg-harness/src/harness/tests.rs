@@ -1987,7 +1987,7 @@ async fn resolve_asks_a_hundred_at_a_time_and_keeps_the_order() {
 #[test]
 fn codeg_mcp_offers_agents_no_harness_tool() {
     let tools: Vec<Value> =
-        serde_json::from_str(crate::acp::delegation::companion::TOOL_SCHEMA_JSON)
+        serde_json::from_str(codeg_mcp::companion::TOOL_SCHEMA_JSON)
             .expect("the companion's tool list");
     assert!(!tools.is_empty());
     for tool in &tools {

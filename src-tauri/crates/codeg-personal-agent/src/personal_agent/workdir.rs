@@ -4639,7 +4639,7 @@ mod tests {
         assert!(SKILL_MD.contains("pass `replaces` with the failed dispatch's id"));
         assert!(SKILL_MD.contains("dispatch it with\n  `replaces` and codeg closes the failed one's matter"));
         let schema: serde_json::Value =
-            serde_json::from_str(crate::acp::delegation::companion::TOOL_SCHEMA_JSON).unwrap();
+            serde_json::from_str(codeg_mcp::companion::TOOL_SCHEMA_JSON).unwrap();
         let dispatch = schema
             .as_array()
             .unwrap()
@@ -4652,7 +4652,7 @@ mod tests {
     /// No tool that is gone is offered or described to the assistants.
     #[test]
     fn the_tool_schema_names_no_tool_that_is_gone() {
-        let schema = crate::acp::delegation::companion::TOOL_SCHEMA_JSON;
+        let schema = codeg_mcp::companion::TOOL_SCHEMA_JSON;
         for gone in ["assistant_list", "assistant_update", "assistant_id", "executor config", "division"] {
             assert!(!schema.contains(gone), "the tool schema still says {gone:?}");
         }

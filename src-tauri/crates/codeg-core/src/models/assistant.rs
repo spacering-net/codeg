@@ -246,8 +246,9 @@ impl AssistantPatch {
     }
 }
 
-/// Convenience for building a selection in tests and fixtures.
-#[cfg(test)]
+/// Convenience for building a selection in tests and fixtures (also the
+/// tests of the crates above, through `test-utils`).
+#[cfg(any(test, feature = "test-utils"))]
 pub fn selection(mode_id: Option<&str>, values: &[(&str, &str)]) -> AgentDelegationDefaults {
     AgentDelegationDefaults {
         mode_id: mode_id.map(str::to_string),

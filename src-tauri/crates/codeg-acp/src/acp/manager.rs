@@ -6270,8 +6270,121 @@ fn report_agent_chosen_values(
     }
 }
 
+/// Connection-manager fixtures shared by this module's tests and, through
+/// `test-utils`, by the root package's `commands::conversations_manager_tests`.
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_support {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use tokio::sync::{mpsc, RwLock};
+
+    use super::ConnectionManager;
+    use crate::acp::connection::{AgentConnection, ConnectionCommand};
+    use crate::acp::session_state::SessionState;
+    use crate::acp::types::ConnectionStatus;
+    use crate::models::agent::AgentType;
+    use crate::web::event_bridge::EventEmitter;
+
+    /// Insert a connection with a LIVE command receiver so `send_prompt_inner`'s
+    /// enqueue SUCCEEDS (the UserMessage broadcast is deferred until after a
+    /// successful enqueue). Returns the receiver — keep it in scope for the
+    /// test, otherwise the channel closes and the send fails.
+    pub async fn insert_live_connection(
+        mgr: &ConnectionManager,
+        conn_id: &str,
+        agent_type: AgentType,
+        working_dir: Option<PathBuf>,
+    ) -> mpsc::Receiver<ConnectionCommand> {
+        let (tx, rx) = mpsc::channel::<ConnectionCommand>(4);
+        let mut state = SessionState::new(
+            conn_id.to_string(),
+            agent_type,
+            working_dir,
+            "test-window".to_string(),
+            None,
+        );
+        state.status = ConnectionStatus::Connected;
+        let conn = AgentConnection {
+            id: conn_id.to_string(),
+            agent_type,
+            owner_window_label: "test-window".to_string(),
+            cmd_tx: tx,
+            handshake: tokio_util::sync::CancellationToken::new(),
+            state: Arc::new(RwLock::new(state)),
+            emitter: EventEmitter::Noop,
+            prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_fingerprint: String::new(),
+            last_observed_fingerprint: String::new(),
+            child_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        };
+        mgr.connections
+            .lock()
+            .await
+            .insert(conn_id.to_string(), conn);
+        rx
+    }
+
+    /// Build a connection whose cmd_rx is drained by a spawned task that
+    /// fakes the protocol-level fork reply. Returns the manager so the test
+    /// can call `fork_session`. The fake reply task lives until it processes
+    /// one Fork command, then exits.
+    pub async fn manager_with_fake_fork(
+        conn_id: &str,
+        conversation_id: i32,
+        forked_session_id: &str,
+        original_session_id: &str,
+    ) -> (Arc<ConnectionManager>, tokio::task::JoinHandle<()>) {
+        let (tx, mut rx) = mpsc::channel::<ConnectionCommand>(4);
+        let mut state = SessionState::new(
+            conn_id.to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "test-window".to_string(),
+            None,
+        );
+        state.conversation_id = Some(conversation_id);
+        state.status = ConnectionStatus::Connected;
+        let conn = AgentConnection {
+            id: conn_id.to_string(),
+            agent_type: AgentType::ClaudeCode,
+            owner_window_label: "test-window".to_string(),
+            cmd_tx: tx,
+            handshake: tokio_util::sync::CancellationToken::new(),
+            state: Arc::new(RwLock::new(state)),
+            emitter: EventEmitter::Noop,
+            prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_fingerprint: String::new(),
+            last_observed_fingerprint: String::new(),
+            child_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        };
+        let mgr = Arc::new(ConnectionManager::new());
+        {
+            let mut map = mgr.connections.lock().await;
+            map.insert(conn_id.to_string(), conn);
+        }
+
+        let forked = forked_session_id.to_string();
+        let original = original_session_id.to_string();
+        let join = tokio::spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                if let ConnectionCommand::Fork { reply, .. } = cmd {
+                    let _ = reply.send(Ok(crate::acp::types::ForkProtocolResult {
+                        forked_session_id: forked.clone(),
+                        original_session_id: original.clone(),
+                        inherited_selection: Default::default(),
+                    }));
+                    return;
+                }
+            }
+        });
+        (mgr, join)
+    }
+}
+
 #[cfg(test)]
-pub mod tests {
+mod tests {
+    use super::test_support::{insert_live_connection, manager_with_fake_fork};
     use super::*;
     use crate::acp::connection::AgentConnection;
 
@@ -7347,48 +7460,6 @@ pub mod tests {
         vec![PromptInputBlock::Text {
             text: "test prompt".into(),
         }]
-    }
-
-    /// Insert a connection with a LIVE command receiver so `send_prompt_inner`'s
-    /// enqueue SUCCEEDS (the UserMessage broadcast is deferred until after a
-    /// successful enqueue). Returns the receiver — keep it in scope for the
-    /// test, otherwise the channel closes and the send fails. Also used by
-    /// `commands::conversations_manager_tests`.
-    pub async fn insert_live_connection(
-        mgr: &ConnectionManager,
-        conn_id: &str,
-        agent_type: AgentType,
-        working_dir: Option<PathBuf>,
-    ) -> tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand> {
-        use crate::acp::connection::AgentConnection;
-        use crate::acp::session_state::SessionState;
-        let (tx, rx) = mpsc::channel::<crate::acp::connection::ConnectionCommand>(4);
-        let mut state = SessionState::new(
-            conn_id.to_string(),
-            agent_type,
-            working_dir,
-            "test-window".to_string(),
-            None,
-        );
-        state.status = ConnectionStatus::Connected;
-        let conn = AgentConnection {
-            id: conn_id.to_string(),
-            agent_type,
-            owner_window_label: "test-window".to_string(),
-            cmd_tx: tx,
-            handshake: tokio_util::sync::CancellationToken::new(),
-            state: Arc::new(RwLock::new(state)),
-            emitter: EventEmitter::Noop,
-            prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
-            config_fingerprint: String::new(),
-            last_observed_fingerprint: String::new(),
-            child_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-        };
-        mgr.connections
-            .lock()
-            .await
-            .insert(conn_id.to_string(), conn);
-        rx
     }
 
     /// Put a turn in flight on a connection inserted by
@@ -10340,64 +10411,6 @@ pub mod tests {
     }
 
     // ---------- fork_session ----------
-
-    /// Build a connection whose cmd_rx is drained by a spawned task that
-    /// fakes the protocol-level fork reply. Returns the manager so the test
-    /// can call `fork_session`. The fake reply task lives until it processes
-    /// one Fork command, then exits. Also used by
-    /// `commands::conversations_manager_tests`.
-    pub async fn manager_with_fake_fork(
-        conn_id: &str,
-        conversation_id: i32,
-        forked_session_id: &str,
-        original_session_id: &str,
-    ) -> (Arc<ConnectionManager>, tokio::task::JoinHandle<()>) {
-        use crate::acp::connection::ConnectionCommand;
-        let (tx, mut rx) = mpsc::channel::<ConnectionCommand>(4);
-        let mut state = SessionState::new(
-            conn_id.to_string(),
-            crate::models::agent::AgentType::ClaudeCode,
-            None,
-            "test-window".to_string(),
-            None,
-        );
-        state.conversation_id = Some(conversation_id);
-        state.status = ConnectionStatus::Connected;
-        let conn = AgentConnection {
-            id: conn_id.to_string(),
-            agent_type: crate::models::agent::AgentType::ClaudeCode,
-            owner_window_label: "test-window".to_string(),
-            cmd_tx: tx,
-            handshake: tokio_util::sync::CancellationToken::new(),
-            state: Arc::new(RwLock::new(state)),
-            emitter: EventEmitter::Noop,
-            prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
-            config_fingerprint: String::new(),
-            last_observed_fingerprint: String::new(),
-            child_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-        };
-        let mgr = Arc::new(ConnectionManager::new());
-        {
-            let mut map = mgr.connections.lock().await;
-            map.insert(conn_id.to_string(), conn);
-        }
-
-        let forked = forked_session_id.to_string();
-        let original = original_session_id.to_string();
-        let join = tokio::spawn(async move {
-            while let Some(cmd) = rx.recv().await {
-                if let ConnectionCommand::Fork { reply, .. } = cmd {
-                    let _ = reply.send(Ok(crate::acp::types::ForkProtocolResult {
-                        forked_session_id: forked.clone(),
-                        original_session_id: original.clone(),
-                        inherited_selection: Default::default(),
-                    }));
-                    return;
-                }
-            }
-        });
-        (mgr, join)
-    }
 
     #[tokio::test]
     async fn fork_session_writes_atomic_two_row_layout() {

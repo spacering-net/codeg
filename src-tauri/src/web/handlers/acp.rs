@@ -1720,7 +1720,7 @@ mod tests {
 
     /// The editor reopens what it just saved from this response, so the web
     /// endpoint must return the saved item as the desktop command does.
-    #[cfg(not(windows))] // a home of its own: `skills::tests::with_hermetic_home`
+    #[cfg(not(windows))] // a home of its own: `skills::test_support::hermetic_home_vars`
     #[tokio::test]
     async fn skill_save_returns_the_item_the_web_editor_needs() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1738,8 +1738,8 @@ mod tests {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
         let home = tempfile::tempdir().unwrap();
-        let response = crate::skills::tests::with_hermetic_home(
-            home.path(),
+        let response = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(home.path()),
             acp_save_agent_skill(Extension(state), Json(params)),
         )
         .await

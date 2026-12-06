@@ -138,8 +138,9 @@ pub fn ensure_git_repo(path: &str) -> Result<(), AppCommandError> {
 /// `<wt>/.git` is a FILE pointing at a private dir under
 /// `<main>/.git/worktrees/`, which carries a `commondir` file pointing back at
 /// the shared `.git`. Shared with the import tests, which need the same layout
-/// on disk to exercise the folder-parent decision.
-#[cfg(test)]
+/// on disk to exercise the folder-parent decision, and (through `test-utils`)
+/// with the root package's conversation tests.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn fixture_linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
     let main = root.join("main");
     let common = main.join(".git");

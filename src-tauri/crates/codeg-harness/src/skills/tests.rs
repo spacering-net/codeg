@@ -6,8 +6,6 @@
 //! Windows). The real home's skills and agent directories are never read or
 //! written.
 
-#[cfg(not(windows))]
-use std::ffi::OsString;
 use std::fs;
 #[cfg(not(windows))]
 use std::future::Future;
@@ -31,34 +29,11 @@ use super::record::{LinkRecord, RecordEntry};
 use super::world::World;
 use super::{AgentDirs, SkillsCtx};
 
-/// Every variable that moves an agent's skill directory away from the home.
-#[cfg(not(windows))]
-pub const RELOCATING_VARS: &[&str] = &[
-    "CODEX_HOME",
-    "OPENCODE_CONFIG_DIR",
-    "XDG_CONFIG_HOME",
-    "HERMES_HOME",
-    "KIMI_CODE_HOME",
-    "PI_CODING_AGENT_DIR",
-    "GROK_HOME",
-    "DSH_HOME",
-    "DSH_AGENTS_HOME",
-    "QODER_CONFIG_DIR",
-    "QODER_CLI_HOME",
-    "QODER_CONFIG_DIR_NAME",
-    "GEMINI_HOME",
-    "GEMINI_CLI_HOME",
-    "KIRO_HOME",
-    "TRAE_HOME",
-    "TRAECLI_HOME",
-    "CURSOR_CONFIG_DIR",
-    "ZCODE_HOME",
-    "CLAUDE_CONFIG_DIR",
-];
-
 /// Run `body` with `HOME` (and `USERPROFILE`) at `home` and every variable
 /// that relocates an agent's skill directory unset, under `temp_env`'s lock:
 /// the store, the lock and every agent's directories resolve inside `home`.
+/// The variables are [`super::test_support::hermetic_home_vars`], which the
+/// root package's tests use the same way.
 ///
 /// **Not on Windows**: there the home is the OS profile folder (`dirs` asks
 /// the profile API and reads neither variable), so a test that relied on this
@@ -67,14 +42,7 @@ pub const RELOCATING_VARS: &[&str] = &[
 /// also covered through an injected [`SkillsCtx`] ([`fixture_ctx`]).
 #[cfg(not(windows))]
 pub async fn with_hermetic_home<F: Future>(home: &Path, body: F) -> F::Output {
-    let mut vars: Vec<(&str, Option<OsString>)> = vec![
-        ("HOME", Some(home.as_os_str().to_owned())),
-        ("USERPROFILE", Some(home.as_os_str().to_owned())),
-    ];
-    for var in RELOCATING_VARS {
-        vars.push((var, None));
-    }
-    temp_env::async_with_vars(vars, body).await
+    temp_env::async_with_vars(super::test_support::hermetic_home_vars(home), body).await
 }
 
 // ─── A home of the test's own ───────────────────────────────────────────

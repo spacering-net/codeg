@@ -58,6 +58,8 @@ junction = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+# The companion's tool schema, which tests read (`codeg_mcp::companion`).
+codeg-mcp = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }
 tempfile = { workspace = true }
 temp-env = { workspace = true }

@@ -23597,7 +23597,7 @@ async fn project_list_says_which_projects_are_open_and_watched_in_its_text_too()
     set_open(&engine, shut, false).await;
     engine.apply_settings(&[change("prefs.projects", json!([a, shut]))]).await.unwrap();
     let out = call(&engine, "project_list", json!({})).await;
-    let rendered = crate::acp::delegation::companion::render_personal_agent_result(&serde_json::to_value(&out).unwrap());
+    let rendered = codeg_mcp::companion::render_personal_agent_result(&serde_json::to_value(&out).unwrap());
     let text = rendered["content"][0]["text"].as_str().unwrap();
     assert!(text.lines().any(|l| l.starts_with(&format!("#{a} ")) && l.ends_with("(open, watched)")), "{text}");
     assert!(text.lines().any(|l| l.starts_with(&format!("#{b} ")) && l.ends_with("(open)")), "{text}");
