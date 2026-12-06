@@ -50,6 +50,7 @@ vi.mock("@/contexts/sidebar-context", () => ({
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: () => ({ toggle: vi.fn() }),
+  useOptionalAuxPanelContext: () => null,
 }))
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ toggle: vi.fn() }),

@@ -947,6 +947,53 @@ describe("BrowserSurfaceHost", () => {
     )
   })
 
+  // The geometry poll exists for visibility flips that no layout change
+  // announces, and every tick costs a forced layout. A hidden window cannot
+  // flip anything the user can see, so the poll stands down and one sync runs
+  // on the way back.
+  it("does not ask the layout anything while the window is hidden", async () => {
+    api.browserOpenTab.mockImplementation(() => Promise.resolve(state("poll1")))
+    const rect = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+
+    const hidden = Object.getOwnPropertyDescriptor(Document.prototype, "hidden")
+    const setHidden = (value: boolean) =>
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => value,
+      })
+    // From the first render on, so the poll the host starts is a fake-timer
+    // interval like the rest.
+    try {
+      setHidden(false)
+      vi.useFakeTimers()
+      render(<BrowserSurfaceHost tab={tab("poll1")} />)
+      await vi.advanceTimersByTimeAsync(50)
+
+      rect.mockClear()
+      await vi.advanceTimersByTimeAsync(1_200)
+      expect(rect.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+      // Hidden for 1 s, so the check below runs at 2,300 ms: before the next
+      // poll tick (2,500 ms), so only the visibilitychange sync can satisfy it.
+      setHidden(true)
+      rect.mockClear()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(rect).not.toHaveBeenCalled()
+
+      setHidden(false)
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"))
+        await Promise.resolve()
+      })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(rect).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      if (hidden) Object.defineProperty(document, "hidden", hidden)
+      else delete (document as unknown as { hidden?: boolean }).hidden
+    }
+  })
+
   it("stays hidden while the view is force-hidden (error page)", async () => {
     api.browserOpenTab.mockImplementation(() => Promise.resolve(state("host3")))
     render(<BrowserSurfaceHost tab={tab("host3")} hidden />)

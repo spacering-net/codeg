@@ -31,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useTasksView } from "@/contexts/tasks-view-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useActiveProjectFolderId } from "@/hooks/use-active-project-folder"
+import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import {
   saveTasksTimeFilter,
   useTasksBoardFilter,
@@ -112,12 +113,20 @@ export function TasksAuxTab() {
   )
 
   // One shared timestamp per tick keeps every card's relative time
-  // consistent, like the board's.
+  // consistent, like the board's. Only while this tab is the one on screen:
+  // every tab body in the panel stays mounted (forceMount), so without this the
+  // clock refilters and repaints the whole task list behind another tab.
+  const active = useAuxTabActive("tasks")
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
+    if (!active) return
+    // The reading went stale while the tab was off screen; take a fresh one
+    // as it comes back rather than up to a minute later.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now())
     const id = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(id)
-  }, [])
+  }, [active])
 
   const projectTasks = useMemo(
     () =>

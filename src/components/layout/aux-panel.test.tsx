@@ -112,6 +112,10 @@ vi.mock("@/contexts/aux-panel-context", async () => {
       const setOpen = useCallback((open: boolean) => setIsOpen(open), [])
       return { isOpen, activeTab, setActiveTab, setOpen }
     },
+    // The fake above keeps its state per call, so it cannot answer "is this tab
+    // on screen" for a tab body. Nothing is treated as hidden here, which is
+    // what the panel did before the tabs learned to ask.
+    useOptionalAuxPanelContext: () => null,
   }
 })
 vi.mock("@/contexts/active-folder-context", () => ({

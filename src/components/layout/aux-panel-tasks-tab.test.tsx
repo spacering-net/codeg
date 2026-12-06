@@ -37,6 +37,8 @@ vi.mock("@/hooks/use-active-project-folder", () => ({
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ setRoute: scene.setRoute }),
+  // Read by `useAuxTabActive`; no route context means the conversation view.
+  useOptionalWorkbenchRoute: () => null,
 }))
 vi.mock("@/stores/app-workspace-store", () => {
   const folders = [
