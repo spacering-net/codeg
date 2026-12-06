@@ -88,7 +88,7 @@ vi.mock("@/contexts/acp-connections-context", () => ({
 
 vi.mock("@/hooks/use-sorted-available-agents", () => ({
   useSortedAvailableAgents: () => ({
-    sortedTypes: ["codex" satisfies AgentType],
+    sortedTypes: ["codex", "claude_code"] satisfies AgentType[],
     fresh: true,
   }),
 }))
@@ -2395,6 +2395,33 @@ describe("TabProvider tab groups", () => {
     // Draft focus is device-local state; it comes back with the draft.
     expect(store().activeTabId).toBe(draft.id)
     expect(store().groupSelection[g1]).toBe(draft.id)
+  })
+
+  it("restores a hand-picked agent as picked, so 'new conversation' keeps it", async () => {
+    // Folder 1 pins "codex": a restored pick has to outrank it, not just match.
+    const first = await renderWithTabs([tabItem(1, 1, true)])
+    act(() => {
+      store().openNewConversationTab(1, "/repo")
+    })
+    const draftId = store().activeTabId!
+    act(() => {
+      store().confirmDraftAgent(draftId, "claude_code")
+    })
+
+    first.unmount()
+    act(() => {
+      resetTabStore()
+    })
+    await renderWithTabs([tabItem(1, 1, true)])
+    act(() => {
+      store().openTab(1, 1, "codex", true)
+    })
+
+    let opened: OpenedDraftTarget | null = null
+    act(() => {
+      opened = store().openNewConversationTab(1, "/repo")
+    })
+    expect(opened).toMatchObject({ tabId: draftId, agentType: "claude_code" })
   })
 
   // A transient backend failure must not be mistaken for "the user closed
