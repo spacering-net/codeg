@@ -1165,7 +1165,12 @@ dependencies = [
  "bzip2",
  "chrono",
  "chrono-tz",
- "clap",
+ "codeg-base",
+ "codeg-computer-helper",
+ "codeg-db-schema",
+ "codeg-history",
+ "codeg-mcp",
+ "codeg-protocol",
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "cron",
@@ -1253,9 +1258,153 @@ dependencies = [
  "which 7.0.3",
  "windows 0.62.2",
  "windows-sys 0.59.0",
- "x11rb",
  "zip 2.4.2",
  "zstd",
+]
+
+[[package]]
+name = "codeg-base"
+version = "0.52.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "libc",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "temp-env",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "which 7.0.3",
+]
+
+[[package]]
+name = "codeg-cli"
+version = "0.52.0"
+dependencies = [
+ "clap",
+ "codeg-protocol",
+ "dirs 6.0.0",
+ "libc",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "which 7.0.3",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "codeg-computer-helper"
+version = "0.52.0"
+dependencies = [
+ "base64 0.22.1",
+ "codeg-protocol",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "dirs 6.0.0",
+ "image",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.59.0",
+ "x11rb",
+]
+
+[[package]]
+name = "codeg-db-schema"
+version = "0.52.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "sea-orm",
+ "sea-orm-migration",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "codeg-history"
+version = "0.52.0"
+dependencies = [
+ "agent-client-protocol",
+ "base64 0.22.1",
+ "chrono",
+ "codeg-base",
+ "codeg-protocol",
+ "dirs 6.0.0",
+ "insta",
+ "jsonc-parser",
+ "percent-encoding",
+ "prost",
+ "regex",
+ "rusqlite",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml_edit 0.19.15",
+ "tracing",
+ "url",
+ "urlencoding",
+ "uuid",
+ "walkdir",
+ "zstd",
+]
+
+[[package]]
+name = "codeg-mcp"
+version = "0.52.0"
+dependencies = [
+ "codeg-base",
+ "codeg-protocol",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "codeg-protocol"
+version = "0.52.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hmac",
+ "iana-time-zone",
+ "libc",
+ "rand 0.8.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

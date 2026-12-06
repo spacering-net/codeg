@@ -61,7 +61,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 ### 双模式运行与 workspace
 
-`src-tauri/` 是一个 Cargo workspace（方案见 `.docs/rust-workspace-plan.md`）。根包 `codeg`（lib 名 `codeg_lib`）通过 feature flags 产出两种二进制：
+`src-tauri/` 是一个 Cargo workspace。根包 `codeg`（lib 名 `codeg_lib`）通过 feature flags 产出两种二进制：
 
 - **`codeg`**（`tauri-runtime`，默认）：完整桌面应用，包含 Tauri 窗口管理、系统通知、自动更新等
 - **`codeg-server`**（`--no-default-features --features server-bin`）：独立服务器模式，仅编译 Axum HTTP API + WebSocket。`server-bin` 默认不开：Tauri CLI 会把根包里所有 feature 已开的二进制目标打进桌面安装包，不开就不进包。
