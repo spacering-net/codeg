@@ -185,6 +185,10 @@ describe("an assistant's own page", () => {
     expect(within(head as HTMLElement).getByRole("heading").textContent).toBe(
       "Nova"
     )
+    // Its face follows the pointer over more than the head's own box.
+    const host = head.closest("[data-pa-face-host]")
+    expect(host).not.toBeNull()
+    expect(host).not.toBe(head)
     expect(
       document.querySelector("[data-pa-bot-page-subtitle]")?.textContent
     ).toBe("Primary assistant · Claude Code")
