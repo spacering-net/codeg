@@ -55,6 +55,9 @@ use tauri::WebviewWindow;
 /// asked of the window rather than inferred from whatever action got us here:
 /// they change independently, and tauri reports neither as an event of its
 /// own.
+// Only `tracked` (Windows) and the tests below call this, so on every other
+// target the lib sees it as unused — and CI builds with `-D warnings`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn webview_should_be_visible(shown: bool, minimised: bool) -> bool {
     shown && !minimised
 }
