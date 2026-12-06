@@ -25,6 +25,7 @@ pub mod cursor_acp_retry_compat;
 pub mod cursor_ext;
 pub mod custom_registry;
 pub mod delegation;
+pub mod delegation_shape;
 pub mod emit;
 pub mod error;
 pub mod event_stream;
