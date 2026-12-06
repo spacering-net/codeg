@@ -27,7 +27,8 @@ use crate::acp::session_state::SessionState;
 use crate::acp::types::AcpEvent;
 use crate::db::service::conversation_service;
 use crate::models::ConversationSelection;
-use crate::web::event_bridge::{emit_with_state_gated, EventEmitter};
+use crate::acp::emit::emit_with_state_gated;
+use crate::web::event_bridge::EventEmitter;
 
 /// Row id → id of the connection that may write that row's selection.
 pub(crate) type SelectionOwners = HashMap<i32, String>;

@@ -1,10 +1,19 @@
-pub mod entities;
 pub mod error;
-pub mod migration;
 pub mod service;
+// The schema lives in its own crate; its modules keep their paths here.
+pub use codeg_db_schema::db::{entities, migration};
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_helpers;
+
+#[cfg(test)]
+mod frozen_migration_tests;
+
+// The startup entry point: applies a pending backup restore, then opens the
+// database through `init_database_with`. It lives in the root package (the
+// restore reaches far above the database layer).
+mod bootstrap;
+pub use bootstrap::init_database;
 
 use std::path::Path;
 use std::time::Duration;
@@ -34,23 +43,23 @@ pub(crate) fn database_file_name() -> &'static str {
     }
 }
 
-pub async fn init_database(
+/// Open (creating if needed) the database in `app_data_dir`, migrate it and
+/// load what the process needs from it before anything else runs.
+///
+/// `before_open` runs once the data directory exists and before any
+/// connection to the database is opened; its error aborts the open as
+/// `DbError::Io`. The app's startup passes the pending-backup restore here (see
+/// `init_database`, the entry point both runtimes use); a caller with nothing
+/// to do first passes `|_| Ok(())`.
+pub async fn init_database_with(
     app_data_dir: impl AsRef<Path>,
     app_version: &str,
+    before_open: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<AppDatabase, DbError> {
     let app_data_dir = app_data_dir.as_ref();
     std::fs::create_dir_all(app_data_dir)?;
 
-    // Apply any pending restore BEFORE opening a connection — swapping
-    // `codeg.db` under a live SQLite handle would corrupt it. A failure here
-    // aborts startup loudly (leaving the safety snapshot intact) rather than
-    // booting a half-restored data dir.
-    match crate::commands::backup::restore::apply_pending_restore_on_startup(app_data_dir) {
-        Ok(crate::commands::backup::restore::RestoreApplied::Applied { .. }) => {}
-        Ok(crate::commands::backup::restore::RestoreApplied::None) => {}
-        Err(e) => return Err(DbError::Io(e)),
-    }
-    crate::commands::backup::restore::cleanup_transient_dirs(app_data_dir);
+    before_open(app_data_dir).map_err(DbError::Io)?;
 
     let db_path = app_data_dir.join(database_file_name());
     let db_url = format!(
@@ -158,4 +167,29 @@ async fn apply_sqlite_pragmas(conn: &DatabaseConnection) -> Result<(), DbError> 
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `before_open` runs once the data directory exists and before the
+    /// database file is created; its error aborts the open as `DbError::Io`,
+    /// with no database left behind.
+    #[tokio::test]
+    async fn before_open_runs_first_and_its_error_aborts_the_open() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("data");
+        let opened = init_database_with(&dir, "test", |data_dir| {
+            assert!(data_dir.is_dir(), "the data directory exists by now");
+            assert!(!data_dir.join(database_file_name()).exists());
+            Err(std::io::Error::other("refused"))
+        })
+        .await;
+        let Err(err) = opened else {
+            panic!("an error from before_open must abort the open");
+        };
+        assert!(matches!(err, DbError::Io(_)), "{err}");
+        assert!(!dir.join(database_file_name()).exists());
+    }
 }

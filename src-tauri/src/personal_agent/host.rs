@@ -314,8 +314,10 @@ impl EngineHost {
         // The desktop's tray and dock show the assistants (10.10).
         #[cfg(feature = "tauri-runtime")]
         if let EventEmitter::Tauri(app) = &self.emitter {
-            let sink = super::menubar::TraySink::new(app.clone(), self.data_dir.clone());
-            self.menubar_start(sink).await;
+            if let Some(make) = super::menubar::tray_sink_maker() {
+                let sink = make(app.clone(), self.data_dir.clone());
+                self.menubar_start(sink).await;
+            }
         }
     }
 

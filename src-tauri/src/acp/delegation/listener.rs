@@ -532,7 +532,7 @@ impl DelegationListener {
                 };
                 // Before the card exists: an assistant's engine files the
                 // question under the input it names when it records it.
-                crate::personal_agent::note_ask_for(&parent_conn_id, req.for_input.clone()).await;
+                crate::acp::pa_bridge::note_ask_for(&parent_conn_id, req.for_input.clone()).await;
                 let Some(reg) = self
                     .questions
                     .register_question(&parent_conn_id, req.questions)
@@ -1283,11 +1283,11 @@ impl DelegationListener {
     async fn process_personal_agent(
         &self,
         req: crate::acp::delegation::transport::BrokerPersonalAgentRequest,
-    ) -> crate::personal_agent::tools::ToolOutcome {
+    ) -> crate::acp::pa_bridge::ToolOutcome {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return crate::personal_agent::tools::ToolOutcome::refused("invalid token");
+            return crate::acp::pa_bridge::ToolOutcome::refused("invalid token");
         };
-        crate::personal_agent::tools::call(&entry.parent_connection_id, &req.tool, req.arguments)
+        crate::acp::pa_bridge::call_tool(&entry.parent_connection_id, &req.tool, req.arguments)
             .await
     }
 
@@ -1977,10 +1977,10 @@ mod tests {
         async fn list_tabs(&self) -> BrowserTabsOutcome {
             self.calls.lock().await.push("list".into());
             BrowserTabsOutcome {
-                tabs: vec![crate::browser::agent::AgentTabSummary {
+                tabs: vec![codeg_protocol::browser::agent::AgentTabSummary {
                     tab_id: "t1".into(),
                     origin: Some("https://example.com".into()),
-                    level: crate::browser::agent::GrantLevel::Read,
+                    level: codeg_protocol::browser::agent::GrantLevel::Read,
                     title: Some("Example".into()),
                 }],
                 note: None,
@@ -2000,7 +2000,7 @@ mod tests {
         async fn eval(
             &self,
             tab_id: &str,
-            request: crate::browser::eval::EvalRequest,
+            request: codeg_protocol::browser::eval::EvalRequest,
         ) -> BrowserEvalOutcome {
             self.calls
                 .lock()
@@ -2011,7 +2011,7 @@ mod tests {
         async fn console(
             &self,
             tab_id: &str,
-            query: crate::browser::console::ConsoleQuery,
+            query: codeg_protocol::browser::console::ConsoleQuery,
         ) -> BrowserConsoleOutcome {
             self.calls.lock().await.push(format!(
                 "console {tab_id} since={} min={:?} limit={:?}",
@@ -2022,7 +2022,7 @@ mod tests {
         async fn capture(
             &self,
             tab_id: &str,
-            request: crate::browser::capture::CaptureRequest,
+            request: codeg_protocol::browser::capture::CaptureRequest,
         ) -> BrowserCaptureOutcome {
             self.calls.lock().await.push(format!(
                 "capture {tab_id} {:?} {:?} {:?}",
@@ -2035,7 +2035,7 @@ mod tests {
         async fn act(
             &self,
             tab_id: &str,
-            request: crate::browser::agent::ActionRequest,
+            request: codeg_protocol::browser::agent::ActionRequest,
         ) -> BrowserActOutcome {
             self.calls.lock().await.push(format!(
                 "act {tab_id} {} {:?}",
@@ -2055,10 +2055,10 @@ mod tests {
             match op.tab_id() {
                 Some(tab_id) => BrowserTabOutcome::control_required(tab_id),
                 None => BrowserTabOutcome::tab(
-                    crate::browser::agent::AgentTabSummary {
+                    codeg_protocol::browser::agent::AgentTabSummary {
                         tab_id: "t9".into(),
                         origin: Some("http://localhost:3000".into()),
-                        level: crate::browser::agent::GrantLevel::Control,
+                        level: codeg_protocol::browser::agent::GrantLevel::Control,
                         title: Some("dev".into()),
                     },
                     None,
@@ -3736,7 +3736,7 @@ mod tests {
     /// value the companion can render.
     #[tokio::test]
     async fn an_action_reaches_the_browser_with_its_request() {
-        use crate::browser::agent::{ActionKind, ActionRequest};
+        use codeg_protocol::browser::agent::{ActionKind, ActionRequest};
         let browser = Arc::new(StubBrowser::default());
         let listener = make_browser_listener(browser_tokens().await, browser.clone());
 
@@ -3773,8 +3773,8 @@ mod tests {
     /// the browser hears of it, like every other browser arm.
     #[tokio::test]
     async fn console_and_capture_reach_the_browser_and_refuse_a_bad_token() {
-        use crate::browser::capture::{CaptureFormat, CaptureRequest};
-        use crate::browser::console::{ConsoleLevel, ConsoleQuery};
+        use codeg_protocol::browser::capture::{CaptureFormat, CaptureRequest};
+        use codeg_protocol::browser::console::{ConsoleLevel, ConsoleQuery};
         let browser = Arc::new(StubBrowser::default());
         let listener = make_browser_listener(browser_tokens().await, browser.clone());
 
@@ -3840,7 +3840,7 @@ mod tests {
     /// is turned into a refusal it can, at the last step before the frame.
     #[test]
     fn a_capture_over_the_frame_cap_becomes_a_refusal() {
-        use crate::browser::capture::{CaptureOutcome, CaptureRegion};
+        use codeg_protocol::browser::capture::{CaptureOutcome, CaptureRegion};
         let huge = BrowserCaptureOutcome::image(
             "t1",
             CaptureOutcome {
@@ -3922,10 +3922,10 @@ mod tests {
             BrokerMessage::BrowserAct(BrokerBrowserActRequest {
                 token: "not-a-token".into(),
                 tab_id: "t1".into(),
-                request: crate::browser::agent::ActionRequest {
+                request: codeg_protocol::browser::agent::ActionRequest {
                     generation: "g".into(),
                     target: Some("e1".into()),
-                    action: crate::browser::agent::ActionKind::Hover,
+                    action: codeg_protocol::browser::agent::ActionKind::Hover,
                 },
             }),
         )

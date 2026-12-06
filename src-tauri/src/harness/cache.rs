@@ -557,35 +557,20 @@ mod tests {
         assert_eq!(cache.load("k"), None);
     }
 
-    /// The cache is refetchable and must stay out of backups. Backup is an
-    /// allowlist of sections; under one data root, none of them is, holds, or
-    /// lies inside the Harness cache.
+    /// The cache is refetchable and must stay out of backups. The backup side
+    /// checks its sections against `cache_dir`
+    /// (`commands::backup::sections`' `the_harness_cache_is_outside_the_backup`);
+    /// this pins that `cache_dir` is under `cache/` and that the entries are
+    /// kept inside it.
     #[test]
-    fn the_cache_is_outside_the_backup() {
-        use crate::commands::backup::sections::MANAGED_SECTIONS;
-
-        // the root the sections themselves resolve against in this process
+    fn the_cache_and_its_entries_live_under_cache_harness() {
+        // the root the backup sections resolve against in this process
         let data_dir = crate::paths::codeg_uploads_root()
             .parent()
             .expect("uploads has a parent")
             .to_path_buf();
         let cache = cache_dir(&data_dir);
         assert_eq!(cache, data_dir.join("cache").join("harness"));
-        for section in MANAGED_SECTIONS {
-            let live = (section.live_path)(&data_dir);
-            assert!(
-                !cache.starts_with(&live) && !live.starts_with(&cache),
-                "backup section {:?} ({}) overlaps the Harness cache ({})",
-                section.id,
-                live.display(),
-                cache.display()
-            );
-            assert!(
-                !live.starts_with(data_dir.join("cache")),
-                "backup section {:?} is under cache/",
-                section.id
-            );
-        }
         assert!(
             Cache::in_data_dir(&data_dir).dir.starts_with(&cache),
             "entries are kept outside the Harness cache directory"

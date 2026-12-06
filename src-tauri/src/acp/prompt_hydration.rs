@@ -40,7 +40,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
 use crate::acp::error::AcpError;
 use crate::acp::types::PromptInputBlock;
-use crate::web::handlers::files::UPLOAD_MAX_BYTES;
+use crate::web::upload_limit::UPLOAD_MAX_BYTES;
 
 /// Aggregate ceiling on the raw bytes one prompt may hydrate, summed across
 /// every marker occurrence — the SAME file referenced N times counts N times,

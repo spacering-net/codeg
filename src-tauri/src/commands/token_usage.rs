@@ -47,7 +47,7 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::app_error::AppCommandError;
-use crate::commands::conversations::get_folder_conversation_core;
+use crate::commands::conversation_ops::get_folder_conversation_core;
 use crate::db::entities::folder;
 use crate::db::service::app_metadata_service;
 use crate::db::service::token_usage_service::{

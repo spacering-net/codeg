@@ -20,11 +20,11 @@ use crate::db::entities::personal_agent_signal as signal;
 use crate::db::entities::personal_agent_watch::{self as watch, WatchState};
 use crate::db::entities::personal_agent_watch_name as name;
 use crate::db::error::DbError;
-use crate::forge::{DeliveryTarget, ForgeProvider};
+use crate::forge::target::{DeliveryTarget, ForgeProvider};
 
 /// One item's identity: the same pull request named twice is one row.
 pub fn item_key(target: &DeliveryTarget, kind: &str, number: i64) -> String {
-    let repo = crate::forge::normalize_repo(&target.owner_repo)
+    let repo = crate::forge::target::normalize_repo(&target.owner_repo)
         .unwrap_or_else(|| target.owner_repo.trim().to_ascii_lowercase());
     format!(
         "{}|{}|{}|{}|{}",

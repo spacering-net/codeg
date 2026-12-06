@@ -13,7 +13,7 @@ use super::agent::AgentType;
 use super::assistant::{AssistantAgentConfig, AssistantLabelSnapshot};
 use super::personal_agent_bots::BotAvatar;
 use super::system::AppLocale;
-use crate::acp::delegation::types::AgentDelegationDefaults;
+use codeg_protocol::acp::delegation::types::AgentDelegationDefaults;
 use crate::db::entities::personal_agent_batch::BatchKind;
 use crate::db::entities::personal_agent_check::{FactCheckState, FactVerdict};
 use crate::db::entities::personal_agent_dispatch::{DispatchMode, DispatchState};
@@ -361,10 +361,10 @@ pub struct TimelineChanges {
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveReply {
     pub row_id: i32,
-    pub current: Option<crate::acp::reply_turn::ReplyStep>,
+    pub current: Option<crate::acp::reply_step::ReplyStep>,
     /// Every text run of the turn so far, the one being written last, and
     /// the version of this copy (`ver`: newer copies are greater).
-    pub texts: Vec<crate::acp::reply_turn::ReplyText>,
+    pub texts: Vec<crate::acp::reply_step::ReplyText>,
     pub ver: u64,
 }
 
@@ -842,10 +842,10 @@ pub enum PersonalAgentChange {
     /// made good by the next.
     Reply {
         row_id: i32,
-        current: Option<crate::acp::reply_turn::ReplyStep>,
+        current: Option<crate::acp::reply_step::ReplyStep>,
         /// All the turn said so far — whole, not what changed: a run written
         /// between two pushes is in the next.
-        texts: Vec<crate::acp::reply_turn::ReplyText>,
+        texts: Vec<crate::acp::reply_step::ReplyText>,
         /// This copy's version: the page keeps the newest it saw.
         ver: u64,
     },

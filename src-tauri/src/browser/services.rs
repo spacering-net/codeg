@@ -29,7 +29,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::service_url::{ServiceCandidate, ServiceScanner};
-use super::types::{DetectedService, ServiceSource, SERVICE_DETECTED_EVENT};
+use codeg_protocol::browser::types::{DetectedService, ServiceSource, SERVICE_DETECTED_EVENT};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 /// How long one connection attempt waits. Loopback either answers at once or

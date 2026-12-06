@@ -13,7 +13,6 @@
 
 use std::sync::Arc;
 
-use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::dispatch::{DispatchAuth, DispatchRequest, FollowupAuth};
@@ -28,42 +27,7 @@ use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::ItemWrite;
 use crate::models::personal_agent::PersonalAgentChange;
 
-/// The answer to one tool call: `text` for hosts that show only text,
-/// `data` for those that read the structure.
-#[derive(Debug, Clone, Serialize)]
-pub struct ToolOutcome {
-    pub ok: bool,
-    pub text: String,
-    #[serde(skip_serializing_if = "Value::is_null")]
-    pub data: Value,
-}
-
-impl ToolOutcome {
-    pub fn ok(text: impl Into<String>, data: Value) -> Self {
-        Self {
-            ok: true,
-            text: text.into(),
-            data,
-        }
-    }
-
-    pub fn refused(text: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            text: text.into(),
-            data: Value::Null,
-        }
-    }
-
-    /// Refused, with what the structure says of it.
-    pub fn refused_with(text: impl Into<String>, data: Value) -> Self {
-        Self {
-            ok: false,
-            text: text.into(),
-            data,
-        }
-    }
-}
+pub use crate::acp::pa_bridge::ToolOutcome;
 
 fn int(args: &Value, key: &str) -> Option<i64> {
     args.get(key).and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
@@ -132,7 +96,7 @@ fn as_i32(v: i64) -> Option<i32> {
 /// refused: nobody's.
 pub async fn call(parent_connection_id: &str, tool: &str, args: Value) -> ToolOutcome {
     let Some(host) = super::host::host() else {
-        return ToolOutcome::refused("the personal agent is not running in this codeg process");
+        return ToolOutcome::refused(crate::acp::pa_bridge::NOT_RUNNING);
     };
     let Some(engine) = host.engine_by_connection(parent_connection_id).await else {
         return ToolOutcome::refused(

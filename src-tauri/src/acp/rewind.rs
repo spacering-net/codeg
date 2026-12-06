@@ -28,11 +28,13 @@
 //! up with the parse, text for text (`computeTurnMetadataPatches`); until then
 //! it offers no edit. The message's text rides along as a second check.
 
+pub use codeg_history::acp::rewind::*;
+
 use agent_client_protocol::schema::v1::SessionId;
 use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
 
 use crate::acp::error::AcpError;
-use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::models::message::{MessageTurn, TurnRole};
 
 /// The AIR capability both adapters gate `_session/rewind` on.
 pub const SESSION_REWIND_CAPABILITY: &str = "sessionRewind";
@@ -123,22 +125,6 @@ pub fn agent_offers_rewind(meta: Option<&serde_json::Map<String, serde_json::Val
             caps.iter()
                 .any(|c| c.as_str() == Some(SESSION_REWIND_CAPABILITY))
         })
-}
-
-/// The text of a user turn as both sides compare it: its text blocks joined,
-/// whitespace runs collapsed. The frontend sends the same join of the turn it
-/// renders (`handleEditUserTurn`).
-pub fn user_turn_text(turn: &MessageTurn) -> String {
-    let joined: String = turn
-        .blocks
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Resolve the cursor of the user turn whose agent id the frontend names,
@@ -232,6 +218,7 @@ fn parse_rewind_outcome(raw: &serde_json::Value) -> Result<RewindOutcome, AcpErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::message::ContentBlock;
     use chrono::Utc;
     use serde_json::json;
 

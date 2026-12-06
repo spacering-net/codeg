@@ -1824,9 +1824,9 @@ fn the_inventory_lists_every_skill_with_its_origin_and_every_agents_view() {
 #[tokio::test]
 async fn the_skills_page_never_overwrites_or_writes_through_a_link_into_the_store() {
     use crate::acp::types::{AgentSkillOwner, AgentSkillScope};
-    use crate::commands::acp::{
-        acp_delete_agent_skill_in, acp_save_agent_skill_in, list_skills_from_dir, SkillPageDirs,
-        SkillStorageKind,
+    use crate::commands::acp::{list_skills_from_dir, SkillStorageKind};
+    use crate::commands::agent_skills::{
+        acp_delete_agent_skill_in, acp_save_agent_skill_in, SkillPageDirs,
     };
     let home = Home::new();
     let agent_dir = home.path("claude/skills");
@@ -2784,7 +2784,8 @@ fn an_adopt_that_cannot_put_the_original_back_deletes_nothing() {
 #[tokio::test]
 async fn a_new_skill_from_the_skills_page_goes_into_the_agents_own_folder() {
     use crate::acp::types::AgentSkillScope;
-    use crate::commands::acp::{acp_save_agent_skill_in, SkillPageDirs, SkillStorageKind};
+    use crate::commands::acp::SkillStorageKind;
+    use crate::commands::agent_skills::{acp_save_agent_skill_in, SkillPageDirs};
     let home = &Home::new();
     let page = &|agent: AgentType| {
         SkillPageDirs::with_readers(
@@ -2840,8 +2841,9 @@ async fn a_new_skill_from_the_skills_page_goes_into_the_agents_own_folder() {
 #[tokio::test]
 async fn deleting_from_a_shared_folder_on_the_skills_page_needs_the_ack() {
     use crate::acp::types::AgentSkillScope;
-    use crate::commands::acp::{
-        acp_delete_agent_skill_in, SkillPageDeleteConfirm, SkillPageDirs, SkillStorageKind,
+    use crate::commands::acp::SkillStorageKind;
+    use crate::commands::agent_skills::{
+        acp_delete_agent_skill_in, SkillPageDeleteConfirm, SkillPageDirs,
     };
     let home = Home::new();
     let shared = home.path("agents/skills/theirs");
@@ -3078,7 +3080,8 @@ fn a_failed_manifest_replacement_keeps_the_unreadable_one_in_place() {
 #[tokio::test]
 async fn a_new_skill_never_goes_into_the_agent_clis_own_folder() {
     use crate::acp::types::AgentSkillScope;
-    use crate::commands::acp::{acp_save_agent_skill_in, SkillPageDirs, SkillStorageKind};
+    use crate::commands::acp::SkillStorageKind;
+    use crate::commands::agent_skills::{acp_save_agent_skill_in, SkillPageDirs};
     let home = Home::new();
     let reader = AgentType::custom("k1-codex-reader").unwrap();
     let mut agents = home.ctx.agents.clone();
@@ -3134,8 +3137,9 @@ async fn a_new_skill_never_goes_into_the_agent_clis_own_folder() {
 #[tokio::test]
 async fn a_delete_checks_its_ack_against_who_reads_the_folder_when_it_runs() {
     use crate::acp::types::AgentSkillScope;
-    use crate::commands::acp::{
-        acp_delete_agent_skill_in, SkillPageDeleteConfirm, SkillPageDirs, SkillStorageKind,
+    use crate::commands::acp::SkillStorageKind;
+    use crate::commands::agent_skills::{
+        acp_delete_agent_skill_in, SkillPageDeleteConfirm, SkillPageDirs,
     };
     let home = Home::new();
     let shared = home.path("agents/skills/theirs");

@@ -1249,7 +1249,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]
     async fn a_server_an_agent_starts_is_announced_to_its_window() {
-        use crate::browser::types::{ServiceSource, SERVICE_DETECTED_EVENT};
+        use codeg_protocol::browser::types::{ServiceSource, SERVICE_DETECTED_EVENT};
         use crate::web::event_bridge::{EventEmitter, WebEventBroadcaster};
 
         // Something really listening, so the probe has something to find.
@@ -1305,7 +1305,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]
     async fn without_a_watch_nothing_is_announced() {
-        use crate::browser::types::SERVICE_DETECTED_EVENT;
+        use codeg_protocol::browser::types::SERVICE_DETECTED_EVENT;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();

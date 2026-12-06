@@ -61,7 +61,7 @@ use crate::models::personal_agent::{
     TurnAt, TurnInfo, UsageReading,
 };
 use crate::models::system::{AppLocale, LanguageMode};
-use crate::models::personal_agent_bots::BotAvatar;
+use crate::models::personal_agent_bots::{BotAvatar, BotAvatarExt};
 use crate::models::personal_agent_prefs::TidyMode;
 use crate::models::{AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
 use crate::web::event_bridge::{emit_event, EventEmitter};
@@ -2426,7 +2426,7 @@ impl PersonalAgentEngine {
             return None;
         }
         let (detail, _) =
-            crate::commands::conversations::get_folder_conversation_core(&self.db.conn, conversation_id)
+            crate::commands::conversation_ops::get_folder_conversation_core(&self.db.conn, conversation_id)
                 .await
                 .ok()?;
         let stats = detail.session_stats?;
@@ -6052,7 +6052,7 @@ impl PersonalAgentEngine {
         if let Some(locale) = remembered {
             return locale;
         }
-        match crate::commands::system_settings::load_system_language_settings(&self.db.conn).await {
+        match crate::commands::system_settings_store::load_system_language_settings(&self.db.conn).await {
             Ok(s) if s.mode == LanguageMode::Manual => s.language,
             _ => AppLocale::En,
         }

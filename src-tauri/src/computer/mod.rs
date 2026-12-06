@@ -22,7 +22,7 @@
 //!   codeg can notice that it *has* been granted one by mistake.
 //! * **The executor is `codeg-computer-helper`**, a separately signed binary
 //!   that codeg launches as its own responsible process and that refuses to
-//!   serve anything but a code-signature-verified codeg ([`helper`]). On
+//!   serve anything but a code-signature-verified codeg (`helper`). On
 //!   macOS it is an app of its own, run from a copy outside codeg's bundle:
 //!   Screen Recording is charged to the outermost app of the same team around
 //!   an executable, which inside the bundle is codeg (`helper_app`).
@@ -59,7 +59,8 @@
 //! - `procinfo`  — process start times, so a reused pid is not the same app
 //! - `appident`  — which application a process is, read off the process; a
 //!   frame on Windows is the one drawing inside it
-//! - `helper`    — the helper process's own logic (runs in the helper binary)
+//! - `helper`    — the helper process's own logic (runs in the helper binary;
+//!   `codeg_computer_helper::helper`, not linked into codeg)
 //! - `helper_app` — the helper app's copy outside codeg's bundle, which is
 //!   what codeg runs on macOS
 //! - `local`     — codeg's side of the helper: launch, verify, talk
@@ -69,26 +70,28 @@
 //! - `indicator` — the strip above every window while anything is shared
 //! - `marker`    — the mark an action leaves where it landed
 
-pub mod agent;
-pub mod appident;
+pub use codeg_protocol::computer::agent;
 pub mod backend;
 pub mod driver;
-pub mod helper;
-pub mod keys;
-pub mod procinfo;
+pub use codeg_protocol::computer::keys;
 pub mod protocol;
 pub mod stop_shortcut;
-pub mod targets;
-pub mod types;
+pub use codeg_protocol::computer::targets;
+pub use codeg_protocol::computer::types;
+
+// Shared with the helper, which is a package of its own
+// (`apps/codeg-computer-helper`); its executor (`helper`) is not linked here.
+pub use codeg_computer_helper::appident;
+pub use codeg_computer_helper::procinfo;
 
 #[cfg(target_os = "macos")]
-pub mod codesign;
+pub use codeg_computer_helper::codesign;
 #[cfg(target_os = "macos")]
-pub mod launch_req;
+pub use codeg_computer_helper::launch_req;
 #[cfg(target_os = "macos")]
-pub mod spawn;
+pub use codeg_computer_helper::spawn;
 #[cfg(target_os = "macos")]
-pub mod tcc;
+pub use codeg_computer_helper::tcc;
 
 // codeg's side of the helper and the events it raises: the desktop app's,
 // and codeg-server's where the person who runs it lets it share the screen

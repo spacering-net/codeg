@@ -1,4 +1,7 @@
 pub mod acp;
+/// An agent's own skills on the Skills page and in the composer menus,
+/// through the skills engine (both runtimes).
+pub mod agent_skills;
 #[cfg(feature = "tauri-runtime")]
 pub mod app_update;
 pub mod assistants;
@@ -35,8 +38,11 @@ pub mod computer;
 /// the shared codeg-mcp plumbing reads them.
 pub mod computer_tools;
 pub mod config_sync;
+pub mod conversation_ops;
 pub mod conversation_tags;
 pub mod conversations;
+#[cfg(test)]
+mod conversations_manager_tests;
 /// "New folder" in the directory browser (both runtimes).
 pub mod create_directory;
 pub mod custom_agents;
@@ -80,6 +86,7 @@ pub mod mcp_engine;
 pub mod mcp_service;
 pub mod model_provider;
 pub mod office_tools;
+pub mod officecli;
 /// OpenCode 2's provider credentials, through OpenCode's own API (both
 /// runtimes).
 pub mod opencode_credentials;
@@ -103,6 +110,10 @@ pub mod session_info;
 #[cfg(feature = "tauri-runtime")]
 pub mod srn;
 pub mod system_settings;
+pub mod system_settings_store;
+/// The board-task Tauri commands that take root-package state (desktop).
+#[cfg(feature = "tauri-runtime")]
+pub mod task_board_commands;
 pub mod terminal;
 pub mod token_usage;
 pub mod turn_window;

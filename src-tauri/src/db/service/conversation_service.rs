@@ -144,7 +144,7 @@ pub async fn create_with_delegation(
     agent_type: AgentType,
     title: Option<String>,
     git_branch: Option<String>,
-    delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
+    delegation: Option<crate::acp::delegation::link::DelegationLink>,
 ) -> Result<conversation::Model, DbError> {
     let kind = if delegation.is_some() {
         ConversationKind::Delegate
@@ -247,7 +247,7 @@ async fn create_inner(
     agent_type: AgentType,
     title: Option<String>,
     git_branch: Option<String>,
-    delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
+    delegation: Option<crate::acp::delegation::link::DelegationLink>,
     kind: ConversationKind,
     // The row an ask (or check) conversation hangs off; ignored when
     // `delegation` is set (a delegation child's parent comes from its link).
@@ -2153,7 +2153,7 @@ pub struct DetachedAsk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::delegation::spawner::DelegationLink;
+    use crate::acp::delegation::link::DelegationLink;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 
     #[tokio::test]

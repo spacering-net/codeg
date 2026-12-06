@@ -14,7 +14,7 @@
 #![cfg_attr(all(test, debug_assertions), allow(linker_messages))]
 
 pub mod acp;
-pub mod acp_transcript;
+pub use codeg_history::acp_transcript;
 pub mod agent_turn_files;
 pub use acp::{
     idle_sweep_task, idle_timeout_from_env, lifecycle_subscriber_task, SWEEP_INTERVAL_SECS,
@@ -25,16 +25,13 @@ mod app_error;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod app_menu;
 pub mod app_state;
-pub mod appimage_env;
+pub use codeg_base::appimage_env;
 pub mod automation;
 pub mod backgrounds;
 /// Built-in browser. Only its wire types and its grant rules compile in server
 /// mode — see `browser/mod.rs` for why those two, and only those two.
 pub mod browser;
 pub mod chat_channel;
-/// The `codeg-cli` binary's client side (feature `cli-bin`).
-#[cfg(feature = "cli-bin")]
-pub mod cli;
 pub mod cli_run;
 pub mod commands;
 pub mod commit_message;
@@ -48,21 +45,21 @@ pub mod git_repo;
 /// The SpaceRing Harness catalog: the one client, cache and set of rules
 /// every request to it goes through (both runtimes).
 pub mod harness;
-pub mod intern;
+pub use codeg_protocol::intern;
 pub mod keyring_store;
 pub mod logging;
 pub mod models;
 mod network;
 pub mod office_watch;
 pub mod parsers;
-pub mod paths;
+pub use codeg_base::paths;
 pub mod personal_agent;
 pub mod pet_sessions;
 pub mod pet_state_mapper;
 pub mod pets;
 #[cfg(feature = "tauri-runtime")]
 pub mod preferences;
-pub mod process;
+pub use codeg_base::process;
 pub mod process_tree;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
@@ -76,7 +73,7 @@ pub mod srn;
 pub mod supervise;
 pub mod text_generation;
 mod terminal;
-pub mod turn_timings;
+pub use codeg_history::turn_timings;
 pub mod update;
 pub mod web;
 pub mod work_task;
@@ -181,7 +178,7 @@ mod tauri_app {
             }
         }
         // Unpublished first: from here on no CLI may pick this process.
-        if let Some(access) = app.try_state::<std::sync::Arc<crate::cli_run::CliAccess>>() {
+        if let Some(access) = app.try_state::<std::sync::Arc<crate::cli_run::listener::CliAccess>>() {
             access.unpublish_now();
         }
         if let Some(ws) = app.try_state::<web::WebServerState>() {
@@ -202,7 +199,7 @@ mod tauri_app {
     /// scheme (a debug build's id means another conversation in release).
     struct DesktopSessionOpener(tauri::AppHandle);
 
-    impl crate::cli_run::SessionOpener for DesktopSessionOpener {
+    impl crate::cli_run::service::SessionOpener for DesktopSessionOpener {
         fn open_conversation(&self, conversation_id: i32) {
             crate::deep_link::handle_raw_urls(
                 &self.0,
@@ -618,6 +615,13 @@ mod tauri_app {
         // flush on a graceful exit.
         let _log_guard = crate::logging::init::init_desktop();
 
+        // The upper layers' hooks into the lower ones: the personal agent's
+        // for the ACP layer and the board, and the tray the personal agent's
+        // menu bar draws on. Process-wide and stateless until the agent's
+        // host is built, so first, before anything could call through them.
+        crate::personal_agent::bridge::install_hooks();
+        crate::commands::windows::install_tray_sink();
+
         // macOS must not pause the process every agent session runs through
         // when memory runs out (see the function).
         #[cfg(target_os = "macos")]
@@ -936,11 +940,9 @@ mod tauri_app {
                 tauri::async_runtime::block_on(crate::logging::init::apply_persisted_level(
                     &db.conn,
                 ));
-                if let Some(hub) = crate::logging::hub::log_hub() {
-                    hub.set_emitter(crate::web::event_bridge::EventEmitter::from_app(
-                        app.handle(),
-                    ));
-                }
+                crate::logging::attach_event_emitter(
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                );
 
                 // Load saved appearance settings before any window is created.
                 tauri::async_runtime::block_on(windows::load_saved_zoom(&db.conn));
@@ -1422,7 +1424,7 @@ mod tauri_app {
                 // access. Managed before the web service may start below,
                 // which serves the same routes from this state.
                 {
-                    let service = crate::cli_run::CliRunService::new(
+                    let service = crate::cli_run::service::CliRunService::new(
                         &app.state::<db::AppDatabase>(),
                         &app.state::<ConnectionManager>(),
                         crate::web::event_bridge::EventEmitter::from_app(app.handle()),
@@ -1436,7 +1438,7 @@ mod tauri_app {
                         app.handle().clone(),
                     )));
                     let access =
-                        crate::cli_run::CliAccess::new(service.clone(), effective_data_dir.clone());
+                        crate::cli_run::listener::CliAccess::new(service.clone(), effective_data_dir.clone());
                     app.manage(service.clone());
                     app.manage(access.clone());
                     let db_conn = app.state::<db::AppDatabase>().conn.clone();
@@ -2362,11 +2364,11 @@ mod tauri_app {
                 crate::commands::custom_agents::acp_fetch_registry_catalog,
                 crate::commands::custom_agents::acp_add_registry_agent,
                 crate::commands::custom_agents::acp_current_platform,
-                acp_commands::skill_page::acp_list_agent_skills,
-                acp_commands::acp_list_agent_runtime_skills,
-                acp_commands::acp_read_agent_skill,
-                acp_commands::skill_page::acp_save_agent_skill,
-                acp_commands::skill_page::acp_delete_agent_skill,
+                crate::commands::agent_skills::skill_page::acp_list_agent_skills,
+                crate::commands::agent_skills::acp_list_agent_runtime_skills,
+                crate::commands::agent_skills::acp_read_agent_skill,
+                crate::commands::agent_skills::skill_page::acp_save_agent_skill,
+                crate::commands::agent_skills::skill_page::acp_delete_agent_skill,
                 acp_commands::opencode_list_plugins,
                 acp_commands::opencode_provider_catalog,
                 acp_commands::codex_bundled_catalog,
@@ -2450,7 +2452,7 @@ mod tauri_app {
                 work_task_commands::work_task_events,
                 work_task_commands::work_task_attention_count,
                 work_task_commands::work_task_create,
-                work_task_commands::work_task_update,
+                crate::commands::task_board_commands::work_task_update,
                 work_task_commands::work_task_reorder,
                 work_task_commands::work_task_delete,
                 work_task_commands::work_task_start,

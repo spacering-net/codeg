@@ -30,7 +30,6 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::dispatch::{cut, mode_label, work_of, FollowupAuth};
@@ -51,110 +50,14 @@ use crate::models::personal_agent::PersonalAgentChange;
 use crate::models::personal_agent_prefs::ExecAnswers;
 use crate::models::AgentType;
 
+pub use crate::work_task::handoff_replay::{owner_answered, AskCard};
+
 /// How long an ask waits on the assistant before it is the owner's.
 pub const ASK_TIMEOUT: chrono::Duration = chrono::Duration::minutes(10);
 /// How much of a plan a `<codeg-ask>` carries.
 const PLAN_CHARS: usize = 8_000;
 /// How much of the executor's last words and of the dispatch's request.
 const WORDS_CHARS: usize = 1_200;
-
-/// The card of one wait, as its notice and its timeline row keep it (the
-/// row is what the page draws; the notice's payload is the same object).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AskCard {
-    /// Always `ask`: what the page draws it as.
-    pub notice: String,
-    /// The card's notice id: the one id of this wait, everywhere.
-    pub ask_id: i32,
-    /// The assistant answering for the owner.
-    pub bot_id: i32,
-    pub dispatch_id: i32,
-    pub title: String,
-    pub agent_type: Option<AgentType>,
-    pub mode: Option<DispatchMode>,
-    pub folder_id: Option<i32>,
-    pub conversation_id: Option<i32>,
-    pub conversation_folder_id: Option<i32>,
-    pub work_task_id: Option<i32>,
-    /// The executor's connection the request is on.
-    pub conn: String,
-    /// `question`, `plan` (an extension request) or `plan_permission`.
-    pub request: String,
-    pub request_id: String,
-    pub questions: Vec<QuestionSpec>,
-    pub plan: Option<String>,
-    /// What a plan answer can be: `approve`, `revise`, `abandon`.
-    pub plan_actions: Vec<String>,
-    /// A plan permission's options, as offered.
-    pub options: Vec<PermissionOptionInfo>,
-    pub flavor: Option<PlanPermission>,
-    /// The work's own permission mode: what Claude Code goes on
-    /// in once its plan is approved.
-    pub exec_mode: Option<String>,
-    /// `asking` (the assistant answers), `forwarded` (the owner does),
-    /// `submitting` (a plan permission's answer is on its way), `answered`,
-    /// `withdrawn`.
-    pub state: String,
-    /// Why the owner answers it: `assistant` (it forwarded it), `settings`,
-    /// `secret`, `no_brain`, `turn_ended`, `turn_failed`, `timeout`.
-    pub forward_reason: Option<String>,
-    /// The answer the assistant leans to, when it forwarded it.
-    pub suggestion: Option<String>,
-    /// The assistant's reason, for its answer or for forwarding.
-    pub reason: Option<String>,
-    /// Who answered: `{kind: assistant, bot_id, name}`, `{kind: owner,
-    /// where: session|page}`, `{kind: channel}`, `{kind: policy}`.
-    pub answered_by: Option<Value>,
-    /// What took effect: a `QuestionOutcome`, a `PlanApprovalAnswer`, or a
-    /// plan permission's `{option_id, name, kind}`.
-    pub answer: Option<Value>,
-    /// The answer in a line, for the brain.
-    pub answer_text: Option<String>,
-    pub answered_at: Option<DateTime<Utc>>,
-    /// A plan permission's answer on its way: `{option_id, by}`.
-    pub submitted: Option<Value>,
-    /// What the executor is told after a plan is sent back, when the answer
-    /// cannot carry it (Grok, Claude Code, Codex); sent as the next message
-    /// once its round ends.
-    pub feedback: Option<String>,
-    pub feedback_sent: bool,
-    pub asked_at: Option<DateTime<Utc>>,
-    pub forwarded_at: Option<DateTime<Utc>>,
-    /// On a mirror: `{bot_id, row_id, ask_id}` of the card it follows.
-    pub mirror_of: Option<Value>,
-    /// On a card: its mirrors, `{bot_id, row_id}`.
-    pub mirrors: Vec<Value>,
-    /// Withdrawn because its work was stopped: by whom
-    /// (`owner` / `owner_in_session` / `owner_on_board` / `agent`), and the
-    /// assistant's reason when it stopped it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stopped_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop_reason: Option<String>,
-    /// Feedback never sent: its work was stopped first (`stopped`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub feedback_dropped: Option<String>,
-}
-
-impl AskCard {
-    pub fn is_open(&self) -> bool {
-        matches!(self.state.as_str(), "asking" | "forwarded" | "submitting")
-    }
-
-    /// The kind the windows notify by.
-    fn notify_kind(&self) -> &'static str {
-        match self.request.as_str() {
-            "question" => "question",
-            "plan" => "plan",
-            _ => "permission",
-        }
-    }
-
-    pub(crate) fn read(raw: &str) -> Option<Self> {
-        serde_json::from_str(raw).ok()
-    }
-}
 
 /// One wait an executor raised.
 #[derive(Debug, Clone)]
@@ -2118,52 +2021,6 @@ pub struct AnsweredAsk {
     /// The answer in a line.
     pub answer: Option<String>,
     pub answered_at: DateTime<Utc>,
-}
-
-/// The questions of dispatch `dispatch_id`'s work the owner answered
-/// themselves (on the page, in the session, from a channel), as asked and
-/// as answered, oldest first. Plan approvals, what an assistant answered
-/// for them, and a question asking for a secret are left out.
-pub async fn owner_answered(
-    conn: &sea_orm::DatabaseConnection,
-    dispatch_id: i32,
-) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for n in svc::asks_of_dispatch(conn, dispatch_id).await.or_failed() {
-        let Some(card) = AskCard::read(&n.payload) else {
-            continue;
-        };
-        let by = card
-            .answered_by
-            .as_ref()
-            .and_then(|b| b.get("kind"))
-            .and_then(|k| k.as_str());
-        if card.mirror_of.is_some()
-            || card.request != "question"
-            || card.state != "answered"
-            || !matches!(by, Some("owner" | "channel"))
-        {
-            continue;
-        }
-        let Some(outcome) = card
-            .answer
-            .clone()
-            .and_then(|a| serde_json::from_value::<crate::acp::question::QuestionOutcome>(a).ok())
-        else {
-            continue;
-        };
-        for item in outcome.answers {
-            let secret = card
-                .questions
-                .iter()
-                .any(|q| q.is_secret && q.question == item.question);
-            if secret || item.selected.is_empty() {
-                continue;
-            }
-            out.push((item.question, item.selected.join(", ")));
-        }
-    }
-    out
 }
 
 /// The questions and plan approvals assistants answered for the owner since

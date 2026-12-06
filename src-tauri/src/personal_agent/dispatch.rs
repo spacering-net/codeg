@@ -230,10 +230,7 @@ pub(super) enum FollowupReach {
     GuideOnly,
 }
 
-/// The `source_batch_id` of work no turn runs (a card's or a row's
-/// follow-up): no batch has it, so no turn's stop reaches it — and it is
-/// not "none recorded", which falls back to the turn that made it.
-pub(crate) const NO_TURN: i32 = 0;
+pub(crate) use super::ownership::NO_TURN;
 
 /// What a follow-up's send answers when its session is still busy with the
 /// round before (a stop just went out, the executor has not wound down):
@@ -1737,7 +1734,7 @@ impl PersonalAgentEngine {
             DispatchMode::Chat => {
                 let created = match checked {
                     Some(checked) => {
-                        crate::commands::conversations::create_chat_check_conversation_core(
+                        crate::commands::conversation_ops::create_chat_check_conversation_core(
                             &self.db.conn,
                             &self.data_dir,
                             checked,
@@ -1747,7 +1744,7 @@ impl PersonalAgentEngine {
                         .await
                     }
                     None => {
-                        crate::commands::conversations::create_chat_conversation_core(
+                        crate::commands::conversation_ops::create_chat_conversation_core(
                             &self.db.conn,
                             &self.data_dir,
                             agent_type,
@@ -1769,7 +1766,7 @@ impl PersonalAgentEngine {
                     .map_err(|e| e.to_string())?;
                 let cid = match checked {
                     Some(checked) => {
-                        crate::commands::conversations::create_check_conversation_core(
+                        crate::commands::conversation_ops::create_check_conversation_core(
                             &self.db.conn,
                             checked,
                             folder_id,
@@ -1780,7 +1777,7 @@ impl PersonalAgentEngine {
                         .map(|row| row.id)
                     }
                     None => {
-                        crate::commands::conversations::create_conversation_core(
+                        crate::commands::conversation_ops::create_conversation_core(
                             &self.db.conn,
                             folder_id,
                             agent_type,
@@ -1817,7 +1814,7 @@ impl PersonalAgentEngine {
         )
         .await;
         let _ = crate::db::service::conversation_service::lock_title(&self.db.conn, conversation_id).await;
-        crate::commands::conversations::emit_conversation_upsert(
+        crate::commands::conversation_ops::emit_conversation_upsert(
             &self.emitter,
             &self.db.conn,
             conversation_id,
@@ -1826,7 +1823,7 @@ impl PersonalAgentEngine {
         // The checked conversation's `child_count` (its sidebar chevron) just
         // grew.
         if let Some(parent_id) = checked {
-            crate::commands::conversations::emit_conversation_upsert(
+            crate::commands::conversation_ops::emit_conversation_upsert(
                 &self.emitter,
                 &self.db.conn,
                 parent_id,

@@ -553,7 +553,7 @@ pub struct WorkTaskMergeState {
     /// such a task has nothing else naming them until its first delivery
     /// settles — crash recovery must ask the same forge, as the same account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<crate::forge::DeliveryTarget>,
+    pub target: Option<crate::forge::target::DeliveryTarget>,
     /// Delivery only: the pull request this delivery pushes INTO — the one an
     /// earlier delivery opened and the task stayed in review after. Absent
     /// when it opens (or adopts by branch) a pull request instead, and on a

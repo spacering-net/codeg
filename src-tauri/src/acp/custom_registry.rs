@@ -713,7 +713,13 @@ struct Entry {
 
 fn registry() -> &'static RwLock<HashMap<&'static str, Entry>> {
     static REGISTRY: OnceLock<RwLock<HashMap<&'static str, Entry>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+    REGISTRY.get_or_init(|| {
+        // `AgentType`'s `Display` lives in `codeg_protocol`, which cannot see
+        // this registry: it names a custom agent through here once the
+        // registry exists (before that there is no name to find anyway).
+        crate::models::agent::set_display_name_resolver(display_name);
+        RwLock::new(HashMap::new())
+    })
 }
 
 fn fingerprint(def: &CustomAgentDef) -> String {
@@ -792,6 +798,11 @@ pub fn hydrate(defs: &[CustomAgentDef]) -> Vec<(String, CustomAgentError)> {
 
     drop(previous);
     *registry().write().unwrap_or_else(|e| e.into_inner()) = next;
+    // The history crate's TRAE check reads this registry through a hook; it
+    // matters only once a custom agent can be registered, which is here.
+    codeg_history::acp::trae::register_custom_agent_runs_trae(
+        crate::acp::trae::custom_agent_runs_trae,
+    );
     errors
 }
 
@@ -1132,7 +1143,7 @@ mod tests {
     // failing every such install at "Locating binary...".
     #[test]
     fn a_single_file_windows_entry_resolves_to_the_file_its_archive_holds() {
-        use crate::acp::binary_cache::{executable_file_name_for, find_binary_recursive};
+        use crate::acp::binary_lookup::{executable_file_name_for, find_binary_recursive};
 
         let meta = build_meta(&binary_def("./kilo.exe", None)).expect("valid");
         let cmd = match meta.distribution {

@@ -1,8 +1,10 @@
+pub use codeg_history::models::conversation::*;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
-use super::message::{MessageTurn, TurnUsage};
+use super::message::MessageTurn;
 use crate::db::entities::conversation::ConversationKind;
 
 /// A conversation's own selector state, stored as JSON on
@@ -44,26 +46,6 @@ impl ConversationSelection {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConversationSummary {
-    pub id: String,
-    pub agent_type: AgentType,
-    pub folder_path: Option<String>,
-    pub folder_name: Option<String>,
-    pub title: Option<String>,
-    pub started_at: DateTime<Utc>,
-    pub ended_at: Option<DateTime<Utc>>,
-    pub message_count: u32,
-    pub model: Option<String>,
-    pub git_branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_tool_use_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub delegation_call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -155,37 +137,6 @@ pub struct ConversationTagDetail {
 pub struct ConversationBranchTag {
     pub enabled: bool,
     pub color: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionStats {
-    pub total_usage: Option<TurnUsage>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_tokens: Option<u64>,
-    pub total_duration_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_window_used_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_window_max_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_window_usage_percent: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConversationDetail {
-    pub summary: ConversationSummary,
-    pub turns: Vec<MessageTurn>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_stats: Option<SessionStats>,
-    /// Byte length of the source transcript this parse consumed (exact — the
-    /// parser measures the buffer it read, never a racy stat). Present only
-    /// for parsers reading a single session file (Claude today; `None`
-    /// elsewhere). The frontend retires background-overlay turns
-    /// (`AcpEvent::BackgroundActivity`) whose `watermark <=` this value once
-    /// a detail (re)fetch catches up — the race-free hand-off between the
-    /// live overlay and persisted turns.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript_watermark: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

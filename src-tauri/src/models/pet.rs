@@ -280,8 +280,8 @@ pub struct PetPermissionSummary {
     pub options: Vec<crate::acp::types::PermissionOptionInfo>,
 }
 
-impl From<&crate::acp::session_state::PendingPermissionState> for PetPermissionSummary {
-    fn from(p: &crate::acp::session_state::PendingPermissionState) -> Self {
+impl From<&crate::acp::pending_permission::PendingPermissionState> for PetPermissionSummary {
+    fn from(p: &crate::acp::pending_permission::PendingPermissionState) -> Self {
         Self {
             request_id: p.request_id.clone(),
             tool_call: p.tool_call.clone(),

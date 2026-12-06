@@ -58,7 +58,7 @@ use tokio::process::{Child, ChildStdout};
 
 use crate::app_error::AppCommandError;
 use crate::commands::folders::resolve_tree_path;
-use crate::commands::office_tools::{is_office_path, resolve_officecli};
+use crate::commands::officecli::{is_office_path, resolve_officecli};
 use crate::process::tokio_command;
 
 // ─── Tunables ───────────────────────────────────────────────────────────

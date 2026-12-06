@@ -378,7 +378,7 @@ mod tests {
         async fn console(
             &self,
             tab_id: &str,
-            _query: crate::browser::console::ConsoleQuery,
+            _query: codeg_protocol::browser::console::ConsoleQuery,
         ) -> crate::acp::browser_tools::BrowserConsoleOutcome {
             crate::acp::browser_tools::BrowserConsoleOutcome::refused(
                 tab_id,
@@ -390,7 +390,7 @@ mod tests {
         async fn eval(
             &self,
             tab_id: &str,
-            _request: crate::browser::eval::EvalRequest,
+            _request: codeg_protocol::browser::eval::EvalRequest,
         ) -> crate::acp::browser_tools::BrowserEvalOutcome {
             crate::acp::browser_tools::BrowserEvalOutcome::refused(
                 tab_id,
@@ -413,7 +413,7 @@ mod tests {
         async fn capture(
             &self,
             tab_id: &str,
-            _request: crate::browser::capture::CaptureRequest,
+            _request: codeg_protocol::browser::capture::CaptureRequest,
         ) -> crate::acp::browser_tools::BrowserCaptureOutcome {
             crate::acp::browser_tools::BrowserCaptureOutcome::refused(
                 tab_id,
@@ -425,7 +425,7 @@ mod tests {
         async fn act(
             &self,
             tab_id: &str,
-            _request: crate::browser::agent::ActionRequest,
+            _request: codeg_protocol::browser::agent::ActionRequest,
         ) -> crate::acp::browser_tools::BrowserActOutcome {
             crate::acp::browser_tools::BrowserActOutcome::refused(
                 tab_id,

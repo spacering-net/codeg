@@ -27,6 +27,8 @@
 //! formatting outside the list survive, and an edit that touches the list moves
 //! 1.x `plugin` entries into `plugins` first, so the file is left in one shape.
 
+pub use codeg_history::acp::opencode_plugins::*;
+
 use std::path::{Component, Path, PathBuf};
 
 use jsonc_parser::cst::{CstInputValue, CstNode};
@@ -34,7 +36,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::acp::opencode_config;
-use crate::parsers::AgentEnv;
 
 /// What an entry of the plugin list names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,26 +83,6 @@ pub struct PluginList {
     /// The declared entries in the order OpenCode applies them: the `plugin`
     /// (1.x) entries first, then `plugins`.
     pub plugins: Vec<PluginEntry>,
-}
-
-/// `$XDG_CONFIG_HOME` as an OpenCode launched with `env` resolves it, else
-/// `~/.config` — on macOS too, never `~/Library/Application Support`.
-pub(crate) fn xdg_config_home_for_env(env: &AgentEnv) -> Option<PathBuf> {
-    // An empty XDG_CONFIG_HOME must fall back to ~/.config, not resolve to a
-    // relative "opencode/..." path (matches the XDG_DATA_HOME handling).
-    env.var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
-}
-
-/// `$XDG_CACHE_HOME` as an OpenCode launched with `env` resolves it, else
-/// `~/.cache`.
-pub(crate) fn xdg_cache_home_for_env(env: &AgentEnv) -> Option<PathBuf> {
-    env.var_os("XDG_CACHE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".cache")))
 }
 
 /// The global config file codeg reads plugins from and writes them to.

@@ -34,7 +34,7 @@ use super::workdir;
 use crate::db::entities::personal_agent::BotKind;
 use crate::db::service::personal_agent_service as svc;
 use crate::models::personal_agent::PersonalAgentChange;
-use crate::models::personal_agent_bots::{BotAvatar, PickedOption};
+use crate::models::personal_agent_bots::{BotAvatar, BotAvatarExt, PickedOption};
 
 /// A work assistant's items `bot_update` changes.
 const BOT_FIELDS: &[&str] = &[

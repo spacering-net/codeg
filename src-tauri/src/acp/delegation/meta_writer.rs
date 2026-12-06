@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::AcpEvent;
-use crate::web::event_bridge::{emit_with_state, emit_with_state_gated};
+use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 
 /// Top-level key under which delegation state lives on a tool call's
 /// `meta` object. Single source of truth — both the writer and the

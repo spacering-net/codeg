@@ -13,10 +13,10 @@
 //! 3. the snapshot bundled into the binary, so the catalog is always available
 //!    offline.
 
+pub use codeg_history::acp::opencode_catalog::*;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-
-use serde::{Deserialize, Serialize};
 
 use crate::app_error::AppCommandError;
 
@@ -28,10 +28,6 @@ pub const MODELS_DEV_URL: &str = "https://models.opencode.ai/api.json";
 /// a fallback when the network is unavailable.
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Snapshot bundled at build time so the catalog works fully offline. Generated
-/// from the live models.dev API, already normalized to [`CatalogProvider`].
-const BUNDLED_SNAPSHOT: &str = include_str!("../../resources/opencode/models-dev.json");
-
 /// Providers OpenCode can authenticate with an OAuth/browser flow rather than a
 /// pasted API key (ChatGPT Plus/Pro, GitHub Copilot, GitLab Duo). Everything
 /// else is treated as an API-key provider. Anthropic Claude Pro/Max OAuth is
@@ -39,42 +35,6 @@ const BUNDLED_SNAPSHOT: &str = include_str!("../../resources/opencode/models-dev
 /// prohibits third-party OAuth use.
 fn is_oauth_provider(provider_id: &str) -> bool {
     matches!(provider_id, "openai" | "github-copilot" | "gitlab")
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogModel {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub reasoning: bool,
-    #[serde(default)]
-    pub tool_call: bool,
-    #[serde(default)]
-    pub context: Option<u64>,
-    #[serde(default)]
-    pub cost_in: Option<f64>,
-    #[serde(default)]
-    pub cost_out: Option<f64>,
-    #[serde(default)]
-    pub cost_cache_read: Option<f64>,
-    #[serde(default)]
-    pub cost_cache_write: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogProvider {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub npm: Option<String>,
-    #[serde(default)]
-    pub env: Vec<String>,
-    #[serde(default)]
-    pub doc: Option<String>,
-    /// `"api"` or `"oauth"`.
-    pub auth_kind: String,
-    #[serde(default)]
-    pub models: Vec<CatalogModel>,
 }
 
 /// Normalize the raw models.dev `api.json` (a `{ providerId: Provider }` map)
@@ -186,12 +146,6 @@ pub fn normalize_models_dev(raw: &str) -> Result<Vec<CatalogProvider>, AppComman
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(providers)
-}
-
-/// The snapshot compiled into the binary. Always available; the last-resort
-/// fallback when both the network and the on-disk cache are unavailable.
-pub fn bundled_catalog() -> Vec<CatalogProvider> {
-    serde_json::from_str::<Vec<CatalogProvider>>(BUNDLED_SNAPSHOT).unwrap_or_default()
 }
 
 fn cache_dir(data_dir: &Path) -> PathBuf {
