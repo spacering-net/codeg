@@ -4,7 +4,15 @@ import {
   shouldSeedConversation,
   useFolderTabsStore,
 } from "@/stores/folder-tabs-store"
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
 import {
   AlertCircle,
   Check,
@@ -41,7 +49,13 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { FolderTabsEmptyState } from "@/components/conversations/folder-tabs-empty-state"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import {
+  getKeepAlivePinSnapshot,
+  getRecentTabIdOrder,
   groupOfTab,
+  pinKeepAliveTab,
+  subscribeKeepAlivePins,
+  subscribeRecentTabIdOrder,
+  unpinKeepAliveTab,
   useVisibleConversationTabs,
   useVisibleConversationLayout,
   shellGroupOfTab,
@@ -50,6 +64,7 @@ import {
   trackConversationView,
 } from "@/stores/tab-store"
 import { computeRects, leafIds } from "@/lib/tab-group-layout"
+import { selectMountedTabIds } from "@/lib/tab-keep-alive"
 import { useTaskContext } from "@/contexts/task-context"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
 import { buildQuotedMarkdown } from "@/lib/message-quote"
@@ -765,6 +780,23 @@ const ConversationTabView = memo(function ConversationTabView({
   useEffect(() => {
     isViewerRef.current = conn.isViewer
   }, [conn.isViewer])
+  // A running turn / a non-empty queue / an in-progress queue edit lives only
+  // in this view. Unmounting it loses that: a message queued mid-turn never
+  // auto-sends, and the turn never settles. Pin the tab while any is true.
+  // A brand-new conversation is covered too — its first send sets
+  // syncState to `awaiting_persist` before creating the row.
+  const keepAliveBusy =
+    connStatus === "prompting" ||
+    runtimeSyncState === "awaiting_persist" ||
+    msgQueue.length > 0 ||
+    mqEditingItemId != null
+  // Depend on the boolean, not the values: re-running cleanup on every queue
+  // append would briefly unpin the tab and let it be evicted between publishes.
+  useEffect(() => {
+    if (!keepAliveBusy) return
+    pinKeepAliveTab(tabId)
+    return () => unpinKeepAliveTab(tabId)
+  }, [tabId, keepAliveBusy])
   // The tab's connection is keyed by a stable tabId, but agent switching is
   // async — and for a not-installed target, connect()'s preflight throws BEFORE
   // it tears down the old connection. So `conn` can still describe the PREVIOUS
@@ -2551,6 +2583,7 @@ const ConversationTabView = memo(function ConversationTabView({
         <MessageListView
           conversationId={effectiveConversationId}
           imageRoot={workingDirForConnection ?? null}
+          keepAlivePinKey={tabId}
           agentType={selectedAgent}
           availableCommands={connectionCommands}
           connStatus={connStatus}
@@ -2983,6 +3016,9 @@ const ConversationTabView = memo(function ConversationTabView({
 // tolerance — ratio math can land a hair off exact 0 / 100.
 const GROUP_EDGE_EPSILON = 0.1
 
+/** How many conversation tabs keep their content mounted at once. */
+const KEEP_ALIVE_TAB_LIMIT = 4
+
 /**
  * Corner reserve for a TOP-EDGE split-group strip. While split there is no
  * dedicated title-bar row above the shells (the workspace layout drops it
@@ -3047,6 +3083,62 @@ export function ConversationDetailPanel() {
   // Narrow: only the drop-TARGET group id (for the shell highlight ring) — the
   // per-frame x/y writes during a drag never re-render the panel.
   const dragOverGroupId = useTabStore((s) => s.tabDrag?.overGroupId ?? null)
+
+  // Background tabs beyond this many unmount their content (the wrapper stays).
+  // Measured: 5 mounted tabs ≈ 71 ms first frame per switch, 2 ≈ 16 ms —
+  // background tabs are only `visibility: hidden`, so they still cost style
+  // recalc and compositing on every switch. The session is kept alive
+  // elsewhere and the draft lives in localStorage, so a return re-fetches.
+  const recentTabOrder = useSyncExternalStore(
+    subscribeRecentTabIdOrder,
+    getRecentTabIdOrder,
+    getRecentTabIdOrder
+  )
+  // Tabs with in-flight work (running turn, queued message, uploading image,
+  // unsaved message edit) pin themselves; the budget must never evict them.
+  const pinnedTabIds = useSyncExternalStore(
+    subscribeKeepAlivePins,
+    getKeepAlivePinSnapshot,
+    getKeepAlivePinSnapshot
+  )
+  const mountedTabIds = useMemo(
+    () =>
+      selectMountedTabIds({
+        tabIds: tabs.map((tab) => tab.id),
+        visibleTabIds,
+        activeTabId,
+        groupOfTab: (id) => groupOfTab(groupOf, groupLayout, id),
+        groupSelection,
+        // Mirror the renderer's `canTileG`: a group keeps its tiling
+        // preference while showing only one tab (single visible member), so
+        // the preference alone must not pin every member.
+        canTileGroup: (groupId) => {
+          if (!tileByGroup[groupId]) return false
+          let visibleMembers = 0
+          for (const id of visibleTabIds) {
+            if (groupOfTab(groupOf, groupLayout, id) === groupId) {
+              visibleMembers += 1
+            }
+          }
+          return visibleMembers > 1
+        },
+        recentTabOrder,
+        pinnedTabIds,
+        limit: KEEP_ALIVE_TAB_LIMIT,
+      }),
+    [
+      tabs,
+      visibleTabIds,
+      activeTabId,
+      groupOf,
+      groupLayout,
+      groupSelection,
+      tileByGroup,
+      recentTabOrder,
+      pinnedTabIds,
+    ]
+  )
+
   const {
     openNewConversationTab,
     closeTab,
@@ -3401,6 +3493,9 @@ export function ConversationDetailPanel() {
     // Visible = tiled (all group members shown) or the group's selected tab.
     const visible = inScope && (canTileG || tab.id === groupSelection[groupId])
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
+    // Beyond the keep-alive limit a background tab drops its content, keeping
+    // only this wrapper — see `selectMountedTabIds`.
+    const mounted = mountedTabIds.has(tab.id)
     const view = (
       <ConversationTabView
         tabId={tab.id}
@@ -3428,6 +3523,9 @@ export function ConversationDetailPanel() {
         // scrollbar (a tile clips its content), so TileScrollContainer skips
         // the layout read its observer would otherwise force per mutation.
         data-tile-scroll-item=""
+        // Lets a test/devtools observe whether the content is mounted (no
+        // effect on rendering).
+        data-tab-mounted={mounted ? "true" : "false"}
         style={canTileG ? { order: indexInGroup } : undefined}
         className={cn(
           !inScope
@@ -3457,7 +3555,7 @@ export function ConversationDetailPanel() {
             user switched to. The flag is additive, so a visible tab inside a
             covered workspace stays hidden. */}
         <OverlayHostHiddenProvider hidden={!visible}>
-          {view}
+          {mounted ? view : null}
         </OverlayHostHiddenProvider>
       </div>
     )

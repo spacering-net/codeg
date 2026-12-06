@@ -49,6 +49,7 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { imageFilesFromClipboardApi } from "@/lib/clipboard-images"
 import { toErrorMessage } from "@/lib/app-error"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
+import { pinKeepAliveTab, unpinKeepAliveTab } from "@/stores/tab-store"
 import { buildSteerPayload } from "@/lib/prompt-draft"
 import {
   stepComposerHistory,
@@ -94,6 +95,7 @@ import { isPrimaryPointerCoarse } from "@/hooks/use-is-coarse-pointer"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import {
   clearMessageInputDraftV2,
+  flushMessageInputDrafts,
   loadMessageInputDraftV2,
   saveMessageInputDraftV2,
   setLiveComposerContent,
@@ -492,6 +494,14 @@ export function MessageInput({
     hydrateFromBlocks,
     imagePromptBlocks,
   } = attach
+  // Unmounting mid-upload persists the draft as uploading:true, uri:null with no
+  // recovery path on remount — the image then blocks sending for good. Pin the
+  // tab while an image is still in flight.
+  useEffect(() => {
+    if (!hasUploadingImage || !attachmentTabId) return
+    pinKeepAliveTab(attachmentTabId)
+    return () => unpinKeepAliveTab(attachmentTabId)
+  }, [hasUploadingImage, attachmentTabId])
   const menuShortcuts = useComposerShortcuts({
     editorRef,
     agentType: agentType ?? null,
@@ -606,6 +616,22 @@ export function MessageInput({
       }
     }
   }, [])
+
+  // A tab unmounted by the keep-alive limit never sees `pagehide`, so the
+  // debounced draft has to be flushed here: otherwise the last ~300 ms of
+  // typing disappears with the panel. The ref keeps the latest flushDraftSave
+  // without re-running this effect every time it is rebuilt.
+  const flushDraftSaveRef = useRef(flushDraftSave)
+  useEffect(() => {
+    flushDraftSaveRef.current = flushDraftSave
+  }, [flushDraftSave])
+  useEffect(
+    () => () => {
+      flushDraftSaveRef.current()
+      flushMessageInputDrafts()
+    },
+    []
+  )
 
   // One-time hydration once the editor is ready: a queue-edit payload, else a v2
   // draft document (or a legacy v1 Markdown draft migrated forward). Guarded so
