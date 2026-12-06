@@ -3,8 +3,6 @@
 //! WebSocket → the server's tunnel endpoint behind codeg's token → a real
 //! upstream socket, and back.
 
-#![cfg(feature = "tauri-runtime")]
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;

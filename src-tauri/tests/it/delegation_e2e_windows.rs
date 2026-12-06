@@ -4,8 +4,6 @@
 //! instead of a `\\.\pipe\...` address, or dropping the server instance
 //! between accepts.
 
-#![cfg(windows)]
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
