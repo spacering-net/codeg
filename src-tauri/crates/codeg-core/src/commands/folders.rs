@@ -4825,7 +4825,7 @@ pub async fn list_directory_with_files(
 /// Only *authorized* links are returned (see [`crate::folder_links`]): a
 /// symlink that merely happens to sit in the tree — the `secrets -> ~/.ssh` a
 /// cloned repo might ship — is not one of them and stays unfollowed.
-pub(super) fn authorized_links_in(root: &Path) -> Vec<(String, PathBuf)> {
+pub fn authorized_links_in(root: &Path) -> Vec<(String, PathBuf)> {
     let Ok(canonical_root) = std::fs::canonicalize(root) else {
         return Vec::new();
     };
@@ -5154,7 +5154,7 @@ pub async fn list_workspace_files(
 
 /// Visit the search-visible entries without collecting the whole workspace.
 /// Returning false stops both the main walk and any authorized linked roots.
-pub(super) fn visit_workspace_files(path: &str, mut visit: impl FnMut(WorkspaceFileEntry) -> bool) {
+pub fn visit_workspace_files(path: &str, mut visit: impl FnMut(WorkspaceFileEntry) -> bool) {
     let root = PathBuf::from(path);
     // Linked directories are walked separately below, rooted at the link so
     // their own `.gitignore` applies. Excluded from the main pass because the
@@ -5184,14 +5184,14 @@ pub(super) fn visit_workspace_files(path: &str, mut visit: impl FnMut(WorkspaceF
 
 /// Relative-path predicate for [`visit_workspace_focused`]: entries it rejects
 /// are neither yielded nor descended.
-pub(super) type WalkFocus = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub type WalkFocus = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// The main pass of [`visit_workspace_files`] restricted to the entries
 /// `focus` keeps. Descending through each kept ancestor reads that directory's
 /// ignore files exactly as a full walk would, so a handful of changed paths
 /// can be re-evaluated with full-walk semantics without walking everything.
 /// Authorized linked roots are not visited.
-pub(super) fn visit_workspace_focused(
+pub fn visit_workspace_focused(
     path: &str,
     focus: WalkFocus,
     mut visit: impl FnMut(WorkspaceFileEntry) -> bool,
