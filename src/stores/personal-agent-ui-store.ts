@@ -81,8 +81,10 @@ export interface ActivityAsk {
 
 /** The side panel's tabs (10.1): its activity (today, its open matters,
  *  its routines — the one it opens on), what it made, the work running now,
- *  and its numbers (how it runs, its context, its charts). */
-export type AuxTab = "activity" | "output" | "workspace" | "stats"
+ *  its numbers (how it runs, its context, its charts), and a page of the
+ *  built-in browser — that one only while a page is in it (`browserUrl`
+ *  below); the panel falls back to the activity when the last page closes. */
+export type AuxTab = "activity" | "output" | "workspace" | "stats" | "browser"
 
 /** Window events the chrome sends the page. */
 export const PERSONAL_AGENT_EVENTS = {
@@ -158,6 +160,15 @@ interface PersonalAgentUiState {
   /** Open the panel on `tab`. */
   showAux: (tab: AuxTab) => void
   setAuxTab: (tab: AuxTab) => void
+  /** The page the panel's browser tab shows; `null` = the tab is not there.
+   *  The panel is this page's own column, so a web page opened from here
+   *  stays in it — it is not the transcript's floating side panel, and
+   *  nothing has to be "sent to the workspace" afterwards. */
+  browserUrl: string | null
+  /** Show `url` in the panel's browser tab, bringing the panel up on it. */
+  openBrowserPage: (url: string) => void
+  /** Close the browser tab; the panel falls back to the activity. */
+  closeBrowserPage: () => void
   /** The panel's folding sections the owner opened or closed, by key; one
    *  left out is as its section starts. Kept here so a tab switched away
    *  from and back keeps them. */
@@ -294,6 +305,14 @@ export const usePersonalAgentUi = create<PersonalAgentUiState>((set) => ({
   showAux: (auxTab) =>
     set({ auxOpen: true, auxTab, settings: null, botPage: null }),
   setAuxTab: (auxTab) => set({ auxTab }),
+  browserUrl: null,
+  openBrowserPage: (url) =>
+    set({ auxOpen: true, auxTab: "browser", browserUrl: url }),
+  closeBrowserPage: () =>
+    set((s) => ({
+      browserUrl: null,
+      auxTab: s.auxTab === "browser" ? "activity" : s.auxTab,
+    })),
   auxFolds: {},
   setAuxFold: (key, open) =>
     set((s) => ({ auxFolds: { ...s.auxFolds, [key]: open } })),

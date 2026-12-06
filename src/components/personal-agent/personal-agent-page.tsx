@@ -52,7 +52,10 @@ import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-i
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { FileReferenceMenuContext } from "@/components/message/file-reference-actions"
-import { SessionViewerHost } from "@/components/message/session-viewer-host"
+import {
+  SessionViewerHost,
+  type SessionViewerRequest,
+} from "@/components/message/session-viewer-host"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -401,6 +404,21 @@ export function PersonalAgentPage() {
     setSessionOpen(false)
     setWorkOpen(false)
   }, [setWorkOpen])
+  // A web page takes the panel's own browser tab rather than the drawer: this
+  // page has a column beside the conversation, so the page belongs in it —
+  // where it stays, next to the conversation that opened it, instead of in a
+  // panel floating over the page that has to be "sent to the workspace" to
+  // become a tab. `true` is the host's "taken" answer: no drawer.
+  const openBrowserPage = usePersonalAgentUi((s) => s.openBrowserPage)
+  const onViewerOpen = useCallback(
+    (request: SessionViewerRequest) => {
+      closeOwnDrawers()
+      if (request.kind !== "browser") return false
+      openBrowserPage(request.url)
+      return true
+    },
+    [closeOwnDrawers, openBrowserPage]
+  )
   const [confirmNew, setConfirmNew] = useState(false)
   const [quoting, setQuotingRow] = useState<number | null>(null)
   // The assistant shown (its real id, the primary's too), for the callbacks
@@ -725,7 +743,7 @@ export function PersonalAgentPage() {
           {/* The side panel a file or a web page linked in a message opens
               in — the page covers the workspace's file column. It takes the
               place of the page's own session and work drawers. */}
-          <SessionViewerHost onOpen={closeOwnDrawers}>
+          <SessionViewerHost onOpen={onViewerOpen}>
             {/* A linked file's right-click: the output tab's document
                 menu. */}
             <FileReferenceMenuContext.Provider value={renderPaFileMenu}>

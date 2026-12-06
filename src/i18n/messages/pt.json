@@ -10057,6 +10057,10 @@
     }
   },
   "Browser": {
+    "panel": {
+      "title": "Navegador",
+      "close": "Fechar a página"
+    },
     "toolbar": {
       "back": "Voltar",
       "forward": "Avançar",

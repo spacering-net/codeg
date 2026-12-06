@@ -81,6 +81,14 @@ vi.mock("@/components/files/file-viewer-drawer", () => ({
   ),
 }))
 
+// The browser drawer owns a real page view and the workspace tab store; a
+// sentinel answers "was it opened here at all", which is the whole question
+// for a page that shows the page in its own column instead.
+vi.mock("@/components/browser/browser-viewer-drawer", () => ({
+  BrowserViewerDrawer: ({ open, url }: { open: boolean; url: string }) =>
+    open ? <div data-testid="browser-viewer" data-url={url} /> : null,
+}))
+
 // The delegation branch re-derives its model from the raw source; drive that
 // resolution directly rather than booting the connection/binding stores.
 vi.mock("@/hooks/use-delegation-card-model", () => ({
@@ -133,6 +141,19 @@ function FileOpener() {
       }
     >
       open file
+    </button>
+  )
+}
+
+/** A stand-in for the composer's "Open browser tab". */
+function BrowserOpener() {
+  const host = useSessionViewerHost()
+  return (
+    <button
+      type="button"
+      onClick={() => host?.open({ kind: "browser", url: "https://example.com" })}
+    >
+      open page
     </button>
   )
 }
@@ -300,5 +321,34 @@ describe("SessionViewerHost", () => {
     }
     render(<Probe />)
     expect(screen.getByTestId("probe")).toHaveTextContent("none")
+  })
+
+  it("lets a page take a request itself, and opens nothing over it", () => {
+    // The assistants page shows a web page in its own column: the drawer is
+    // then a second copy of the same page — and a floating one.
+    const seen: string[] = []
+    render(
+      <SessionViewerHost
+        onOpen={(request) => {
+          seen.push(request.kind)
+          return request.kind === "browser"
+        }}
+      >
+        <FileOpener />
+        <BrowserOpener />
+      </SessionViewerHost>
+    )
+
+    act(() => {
+      screen.getByText("open page").click()
+    })
+    expect(seen).toEqual(["browser"])
+    expect(screen.queryByTestId("browser-viewer")).not.toBeInTheDocument()
+
+    // Anything the page did not take still opens here, exactly as before.
+    act(() => {
+      screen.getByText("open file").click()
+    })
+    expect(screen.getByTestId("file-viewer")).toBeInTheDocument()
   })
 })

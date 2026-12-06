@@ -10057,6 +10057,10 @@
     }
   },
   "Browser": {
+    "panel": {
+      "title": "المتصفح",
+      "close": "إغلاق الصفحة"
+    },
     "toolbar": {
       "back": "رجوع",
       "forward": "تقدّم",
