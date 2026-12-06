@@ -2322,7 +2322,8 @@
         "updateGroupFailed": "Falha ao atualizar o grupo: {message}",
         "deleteGroupFailed": "Falha ao excluir o grupo: {message}",
         "moveToGroupFailed": "Falha ao mover a pasta: {message}",
-        "applyLayoutFailed": "Falha ao salvar a ordem das pastas: {message}"
+        "applyLayoutFailed": "Falha ao salvar a ordem das pastas: {message}",
+        "assistantsSectionHidden": "A seção de assistentes está oculta. Reative-a em Opções de exibição → Lista de conversas."
       },
       "statsLabel": "{folders} pastas · {convos} conversas",
       "reorderHandle": "Arraste para reordenar",
@@ -2332,6 +2333,7 @@
       "listOptions": "Lista de conversas",
       "showCompleted": "Mostrar conversas concluídas",
       "showAssistant": "Mostrar conversas de assistentes",
+      "showAssistantsSection": "Mostrar a seção de assistentes",
       "showWorktrees": "Mostrar branches de worktree",
       "showRecent": "Mostrar grupo Recentes",
       "tabsFollowFolder": "Abas acompanham a pasta",

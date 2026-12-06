@@ -8,6 +8,7 @@ const SHOW_COMPLETED_KEY = "workspace:sidebar-show-completed"
 const SHOW_ASSISTANT_KEY = "workspace:sidebar-show-assistant"
 const SHOW_WORKTREES_KEY = "workspace:sidebar-show-worktrees"
 const SHOW_RECENT_KEY = "workspace:sidebar-show-recent"
+const SHOW_ASSISTANTS_SECTION_KEY = "workspace:sidebar-show-assistants-section"
 const RECENT_FILTER_KEY = "workspace:sidebar-recent-filter"
 const NAV_ITEMS_KEY = "workspace:sidebar-nav-items"
 const SORT_MODE_KEY = "workspace:sidebar-sort-mode"
@@ -364,6 +365,33 @@ export function saveShowRecent(value: boolean): void {
   if (typeof window === "undefined") return
   try {
     localStorage.setItem(SHOW_RECENT_KEY, String(value))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Whether the personal assistants' own sidebar section (header, roster rows,
+ *  [+] and filter) is shown. Defaults to ON; only an explicitly-stored
+ *  "false" (the user unchecked it) hides the section. Its POSITION is a
+ *  separate preference ({@link loadSectionOrder}), so hiding and re-showing it
+ *  returns it to its original slot. Distinct from {@link loadShowAssistant},
+ *  which only filters the conversations the assistants started. */
+export function loadShowAssistantsSection(): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const raw = localStorage.getItem(SHOW_ASSISTANTS_SECTION_KEY)
+    if (raw === "false") return false
+    if (raw === "true") return true
+  } catch {
+    /* ignore */
+  }
+  return true
+}
+
+export function saveShowAssistantsSection(value: boolean): void {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(SHOW_ASSISTANTS_SECTION_KEY, String(value))
   } catch {
     /* ignore */
   }
