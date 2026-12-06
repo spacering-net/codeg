@@ -38,6 +38,7 @@ pub mod computer;
 /// the shared codeg-mcp plumbing reads them.
 pub mod computer_tools;
 pub mod config_sync;
+pub mod conversation_ops;
 pub mod conversation_tags;
 pub mod conversations;
 /// "New folder" in the directory browser (both runtimes).
@@ -83,6 +84,7 @@ pub mod mcp_engine;
 pub mod mcp_service;
 pub mod model_provider;
 pub mod office_tools;
+pub mod officecli;
 /// OpenCode 2's provider credentials, through OpenCode's own API (both
 /// runtimes).
 pub mod opencode_credentials;
@@ -106,6 +108,7 @@ pub mod session_info;
 #[cfg(feature = "tauri-runtime")]
 pub mod srn;
 pub mod system_settings;
+pub mod system_settings_store;
 pub mod terminal;
 pub mod token_usage;
 pub mod turn_window;

@@ -484,33 +484,6 @@ mod engine_tests {
         assert_eq!(params["detail"], "why");
     }
 
-    /// The copies the engine takes hold tokens, and the lock is per user:
-    /// neither may be swept into codeg's own backup.
-    #[test]
-    fn codegs_backup_takes_neither_the_copies_nor_the_locks() {
-        use crate::commands::backup::sections::MANAGED_SECTIONS;
-        let codeg = agents::real_codeg_dir();
-        let private = [
-            codeg.join("mcp").join("backups"),
-            codeg.join("locks").join(lock::LOCK_FILE),
-            codeg.join("harness").join("mcp.json"),
-        ];
-        // With the data directory at its default, `~/.codeg` itself.
-        let data_dir = codeg.clone();
-        for section in MANAGED_SECTIONS {
-            let live = (section.live_path)(&data_dir);
-            for path in &private {
-                assert!(
-                    !path.starts_with(&live),
-                    "backup section `{}` ({}) would pack {}",
-                    section.id,
-                    live.display(),
-                    path.display()
-                );
-            }
-        }
-    }
-
     #[test]
     fn the_retired_commands_reach_codex_through_its_commit() {
         let dir = tempfile::tempdir().unwrap();

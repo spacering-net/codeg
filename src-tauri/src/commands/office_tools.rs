@@ -19,7 +19,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::commands::acp::{resolve_command_on_path, skill_storage_spec, validate_skill_id};
+use crate::commands::acp::{skill_storage_spec, validate_skill_id};
 use crate::commands::experts::{central_experts_dir, ExpertInstallStatus, LinkOp, LinkOpResult};
 use crate::app_error::AppCommandError;
 use crate::commands::folders::resolve_tree_path;
@@ -29,6 +29,10 @@ use crate::skills::model::{ChangedKind, SkillOrigin, SkillsIssue};
 use crate::skills::packs::OfficeWrite;
 use crate::skills::{legacy, SkillsCtx};
 use crate::web::event_bridge::EventEmitter;
+
+pub(crate) use crate::commands::officecli::{
+    is_office_path, officecli_known_install_paths, resolve_officecli,
+};
 
 // ─── Error type ─────────────────────────────────────────────────────────
 
@@ -316,64 +320,10 @@ fn skill_central_path(skill_id: &str) -> PathBuf {
 
 // ─── Binary detection ──────────────────────────────────────────────────
 
-/// Locations the official OfficeCLI installers drop the binary, in priority
-/// order. `install.sh` uses `~/.local/bin/officecli` on Unix; `install.ps1`
-/// uses `%LOCALAPPDATA%\OfficeCLI\officecli.exe` on Windows. Used as a fallback
-/// when `officecli` isn't (yet) on `PATH`.
-fn officecli_known_install_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    #[cfg(windows)]
-    {
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            paths.push(
-                PathBuf::from(local_app_data)
-                    .join("OfficeCLI")
-                    .join("officecli.exe"),
-            );
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(home) = dirs::home_dir() {
-            paths.push(home.join(".local").join("bin").join("officecli"));
-        }
-    }
-    paths
-}
-
 /// The path `officecli_uninstall` removes — the official installer's primary
 /// install location for this platform.
 fn officecli_primary_install_path() -> Option<PathBuf> {
     officecli_known_install_paths().into_iter().next()
-}
-
-pub(crate) fn resolve_officecli() -> Option<PathBuf> {
-    if let Some(p) = resolve_command_on_path("officecli") {
-        return Some(p);
-    }
-    // Fall back to the official installers' known locations — covers the window
-    // on Windows where `install.ps1`'s persistent User-PATH change hasn't yet
-    // reached this already-running process.
-    officecli_known_install_paths()
-        .into_iter()
-        .find(|p| p.is_file())
-}
-
-/// Directory to prepend to a spawned agent's `PATH` so agent-invoked
-/// `officecli …` (from an enabled office skill) resolves immediately after a
-/// fresh install — before `install.ps1`'s persistent User-PATH change reaches
-/// already-running processes (codeg and the agents it spawns). Returns `None`
-/// once `officecli` is on `PATH` (the injection then self-deactivates) or when
-/// it isn't installed. Also closes the latent gap where a GUI-launched codeg on
-/// Unix doesn't inherit `~/.local/bin` on `PATH`.
-pub(crate) fn officecli_agent_path_dir() -> Option<PathBuf> {
-    if resolve_command_on_path("officecli").is_some() {
-        return None;
-    }
-    officecli_known_install_paths()
-        .into_iter()
-        .find(|p| p.is_file())
-        .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
 /// Recognize the self-contained-.NET "missing system dependency" startup
@@ -1255,16 +1205,6 @@ pub async fn officecli_skill_read_content(skill_id: String) -> Result<String, Of
 }
 
 // ─── Commands: office file preview ─────────────────────────────────────
-
-pub(crate) fn is_office_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .as_deref(),
-        Some("docx") | Some("xlsx") | Some("pptx")
-    )
-}
 
 /// Render an office file (.docx/.xlsx/.pptx) to self-contained HTML via
 /// `officecli view <file> html`, for the in-app preview. Runs officecli in
