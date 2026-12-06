@@ -19628,7 +19628,11 @@ async fn unconfigured_history_steps() {
     )
     .await;
     assert!(!history::read_sessions(&host.db, &host.history, None).await);
-    host.sync_usage().await;
+    {
+        // The usage sync is process-wide: not alongside the usage page's tests.
+        let _serial = crate::commands::token_usage::SYNC_TESTS_SERIAL.lock().await;
+        host.sync_usage().await;
+    }
 
     assert_eq!(
         store::doc_count(conn).await.unwrap(),

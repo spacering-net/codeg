@@ -507,16 +507,28 @@ macro_rules! changed_after {
 }
 
 /// Forget what is gone (rows, messages, tasks, conversations, a deleted
-/// assistant's) and what the owner no longer has searched.
-pub(crate) async fn tidy(db: &AppDatabase, index: &HistoryIndex) {
+/// assistant's) and what the owner no longer has searched — all of the
+/// conversations and tasks while no primary is set up. Whether it went
+/// through: a pass that could not read the account, or clear what it should
+/// have, is for the next pass to do again.
+pub(crate) async fn tidy(db: &AppDatabase, index: &HistoryIndex) -> bool {
     let _one = index.rows.lock().await;
     // No conversation is written while they are cleared.
     let _write = index.write.lock().await;
     let conn = &db.conn;
-    let prefs = active_prefs(db).await;
+    let mut done = true;
     if let Err(e) = store::prune(conn).await {
         tracing::debug!("[personal_agent] history prune: {e}");
+        done = false;
     }
+    // Unread is not "none set up": an index is not dropped on a failed read.
+    let prefs = match svc::primary_bot(conn).await {
+        Ok(p) => p.map(|p| AccountView::from_settings(&p.settings).prefs),
+        Err(e) => {
+            tracing::debug!("[personal_agent] history tidy: account unread: {e}");
+            return false;
+        }
+    };
     for (source, on) in [
         (
             SESSION,
@@ -524,10 +536,24 @@ pub(crate) async fn tidy(db: &AppDatabase, index: &HistoryIndex) {
         ),
         (TASK, prefs.as_ref().is_some_and(Prefs::searches_tasks)),
     ] {
-        if !on && store::has_source(conn, source).await.unwrap_or(false) {
-            let _ = store::clear_source(conn, source).await;
+        if on {
+            continue;
+        }
+        match store::has_source(conn, source).await {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Err(e) = store::clear_source(conn, source).await {
+                    tracing::debug!("[personal_agent] history {source} not cleared: {e}");
+                    done = false;
+                }
+            }
+            Err(e) => {
+                tracing::debug!("[personal_agent] history {source} unread: {e}");
+                done = false;
+            }
         }
     }
+    done
 }
 
 /// The assistants deleted: their rows and the messages they sent are not
@@ -819,9 +845,9 @@ impl super::host::EngineHost {
                 if !tidied_when_unconfigured {
                     // Run one cleanup pass on startup (or after removing the
                     // primary assistant) so any index built by earlier versions
-                    // is cleared, then stay dormant until an assistant exists.
-                    tidy(&self.db, &self.history).await;
-                    tidied_when_unconfigured = true;
+                    // is cleared, then stay dormant until an assistant exists;
+                    // a pass that did not go through is tried again.
+                    tidied_when_unconfigured = tidy(&self.db, &self.history).await;
                 }
                 continue;
             }
