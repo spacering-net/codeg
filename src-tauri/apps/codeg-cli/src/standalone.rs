@@ -22,9 +22,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::time::Instant;
 
-use crate::cli_run::discovery;
-use crate::cli_run::wire::Subtype;
-use crate::runtime_lock;
+use codeg_protocol::cli_run::discovery;
+use codeg_protocol::cli_run::wire::Subtype;
+use codeg_protocol::runtime_lock;
 
 use super::connect::{self, CandidateState, Env, Level};
 use super::Failure;
@@ -94,7 +94,7 @@ impl Standalone {
             .env("CODEG_DATA_DIR", &data_dir)
             .env("CODEG_HOST", "127.0.0.1")
             .env("CODEG_PORT", "0")
-            .env("CODEG_TOKEN", crate::cli_run::hello::random_hex(32))
+            .env("CODEG_TOKEN", codeg_protocol::cli_run::hello::random_hex(32))
             .env("CODEG_BRIDGE_PORTS", "off")
             .env(runtime_lock::EXCLUSIVE_ENV, "1")
             .env(runtime_lock::EXIT_ON_STDIN_EOF_ENV, "1")

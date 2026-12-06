@@ -32,9 +32,6 @@ pub mod backgrounds;
 /// mode — see `browser/mod.rs` for why those two, and only those two.
 pub mod browser;
 pub mod chat_channel;
-/// The `codeg-cli` binary's client side (feature `cli-bin`).
-#[cfg(feature = "cli-bin")]
-pub mod cli;
 pub mod cli_run;
 pub mod commands;
 pub mod commit_message;

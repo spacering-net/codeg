@@ -11,8 +11,8 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::time::Instant;
 
-use crate::cli_run::service::MIN_RUN_PREFIX;
-use crate::cli_run::wire::{
+use codeg_protocol::cli_run::service::MIN_RUN_PREFIX;
+use codeg_protocol::cli_run::wire::{
     capability, CancelReason, EventBody, FindRequest, FindResponse, GetRequest, GetResponse,
     RunEvent, RunState, RunStatus, Subtype, STILL_RUNNING_EXIT_CODE,
 };
@@ -270,7 +270,7 @@ fn wire_name(value: impl serde::Serialize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli_run::wire::FoundRun;
+    use codeg_protocol::cli_run::wire::FoundRun;
 
     fn found(ids: &[&str]) -> FindResponse {
         FindResponse {

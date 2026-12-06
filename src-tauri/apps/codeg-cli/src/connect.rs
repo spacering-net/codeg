@@ -21,9 +21,9 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 
-use crate::cli_run::discovery::{self, DiscoveryRecord};
-use crate::cli_run::hello;
-use crate::cli_run::wire::{
+use codeg_protocol::cli_run::discovery::{self, DiscoveryRecord};
+use codeg_protocol::cli_run::hello;
+use codeg_protocol::cli_run::wire::{
     self, BuildKind, ErrorBody, HelloRequest, HelloResponse, RuntimeKind, Subtype,
 };
 
@@ -55,7 +55,7 @@ impl Env {
             url: var("CODEG_URL"),
             token: var("CODEG_TOKEN"),
             data_dir: var("CODEG_DATA_DIR").map(PathBuf::from),
-            caller: var(crate::cli_run::CLI_CALLER_ENV),
+            caller: var(codeg_protocol::cli_run::CLI_CALLER_ENV),
             platform_data_dir: dirs::data_dir(),
         }
     }

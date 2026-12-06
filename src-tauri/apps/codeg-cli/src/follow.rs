@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::cli_run::wire::Subtype;
+use codeg_protocol::cli_run::wire::Subtype;
 
 use super::Failure;
 
