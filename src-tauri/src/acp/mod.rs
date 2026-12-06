@@ -1,5 +1,5 @@
 pub use codeg_history::acp::agent_mentions;
-pub mod air_contract;
+pub use codeg_history::acp::air_contract;
 pub mod agent_process;
 pub mod agent_session;
 pub(crate) mod antigravity_gateway;
@@ -12,7 +12,7 @@ pub mod claude_model_picker;
 pub mod codex_catalog_commit;
 pub mod codex_catalog_refresh;
 pub mod codex_catalog_source;
-pub mod codex_context;
+pub use codeg_history::acp::codex_context;
 pub mod codex_endpoint_catalog;
 pub use codeg_history::acp::codex_goal;
 pub mod codex_model_catalog;

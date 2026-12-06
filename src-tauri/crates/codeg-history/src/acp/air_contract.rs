@@ -41,11 +41,11 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Map, Value};
 
-use crate::models::agent::AgentType;
+use codeg_protocol::models::agent::AgentType;
 
 /// Whether codeg reads this agent's tool calls through the AIR contract — the
 /// two agents `build_client_capabilities` declares `_meta.jetbrains.air` to.
-pub(crate) fn speaks_air_contract(agent_type: AgentType) -> bool {
+pub fn speaks_air_contract(agent_type: AgentType) -> bool {
     matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex)
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn speaks_air_contract(agent_type: AgentType) -> bool {
 /// marker legitimately arrives as `{"jetbrains":{"air":{"asyncTasks":…}}}`.
 /// Records whose SHAPE is versioned (`sessionFailure`, `recommendedValue`)
 /// keep their own version checks at their readers.
-pub(crate) fn air_meta_value<'a>(
+pub fn air_meta_value<'a>(
     meta: Option<&'a Map<String, Value>>,
     key: &str,
 ) -> Option<&'a Value> {
@@ -67,7 +67,7 @@ pub(crate) fn air_meta_value<'a>(
 /// A moved session-level key: the legacy top-level spelling first (what every
 /// adapter before claude 0.82.0 / codex 2.0.0 writes, and what one resolved
 /// off PATH may still write), then the AIR namespace.
-pub(crate) fn legacy_or_air<'a>(
+pub fn legacy_or_air<'a>(
     meta: Option<&'a Map<String, Value>>,
     key: &str,
 ) -> Option<&'a Value> {
@@ -162,7 +162,7 @@ fn merge_state(agent_type: AgentType, state: &mut Map<String, Value>, frame: &Ma
 ///   `claudeCode.subagent` (what classifies an `Agent`/`Task` call as a
 ///   capsule), `jetbrains.air.skill = {name, path}` → `claudeCode.skill` /
 ///   `claudeCode.skillPath` (the `Skill: <name>` header).
-pub(crate) fn translate_air_meta(agent_type: AgentType, meta: &mut Map<String, Value>) {
+pub fn translate_air_meta(agent_type: AgentType, meta: &mut Map<String, Value>) {
     let Some(air) = meta
         .get("jetbrains")
         .and_then(|jetbrains| jetbrains.get("air"))
@@ -220,7 +220,7 @@ pub(crate) fn translate_air_meta(agent_type: AgentType, meta: &mut Map<String, V
 /// twice claude's for slack; an evicted call degrades to exactly the pre-AIR
 /// behaviour (the frame's own `_meta`, replaced whole downstream).
 #[derive(Default)]
-pub(crate) struct ToolCallMetaLedger {
+pub struct ToolCallMetaLedger {
     entries: HashMap<String, LedgerEntry>,
     /// `(stamp, id)` in report order; an entry is live only while its stamp
     /// matches, so re-reporting a call just pushes a newer stamp.
@@ -241,7 +241,7 @@ impl ToolCallMetaLedger {
     /// does too. Returns the frame's `_meta` with the legacy keys derived; the
     /// ledger stores the frame's own keys, so a later AIR key is never shadowed
     /// by a derived one.
-    pub(crate) fn open(
+    pub fn open(
         &mut self,
         agent_type: AgentType,
         id: &str,
@@ -264,7 +264,7 @@ impl ToolCallMetaLedger {
     /// Record `extra` keys codeg itself stamped onto an opening frame (e.g.
     /// `codeg.codexSearchAction`), so the merged `_meta` of later updates keeps
     /// them instead of silently dropping the stamp downstream.
-    pub(crate) fn remember_stamps(&mut self, id: &str, meta: &Map<String, Value>) {
+    pub fn remember_stamps(&mut self, id: &str, meta: &Map<String, Value>) {
         if let Some(entry) = self.entries.get_mut(id) {
             for (key, value) in meta {
                 if key.starts_with("codeg.") {
@@ -280,7 +280,7 @@ impl ToolCallMetaLedger {
     ///
     /// `None` only when the frame carries no `_meta` AND the ledger has nothing
     /// for the call: there is then nothing to say, exactly as before.
-    pub(crate) fn update(
+    pub fn update(
         &mut self,
         agent_type: AgentType,
         id: &str,
@@ -315,7 +315,7 @@ impl ToolCallMetaLedger {
 
     /// The SDK tool name claude reported for `id` (`claudeCode.toolName`, on
     /// the opening frame only under the AIR contract).
-    pub(crate) fn claude_tool_name(&self, id: &str) -> Option<&str> {
+    pub fn claude_tool_name(&self, id: &str) -> Option<&str> {
         self.entries
             .get(id)?
             .state
@@ -356,14 +356,14 @@ impl ToolCallMetaLedger {
 /// wherever this adapter version put it — `_meta.permission` through claude
 /// 0.81 / codex 1.13, `_meta.jetbrains.air.permission` from claude 0.82.0 /
 /// codex 2.0.0 (which send the old key to no client).
-pub(crate) fn permission_record(meta: Option<&Map<String, Value>>) -> Option<&Value> {
+pub fn permission_record(meta: Option<&Map<String, Value>>) -> Option<&Value> {
     legacy_or_air(meta, "permission")
 }
 
 /// An option's `_meta` with codex's option-level presentation record (MCP
 /// elicitation options only) copied back to `_meta.permission`, where the
 /// permission card reads it. A no-op when the legacy key is present.
-pub(crate) fn normalize_permission_option_meta(meta: Option<&Map<String, Value>>) -> Option<Value> {
+pub fn normalize_permission_option_meta(meta: Option<&Map<String, Value>>) -> Option<Value> {
     let meta = meta?;
     let mut out = meta.clone();
     if !out.contains_key("permission") {
@@ -380,10 +380,10 @@ pub(crate) fn normalize_permission_option_meta(meta: Option<&Map<String, Value>>
 /// "plan_review", planItemId}`; 2.0.0 sends that marker to no client. The id
 /// shape `plan-review:<planItemId>` is the one constant across every version
 /// (`PlanReviewReporter`), so it is what identifies the gate from now on.
-pub(crate) const CODEX_PLAN_REVIEW_ID_PREFIX: &str = "plan-review:";
+pub const CODEX_PLAN_REVIEW_ID_PREFIX: &str = "plan-review:";
 
 /// The `planItemId` of a codex plan-review tool-call id, if it is one.
-pub(crate) fn codex_plan_review_item_id(tool_call_id: &str) -> Option<&str> {
+pub fn codex_plan_review_item_id(tool_call_id: &str) -> Option<&str> {
     tool_call_id
         .strip_prefix(CODEX_PLAN_REVIEW_ID_PREFIX)
         .filter(|rest| !rest.is_empty())
@@ -399,7 +399,7 @@ pub(crate) fn codex_plan_review_item_id(tool_call_id: &str) -> Option<&str> {
 /// present on every version's opening frame and is specific to activity
 /// items, so it is the stable identity. Returned in the legacy `_meta` shape so
 /// `classify_codex_subagent_activity` reads one spelling.
-pub(crate) fn codex_activity_meta_from_raw_input(raw_input: Option<&Value>) -> Option<Value> {
+pub fn codex_activity_meta_from_raw_input(raw_input: Option<&Value>) -> Option<Value> {
     let input = raw_input?.as_object()?;
     let activity = input.get("activityKind")?.as_str()?;
     let path = input.get("agentPath").and_then(Value::as_str);
@@ -421,13 +421,13 @@ pub(crate) fn codex_activity_meta_from_raw_input(raw_input: Option<&Value>) -> O
 /// result, so it stays out" (`AcpToolCallRenderer.result`). A Glob or Grep
 /// with no path still sends its result; that case never reaches the stash
 /// consumer, because the stash only fills a completion that carried nothing.
-pub(crate) fn claude_viewed_file_tool(tool_name: &str) -> bool {
+pub fn claude_viewed_file_tool(tool_name: &str) -> bool {
     matches!(tool_name, "Read" | "Grep" | "Glob")
 }
 
 /// One `tool_result` block out of a raw SDK `user` message
 /// (`_claude/sdkMessage`, `{type: "user", message: {content: [...]}}`).
-pub(crate) struct SdkToolResult<'a> {
+pub struct SdkToolResult<'a> {
     pub tool_use_id: &'a str,
     pub block: &'a Value,
     pub is_error: bool,
@@ -435,7 +435,7 @@ pub(crate) struct SdkToolResult<'a> {
 
 /// Every `tool_result` block a raw SDK message carries — empty for anything
 /// but a `user` message.
-pub(crate) fn claude_sdk_tool_results(message: &Value) -> Vec<SdkToolResult<'_>> {
+pub fn claude_sdk_tool_results(message: &Value) -> Vec<SdkToolResult<'_>> {
     if message.get("type").and_then(Value::as_str) != Some("user") {
         return Vec::new();
     }
@@ -469,7 +469,7 @@ pub(crate) fn claude_sdk_tool_results(message: &Value) -> Vec<SdkToolResult<'_>>
 /// (`{type: "webSearch", id, query, action}`); 2.0.0 sends an AIR client just
 /// `{query, action}` (`WebSearchReporter`). No other codex item carries both of
 /// those keys — a fuzzy file search is `{query}` alone.
-pub(crate) fn is_codex_web_search_input(raw_input: Option<&Value>) -> bool {
+pub fn is_codex_web_search_input(raw_input: Option<&Value>) -> bool {
     let Some(input) = raw_input.and_then(Value::as_object) else {
         return false;
     };

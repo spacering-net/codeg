@@ -4,6 +4,7 @@
 //! `types`, `trae`, …). `codeg_lib` re-exports each at its old path.
 
 pub mod agent_mentions;
+pub mod air_contract;
 pub mod codex_context;
 pub mod codex_goal;
 pub mod connection;

@@ -95,7 +95,7 @@ pub fn serialize_tool_call_content(
             // card through the synthesized input or not at all.
             ToolCallContent::Diff(diff)
                 if include_diffs
-                    && codeg_protocol::acp::air_contract::air_meta_value(diff.meta.as_ref(), "diffPatch")
+                    && crate::acp::air_contract::air_meta_value(diff.meta.as_ref(), "diffPatch")
                         .is_none() =>
             {
                 let path = diff.path.display();
@@ -283,7 +283,7 @@ pub enum DiffBlockPayload {
 /// text}` with at least one `@@` hunk.
 pub fn diff_block_payload(diff: &agent_client_protocol::schema::v1::Diff) -> Option<DiffBlockPayload> {
     let Some(patch) =
-        codeg_protocol::acp::air_contract::air_meta_value(diff.meta.as_ref(), "diffPatch")
+        crate::acp::air_contract::air_meta_value(diff.meta.as_ref(), "diffPatch")
     else {
         return Some(DiffBlockPayload::Text {
             old: diff.old_text.clone(),
