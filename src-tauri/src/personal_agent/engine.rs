@@ -976,6 +976,9 @@ impl PersonalAgentEngine {
                     tokio::spawn(async move { e.pump().await });
                 }
                 _ = liveness.tick() => {
+                    if self.bot().await == 0 {
+                        continue;
+                    }
                     self.liveness_tick().await;
                     self.reconcile_handed_over().await;
                     self.poll_task_dispatches().await;
@@ -985,6 +988,9 @@ impl PersonalAgentEngine {
                     self.acceptance_tick().await;
                 }
                 _ = reconcile.tick() => {
+                    if self.bot().await == 0 {
+                        continue;
+                    }
                     self.reconcile_dispatches().await;
                     self.ask_tick().await;
                     self.spawn_watch_tick();
@@ -995,6 +1001,9 @@ impl PersonalAgentEngine {
                     self.check_tick().await;
                 }
                 _ = due.tick() => {
+                    if self.bot().await == 0 {
+                        continue;
+                    }
                     self.due_tick().await;
                 }
             }
