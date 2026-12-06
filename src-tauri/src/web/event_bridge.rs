@@ -4,7 +4,6 @@ use serde::{ser::SerializeStruct, Serialize, Serializer};
 use tokio::sync::broadcast;
 
 use crate::acp::internal_bus::{EventBusMetrics, InternalEventBus};
-use crate::acp::types::EventEnvelope;
 
 /// Broadcast-delivered event.
 ///
