@@ -103,6 +103,9 @@ pub mod session_info;
 #[cfg(feature = "tauri-runtime")]
 pub mod srn;
 pub mod system_settings;
+/// The board-task Tauri commands that take root-package state (desktop).
+#[cfg(feature = "tauri-runtime")]
+pub mod task_board_commands;
 pub mod terminal;
 pub mod token_usage;
 pub mod turn_window;

@@ -478,10 +478,10 @@ pub struct ConnectionManager {
     /// init. `Arc<OnceLock>` so the inner `Self` cloned from `clone_ref` sees
     /// the install too — the lock is set once at startup and never mutated.
     delegation_injection: Arc<std::sync::OnceLock<crate::acp::connection::DelegationInjection>>,
-    /// Chat-channel manager installed during bootstrap so live title writes
-    /// can sync Telegram topic names without threading the manager through
-    /// every `send_prompt_linked` caller. Optional in tests.
-    chat_channel: Arc<std::sync::OnceLock<crate::chat_channel::manager::ChatChannelManager>>,
+    /// Chat-channel bridge installed during bootstrap so live title writes
+    /// can sync Telegram topic names without threading the chat channels
+    /// through every `send_prompt_linked` caller. Optional in tests.
+    chat_channel: Arc<std::sync::OnceLock<Arc<dyn crate::acp::chat_bridge::ChatChannelBridge>>>,
     /// Per-agent-type serialization for `probe_agent_options`. Without
     /// this, rapid agent-tab clicks in the settings UI would fan out one
     /// real CLI process per click — each one running up to 60s. The
@@ -795,20 +795,21 @@ impl ConnectionManager {
         let _ = self.delegation_injection.set(injection);
     }
 
-    /// Install the chat-channel manager exactly once during bootstrap so
-    /// live title writes can sync bound forum topics. Calling twice is a
-    /// no-op. Tests leave this unset and skip the remote sync.
+    /// Install the chat channels (the root package's `ChatChannelManager`)
+    /// exactly once during bootstrap so live title writes can sync bound
+    /// forum topics. Calling twice is a no-op. Tests leave this unset and skip
+    /// the remote sync.
     pub fn install_chat_channel(
         &self,
-        manager: crate::chat_channel::manager::ChatChannelManager,
+        bridge: impl crate::acp::chat_bridge::ChatChannelBridge + 'static,
     ) {
-        let _ = self.chat_channel.set(manager);
+        let _ = self.chat_channel.set(Arc::new(bridge));
     }
 
     pub(crate) fn chat_channel(
         &self,
-    ) -> Option<crate::chat_channel::manager::ChatChannelManager> {
-        self.chat_channel.get().map(|c| c.clone_ref())
+    ) -> Option<Arc<dyn crate::acp::chat_bridge::ChatChannelBridge>> {
+        self.chat_channel.get().cloned()
     }
 
     fn delegation_snapshot(&self) -> Option<crate::acp::connection::DelegationInjection> {
@@ -2189,7 +2190,7 @@ impl ConnectionManager {
                     // Branch B broadcast an `external_id: null` summary and a
                     // second upsert corrected it — this carries the complete
                     // summary first time.
-                    crate::commands::conversations::emit_conversation_upsert(
+                    crate::commands::conversation_ops::emit_conversation_upsert(
                         &task_emitter,
                         &db_conn,
                         linked_conversation_id,
@@ -2203,14 +2204,14 @@ impl ConnectionManager {
                     // nested child — the upsert routes correctly either way by
                     // its own parent_id.
                     if let Some(parent_id) = parent_conv_for_event {
-                        crate::commands::conversations::emit_conversation_upsert(
+                        crate::commands::conversation_ops::emit_conversation_upsert(
                             &task_emitter,
                             &db_conn,
                             parent_id,
                         )
                         .await;
                     }
-                    crate::commands::conversations::emit_preserved_conversation(
+                    crate::commands::conversation_ops::emit_preserved_conversation(
                         &task_emitter,
                         &db_conn,
                         preserved,
@@ -2361,14 +2362,13 @@ impl ConnectionManager {
                         .await
                     {
                         Ok(true) => {
-                            crate::commands::conversations::emit_conversation_upsert(
+                            crate::commands::conversation_ops::emit_conversation_upsert(
                                 &emitter, &db.conn, cid,
                             )
                             .await;
                             if let Some(ccm) = self.chat_channel() {
-                                crate::commands::conversations::spawn_sync_conversation_title_until_current(
+                                ccm.spawn_sync_conversation_title_until_current(
                                     db.conn.clone(),
-                                    ccm,
                                     cid,
                                 );
                             }
@@ -2729,7 +2729,7 @@ impl ConnectionManager {
             AcpError::protocol("Editing a message requires a saved conversation".to_string())
         })?;
 
-        let (detail, _) = crate::commands::conversations::get_folder_conversation_with_text(
+        let (detail, _) = crate::commands::conversation_ops::get_folder_conversation_with_text(
             &db.conn,
             conversation_id,
             crate::parsers::codex::CodexText::Display,
@@ -3018,7 +3018,7 @@ impl ConnectionManager {
             None => None,
             Some(turn_id) => {
                 let agent_type = state_arc.read().await.agent_type;
-                match crate::commands::conversations::get_folder_conversation_with_text(
+                match crate::commands::conversation_ops::get_folder_conversation_with_text(
                     &db.conn,
                     conversation_id,
                     crate::parsers::codex::CodexText::Fork,
@@ -3153,13 +3153,13 @@ impl ConnectionManager {
                 // ask's sibling hangs off the same conversation, whose
                 // `child_count` (its sidebar chevron) just grew — re-broadcast
                 // it too.
-                crate::commands::conversations::emit_conversation_upsert(
+                crate::commands::conversation_ops::emit_conversation_upsert(
                     &emitter,
                     &db_conn,
                     conversation_id,
                 )
                 .await;
-                crate::commands::conversations::emit_conversation_upsert(
+                crate::commands::conversation_ops::emit_conversation_upsert(
                     &emitter, &db_conn, sibling_id,
                 )
                 .await;
@@ -3168,7 +3168,7 @@ impl ConnectionManager {
                         .await
                 {
                     if let Some(parent_id) = sibling.parent_id {
-                        crate::commands::conversations::emit_conversation_upsert(
+                        crate::commands::conversation_ops::emit_conversation_upsert(
                             &emitter, &db_conn, parent_id,
                         )
                         .await;
@@ -8978,7 +8978,7 @@ mod tests {
         // Install on a clone: the handle must become visible on the original
         // too (bootstrap order across `clone_ref` boundaries is not fixed).
         let clone = mgr.clone_ref();
-        clone.install_chat_channel(crate::chat_channel::manager::ChatChannelManager::new());
+        clone.install_chat_channel(crate::acp::chat_bridge::RecordingChatChannelBridge::default());
 
         assert!(mgr.chat_channel().is_some());
         assert!(mgr.clone_ref().chat_channel().is_some());
@@ -9152,6 +9152,55 @@ mod tests {
         assert!(
             !row.title_locked,
             "first-prompt seed must stay unlocked so a later ACP title can replace it"
+        );
+    }
+
+    /// A seeded first-prompt title goes on to the chat channels through the
+    /// installed bridge, detached (the send never waits on a provider), for
+    /// the row it linked. With no bridge installed (the test above) the seed
+    /// is all that happens.
+    #[tokio::test]
+    async fn send_prompt_linked_hands_a_seeded_title_to_the_chat_channel_bridge() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/title-seed-bridge").await;
+        let mgr = ConnectionManager::new();
+        let bridge = crate::acp::chat_bridge::RecordingChatChannelBridge::default();
+        mgr.install_chat_channel(bridge.clone());
+        let conn_id = "conn-title-seed-bridge";
+        let _rx = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/title-seed-bridge")),
+        )
+        .await;
+
+        mgr.send_prompt_linked(
+            &db,
+            conn_id,
+            vec![PromptInputBlock::Text {
+                text: "hello world".into(),
+            }],
+            Some(folder_id),
+            None,
+            None,
+        )
+        .await
+        .expect("send");
+
+        let cid = mgr
+            .get_state(conn_id)
+            .await
+            .unwrap()
+            .read()
+            .await
+            .conversation_id
+            .expect("row linked");
+        assert_eq!(*bridge.spawned.lock().unwrap(), vec![cid]);
+        assert!(
+            bridge.synced.lock().unwrap().is_empty(),
+            "the live title path only ever detaches the sync"
         );
     }
 

@@ -372,9 +372,9 @@ pub(crate) async fn handle_event(
                 // so re-broadcast the full summary on `conversation://changed`
                 // to converge every client. Root-only (the helper skips
                 // delegation children). Best-effort, after the DB write.
-                crate::commands::conversations::emit_conversation_upsert(&emitter, db_conn, cid)
+                crate::commands::conversation_ops::emit_conversation_upsert(&emitter, db_conn, cid)
                     .await;
-                crate::commands::conversations::emit_preserved_conversation(
+                crate::commands::conversation_ops::emit_preserved_conversation(
                     &emitter, db_conn, preserved,
                 )
                 .await;
@@ -494,14 +494,10 @@ pub(crate) async fn handle_event(
             // time so CodeBuddy's per-turn fallback cannot ping-pong the
             // sidebar. Soft-deleted rows are skipped by the UPDATE predicate.
             if conversation_service::refresh_auto_title(db_conn, cid, title.clone()).await? {
-                crate::commands::conversations::emit_conversation_upsert(&emitter, db_conn, cid)
+                crate::commands::conversation_ops::emit_conversation_upsert(&emitter, db_conn, cid)
                     .await;
                 if let Some(ccm) = manager.chat_channel() {
-                    crate::commands::conversations::spawn_sync_conversation_title_until_current(
-                        db_conn.clone(),
-                        ccm,
-                        cid,
-                    );
+                    ccm.spawn_sync_conversation_title_until_current(db_conn.clone(), cid);
                 }
             }
             Ok(())
@@ -534,9 +530,9 @@ pub(crate) async fn handle_event(
                     &continues,
                 )
                 .await?;
-                crate::commands::conversations::emit_conversation_upsert(&emitter, db_conn, cid)
+                crate::commands::conversation_ops::emit_conversation_upsert(&emitter, db_conn, cid)
                     .await;
-                crate::commands::conversations::emit_preserved_conversation(
+                crate::commands::conversation_ops::emit_preserved_conversation(
                     &emitter, db_conn, preserved,
                 )
                 .await;

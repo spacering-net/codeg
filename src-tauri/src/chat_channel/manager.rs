@@ -474,6 +474,38 @@ impl ChatChannelManager {
     }
 }
 
+/// How the ACP layer and the board reach the chat channels (installed on the
+/// connection manager at startup, passed to the board's task edits). Both
+/// methods forward to the title syncs in `commands::conversations`, the
+/// detached one and the inline one, as those callers used to call them.
+#[async_trait::async_trait]
+impl crate::acp::chat_bridge::ChatChannelBridge for ChatChannelManager {
+    fn spawn_sync_conversation_title_until_current(
+        &self,
+        conn: DatabaseConnection,
+        conversation_id: i32,
+    ) {
+        crate::commands::conversations::spawn_sync_conversation_title_until_current(
+            conn,
+            self.clone_ref(),
+            conversation_id,
+        );
+    }
+
+    async fn sync_conversation_title_to_channels(
+        &self,
+        conn: &DatabaseConnection,
+        conversation_id: i32,
+    ) {
+        crate::commands::conversations::sync_conversation_title_to_channels_core(
+            conn,
+            self,
+            conversation_id,
+        )
+        .await;
+    }
+}
+
 fn topic_title_for_conversation(conversation_id: i32, title: &str) -> String {
     format!("#{conversation_id} {title}").chars().take(128).collect()
 }

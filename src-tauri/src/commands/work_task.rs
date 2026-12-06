@@ -5,6 +5,7 @@
 //! generations live there); a process that does not hold the engine lock gets
 //! a clean "engine not running" error.
 
+use crate::acp::chat_bridge::ChatChannelBridge;
 use crate::app_error::AppCommandError;
 use crate::commands::folders::get_folder_core;
 use crate::db::entities::work_task::WorkTaskStatus;
@@ -295,7 +296,7 @@ pub async fn work_task_create_core(
 pub async fn work_task_update_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
-    chat_channel_manager: &crate::chat_channel::manager::ChatChannelManager,
+    chat_channel: &dyn ChatChannelBridge,
     id: i32,
     draft: WorkTaskDraft,
     flags: work_task_service::WorkTaskUpdateFlags,
@@ -312,7 +313,7 @@ pub async fn work_task_update_core(
         WorkTaskChange::Upsert { id },
     );
     if let Some(before) = before {
-        rename_task_conversation(emitter, db, chat_channel_manager, &before, &info.title).await;
+        rename_task_conversation(emitter, db, chat_channel, &before, &info.title).await;
     }
     nudge_pump(info.folder_id);
     Ok(info)
@@ -344,7 +345,7 @@ pub async fn work_task_update_core(
 async fn rename_task_conversation(
     emitter: &EventEmitter,
     db: &AppDatabase,
-    chat_channel_manager: &crate::chat_channel::manager::ChatChannelManager,
+    chat_channel: &dyn ChatChannelBridge,
     before: &crate::db::entities::work_task::Model,
     new_title: &str,
 ) {
@@ -369,18 +370,15 @@ async fn rename_task_conversation(
     .await
     {
         Ok(true) => {
-            crate::commands::conversations::emit_conversation_upsert(
+            crate::commands::conversation_ops::emit_conversation_upsert(
                 emitter,
                 &db.conn,
                 conversation_id,
             )
             .await;
-            crate::commands::conversations::sync_conversation_title_to_channels_core(
-                &db.conn,
-                chat_channel_manager,
-                conversation_id,
-            )
-            .await;
+            chat_channel
+                .sync_conversation_title_to_channels(&db.conn, conversation_id)
+                .await;
         }
         Ok(false) => {}
         Err(e) => tracing::warn!(
@@ -1152,34 +1150,6 @@ pub async fn work_task_create(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-#[allow(clippy::too_many_arguments)]
-pub async fn work_task_update(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, AppDatabase>,
-    chat_channel_manager: tauri::State<'_, crate::chat_channel::manager::ChatChannelManager>,
-    id: i32,
-    draft: WorkTaskDraft,
-    selection_untouched: Option<bool>,
-    selection_reset: Option<bool>,
-    selector_only: Option<bool>,
-) -> Result<WorkTaskInfo, DbError> {
-    work_task_update_core(
-        &EventEmitter::from_app(&app),
-        &db,
-        &chat_channel_manager,
-        id,
-        draft,
-        work_task_service::WorkTaskUpdateFlags {
-            selection_untouched: selection_untouched.unwrap_or(false),
-            selection_reset: selection_reset.unwrap_or(false),
-            selector_only: selector_only.unwrap_or(false),
-        },
-    )
-    .await
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn work_task_reorder(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
@@ -1653,10 +1623,36 @@ mod tests {
         ))
     }
 
-    /// No backend is registered on a bare manager, so a title sync reaches the
-    /// binding lookup and then stops at `NotFound` — no network, no waiting.
-    fn test_channels() -> crate::chat_channel::manager::ChatChannelManager {
-        crate::chat_channel::manager::ChatChannelManager::new()
+    /// Stands in for the root package's chat channels: records the
+    /// conversations whose title a task edit hands on, and syncs nothing — no
+    /// network, no waiting.
+    #[derive(Default)]
+    struct TestChannels {
+        spawned: std::sync::Mutex<Vec<i32>>,
+        synced: std::sync::Mutex<Vec<i32>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ChatChannelBridge for TestChannels {
+        fn spawn_sync_conversation_title_until_current(
+            &self,
+            _conn: sea_orm::DatabaseConnection,
+            conversation_id: i32,
+        ) {
+            self.spawned.lock().unwrap().push(conversation_id);
+        }
+
+        async fn sync_conversation_title_to_channels(
+            &self,
+            _conn: &sea_orm::DatabaseConnection,
+            conversation_id: i32,
+        ) {
+            self.synced.lock().unwrap().push(conversation_id);
+        }
+    }
+
+    fn test_channels() -> TestChannels {
+        TestChannels::default()
     }
 
     /// The state the engine leaves behind once a card has produced a session.
@@ -1762,10 +1758,9 @@ mod tests {
     /// re-sync the topic, so skipping it here would strand the topic name
     /// forever.
     ///
-    /// The remote edit itself is not observable here (a bare manager has no
-    /// backend registered, so the sync stops at `NotFound` without touching the
-    /// network); what this pins is that the path is wired, reached with a real
-    /// binding in place, and leaves the binding row intact.
+    /// The remote edit itself is not observable here (the chat channels are a
+    /// test double); what this pins is that the path is wired, reached inline
+    /// with a real binding in place, and leaves the binding row intact.
     #[tokio::test]
     async fn renaming_a_task_syncs_a_bound_session_through_the_channel_path() {
         use crate::chat_channel::types::{ChannelMessageTarget, TELEGRAM_FORUM_THREAD_KIND};
@@ -1826,10 +1821,11 @@ mod tests {
         .await
         .expect("bind topic");
 
+        let channels = test_channels();
         work_task_update_core(
             &test_emitter(),
             &db,
-            &test_channels(),
+            &channels,
             task.id,
             draft(folder_id, "Fix logout too", None),
             Default::default(),
@@ -1841,6 +1837,8 @@ mod tests {
             conversation_title(&db, conv).await.as_deref(),
             Some("Fix logout too")
         );
+        assert_eq!(*channels.synced.lock().unwrap(), vec![conv]);
+        assert!(channels.spawned.lock().unwrap().is_empty());
         let bindings = thread_binding_service::list_by_conversation(&db.conn, conv)
             .await
             .expect("bindings");
