@@ -44,11 +44,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-use crate::acp::chat_authoring::{
+use codeg_protocol::acp::chat_authoring::{
     NewAutomationSpec, NewWorkTaskSpec, MAX_PROMPT_CHARS, MAX_TITLE_CHARS,
     MAX_WORK_TASK_ATTACHMENTS,
 };
-use crate::acp::delegation::transport::{
+use codeg_protocol::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
+use codeg_protocol::acp::delegation::transport::{
     client_ask_round_trip, client_browser_act_round_trip, client_browser_capture_round_trip,
     client_browser_console_round_trip, client_browser_eval_round_trip,
     client_browser_snapshot_round_trip, client_browser_tab_op_round_trip,
@@ -73,10 +74,9 @@ use crate::acp::delegation::transport::{
     BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
-use crate::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
-use crate::acp::question::parse_questions;
-use crate::acp::session_info::MAX_SESSION_MESSAGES;
-use crate::models::AutomationAction;
+use codeg_protocol::acp::question::parse_questions;
+use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
+use codeg_protocol::models::automation::AutomationAction;
 
 /// Upper bound on one broker-side cancel round-trip. Bounds both
 /// `handle_cancel_notification` (so stdin dispatch can't stall behind a
@@ -100,7 +100,7 @@ async fn send_broker_cancel(socket_path: &str, req: &BrokerCancelRequest) {
 
 /// Static MCP tool schema. Lives next to this module so codeg-mcp ships
 /// a single embedded copy — no runtime file IO, no version skew with the
-/// broker's [`super::types::DelegationRequest`].
+/// broker's [`codeg_protocol::acp::delegation::types::DelegationRequest`].
 pub const TOOL_SCHEMA_JSON: &str = include_str!("tool_schema.json");
 
 #[derive(Debug, Deserialize)]
@@ -1045,7 +1045,7 @@ async fn build_tools_call_spawn(
             // to take that (see `AssistantSupport`) — never to one that would
             // drop it and run the bare agent. Agent calls are never held up
             // by the probe.
-            use crate::acp::delegation::types::{
+            use codeg_protocol::acp::delegation::types::{
                 delegation_target_from_args, DelegationTarget, DelegationTargetError,
             };
             let needs = match delegation_target_from_args(&arguments) {
@@ -1680,13 +1680,13 @@ async fn build_tools_call_spawn(
                     ))
                 }
             };
-            let req = crate::acp::delegation::transport::BrokerPersonalAgentRequest {
+            let req = codeg_protocol::acp::delegation::transport::BrokerPersonalAgentRequest {
                 token: ctx.token.clone(),
                 tool: name.clone(),
                 arguments,
             };
             let round_trip = Box::pin(async move {
-                crate::acp::delegation::transport::client_personal_agent_round_trip(&socket, &req)
+                codeg_protocol::acp::delegation::transport::client_personal_agent_round_trip(&socket, &req)
                     .await
             });
             register_and_spawn(inflight, id, None, round_trip, render_personal_agent_result)
@@ -2403,7 +2403,7 @@ fn parse_attachment_paths(arguments: &Value) -> Result<Vec<String>, String> {
 
 /// Character-safe truncation shared by both spec parsers.
 fn truncate_chars(s: &str, cap: usize) -> String {
-    crate::acp::chat_authoring::truncate_chars(s, cap)
+    codeg_protocol::acp::chat_authoring::truncate_chars(s, cap)
 }
 
 /// Extract the `session_id` integer from the `get_session_info` arguments,
@@ -2455,7 +2455,7 @@ fn parse_max_messages(arguments: &Value) -> u32 {
 }
 
 /// Map the `get_session_info` round-trip outcome (a serialized
-/// [`crate::acp::session_info::SessionInfo`]) into an MCP `tools/call` result. A
+/// `codeg_lib::acp::session_info::SessionInfo`) into an MCP `tools/call` result. A
 /// not-found result is surfaced as readable text with `isError: false` (the LLM
 /// reads it and proceeds), never as a tool error. The full structured envelope
 /// rides along in `structuredContent` for hosts that keep it.
@@ -2513,8 +2513,8 @@ fn parse_max_chars(arguments: &Value) -> Option<usize> {
 pub fn browser_action_request(
     name: &str,
     arguments: &Value,
-) -> Result<(String, crate::browser::agent::ActionRequest), String> {
-    use crate::browser::agent::{ActionKind, ActionRequest, PointerButton};
+) -> Result<(String, codeg_protocol::browser::agent::ActionRequest), String> {
+    use codeg_protocol::browser::agent::{ActionKind, ActionRequest, PointerButton};
     let text = |key: &str| {
         arguments
             .get(key)
@@ -2649,8 +2649,8 @@ pub fn browser_action_request(
 /// other than what was asked and reporting it done is the worst answer.
 pub fn browser_console_query(
     arguments: &Value,
-) -> Result<(String, crate::browser::console::ConsoleQuery), String> {
-    use crate::browser::console::{ConsoleLevel, ConsoleQuery};
+) -> Result<(String, codeg_protocol::browser::console::ConsoleQuery), String> {
+    use codeg_protocol::browser::console::{ConsoleLevel, ConsoleQuery};
     let tab_id = arguments
         .get("tabId")
         .or_else(|| arguments.get("tab_id"))
@@ -2718,8 +2718,8 @@ pub fn browser_console_query(
 /// capture that the model would take for the element.
 pub fn browser_capture_request(
     arguments: &Value,
-) -> Result<(String, crate::browser::capture::CaptureRequest), String> {
-    use crate::browser::capture::{CaptureFormat, CaptureRequest};
+) -> Result<(String, codeg_protocol::browser::capture::CaptureRequest), String> {
+    use codeg_protocol::browser::capture::{CaptureFormat, CaptureRequest};
     let tab_id = arguments
         .get("tabId")
         .or_else(|| arguments.get("tab_id"))
@@ -2804,8 +2804,8 @@ pub fn browser_capture_request(
 /// — the codeg-side one is the gate, this one is the message.
 pub fn browser_eval_request(
     arguments: &Value,
-) -> Result<(String, crate::browser::eval::EvalRequest), String> {
-    use crate::browser::eval::{validate_code, EvalRequest};
+) -> Result<(String, codeg_protocol::browser::eval::EvalRequest), String> {
+    use codeg_protocol::browser::eval::{validate_code, EvalRequest};
     let tab_id = arguments
         .get("tabId")
         .or_else(|| arguments.get("tab_id"))
@@ -2844,8 +2844,8 @@ pub fn browser_eval_request(
 pub fn browser_tab_op(
     name: &str,
     arguments: &Value,
-) -> Result<crate::acp::browser_tools::BrowserTabOp, String> {
-    use crate::acp::browser_tools::BrowserTabOp;
+) -> Result<codeg_protocol::acp::browser_tools::BrowserTabOp, String> {
+    use codeg_protocol::acp::browser_tools::BrowserTabOp;
     let text = |key: &str| -> Result<String, String> {
         match arguments.get(key) {
             Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.trim().to_string()),
@@ -2870,7 +2870,7 @@ pub fn browser_tab_op(
 
 /// Map a `browser_open_tab` / `browser_navigate` / `browser_close_tab`
 /// round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserTabOutcome`]) into an MCP `tools/call`
+/// `codeg_lib::acp::browser_tools::BrowserTabOutcome`) into an MCP `tools/call`
 /// result.
 ///
 /// The successful text says the level as well as the address, because that is
@@ -2934,7 +2934,7 @@ pub fn render_browser_tab_op_result(outcome: &Value) -> Value {
 }
 
 /// Map a `browser_eval` round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserEvalOutcome`]) into an MCP `tools/call`
+/// `codeg_lib::acp::browser_tools::BrowserEvalOutcome`) into an MCP `tools/call`
 /// result.
 pub fn render_browser_eval_result(outcome: &Value) -> Value {
     let text = match outcome.get("result") {
@@ -2971,7 +2971,7 @@ pub fn render_browser_eval_result(outcome: &Value) -> Value {
 }
 
 /// Map a `browser_console_messages` round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserConsoleOutcome`]) into an MCP
+/// `codeg_lib::acp::browser_tools::BrowserConsoleOutcome`) into an MCP
 /// `tools/call` result: one line per entry, the way a console reads, with
 /// the cursor to continue from.
 pub fn render_browser_console_result(outcome: &Value) -> Value {
@@ -3050,7 +3050,7 @@ pub fn render_browser_console_result(outcome: &Value) -> Value {
 }
 
 /// Map a `browser_screenshot` round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserCaptureOutcome`]) into an MCP
+/// `codeg_lib::acp::browser_tools::BrowserCaptureOutcome`) into an MCP
 /// `tools/call` result: the image itself as image content, a line of text
 /// saying what it shows, and the metadata — without the base64, which would
 /// double the payload — as structured content.
@@ -3163,7 +3163,7 @@ fn scroll_note(scrolled: Option<&Value>) -> String {
 }
 
 /// Map an action tool's round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserActOutcome`]) into an MCP `tools/call`
+/// `codeg_lib::acp::browser_tools::BrowserActOutcome`) into an MCP `tools/call`
 /// result.
 ///
 /// Soft refusals are `isError: false` like the read's: a stale ref or a
@@ -3201,7 +3201,7 @@ pub fn render_browser_act_result(outcome: &Value) -> Value {
 }
 
 /// Map a `browser_list_tabs` round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserTabsOutcome`]) into an MCP `tools/call`
+/// `codeg_lib::acp::browser_tools::BrowserTabsOutcome`) into an MCP `tools/call`
 /// result.
 ///
 /// One line per tab, and the unshared ones say what to do about it — an agent
@@ -3258,7 +3258,7 @@ pub fn render_browser_tabs_result(outcome: &Value) -> Value {
 }
 
 /// Map a `browser_snapshot` round-trip outcome (a serialized
-/// [`crate::acp::browser_tools::BrowserSnapshotOutcome`]) into an MCP
+/// `codeg_lib::acp::browser_tools::BrowserSnapshotOutcome`) into an MCP
 /// `tools/call` result.
 ///
 /// A refusal is `isError: false` like every other soft outcome here. Being
@@ -3363,7 +3363,7 @@ pub fn computer_capture_request(arguments: &Value) -> Result<(String, Option<u32
 /// `browser_snapshot`: absent is the default, 0 is "no cap".
 pub fn computer_snapshot_request(
     arguments: &Value,
-) -> Result<(String, crate::acp::computer_tools::SnapshotRequest), String> {
+) -> Result<(String, codeg_protocol::acp::computer_tools::SnapshotRequest), String> {
     let tool = "computer_snapshot";
     let target_id = computer_target_id(arguments, tool)?;
     let query = match arguments.get("query") {
@@ -3373,7 +3373,7 @@ pub fn computer_snapshot_request(
     };
     Ok((
         target_id,
-        crate::acp::computer_tools::SnapshotRequest {
+        codeg_protocol::acp::computer_tools::SnapshotRequest {
             max_chars: computer_optional_u32(arguments, tool, "maxChars")?.map(|n| n as usize),
             max_depth: computer_optional_u32(arguments, tool, "maxDepth")?.filter(|n| *n > 0),
             max_elements: computer_optional_u32(arguments, tool, "maxElements")?.filter(|n| *n > 0),
@@ -3387,8 +3387,8 @@ pub fn computer_snapshot_request(
 /// error here, not something passed along.
 pub fn computer_verify_request(
     arguments: &Value,
-) -> Result<(String, crate::computer::types::VerifyRequest), String> {
-    use crate::computer::types::{VerifyPredicate, VerifyRequest, MAX_VERIFY_PREDICATES};
+) -> Result<(String, codeg_protocol::computer::types::VerifyRequest), String> {
+    use codeg_protocol::computer::types::{VerifyPredicate, VerifyRequest, MAX_VERIFY_PREDICATES};
     let tool = "computer_verify";
     let target_id = computer_target_id(arguments, tool)?;
     let expect: Vec<VerifyPredicate> = match arguments.get("expect") {
@@ -3629,7 +3629,7 @@ pub fn render_computer_capture_result(outcome: &Value) -> Value {
         .and_then(Value::as_str)
         .map(|t| format!(" \"{t}\""))
         .unwrap_or_default();
-    let text = if s("targetId") == crate::computer::targets::SCREEN_TARGET_ID {
+    let text = if s("targetId") == codeg_protocol::computer::targets::SCREEN_TARGET_ID {
         format!(
             "Screenshot of the entire screen ({}) — a {}×{} px image of the screen, {:.0}×{:.0} \
              in desktop coordinates. What is never shared — codeg's own windows, the \
@@ -3815,8 +3815,8 @@ fn computer_generation(arguments: &Value, tool: &str, what: &str) -> Result<Stri
 fn computer_target(
     arguments: &Value,
     tool: &str,
-) -> Result<Option<crate::computer::types::AgentTarget>, String> {
-    use crate::computer::types::{AgentTarget, ElementTarget, PointTarget};
+) -> Result<Option<codeg_protocol::computer::types::AgentTarget>, String> {
+    use codeg_protocol::computer::types::{AgentTarget, ElementTarget, PointTarget};
     let present = |k: &str| arguments.get(k).is_some_and(|v| !v.is_null());
     match (present("ref"), present("coordinate")) {
         (true, true) => Err(format!("{tool}: give `ref` or `coordinate`, not both")),
@@ -3841,8 +3841,8 @@ fn computer_target(
 fn computer_modifiers(
     arguments: &Value,
     tool: &str,
-) -> Result<crate::computer::keys::Modifiers, String> {
-    use crate::computer::keys::Modifiers;
+) -> Result<codeg_protocol::computer::keys::Modifiers, String> {
+    use codeg_protocol::computer::keys::Modifiers;
     match arguments.get("modifiers") {
         None | Some(Value::Null) => Ok(Modifiers::default()),
         Some(Value::Array(items)) => {
@@ -3870,8 +3870,8 @@ const MAX_CLIPBOARD_TEXT: usize = 100_000;
 fn computer_clipboard_op(
     tool: &str,
     arguments: &Value,
-) -> Result<crate::acp::computer_tools::ClipboardOp, String> {
-    use crate::acp::computer_tools::ClipboardOp;
+) -> Result<codeg_protocol::acp::computer_tools::ClipboardOp, String> {
+    use codeg_protocol::acp::computer_tools::ClipboardOp;
     let takes: &[&str] = if tool == "computer_clipboard_write" {
         &["text"]
     } else {
@@ -4023,8 +4023,8 @@ fn computer_menu_path(arguments: &Value, tool: &str) -> Result<Vec<String>, Stri
 fn computer_element(
     arguments: &Value,
     tool: &str,
-) -> Result<crate::computer::types::ElementTarget, String> {
-    use crate::computer::types::AgentTarget;
+) -> Result<codeg_protocol::computer::types::ElementTarget, String> {
+    use codeg_protocol::computer::types::AgentTarget;
     match computer_target(arguments, tool)? {
         Some(AgentTarget::Element(element)) => Ok(element),
         _ => Err(format!(
@@ -4066,7 +4066,7 @@ fn computer_bool(arguments: &Value, tool: &str, key: &str) -> Result<bool, Strin
 
 /// Text an action carries: a string, not empty, not over the limit.
 fn computer_text(arguments: &Value, tool: &str, key: &str) -> Result<String, String> {
-    use crate::computer::types::MAX_ACTION_TEXT_CHARS;
+    use codeg_protocol::computer::types::MAX_ACTION_TEXT_CHARS;
     let text = arguments
         .get(key)
         .and_then(Value::as_str)
@@ -4186,13 +4186,13 @@ pub fn computer_act_request(
 ) -> Result<
     (
         String,
-        crate::computer::types::ComputerActRequest,
-        Option<crate::computer::types::ActDelivery>,
+        codeg_protocol::computer::types::ComputerActRequest,
+        Option<codeg_protocol::computer::types::ActDelivery>,
     ),
     String,
 > {
-    use crate::computer::keys::{Chord, Key};
-    use crate::computer::types::{
+    use codeg_protocol::computer::keys::{Chord, Key};
+    use codeg_protocol::computer::types::{
         ActDelivery, ComputerActRequest, PointerButton, ScrollDirection, ScrollUnit, MAX_HOLD_MS,
         MAX_KEY_REPEAT, MAX_SCROLL_AMOUNT,
     };
@@ -4240,7 +4240,7 @@ pub fn computer_act_request(
         }
         "computer_drag" => {
             let generation = computer_generation(arguments, tool, "from")?;
-            let point = |name: &str| -> Result<crate::computer::types::PointTarget, String> {
+            let point = |name: &str| -> Result<codeg_protocol::computer::types::PointTarget, String> {
                 let value = arguments
                     .get(name)
                     .filter(|v| !v.is_null())
@@ -4251,7 +4251,7 @@ pub fn computer_act_request(
                         )
                     })?;
                 let (x, y) = computer_coordinate(value, tool)?;
-                Ok(crate::computer::types::PointTarget {
+                Ok(codeg_protocol::computer::types::PointTarget {
                     generation: generation.clone(),
                     x,
                     y,
@@ -4277,7 +4277,7 @@ pub fn computer_act_request(
                         arguments,
                         tool,
                         "durationMs",
-                        0..=crate::computer::types::MAX_DRAG_MS,
+                        0..=codeg_protocol::computer::types::MAX_DRAG_MS,
                         0,
                     )?),
                 },
@@ -4333,8 +4333,8 @@ pub fn computer_act_request(
                 modifiers: computer_modifiers(arguments, tool)?,
             };
             let target = match computer_target(arguments, tool)? {
-                Some(crate::computer::types::AgentTarget::Element(e)) => Some(e),
-                Some(crate::computer::types::AgentTarget::Point(_)) => {
+                Some(codeg_protocol::computer::types::AgentTarget::Element(e)) => Some(e),
+                Some(codeg_protocol::computer::types::AgentTarget::Point(_)) => {
                     return Err(format!(
                         "{tool} presses a key on an element (`ref`) or on whatever has focus — \
                          not at a coordinate"
@@ -4529,7 +4529,7 @@ pub fn render_task_ack(outcome: &Value) -> Value {
 }
 
 /// Map a `submit_result` round-trip outcome (a serialized
-/// [`crate::cli_run::output_schema::SubmitOutcome`]) into an MCP `tools/call`
+/// `codeg_lib::cli_run::output_schema::SubmitOutcome`) into an MCP `tools/call`
 /// result. A refused result is not a tool error, as with
 /// [`render_authoring_result`]: the agent reads what to fix and calls again.
 /// The text carries the mismatches too — some hosts show the model only the
@@ -4558,7 +4558,7 @@ pub fn render_submit_result(outcome: &Value) -> Value {
 }
 
 /// Map a `create_automation` / `create_work_task` round-trip outcome (a
-/// serialized [`crate::acp::chat_authoring::AuthoringOutcome`]) into an MCP
+/// serialized `codeg_lib::acp::chat_authoring::AuthoringOutcome`) into an MCP
 /// `tools/call` result.
 ///
 /// A refusal (feature off, folder not resolvable, bad cron) renders as readable
@@ -4610,7 +4610,7 @@ pub fn render_authoring_result(outcome: &Value) -> Value {
 }
 
 /// Map a personal-agent tool outcome (a serialized
-/// [`crate::personal_agent::tools::ToolOutcome`]) into an MCP `tools/call`
+/// `codeg_lib::personal_agent::tools::ToolOutcome`) into an MCP `tools/call`
 /// result. The text rides in `content` and the whole outcome in
 /// `structuredContent`, because hosts read one or the other. A refusal is not
 /// a tool error: the model reads why and corrects the call.
@@ -4714,8 +4714,9 @@ fn render_session_summary_text(o: &Value) -> String {
     out
 }
 
-/// Map a serialized [`super::types::DelegationTaskReport`] into MCP `tools/call`
-/// result content. Shared by `delegate_to_agent` and `cancel_delegation`, which
+/// Map a serialized
+/// [`codeg_protocol::acp::delegation::types::DelegationTaskReport`] into MCP
+/// `tools/call` result content. Shared by `delegate_to_agent` and `cancel_delegation`, which
 /// each resolve to a single report; `get_delegation_status` no longer uses this
 /// path — it always renders via [`render_status_result`] / [`render_batch_report`].
 /// Kept separate so unit tests can assert the mapping without a real socket.
@@ -4876,7 +4877,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             agents.len(),
-            crate::models::agent::BUILTIN_AGENT_TYPES.len()
+            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len()
         );
         assert!(agents.iter().any(|a| a == "hermes"));
         assert!(agents.iter().any(|a| a == "code_buddy"));
@@ -4892,7 +4893,7 @@ mod tests {
         assert!(agents.iter().any(|a| a == "trae"));
         assert!(agents.iter().any(|a| a == "command_code"));
         assert!(agents.iter().any(|a| a == "minimax_code"));
-        for agent in crate::models::agent::BUILTIN_AGENT_TYPES {
+        for agent in codeg_protocol::models::agent::BUILTIN_AGENT_TYPES {
             assert!(agents
                 .iter()
                 .any(|a| a.as_str() == Some(agent.as_wire().as_ref())));
@@ -4937,7 +4938,7 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        let builtin_count = crate::models::agent::BUILTIN_AGENT_TYPES.len();
+        let builtin_count = codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len();
         assert_eq!(agents.len(), builtin_count + 2);
         // Builtins keep the embedded order and come first.
         assert_eq!(agents[0], "claude_code");
@@ -4984,7 +4985,7 @@ mod tests {
             .clone();
         assert_eq!(
             agents.len(),
-            crate::models::agent::BUILTIN_AGENT_TYPES.len() - 3 + 1
+            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len() - 3 + 1
         );
         assert!(!agents.contains(&serde_json::json!("codex")));
         assert!(!agents.contains(&serde_json::json!("grok")));
@@ -5016,7 +5017,7 @@ mod tests {
             .clone();
         assert_eq!(
             agents.len(),
-            crate::models::agent::BUILTIN_AGENT_TYPES.len()
+            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len()
         );
         assert_eq!(agents[0], "claude_code");
         assert_eq!(agents[14], "antigravity");
@@ -6753,7 +6754,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn feedback_spawn_commits_after_delivery() {
-        use crate::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
+        use codeg_protocol::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
         use tokio::net::UnixListener;
 
         // `/tmp`, not `$TMPDIR`: a socket path has ~104 bytes of `sun_path` to
@@ -6827,7 +6828,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn feedback_spawn_cancel_sends_no_commit() {
-        use crate::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
+        use codeg_protocol::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
         use tokio::net::UnixListener;
 
         // `/tmp`, not `$TMPDIR`: a socket path has ~104 bytes of `sun_path` to
@@ -6915,7 +6916,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn feedback_spawn_repeated_empty_escalates_stop_polling() {
-        use crate::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
+        use codeg_protocol::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
         use tokio::net::UnixListener;
 
         let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -7096,7 +7097,7 @@ mod tests {
     /// argument errors rather than round trips.
     #[test]
     fn eval_arguments_are_checked_before_anyone_is_asked() {
-        use crate::browser::eval::MAX_EVAL_CODE_CHARS;
+        use codeg_protocol::browser::eval::MAX_EVAL_CODE_CHARS;
         let (tab, req) =
             browser_eval_request(&json!({ "tabId": "t1", "code": "  return 1  " })).unwrap();
         assert_eq!(tab, "t1");
@@ -7174,8 +7175,8 @@ mod tests {
     /// that a ref come with its generation.
     #[test]
     fn console_and_screenshot_arguments_are_parsed_strictly() {
-        use crate::browser::capture::CaptureFormat;
-        use crate::browser::console::ConsoleLevel;
+        use codeg_protocol::browser::capture::CaptureFormat;
+        use codeg_protocol::browser::console::ConsoleLevel;
         let (tab, q) = browser_console_query(&json!({ "tabId": "t1" })).unwrap();
         assert_eq!(tab, "t1");
         assert_eq!((q.since, q.min_level, q.limit), (0, None, None));
@@ -7294,7 +7295,7 @@ mod tests {
     /// trip to codeg.
     #[test]
     fn action_tools_build_one_request_and_name_what_is_missing() {
-        use crate::browser::agent::{ActionKind, PointerButton};
+        use codeg_protocol::browser::agent::{ActionKind, PointerButton};
         let base = json!({ "tabId": "t1", "generation": "g.3.1", "ref": "e7" });
         let with = |extra: Value| {
             let mut v = base.clone();
@@ -7487,7 +7488,7 @@ mod tests {
     /// address", which reads like the site's fault.
     #[test]
     fn the_tab_tools_take_a_non_empty_string_for_each_argument() {
-        use crate::acp::browser_tools::BrowserTabOp;
+        use codeg_protocol::acp::browser_tools::BrowserTabOp;
         assert_eq!(
             browser_tab_op("browser_open_tab", &json!({ "url": " https://example.com/ " })).unwrap(),
             BrowserTabOp::Open {
@@ -7900,7 +7901,7 @@ mod tests {
     /// A clipboard read takes nothing; a write takes its text, and only that.
     #[test]
     fn clipboard_tools_parse_strictly() {
-        use crate::acp::computer_tools::ClipboardOp;
+        use codeg_protocol::acp::computer_tools::ClipboardOp;
         assert_eq!(
             computer_clipboard_op("computer_clipboard_read", &json!({})),
             Ok(ClipboardOp::Read)
@@ -7936,7 +7937,7 @@ mod tests {
     /// `computer_set_window_frame` takes numbers, at least one.
     #[test]
     fn launching_and_framing_parse_strictly() {
-        use crate::computer::types::ComputerActRequest;
+        use codeg_protocol::computer::types::ComputerActRequest;
         assert_eq!(
             computer_launch_arguments(&json!({ "name": " Calculator " })),
             Ok((Some("Calculator".to_string()), None))
@@ -8111,8 +8112,8 @@ mod tests {
     /// past the bound, is refused.
     #[test]
     fn drags_holds_and_held_modifiers_parse_strictly() {
-        use crate::computer::keys::{Chord, Key, Modifiers};
-        use crate::computer::types::{ComputerActRequest, PointTarget, PointerButton};
+        use codeg_protocol::computer::keys::{Chord, Key, Modifiers};
+        use codeg_protocol::computer::types::{ComputerActRequest, PointTarget, PointerButton};
         let (_, drag, delivery) = computer_act_request(
             "computer_drag",
             &json!({ "targetId": "w1", "from": [1, 2], "to": [30, 40.5], "generation": "3.1",
@@ -8144,7 +8145,7 @@ mod tests {
         );
         assert_eq!(
             delivery,
-            Some(crate::computer::types::ActDelivery::Foreground)
+            Some(codeg_protocol::computer::types::ActDelivery::Foreground)
         );
         let (_, hold, _) = computer_act_request(
             "computer_hold_key",
@@ -8228,7 +8229,7 @@ mod tests {
     /// front.
     #[test]
     fn a_menu_command_is_a_path_of_titles() {
-        use crate::computer::types::ComputerActRequest;
+        use codeg_protocol::computer::types::ComputerActRequest;
         let (id, menu, delivery) = computer_act_request(
             "computer_invoke_menu",
             &json!({ "targetId": "w4", "path": [" File ", "Export", "PDF…"] }),
@@ -8274,8 +8275,8 @@ mod tests {
     /// type a character is refused without an element to type it into.
     #[test]
     fn computer_action_arguments_are_checked_before_any_round_trip() {
-        use crate::computer::keys::{Key, Modifiers};
-        use crate::computer::types::{
+        use codeg_protocol::computer::keys::{Key, Modifiers};
+        use codeg_protocol::computer::types::{
             ActDelivery, AgentTarget, ComputerActRequest, ElementTarget, PointTarget,
             PointerButton, ScrollDirection, ScrollUnit,
         };
@@ -8452,7 +8453,7 @@ mod tests {
             key,
             ComputerActRequest::Key {
                 target: None,
-                chord: crate::computer::keys::Chord {
+                chord: codeg_protocol::computer::keys::Chord {
                     key: Key::Tab,
                     modifiers: Modifiers {
                         shift: true,
@@ -8661,12 +8662,12 @@ mod tests {
     #[cfg(unix)]
     fn fake_listener(
         dir: &tempfile::TempDir,
-        answer: impl Fn(&crate::acp::delegation::transport::BrokerMessage) -> Option<Value>
+        answer: impl Fn(&codeg_protocol::acp::delegation::transport::BrokerMessage) -> Option<Value>
             + Send
             + Sync
             + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
-        use crate::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
+        use codeg_protocol::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
         use tokio::net::UnixListener;
         let sock = dir.path().join("as.sock").to_string_lossy().to_string();
         let listener = UnixListener::bind(&sock).unwrap();
@@ -8725,7 +8726,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_parent_that_understands_assistants_gets_the_parameter_and_its_roster() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_listener(&dir, |msg| match msg {
             BrokerMessage::Ping => Some(json!({"ok": true, "assistants": true})),
@@ -8759,7 +8760,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_parent_that_predates_assistants_keeps_the_embedded_schema() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         // The exact answer an old listener gives, and it would drop the
         // connection on a message it cannot decode.
@@ -8779,7 +8780,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn no_answer_is_not_a_verdict_and_is_asked_again() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let answered_by_server = answered.clone();
@@ -8833,7 +8834,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_assistant_call_is_refused_locally_by_a_parent_that_predates_assistants() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_listener(&dir, |msg| match msg {
             BrokerMessage::Ping => Some(json!({"ok": true})),
@@ -8860,7 +8861,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_assistant_call_is_forwarded_to_a_parent_that_understands_it() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_listener(&dir, |msg| match msg {
             BrokerMessage::Ping => Some(json!({"ok": true, "assistants": true})),
@@ -8913,7 +8914,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn submit_result_takes_the_runs_schema_and_only_with_its_group() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let schema = json!({"type": "object", "required": ["verdict"]});
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let answer = schema.clone();
@@ -8946,7 +8947,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn no_schema_lists_no_submit_result_and_no_answer_is_asked_again() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_listener(&dir, |msg| match msg {
             BrokerMessage::ResultSchema(_) => Some(json!({ "schema": null })),
@@ -8975,7 +8976,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn submit_result_hands_the_result_to_the_parent_and_says_what_to_fix() {
-        use crate::acp::delegation::transport::BrokerMessage;
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, _seen) = fake_listener(&dir, |msg| match msg {
             BrokerMessage::SubmitResult(req) if req.result == json!({"verdict": "pass"}) => {

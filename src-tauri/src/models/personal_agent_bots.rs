@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn the_tools_offer_the_shapes_and_colours_drawn() {
         let tools: serde_json::Value =
-            serde_json::from_str(include_str!("../acp/delegation/tool_schema.json")).unwrap();
+            serde_json::from_str(crate::acp::delegation::companion::TOOL_SCHEMA_JSON).unwrap();
         let mut seen = 0;
         for tool in tools.as_array().unwrap() {
             let props = &tool["inputSchema"]["properties"];

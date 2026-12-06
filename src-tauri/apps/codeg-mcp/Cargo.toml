@@ -1,0 +1,40 @@
+[package]
+name = "codeg-mcp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Per-launch stdio MCP companion that surfaces codeg's tools to an agent CLI"
+
+[lib]
+name = "codeg_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "codeg-mcp"
+path = "src/main.rs"
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `time` for the broker round-trip budgets and the parent watchdog; `io-std`
+# for the bin's stdin/stdout JSON-RPC channel. The rest come with the
+# workspace entry.
+tokio = { workspace = true, features = ["time", "io-std"] }
+uuid = { workspace = true }
+
+# `parent_watcher`: `kill(pid, 0)` on Unix, `OpenProcess` +
+# `GetExitCodeProcess` on Windows.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# `start_paused` in the parent watcher's tests.
+tokio = { workspace = true, features = ["test-util"] }

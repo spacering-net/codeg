@@ -38,17 +38,21 @@
 
 pub mod assistants;
 pub mod broker;
-pub mod companion;
 pub mod depth;
 pub mod event_emitter;
 pub mod listener;
 pub mod live_reply;
 pub mod meta_writer;
-pub mod parent_watcher;
 pub mod service;
 pub mod spawner;
 pub mod transport;
 pub mod types;
+
+// The MCP companion is the `codeg-mcp` package now; the library's own unit
+// tests still check what it serves (its tool list, how it renders a tool's
+// outcome) at the path they always used.
+#[cfg(test)]
+pub use codeg_mcp::companion;
 
 /// Canonical titles written onto a parent tool call that was announced
 /// identity-less (Cursor's `"MCP: tool"` — see
