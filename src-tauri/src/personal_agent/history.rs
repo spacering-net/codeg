@@ -1411,6 +1411,8 @@ mod tests {
             created_at: now,
             updated_at: now,
             bot_id: Some(2),
+            turn_reply_id: None,
+            turn_step: None,
         }
     }
 

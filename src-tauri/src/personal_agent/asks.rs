@@ -931,6 +931,7 @@ impl PersonalAgentEngine {
         row.segment_id = self.state.lock().await.connection_segment;
         let payload = serde_json::to_value(&card).unwrap_or_default();
         row.data = Some(payload.clone());
+        self.place_in_turn_on(bot, &mut row).await;
         let made = svc::create_ask(
             &self.db.conn,
             bot,
@@ -1541,6 +1542,8 @@ impl PersonalAgentEngine {
         row.ref_id = Some(card.ask_id.to_string());
         row.reply_to = d.origin_row_id;
         row.data = Some(serde_json::to_value(&mirror).unwrap_or_default());
+        // Where it is in the turn the origin's assistant is running.
+        row.turn_at = super::engine::turn_at_of(origin, true).await;
         let Ok(made) = svc::insert_row(&self.db.conn, origin, row).await else {
             return;
         };

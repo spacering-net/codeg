@@ -5198,6 +5198,71 @@ async fn work_a_turn_hands_out_keeps_its_place_and_the_reply_every_run() {
     }
 }
 
+/// What a turn writes while it runs says where in it (turn order): its
+/// reply names itself; a card a tool call writes is at the tool's step; a
+/// row written halfway through a run ends the run there, so what the turn
+/// says next is a run after it; a question in the bubble cuts nothing. A
+/// row from before the turn says nothing, and every place stays as the
+/// reply settles.
+#[tokio::test]
+async fn rows_written_in_a_turn_say_where_in_it() {
+    let (primary, _tmp) = configured().await;
+    role_assistant(&primary, "Coder", true).await;
+    let p = primary.bot().await;
+    let seg = open_segment(&primary).await;
+    let (mut rx, state) = live_connection(&primary, seg, "pa-ord").await;
+    primary
+        .send_owner_message("hand X out".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    primary.pump().await;
+    let (_, token) = take_prompt(&mut rx);
+    start_prompt(&state, Some(&token)).await;
+    emit(&primary, &state, "pa-ord", text("I'll hand X out."), true).await;
+    emit(&primary, &state, "pa-ord", tool("t1", "dispatch"), true).await;
+    let made = call(
+        &primary,
+        "dispatch",
+        json!({ "mode": "chat", "title": "Research X", "notes": "Find out X." }),
+    )
+    .await;
+    assert!(made.ok, "{}", made.text);
+    emit(&primary, &state, "pa-ord", text("Half of it"), true).await;
+    let mut asked = NewRow::new(TimelineKind::Question, "Which?");
+    primary.place_in_turn(&mut asked).await;
+    let mut news = NewRow::new(TimelineKind::Notice, "news");
+    primary.place_in_turn(&mut news).await;
+    let news = primary.push_row(news).await.expect("the card");
+    emit(&primary, &state, "pa-ord", text("The rest."), true).await;
+    emit(&primary, &state, "pa-ord", turn_complete("end_turn"), true).await;
+    let card = rows_of(&primary, p, TimelineKind::Dispatch).await.remove(0);
+    let reply = reply_of(&primary, card.batch_id.expect("in the delivery")).await;
+    assert_eq!(reply.turn_reply_id, Some(reply.id));
+    assert_eq!(reply.turn_step, None);
+    assert_eq!((card.turn_reply_id, card.turn_step), (Some(reply.id), Some(2)));
+    // The question: at the run's step, the run left open.
+    let at = asked.turn_at.expect("in the turn");
+    assert_eq!((at.reply, at.n), (reply.id, 3));
+    let news = svc::get_row(&primary.db.conn, news.id).await.unwrap().unwrap();
+    assert_eq!((news.turn_reply_id, news.turn_step), (Some(reply.id), Some(3)));
+    assert_eq!(
+        data_of(&reply)["texts"],
+        json!([
+            { "n": 1, "text": "I'll hand X out." },
+            { "n": 3, "text": "Half of it" },
+            { "n": 4, "text": "The rest." },
+        ])
+    );
+    let row = svc::to_row(reply.clone());
+    assert!(row.ordered && row.turn_at.is_none());
+    let row = svc::to_row(news);
+    assert!(!row.ordered);
+    assert_eq!(row.turn_at.map(|t| (t.reply, t.n)), Some((reply.id, 3)));
+    let owner = rows_of(&primary, p, TimelineKind::Owner).await.remove(0);
+    assert_eq!((owner.turn_reply_id, owner.turn_step), (None, None));
+    assert!(svc::to_row(owner).turn_at.is_none());
+}
+
 #[test]
 fn what_the_assistant_reads_back_keeps_no_process_talk() {
     let reply = super::tools::without_process_talk(json!({

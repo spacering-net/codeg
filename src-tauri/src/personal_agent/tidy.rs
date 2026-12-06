@@ -436,6 +436,7 @@ impl PersonalAgentEngine {
             "diff_cut": cut,
         }));
         let bot = self.bot().await;
+        self.place_in_turn_on(bot, &mut row).await;
         let made = svc::create_notice_with_row(
             &self.db.conn,
             bot,

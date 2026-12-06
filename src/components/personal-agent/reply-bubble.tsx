@@ -41,15 +41,17 @@ import { BlockingPrompts } from "./live-turn"
 import {
   partEntries,
   replyState,
+  stepEntries,
   turnMarkOf,
   type MessageItem,
-  type PartEntry,
+  type StepEntry,
 } from "./message-items"
 import { bubbleCorners, MessageCornersContext } from "./message-corners"
 import { MessageRow } from "./message-row"
 import { PaReplyScope } from "./pa-card-scope"
 import { QuoteBar } from "./quote-bar"
 import {
+  answeredLines,
   replyView,
   type AnsweredLine,
   type ReplyEnding,
@@ -488,18 +490,27 @@ function partBlocks({
   running,
   latest,
   readOnly = false,
+  drawRow,
 }: {
   row: TimelineRow | null
-  entries: readonly PartEntry[]
+  entries: readonly StepEntry[]
   running: boolean
   /** The turn's latest run, while it runs: it streams. */
   latest: number | null
   /** None of them the conclusion (a part not the reply's). */
   readOnly?: boolean
+  /** What a question or permission request in it draws (a turn laid out
+   *  by step), where it came; none: nothing. */
+  drawRow?: (row: TimelineRow) => Block | null
 }): Block[] {
   const conclusion = row ? conclusionOf(row) : null
   const out: Block[] = []
   for (const e of entries) {
+    if (e.kind === "row") {
+      const block = drawRow?.(e.row)
+      if (block) out.push(block)
+      continue
+    }
     if (e.kind === "pills") {
       out.push({
         key: `p${e.group}`,
@@ -888,6 +899,305 @@ const SaidBubbleBody = memo(function SaidBubbleBody({
         live: false,
         said: true,
       })}
+    </MessageRow>
+  )
+})
+
+type PartItem = Extract<MessageItem, { kind: "part" }>
+
+/**
+ * A part of a turn laid out by step (`part`): its runs, and what it asked,
+ * was answered and handed out as pills there, in the order they came — a
+ * question's card, an answer's quiet line, a group of pills between the
+ * runs. The conclusion's part also draws what the reply says of the whole
+ * turn: what it did when it wrote nothing, the prompts it waits on while it
+ * runs, the memory it used, how it ended, the messages to send again, a
+ * brief's tidy-ups and a routine's head; its runs alone act. One element
+ * whichever part is the conclusion: that is only what it draws.
+ */
+export function PartBubble({ item }: { item: PartItem }) {
+  return <PartBubbleBody item={item} heard={useLiveReply(item.row.id)} />
+}
+
+const PartBubbleBody = memo(function PartBubbleBody({
+  item,
+  heard,
+}: {
+  item: PartItem
+  heard: LiveTurn | undefined
+}) {
+  const tr = useTranslations("PersonalAgent.routines")
+  const tb = useTranslations("PersonalAgent.brief")
+  const scope = usePageScope()
+  const row = item.row
+  const conclusion = item.conclusion
+  // What the reply says of the whole turn: whether it runs, how it ended,
+  // what it did instead of text.
+  const view = useMemo(
+    () =>
+      replyView({
+        row,
+        live: heard ? heard.current : undefined,
+        attached: item.attached,
+        owners: item.owners,
+        pills: [],
+      }),
+    [row, heard, item.attached, item.owners]
+  )
+  const { texts, latest } = usePartTexts(row, item.part, heard)
+  const entries = stepEntries(texts, item.members)
+  const answered = useMemo(
+    () => new Map(answeredLines(item.members).map((a) => [a.rowId, a])),
+    [item.members]
+  )
+  // The turn being written on the page's connection: what it asks is
+  // answered here, in whichever part it came.
+  const turnLive = view.running && row.id === scope.liveRowId
+  const liveTurn = conclusion && turnLive
+  const prompting =
+    turnLive && !scope.readOnly && scope.connectionId && scope.agentType
+      ? { connectionId: scope.connectionId, agentType: scope.agentType }
+      : null
+  const asks = item.attached.some(
+    (r) =>
+      (r.kind === "question" || r.kind === "permission") &&
+      r.data?.state === "pending"
+  )
+  if (view.running && entries.length === 0 && !(conclusion && asks)) {
+    return null
+  }
+  // The turn's questions as choice cards where they came (10.7); the
+  // prompts still on the connection leave them out.
+  const questionsShown = new Set(
+    item.attached
+      .filter(isChoiceQuestionRow)
+      .map((r) => r.ref_id)
+      .filter((id): id is string => !!id)
+  )
+  // The requests the turn's rows record: each drawn in its own part.
+  const recorded = new Set(
+    item.attached
+      .filter((r) => r.kind === "question" || r.kind === "permission")
+      .map((r) => r.ref_id)
+      .filter((id): id is string => !!id)
+  )
+  const drawRow = (r: TimelineRow): Block | null => {
+    if (isChoiceQuestionRow(r)) {
+      return {
+        key: `q${r.id}`,
+        place: "bubble",
+        draw: () => <QuestionChoiceCard row={r} live={turnLive} />,
+      }
+    }
+    // Still waiting on the connection: its prompt, here.
+    if (r.data?.state === "pending" && r.ref_id && prompting) {
+      const only = new Set([r.ref_id])
+      const { connectionId, agentType } = prompting
+      return {
+        key: `w${r.id}`,
+        place: "bubble",
+        optional: true,
+        draw: () => (
+          <div
+            data-pa-prompts
+            className="mt-2 flex flex-col gap-2 empty:hidden"
+          >
+            <BlockingPrompts
+              connectionId={connectionId}
+              agentType={agentType}
+              questionsShown={questionsShown}
+              only={only}
+              anchor={r.id}
+            />
+          </div>
+        ),
+      }
+    }
+    const line = answered.get(r.id)
+    if (!line) return null
+    return {
+      key: `a${r.id}`,
+      place: "bubble",
+      draw: () => <Answered line={line} />,
+    }
+  }
+  const blocks: Block[] = partBlocks({
+    row,
+    entries,
+    running: view.running,
+    latest,
+    readOnly: !conclusion,
+    drawRow,
+  })
+  const copyText =
+    !view.running && texts.length > 0
+      ? texts.map((t) => t.text).join("\n\n")
+      : null
+  const brief = conclusion ? briefOf(row.data?.brief) : null
+  const tidied = tidyRowsOf(tidiedOf(row.data?.brief))
+  const BriefIcon = brief === "wrap" ? Sunset : Newspaper
+  const routine = conclusion ? routineOf(row.data?.routine) : null
+  if (conclusion) {
+    // Ended without a word in it: what it did instead.
+    if (!view.running && view.slot?.kind === "note" && texts.length === 0) {
+      const note = view.slot
+      blocks.push({
+        key: "note",
+        place: "bubble",
+        draw: () => <StepSlot view={note} running={false} row={row} />,
+      })
+    }
+    if (liveTurn && prompting) {
+      const { connectionId, agentType } = prompting
+      blocks.push({
+        key: "prompts",
+        place: "bubble",
+        optional: true,
+        draw: () => (
+          <div
+            data-pa-prompts
+            className="mt-2 flex flex-col gap-2 empty:hidden"
+          >
+            <BlockingPrompts
+              connectionId={connectionId}
+              agentType={agentType}
+              questionsShown={questionsShown}
+              except={recorded}
+            />
+          </div>
+        ),
+      })
+    }
+    if (liveTurn) {
+      blocks.push({
+        key: "inputs",
+        place: "bubble",
+        optional: true,
+        draw: () => <RequestInputs rows={item.attached} />,
+      })
+    }
+    const memories = !view.running ? memoriesOf(row.data?.memories) : []
+    if (memories.length > 0) {
+      blocks.push({
+        key: "memories",
+        place: "line",
+        draw: () => <UsedMemory memories={memories} />,
+      })
+    }
+    if (replyState(row) === "silent") {
+      blocks.push({
+        key: "nothing-new",
+        place: "line",
+        draw: () => <NothingNew />,
+      })
+    }
+    if (view.ending) {
+      const ending = view.ending
+      blocks.push({
+        key: "ending",
+        place: "line",
+        draw: () => <Ending ending={ending} />,
+      })
+    }
+    if (view.resend.length > 0 && !scope.readOnly) {
+      const ids = view.resend
+      blocks.push({
+        key: "resend",
+        place: "line",
+        draw: () => <Resend ids={ids} />,
+      })
+    }
+    if (brief === "brief" && !view.running && tidied.length > 0) {
+      blocks.push({
+        key: "tidied",
+        place: "card",
+        draw: () => <TidyLines framed rows={tidied} />,
+      })
+    }
+  }
+  const routineCard = routine != null && !blocks.some((b) => b.place === "card")
+  const routineWords = routine
+    ? tr("reply", { title: routine.title, seq: routine.seq ?? 1 })
+    : null
+  const showQuote = item.quote && row.reply_to != null && !item.quotesPrevious
+  const quote =
+    brief || (routine && !routineCard) || showQuote ? (
+      <>
+        {brief ? (
+          <p
+            className="mb-1.5 flex items-center gap-1 text-xs text-muted-foreground"
+            data-pa-reply-brief={brief}
+          >
+            <BriefIcon className="size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">
+              {tb(brief === "wrap" ? "replyWrap" : "replyBrief")}
+            </span>
+          </p>
+        ) : null}
+        {routine && !routineCard ? (
+          <p
+            className="mb-1.5 flex items-center gap-1 text-xs text-muted-foreground"
+            data-pa-reply-routine={routine.id ?? ""}
+          >
+            <Repeat className="size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">{routineWords}</span>
+          </p>
+        ) : null}
+        {showQuote ? (
+          <QuoteBar targetId={row.reply_to!} tone="light" className="mb-2" />
+        ) : null}
+      </>
+    ) : null
+  return (
+    <MessageRow
+      rowId={conclusion ? row.id : undefined}
+      side="start"
+      gap={item.gap}
+      tail={item.tail}
+      actions={{
+        rowId: row.id,
+        text: copyText,
+        at: row.created_at,
+        durationMs: conclusion ? view.durationMs : null,
+        live: liveTurn,
+        // Only the conclusion is the message to answer; a run that found
+        // nothing new is none.
+        quote: !conclusion || replyState(row) === "silent" ? false : undefined,
+      }}
+    >
+      {routineCard ? (
+        <CardMessage
+          data-pa-reply-routine-card={routine.id ?? ""}
+          aria-live={liveTurn ? "polite" : undefined}
+          aria-busy={liveTurn || undefined}
+          head={
+            <>
+              <Repeat aria-hidden />
+              <span
+                className="min-w-0 truncate"
+                data-pa-reply-routine={routine.id ?? ""}
+              >
+                {routineWords}
+              </span>
+            </>
+          }
+        >
+          <SheetPart className="break-words text-foreground [&>:first-child]:mt-0">
+            {quote}
+            {blocks.map((b, j) => (
+              <Fragment key={b.key}>{b.draw(j === 0)}</Fragment>
+            ))}
+          </SheetPart>
+        </CardMessage>
+      ) : (
+        drawPieces({
+          blocks,
+          head: quote,
+          tail: item.tail,
+          live: liveTurn,
+          said: !conclusion,
+        })
+      )}
     </MessageRow>
   )
 })

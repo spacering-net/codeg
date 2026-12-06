@@ -34,7 +34,7 @@ use crate::db::entities::personal_agent_segment::{self as segment, SegmentReason
 use crate::db::entities::personal_agent_timeline::{self as timeline, OwnerStatus, TimelineKind};
 use crate::db::entities::personal_agent::{self as agent, BotKind};
 use crate::db::error::DbError;
-use crate::models::personal_agent::{TimelineCursor, TimelineRow};
+use crate::models::personal_agent::{TimelineCursor, TimelineRow, TurnAt};
 
 /// Rows a range read (`since_id`) returns at most.
 pub const RANGE_ROWS_MAX: u64 = 500;
@@ -1315,6 +1315,14 @@ pub fn to_row(m: timeline::Model) -> TimelineRow {
         seen_at: m.seen_at,
         created_at: m.created_at,
         updated_at: m.updated_at,
+        ordered: m.kind == TimelineKind::Reply && m.turn_reply_id == Some(m.id),
+        turn_at: match (m.turn_reply_id, m.turn_step) {
+            (Some(reply), Some(n)) if reply != m.id && n >= 0 => Some(TurnAt {
+                reply,
+                n: n as u32,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -1371,6 +1379,10 @@ pub struct NewRow {
     pub ref_id: Option<String>,
     pub reply_to: Option<i32>,
     pub event_id: Option<i32>,
+    /// Where it stands in the turn running as it is written (the engine's
+    /// `turn_at`); `None` outside one. A reply row names itself instead
+    /// (`insert_reply_row`).
+    pub turn_at: Option<TurnAt>,
 }
 
 impl NewRow {
@@ -1386,6 +1398,25 @@ impl NewRow {
             ref_id: None,
             reply_to: None,
             event_id: None,
+            turn_at: None,
+        }
+    }
+
+    /// Whether the page draws it between what its turn says (a card, a
+    /// message, a line) rather than inside the turn's bubble: the turn's own
+    /// question or permission request, and work drawn as a pill (a check,
+    /// a pull request's round), go in the bubble.
+    pub fn cuts(&self) -> bool {
+        let data = self.data.as_ref();
+        if data.is_some_and(|d| !d["mirror_of"].is_null()) {
+            return true;
+        }
+        match self.kind {
+            TimelineKind::Question | TimelineKind::Permission => false,
+            TimelineKind::Dispatch => {
+                !data.is_some_and(|d| !d["check_for"].is_null() || !d["pr_fix"].is_null())
+            }
+            _ => true,
         }
     }
 
@@ -1407,6 +1438,8 @@ impl NewRow {
             created_at: Set(now),
             updated_at: Set(now),
             bot_id: Set(Some(bot)),
+            turn_reply_id: Set(self.turn_at.map(|t| t.reply)),
+            turn_step: Set(self.turn_at.map(|t| t.n as i32)),
         }
     }
 }
@@ -1418,6 +1451,30 @@ pub async fn insert_row(
 ) -> Result<timeline::Model, DbError> {
     require_bot(bot)?;
     Ok(row.into_active(bot, Utc::now()).insert(conn).await?)
+}
+
+/// A reply row, laid out by step: it names itself as its turn
+/// (`turn_reply_id`), the mark the page lays its turn out by, written with
+/// it before anyone reads it.
+pub async fn insert_reply_row(
+    conn: &DatabaseConnection,
+    bot: i32,
+    row: NewRow,
+) -> Result<timeline::Model, DbError> {
+    use sea_orm::TransactionTrait;
+    require_bot(bot)?;
+    let txn = conn.begin().await?;
+    let made = row.into_active(bot, Utc::now()).insert(&txn).await?;
+    timeline::Entity::update_many()
+        .col_expr(timeline::Column::TurnReplyId, Expr::value(made.id))
+        .filter(timeline::Column::Id.eq(made.id))
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
+    Ok(timeline::Model {
+        turn_reply_id: Some(made.id),
+        ..made
+    })
 }
 
 /// [`insert_row`] on any connection: a transaction that writes what the row

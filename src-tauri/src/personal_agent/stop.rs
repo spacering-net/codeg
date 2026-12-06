@@ -246,6 +246,8 @@ pub(super) struct CardFacts {
     reply_to: Option<i32>,
     conversation_folder_id: Option<i32>,
     task: Option<work_task_entity::Model>,
+    /// The card's place in the turn running.
+    turn_at: Option<crate::models::personal_agent::TurnAt>,
 }
 
 /// What booking a stop wrote, to show once it is committed.
@@ -279,11 +281,14 @@ impl PersonalAgentEngine {
             Some(t) => wts::get_model(&self.db.conn, t).await.ok(),
             None => None,
         };
+        // Read apart: the state's lock is not held while it is.
+        let turn_at = self.turn_at(true).await;
         CardFacts {
             segment_id: self.state.lock().await.connection_segment,
             reply_to,
             conversation_folder_id,
             task,
+            turn_at,
         }
     }
 
@@ -619,6 +624,7 @@ pub(super) async fn book_stop(
     card.dispatch_id = Some(d.id);
     card.segment_id = facts.segment_id;
     card.reply_to = facts.reply_to;
+    card.turn_at = facts.turn_at;
     card.data = Some(json!({
         "mode": d.mode,
         "state": DispatchState::Canceled,

@@ -2117,6 +2117,20 @@ export interface TimelineRow {
   seen_at: string | null
   created_at: string
   updated_at: string
+  /** A reply laid out by step: what its turn wrote while it ran says where
+   *  (`turn_at`). Absent or `false` on a reply from before, and on every
+   *  other row. */
+  ordered?: boolean
+  /** Where it was written in a turn that was running: that turn's reply
+   *  row and the step it was on. */
+  turn_at?: TurnAt | null
+}
+
+/** Where a row was written in a running turn: a text with ordinal `n` was
+ *  written before it, a step after `n` comes after it. */
+export interface TurnAt {
+  reply: number
+  n: number
 }
 
 /** What the owner did with one button of a card in an assistant's reply

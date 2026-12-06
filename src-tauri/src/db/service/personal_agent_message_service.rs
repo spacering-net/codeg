@@ -110,6 +110,9 @@ pub struct NewMessage {
     /// (names, avatars), as the page draws it.
     pub sender_line: serde_json::Value,
     pub receiver_line: serde_json::Value,
+    /// Where each side's line stands in the turn that side is running.
+    pub sender_turn_at: Option<crate::models::personal_agent::TurnAt>,
+    pub receiver_turn_at: Option<crate::models::personal_agent::TurnAt>,
     /// For a call made in a delivery: where its ledger entry goes.
     pub ledger: Option<LedgerSlot>,
     /// The card whose answer sends it: its ledger entry names it, so a
@@ -328,6 +331,7 @@ pub async fn send_message(
         with(common.clone(), serde_json::json!({ "direction": "out" })),
         new.sender_line.clone(),
     ));
+    out_row.turn_at = new.sender_turn_at;
     let sender_row = out_row.into_active(new.from, now).insert(&txn).await?;
     let mut in_row = NewRow::new(TimelineKind::Exchange, new.body.clone());
     in_row.ref_id = Some(format!("m{}", message.id));
@@ -336,6 +340,7 @@ pub async fn send_message(
         with(common, serde_json::json!({ "direction": "in" })),
         new.receiver_line.clone(),
     ));
+    in_row.turn_at = new.receiver_turn_at;
     let receiver_row = in_row.into_active(new.to, now).insert(&txn).await?;
     let made_item = if new.wants_reply {
         Some(

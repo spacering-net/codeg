@@ -69,6 +69,7 @@ import {
   DispatchStateChip,
   MARKDOWN_LIST_ROOM,
   num,
+  StateChip,
   CardMessage,
   SheetActions,
   SheetPart,
@@ -1027,7 +1028,10 @@ export function WorkCard({ item }: { item: WorkItem }) {
   const handoff = followup ? null : (info?.handoff ?? asHandoff(data?.handoff))
   const by = otherAssistant(info)
   const target = workTargetOf(info, row)
-  const running = state === "running"
+  // A follow-up that never went out (a turn laid out by step keeps its
+  // card): that, rather than where the work stands.
+  const notSent = data?.failed === true
+  const running = state === "running" && !notSent
   const tick = useTicking(running)
   const elapsed =
     running && info ? elapsedLabel(tick - Date.parse(info.updated_at)) : null
@@ -1044,7 +1048,9 @@ export function WorkCard({ item }: { item: WorkItem }) {
           {elapsed}
         </span>
       ) : null}
-      {info?.task ? (
+      {notSent ? (
+        <StateChip state="failed">{t("notSent")}</StateChip>
+      ) : info?.task ? (
         <LadderChip ladder={info.ladder} pr={info.task.pr} />
       ) : (
         <DispatchStateChip state={state} />

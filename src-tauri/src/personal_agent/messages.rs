@@ -1233,7 +1233,12 @@ impl PersonalAgentEngine {
             MessageAuth::Direct => (None, None, None),
             MessageAuth::Op { op_id } => (Some(LedgerSlot::outside(op_id.clone())), None, None),
         };
+        // Each side's line where it is in the turn that side is running.
+        let sender_turn_at = self.turn_at(true).await;
+        let receiver_turn_at = super::engine::turn_at_of(to.id, true).await;
         let new = msvc::NewMessage {
+            sender_turn_at,
+            receiver_turn_at,
             bundle: m.sources.clone(),
             from: me.id,
             to: to.id,
@@ -1486,6 +1491,7 @@ impl PersonalAgentEngine {
             "bots": bots,
             "refused": first_line(body, 200),
         }));
+        self.place_in_turn_on(target, &mut row).await;
         let made = svc::create_notice_with_row(
             &self.db.conn,
             target,
@@ -1944,6 +1950,7 @@ impl PersonalAgentEngine {
             "handled": handled,
             "also_stopped": [],
         }));
+        self.place_in_turn_on(bot, &mut row).await;
         if let Ok((_, card)) = svc::create_notice_with_row(
             &self.db.conn,
             bot,
@@ -2182,6 +2189,8 @@ impl PersonalAgentEngine {
                     map.insert("for_row".into(), input.origin_row.into());
                 }
                 mirror.data = Some(mdata);
+                // Where it is in the turn the origin's assistant is running.
+                mirror.turn_at = super::engine::turn_at_of(origin, true).await;
                 let Ok(made) = svc::insert_row(&self.db.conn, origin, mirror).await else {
                     return;
                 };

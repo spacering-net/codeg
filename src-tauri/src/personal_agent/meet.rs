@@ -197,6 +197,7 @@ impl PersonalAgentEngine {
         let mut row = NewRow::new(TimelineKind::Notice, body);
         row.segment_id = self.state.lock().await.connection_segment;
         row.data = Some(data);
+        self.place_in_turn_on(bot, &mut row).await;
         let (_, card) = svc::create_notice_with_row(
             &self.db.conn,
             bot,

@@ -1248,6 +1248,7 @@ impl PersonalAgentEngine {
             "unchecked_quote": quoted.unchecked,
             "reason": reason,
         }));
+        self.place_in_turn(&mut row).await;
         let (notice, card) = svc::create_notice_with_row(
             &self.db.conn,
             self.bot().await,

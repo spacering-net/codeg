@@ -1100,6 +1100,7 @@ impl PersonalAgentEngine {
             "reason": reason,
             "for_row": for_row,
         }));
+        self.place_in_turn(&mut row).await;
         let (notice, card) = svc::create_notice_with_row(
             &self.db.conn,
             self.bot().await,
@@ -1187,6 +1188,7 @@ impl PersonalAgentEngine {
             "changes": account,
             "from_bot": bot_face(&me),
         }));
+        self.place_in_turn_on(primary.id, &mut row).await;
         match svc::create_notice_with_row(
             &self.db.conn,
             primary.id,

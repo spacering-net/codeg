@@ -438,6 +438,15 @@ impl EngineHost {
         Some(self.ensure_worker(id).await)
     }
 
+    /// Assistant `id`'s engine when one is there — the primary's, or a
+    /// worker's running — none made for asking.
+    pub async fn running_engine(&self, id: i32) -> Option<Arc<PersonalAgentEngine>> {
+        if self.primary.serves(id).await {
+            return Some(self.primary.clone());
+        }
+        self.existing_worker(id).await
+    }
+
     /// Worker `id`'s engine when one is running — none is made for asking.
     pub async fn existing_worker(&self, id: i32) -> Option<Arc<PersonalAgentEngine>> {
         self.workers.lock().await.get(&id).map(|r| r.engine.clone())

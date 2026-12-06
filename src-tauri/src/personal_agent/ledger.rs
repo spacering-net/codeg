@@ -781,6 +781,7 @@ impl PersonalAgentEngine {
             },
             "detail": why,
         }));
+        self.place_in_turn(&mut row).await;
         let made = svc::create_notice_with_row(
             &self.db.conn,
             self.bot().await,

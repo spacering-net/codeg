@@ -1577,6 +1577,48 @@ describe("the pill of what needs the owner", () => {
     expect(ownerWaitTargets(items)).toEqual([10])
   })
 
+  it("points at a request where it came in a turn laid out by step", () => {
+    // A permission asked before a card, the turn going on after it: the
+    // pill leads to it, not to the turn's conclusion.
+    const items = buildMessageItems([
+      ownerRow({
+        id: 10,
+        kind: "reply",
+        status: null,
+        batch_id: 7,
+        ordered: true,
+        body: "",
+        data: {
+          state: "running",
+          texts: [
+            { n: 1, text: "Running the tests" },
+            { n: 4, text: "Meanwhile" },
+          ],
+        },
+      }),
+      ownerRow({
+        id: 11,
+        kind: "permission",
+        status: null,
+        batch_id: 7,
+        ref_id: "p-1",
+        body: "Run tests",
+        data: { state: "pending" },
+        turn_at: { reply: 10, n: 2 },
+      }),
+      ownerRow({
+        id: 12,
+        kind: "dispatch",
+        status: null,
+        batch_id: 7,
+        dispatch_id: 5,
+        body: "Work",
+        turn_at: { reply: 10, n: 3 },
+      }),
+    ])
+    expect(ownerWaitTargets(items)).toEqual([11])
+  })
+
   it("leaves out an acceptance card nothing can be done on any more (C6)", () => {
     const row = (id: number, state: string) =>
       ownerRow({

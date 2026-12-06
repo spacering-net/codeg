@@ -87,6 +87,11 @@ pub struct Model {
     pub updated_at: DateTimeUtc,
     /// The assistant it belongs to (`personal_agent.id`).
     pub bot_id: Option<i32>,
+    /// The turn it was written in: its reply row (a reply row names itself,
+    /// a turn laid out by step). Written once, with the row.
+    pub turn_reply_id: Option<i32>,
+    /// The step that turn was on when the row was written.
+    pub turn_step: Option<i32>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

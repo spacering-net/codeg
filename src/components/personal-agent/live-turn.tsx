@@ -110,12 +110,23 @@ export function BlockingPrompts({
   connectionId,
   agentType,
   questionsShown,
+  only,
+  except,
+  anchor,
 }: {
   connectionId: string
   agentType: AgentType
   /** Questions the reply already shows as choice cards (by question id):
    *  only one the timeline has not recorded is drawn here. */
   questionsShown?: ReadonlySet<string>
+  /** Only these prompts (by request, question or approval id): the ones a
+   *  part of a turn laid out by step holds, where they came. */
+  only?: ReadonlySet<string>
+  /** Not these: drawn where they came, in a part of their own turn. */
+  except?: ReadonlySet<string>
+  /** The row a prompt drawn here stands for, when it is drawn where it
+   *  came: a jump to that row lands on the prompt itself. */
+  anchor?: number
 }) {
   const conn = usePendingPrompts(connectionId)
   const botId = useBotId()
@@ -134,14 +145,24 @@ export function BlockingPrompts({
     return out
   }, [rowsById])
   if (!conn) return null
+  const drawn = (id: string) =>
+    (only == null || only.has(id)) && !except?.has(id)
   const fail = (error: unknown) => toast.error(toErrorMessage(error))
   const fold = (id: string, prompt: React.ReactNode) =>
     ignored.has(id) ? (
-      <IgnoredFold band={false} contentClassName="min-w-0">
-        {prompt}
-      </IgnoredFold>
+      anchor != null ? (
+        <div data-row-id={anchor} className="min-w-0">
+          <IgnoredFold band={false} contentClassName="min-w-0">
+            {prompt}
+          </IgnoredFold>
+        </div>
+      ) : (
+        <IgnoredFold band={false} contentClassName="min-w-0">
+          {prompt}
+        </IgnoredFold>
+      )
     ) : (
-      <div className="flex min-w-0 flex-col gap-1">
+      <div data-row-id={anchor} className="flex min-w-0 flex-col gap-1">
         {prompt}
         <div className="flex empty:hidden">
           <CardIgnoreButton
@@ -153,7 +174,7 @@ export function BlockingPrompts({
     )
   return (
     <>
-      {conn.pendingPermission
+      {conn.pendingPermission && drawn(conn.pendingPermission.request_id)
         ? fold(
             conn.pendingPermission.request_id,
             <PermissionDialog
@@ -170,7 +191,8 @@ export function BlockingPrompts({
           )
         : null}
       {conn.pendingAskQuestion &&
-      !questionsShown?.has(conn.pendingAskQuestion.question_id)
+      !questionsShown?.has(conn.pendingAskQuestion.question_id) &&
+      drawn(conn.pendingAskQuestion.question_id)
         ? fold(
             conn.pendingAskQuestion.question_id,
             <AskQuestionCard
@@ -181,7 +203,7 @@ export function BlockingPrompts({
             />
           )
         : null}
-      {conn.pendingPlanApproval
+      {conn.pendingPlanApproval && drawn(conn.pendingPlanApproval.approval_id)
         ? fold(
             conn.pendingPlanApproval.approval_id,
             <PlanApprovalCard

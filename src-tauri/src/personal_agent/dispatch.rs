@@ -966,6 +966,7 @@ impl PersonalAgentEngine {
             // The watched pull request it fixes, and why (7.4).
             "pr_fix": pr_fix,
         }));
+        self.place_in_turn(&mut card).await;
         let card = self.push_row(card).await;
         // A round on a pull request belongs to the matter of the work that
         // made it, when there is one: no matter of its own (7.4).
@@ -2522,6 +2523,7 @@ impl PersonalAgentEngine {
             // The version of its bundle it was made on.
             "result_version": result_version,
         }));
+        self.place_in_turn(&mut card).await;
         // One transaction: a delivery that takes the event finds its card
         // there, to number it and to mark it read.
         let inserted = svc::insert_event_with_row(
@@ -3719,6 +3721,7 @@ impl PersonalAgentEngine {
             "folder_id": d.folder_id,
             "state": d.state,
         }));
+        self.place_in_turn(&mut card).await;
         self.push_row(card).await.map(|r| r.id)
     }
 

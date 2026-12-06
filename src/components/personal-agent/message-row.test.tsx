@@ -63,7 +63,7 @@ import { buildMessageItems, type MessageItem } from "./message-items"
 import { bubbleCorners, MessageRow } from "./message-row"
 import { OwnerBubble } from "./owner-bubble"
 import { QuoteBar } from "./quote-bar"
-import { ReplyBubble, SaidBubble } from "./reply-bubble"
+import { PartBubble, ReplyBubble, SaidBubble } from "./reply-bubble"
 import {
   AGENT_SURFACE,
   CardMessage,
@@ -2331,5 +2331,121 @@ describe("a quote of news or of a line between assistants (P6.3)", () => {
     fireEvent.click(quote.closest("button")!)
     expect(jumpTo).toHaveBeenCalledWith(61)
     pa.dispatchById = new Map()
+  })
+})
+
+describe("a turn laid out by step", () => {
+  afterEach(cleanup)
+
+  /** "Which one?" (step 1), a permission answered (step 2), "Then the
+   *  first" (step 3), a card (step 4), "Done" (step 5). */
+  function parts() {
+    const items = buildMessageItems([
+      row(10, "reply", {
+        batch_id: 7,
+        ordered: true,
+        body: "Done",
+        data: {
+          state: "done",
+          texts: [
+            { n: 1, text: "Which one?" },
+            { n: 3, text: "Then the first" },
+            { n: 5, text: "Done" },
+          ],
+          last_text_n: 5,
+        },
+      }),
+      row(11, "permission", {
+        batch_id: 7,
+        body: "Run tests",
+        turn_at: { reply: 10, n: 2 },
+        data: {
+          state: "answered",
+          option_id: "ok",
+          options: [{ option_id: "ok", name: "Allow once" }],
+        },
+      }),
+      row(12, "notice", {
+        body: "news",
+        data: { notice: "memory" },
+        turn_at: { reply: 10, n: 4 },
+      }),
+    ])
+    return items.filter(
+      (i): i is Extract<MessageItem, { kind: "part" }> => i.kind === "part"
+    )
+  }
+
+  it("draws an answer between the words it came between", () => {
+    const [first] = parts()
+    const { container } = draw(<PartBubble item={first} />)
+    const text = container.textContent ?? ""
+    const answer = text.indexOf("Allow once")
+    expect(answer).toBeGreaterThan(text.indexOf("Which one?"))
+    expect(text.indexOf("Then the first")).toBeGreaterThan(answer)
+    // Not the conclusion: no row of its own, nothing to quote.
+    expect(container.querySelector("[data-row-id='10']")).toBeNull()
+  })
+
+  it("keeps a question asked before a card answerable while the turn runs", () => {
+    const items = buildMessageItems([
+      row(10, "reply", {
+        batch_id: 7,
+        ordered: true,
+        data: {
+          state: "running",
+          texts: [
+            { n: 1, text: "Which?" },
+            { n: 4, text: "Meanwhile" },
+          ],
+        },
+      }),
+      row(11, "question", {
+        batch_id: 7,
+        ref_id: "q-1",
+        body: "Where first?",
+        turn_at: { reply: 10, n: 2 },
+        data: {
+          kind: "ask",
+          state: "pending",
+          questions: [
+            {
+              id: "q1",
+              question: "Where first?",
+              header: "Start",
+              multi_select: false,
+              options: [
+                { label: "The PR", description: "" },
+                { label: "Local changes", description: "" },
+              ],
+            },
+          ],
+        },
+      }),
+      row(12, "dispatch", {
+        batch_id: 7,
+        dispatch_id: 5,
+        body: "Work",
+        turn_at: { reply: 10, n: 3 },
+      }),
+    ])
+    const first = items.find(
+      (i): i is Extract<MessageItem, { kind: "part" }> =>
+        i.kind === "part" && !i.conclusion
+    )!
+    expect(first.members.map((r) => r.id)).toEqual([11])
+    draw(<PartBubble item={first} />, { liveRowId: 10 })
+    expect(
+      screen.getByRole("button", { name: /The PR/ }).hasAttribute("disabled")
+    ).toBe(false)
+  })
+
+  it("draws the conclusion as the reply", () => {
+    const [, last] = parts()
+    expect(last.conclusion).toBe(true)
+    const { container } = draw(<PartBubble item={last} />)
+    expect(container.querySelector("[data-row-id='10']")).not.toBeNull()
+    expect(container.textContent).toContain("Done")
+    expect(container.textContent).not.toContain("Which one?")
   })
 })

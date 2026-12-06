@@ -135,7 +135,9 @@ function hasQuestions(r: TimelineRow): boolean {
   )
 }
 
-function answeredLines(attached: readonly TimelineRow[]): AnsweredLine[] {
+export function answeredLines(
+  attached: readonly TimelineRow[]
+): AnsweredLine[] {
   const lines: AnsweredLine[] = []
   for (const r of attached) {
     const data = r.data
