@@ -1,6 +1,6 @@
 "use client"
 
-import { useAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
 
@@ -14,9 +14,15 @@ import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
  * "mounted" says nothing about "seen". A tab whose work costs something per
  * change (a forge request on every folder switch, say) asks this before doing
  * it.
+ *
+ * A tab body rendered outside a panel has no panel to be hidden by, so it
+ * counts as on screen.
  */
 export function useAuxTabActive(tab: AuxPanelTab): boolean {
-  const { isOpen, activeTab } = useAuxPanelContext()
+  const panel = useOptionalAuxPanelContext()
   const route = useOptionalWorkbenchRoute()
-  return isOpen && activeTab === tab && (route?.isConversations ?? true)
+  if (!panel) return true
+  return (
+    panel.isOpen && panel.activeTab === tab && (route?.isConversations ?? true)
+  )
 }

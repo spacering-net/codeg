@@ -51,7 +51,10 @@ vi.mock("./session-details-insights", () => ({
   },
 }))
 
-vi.mock("@/contexts/aux-panel-context", () => ({ useAuxPanelContext: vi.fn() }))
+vi.mock("@/contexts/aux-panel-context", () => ({
+  useAuxPanelContext: vi.fn(),
+  useOptionalAuxPanelContext: () => null,
+}))
 vi.mock("@/contexts/tab-context", () => ({ useTabStore: vi.fn() }))
 vi.mock("@/stores/conversation-runtime-store", () => ({
   useConversationRuntimeStore: vi.fn(),

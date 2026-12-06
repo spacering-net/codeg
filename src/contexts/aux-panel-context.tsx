@@ -71,7 +71,12 @@ export function useAuxPanelContext() {
   return ctx
 }
 
-/** Optional variant for surfaces that may render outside the workspace shell. */
+/**
+ * The panel's state when there is a panel above, `null` when the tree is
+ * rendered on its own (outside the workspace shell). A tab body mounted
+ * outside the panel cannot be hidden by it, so callers that only ask "is this
+ * tab on screen" treat `null` as yes.
+ */
 export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
   return useContext(AuxPanelContext)
 }
