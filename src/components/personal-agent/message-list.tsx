@@ -1361,12 +1361,7 @@ export function MessageList({
   // corner, and shows its actions on hover.
   const placed = useMemo(() => {
     const above = items[newLineAt - 1]
-    if (
-      newLineAt <= 0 ||
-      above.kind === "time" ||
-      above.kind === "exchange" ||
-      above.tail
-    )
+    if (newLineAt <= 0 || above.kind === "time" || isLine(above) || above.tail)
       return items
     return items.map((item, i) =>
       i === newLineAt - 1 ? { ...above, tail: true } : item

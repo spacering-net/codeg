@@ -11521,7 +11521,8 @@
       "ownerWords": "主人原話",
       "notes": "補充說明",
       "handoffPending": "需求已更新 · 待送達",
-      "staleResult": "按舊需求完成"
+      "staleResult": "按舊需求完成",
+      "followupText": "跟進內容"
     },
     "event": {
       "acceptanceEvidence": "驗收依據",
@@ -11546,6 +11547,12 @@
         "failed": "自動重試失敗：{error}",
         "asked": "已問你要不要重試",
         "exhausted": "已經自動重試 {max} 次，交給你決定"
+      },
+      "line": {
+        "report": "工作匯報：{title}",
+        "check": "驗收檢查：{title}",
+        "checkRound": "驗收檢查 · 第 {round} 輪：{title}",
+        "accepted": "驗收{verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "訊息來自 <peer></peer>",
       "sentToName": "已傳訊息給 {name}",
       "fromName": "訊息來自 {name}",
-      "exchanged": "與 {names} 往來 {count} 則訊息",
+      "exchanged": "與 <names></names> 往來 {count} 則訊息",
       "state": {
         "stopped": "已收回",
         "looped": "因循環停下",

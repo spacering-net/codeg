@@ -11521,7 +11521,8 @@
       "ownerWords": "主人原话",
       "notes": "补充说明",
       "handoffPending": "需求已更新 · 待送达",
-      "staleResult": "按旧需求完成"
+      "staleResult": "按旧需求完成",
+      "followupText": "跟进内容"
     },
     "event": {
       "acceptanceEvidence": "验收依据",
@@ -11546,6 +11547,12 @@
         "failed": "自动重试失败：{error}",
         "asked": "已问你要不要重试",
         "exhausted": "已经自动重试 {max} 次，交给你决定"
+      },
+      "line": {
+        "report": "工作汇报：{title}",
+        "check": "验收检查：{title}",
+        "checkRound": "验收检查 · 第 {round} 轮：{title}",
+        "accepted": "验收{verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "消息来自 <peer></peer>",
       "sentToName": "已发消息给 {name}",
       "fromName": "消息来自 {name}",
-      "exchanged": "与 {names} 往来 {count} 条消息",
+      "exchanged": "与 <names></names> 往来 {count} 条消息",
       "state": {
         "stopped": "已收回",
         "looped": "因循环停下",

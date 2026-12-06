@@ -11521,7 +11521,8 @@
       "ownerWords": "Les mots du propriétaire",
       "notes": "Notes",
       "handoffPending": "Exigence mise à jour · en cours d'envoi",
-      "staleResult": "Terminé sur une version antérieure de l'exigence"
+      "staleResult": "Terminé sur une version antérieure de l'exigence",
+      "followupText": "Relance"
     },
     "event": {
       "acceptanceEvidence": "Éléments de la recette",
@@ -11546,6 +11547,12 @@
         "failed": "La relance automatique a échoué : {error}",
         "asked": "On t'a demandé s'il fallait le relancer",
         "exhausted": "{max, plural, one {Déjà relancé # fois — à toi de décider} other {Déjà relancé # fois — à toi de décider}}"
+      },
+      "line": {
+        "report": "Compte rendu : {title}",
+        "check": "Vérification de validation : {title}",
+        "checkRound": "Vérification de validation · tour {round} : {title}",
+        "accepted": "Validation : {verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "Message de <peer></peer>",
       "sentToName": "Message envoyé à {name}",
       "fromName": "Message de {name}",
-      "exchanged": "{count, plural, one {# message échangé} other {# messages échangés}} avec {names}",
+      "exchanged": "{count, plural, one {# message échangé} other {# messages échangés}} avec <names></names>",
       "state": {
         "stopped": "repris",
         "looped": "arrêté : tournait en rond",

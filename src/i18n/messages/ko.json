@@ -11521,7 +11521,8 @@
       "ownerWords": "소유자의 말",
       "notes": "보충 설명",
       "handoffPending": "요구사항 업데이트됨 · 전달 대기",
-      "staleResult": "이전 요구사항으로 완료됨"
+      "staleResult": "이전 요구사항으로 완료됨",
+      "followupText": "후속 내용"
     },
     "event": {
       "acceptanceEvidence": "검수 근거",
@@ -11546,6 +11547,12 @@
         "failed": "자동 재시도 실패: {error}",
         "asked": "다시 시도할지 물어봤습니다",
         "exhausted": "이미 {max}번 다시 시도했습니다 — 결정은 당신 몫입니다"
+      },
+      "line": {
+        "report": "작업 보고: {title}",
+        "check": "검수 확인: {title}",
+        "checkRound": "검수 확인 · {round}차: {title}",
+        "accepted": "검수 {verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "<peer></peer>의 메시지",
       "sentToName": "{name}에게 메시지 보냄",
       "fromName": "{name}의 메시지",
-      "exchanged": "{names}와(과) 메시지 {count}개 주고받음",
+      "exchanged": "<names></names>와(과) 메시지 {count}개 주고받음",
       "state": {
         "stopped": "회수됨",
         "looped": "순환으로 멈춤",

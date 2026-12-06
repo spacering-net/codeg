@@ -58,6 +58,18 @@ function useStateWord(): (row: TimelineRow) => string | null {
   }
 }
 
+/** Another assistant on a line: its avatar and its name. */
+function PeerName({ peer, name }: { peer: Peer; name: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1">
+      <BotAvatar avatar={peer.avatar} name={name} size={16} />
+      <span className="min-w-0 truncate font-medium text-foreground/80">
+        {name}
+      </span>
+    </span>
+  )
+}
+
 function Line({
   row,
   onOpen,
@@ -74,14 +86,7 @@ function Line({
   const peer = peerOf(row)
   const peerName = botName(peer)
   const word = stateWord(row)
-  const who = () => (
-    <span className="inline-flex min-w-0 items-center gap-1">
-      <BotAvatar avatar={peer.avatar} name={peerName} size={16} />
-      <span className="min-w-0 truncate font-medium text-foreground/80">
-        {peerName}
-      </span>
-    </span>
-  )
+  const who = () => <PeerName peer={peer} name={peerName} />
   return (
     <button
       type="button"
@@ -112,7 +117,18 @@ export function ExchangeRow({ item }: { item: ExchangeItem }) {
   const botName = useBotName()
   const enter = useEnterClass()
   const rows = item.rows
-  const names = [...new Set(rows.map((r) => botName(peerOf(r))))]
+  // Each assistant in the run once, as a single line names it: its avatar
+  // and its name.
+  // By its id — two assistants a rename left with one name are two.
+  const peers = new Map<string, Peer>()
+  for (const r of rows) {
+    const peer = peerOf(r)
+    const key = peer.id != null ? `#${peer.id}` : botName(peer)
+    if (!peers.has(key)) peers.set(key, peer)
+  }
+  const who = [...peers].map(([key, peer]) => (
+    <PeerName key={key} peer={peer} name={botName(peer)} />
+  ))
   return (
     <div
       ref={anchor}
@@ -134,10 +150,10 @@ export function ExchangeRow({ item }: { item: ExchangeItem }) {
             onClick={() => setOpen((v) => !v)}
             className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
           >
-            <span>
-              {t("exchanged", {
+            <span className="inline-flex min-w-0 items-center gap-1">
+              {t.rich("exchanged", {
                 count: rows.length,
-                names: format.list(names, { type: "conjunction" }),
+                names: () => format.list(who, { type: "conjunction" }),
               })}
             </span>
             <ChevronDown

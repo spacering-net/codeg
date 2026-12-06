@@ -11521,7 +11521,8 @@
       "ownerWords": "オーナーの言葉",
       "notes": "補足",
       "handoffPending": "要件が更新されました · 送信待ち",
-      "staleResult": "以前の要件で完了"
+      "staleResult": "以前の要件で完了",
+      "followupText": "フォローアップ内容"
     },
     "event": {
       "acceptanceEvidence": "検収の根拠",
@@ -11546,6 +11547,12 @@
         "failed": "自動再試行に失敗しました：{error}",
         "asked": "再試行するかあなたに確認しました",
         "exhausted": "すでに {max} 回再試行しました。判断はあなたに任せます"
+      },
+      "line": {
+        "report": "作業報告：{title}",
+        "check": "検収の確認：{title}",
+        "checkRound": "検収の確認 · {round} 回目：{title}",
+        "accepted": "検収：{verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "<peer></peer> からのメッセージ",
       "sentToName": "{name} にメッセージを送信",
       "fromName": "{name} からのメッセージ",
-      "exchanged": "{names} と {count} 件のやり取り",
+      "exchanged": "<names></names> と {count} 件のやり取り",
       "state": {
         "stopped": "取り消し済み",
         "looped": "堂々巡りで停止",

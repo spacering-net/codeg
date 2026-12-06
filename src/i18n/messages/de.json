@@ -11521,7 +11521,8 @@
       "ownerWords": "Worte des Besitzers",
       "notes": "Notizen",
       "handoffPending": "Anforderung aktualisiert · unterwegs",
-      "staleResult": "Mit einer früheren Version der Anforderung abgeschlossen"
+      "staleResult": "Mit einer früheren Version der Anforderung abgeschlossen",
+      "followupText": "Nachtrag"
     },
     "event": {
       "acceptanceEvidence": "Belege der Abnahme",
@@ -11546,6 +11547,12 @@
         "failed": "Automatische Wiederholung fehlgeschlagen: {error}",
         "asked": "Du wurdest gefragt, ob es wiederholt werden soll",
         "exhausted": "{max, plural, one {Schon # Mal wiederholt – du entscheidest} other {Schon # Mal wiederholt – du entscheidest}}"
+      },
+      "line": {
+        "report": "Arbeitsbericht: {title}",
+        "check": "Abnahmeprüfung: {title}",
+        "checkRound": "Abnahmeprüfung · Runde {round}: {title}",
+        "accepted": "Abnahme: {verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "Nachricht von <peer></peer>",
       "sentToName": "Nachricht an {name} gesendet",
       "fromName": "Nachricht von {name}",
-      "exchanged": "{count, plural, one {# Nachricht} other {# Nachrichten}} mit {names} ausgetauscht",
+      "exchanged": "{count, plural, one {# Nachricht} other {# Nachrichten}} mit <names></names> ausgetauscht",
       "state": {
         "stopped": "zurückgezogen",
         "looped": "angehalten: im Kreis",

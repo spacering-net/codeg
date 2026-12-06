@@ -138,6 +138,9 @@ export type MessageItem =
       /** A card of its work drawn after it (a follow-up under way, asking):
        *  that card says where the work stands now and can stop it. */
       behind: boolean
+      /** Drawn as a line in the middle (`isLine`), the card a click away:
+       *  a check's news, or news of work whose own card is drawn above. */
+      line?: boolean
     })
   /** A native card codeg wrote itself (a proposal): on the assistants'
    *  side, standing alone. `rules`: a run of one proposal rule's cards
@@ -194,7 +197,31 @@ export type MessageItem =
    *  under the part of the turn that handed it out, drawn as its news is —
    *  the news takes its place when it comes, so the work shows as one card
    *  that moves on, not a pill in the words that a card replaces. */
-  | (ItemBase & { kind: "work"; row: TimelineRow })
+  | (ItemBase & {
+      kind: "work"
+      row: TimelineRow
+      /** Drawn as a line in the middle (`isLine`), the card a click away:
+       *  a follow-up's (guidance, a continuation) — the work's own card
+       *  says where it stands. */
+      line?: boolean
+    })
+
+/** Whether a row's card is drawn as a line in the middle of the list —
+ *  what the line says, the card a click away — rather than as a message:
+ *  a check's news, and a follow-up's card or news of work whose own card is
+ *  drawn above (`carded`: the work whose cards were placed so far), which
+ *  carries where it stands and its buttons. With no such card above (it
+ *  made way for its news, or is on an older page), a follow-up's card is
+ *  the one that does, and stays a card. */
+function drawnAsLine(
+  item: Extract<MessageItem, { kind: "work" | "event" }>,
+  carded: ReadonlySet<number>
+): boolean {
+  const row = item.row
+  const above = row.dispatch_id != null && carded.has(row.dispatch_id)
+  if (item.kind === "work") return row.data?.followup === true && above
+  return numIn(row, "check_for") != null || above
+}
 
 /** The acceptance of a piece of work, drawn on its head (A4). */
 export interface AcceptanceFold {
@@ -318,7 +345,11 @@ type Placed = Exclude<MessageItem, { kind: "time" }>
 /** A line across the list, as a time line is: what is above it closes its
  *  run, what is under it starts one. */
 export function isLine(item: MessageItem | undefined): boolean {
-  return item?.kind === "time" || item?.kind === "exchange"
+  return (
+    item?.kind === "time" ||
+    item?.kind === "exchange" ||
+    ((item?.kind === "work" || item?.kind === "event") && item.line === true)
+  )
 }
 
 /** A request row shown here for another assistant (`mirror_of`). */
@@ -579,6 +610,8 @@ export function buildMessageItems(
   // How many times anything was placed (a line joining a run too): a
   // ghost stands only while nothing came since.
   let placed = 0
+  // The work whose own card is placed so far: its news after it a line.
+  const carded = new Set<number>()
   const timeOf = (row: TimelineRow, fallback: number) => {
     const parsed = Date.parse(row.created_at)
     return Number.isFinite(parsed) ? parsed : fallback
@@ -637,10 +670,13 @@ export function buildMessageItems(
         at: (stood ?? anchor).created_at,
       })
     }
+    if (item.kind === "work" || item.kind === "event") {
+      if (drawnAsLine(item, carded)) item.line = true
+      else if (item.kind === "work" && item.row.dispatch_id != null)
+        carded.add(item.row.dispatch_id)
+    }
     item.gap =
-      last == null ||
-      last.item.kind === "exchange" ||
-      sideOf(last.item) !== sideOf(item)
+      last == null || isLine(last.item) || sideOf(last.item) !== sideOf(item)
         ? "side"
         : "near"
     if (

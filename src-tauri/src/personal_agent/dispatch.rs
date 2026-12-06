@@ -1525,6 +1525,7 @@ impl PersonalAgentEngine {
             intent: None,
             asking_batch: None,
             blocks: Vec::new(),
+            handoff: None,
         };
         match svc::begin_op(
             &self.db.conn,
@@ -3429,6 +3430,7 @@ impl PersonalAgentEngine {
             intent: intent.clone(),
             asking_batch,
             blocks: Vec::new(),
+            handoff: None,
         };
         let payload = serde_json::to_value(&call).map_err(|e| e.to_string())?;
         let target = serde_json::to_value(SendTarget {
@@ -3681,12 +3683,14 @@ impl PersonalAgentEngine {
     ) -> Option<i32> {
         // Where its pill goes among what its turn wrote: the turn of the
         // call's own entry only (one let through from a card has none).
-        let own_batch = svc::get_op(&self.db.conn, op_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|op| op.batch_id)
-            .filter(|b| *b > 0);
+        let op = svc::get_op(&self.db.conn, op_id).await.ok().flatten();
+        let own_batch = op.as_ref().map(|op| op.batch_id).filter(|b| *b > 0);
+        // A send of what the handoff gained: what was added, as its card
+        // shows it — its text is only the envelope carrying it.
+        let handoff = op
+            .and_then(|op| op.payload)
+            .and_then(|p| serde_json::from_str::<FollowupCall>(&p).ok())
+            .and_then(|call| call.handoff);
         let turn = match own_batch {
             Some(b) => self.turn_mark(b).await,
             None => None,
@@ -3721,6 +3725,10 @@ impl PersonalAgentEngine {
             "folder_id": d.folder_id,
             "state": d.state,
         }));
+        let data = card.data.as_mut().and_then(|v| v.as_object_mut());
+        if let (Some(h), Some(map)) = (handoff, data) {
+            map.insert("handoff".into(), h);
+        }
         self.place_in_turn(&mut card).await;
         self.push_row(card).await.map(|r| r.id)
     }

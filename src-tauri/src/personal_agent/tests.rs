@@ -5369,6 +5369,35 @@ async fn a_message_wakes_its_receiver_and_its_answer_closes_the_wait() {
     );
 }
 
+/// An answer that wants none is not answered with an acknowledgement: it
+/// would only wake whoever wrote it with nothing to do. A question back on
+/// it goes, as does new work in a message of its own.
+#[tokio::test]
+async fn an_answer_that_wants_none_is_not_acknowledged() {
+    let (host, w, _tmp) = hosted().await;
+    let primary = host.primary();
+    let worker = host.engine_for(Some(w)).await.unwrap();
+    let p = primary.bot().await;
+    let id = sent_id(&say(&primary, json!({ "to": w.to_string(), "text": "Add the test page." })).await);
+    let done = sent_id(&say(&worker, json!({ "reply_to": format!("m{id}"), "text": "Done: /time-test, task #30." })).await);
+    assert!(!message(&primary, done).await.wants_reply);
+    let woken = pending_message_events(&primary, w).await.len();
+    let lines = rows_of(&primary, p, TimelineKind::Exchange).await.len();
+    // "Noted, the owner decides on merging": refused, nothing sent.
+    let ack = say(&primary, json!({ "reply_to": format!("m{done}"), "text": "Noted; the owner decides on merging." })).await;
+    assert!(!ack.ok, "an acknowledgement is refused");
+    assert!(ack.text.contains(&format!("m{done}")) && ack.text.contains("wants no answer"), "{}", ack.text);
+    let ack = say(&primary, json!({ "reply_to": format!("m{done}"), "text": "Received.", "wants_reply": false })).await;
+    assert!(!ack.ok, "said outright, too");
+    assert_eq!(pending_message_events(&primary, w).await.len(), woken, "the worker is not woken");
+    assert_eq!(rows_of(&primary, p, TimelineKind::Exchange).await.len(), lines, "no line");
+    // A question back on it goes.
+    let q = sent_id(
+        &say(&primary, json!({ "reply_to": format!("m{done}"), "text": "Which commit?", "wants_reply": true })).await,
+    );
+    assert!(message(&primary, q).await.wants_reply);
+}
+
 /// "Done today" reads its matters in the same number of queries whether one
 /// closed or fifty, and says of each what it said reading them one at a
 /// time: a replied message (going to the reply), one taken back (with its

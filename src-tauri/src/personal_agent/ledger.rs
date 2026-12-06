@@ -132,6 +132,12 @@ pub struct FollowupCall {
     /// brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<crate::acp::types::PromptInputBlock>,
+    /// A send of what the work's handoff gained (`deliver_additions`): what
+    /// its card shows of the additions — the owner's words, the notes — as
+    /// a handoff card does (`handoff::delta_card`), in place of the text
+    /// that carries them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<serde_json::Value>,
 }
 
 /// What a follow-up acts on — for a conversation, written before the claim,

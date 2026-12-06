@@ -11521,7 +11521,8 @@
       "ownerWords": "Palabras del propietario",
       "notes": "Notas",
       "handoffPending": "Requisito actualizado · en camino",
-      "staleResult": "Terminado con una versión anterior del requisito"
+      "staleResult": "Terminado con una versión anterior del requisito",
+      "followupText": "Seguimiento"
     },
     "event": {
       "acceptanceEvidence": "Pruebas de la aceptación",
@@ -11546,6 +11547,12 @@
         "failed": "Falló el reintento automático: {error}",
         "asked": "Se te preguntó si reintentarlo",
         "exhausted": "{max, plural, one {Ya se reintentó # vez: te toca decidir} other {Ya se reintentó # veces: te toca decidir}}"
+      },
+      "line": {
+        "report": "Informe del trabajo: {title}",
+        "check": "Revisión de aceptación: {title}",
+        "checkRound": "Revisión de aceptación · ronda {round}: {title}",
+        "accepted": "Aceptación: {verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "Mensaje de <peer></peer>",
       "sentToName": "Mensaje enviado a {name}",
       "fromName": "Mensaje de {name}",
-      "exchanged": "{count, plural, one {# mensaje} other {# mensajes}} con {names}",
+      "exchanged": "{count, plural, one {# mensaje} other {# mensajes}} con <names></names>",
       "state": {
         "stopped": "retirado",
         "looped": "detenido: daba vueltas",

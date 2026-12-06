@@ -245,12 +245,14 @@ impl PersonalAgentEngine {
             }
             _ => (None, None),
         };
+        let own = format!("bot:{}", self.bot().await);
         let call = FollowupCall {
             dispatch_id: d.id,
             message,
             intent,
             asking_batch: None,
             blocks,
+            handoff: super::handoff::delta_card(&sources, from, to, &own),
         };
         let op_id = ledger::fresh_op_id();
         // Guidance from the start, and running before the send is published:

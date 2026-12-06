@@ -11521,7 +11521,8 @@
       "ownerWords": "كلمات المالك",
       "notes": "ملاحظات",
       "handoffPending": "تم تحديث المتطلب · قيد الإرسال",
-      "staleResult": "اكتمل على نسخة سابقة من المتطلب"
+      "staleResult": "اكتمل على نسخة سابقة من المتطلب",
+      "followupText": "المتابعة"
     },
     "event": {
       "acceptanceEvidence": "أدلة القبول",
@@ -11546,6 +11547,12 @@
         "failed": "فشلت إعادة المحاولة التلقائية: {error}",
         "asked": "سُئلت إن كنت تريد إعادة المحاولة",
         "exhausted": "{max, plural, zero {لم تُعد المحاولة بعد — القرار لك} one {أُعيدت المحاولة مرة واحدة — القرار لك} two {أُعيدت المحاولة مرتين — القرار لك} few {أُعيدت المحاولة # مرات — القرار لك} many {أُعيدت المحاولة # مرة — القرار لك} other {أُعيدت المحاولة # مرة — القرار لك}}"
+      },
+      "line": {
+        "report": "تقرير العمل: {title}",
+        "check": "فحص القبول: {title}",
+        "checkRound": "فحص القبول · الجولة {round}: {title}",
+        "accepted": "القبول: {verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "رسالة من <peer></peer>",
       "sentToName": "أُرسلت رسالة إلى {name}",
       "fromName": "رسالة من {name}",
-      "exchanged": "{count, plural, zero {لا رسائل} one {رسالة واحدة} two {رسالتان} few {# رسائل} many {# رسالة} other {# رسالة}} مع {names}",
+      "exchanged": "{count, plural, zero {لا رسائل} one {رسالة واحدة} two {رسالتان} few {# رسائل} many {# رسالة} other {# رسالة}} مع <names></names>",
       "state": {
         "stopped": "سُحبت",
         "looped": "أُوقفت: دوران في حلقة",

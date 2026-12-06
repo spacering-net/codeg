@@ -11521,7 +11521,8 @@
       "ownerWords": "The owner's words",
       "notes": "Notes",
       "handoffPending": "Requirement updated · on its way",
-      "staleResult": "Finished on an earlier version of the requirement"
+      "staleResult": "Finished on an earlier version of the requirement",
+      "followupText": "Follow-up"
     },
     "event": {
       "acceptanceEvidence": "Acceptance evidence",
@@ -11546,6 +11547,12 @@
         "failed": "Automatic retry failed: {error}",
         "asked": "Asked you whether to retry it",
         "exhausted": "{max, plural, one {Retried # time already — yours to decide} other {Retried # times already — yours to decide}}"
+      },
+      "line": {
+        "report": "Work report: {title}",
+        "check": "Acceptance check: {title}",
+        "checkRound": "Acceptance check · round {round}: {title}",
+        "accepted": "Acceptance: {verdict}"
       }
     },
     "overview": {
@@ -11695,7 +11702,7 @@
       "from": "Message from <peer></peer>",
       "sentToName": "Sent a message to {name}",
       "fromName": "Message from {name}",
-      "exchanged": "Exchanged {count, plural, one {# message} other {# messages}} with {names}",
+      "exchanged": "Exchanged {count, plural, one {# message} other {# messages}} with <names></names>",
       "state": {
         "stopped": "taken back",
         "looped": "held: went round",

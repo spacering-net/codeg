@@ -6,6 +6,7 @@ import {
   buildMessageItems,
   drawnRowIds,
   listRowsOf,
+  isLine,
   isUnseen,
   itemRowIds,
   newLineIndex,
@@ -1691,6 +1692,54 @@ describe("turns laid out by step", () => {
       "part:p10:t1(I'll check / Arranged)",
       "work:11",
       "part:p10:t9(Done)*",
+    ])
+  })
+
+  it("draws a follow-up's card and the news of work whose card is above as lines", () => {
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "I'll check"],
+        [5, "Guided it"],
+      ]),
+      work(11, 3),
+      work(12, 4, { data: { followup: true, guide: "steered" } }),
+      news(13),
+    ])
+    const lines = items
+      .filter((i) => i.kind === "work" || i.kind === "event")
+      .map((i) => [i.key, isLine(i)])
+    expect(lines).toEqual([
+      ["w11", false],
+      ["w12", true],
+      ["e13", true],
+    ])
+    // A message next to a line ends its run, as next to a time line.
+    const before = items[items.findIndex((i) => i.key === "w12") - 1]
+    expect(before.kind !== "time" && before.tail).toBe(true)
+  })
+
+  it("keeps a follow-up a card when its work's own card is not above (it made way for its news)", () => {
+    // Not laid out by step: the work's card made way for its news, and the
+    // follow-up after it — under way — is the card that carries the work.
+    const items = buildMessageItems(
+      [
+        row(1, "dispatch", { batch_id: 3, dispatch_id: 50 }),
+        row(2, "result", { dispatch_id: 50, data: { state: "review" } }),
+        row(3, "dispatch", {
+          batch_id: 4,
+          dispatch_id: 50,
+          data: { followup: true, guide: "steered" },
+        }),
+      ],
+      new Set([50])
+    )
+    const drawn = items
+      .filter((i) => i.kind === "work" || i.kind === "event")
+      .map((i) => [i.kind, i.row.id, isLine(i)])
+    // The news in the work's card's place, then the follow-up's card.
+    expect(drawn).toEqual([
+      ["event", 2, false],
+      ["work", 3, false],
     ])
   })
 

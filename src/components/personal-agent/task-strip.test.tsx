@@ -566,6 +566,266 @@ describe("work under way, as its card", () => {
     )
     expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy()
   })
+
+  it("offers the board's next step as the work stands: [Merge…] once accepted, [Review] in review, none while checked", () => {
+    const handed: TimelineRow = {
+      ...result(1, {}),
+      kind: "dispatch",
+      batch_id: 3,
+    }
+    const card = () =>
+      buildMessageItems([handed]).find(
+        (i): i is Extract<MessageItem, { kind: "work" }> => i.kind === "work"
+      )!
+    const go = () =>
+      document.querySelector<HTMLElement>("[data-pa-acceptance-go]")
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "mergeable",
+          state: "review",
+          task: facts({ status: "review", next: "merge_ready" }),
+        }),
+      ],
+    ])
+    draw(<WorkCard item={card()} />)
+    expect(go()?.textContent).toBe("Merge…")
+    fireEvent.click(go()!)
+    expect(usePersonalAgentUi.getState().work?.dispatchId).toBe(234)
+    cleanup()
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "waiting_you",
+          state: "review",
+          task: facts({ status: "review", next: "review" }),
+        }),
+      ],
+    ])
+    draw(<WorkCard item={card()} />)
+    expect(go()?.textContent).toBe("Review")
+    cleanup()
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "checking",
+          state: "review",
+          task: facts({ status: "review", next: "review" }),
+        }),
+      ],
+    ])
+    draw(<WorkCard item={card()} />)
+    expect(go()).toBeNull()
+  })
+})
+
+describe("cards drawn as lines", () => {
+  const handed: TimelineRow = {
+    ...result(1, {}),
+    kind: "dispatch",
+    batch_id: 3,
+    data: { mode: "task", title: "Fix the cold start" },
+  }
+  const guided: TimelineRow = {
+    ...result(2, {}),
+    kind: "dispatch",
+    batch_id: 4,
+    data: {
+      mode: "task",
+      followup: true,
+      guide: "steered",
+      excerpt: '<codeg-handoff dispatch="d234" version="2">\nThis adds to…',
+      handoff: {
+        version: 2,
+        owner_excerpt: "Make it natural and calm",
+        task_excerpt: null,
+        notes: "Natural colours, room to breathe.",
+        sources: ["#480", "note:1"],
+      },
+    },
+  }
+
+  it("draws a follow-up as a line, its card a click away", () => {
+    pa.dispatchById = new Map([[234, dispatch()]])
+    const items = buildMessageItems([handed, guided], new Set([234]))
+    const works = items.filter(
+      (i): i is Extract<MessageItem, { kind: "work" }> => i.kind === "work"
+    )
+    expect(works.map((w) => w.line ?? false)).toEqual([false, true])
+    const { container } = draw(<WorkCard item={works[1]} />)
+    expect(container.querySelector("[data-pa-work-card]")).toBeNull()
+    expect(container.querySelector("[data-pa-work-line]")?.textContent).toBe(
+      "Guided (into the running turn): Fix the cold start"
+    )
+    fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector("[data-pa-work-card]")).toBeTruthy()
+    // What the guidance added, not what the work was handed first nor its
+    // task card; not the envelope it went out in.
+    expect(sheet.querySelector("[data-pa-owner-words]")?.textContent).toBe(
+      "Make it natural and calm"
+    )
+    expect(sheet.textContent).toContain("Natural colours, room to breathe.")
+    expect(sheet.textContent).not.toContain("codeg-handoff")
+    expect(sheet.querySelector("[data-pa-task-strip]")).toBeNull()
+    expect(sheet.querySelector('[data-pa-task-act="open"]')).toBeNull()
+    // [Stop] on the work stays; no footer of time and copy.
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy()
+    expect(
+      document.querySelector('[data-pa-card-line-sheet] [aria-label="Copy"]')
+    ).toBeNull()
+  })
+
+  it("shows a pull request round's contract, and nothing in place of what an older guidance added", () => {
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          handoff: {
+            version: 2,
+            delivered_version: 2,
+            owner_excerpt: "Make the cold start fast",
+            task_excerpt: null,
+            notes: "Profile first.",
+            sources: [],
+            pending: false,
+          },
+        }),
+      ],
+    ])
+    const open = (row: TimelineRow) => {
+      const item: Extract<MessageItem, { kind: "work" }> = {
+        kind: "work",
+        key: `w${row.id}`,
+        gap: "side",
+        tail: true,
+        quotesPrevious: false,
+        row,
+        line: true,
+      }
+      const { container } = draw(<WorkCard item={item} />)
+      fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+      return document.querySelector("[data-pa-card-line-sheet]")!
+    }
+    const round = open({
+      ...guided,
+      data: {
+        mode: "task",
+        followup: true,
+        excerpt: '<codeg-handoff dispatch="d234" version="2">…',
+        handoff: {
+          version: 2,
+          owner_excerpt: null,
+          task_excerpt: "Fix the failing checks",
+          notes: null,
+          sources: ["pr:7/round:1"],
+        },
+      },
+    })
+    expect(round.querySelector("[data-pa-followup-text]")?.textContent).toBe(
+      "Follow-upFix the failing checks"
+    )
+    cleanup()
+    const older = open({
+      ...guided,
+      data: {
+        mode: "task",
+        followup: true,
+        excerpt: '<codeg-handoff dispatch="d234" version="2">…',
+      },
+    })
+    // Sent before its card kept what it added: not the work's first
+    // request in its place, nor the envelope.
+    expect(older.querySelector("[data-pa-owner-words]")).toBeNull()
+    expect(older.querySelector("[data-pa-followup-text]")).toBeNull()
+    expect(older.textContent).not.toContain("codeg-handoff")
+  })
+
+  it("offers the board's next step on a follow-up drawn as a card, not in a line's bubble", () => {
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "mergeable",
+          state: "review",
+          task: facts({ status: "review", next: "merge_ready" }),
+        }),
+      ],
+    ])
+    const item = (line: boolean): Extract<MessageItem, { kind: "work" }> => ({
+      kind: "work",
+      key: "w2",
+      gap: "side",
+      tail: true,
+      quotesPrevious: false,
+      row: guided,
+      line,
+    })
+    draw(<WorkCard item={item(false)} />)
+    expect(
+      document.querySelector('[data-pa-acceptance-go="merge"]')?.textContent
+    ).toBe("Merge…")
+    cleanup()
+    const { container } = draw(<WorkCard item={item(true)} />)
+    fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+    expect(document.querySelector("[data-pa-acceptance-go]")).toBeNull()
+  })
+
+  it("shows the words a follow-up sent, and why it did not go out", () => {
+    pa.dispatchById = new Map([[234, dispatch()]])
+    const said: TimelineRow = {
+      ...guided,
+      data: {
+        mode: "task",
+        followup: true,
+        excerpt: "Also cover the empty state.",
+        failed: true,
+        error: "the task moved on",
+      },
+    }
+    // One that never went out is a card of its turn's (laid out by step).
+    const item: Extract<MessageItem, { kind: "work" }> = {
+      kind: "work",
+      key: "w2",
+      gap: "side",
+      tail: true,
+      quotesPrevious: false,
+      row: said,
+      line: true,
+    }
+    const { container } = draw(<WorkCard item={item} />)
+    fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector("[data-pa-followup-text]")?.textContent).toBe(
+      "Follow-upAlso cover the empty state."
+    )
+    expect(sheet.querySelector("[data-pa-followup-error]")?.textContent).toBe(
+      "the task moved on"
+    )
+  })
+
+  it("draws news as a line, its report and how it stood then", () => {
+    pa.dispatchById = new Map([[234, dispatch({ state: "review" })]])
+    const [news] = buildMessageItems([
+      result(5, { state: "review", excerpt: "Done." }),
+    ]).filter(
+      (i): i is Extract<MessageItem, { kind: "event" }> => i.kind === "event"
+    )
+    const { container } = draw(<EventCard item={{ ...news, line: true }} />)
+    const line = container.querySelector("[data-pa-event-line-card='news']")!
+    expect(line.textContent).toContain("Work report: Fix the cold start")
+    expect(line.textContent).toContain("In review")
+    expect(container.querySelector("[data-pa-event-card]")).toBeNull()
+    fireEvent.click(line.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector("[data-pa-event-card]")).toBeTruthy()
+    // The report leads; the task's card is the work's own card's.
+    expect(sheet.querySelector("[data-pa-report]")?.textContent).toBe("Done.")
+    expect(sheet.querySelector("[data-pa-task-strip]")).toBeNull()
+  })
 })
 
 describe("acceptance on the news (7.5)", () => {
@@ -596,15 +856,22 @@ describe("acceptance on the news (7.5)", () => {
         excerpt: "I read everything first. VERDICT: FAIL",
       }),
     ])
+    expect(news.line).toBe(true)
     const { container } = draw(<EventCard item={news} />, { zh: true })
-    expect(container.querySelector("[data-pa-check-label]")?.textContent).toBe(
+    // A line in the middle: the round, what of, what it found.
+    const line = container.querySelector("[data-pa-card-line]")!
+    expect(line.textContent).toContain("验收检查 · 第 2 轮：")
+    expect(line.textContent).toContain("不通过")
+    expect(container.querySelector("[data-pa-event-card]")).toBeNull()
+    // Its card a click away.
+    fireEvent.click(line.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector("[data-pa-check-label]")?.textContent).toBe(
       "验收检查 · 第 2 轮"
     )
-    expect(container.querySelector("[data-pa-verdict]")?.textContent).toBe(
-      "不通过"
-    )
-    expect(container.textContent).toContain("a.txt:1 still says two")
-    expect(container.textContent).not.toContain("I read everything first")
+    expect(sheet.querySelector("[data-pa-verdict]")?.textContent).toBe("不通过")
+    expect(sheet.textContent).toContain("a.txt:1 still says two")
+    expect(sheet.textContent).not.toContain("I read everything first")
   })
 
   it("an interrupted check says its round and no verdict", () => {
@@ -619,10 +886,12 @@ describe("acceptance on the news (7.5)", () => {
       }),
     ])
     const { container } = draw(<EventCard item={news} />)
-    expect(container.querySelector("[data-pa-check-label]")?.textContent).toBe(
+    fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector("[data-pa-check-label]")?.textContent).toBe(
       "Acceptance check"
     )
-    expect(container.querySelector("[data-pa-verdict]")).toBeNull()
+    expect(sheet.querySelector("[data-pa-verdict]")).toBeNull()
   })
 })
 
@@ -866,6 +1135,14 @@ describe("the acceptance on its work's head (A4)", () => {
         { dispatchId: 234, watchId: null, at: "2026-11-10T10:05:00Z" }
       )
     )
+    // Its news drawn as a line: the bubble has no [Ignore] — the work's own
+    // card's.
+    const line = draw(<EventCard item={{ ...chain(true), line: true }} />)
+    fireEvent.click(line.container.querySelector("[data-pa-card-line-open]")!)
+    expect(
+      document.querySelector("[data-pa-card-line-sheet] [data-pa-work-ignore]")
+    ).toBeNull()
+    line.unmount()
     // Read again without it: nothing waits, no [Ignore].
     act(() => read([]))
     expect(container.querySelector("[data-pa-work-ignore]")).toBeNull()
@@ -940,5 +1217,137 @@ describe("the acceptance on its work's head (A4)", () => {
     expect(fold.querySelector("[data-pa-acceptance-checking]")).toBeNull()
     expect(fold.querySelector('[data-pa-verdict="pass"]')).toBeTruthy()
     expect(fold.querySelector("[data-pa-acceptance-evidence]")).toBeTruthy()
+  })
+
+  it("says a run that failed after an earlier one passed failed, not the earlier verdict", () => {
+    pa.dispatchById = new Map([
+      [234, dispatch({ ladder: "failed", state: "failed" })],
+    ])
+    const head = result(20, { state: "failed", ladder: "failed" })
+    const found: TimelineRow = {
+      ...result(22, {}),
+      dispatch_id: 235,
+      data: { check_for: 234, check_round: 1, verdict: "pass" },
+    }
+    const check: TimelineRow = {
+      ...result(21, {}),
+      kind: "dispatch",
+      dispatch_id: 235,
+      data: { check_for: 234, check_round: 1, mode: "session" },
+    }
+    const news = buildMessageItems([check, found, head]).find(
+      (i): i is Extract<MessageItem, { kind: "event" }> =>
+        i.kind === "event" && i.row.id === 20
+    )!
+    expect(news.acceptance?.result?.id).toBe(22)
+    const { container } = draw(<EventCard item={{ ...news, line: true }} />)
+    const line = container.querySelector("[data-pa-card-line]")!
+    expect(line.textContent).toContain("Failed")
+    expect(line.textContent).not.toContain("Passed")
+  })
+
+  it("says a task's revised run is in review, not the earlier run's verdict", () => {
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "waiting_you",
+          state: "review",
+          task: facts({ status: "review", run_seq: 2 }),
+          acceptance: {
+            round_id: 1,
+            round: 1,
+            state: "accepted",
+            verdict: "pass",
+            unchecked: false,
+            decided_by: "assistant",
+            check_dispatch_id: 235,
+            current: false,
+          },
+        }),
+      ],
+    ])
+    const head = result(20, { state: "review", ladder: "waiting_you" })
+    const check: TimelineRow = {
+      ...result(21, {}),
+      kind: "dispatch",
+      dispatch_id: 235,
+      data: { check_for: 234, check_round: 1, mode: "session" },
+    }
+    const found: TimelineRow = {
+      ...result(22, {}),
+      dispatch_id: 235,
+      data: { check_for: 234, check_round: 1, verdict: "pass" },
+    }
+    const news = buildMessageItems([check, found, head]).find(
+      (i): i is Extract<MessageItem, { kind: "event" }> =>
+        i.kind === "event" && i.row.id === 20
+    )!
+    const { container } = draw(<EventCard item={{ ...news, line: true }} />)
+    const line = container.querySelector("[data-pa-card-line]")!
+    expect(line.textContent).toContain("In review")
+    expect(line.textContent).not.toContain("Passed")
+  })
+
+  it("says a new round is being checked on its news's line, not the last round's verdict, and offers nothing from the old acceptance", () => {
+    pa.dispatchById = new Map([
+      [
+        234,
+        dispatch({
+          ladder: "checking",
+          state: "review",
+          task: facts({ status: "review", next: "review" }),
+        }),
+      ],
+    ])
+    const handed: TimelineRow = {
+      ...result(19, {}),
+      kind: "dispatch",
+      data: { mode: "task", title: "Fix the cold start" },
+    }
+    const head = result(20, { state: "review", ladder: "mergeable" })
+    const round = (id: number, dispatchId: number, n: number): TimelineRow => ({
+      ...result(id, {}),
+      kind: "dispatch",
+      dispatch_id: dispatchId,
+      data: { check_for: 234, check_round: n, mode: "session" },
+    })
+    const found: TimelineRow = {
+      ...result(22, {}),
+      dispatch_id: 235,
+      data: { check_for: 234, check_round: 1, verdict: "pass" },
+    }
+    const accepted: TimelineRow = {
+      ...result(24, {}),
+      kind: "notice",
+      dispatch_id: null,
+      data: {
+        notice: "acceptance",
+        state: "acted",
+        superseded: false,
+        phase: "accepted",
+        decided_by: "assistant",
+        verdict: "pass",
+        unchecked: false,
+        dispatch_id: 234,
+        round: 1,
+        check_dispatch_id: 235,
+      },
+    }
+    const items = buildMessageItems(
+      [handed, head, round(21, 235, 1), found, accepted, round(25, 236, 2)],
+      new Set([234])
+    )
+    const news = items.find(
+      (i): i is Extract<MessageItem, { kind: "event" }> =>
+        i.kind === "event" && i.row.id === 20
+    )!
+    // Drawn as a line (the work's own card above it).
+    const { container } = draw(<EventCard item={{ ...news, line: true }} />)
+    const line = container.querySelector("[data-pa-card-line]")!
+    expect(line.textContent).toContain("Being checked · round 2")
+    expect(line.textContent).not.toContain("Passed")
+    fireEvent.click(line.querySelector("[data-pa-card-line-open]")!)
+    expect(document.querySelector("[data-pa-acceptance-go]")).toBeNull()
   })
 })

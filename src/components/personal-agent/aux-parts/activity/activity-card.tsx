@@ -528,10 +528,10 @@ export interface ActivityCardProps extends Omit<
   flash?: boolean
 }
 
-/** The buttons on a card's row: round, 28px tall as its "More", their
+/** The buttons on a card's row: round, 24px tall as its "More", their
  *  words alone (their icons are their lines' in a "More"). */
 const ROW_BUTTONS = cn(
-  "[&_[data-variant]]:h-7 [&_[data-variant]]:rounded-full [&_[data-variant]]:px-3",
+  "[&_[data-variant]]:h-6 [&_[data-variant]]:rounded-full [&_[data-variant]]:px-2.5",
   // Its leading icon; a trailing chevron (a menu of times) kept.
   "[&_[data-variant]>svg:first-child]:hidden",
   // A way in or a quiet one outlined too: every button on the row a pill.

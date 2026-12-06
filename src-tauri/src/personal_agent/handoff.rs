@@ -266,6 +266,50 @@ pub fn render_delta(
     )
 }
 
+/// What a follow-up's card shows of the additions it sends — the sources
+/// after version `from` as far as `to` — as a handoff card shows a bundle
+/// (`card_data`): the owner's words among them (the first, cut) and the
+/// notes on handing them on: `own`'s (the work's assistant's, `bot:<id>`),
+/// else the last — and, with no words of the owner's, what codeg has the
+/// work do (a pull request round's contract) or the data it came from.
+/// `None` when it adds none of these.
+pub fn delta_card(sources: &[Source], from: i32, to: i32, own: &str) -> Option<Value> {
+    let picked: Vec<&Source> = sources
+        .iter()
+        .filter(|s| s.version > from && s.version <= to)
+        .collect();
+    let owner = picked
+        .iter()
+        .find(|s| s.kind == SourceKind::Owner)
+        .map(|s| excerpt(&s.body, OWNER_EXCERPT_CHARS));
+    let task = if owner.is_none() {
+        [SourceKind::Contract, SourceKind::External]
+            .iter()
+            .find_map(|k| picked.iter().find(|s| s.kind == *k))
+            .map(|s| excerpt(&s.body, OWNER_EXCERPT_CHARS))
+    } else {
+        None
+    };
+    let notes = picked
+        .iter()
+        .rev()
+        .filter(|s| s.kind == SourceKind::RelayNote)
+        .find(|s| s.author == own)
+        .or_else(|| picked.iter().rev().find(|s| s.kind == SourceKind::RelayNote))
+        .map(|s| s.body.trim().to_string())
+        .filter(|n| !n.is_empty());
+    if owner.is_none() && task.is_none() && notes.is_none() {
+        return None;
+    }
+    Some(json!({
+        "version": to,
+        "owner_excerpt": owner,
+        "task_excerpt": task,
+        "notes": notes,
+        "sources": picked.iter().map(|s| s.input_ref.clone()).collect::<Vec<_>>(),
+    }))
+}
+
 /// The attachments of the sources after `from` (none: from the start) as
 /// far as `to`, in order.
 pub fn attachments(sources: &[Source], from: Option<i32>, to: i32) -> Vec<PromptInputBlock> {
@@ -889,6 +933,42 @@ mod tests {
 
     fn names() -> HashMap<i32, String> {
         HashMap::from([(2, "阿星".to_string()), (3, "研发".to_string())])
+    }
+
+    /// A follow-up's card shows what it adds: the owner's words of the new
+    /// versions, and the work's own assistant's note on them — not what the
+    /// work was handed first.
+    #[test]
+    fn a_delta_card_shows_what_was_added() {
+        let sources = vec![
+            src(1, 0, SourceKind::Owner, "#473", "owner", "再开发一个测试页面"),
+            src(1, 1, SourceKind::RelayNote, "notes", "bot:6", "优先核对路由"),
+            src(2, 2, SourceKind::Owner, "#480", "owner", "要自然优美风格的"),
+            src(2, 3, SourceKind::RelayNote, "m42", "bot:2", "补充韬对本次页面的要求"),
+            src(2, 4, SourceKind::RelayNote, "note:1", "bot:6", "采用自然配色"),
+        ];
+        let card = delta_card(&sources, 1, 2, "bot:6").unwrap();
+        assert_eq!(card["version"], 2);
+        assert_eq!(card["owner_excerpt"], "要自然优美风格的");
+        assert_eq!(card["notes"], "采用自然配色", "the work's own assistant's note");
+        assert_eq!(card["sources"], serde_json::json!(["#480", "m42", "note:1"]));
+        // No note of its own: the last.
+        let card = delta_card(&sources, 1, 2, "bot:9").unwrap();
+        assert_eq!(card["notes"], "采用自然配色");
+        let card = delta_card(&sources[..4], 1, 2, "bot:6").unwrap();
+        assert_eq!(card["notes"], "补充韬对本次页面的要求");
+        // Nothing of the kind added: none.
+        assert!(delta_card(&sources, 2, 2, "bot:6").is_none());
+        // A pull request round's: what codeg has it do, with no words of
+        // the owner's.
+        let round = vec![
+            src(1, 0, SourceKind::Owner, "#473", "owner", "再开发一个测试页面"),
+            src(2, 1, SourceKind::Contract, "pr:7/round:1", "codeg", "Fix the failing checks"),
+            src(2, 2, SourceKind::External, "pr:7/checks", "codeg", "log"),
+        ];
+        let card = delta_card(&round, 1, 2, "bot:6").unwrap();
+        assert!(card["owner_excerpt"].is_null());
+        assert_eq!(card["task_excerpt"], "Fix the failing checks");
     }
 
     /// The sections come in their order, each source under its label, the

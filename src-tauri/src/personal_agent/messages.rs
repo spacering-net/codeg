@@ -1008,7 +1008,9 @@ impl PersonalAgentEngine {
     /// nor `wants_reply`: the answer, or a question back, or a note on the
     /// way — codeg cannot tell, and only the answer ends their wait (sent as
     /// a new request it would leave them waiting on an answer already given,
-    /// and have this one wait on them). Handed back beside the message as
+    /// and have this one wait on them); and of an answer to a message that
+    /// wants none that asks nothing back — an acknowledgement, which only
+    /// wakes its receiver for nothing. Handed back beside the message as
     /// it would go, so a re-delivered turn's same call — sent, or on a card,
     /// before this refusal was — is found first.
     pub(super) async fn resolve_call(
@@ -1109,6 +1111,22 @@ impl PersonalAgentEngine {
             None
         };
         let wants_reply = call.wants_reply.unwrap_or(answered.is_none());
+        // An answer to a message that wants none, asking nothing back: an
+        // acknowledgement ("noted", "received, confirmed") — it would only
+        // wake whoever wrote it with nothing to do, and add a line to both
+        // conversations. Anything new for them goes as a question back, or
+        // as a message of its own.
+        let unflagged = unflagged.or_else(|| match &answered {
+            Some(m) if !m.wants_reply && !wants_reply => Some(format!(
+                "m{id} from {name} wants no answer (wants-reply=\"no\"), so nothing was sent: \
+                 an acknowledgement only wakes them with nothing to do. Write to them only with \
+                 something they need — a question back on it (`reply_to` with `wants_reply`: \
+                 true), or new work or information as a message of its own (no `reply_to`)",
+                id = m.id,
+                name = display_name(&to),
+            )),
+            _ => None,
+        });
         let lineage = self.lineage_of(input.as_ref()).await;
         let thread = match (&answered, lineage.thread_id) {
             (Some(m), _) => m.thread_id,

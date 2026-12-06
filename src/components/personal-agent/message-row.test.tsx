@@ -2155,9 +2155,14 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
       evidence: "- a.txt:1 still says two",
       note: null,
     })
+    // A check's news is a line in the middle, its card a click away.
     const open = draw(<EventCard item={eventOf([check])} />)
-    expect(open.container.textContent).toContain("a.txt:1 still says two")
-    expect(open.container.querySelector("[data-pa-show-text]")).toBeNull()
+    expect(open.container.querySelector("[data-pa-event-card]")).toBeNull()
+    expect(open.container.textContent).toContain("Acceptance check")
+    fireEvent.click(open.container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.textContent).toContain("a.txt:1 still says two")
+    expect(sheet.querySelector("[data-pa-show-text]")).toBeNull()
     cleanup()
     const folded = draw(
       <EventCard
@@ -2171,8 +2176,25 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
         ])}
       />
     )
-    expect(folded.container.textContent).not.toContain("a.txt:1")
-    expect(folded.container.querySelector("[data-pa-show-text]")).not.toBeNull()
+    fireEvent.click(folded.container.querySelector("[data-pa-card-line-open]")!)
+    const foldedSheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(foldedSheet.textContent).not.toContain("a.txt:1")
+    expect(foldedSheet.querySelector("[data-pa-show-text]")).not.toBeNull()
+  })
+
+  it("draws no time, quote or copy under a check's card in its line's bubble", () => {
+    const check = card({
+      check_for: 7,
+      check_round: 1,
+      verdict: "pass",
+      evidence: "- fine",
+      note: null,
+    })
+    const { container } = draw(<EventCard item={eventOf([check])} />)
+    fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector('[aria-label="Quote"]')).toBeNull()
+    expect(sheet.querySelector('[aria-label="Copy"]')).toBeNull()
   })
 
   it("draws no quote over it: the way to what it answers ends its head's line, a button of its own", () => {

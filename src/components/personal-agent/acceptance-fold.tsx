@@ -31,9 +31,12 @@ import {
 } from "./shared"
 
 /** The board's next step a button does, by how "today" words it. */
-const GO: Record<string, "merge" | "board" | undefined> = {
+const GO: Record<string, "merge" | "board" | "review" | undefined> = {
   merge_ready: "merge",
   needs_delivery: "board",
+  // In review with no acceptance: the owner's to review (a work's own
+  // card).
+  review: "review",
 }
 /** The board's next step that is said, nothing to press. */
 const SAID = new Set(["accepted_queued", "merge_queued", "needs_delivery"])
@@ -156,9 +159,13 @@ export function Disclosure({ open }: { open: boolean }) {
 
 /** Whether the board's next step for accepted work shows anything: a
  *  button, or words. */
-export function boardNextShown(now: DispatchInfo, readOnly: boolean): boolean {
-  const raw = now.task?.next ?? null
-  if (raw == null || !(SAID.has(raw) || GO[raw])) return false
+export function boardNextShown(
+  now: DispatchInfo,
+  readOnly: boolean,
+  review = false
+): boolean {
+  const raw = offered(now, review)
+  if (raw == null) return false
   if (SAID.has(raw)) return true
   return !readOnly
 }
@@ -168,12 +175,29 @@ export function boardNextShown(now: DispatchInfo, readOnly: boolean): boolean {
  *  head is — not only while there is a button — so the task's details it
  *  opens stay open when the work moves on under them (a merge begun says
  *  "merging" before its launch answers). */
-export function BoardNext({ now }: { now: DispatchInfo }) {
+/** The board's next step a card offers for `now`, if any: "review" only
+ *  where the card offers it (`review`: the work's own card, not while a
+ *  check is on it). */
+function offered(now: DispatchInfo, review: boolean): string | null {
+  const raw = now.task?.next ?? null
+  if (raw == null || !(SAID.has(raw) || GO[raw])) return null
+  if (raw === "review" && !review) return null
+  return raw
+}
+
+export function BoardNext({
+  now,
+  review = false,
+}: {
+  now: DispatchInfo
+  /** Offer [Review] for a task in review with no acceptance. Off, the
+   *  details it opened stay open all the same. */
+  review?: boolean
+}) {
   const view = useOptionalTasksView()
   const { readOnly } = usePageScope()
   const openWork = useOpenWork()
-  const raw = now.task?.next ?? null
-  const next = raw != null && (SAID.has(raw) || GO[raw]) ? raw : null
+  const next = offered(now, review)
   const taskId = now.task?.task_id ?? now.work_task_id
   if (taskId == null) return null
   // With the board here, its details are held whatever the next step is
