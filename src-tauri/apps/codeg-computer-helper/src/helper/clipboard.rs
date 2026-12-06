@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use super::driver_proc::DriverProc;
-use crate::computer::protocol::HelperError;
+use codeg_protocol::computer::protocol::HelperError;
 
 /// What tells the clipboard's content apart from the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

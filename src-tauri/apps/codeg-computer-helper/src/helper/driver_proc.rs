@@ -58,10 +58,10 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 use super::mcp::{McpClient, McpError, ToolCallResult};
-use crate::computer::driver::{self, DriverArtifact};
+use crate::driver::{self, DriverArtifact};
 #[cfg(target_os = "macos")]
-use crate::computer::protocol::PermissionReport;
-use crate::computer::protocol::{HelperError, HelperErrorCode};
+use codeg_protocol::computer::protocol::PermissionReport;
+use codeg_protocol::computer::protocol::{HelperError, HelperErrorCode};
 
 /// How long the driver has to finish the MCP handshake.
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -91,52 +91,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(target_os = "macos")]
 const MAX_PROBE_OUTPUT: u64 = 4096;
 
-/// Where the helper keeps the driver's per-launch home directories.
-///
-/// Computed from the account database, not from `$HOME`: the helper's
-/// decisions do not read the environment it inherited.
-pub fn helper_data_dir() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        let home = account_home_dir()?;
-        let base = if cfg!(target_os = "macos") {
-            home.join("Library").join("Application Support")
-        } else {
-            home.join(".local").join("share")
-        };
-        Some(base.join("app.codeg").join("computer-helper"))
-    }
-    #[cfg(windows)]
-    {
-        dirs::data_local_dir().map(|d| d.join("app.codeg").join("computer-helper"))
-    }
-}
-
-/// This user's home directory from `getpwuid_r`.
-#[cfg(unix)]
-fn account_home_dir() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: all out-parameters point at live, correctly sized storage.
-    let rc = unsafe {
-        libc::getpwuid_r(
-            libc::getuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut result,
-        )
-    };
-    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: `pw_dir` points into `buf`, NUL-terminated by getpwuid_r.
-    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) };
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
-}
+/// Where the helper keeps the driver's per-launch home directories; codeg
+/// copies the helper app there too (`computer::local`).
+pub use crate::driver::helper_data_dir;
 
 /// The driver's whole environment for one launch. See the module note.
 pub fn driver_environment(run_dir: &Path) -> Vec<(String, String)> {
@@ -294,7 +251,7 @@ pub fn driver_requirement() -> String {
 
 enum ChildProc {
     #[cfg(target_os = "macos")]
-    Mac(crate::computer::spawn::Child),
+    Mac(crate::spawn::Child),
     #[cfg(not(target_os = "macos"))]
     Tokio {
         child: tokio::sync::Mutex<tokio::process::Child>,
@@ -353,7 +310,7 @@ impl DriverProc {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         sweep_abandoned_runs(&base.join("runs"), stamp, |pid| {
-            crate::computer::procinfo::process_start(pid).is_some()
+            crate::procinfo::process_start(pid).is_some()
         });
         let run_dir = base
             .join("runs")
@@ -400,6 +357,7 @@ impl DriverProc {
         proc.full_size_captures = proc.captures_at_full_size().await;
         if !proc.full_size_captures {
             tracing::warn!(
+                target: "codeg_lib::computer::helper::driver_proc",
                 "the driver did not take its full-size capture setting; pointing by \
                  coordinates is off for this driver"
             );
@@ -449,7 +407,7 @@ impl DriverProc {
         ),
         HelperError,
     > {
-        use crate::computer::spawn::{spawn, ChildFd, SpawnSpec};
+        use crate::spawn::{spawn, ChildFd, SpawnSpec};
         use std::os::fd::AsRawFd;
         use std::os::unix::net::UnixStream;
 
@@ -667,7 +625,7 @@ impl DriverProc {
 /// image, and a damaged download is the next launch's to report.)
 #[cfg(target_os = "macos")]
 pub async fn probe_permissions(path: &Path) -> Result<PermissionReport, HelperError> {
-    use crate::computer::spawn::{spawn, ChildFd, SpawnSpec};
+    use crate::spawn::{spawn, ChildFd, SpawnSpec};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use tokio::io::AsyncReadExt;
@@ -756,7 +714,7 @@ pub async fn probe_permissions(path: &Path) -> Result<PermissionReport, HelperEr
 /// identifier, one of the pinned builds.
 #[cfg(target_os = "macos")]
 fn driver_launch_requirement() -> Result<Vec<u8>, HelperError> {
-    crate::computer::launch_req::pinned_build(
+    crate::launch_req::pinned_build(
         driver::DRIVER_TEAM_ID,
         driver::DRIVER_SIGNING_ID,
         driver::DRIVER_CDHASHES,
@@ -767,7 +725,7 @@ fn driver_launch_requirement() -> Result<Vec<u8>, HelperError> {
 /// Everything the running image must be. See the module note.
 #[cfg(target_os = "macos")]
 fn verify_running_driver(pid: u32) -> Result<(), String> {
-    use crate::computer::codesign::{
+    use crate::codesign::{
         check_guest, running_cdhash, running_status, Guest, CS_DEBUGGED, CS_GET_TASK_ALLOW,
         CS_RUNTIME, CS_VALID,
     };
@@ -924,7 +882,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_suspended_image_that_is_not_the_driver_is_refused() {
-        use crate::computer::spawn::{spawn, ChildFd, SpawnSpec};
+        use crate::spawn::{spawn, ChildFd, SpawnSpec};
         let child = spawn(&SpawnSpec {
             program: Path::new("/bin/ls"),
             args: &[],
@@ -948,8 +906,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn the_kernel_refuses_any_image_but_the_pinned_driver() {
-        use crate::computer::launch_req::{held_here, supported};
-        use crate::computer::spawn::{spawn, ChildFd, SpawnSpec};
+        use crate::launch_req::{held_here, supported};
+        use crate::spawn::{spawn, ChildFd, SpawnSpec};
         if !supported() || !held_here() {
             return;
         }

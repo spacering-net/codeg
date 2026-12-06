@@ -26,7 +26,7 @@ use core_foundation_sys::base::{CFRelease, CFTypeRef};
 use core_foundation_sys::dictionary::CFDictionaryRef;
 use core_foundation_sys::string::CFStringRef;
 
-use super::driver::DENIED_ENTITLEMENTS;
+use crate::driver::DENIED_ENTITLEMENTS;
 
 type SecCodeRef = *const c_void;
 type SecRequirementRef = *const c_void;

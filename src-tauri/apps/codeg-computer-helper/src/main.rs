@@ -1,6 +1,6 @@
 //! `codeg-computer-helper`: the executor behind codeg's `computer_*` tools.
 //!
-//! Everything it does lives in `codeg_lib::computer::helper`; this file holds
+//! Everything it does lives in `codeg_computer_helper::helper`; this file holds
 //! only the one thing that must not be linked into codeg itself — the calls
 //! that *ask* macOS for a permission. Raised from here, the request names the
 //! helper; raised from codeg, it would name codeg, and a person who clicked
@@ -10,8 +10,8 @@
 //! (`--request-permission <name>`), not in the one serving it: macOS takes a
 //! request from each process once.
 
-use codeg_lib::computer::helper::{run, EXIT_FAILED};
-use codeg_lib::computer::protocol::{OsPermission, PermissionAsked, REQUEST_PERMISSION_ARG};
+use codeg_computer_helper::helper::{run, EXIT_FAILED};
+use codeg_protocol::computer::protocol::{OsPermission, PermissionAsked, REQUEST_PERMISSION_ARG};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -56,8 +56,8 @@ mod macos {
     use std::ffi::c_void;
     use std::time::{Duration, Instant};
 
-    use codeg_lib::computer::protocol::OsPermission;
-    use codeg_lib::computer::tcc;
+    use codeg_computer_helper::tcc;
+    use codeg_protocol::computer::protocol::OsPermission;
     use core_foundation::base::TCFType;
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::CFDictionary;
