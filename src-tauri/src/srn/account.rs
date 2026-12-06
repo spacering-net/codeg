@@ -1304,7 +1304,7 @@ fn localized_page(mut url: url::Url, language: PageLanguage) -> url::Url {
 /// `.local` suffix, within SpaceRing's 80 UTF-16 units; none if there is
 /// none.
 fn device_name() -> Option<String> {
-    let raw = crate::commands::config_sync::snapshot::source_device();
+    let raw = crate::commands::config_sync::source_device::source_device();
     (raw != "unknown")
         .then_some(raw)
         .and_then(|raw| clean_device_name(&raw))
