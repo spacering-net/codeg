@@ -77,13 +77,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        # `macos-15-intel` (4 cores, 14 GB) runs the desktop cell next to
+        # `macos-latest` (3-core M1, 7 GB) for comparison: the arm64 cell's
+        # compile time swings between ~25 min and 3–5 h with the same cache.
+        os: [ubuntu-22.04, macos-latest, macos-15-intel, windows-latest]
         mode: [desktop, server, crates]
         # macOS runs no server cell; the server is covered by the Linux and
-        # Windows cells.
+        # Windows cells. The Intel runner only runs the desktop comparison.
         exclude:
           - os: macos-latest
             mode: server
+          - os: macos-15-intel
+            mode: server
+          - os: macos-15-intel
+            mode: crates
         include:
           - mode: desktop
             # `test-utils` exposes test scaffolding (AppState::new_for_test,
