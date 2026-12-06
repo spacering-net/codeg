@@ -1010,6 +1010,7 @@ async fn a_dispatch_waiting_on_a_permission_says_so_and_runs_on_once_answered() 
                 tool_call: serde_json::json!({ "title": "Bash" }),
                 options: Vec::new(),
                 queued: 0,
+                require_human: false,
             },
         )
         .await;
@@ -2866,6 +2867,7 @@ fn permission(request_id: &str) -> AcpEvent {
             },
         ],
         queued: 0,
+        require_human: false,
     }
 }
 
@@ -8651,6 +8653,7 @@ async fn waiting_session(engine: &PersonalAgentEngine, conn: &str, conversation:
     s.conversation_id = Some(conversation);
     s.folder_id = Some(folder);
     s.pending_permission = Some(crate::acp::session_state::PendingPermissionState {
+        require_human: false,
         request_id: format!("r-{conn}"),
         tool_call_id: "t".into(),
         tool_call: serde_json::json!({ "title": title }),
@@ -8863,6 +8866,7 @@ fn claude_plan(request_id: &str, plan: &str) -> AcpEvent {
             opt("reject", "reject_once"),
         ],
         queued: 0,
+        require_human: false,
     }
 }
 
@@ -9752,10 +9756,11 @@ async fn a_held_back_question_is_told_when_the_setting_hands_it_to_the_owner() {
     let id = session_dispatch(&engine, DispatchState::Running, "c-hb").await;
     let bus = Arc::new(crate::acp::InternalEventBus::new(Arc::new(crate::acp::EventBusMetrics::default())));
     let mut sub = bus.subscribe();
-    let emitter = EventEmitter::WebOnly {
-        broadcaster: Arc::new(crate::web::event_bridge::WebEventBroadcaster::new()),
-        bus: bus.clone(),
-    };
+    let emitter = EventEmitter::web_only(
+        Arc::new(crate::web::event_bridge::WebEventBroadcaster::new()),
+        bus.clone(),
+        None,
+    );
     let _rx = engine
         .manager
         .insert_test_connection_live("c-hb", AgentType::ClaudeCode, None, emitter)
@@ -9830,10 +9835,11 @@ async fn a_card_raised_between_the_setting_and_the_hand_off_tells_the_owner_once
     let id = session_dispatch(&engine, DispatchState::Running, "c-hb2").await;
     let bus = Arc::new(crate::acp::InternalEventBus::new(Arc::new(crate::acp::EventBusMetrics::default())));
     let mut sub = bus.subscribe();
-    let emitter = EventEmitter::WebOnly {
-        broadcaster: Arc::new(crate::web::event_bridge::WebEventBroadcaster::new()),
-        bus: bus.clone(),
-    };
+    let emitter = EventEmitter::web_only(
+        Arc::new(crate::web::event_bridge::WebEventBroadcaster::new()),
+        bus.clone(),
+        None,
+    );
     let _rx = engine
         .manager
         .insert_test_connection_live("c-hb2", AgentType::ClaudeCode, None, emitter)

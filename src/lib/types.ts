@@ -37,9 +37,22 @@ export type AgentType = BuiltinAgentType | (string & {})
 /** Wire prefix marking a custom (user-registered) ACP agent. */
 export const CUSTOM_AGENT_PREFIX = "custom:"
 
+/** Wire prefix marking a host-plugin-provided ACP agent (`custom:@plugin-<64 lowercase hex>`). */
+export const PLUGIN_PROVIDER_AGENT_PREFIX = "custom:@plugin-"
+
+const PLUGIN_PROVIDER_AGENT_RE = /^custom:@plugin-[0-9a-f]{64}$/
+
 /** True for a user-registered ACP agent. */
 export function isCustomAgentType(agentType: AgentType): boolean {
   return agentType.startsWith(CUSTOM_AGENT_PREFIX)
+}
+
+/**
+ * True for an ACP agent registered at runtime by an enabled host plugin
+ * (mirrors Rust's `is_plugin_provider_id`).
+ */
+export function isPluginProviderAgentType(agentType: AgentType): boolean {
+  return PLUGIN_PROVIDER_AGENT_RE.test(agentType)
 }
 
 /** The registry id behind `custom:<id>`, or `null` for a built-in. */
@@ -1629,6 +1642,7 @@ export type PermissionAnswerOrigin =
   | { kind: "user" }
   | { kind: "chat_channel" }
   | { kind: "cli_policy"; run_id: string }
+  | { kind: "host_plugin"; plugin_id: string }
   /** An assistant answering a plan approval for the owner (7.3.1). */
   | { kind: "assistant"; bot_id: number }
   /** The owner answering such a plan approval on an assistant's page. */
@@ -5856,6 +5870,13 @@ export type AcpEvent =
        * like a hang. Optional: absent on pre-#442 persisted envelopes.
        */
       queued?: number
+      /**
+       * True when a plugin permission hook failed closed (error, timeout, or
+       * disallowed decision) and the host requires explicit human review.
+       */
+      requireHuman?: boolean
+      /** Snake-case wire alias emitted by Rust `AcpEvent::PermissionRequest`. */
+      require_human?: boolean
     }
   | {
       type: "permission_resolved"
@@ -6433,6 +6454,10 @@ export interface PendingPermissionState {
   created_at: string
   /** Requests queued behind this card; kept live by `permission_queue_depth`. */
   queued?: number
+  /** True when policy evaluation failed closed and requires human review. */
+  requireHuman?: boolean
+  /** Snake-case wire alias emitted by Rust `PendingPermissionState`. */
+  require_human?: boolean
 }
 
 /**

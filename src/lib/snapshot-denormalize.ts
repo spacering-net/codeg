@@ -179,6 +179,10 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
           // So a client attaching mid-turn sees the same "N more waiting" hint
           // as one that was live for the original event.
           queued: wire.pending_permission.queued,
+          ...(wire.pending_permission.requireHuman ||
+          wire.pending_permission.require_human
+            ? { requireHuman: true }
+            : {}),
         }
       : null,
     // The snapshot shape already matches PendingQuestionState; pass through.
