@@ -9,6 +9,7 @@ pub mod proxy_auth;
 pub mod router;
 pub mod shutdown;
 pub mod socket_inherit;
+pub mod upload_limit;
 pub mod ws;
 pub mod ws_attach;
 
