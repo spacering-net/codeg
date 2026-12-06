@@ -2406,6 +2406,8 @@ mod tauri_app {
                 custom_skills_commands::custom_import_skill,
                 custom_skills_commands::custom_import_from_agent,
                 custom_skills_commands::custom_delete_skills,
+                crate::commands::github_skills::github_skills_scan,
+                crate::commands::github_skills::github_skills_install,
                 office_tools_commands::officecli_detect,
                 office_tools_commands::officecli_install,
                 office_tools_commands::officecli_uninstall,

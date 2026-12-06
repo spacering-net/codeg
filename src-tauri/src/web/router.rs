@@ -1880,6 +1880,14 @@ pub fn build_router_with_srn(
             post(handlers::custom_skills::custom_import_from_agent),
         )
         .route(
+            "/github_skills_scan",
+            post(handlers::github_skills::github_skills_scan),
+        )
+        .route(
+            "/github_skills_install",
+            post(handlers::github_skills::github_skills_install),
+        )
+        .route(
             "/custom_delete_skills",
             post(handlers::custom_skills::custom_delete_skills),
         )
