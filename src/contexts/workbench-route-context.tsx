@@ -31,6 +31,17 @@ export type WorkbenchRouteId =
   | "tokenUsage"
   | "canvas"
   | "harness"
+  | "pluginScreen"
+
+export interface PluginScreenRouteTarget {
+  pluginId: string
+  screenId: string
+}
+
+export interface ActivePluginScreenRoute extends PluginScreenRouteTarget {
+  /** Monotonic counter distinguishing repeated opens of the same screen. */
+  openSeq: number
+}
 
 interface WorkbenchRouteContextValue {
   routeId: WorkbenchRouteId
@@ -39,6 +50,10 @@ interface WorkbenchRouteContextValue {
   setRoute: (id: WorkbenchRouteId) => void
   /** Sugar for returning to the conversation workspace. */
   openConversations: () => void
+  /** Active full-page plugin screen when `routeId === "pluginScreen"`. */
+  pluginScreen?: ActivePluginScreenRoute | null
+  /** Open a full-page screen contributed by an enabled host plugin. */
+  openPluginScreen?: (target: PluginScreenRouteTarget) => void
 }
 
 const WorkbenchRouteContext = createContext<WorkbenchRouteContextValue | null>(
@@ -115,10 +130,34 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
   const [routeId, setRouteId] = useState<WorkbenchRouteId>(() =>
     typeof window === "undefined" ? "conversations" : lastHomeRoute()
   )
+  const [pluginScreen, setPluginScreen] =
+    useState<ActivePluginScreenRoute | null>(null)
   useEffect(() => keepHomeRoute(routeId), [routeId])
 
-  const setRoute = useCallback((id: WorkbenchRouteId) => setRouteId(id), [])
-  const openConversations = useCallback(() => setRouteId("conversations"), [])
+  const setRoute = useCallback((id: WorkbenchRouteId) => {
+    setRouteId(id)
+    if (id !== "pluginScreen") {
+      setPluginScreen(null)
+    }
+  }, [])
+
+  const openConversations = useCallback(() => {
+    setRouteId("conversations")
+    setPluginScreen(null)
+  }, [])
+
+  const openPluginScreen = useCallback((target: PluginScreenRouteTarget) => {
+    const pluginId = target.pluginId.trim()
+    const screenId = target.screenId.trim()
+    if (!pluginId || !screenId) return
+    setPluginScreen((prev) => ({
+      pluginId,
+      screenId,
+      openSeq: (prev?.openSeq ?? 0) + 1,
+    }))
+    setRouteId("pluginScreen")
+  }, [])
+
   // Told outside React too: the presence heartbeat reports the session in
   // front only while the conversations are what this window shows.
   useEffect(() => {
@@ -132,8 +171,10 @@ export function WorkbenchRouteProvider({ children }: { children: ReactNode }) {
       isConversations: routeId === "conversations",
       setRoute,
       openConversations,
+      pluginScreen,
+      openPluginScreen,
     }),
-    [routeId, setRoute, openConversations]
+    [routeId, setRoute, openConversations, pluginScreen, openPluginScreen]
   )
 
   return (

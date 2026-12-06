@@ -1,0 +1,30 @@
+<style>
+  :root {
+    color-scheme: light dark;
+    font: 14px system-ui;
+  }
+  p {
+    white-space: pre-wrap;
+  }
+</style>
+<article>
+  <strong id="status"></strong>
+  <p id="summary"></p>
+</article>
+<script>
+  const render = (data) => {
+    if (!data) return
+    document.getElementById("status").textContent =
+      data.status === "passed" ? "Review passed" : "Changes requested"
+    document.getElementById("summary").textContent = data.summary
+  }
+
+  window.codeg.ready.then(({ type, kind, version, data, locale }) => {
+    if (type !== "timelineItem" || kind !== "review-result" || version !== 1) {
+      return
+    }
+    document.documentElement.lang = locale
+    render(data)
+    window.codeg.onContextUpdate(({ data: nextData }) => render(nextData))
+  })
+</script>
