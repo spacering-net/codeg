@@ -237,6 +237,8 @@ export interface PendingPermission {
   options: PermissionOptionInfo[]
   /** Requests queued behind this card (only one shows at a time). */
   queued?: number
+  /** True when a plugin permission hook failed closed and requires human review. */
+  requireHuman?: boolean
 }
 
 /** In-flight user prompt carried on a connection (from a `user_message` event
@@ -788,6 +790,7 @@ type Action =
       fallback_kind: string
       options: PermissionOptionInfo[]
       queued?: number
+      requireHuman?: boolean
     }
   | {
       type: "PERMISSION_QUEUE_DEPTH"
@@ -2978,6 +2981,7 @@ function connectionsReducer(
           tool_call: permissionToolCall,
           options: action.options,
           queued: action.queued,
+          ...(action.requireHuman ? { requireHuman: true } : {}),
         },
       })
       return next
@@ -6161,6 +6165,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             fallback_kind: "tool",
             options: e.options,
             queued: e.queued,
+            requireHuman: e.requireHuman ?? e.require_human,
           })
           // Send OS notification when permission approval is needed — except
           // a plan approval the dispatching assistant answers for the owner.
