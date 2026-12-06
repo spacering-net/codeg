@@ -23,8 +23,9 @@
 //! schema so only agents enabled in settings are advertised.
 //! Everything heavyweight — JSON-RPC dispatch, UDS round-trip, MCP tool
 //! schema, cancellation tracking — lives in
-//! `codeg_lib::acp::delegation::{companion, transport}` so it's
-//! unit-testable without spawning a process.
+//! the `codeg_mcp` library (`companion`, `parent_watcher`) and
+//! `codeg_protocol::acp::delegation::transport` so it's unit-testable
+//! without spawning a process.
 //!
 //! Stdin lines are dispatched concurrently: synchronous methods
 //! (`initialize`, `tools/list`) emit a response inline, `tools/call`
@@ -37,11 +38,11 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use codeg_lib::acp::delegation::companion::{
+use codeg_mcp::companion::{
     dispatch_line, drain_and_cancel_all, CompanionContext, CompanionFeatures, InflightCalls,
     JsonRpcResponse, LineAction, SpawnResult,
 };
-use codeg_lib::acp::delegation::parent_watcher::{wait_for_parent_exit, DEFAULT_POLL_INTERVAL};
+use codeg_mcp::parent_watcher::{wait_for_parent_exit, DEFAULT_POLL_INTERVAL};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
 use tokio::sync::Mutex;
 
@@ -182,7 +183,7 @@ async fn write_response(
 async fn main() -> ExitCode {
     // Stderr-only subscriber: stdout is the JSON-RPC protocol channel, and
     // concurrent mcp processes share no log file. No hub/buffer/emitter.
-    let _log_guard = codeg_lib::logging::init::init_mcp();
+    let _log_guard = codeg_base::logging::init::init_mcp();
 
     let args = match parse_args() {
         Ok(a) => a,
