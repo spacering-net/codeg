@@ -606,7 +606,8 @@ fn the_experts_packs_links_are_taken_over_and_given_back() {
 
 #[tokio::test]
 async fn the_skills_sections_operations_never_touch_a_plugins_skill() {
-    use crate::commands::acp::{acp_delete_agent_skill_in, SkillPageDirs, SkillStorageKind};
+    use crate::commands::acp::SkillStorageKind;
+    use crate::commands::agent_skills::{acp_delete_agent_skill_in, SkillPageDirs};
     use crate::skills::apply::{repair_blocking, RepairRequest};
     use crate::skills::model::RepairAction;
     let fx = fx();
