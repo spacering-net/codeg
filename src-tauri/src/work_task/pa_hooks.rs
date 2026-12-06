@@ -48,10 +48,10 @@ pub fn install(hooks: Arc<dyn WorkTaskPaHooks>) {
 /// none is installed or no assistant runs here: the board then tells
 /// nobody, as it does in a process that runs no assistants.
 pub fn hooks() -> Option<Arc<dyn WorkTaskPaHooks>> {
-    running(HOOKS.get())
+    if_running(HOOKS.get())
 }
 
-fn running(hooks: Option<&Arc<dyn WorkTaskPaHooks>>) -> Option<Arc<dyn WorkTaskPaHooks>> {
+fn if_running(hooks: Option<&Arc<dyn WorkTaskPaHooks>>) -> Option<Arc<dyn WorkTaskPaHooks>> {
     hooks.filter(|h| h.running()).cloned()
 }
 
@@ -80,10 +80,10 @@ mod tests {
     #[test]
     fn hooks_are_there_only_where_the_personal_agent_runs() {
         assert!(hooks().is_none(), "no test installs the process's hooks");
-        assert!(running(None).is_none());
+        assert!(if_running(None).is_none());
         let idle: Arc<dyn WorkTaskPaHooks> = Arc::new(Hooks(false));
-        assert!(running(Some(&idle)).is_none());
+        assert!(if_running(Some(&idle)).is_none());
         let live: Arc<dyn WorkTaskPaHooks> = Arc::new(Hooks(true));
-        assert!(running(Some(&live)).is_some());
+        assert!(if_running(Some(&live)).is_some());
     }
 }
