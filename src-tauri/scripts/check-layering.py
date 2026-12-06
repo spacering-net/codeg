@@ -622,6 +622,8 @@ class Index:
                 continue
             is_pub = bool(m.group(1))
             for segs, alias in expand_use(m.group(2)):
+                if alias is None:
+                    segs = segs[:-1]  # the trailing `*`
                 tgt = self.absolutize(segs, mp, mod)
                 if tgt is None:
                     continue
@@ -688,7 +690,7 @@ class Index:
         ext = None
         for g in mod.globs:
             if g[0] == "@ext":
-                ext = ("ext", "::".join(g[1:]) + "::" + name + " (glob)")
+                ext = ("ext", "::".join(g[1:]) + "::" + name + " (via a glob re-export)")
                 continue
             gm, rest = self.split_module(g)
             if not rest:

@@ -256,6 +256,10 @@ jobs:
         run: |
           bash scripts/check-crate-boundaries.sh
           python3 scripts/check_tracing_targets.py
+          # Phase 3 of the split, until its crates exist: no code may name a
+          # module of a higher future crate (scripts/layering.txt).
+          python3 scripts/check-layering.py --self-test
+          python3 scripts/check-layering.py
 
       - name: Web handlers must route through commands/*_core
         # Lock in the dedup from Phase 8: web/handlers/{folders,conversations}.rs

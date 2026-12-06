@@ -222,6 +222,11 @@ fn main() -> ExitCode {
 async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
 ) -> ExitCode {
+    // The personal agent's hooks into the ACP layer and the board.
+    // Process-wide and stateless until the agent's host is built, so first,
+    // before anything could call through them.
+    codeg_lib::personal_agent::bridge::install_hooks();
+
     // Sweep stale ACP binary cache trash (rename-aside fallback artifacts).
     // Detached OS thread: cannot block startup, panics are caught and dropped,
     // errors are silenced, no subprocesses spawned.

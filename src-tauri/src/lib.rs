@@ -615,6 +615,13 @@ mod tauri_app {
         // flush on a graceful exit.
         let _log_guard = crate::logging::init::init_desktop();
 
+        // The upper layers' hooks into the lower ones: the personal agent's
+        // for the ACP layer and the board, and the tray the personal agent's
+        // menu bar draws on. Process-wide and stateless until the agent's
+        // host is built, so first, before anything could call through them.
+        crate::personal_agent::bridge::install_hooks();
+        crate::commands::windows::install_tray_sink();
+
         // macOS must not pause the process every agent session runs through
         // when memory runs out (see the function).
         #[cfg(target_os = "macos")]
