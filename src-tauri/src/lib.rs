@@ -14,7 +14,7 @@
 #![cfg_attr(all(test, debug_assertions), allow(linker_messages))]
 
 pub mod acp;
-pub mod acp_transcript;
+pub use codeg_history::acp_transcript;
 pub mod agent_turn_files;
 pub use acp::{
     idle_sweep_task, idle_timeout_from_env, lifecycle_subscriber_task, SWEEP_INTERVAL_SECS,
@@ -73,7 +73,7 @@ pub mod srn;
 pub mod supervise;
 pub mod text_generation;
 mod terminal;
-pub mod turn_timings;
+pub use codeg_history::turn_timings;
 pub mod update;
 pub mod web;
 pub mod work_task;

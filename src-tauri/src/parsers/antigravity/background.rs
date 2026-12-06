@@ -8,9 +8,13 @@ use crate::acp::types::{
     AcpEvent, BackgroundOutstandingTask, BackgroundSettledInfo, BackgroundTaskKind,
     BACKGROUND_TASK_DESCRIPTION_MAX_CHARS,
 };
+use crate::parsers::truncate_str;
 use crate::web::event_bridge::{emit_with_state, EventEmitter};
-use rusqlite::OptionalExtension;
+use chrono::{DateTime, Utc};
+use prost::Message as _;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -594,6 +598,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{AgentType, ContentBlock};
 
     fn put(conn: &Connection, idx: i64, step: Step) {
         conn.execute(

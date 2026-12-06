@@ -41,19 +41,13 @@
 //!   method is invoked through ACP `authenticate`, which exchanges the token.
 //!   See [`pat_sign_in_requested`].
 
+pub use codeg_history::acp::trae::*;
+
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::acp::registry::AgentDistribution;
-use crate::models::AgentType;
 use crate::parsers::AgentEnv;
-
-/// Overrides the `~/.trae` directory (config, skills, sessions).
-pub(crate) const TRAE_HOME_ENV: &str = "TRAE_HOME";
-
-/// Overrides TRAE CLI's runtime directory below [`TRAE_HOME_ENV`].
-pub(crate) const TRAECLI_HOME_ENV: &str = "TRAECLI_HOME";
 
 /// TRAE CLI's personal access token: the sign-in for a machine without a
 /// browser (a server or Docker install). TRAE CLI reads it only when its PAT
@@ -74,52 +68,13 @@ pub(crate) const TRAE_PAT_AUTH_METHOD: &str = "trae-tob-pat";
 /// quick start, which carries the macOS/Linux and Windows install commands.
 pub(crate) const TRAE_INSTALL_URL: &str = "https://docs.trae.cn/cli_get-started-with-trae-cli-2";
 
-/// `TRAE_HOME` if set (and non-empty), else `~/.trae`.
-pub(crate) fn resolve_trae_home_dir() -> PathBuf {
-    resolve_trae_home_dir_for_env(&AgentEnv::inherited())
-}
-
-/// The `.trae` directory of the TRAE CLI launched with `env`.
-pub(crate) fn resolve_trae_home_dir_for_env(env: &AgentEnv) -> PathBuf {
-    resolve_trae_home_dir_from(env.var_os(TRAE_HOME_ENV), dirs::home_dir())
-}
-
-/// The runtime directory that owns TRAE's native session rollouts.
-pub(crate) fn resolve_trae_cli_home_dir_for_env(env: &AgentEnv) -> PathBuf {
-    env.var_os(TRAECLI_HOME_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| resolve_trae_home_dir_for_env(env).join("cli"))
-}
-
-/// `<TRAECLI_HOME>/sessions`, where `token_usage_record` rows are written.
-pub(crate) fn resolve_trae_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
-    resolve_trae_cli_home_dir_for_env(env).join("sessions")
-}
-
-fn resolve_trae_home_dir_from(trae_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
-    if let Some(dir) = trae_home.filter(|value| !value.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    home.unwrap_or_default().join(".trae")
-}
-
-/// Whether this agent is backed by TRAE CLI's native rollout store.
-///
-/// Besides the built-in, this recognizes installations created before TRAE
-/// became built in, when users registered `traecli` as a custom ACP agent.
-pub(crate) fn uses_trae_rollouts(agent_type: AgentType) -> bool {
-    match agent_type {
-        AgentType::Trae => true,
-        AgentType::Custom(id) => {
-            matches!(
-                id.to_ascii_lowercase().as_str(),
-                "trae" | "traecli" | "trae-cli"
-            ) || crate::acp::custom_registry::get(id)
-                .is_some_and(|meta| distribution_runs_trae(&meta.distribution))
-        }
-        _ => false,
-    }
+/// Whether the registered custom agent `registry_id` launches `traecli` — the
+/// half of [`uses_trae_rollouts`] that needs the custom agent registry, which
+/// `custom_registry::hydrate` installs into the history crate when it fills
+/// the registry.
+pub(crate) fn custom_agent_runs_trae(registry_id: &str) -> bool {
+    crate::acp::custom_registry::get(registry_id)
+        .is_some_and(|meta| distribution_runs_trae(&meta.distribution))
 }
 
 fn distribution_runs_trae(distribution: &AgentDistribution) -> bool {
@@ -160,6 +115,8 @@ pub(crate) fn pat_sign_in_requested(overrides: &BTreeMap<String, String>) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::AgentType;
+    use std::ffi::OsString;
 
     #[test]
     fn trae_home_is_taken_verbatim_and_defaults_to_dot_trae() {

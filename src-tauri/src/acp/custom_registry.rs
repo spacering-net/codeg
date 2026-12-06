@@ -798,6 +798,11 @@ pub fn hydrate(defs: &[CustomAgentDef]) -> Vec<(String, CustomAgentError)> {
 
     drop(previous);
     *registry().write().unwrap_or_else(|e| e.into_inner()) = next;
+    // The history crate's TRAE check reads this registry through a hook; it
+    // matters only once a custom agent can be registered, which is here.
+    codeg_history::acp::trae::register_custom_agent_runs_trae(
+        crate::acp::trae::custom_agent_runs_trae,
+    );
     errors
 }
 
