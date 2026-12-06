@@ -97,6 +97,9 @@ pub trait Host: Send + Sync + 'static {
     fn announce(&self, event: &SrnAccountChanged);
     /// Opens `url` in the system browser. The failure carries nothing: an
     /// opener's own text can quote the address, which holds a request ID.
+    // Deliberately no error value (above); the trait is crate-public only
+    // because the desktop implementation lives in the root package.
+    #[allow(clippy::result_unit_err)]
     fn open_url(&self, url: &str) -> Result<(), ()>;
     /// Brings the main window to the front.
     fn bring_to_front(&self);

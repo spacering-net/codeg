@@ -27,6 +27,12 @@ pub struct Env {
     pub cache: EndpointCache,
 }
 
+impl Default for Env {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Env {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
