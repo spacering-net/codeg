@@ -21,12 +21,12 @@ use super::tree::{
     is_masked, names_a_secret, redact_secrets, without_app_menus, AppMenus, Dialect, TreeNode,
     APP_MENU_ROLES,
 };
-use crate::computer::procinfo::process_start;
-use crate::computer::protocol::{
+use crate::procinfo::process_start;
+use codeg_protocol::computer::protocol::{
     HelperError, HelperErrorCode, InstalledApp, OsPermission, RawApp, RawCapture, RawClipboard,
     RawLaunch, RawSnapshot, RawVerify, RawWindow, SnapshotRef,
 };
-use crate::computer::types::{
+use codeg_protocol::computer::types::{
     PredicateResult, Rect, VerifyPredicate, VerifyRequest, VerifyStatus, MAX_VERIFY_PREDICATES,
 };
 
@@ -191,7 +191,7 @@ pub async fn find_app(
                 other,
                 launch_path
                     .as_deref()
-                    .and_then(|l| crate::computer::agent::command_words(l).into_iter().next()),
+                    .and_then(|l| codeg_protocol::computer::agent::command_words(l).into_iter().next()),
             ),
         };
         Some((
@@ -264,16 +264,16 @@ pub async fn find_app(
 /// gave them.
 pub async fn launch_app(driver: &DriverProc, app: &InstalledApp) -> Result<RawLaunch, HelperError> {
     let missing = || HelperError::new(HelperErrorCode::BadRequest, "nothing to start it by");
-    let args = match crate::computer::keys::Platform::current() {
-        crate::computer::keys::Platform::Mac => {
+    let args = match codeg_protocol::computer::keys::Platform::current() {
+        codeg_protocol::computer::keys::Platform::Mac => {
             json!({ "bundle_id": app.app.bundle_id.as_deref().ok_or_else(missing)? })
         }
-        crate::computer::keys::Platform::Windows => match (&app.launch_path, &app.app.bundle_id) {
+        codeg_protocol::computer::keys::Platform::Windows => match (&app.launch_path, &app.app.bundle_id) {
             (Some(path), _) => json!({ "launch_path": path }),
             (None, Some(id)) => json!({ "bundle_id": id }),
             (None, None) => return Err(missing()),
         },
-        crate::computer::keys::Platform::Linux => {
+        codeg_protocol::computer::keys::Platform::Linux => {
             json!({ "launch_path": app.launch_path.as_deref().ok_or_else(missing)? })
         }
     };
@@ -534,7 +534,7 @@ fn join_identified(windows: Vec<RawWindow>, stamps: Vec<Option<u64>>) -> Vec<Raw
 #[cfg(target_os = "macos")]
 pub(super) fn identified(pid: u32, started_at: Option<u64>, owner: &str) -> RawApp {
     let identity = started_at
-        .and_then(|_| crate::computer::appident::identify(pid))
+        .and_then(|_| crate::appident::identify(pid))
         .filter(|_| process_start(pid) == started_at);
     let unidentified = RawApp {
         pid,
@@ -574,8 +574,8 @@ pub(super) fn identified(pid: u32, started_at: Option<u64>, owner: &str) -> RawA
 /// host, or one of the system's own agents.
 #[cfg(windows)]
 pub(super) fn join_identified(windows: Vec<RawWindow>, stamps: Vec<Option<u64>>) -> Vec<RawWindow> {
-    use crate::computer::appident::{windows_application, windows_owner, WindowsApp, WindowsOwner};
-    use crate::computer::protocol::ProcessRun;
+    use crate::appident::{windows_application, windows_owner, WindowsApp, WindowsOwner};
+    use codeg_protocol::computer::protocol::ProcessRun;
 
     let desktop = super::hwnd::Desktop::open();
     let mut owners: HashMap<(u32, u64), WindowsOwner> = HashMap::new();
@@ -691,7 +691,7 @@ pub async fn mark_out_of_sight(windows: &mut [RawWindow]) {
 /// X11: mark which of `windows` the window manager has minimized (iconified),
 /// and which are on another of its desktops — neither of which the driver's
 /// listing says: to it all of them are only not mapped.
-#[cfg(all(target_os = "linux", feature = "computer-helper"))]
+#[cfg(all(target_os = "linux", feature = "exec"))]
 pub async fn mark_out_of_sight(windows: &mut [RawWindow]) {
     let open: Vec<u64> = windows
         .iter()
@@ -1386,7 +1386,7 @@ fn names_a_paste_control(role: &str, label: &str) -> bool {
         "push button",
     ];
     PRESSED.contains(&role.to_ascii_lowercase().as_str())
-        && crate::computer::keys::names_paste(label)
+        && codeg_protocol::computer::keys::names_paste(label)
 }
 
 /// The driver's `frame` of one element (`{x, y, w, h}`, in desktop units),
@@ -1540,7 +1540,7 @@ fn parse_verify(meta: &Value) -> RawVerify {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computer::types::{ElementPredicate, ElementSelector, WindowPredicate};
+    use codeg_protocol::computer::types::{ElementPredicate, ElementSelector, WindowPredicate};
 
     /// The driver's two refusal shapes both map by code, and a code the helper
     /// does not know keeps the driver's own words.
@@ -1970,7 +1970,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let key = joined[0].app.key().expect("the test runner, identified");
         assert!(key.eq_ignore_ascii_case(&exe.to_string_lossy()), "{key}");
-        let named = crate::computer::appident::windows_application(me, start.unwrap())
+        let named = crate::appident::windows_application(me, start.unwrap())
             .expect("the test runner")
             .name;
         assert_eq!(joined[0].app.name, named);

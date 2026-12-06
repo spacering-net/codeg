@@ -29,10 +29,10 @@ use std::ptr;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{BOOL, HWND, RECT};
 
-use crate::computer::appident::Com;
-use crate::computer::procinfo::{process_image, process_start_while};
-use crate::computer::protocol::ProcessRun;
-use crate::computer::types::Rect;
+use crate::appident::Com;
+use crate::procinfo::{process_image, process_start_while};
+use codeg_protocol::computer::protocol::ProcessRun;
+use codeg_protocol::computer::types::Rect;
 
 /// The class of the window a packaged application draws in.
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";

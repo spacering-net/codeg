@@ -188,7 +188,7 @@ async fn helper_to_run() -> Result<PathBuf, BackendError> {
     })?;
     #[cfg(target_os = "macos")]
     if let Some(app) = nested_helper_app(&shipped).map(Path::to_path_buf) {
-        let home = super::helper::driver_proc::helper_data_dir().ok_or_else(|| {
+        let home = driver::helper_data_dir().ok_or_else(|| {
             BackendError::Unavailable("no home directory for this account".into())
         })?;
         return tokio::task::spawn_blocking(move || copy_to_run(&app, &home))
@@ -1641,25 +1641,26 @@ mod tests {
         assert!(sidecars(&base).contains(&"binaries/codeg-computer-helper".to_string()));
 
         // The copy `tauri build` would compile stays out of every bundle: the
-        // CLI bundles a binary target only when its features are among those
-        // it was given, and it is never given this one.
+        // CLI bundles the binary targets of codeg's own package, and the
+        // helper is a package of its own.
         let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
             .unwrap()
             .parse()
             .unwrap();
-        let helper_bin = manifest["bin"]
+        assert!(manifest["bin"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|b| b["name"].as_str() == Some("codeg-computer-helper"))
-            .unwrap();
-        assert_eq!(
-            helper_bin["required-features"].as_array().unwrap(),
-            &vec![toml::Value::from("computer-helper")]
-        );
-        assert!(!manifest["features"]["default"]
+            .all(|b| b["name"].as_str() != Some("codeg-computer-helper")));
+        let helper: toml::Table =
+            std::fs::read_to_string(root.join("apps/codeg-computer-helper/Cargo.toml"))
+                .unwrap()
+                .parse()
+                .unwrap();
+        assert!(helper["bin"]
             .as_array()
             .unwrap()
-            .contains(&toml::Value::from("computer-helper")));
+            .iter()
+            .any(|b| b["name"].as_str() == Some("codeg-computer-helper")));
     }
 }

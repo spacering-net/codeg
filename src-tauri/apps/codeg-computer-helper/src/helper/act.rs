@@ -58,12 +58,12 @@ use super::driver_proc::DriverProc;
 use super::keystate::held_modifiers;
 use super::mcp::ToolCallResult;
 use super::Delivery;
-use crate::computer::keys::{Modifiers, Platform};
-use crate::computer::protocol::{
+use codeg_protocol::computer::keys::{Modifiers, Platform};
+use codeg_protocol::computer::protocol::{
     DriverTarget, ElementRef, HelperError, HelperErrorCode, OsPermission, RawAct, WindowAction,
     WindowPoint,
 };
-use crate::computer::types::{
+use codeg_protocol::computer::types::{
     ActDelivery, ActEffect, ActRoute, PointerButton, Rect, ScrollDirection, ScrollUnit,
 };
 
@@ -544,7 +544,7 @@ async fn ask_back(
 /// where it cannot be asked.
 #[cfg(not(any(target_os = "macos", windows)))]
 async fn minimized_on_x11(window_id: u64) -> Option<bool> {
-    #[cfg(all(target_os = "linux", feature = "computer-helper"))]
+    #[cfg(all(target_os = "linux", feature = "exec"))]
     {
         tokio::task::spawn_blocking(move || {
             super::x11win::window_states(&[window_id])
@@ -555,7 +555,7 @@ async fn minimized_on_x11(window_id: u64) -> Option<bool> {
         .ok()
         .flatten()
     }
-    #[cfg(not(all(target_os = "linux", feature = "computer-helper")))]
+    #[cfg(not(all(target_os = "linux", feature = "exec")))]
     {
         let _ = window_id;
         None
@@ -672,7 +672,7 @@ pub async fn act(
                 ScrollDirection::Left => "left",
                 ScrollDirection::Right => "right",
             });
-            args["amount"] = json!((*amount).clamp(1, crate::computer::types::MAX_SCROLL_AMOUNT));
+            args["amount"] = json!((*amount).clamp(1, codeg_protocol::computer::types::MAX_SCROLL_AMOUNT));
             args["by"] = json!(match unit {
                 ScrollUnit::Line => "line",
                 ScrollUnit::Page => "page",
@@ -958,14 +958,14 @@ fn saves_by_script(key: &str, mask: i64, enabled: Option<bool>) -> bool {
 pub fn pastes(action: &WindowAction) -> bool {
     match action {
         WindowAction::Key { chord, .. } => {
-            crate::computer::keys::classify(chord, Platform::current())
-                == crate::computer::keys::ChordClass::Paste
+            codeg_protocol::computer::keys::classify(chord, Platform::current())
+                == codeg_protocol::computer::keys::ChordClass::Paste
         }
         // A menu command named for pasting, on every platform; the one
         // whose shortcut is ⌘V is caught on macOS by `menu_in_reach`.
         WindowAction::InvokeMenu { path } => path
             .iter()
-            .any(|title| crate::computer::keys::names_paste(title)),
+            .any(|title| codeg_protocol::computer::keys::names_paste(title)),
         _ => false,
     }
 }
@@ -1735,6 +1735,7 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
         // not in what the agent asked.
         "invalid_arguments" => {
             tracing::error!(
+                target: "codeg_lib::computer::helper::act",
                 "the driver refused the {tool} codeg built: {}",
                 result.text()
             );
@@ -1860,7 +1861,7 @@ fn not_renamed(result: &ToolCallResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computer::keys::{Chord, Key, Modifiers};
+    use codeg_protocol::computer::keys::{Chord, Key, Modifiers};
 
     fn facts(id: &str, elements: &[(u32, &str, bool)]) -> SnapshotFacts {
         SnapshotFacts {
@@ -1916,9 +1917,9 @@ mod tests {
         }
         let scroll = WindowAction::Scroll {
             at: Some(at),
-            direction: crate::computer::types::ScrollDirection::Down,
+            direction: codeg_protocol::computer::types::ScrollDirection::Down,
             amount: 1,
-            unit: crate::computer::types::ScrollUnit::Line,
+            unit: codeg_protocol::computer::types::ScrollUnit::Line,
         };
         assert!(book.check(1, 10, &scroll, None, false).is_ok());
     }

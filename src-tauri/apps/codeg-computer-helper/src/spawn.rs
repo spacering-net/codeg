@@ -8,7 +8,7 @@
 //!   libSystem but absent from the public headers, so it is looked up at run
 //!   time; where it is missing, launching the helper fails rather than
 //!   quietly charging its permissions to codeg.
-//! * **A launch requirement** (see [`super::launch_req`]) has the kernel
+//! * **A launch requirement** (see [`crate::launch_req`]) has the kernel
 //!   refuse any image that is not the one named, at `exec`, before it runs.
 //!   This is what holds a spawn from a user-writable path to the pinned build:
 //!   the file can be swapped after it was checked, but not past this.
@@ -119,7 +119,7 @@ pub fn spawn(spec: &SpawnSpec<'_>) -> std::io::Result<Child> {
                 flags as libc::c_short,
             ))?;
             if let Some(requirement) = spec.launch_requirement {
-                super::launch_req::apply(&mut attr, requirement)?;
+                crate::launch_req::apply(&mut attr, requirement)?;
             }
             if spec.disclaim {
                 let disclaim = disclaim_fn().ok_or_else(|| {

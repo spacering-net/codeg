@@ -43,13 +43,13 @@ use serde_json::{json, Value};
 use super::driver_proc::DriverProc;
 use super::ops::shrink_png;
 #[cfg(any(target_os = "macos", windows))]
-use crate::computer::agent::grantable;
-use crate::computer::agent::Blocklist;
-use crate::computer::protocol::{
+use codeg_protocol::computer::agent::grantable;
+use codeg_protocol::computer::agent::Blocklist;
+use codeg_protocol::computer::protocol::{
     HelperError, HelperErrorCode, RawAct, RawCapture, ScreenGeometry, ScreenRules, WindowAction,
     WindowPoint,
 };
-use crate::computer::types::{ActEffect, PointerButton, Rect, ScrollDirection, ScrollUnit};
+use codeg_protocol::computer::types::{ActEffect, PointerButton, Rect, ScrollDirection, ScrollUnit};
 
 /// How long the driver may take to capture the whole screen.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -104,13 +104,13 @@ pub async fn windows(rules: &ScreenRules) -> Result<Vec<ScreenWindow>, HelperErr
     #[cfg(target_os = "macos")]
     {
         tokio::task::spawn_blocking(move || {
-            let mut apps: std::collections::HashMap<u32, crate::computer::protocol::RawApp> =
+            let mut apps: std::collections::HashMap<u32, codeg_protocol::computer::protocol::RawApp> =
                 Default::default();
             window_server_windows()
                 .into_iter()
                 .map(|(id, pid, layer, bounds)| {
                     let app = apps.entry(pid).or_insert_with(|| {
-                        let started_at = crate::computer::procinfo::process_start(pid);
+                        let started_at = crate::procinfo::process_start(pid);
                         super::ops::identified(pid, started_at, "")
                     });
                     let allowed = !shows_others(app.bundle_id.as_deref(), layer)
@@ -131,7 +131,7 @@ pub async fn windows(rules: &ScreenRules) -> Result<Vec<ScreenWindow>, HelperErr
     }
     #[cfg(windows)]
     {
-        use crate::computer::protocol::{RawApp, RawWindow};
+        use codeg_protocol::computer::protocol::{RawApp, RawWindow};
         tokio::task::spawn_blocking(move || {
             let listed = super::hwnd::screen_windows();
             let seen: Vec<(bool, bool)> = listed
@@ -163,7 +163,7 @@ pub async fn windows(rules: &ScreenRules) -> Result<Vec<ScreenWindow>, HelperErr
                 .collect();
             let stamps = shown
                 .iter()
-                .map(|w| crate::computer::procinfo::process_start(w.pid))
+                .map(|w| crate::procinfo::process_start(w.pid))
                 .collect();
             super::ops::join_identified(shown, stamps)
                 .into_iter()
@@ -659,7 +659,7 @@ pub async fn act(
     };
     let (tool, args, timeout) = match action {
         WindowAction::Click {
-            at: crate::computer::protocol::DriverTarget::Point(p),
+            at: codeg_protocol::computer::protocol::DriverTarget::Point(p),
             button: b,
             count,
             modifiers,
@@ -672,7 +672,7 @@ pub async fn act(
                 "button": button(b),
                 "count": count,
             });
-            let names = modifiers.driver_names(crate::computer::keys::Platform::current());
+            let names = modifiers.driver_names(codeg_protocol::computer::keys::Platform::current());
             if !names.is_empty() {
                 args["modifier"] = json!(names);
             }
@@ -696,7 +696,7 @@ pub async fn act(
                 "button": button(b),
                 "duration_ms": duration_ms,
             });
-            let names = modifiers.driver_names(crate::computer::keys::Platform::current());
+            let names = modifiers.driver_names(codeg_protocol::computer::keys::Platform::current());
             if !names.is_empty() {
                 args["modifier"] = json!(names);
             }
@@ -704,7 +704,7 @@ pub async fn act(
             ("drag", args, timeout)
         }
         WindowAction::Scroll {
-            at: Some(crate::computer::protocol::DriverTarget::Point(p)),
+            at: Some(codeg_protocol::computer::protocol::DriverTarget::Point(p)),
             direction,
             amount,
             unit,
@@ -724,7 +724,7 @@ pub async fn act(
                     ScrollUnit::Line => "line",
                     ScrollUnit::Page => "page",
                 },
-                "amount": (*amount).clamp(1, crate::computer::types::MAX_SCROLL_AMOUNT),
+                "amount": (*amount).clamp(1, codeg_protocol::computer::types::MAX_SCROLL_AMOUNT),
             }),
             ACT_TIMEOUT,
         ),
@@ -736,7 +736,7 @@ pub async fn act(
         }
     };
     let mut args = args;
-    at_the_front(&mut args, crate::computer::keys::Platform::current());
+    at_the_front(&mut args, codeg_protocol::computer::keys::Platform::current());
     ready()?;
     let result = driver.call(tool, args, timeout).await?;
     if result.is_error {
@@ -761,8 +761,8 @@ pub async fn act(
 /// sends none where the user does not allow the front — but macOS's driver,
 /// told nothing, takes one for the background and refuses it wherever its
 /// point is over an application that is not in front.
-fn at_the_front(args: &mut Value, platform: crate::computer::keys::Platform) {
-    if platform == crate::computer::keys::Platform::Mac {
+fn at_the_front(args: &mut Value, platform: codeg_protocol::computer::keys::Platform) {
+    if platform == codeg_protocol::computer::keys::Platform::Mac {
         args["delivery_mode"] = json!("foreground");
     }
 }
@@ -804,7 +804,7 @@ mod tests {
     /// nothing is added.
     #[test]
     fn a_screen_action_is_said_to_go_at_the_front_on_macos() {
-        use crate::computer::keys::Platform;
+        use codeg_protocol::computer::keys::Platform;
         let mut mac = json!({ "scope": "desktop", "x": 1, "y": 2 });
         at_the_front(&mut mac, Platform::Mac);
         assert_eq!(mac["delivery_mode"], "foreground");

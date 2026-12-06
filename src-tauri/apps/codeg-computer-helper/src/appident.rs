@@ -357,7 +357,7 @@ pub enum WindowsOwner {
 #[cfg(windows)]
 pub fn windows_owner(pid: u32, started_at: u64) -> WindowsOwner {
     let Some(image) =
-        crate::computer::procinfo::process_image(pid).filter(|image| image.started == started_at)
+        crate::procinfo::process_image(pid).filter(|image| image.started == started_at)
     else {
         return WindowsOwner::Unknown;
     };
@@ -477,7 +477,7 @@ fn file_name_of(path: &str) -> String {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_names::Com;
+pub use windows_names::Com;
 
 /// Windows: the two places an application's name is read from (see the
 /// module note).
@@ -668,10 +668,10 @@ mod windows_names {
     /// are read through it, and the virtual desktops asked (see
     /// `helper::hwnd`). A thread already in COM in the other mode stays so,
     /// which serves as well.
-    pub(crate) struct Com(bool);
+    pub struct Com(bool);
 
     impl Com {
-        pub(crate) fn enter() -> Self {
+        pub fn enter() -> Self {
             // SAFETY: no reserved pointer; a success (S_OK, or S_FALSE when
             // already entered) is balanced in `drop`.
             let status = unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED) };
@@ -1072,7 +1072,7 @@ mod tests {
     #[test]
     fn a_windows_application_is_its_executable() {
         let me = std::process::id();
-        let started = crate::computer::procinfo::process_start(me).unwrap();
+        let started = crate::procinfo::process_start(me).unwrap();
         let app = windows_application(me, started).expect("this process's executable");
         let exe = std::env::current_exe().unwrap();
         assert!(

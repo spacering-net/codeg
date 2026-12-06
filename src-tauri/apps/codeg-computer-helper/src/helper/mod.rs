@@ -38,7 +38,7 @@ pub mod ops;
 pub mod screen;
 pub mod session;
 pub mod tree;
-#[cfg(all(target_os = "linux", feature = "computer-helper"))]
+#[cfg(all(target_os = "linux", feature = "exec"))]
 pub mod x11win;
 
 use std::path::PathBuf;
@@ -52,11 +52,11 @@ use tokio::sync::{mpsc, Mutex};
 use self::act::SnapshotBook;
 use self::driver_proc::DriverProc;
 use self::ops::AppCache;
-use super::driver;
-use super::protocol::{
+use crate::driver;
+use codeg_protocol::computer::protocol::{
     read_frame, HelperError, HelperErrorCode, HelperMessage, HelperOp, HelperReady, HelperReply,
     HelperRequest, OsPermission, PeerCheck, PermissionReport, ProcessRun, RawAct, RawApp,
-    RawWindow, MAX_FRAME_BYTES, PROTOCOL_VERSION, SOURCE_FINGERPRINT, STOP_ALL,
+    RawWindow, MAX_FRAME_BYTES, PROTOCOL_VERSION, STOP_ALL,
 };
 
 /// Exit codes, for codeg's log: they are all the helper says to a peer it has
@@ -69,6 +69,13 @@ pub const EXIT_UNANCHORED: i32 = 3;
 /// codeg's designated requirement, compiled into release builds. See the
 /// module note.
 pub const PEER_REQUIREMENT: Option<&str> = option_env!("CODEG_COMPUTER_PEER_REQUIREMENT");
+
+/// A fingerprint of the sources this helper was built from, which codeg
+/// compares with its own (`CODEG_COMPUTER_SOURCE`, from
+/// `build_support/helper_fingerprint.rs`, which codeg's build script computes
+/// over the same files): a development codeg refuses a helper left over from
+/// before an edit. codeg keeps its copy in `computer::protocol`.
+pub const SOURCE_FINGERPRINT: &str = env!("CODEG_COMPUTER_SOURCE");
 
 /// The helper's whole life: check the peer, serve it, exit when it goes away.
 ///
@@ -86,7 +93,7 @@ pub fn run() -> i32 {
     let channel = match open_channel() {
         Ok(channel) => channel,
         Err((code, why)) => {
-            tracing::error!("refusing to serve: {why}");
+            tracing::error!(target: "codeg_lib::computer::helper", "refusing to serve: {why}");
             return code;
         }
     };
@@ -99,7 +106,11 @@ pub fn run() -> i32 {
     if let Some(dir) = driver_proc::helper_data_dir() {
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::env::set_current_dir(&dir))
         {
-            tracing::error!("could not move to {}: {e}", dir.display());
+            tracing::error!(
+                target: "codeg_lib::computer::helper",
+                "could not move to {}: {e}",
+                dir.display()
+            );
             return EXIT_FAILED;
         }
     }
@@ -127,7 +138,7 @@ fn serve_on_own_runtime(
     {
         Ok(rt) => rt,
         Err(e) => {
-            tracing::error!("no runtime: {e}");
+            tracing::error!(target: "codeg_lib::computer::helper", "no runtime: {e}");
             return EXIT_FAILED;
         }
     };
@@ -135,7 +146,10 @@ fn serve_on_own_runtime(
         let (reader, writer) = match open() {
             Ok(halves) => halves,
             Err(e) => {
-                tracing::error!("could not open the channel: {e}");
+                tracing::error!(
+                    target: "codeg_lib::computer::helper",
+                    "could not open the channel: {e}"
+                );
                 return EXIT_FAILED;
             }
         };
@@ -186,14 +200,14 @@ struct Channel {
 /// that passed the check: same pid, same incarnation of it.
 pub struct PeerGuard {
     #[cfg(target_os = "macos")]
-    token: super::codesign::AuditToken,
+    token: crate::codesign::AuditToken,
 }
 
 impl PeerGuard {
     fn still_peer(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            super::codesign::peer_audit_token(0).is_ok_and(|now| {
+            crate::codesign::peer_audit_token(0).is_ok_and(|now| {
                 now.pid() == self.token.pid() && now.pid_version() == self.token.pid_version()
             })
         }
@@ -207,7 +221,7 @@ impl PeerGuard {
 /// Decide who is on the other end of stdin, before anything is read from it.
 #[cfg(target_os = "macos")]
 fn open_channel() -> Result<Channel, (i32, String)> {
-    use super::codesign::{check_guest, peer_audit_token, self_info, Guest};
+    use crate::codesign::{check_guest, peer_audit_token, self_info, Guest};
 
     let requirement = PEER_REQUIREMENT.filter(|r| !r.trim().is_empty());
     if requirement.is_none() {
@@ -229,7 +243,10 @@ fn open_channel() -> Result<Channel, (i32, String)> {
         return match requirement {
             Some(_) => Err((EXIT_PEER_REFUSED, "stdin is not a socket".into())),
             None => {
-                tracing::warn!("development build: serving plain stdio without a peer check");
+                tracing::warn!(
+                    target: "codeg_lib::computer::helper",
+                    "development build: serving plain stdio without a peer check"
+                );
                 Ok(Channel {
                     raw: RawChannel::Stdio,
                     peer: PeerCheck::Development,
@@ -275,7 +292,10 @@ fn open_channel() -> Result<Channel, (i32, String)> {
             (PeerCheck::Verified, Some(PeerGuard { token }))
         }
         None => {
-            tracing::warn!("development build: serving without checking the peer's signature");
+            tracing::warn!(
+                target: "codeg_lib::computer::helper",
+                "development build: serving without checking the peer's signature"
+            );
             (PeerCheck::Development, None)
         }
     };
@@ -575,6 +595,7 @@ impl HelperState {
             Ok(report) => Some(report),
             Err(e) => {
                 tracing::warn!(
+                    target: "codeg_lib::computer::helper",
                     "could not check permissions in a fresh process: {}",
                     e.message
                 );
@@ -632,11 +653,11 @@ impl HelperState {
         if self.permissions(false).await.accessibility {
             ops::mark_out_of_sight(&mut windows).await;
         }
-        #[cfg(all(target_os = "linux", feature = "computer-helper"))]
+        #[cfg(all(target_os = "linux", feature = "exec"))]
         ops::mark_out_of_sight(&mut windows).await;
         #[cfg(not(any(
             target_os = "macos",
-            all(target_os = "linux", feature = "computer-helper")
+            all(target_os = "linux", feature = "exec")
         )))]
         let _ = &mut windows;
         windows
@@ -702,7 +723,7 @@ impl Delivery {
         if self.stopped.load(Ordering::Acquire) > self.stop {
             return Err(stopped());
         }
-        if super::procinfo::process_start(self.pid) != Some(self.started_at) {
+        if crate::procinfo::process_start(self.pid) != Some(self.started_at) {
             return Err(HelperError::new(
                 HelperErrorCode::NoSuchWindow,
                 "the window's process is gone",
@@ -738,14 +759,14 @@ impl Delivery {
     fn content_start(&self, run: ProcessRun) -> Option<u64> {
         #[cfg(windows)]
         {
-            super::procinfo::process_start_while(run.pid, || {
+            crate::procinfo::process_start_while(run.pid, || {
                 hwnd::frame_holds(self.window_id, self.pid, run.pid) != Some(false)
             })
         }
         #[cfg(not(windows))]
         {
             let _ = self.window_id;
-            super::procinfo::process_start(run.pid)
+            crate::procinfo::process_start(run.pid)
         }
     }
 }
@@ -863,7 +884,7 @@ async fn handle_op(
             let driver = state.driver(stop).await?;
             value(state.list_windows(&driver, pid).await?)
         }
-        HelperOp::ProcessStart { pid } => value(super::procinfo::process_start(pid)),
+        HelperOp::ProcessStart { pid } => value(crate::procinfo::process_start(pid)),
         HelperOp::Capture {
             pid,
             window_id,
@@ -1145,13 +1166,16 @@ pub async fn serve(
             Err(e) => {
                 // A frame that does not parse is not a request from the codeg
                 // this helper was built with; stop rather than guess.
-                tracing::error!("unreadable request: {e}");
+                tracing::error!(target: "codeg_lib::computer::helper", "unreadable request: {e}");
                 code = EXIT_FAILED;
                 break;
             }
         };
         if guard.as_ref().is_some_and(|g| !g.still_peer()) {
-            tracing::error!("a request came from a process other than the codeg that was checked");
+            tracing::error!(
+                target: "codeg_lib::computer::helper",
+                "a request came from a process other than the codeg that was checked"
+            );
             code = EXIT_PEER_REFUSED;
             break;
         }
@@ -1185,7 +1209,10 @@ pub async fn serve(
         .await
         .is_err()
     {
-        tracing::warn!("the driver did not stop in time; leaving it to its closed stdin");
+        tracing::warn!(
+            target: "codeg_lib::computer::helper",
+            "the driver did not stop in time; leaving it to its closed stdin"
+        );
     }
     writer_task.abort();
     code
@@ -1194,7 +1221,7 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::computer::protocol::write_frame;
+    use codeg_protocol::computer::protocol::write_frame;
 
     async fn start() -> (
         tokio::task::JoinHandle<i32>,
@@ -1278,8 +1305,8 @@ mod tests {
     /// with no Stop at all, and an older Stop arriving late changes nothing.
     #[tokio::test]
     async fn a_stop_cuts_off_what_came_before_it_and_nothing_after() {
-        use crate::computer::keys::{Chord, Key, Modifiers};
-        use crate::computer::protocol::WindowAction;
+        use codeg_protocol::computer::keys::{Chord, Key, Modifiers};
+        use codeg_protocol::computer::protocol::WindowAction;
         async fn ask(
             to: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
             from: &mut tokio::io::ReadHalf<tokio::io::DuplexStream>,
@@ -1299,7 +1326,7 @@ mod tests {
         let act = || HelperOp::Act {
             pid: std::process::id(),
             window_id: 1,
-            started_at: crate::computer::procinfo::process_start(std::process::id()).unwrap(),
+            started_at: crate::procinfo::process_start(std::process::id()).unwrap(),
             content: None,
             app_key: None,
             action: WindowAction::Key {
@@ -1398,11 +1425,11 @@ mod tests {
     /// else is looked at.
     #[tokio::test]
     async fn an_action_for_another_process_is_refused() {
-        use crate::computer::keys::{Chord, Key, Modifiers};
-        use crate::computer::protocol::WindowAction;
+        use codeg_protocol::computer::keys::{Chord, Key, Modifiers};
+        use codeg_protocol::computer::protocol::WindowAction;
         let (task, mut to_helper, mut from_helper) = start().await;
         let _ready: HelperMessage = read_frame(&mut from_helper).await.unwrap();
-        let started_at = crate::computer::procinfo::process_start(std::process::id()).unwrap();
+        let started_at = crate::procinfo::process_start(std::process::id()).unwrap();
         write_frame(
             &mut to_helper,
             &HelperRequest {
