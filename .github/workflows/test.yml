@@ -77,20 +77,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `macos-15-intel` (4 cores, 14 GB) runs the desktop cell next to
-        # `macos-latest` (3-core M1, 7 GB) for comparison: the arm64 cell's
-        # compile time swings between ~25 min and 3–5 h with the same cache.
-        os: [ubuntu-22.04, macos-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-22.04, macos-latest, windows-latest]
         mode: [desktop, server, crates]
         # macOS runs no server cell; the server is covered by the Linux and
-        # Windows cells. The Intel runner only runs the desktop comparison.
+        # Windows cells.
         exclude:
           - os: macos-latest
             mode: server
-          - os: macos-15-intel
-            mode: server
-          - os: macos-15-intel
-            mode: crates
         include:
           - mode: desktop
             # `test-utils` exposes test scaffolding (AppState::new_for_test,
@@ -194,27 +187,6 @@ jobs:
           mkdir -p out
           printf '<!doctype html><html><body></body></html>\n' > out/index.html
 
-      - name: Runner memory (macOS)
-        # The macOS runner has 7 GB and grows swap on demand. Printed before
-        # and after the heavy steps, so a slow run shows whether it swapped.
-        if: runner.os == 'macOS'
-        run: sysctl hw.memsize hw.ncpu vm.swapusage
-
-      - name: cargo test (lib unit tests first, macOS)
-        # `cargo test` compiles the codeg crate twice at the same time — the
-        # rlib the bins and integration tests link, and the lib's own unit-test
-        # harness — and each of those rustc processes takes several GB. On the
-        # 7 GB macOS runner the pair swaps: the same cached build took 13 min
-        # on one run and 190 min on another, while the tests themselves ran at
-        # the same speed. Building the unit-test harness on its own first
-        # leaves `cargo test` below with only the rlib to compile, so the two
-        # never overlap.
-        if: runner.os == 'macOS' && matrix.mode == 'desktop'
-        working-directory: src-tauri
-        run: |
-          cargo test ${{ matrix.cargo_args }} --lib --no-run
-          sysctl vm.swapusage
-
       - name: cargo test
         # Windows desktop test binaries link the Tauri runtime and can fail at
         # process load on GitHub-hosted runners before Rust tests start. Keep
@@ -223,15 +195,6 @@ jobs:
         working-directory: src-tauri
         run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
 
-      - name: cargo clippy (lib first, macOS)
-        # Same reason as the unit tests above: `--all-targets` checks the lib
-        # and its unit-test harness at once.
-        if: runner.os == 'macOS' && matrix.mode == 'desktop'
-        working-directory: src-tauri
-        run: |
-          sysctl vm.swapusage
-          cargo clippy --features test-utils --lib -- -D warnings
-
       - name: cargo clippy
         # Clippy on each (os, mode) cell — desktop covers tauri-only code
         # paths plus integration tests, server covers cfg-gated server-only
@@ -239,10 +202,6 @@ jobs:
         # advisories are cleared.
         working-directory: src-tauri
         run: cargo clippy ${{ matrix.clippy_args }} -- -D warnings
-
-      - name: Runner memory after the build (macOS)
-        if: always() && runner.os == 'macOS'
-        run: sysctl vm.swapusage
 
       - name: Workspace crate boundaries and tracing targets
         # The crates under `crates/` and `apps/` must not depend on the app
