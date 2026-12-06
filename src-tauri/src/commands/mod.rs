@@ -80,6 +80,7 @@ pub mod mcp_engine;
 pub mod mcp_service;
 pub mod model_provider;
 pub mod office_tools;
+pub mod officecli;
 /// OpenCode 2's provider credentials, through OpenCode's own API (both
 /// runtimes).
 pub mod opencode_credentials;

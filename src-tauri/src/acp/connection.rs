@@ -1053,13 +1053,13 @@ fn prepend_agent_install_dirs_path(env: &mut Vec<(String, String)>, agent_type: 
 
 /// Prepend codeg's known OfficeCLI install dir to `env`'s PATH when officecli is
 /// installed there but not yet on the live PATH (see
-/// `office_tools::officecli_agent_path_dir`). Applied to both the agent process
+/// `officecli::officecli_agent_path_dir`). Applied to both the agent process
 /// env (`merge_agent_env`) and the ACP terminal runtime's base env, so an
 /// agent-invoked `officecli` resolves whether the agent execs it directly or
 /// runs it through the client `terminal/create` tool. PATH-only: never forwards
 /// model/API secrets.
 fn prepend_officecli_path(env: &mut BTreeMap<String, String>) {
-    if let Some(dir) = crate::commands::office_tools::officecli_agent_path_dir() {
+    if let Some(dir) = crate::commands::officecli::officecli_agent_path_dir() {
         let fallback = std::env::var("PATH").unwrap_or_default();
         prepend_dir_to_path_env(env, &dir.to_string_lossy(), &fallback, cfg!(windows));
     }
