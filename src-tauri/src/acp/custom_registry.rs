@@ -1143,7 +1143,7 @@ mod tests {
     // failing every such install at "Locating binary...".
     #[test]
     fn a_single_file_windows_entry_resolves_to_the_file_its_archive_holds() {
-        use crate::acp::binary_cache::{executable_file_name_for, find_binary_recursive};
+        use crate::acp::binary_lookup::{executable_file_name_for, find_binary_recursive};
 
         let meta = build_meta(&binary_def("./kilo.exe", None)).expect("valid");
         let cmd = match meta.distribution {

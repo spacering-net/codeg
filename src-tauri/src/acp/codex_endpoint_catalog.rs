@@ -32,7 +32,7 @@ use url::Url;
 
 use crate::acp::codex_model_catalog::{self, CatalogFormat};
 use crate::acp::provider_models::{self, parse_http_url, with_path_suffix};
-pub use crate::acp::provider_models::EndpointError;
+pub use crate::acp::provider_models::{EndpointError, ERROR_MARKER};
 
 /// Overrides that make a cloned GPT entry speak plain OpenAI Responses, for
 /// an id no official model matches. Mirrors `CODEX_COMPAT_OVERRIDES` in
@@ -49,27 +49,6 @@ const COMPAT_OVERRIDES: &[(&str, Value)] = &[
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-impl EndpointError {
-    /// The message for a path whose errors reach the settings page as plain
-    /// text (the save commands): the English message, then a last line
-    /// starting with [`ERROR_MARKER`] and holding `{code, params}` as JSON,
-    /// which the page localizes from.
-    pub fn marked_message(&self) -> String {
-        let tag = serde_json::json!({ "code": self.code, "params": self.params });
-        format!("{}\n{ERROR_MARKER}{tag}", self.message)
-    }
-}
-
-/// See [`EndpointError::marked_message`]; `src/lib/codex-catalog-error.ts`
-/// reads it.
-pub const ERROR_MARKER: &str = "[codexCatalog] ";
-
-impl From<EndpointError> for crate::app_error::AppCommandError {
-    fn from(e: EndpointError) -> Self {
-        e.to_app_error("codexCatalog")
-    }
 }
 
 /// `base_url` + `/models`, joined on the path: a trailing `/` is dropped,

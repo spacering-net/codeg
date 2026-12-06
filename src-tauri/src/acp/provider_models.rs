@@ -104,6 +104,27 @@ impl std::fmt::Display for EndpointError {
     }
 }
 
+impl EndpointError {
+    /// The message for a path whose errors reach the settings page as plain
+    /// text (the save commands): the English message, then a last line
+    /// starting with [`ERROR_MARKER`] and holding `{code, params}` as JSON,
+    /// which the page localizes from.
+    pub fn marked_message(&self) -> String {
+        let tag = serde_json::json!({ "code": self.code, "params": self.params });
+        format!("{}\n{ERROR_MARKER}{tag}", self.message)
+    }
+}
+
+/// See [`EndpointError::marked_message`]; `src/lib/codex-catalog-error.ts`
+/// reads it.
+pub const ERROR_MARKER: &str = "[codexCatalog] ";
+
+impl From<EndpointError> for crate::app_error::AppCommandError {
+    fn from(e: EndpointError) -> Self {
+        e.to_app_error("codexCatalog")
+    }
+}
+
 fn invalid_url(raw: &str) -> EndpointError {
     EndpointError::new("invalid_url", format!("not an http(s) URL: {raw}")).with_param("url", raw)
 }

@@ -96,7 +96,7 @@ where
 
     let mut all: Vec<(AgentType, ConversationSummary)> = Vec::new();
     let mut seen: std::collections::HashSet<(AgentType, String)> = std::collections::HashSet::new();
-    let generated = crate::acp::one_shot::GenerationPaths::current();
+    let generated = crate::acp::generation_paths::GenerationPaths::current();
     let mut done = 0u32;
 
     // Awaiting in parser order only affects callback ordering — all twelve

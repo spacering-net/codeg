@@ -30,6 +30,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+pub use crate::acp::generation_paths::GenerationPaths;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionAnswer;
@@ -38,7 +39,6 @@ use crate::acp::SessionState;
 use crate::cli_run::policy::{decide_permission, PermissionDecision, PermissionPolicy};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
-use crate::parsers::normalize_path_for_matching;
 use crate::web::event_bridge::EventEmitter;
 
 /// Owner label of every one-shot connection. Not a window, so closing one
@@ -102,40 +102,6 @@ pub(crate) fn session_meta(
     }
     meta.insert("systemPrompt".to_string(), SYSTEM_PROMPT.into());
     Some(meta)
-}
-
-/// Where one-shot sessions run, recognised in a session list: a scan drops
-/// every session whose working directory is the generation root or under it.
-///
-/// Both spellings of the root are matched, as configured and as the file
-/// system resolves it, because an agent may record either (a data directory
-/// under a symlink, macOS `/tmp` → `/private/tmp`).
-pub struct GenerationPaths {
-    roots: Vec<String>,
-}
-
-impl GenerationPaths {
-    pub fn current() -> Self {
-        let root = crate::paths::codeg_text_generation_root();
-        let mut roots = vec![normalize_path_for_matching(&root.to_string_lossy())];
-        if let Ok(real) = std::fs::canonicalize(&root) {
-            let real = normalize_path_for_matching(&real.to_string_lossy());
-            if !roots.contains(&real) {
-                roots.push(real);
-            }
-        }
-        Self { roots }
-    }
-
-    pub fn contains(&self, folder_path: &str) -> bool {
-        let path = normalize_path_for_matching(folder_path);
-        self.roots.iter().any(|root| {
-            path == *root
-                || path
-                    .strip_prefix(root.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-    }
 }
 
 /// What to run: the agent, the selections it is started with (applied before
@@ -571,18 +537,5 @@ mod tests {
                 "the agent ended its turn without an answer (end_turn)".to_string()
             ))
         );
-    }
-
-    #[test]
-    fn generation_paths_match_the_root_and_below_only() {
-        let paths = GenerationPaths {
-            roots: vec!["/data/text-generation".to_string()],
-        };
-        assert!(paths.contains("/data/text-generation"));
-        assert!(paths.contains("/data/text-generation/"));
-        assert!(paths.contains("/data/text-generation/nested"));
-        assert!(!paths.contains("/data/text-generation-other"));
-        assert!(!paths.contains("/data"));
-        assert!(!paths.contains("/repo"));
     }
 }

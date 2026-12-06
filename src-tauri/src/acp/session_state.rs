@@ -16,6 +16,7 @@ use crate::acp::event_stream::{
     ConnectionEventStream, RecentEventsBuffer,
 };
 use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
+pub use crate::acp::pending_permission::PendingPermissionState;
 use crate::acp::plan_approval::PendingPlanApprovalState;
 use crate::acp::question::PendingQuestionState;
 use crate::acp::types::{
@@ -153,27 +154,6 @@ pub enum ToolCallOutput {
     Text { content: String },
     Error { message: String },
     Json { value: serde_json::Value },
-}
-
-/// 待处理的权限请求。重连后从 SessionState 恢复，跨 UI 关闭不丢。
-/// 注意：与 chat_channel::PendingPermission 不同（后者有 sent_message_id）。
-///
-/// `tool_call` 是 agent 原样转发的 JSON——保留 rawInput / content / locations /
-/// patch / plan 等所有结构，前端 `parsePermissionToolCall` 依赖它来渲染 diff、
-/// shell 命令、plan 列表等审批必备信息。压成 `description: String` 那种摘要
-/// 字符串会让"刷新后继续审批"变成"盲签"。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingPermissionState {
-    pub request_id: String,
-    pub tool_call_id: String,
-    pub tool_call: serde_json::Value,
-    pub options: Vec<crate::acp::types::PermissionOptionInfo>,
-    pub created_at: DateTime<Utc>,
-    /// Requests queued behind this card, kept live by `PermissionQueueDepth` so
-    /// a client attaching mid-turn sees the same "N more waiting" hint as one
-    /// that was live for the original event.
-    #[serde(default)]
-    pub queued: u32,
 }
 
 /// 上下文 / 模型用量。
@@ -2924,13 +2904,13 @@ impl SessionState {
 /// `"automation"`, see `automation::engine`), a chat-channel bot (owners
 /// `"chat_channel:<channel>:<sender>…"`, see
 /// `chat_channel::session_commands::owner_label_for`) and a `codeg-cli` run
-/// (owner [`CLI_OWNER_LABEL`](crate::cli_run::service::CLI_OWNER_LABEL)), whose
+/// (owner [`CLI_OWNER_LABEL`](crate::cli_run::CLI_OWNER_LABEL)), whose
 /// prompts arrive from a schedule, a messaging app or a command line — and a
 /// `codeg-cli` run lets its connection go as soon as its one turn has ended.
 /// Nor a one-shot generation (owner
 /// [`OWNER_LABEL`](crate::acp::one_shot::OWNER_LABEL)), which has no
 /// conversation to continue at all. Nor the personal agent and the work it
-/// dispatches ([`crate::personal_agent::is_personal_agent_owner`]): codeg's
+/// dispatches ([`crate::personal_agent::ownership::is_personal_agent_owner`]): codeg's
 /// own engine writes their prompts.
 /// For them a prediction would only be paid for.
 /// Everything else is a person's window, a work task (its session takes
@@ -2938,8 +2918,8 @@ impl SessionState {
 /// parent's label, and whose session the user can open and continue).
 pub(crate) fn owner_composes_prompts(owner_window_label: &str) -> bool {
     owner_window_label != "automation"
-        && !crate::personal_agent::is_personal_agent_owner(owner_window_label)
-        && owner_window_label != crate::cli_run::service::CLI_OWNER_LABEL
+        && !crate::personal_agent::ownership::is_personal_agent_owner(owner_window_label)
+        && owner_window_label != crate::cli_run::CLI_OWNER_LABEL
         && !crate::acp::one_shot::is_one_shot_owner(owner_window_label)
         && !owner_window_label.starts_with("chat_channel:")
 }
@@ -4519,7 +4499,7 @@ mod tests {
         }
         for owner in [
             "automation",
-            crate::cli_run::service::CLI_OWNER_LABEL,
+            crate::cli_run::CLI_OWNER_LABEL,
             crate::acp::one_shot::OWNER_LABEL,
             "chat_channel:4:wx-user",
             "chat_channel:4:tg-user:thread:9",
@@ -4539,7 +4519,7 @@ mod tests {
             "conn-cli".to_string(),
             AgentType::ClaudeCode,
             None,
-            crate::cli_run::service::CLI_OWNER_LABEL.to_string(),
+            crate::cli_run::CLI_OWNER_LABEL.to_string(),
             None,
         );
         assert!(!cli_run.wants_prompt_suggestions);
