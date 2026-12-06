@@ -103,6 +103,7 @@ pub mod session_info;
 #[cfg(feature = "tauri-runtime")]
 pub mod srn;
 pub mod system_settings;
+pub mod system_settings_store;
 pub mod terminal;
 pub mod token_usage;
 pub mod turn_window;
