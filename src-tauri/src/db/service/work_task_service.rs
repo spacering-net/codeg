@@ -1864,7 +1864,7 @@ async fn claim_inner(
         dispatch::Entity::update_many()
             .col_expr(
                 dispatch::Column::SourceBatchId,
-                Expr::value(Some(crate::personal_agent::dispatch::NO_TURN)),
+                Expr::value(Some(crate::personal_agent::ownership::NO_TURN)),
             )
             .filter(dispatch::Column::Id.eq(d))
             .exec(&txn)

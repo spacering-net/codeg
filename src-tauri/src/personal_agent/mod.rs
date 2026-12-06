@@ -54,6 +54,7 @@ pub mod guide;
 pub mod read_check;
 pub mod history;
 pub mod host;
+pub mod labels;
 pub mod ledger;
 pub mod live;
 pub mod meet;
@@ -63,6 +64,7 @@ pub mod menubar;
 pub mod messages;
 pub mod notices;
 pub mod options;
+pub mod ownership;
 pub mod plans;
 pub mod pr_auto;
 pub mod prefs;
@@ -91,11 +93,7 @@ pub mod workdir;
 mod tests;
 
 pub use engine::{engine, PersonalAgentEngine};
-
-/// Owner label of the personal agent's own connection.
-pub const OWNER_LABEL: &str = "personal_agent";
-/// Owner label of the conversations it dispatches.
-pub const DISPATCH_OWNER_LABEL: &str = "personal_agent_dispatch";
+pub use ownership::{is_personal_agent_owner, DISPATCH_OWNER_LABEL, OWNER_LABEL};
 
 /// A dispatch's or a matter's id as an assistant gave it to a tool: the
 /// number, or as codeg shows it — `mark` `'d'` a dispatch (`d29`), `'i'` a
@@ -114,12 +112,6 @@ pub fn marked_id(v: &serde_json::Value, mark: char) -> Option<i32> {
         }
     };
     i32::try_from(n).ok()
-}
-
-/// Whether a connection with this owner label is driven by the personal
-/// agent's engine (its own, or one it dispatched).
-pub fn is_personal_agent_owner(owner_window_label: &str) -> bool {
-    owner_window_label == OWNER_LABEL || owner_window_label == DISPATCH_OWNER_LABEL
 }
 
 /// The owner sent a prompt from a codeg window (desktop or web) on this

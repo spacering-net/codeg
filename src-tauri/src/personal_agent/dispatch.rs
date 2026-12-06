@@ -230,10 +230,7 @@ pub(super) enum FollowupReach {
     GuideOnly,
 }
 
-/// The `source_batch_id` of work no turn runs (a card's or a row's
-/// follow-up): no batch has it, so no turn's stop reaches it — and it is
-/// not "none recorded", which falls back to the turn that made it.
-pub(crate) const NO_TURN: i32 = 0;
+pub(crate) use super::ownership::NO_TURN;
 
 /// What a follow-up's send answers when its session is still busy with the
 /// round before (a stop just went out, the executor has not wound down):

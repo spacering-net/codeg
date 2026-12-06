@@ -257,16 +257,7 @@ pub fn owner_text_for_brain(body: &str, bots: &[agent_entity::Model]) -> String 
         .into_owned()
 }
 
-pub fn display_name(b: &agent_entity::Model) -> String {
-    let name = b.name.trim();
-    if !name.is_empty() {
-        return name.to_string();
-    }
-    match b.kind {
-        crate::db::entities::personal_agent::BotKind::Primary => "the primary assistant".into(),
-        crate::db::entities::personal_agent::BotKind::Worker => format!("assistant #{}", b.id),
-    }
-}
+pub use super::labels::display_name;
 
 /// An assistant as a line or a card shows it.
 pub fn bot_face(b: &agent_entity::Model) -> Value {

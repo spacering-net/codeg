@@ -40,6 +40,7 @@ pub mod assistants;
 pub mod broker;
 pub mod depth;
 pub mod event_emitter;
+pub mod link;
 pub mod listener;
 pub mod live_reply;
 pub mod meta_writer;
