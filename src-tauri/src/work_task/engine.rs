@@ -2068,8 +2068,8 @@ impl TaskEngine {
         // A task an assistant dispatched: that assistant answers its
         // questions and plan approvals for the owner, so the windows hold
         // back their notification of those (personal agent 7.3.1).
-        if let Some(host) = crate::personal_agent::host::host() {
-            host.task_connection_opened(&conn_id).await;
+        if let Some(hooks) = crate::work_task::pa_hooks::hooks() {
+            hooks.task_connection_opened(&conn_id).await;
         }
 
         let prompt_head = prompt_head(&blocks);
@@ -5069,7 +5069,7 @@ impl TaskEngine {
         // (personal agent 7.5): the generation is the one `begin_merge` binds
         // to below, the worktree's fingerprint must still be the one checked.
         if auto {
-            crate::personal_agent::acceptance::merge_gate(&self.db, &task, &_wt.path).await?;
+            crate::work_task::acceptance_gates::merge_gate(&self.db, &task, &_wt.path).await?;
         }
 
         let state = WorkTaskMergeState {
@@ -5684,7 +5684,7 @@ impl TaskEngine {
         // accepted is the worktree as it stood, uncommitted changes included,
         // and committing them changes nothing of that.
         let accepted_round =
-            match crate::personal_agent::acceptance::delivery_gate(&self.db, &task, &wt.path)
+            match crate::work_task::acceptance_gates::delivery_gate(&self.db, &task, &wt.path)
                 .await
             {
                 Ok(round) => round,
@@ -5758,7 +5758,7 @@ impl TaskEngine {
                 .await;
         }
         if let (true, Some(round)) = (outcome.is_ok(), accepted_round) {
-            crate::personal_agent::acceptance::delivered(&self.db, round, &expected_head).await;
+            crate::work_task::acceptance_gates::delivered(&self.db, round, &expected_head).await;
         }
         self.release_in_flight(task_id, token).await;
         self.emit_upsert(task_id);
@@ -7138,7 +7138,7 @@ impl TaskEngine {
         // A task its personal assistant accepts lands once the version there
         // passed (personal agent 7.5); the gate under the folder lock in
         // `merge_task` holds it to that version.
-        let held = crate::personal_agent::acceptance::merge_holds(&self.db, &candidates).await;
+        let held = crate::work_task::acceptance_gates::merge_holds(&self.db, &candidates).await;
         candidates.retain(|t| !held.contains(&t.id));
         candidates.sort_by_key(|t| (t.settled_at, t.id));
         for task in candidates {
@@ -8146,7 +8146,7 @@ fn is_benign_merge_race(error: &str) -> bool {
         || is_queued_merge_superseded(error)
         // Waiting on its personal assistant's acceptance: not a failure, and
         // its card (not the board's banner) says what changed.
-        || error.contains(crate::personal_agent::acceptance::MERGE_HOLD)
+        || error.contains(crate::work_task::acceptance_gates::MERGE_HOLD)
 }
 
 /// An unattended landing whose row changed between the sweep's read and the
@@ -8647,7 +8647,7 @@ async fn compose_prompt(
     // the work has them, not only as they first went out — what was added
     // since, and the owner's answers, are not lost to a new session.
     let original = match task.personal_agent_dispatch_id {
-        Some(d) => crate::personal_agent::handoff::replay_blocks(conn, d, &original)
+        Some(d) => crate::work_task::handoff_replay::replay_blocks(conn, d, &original)
             .await
             .unwrap_or(original),
         None => original,
@@ -8756,7 +8756,7 @@ async fn compose_prompt(
             blocks.extend(attachment_blocks(attachments, task.id));
             // What a personal assistant added to a report's order is still
             // the report's order: the report's licence, not a work grant.
-            original_work_order = crate::personal_agent::handoff::is_addition(feedback);
+            original_work_order = crate::work_task::handoff_replay::is_addition(feedback);
         }
         LaunchMode::Merge {
             root_path,
@@ -9156,7 +9156,7 @@ impl InstructionScan {
             .or(self.outstanding.as_ref())
             .is_some_and(|o| {
                 matches!(o.kind, OutstandingKind::Review(_))
-                    && crate::personal_agent::handoff::is_addition(&o.text)
+                    && crate::work_task::handoff_replay::is_addition(&o.text)
             })
     }
 }
