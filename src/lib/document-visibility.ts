@@ -2,26 +2,16 @@
 
 import { useSyncExternalStore } from "react"
 
-const WINDOW_HIDDEN_ATTR = "data-window-hidden"
-
 const listeners = new Set<() => void>()
 let listening = false
 
-function syncWindowHiddenAttr(): void {
-  if (typeof document === "undefined") return
-  const hidden = document.visibilityState === "hidden"
-  document.documentElement.toggleAttribute(WINDOW_HIDDEN_ATTR, hidden)
-}
-
 function handleVisibilityChange(): void {
-  syncWindowHiddenAttr()
   for (const listener of listeners) listener()
 }
 
 function attachIfNeeded(): void {
   if (listening || typeof document === "undefined") return
   listening = true
-  syncWindowHiddenAttr()
   document.addEventListener("visibilitychange", handleVisibilityChange)
 }
 
@@ -30,7 +20,6 @@ function detachIfUnused(): void {
     return
   listening = false
   document.removeEventListener("visibilitychange", handleVisibilityChange)
-  document.documentElement.removeAttribute(WINDOW_HIDDEN_ATTR)
 }
 
 /** Whether the browser window/webview is currently visible (`visibilityState !== "hidden"`). */
@@ -40,11 +29,7 @@ export function isDocumentVisible(): boolean {
   )
 }
 
-/**
- * Subscribe to `document` `visibilitychange` through a single shared listener.
- * Also keeps `<html data-window-hidden>` synchronized while any subscriber is
- * attached so global CSS rules can pause infinite animations when minimized.
- */
+/** Subscribe to `document` `visibilitychange` through a single shared listener. */
 export function subscribeDocumentVisibility(listener: () => void): () => void {
   listeners.add(listener)
   attachIfNeeded()
@@ -52,14 +37,6 @@ export function subscribeDocumentVisibility(listener: () => void): () => void {
     listeners.delete(listener)
     detachIfUnused()
   }
-}
-
-/**
- * Keep `<html data-window-hidden>` updated for the lifetime of the root shell,
- * even on views with no `useDocumentVisible` consumers mounted.
- */
-export function observeWindowHiddenAttribute(): () => void {
-  return subscribeDocumentVisibility(() => {})
 }
 
 const SERVER_VISIBLE = () => true

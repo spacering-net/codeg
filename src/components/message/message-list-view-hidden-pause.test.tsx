@@ -25,6 +25,7 @@ const { stableT, stats } = vi.hoisted(() => ({
   stats: {
     rendersByCid: new Map<number, number>(),
     lastItemsByCid: new Map<number, ThreadRenderItem[]>(),
+    threadResizes: [] as unknown[],
   },
 }))
 
@@ -64,9 +65,16 @@ vi.mock("@/components/message/virtualized-message-thread", () => ({
   },
 }))
 vi.mock("@/components/ai-elements/message-thread", () => ({
-  MessageThread: ({ children }: { children: ReactNode }) => (
-    <div>{children}</div>
-  ),
+  MessageThread: ({
+    children,
+    resize,
+  }: {
+    children: ReactNode
+    resize?: unknown
+  }) => {
+    stats.threadResizes.push(resize)
+    return <div>{children}</div>
+  },
   MessageThreadScrollButton: () => null,
 }))
 vi.mock("use-stick-to-bottom", () => ({
@@ -180,6 +188,7 @@ describe("hidden transcript pause", () => {
     resetConversationRuntimeStore()
     stats.rendersByCid.clear()
     stats.lastItemsByCid.clear()
+    stats.threadResizes.length = 0
   })
 
   afterEach(() => {
@@ -187,7 +196,6 @@ describe("hidden transcript pause", () => {
     resetConversationRuntimeStore()
     delete (document as { visibilityState?: DocumentVisibilityState })
       .visibilityState
-    document.documentElement.removeAttribute("data-window-hidden")
     vi.useRealTimers()
   })
 
@@ -339,18 +347,65 @@ describe("hidden transcript pause", () => {
     expect(result.current).toBe(15_000)
   })
 
-  it("pauses infinite animations in hidden tabs/windows without pausing one-shot animationend rules", () => {
+  it("snaps (not springs) to what streamed while held, then goes back to smooth", () => {
+    vi.useFakeTimers()
+    useConversationRuntimeStore.setState({
+      byConversationId: new Map([[1, makeSession(1)]]),
+    })
+    const view = (visible: boolean) => (
+      <MessageListView
+        conversationId={1}
+        agentType="claude_code"
+        availableCommands={[]}
+        connStatus="prompting"
+        isActive={visible}
+        isVisible={visible}
+      />
+    )
+    const lastResize = () => stats.threadResizes[stats.threadResizes.length - 1]
+
+    const { rerender } = render(view(true))
+    expect(lastResize()).not.toBe("instant")
+
+    rerender(view(false))
+    act(() => {
+      useConversationRuntimeStore.getState().actions.setLiveMessage(
+        1,
+        {
+          id: "live-1",
+          role: "assistant",
+          content: [{ type: "text", text: "streamed while hidden" }],
+          startedAt: 1_700_000_010_000,
+        },
+        true
+      )
+    })
+
+    rerender(view(true))
+    expect(lastResize()).toBe("instant")
+
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(lastResize()).not.toBe("instant")
+  })
+
+  it("pauses infinite animations in hidden tabs without pausing one-shot animationend rules or synced spinners", () => {
     const css = readFileSync(
       resolve(process.cwd(), "src/app/globals.css"),
       "utf8"
     )
-    expect(css).toMatch(
-      /\.conversation-tab-hidden\s+\.activity-shimmer-light::before/
+    const start = css.indexOf(
+      ".conversation-tab-hidden .activity-shimmer-light::before"
     )
-    expect(css).toMatch(
-      /:root\[data-window-hidden\]\s+\.activity-shimmer-light::before/
-    )
-    expect(css).toContain("animation-play-state: paused !important;")
+    expect(start).toBeGreaterThan(-1)
+    const rule = css.slice(start, css.indexOf("}", start) + 1)
+    expect(rule).toContain("animation-play-state: paused !important;")
+    // Spinners share one phase across the screen (useSyncedSpin, rail-icon
+    // turnInStep); a paused one would come back off it.
+    expect(rule).not.toMatch(/animate-spin|motion-spin/)
+    // A hidden window renders nothing anyway: nothing app-wide is paused.
+    expect(css).not.toContain("data-window-hidden")
     // Must never blanket-pause every element under .conversation-tab-hidden
     // (one-shot rail growth and collapsible exit animations listen for animationend).
     expect(css).not.toMatch(

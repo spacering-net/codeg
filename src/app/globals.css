@@ -3119,38 +3119,27 @@
   transition-property: none !important;
 }
 
-/* Pause infinite decorative animations inside hidden tabs and while the whole
-   window is hidden (`document.visibilityState === "hidden"`). Scoped to
-   infinite loops only (never `*`) so one-shot transitions and `animationend`
-   listeners (rail growth, collapsibles, slide slots) still settle normally.
+/* Pause infinite decorative animations inside hidden tabs. Scoped to infinite
+   loops only (never `*`) so one-shot transitions and `animationend` listeners
+   (rail growth, collapsibles, slide slots) still settle normally.
    `animation-play-state: paused` preserves each animation's phase so returning
-   to the tab or window resumes smoothly without jumping. */
+   to the tab resumes smoothly without jumping.
+   Two kinds are left running on purpose:
+   - Spinners (`animate-spin`, `motion-spin*`) are set on one phase across the
+     screen at mount (`useSyncedSpin`, rail-icon `turnInStep`); a paused one
+     would come back off that phase, and a ring taking over from it mid-reply
+     would jump. They are composited, so running hidden costs next to nothing.
+   - Nothing is paused for a hidden window (`visibilityState === "hidden"`):
+     the engine produces no frames for a hidden page, so its animations cost
+     nothing there, and pausing them would only knock the spinners off phase. */
 .conversation-tab-hidden .activity-shimmer-light::before,
 .conversation-tab-hidden .codeg-composer-flow::before,
-:root[data-window-hidden] .activity-shimmer-light::before,
-:root[data-window-hidden] .codeg-composer-flow::before,
 .conversation-tab-hidden
   :is(
     .activity-shimmer-light,
-    .animate-spin,
     .animate-pulse,
     .animate-ping,
     .animate-bounce,
-    .motion-spin,
-    .motion-spin-small,
-    .motion-typing > span,
-    .motion-skeleton,
-    .forge-progress
-  ),
-:root[data-window-hidden]
-  :is(
-    .activity-shimmer-light,
-    .animate-spin,
-    .animate-pulse,
-    .animate-ping,
-    .animate-bounce,
-    .motion-spin,
-    .motion-spin-small,
     .motion-typing > span,
     .motion-skeleton,
     .forge-progress

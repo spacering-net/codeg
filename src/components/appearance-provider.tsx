@@ -103,7 +103,6 @@ import {
   mirrorAppearanceOnLaunch,
   scheduleAppearanceMirror,
 } from "@/lib/appearance-sync"
-import { observeWindowHiddenAttribute } from "@/lib/document-visibility"
 
 function syncTrafficLightPosition(zoom: number) {
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
@@ -440,8 +439,6 @@ export function AppearanceProvider({
       document.documentElement.setAttribute("data-chat-animations", "off")
     }
   }, [chatAnimations])
-
-  useEffect(() => observeWindowHiddenAttribute(), [])
 
   // 聊天内容宽度：DOM 变量由 inline 脚本预置，这里持有状态供设置页回显。
   const [chatContentWidth, setChatContentWidthState] = useState<number | null>(

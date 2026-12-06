@@ -1781,6 +1781,24 @@ export function MessageListView({
     conversationId,
     runtimeLive
   )
+  // A held transcript takes everything that streamed meanwhile in the render
+  // that reveals it. Snap the thread down to that growth instead of springing
+  // through it on screen (it used to land, and the spring run, out of sight).
+  // Released two frames on, after the reveal's own layout and the row
+  // measurements that follow it.
+  const [snapOnReveal, setSnapOnReveal] = useState(false)
+  if (!runtimeLive && !snapOnReveal) setSnapOnReveal(true)
+  useEffect(() => {
+    if (!runtimeLive || !snapOnReveal) return
+    let inner = 0
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setSnapOnReveal(false))
+    })
+    return () => {
+      cancelAnimationFrame(outer)
+      cancelAnimationFrame(inner)
+    }
+  }, [runtimeLive, snapOnReveal])
   const liveMessage = session?.liveMessage ?? null
 
   // Reverse infinite scroll: older history exists above the loaded window
@@ -2680,7 +2698,7 @@ export function MessageListView({
         <MessageThread
           className="flex-1 min-h-0"
           resize={
-            !chatAnimations
+            !chatAnimations || snapOnReveal
               ? "instant"
               : shouldUseSmoothResize
                 ? "smooth"
