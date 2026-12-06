@@ -967,6 +967,12 @@ pub struct WatchState {
     rolled_over_id: Option<String>,
 }
 
+impl Default for WatchState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WatchState {
     pub fn new() -> Self {
         Self {
