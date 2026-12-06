@@ -9,8 +9,6 @@
 //! summary's `tag_ids` is re-read by `get_by_id`, so it can never disagree with
 //! the rest of the row.
 
-use std::collections::BTreeMap;
-
 #[cfg(feature = "tauri-runtime")]
 use tauri::State;
 
@@ -23,46 +21,6 @@ use crate::web::event_bridge::{
     emit_event, ConversationChange, ConversationTagChange, EventEmitter,
     CONVERSATION_CHANGED_EVENT, CONVERSATION_TAG_CHANGED_EVENT,
 };
-
-/// i18n keys the frontend resolves under its `ConversationTags` namespace, so a
-/// refusal reads in the user's language instead of the English `message`.
-const I18N_EMPTY_NAME: &str = "errors.emptyName";
-const I18N_DUPLICATE_NAME: &str = "errors.duplicateName";
-const I18N_INVALID_COLOR: &str = "errors.invalidColor";
-const I18N_FOLDER_NOT_TAGGABLE: &str = "errors.folderNotTaggable";
-const I18N_NOT_APPLICABLE: &str = "errors.notApplicable";
-const I18N_TAG_NOT_FOUND: &str = "errors.tagNotFound";
-
-fn no_params() -> BTreeMap<String, String> {
-    BTreeMap::new()
-}
-
-impl From<TagError> for AppCommandError {
-    fn from(err: TagError) -> Self {
-        let message = err.to_string();
-        match err {
-            TagError::Db(db) => AppCommandError::from(db),
-            TagError::EmptyName => {
-                AppCommandError::invalid_input(message).with_i18n(I18N_EMPTY_NAME, no_params())
-            }
-            TagError::DuplicateName(name) => AppCommandError::already_exists(message)
-                .with_i18n(I18N_DUPLICATE_NAME, BTreeMap::from([("name".to_string(), name)])),
-            TagError::InvalidColor(_) => {
-                AppCommandError::invalid_input(message).with_i18n(I18N_INVALID_COLOR, no_params())
-            }
-            TagError::FolderNotTaggable(_) => AppCommandError::invalid_input(message)
-                .with_i18n(I18N_FOLDER_NOT_TAGGABLE, no_params()),
-            TagError::NotApplicable { .. } => AppCommandError::invalid_input(message)
-                .with_i18n(I18N_NOT_APPLICABLE, no_params()),
-            TagError::TagNotFound(_) => {
-                AppCommandError::not_found(message).with_i18n(I18N_TAG_NOT_FOUND, no_params())
-            }
-            TagError::FolderNotFound(_) | TagError::ConversationNotFound(_) => {
-                AppCommandError::not_found(message)
-            }
-        }
-    }
-}
 
 fn emit_tag_change(emitter: &EventEmitter, change: ConversationTagChange) {
     emit_event(emitter, CONVERSATION_TAG_CHANGED_EVENT, change);
