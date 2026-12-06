@@ -21,101 +21,48 @@ codeg-db-schema = { path = "crates/codeg-db-schema" }
 codeg-history = { path = "crates/codeg-history" }
 codeg-computer-helper = { path = "apps/codeg-computer-helper", default-features = false }
 codeg-mcp = { path = "apps/codeg-mcp" }
-codeg-cli = { path = "apps/codeg-cli" }
-# Third-party: the versions and features the root package declares (its own
-# entries below carry the reasons). Members take these with `workspace = true`.
+# Third-party, for the members: the versions and features the root package
+# declares (its own entries below carry the reasons), listed only where a
+# member uses them. Members take these with `workspace = true`.
 # `serde_json` names `preserve_order` and `raw_value` itself: in the root
 # package they are switched on only by other dependencies, which a member
 # compiled on its own does not have.
-aes-gcm = { version = "0.10", features = ["stream"] }
 agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage"] }
-argon2 = { version = "0.5" }
 async-trait = { version = "0.1" }
-async_zip = { version = "0.0.18", features = ["tokio", "deflate"] }
-axum = { version = "0.8", features = ["ws", "multipart"] }
-axum-test = { version = "17", features = ["ws"] }
 base64 = { version = "0.22" }
-block2 = { version = "0.6" }
-boon = { version = "0.6" }
-bzip2 = { version = "0.5" }
 chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = { version = "0.10" }
 clap = { version = "4.5", features = ["derive", "env"] }
 core-foundation = { version = "0.10" }
 core-foundation-sys = { version = "0.8" }
-cron = { version = "0.12" }
 dirs = { version = "6" }
-fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", version = "0.0.0" }
-flate2 = { version = "1" }
-futures = { version = "0.3" }
-futures-lite = { version = "2" }
 futures-util = { version = "0.3" }
-gtk = { version = "0.18" }
 hmac = { version = "0.12" }
-http = { version = "1" }
-http-body = { version = "1" }
-hyper = { version = "1" }
-hyper-util = { version = "0.1", features = ["client-legacy", "tokio"] }
 iana-time-zone = { version = "0.1" }
-if-addrs = { version = "0.13" }
-ignore = { version = "0.4" }
 image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "gif"] }
-include_dir = { version = "0.7" }
 insta = { version = "1", features = ["json", "redactions"] }
-javascriptcore-rs = { version = "=1.1.2" }
 jsonc-parser = { version = "0.34.0", features = ["cst", "serde"] }
-junction = { version = "1" }
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
-kill_tree = { version = "0.2", features = ["tokio"] }
 libc = { version = "0.2" }
-mac-notification-sys = { version = "0.6" }
-minisign-verify = { version = "0.3" }
-notify = { version = "6" }
 objc2 = { version = "0.6" }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSView", "NSWindow", "NSApplication"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSError", "NSObject", "NSArray", "NSValue", "NSURLRequest", "NSURL", "NSEnumerator", "NSObjCRuntime", "NSGeometry", "NSRange", "NSThread", "NSDate", "NSSet", "NSProcessInfo", "NSUUID", "NSURLError"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler", "WKFrameInfo", "WKSnapshotConfiguration", "WKFindConfiguration", "WKFindResult", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKUIDelegate", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKContentRuleList", "WKContentRuleListStore"] }
 percent-encoding = { version = "2" }
 portable-pty = { version = "0.8" }
 prost = { version = "0.13" }
-qrcode = { version = "0.14" }
 rand = { version = "0.8" }
 regex = { version = "1" }
 reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
-ring = { version = "0.17" }
 rusqlite = { version = "0.32", features = ["backup"] }
 sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
 sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
-semver = { version = "1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
-serde_yaml = { version = "0.9" }
 sha1 = { version = "0.10" }
 sha2 = { version = "0.10" }
-tar = { version = "0.4" }
-tauri = { version = "2.12", features = ["tray-icon", "devtools"] }
-tauri-build = { version = "2", features = [] }
-tauri-plugin-autostart = { version = "2" }
-tauri-plugin-deep-link = { version = "2" }
-tauri-plugin-dialog = { version = "2" }
-tauri-plugin-global-shortcut = { version = "2" }
-tauri-plugin-notification = { version = "2" }
-tauri-plugin-opener = { version = "2" }
-tauri-plugin-process = { version = "2" }
-tauri-plugin-single-instance = { version = "2" }
-tauri-plugin-updater = { version = "2.14" }
-tauri-plugin-window-state = { version = "2" }
-tauri-runtime-wry = { version = "2.12", default-features = false }
 temp-env = { version = "0.3", features = ["async_closure"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
 tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread"] }
-tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
-tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
-toml = { version = "0.8" }
 toml_edit = { version = "0.19" }
-tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "compression-br"] }
-tower-service = { version = "0.3" }
 tracing = { version = "0.1" }
 tracing-appender = { version = "0.2" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt", "registry", "std"] }
@@ -123,13 +70,9 @@ url = { version = "2" }
 urlencoding = { version = "2" }
 uuid = { version = "1", features = ["v4"] }
 walkdir = { version = "2" }
-webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
-webview2-com = { version = "0.39" }
 which = { version = "7" }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Com", "Win32_System_Ole", "Win32_System_StationsAndDesktops", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Power"] }
 x11rb = { version = "0.13" }
-zip = { version = "2" }
 zstd = { version = "0.13" }
 
 [package]

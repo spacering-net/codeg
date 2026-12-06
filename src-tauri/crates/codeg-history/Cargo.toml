@@ -40,6 +40,8 @@ toml_edit = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 urlencoding = { workspace = true }
+# The nonce of an agent-mention route frame (`acp::agent_mentions`).
+uuid = { workspace = true }
 walkdir = { workspace = true }
 zstd = { workspace = true }
 
@@ -61,4 +63,3 @@ required-features = ["test-utils"]
 insta = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
-uuid = { workspace = true }
