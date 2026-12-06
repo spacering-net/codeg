@@ -1446,6 +1446,7 @@ impl PersonalAgentEngine {
             "facts": f.facts,
             "scan": scan.to_rfc3339(),
         }));
+        self.place_in_turn_on(bot, &mut row).await;
         let (notice, card) = svc::create_notice_with_row(
             &self.db.conn,
             bot,

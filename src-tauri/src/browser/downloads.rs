@@ -383,7 +383,9 @@ pub fn reveal(downloads: &BrowserDownloads, id: &str) -> Result<(), String> {
         return Err("the path contains a quote".to_string());
     }
     let mut command = reveal_command(&path);
+    // Not codeg's own stdin: on Windows a stale one fails the spawn (#1422).
     command
+        .stdin(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("cannot show {}: {e}", path.display()))

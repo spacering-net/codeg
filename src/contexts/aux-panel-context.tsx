@@ -71,6 +71,16 @@ export function useAuxPanelContext() {
   return ctx
 }
 
+/**
+ * The panel's state when there is a panel above, `null` when the tree is
+ * rendered on its own (outside the workspace shell). A tab body mounted
+ * outside the panel cannot be hidden by it, so callers that only ask "is this
+ * tab on screen" treat `null` as yes.
+ */
+export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
+  return useContext(AuxPanelContext)
+}
+
 function clampWidth(width: number, minWidth: number) {
   return Math.max(minWidth, Math.min(MAX_WIDTH, width))
 }

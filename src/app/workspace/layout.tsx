@@ -48,6 +48,7 @@ import { AutomationsViewProvider } from "@/contexts/automations-view-context"
 import { HarnessViewHost } from "@/components/harness/harness-view-host"
 import { HarnessUpdatesSync } from "@/lib/harness/use-harness-updates"
 import { TasksViewProvider } from "@/contexts/tasks-view-context"
+import { GuideDraftRescue } from "@/components/tasks/task-guide-draft-rescue"
 import { PersonalAgentProvider } from "@/contexts/personal-agent-context"
 import { PersonalAgentViewScope } from "@/components/personal-agent/view-scope"
 import { TaskFromMessageHost } from "@/components/tasks/task-from-message-host"
@@ -1536,6 +1537,10 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                             <SearchDialogProvider>
                               <AutomationsViewProvider>
                                 <TasksViewProvider>
+                                  {/* Hands back unsent guidance of a task
+                                        deleted meanwhile, whichever page is
+                                        open. */}
+                                  <GuideDraftRescue />
                                   {/* Always mounted, like the two view
                                         providers around it: the Harness page
                                         unmounts whenever its route is left,

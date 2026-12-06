@@ -205,9 +205,13 @@ export function BotPage() {
         >
           {wide ? (
             // Who it is: held in the middle of the height, a scroller of
-            // its own only for a frame too short to hold it.
+            // its own only for a frame too short to hold it. All of it is
+            // where its face follows the pointer, not only round the face.
             <ScrollArea className="h-full min-h-0">
-              <div className="flex min-h-full items-center justify-center px-8 py-12">
+              <div
+                className="flex min-h-full items-center justify-center px-8 py-12"
+                data-pa-face-host
+              >
                 <div className={`w-full max-w-[22rem] ${ENTER}`}>{hero}</div>
               </div>
             </ScrollArea>
@@ -228,7 +232,13 @@ export function BotPage() {
                     : "mx-auto w-full max-w-3xl px-4 pt-12 pb-10 sm:px-6"
                 }
               >
-                {wide ? null : <div className={ENTER}>{hero}</div>}
+                {wide ? null : (
+                  // Where its face follows the pointer: from the page's top
+                  // down, not only from the face's own edge.
+                  <div className={`-mt-12 pt-12 ${ENTER}`} data-pa-face-host>
+                    {hero}
+                  </div>
+                )}
                 {wide ? null : <div className="mt-10">{tabList}</div>}
                 <div className={wide ? TABS_COLUMN : "pt-6"}>
                   {readOnlyNote}

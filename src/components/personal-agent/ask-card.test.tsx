@@ -28,7 +28,6 @@ vi.mock("sonner", () => ({ toast }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
   usePersonalAgent: () => ({
-    liveReplies: new Map(),
     dispatchById: new Map(),
     quoted: new Map(),
     requestQuoted: () => {},

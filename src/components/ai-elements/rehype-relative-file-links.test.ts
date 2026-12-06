@@ -196,12 +196,17 @@ describe("the record / restore steps around harden", () => {
 describe("withRelativeFileLinks", () => {
   it("brackets harden with the two steps and reconfigures nothing", () => {
     const plugins = withRelativeFileLinks(defaultRehypePlugins)
+    // Whatever Streamdown runs around it (2.8 added `undoubleClobberPrefix`
+    // after sanitize) keeps its place; only harden is bracketed.
+    const upstream = Object.keys(defaultRehypePlugins)
+    const harden = upstream.indexOf("harden")
+    expect(harden).toBeGreaterThan(0)
     expect(Object.keys(plugins)).toEqual([
-      "raw",
-      "sanitize",
+      ...upstream.slice(0, harden),
       "recordRelativeFileLinks",
       "harden",
       "restoreRelativeFileLinks",
+      ...upstream.slice(harden + 1),
     ])
     for (const [key, plugin] of Object.entries(defaultRehypePlugins)) {
       // Same entry, options included: sanitize's schema is not widened.

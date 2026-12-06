@@ -50,6 +50,7 @@ import {
 } from "@/components/message/activity/activity-row"
 import { ErrorLabel } from "@/components/message/delegation-status-badge"
 import { useDelegationStatusContext } from "@/components/message/delegation-status-index-context"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useDelegationTaskLive } from "@/hooks/use-delegation-task-live"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 
@@ -234,15 +235,16 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
     <>
       <span className="flex min-w-0 items-start gap-1">
         <span className="flex min-w-0 items-baseline gap-2">
-          <span
+          <ShimmerText
+            active={isRunning}
             className={cn(
               "min-w-0 truncate font-medium",
-              isRunning ? "activity-shimmer" : "text-activity-secondary"
+              !isRunning && "text-activity-secondary"
             )}
             title={taskId ?? undefined}
           >
             {label}
-          </span>
+          </ShimmerText>
           {results.length > 1 && (
             <span className="shrink-0 text-xs tabular-nums text-activity-secondary">
               ×{results.length}

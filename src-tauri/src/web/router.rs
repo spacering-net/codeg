@@ -2365,6 +2365,14 @@ pub fn build_router_with_srn(
             post(handlers::work_task::work_task_merge_unqueue),
         )
         .route(
+            "/work_task_guide",
+            post(handlers::work_task::work_task_guide),
+        )
+        .route(
+            "/work_task_add_note",
+            post(handlers::work_task::work_task_add_note),
+        )
+        .route(
             "/work_task_stop_background_wait",
             post(handlers::work_task::work_task_stop_background_wait),
         )

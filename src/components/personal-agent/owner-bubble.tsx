@@ -29,6 +29,7 @@ import {
 import { toast } from "sonner"
 
 import { PlainTextWithBadges } from "@/components/message/plain-text-with-badges"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { personalAgentResend } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { useBotId, usePersonalAgent } from "@/contexts/personal-agent-context"
@@ -199,7 +200,7 @@ export function OwnerBubble({ item }: { item: OwnerItem }) {
       data-pa-wait-note
       className="mt-1 flex h-5 items-center pe-1 text-[0.6875rem] whitespace-nowrap text-muted-foreground"
     >
-      <span className="activity-shimmer">{waitNote}</span>
+      <ShimmerText active>{waitNote}</ShimmerText>
     </div>
   ) : merged ? (
     <div

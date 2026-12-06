@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { BotIcon } from "lucide-react"
 
 import { MessageResponse } from "@/components/ai-elements/message"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useTruncation } from "@/hooks/use-truncation"
 import { buildActivity } from "@/lib/activity/build-activity"
 import { describeToolCall } from "@/lib/activity/describe-tool-call"
@@ -341,15 +342,16 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
               ) : null}
             </>
           ) : (
-            <span
+            <ShimmerText
+              active={live && !m.description}
               dir="auto"
               className={cn(
                 "min-w-0 truncate font-semibold",
-                live && !m.description ? "activity-shimmer" : "text-foreground"
+                !(live && !m.description) && "text-foreground"
               )}
             >
               {m.title}
-            </span>
+            </ShimmerText>
           )}
           {m.agentId ? (
             <span

@@ -132,6 +132,12 @@ pub struct FollowupCall {
     /// brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<crate::acp::types::PromptInputBlock>,
+    /// A send of what the work's handoff gained (`deliver_additions`): what
+    /// its card shows of the additions — the owner's words, the notes — as
+    /// a handoff card does (`handoff::delta_card`), in place of the text
+    /// that carries them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<serde_json::Value>,
 }
 
 /// What a follow-up acts on — for a conversation, written before the claim,
@@ -150,6 +156,30 @@ pub struct SendTarget {
     /// operation's).
     #[serde(default)]
     pub queued: bool,
+    /// How it reaches the work, written before it acts: `None` for a round
+    /// (the follow-up as it always was).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<FollowupDelivery>,
+    /// Refused because the work moved under it (its turn just ended, its
+    /// task left the run): not a failure — sent again, it goes by the
+    /// work's new state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+}
+
+/// How a follow-up reaches work that is under way (`personal_agent::guide`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowupDelivery {
+    /// Steered into a dispatched session's running turn: no round, no
+    /// receipt — committed the moment the agent's channel took it.
+    Steer,
+    /// A board task's guidance, or a dispatched session's turn stopped for it
+    /// and the guidance sent as the next turn (a round with its receipt from
+    /// the claim on).
+    Guide,
+    /// Kept as a note a board task's run, not started yet, starts with.
+    RunNote,
 }
 
 pub fn parse<T: DeserializeOwned>(raw: Option<&str>) -> Option<T> {
@@ -311,9 +341,18 @@ impl PersonalAgentEngine {
             }
         };
         if d.mode == DispatchMode::Task {
+            if target.delivery == Some(FollowupDelivery::Guide) {
+                return self.resolve_task_guide(&d, op_id, target.moved).await;
+            }
             return self.resolve_task_followup(&d, op_id).await;
         }
         let ours = d.round_op_id.as_deref() == Some(op_id);
+        // Cut off while it was being steered in: the agent may have it.
+        if target.delivery == Some(FollowupDelivery::Steer) && op.attempted_at.is_none() && !ours {
+            return self
+                .settle_unknown(op_id, "it was cut off while being steered into the running turn")
+                .await;
+        }
         if op.attempted_at.is_none() {
             if target.queued && ours {
                 match d.state {
@@ -488,6 +527,57 @@ impl PersonalAgentEngine {
                 self.outcome_now(op_id).await
             }
         }
+    }
+
+    /// A task's guidance: the board's `guide` entry naming the operation is
+    /// the whole evidence. Without one it may still have gone out — cut off
+    /// between the send and the entry — so it is not known. One marked
+    /// refused as the work moved (cut off before that was settled) was not.
+    async fn resolve_task_guide(
+        &self,
+        d: &dispatch_entity::Model,
+        op_id: &str,
+        moved: bool,
+    ) -> OpOutcome {
+        let found = match d.work_task_id {
+            Some(task) => {
+                crate::db::service::work_task_service::guide_by_op(&self.db.conn, task, op_id)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        let Some(delivery) = found else {
+            if moved {
+                let why = "the task had moved on";
+                let _ = svc::op_unattempted_to_not_executed(&self.db.conn, op_id, why).await;
+                if let Ok(Some(now)) = svc::get_op(&self.db.conn, op_id).await {
+                    if now.state.not_executed() {
+                        return OpOutcome::NotExecuted(why.into());
+                    }
+                }
+            }
+            return self
+                .settle_unknown(op_id, "it was cut off while the guidance was being sent")
+                .await;
+        };
+        // How it went, as the live path records it.
+        let mut seen = observed("guide");
+        if let Some(map) = seen.as_object_mut() {
+            map.insert("delivery".into(), delivery.into());
+        }
+        let _ = svc::op_settle(
+            &self.db.conn,
+            op_id,
+            &[ActionState::Prepared],
+            ActionState::Committed,
+            Some(d.id.to_string()),
+            None,
+            Some(seen),
+        )
+        .await;
+        self.outcome_now(op_id).await
     }
 
     /// Whether the executor's own record of the dispatched session holds
@@ -697,6 +787,7 @@ impl PersonalAgentEngine {
             },
             "detail": why,
         }));
+        self.place_in_turn(&mut row).await;
         let made = svc::create_notice_with_row(
             &self.db.conn,
             self.bot().await,
@@ -951,9 +1042,18 @@ mod tests {
             claimed_from: Some(DispatchState::Completed),
             queued: false,
             task_id: None,
+            delivery: Some(FollowupDelivery::Guide),
+            moved: true,
         };
         let raw = serde_json::to_string(&t).unwrap();
         assert_eq!(parse::<SendTarget>(Some(&raw)), Some(t));
+        // A round's, as every entry before guidance was written: no new keys.
+        let round = SendTarget {
+            dispatch_id: 3,
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&round).unwrap();
+        assert!(!raw.contains("delivery") && !raw.contains("moved"), "{raw}");
         assert_eq!(
             parse::<SendTarget>(Some("{\"dispatch_id\":4}")).map(|t| t.queued),
             Some(false)

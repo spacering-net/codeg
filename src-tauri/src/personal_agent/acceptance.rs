@@ -1023,6 +1023,9 @@ impl PersonalAgentEngine {
         };
         let bot = self.bot().await;
         let segment = self.state.lock().await.connection_segment;
+        // Its card's place in the turn running, read before the transaction:
+        // a pill in the turn's bubble, so no cut.
+        let turn_at = self.turn_at(false).await;
         // The round, its check naming it and the check's card: one
         // transaction — at no moment is the check work of its own, nor a
         // round checking with no check (M0-5).
@@ -1082,6 +1085,7 @@ impl PersonalAgentEngine {
             "check_round_id": round.id,
             "work_task_id": task.id,
         }));
+        card.turn_at = turn_at;
         let card = svc::insert_row_on(&txn, bot, card)
             .await
             .map_err(|e| e.to_string())?;
@@ -1504,6 +1508,7 @@ impl PersonalAgentEngine {
     ) {
         let mut card = self.check_card(check, round, report, cause).await;
         card.segment_id = self.state.lock().await.connection_segment;
+        self.place_in_turn(&mut card).await;
         match svc::insert_row(&self.db.conn, self.bot().await, card).await {
             Ok(c) => self.emit_rows(vec![svc::to_row(c)]),
             Err(e) => tracing::warn!("[personal_agent] check card not recorded: {e}"),
@@ -1544,6 +1549,7 @@ impl PersonalAgentEngine {
         match card {
             Some(mut card) => {
                 card.segment_id = self.state.lock().await.connection_segment;
+                self.place_in_turn(&mut card).await;
                 match svc::insert_event_with_row(&self.db.conn, bot, event, card).await {
                     Ok(Some((_, c))) => self.emit_rows(vec![svc::to_row(c)]),
                     Ok(None) => {}
@@ -2638,6 +2644,7 @@ back). You may disagree with the check: say why in `reason`.\n{}\n</codeg-accept
             VerificationState::Asked => NoticeLevel::Normal,
             _ => NoticeLevel::Low,
         };
+        self.place_in_turn(&mut row).await;
         let made = svc::create_notice_with_row(
             &self.db.conn,
             self.bot().await,

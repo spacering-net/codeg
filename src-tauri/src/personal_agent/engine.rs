@@ -58,7 +58,7 @@ use crate::db::AppDatabase;
 use crate::models::personal_agent::{
     CompactCheck, CompactInitiator, EngineHost, LiveReply, PersonalAgentChange, PersonalAgentInfo,
     PersonalAgentSettings, PersonalAgentSnapshot, PersonalAgentStatus, SegmentInfo, TimelineRow,
-    TurnInfo, UsageReading,
+    TurnAt, TurnInfo, UsageReading,
 };
 use crate::models::system::{AppLocale, LanguageMode};
 use crate::models::personal_agent_bots::BotAvatar;
@@ -102,6 +102,15 @@ pub fn engine() -> Option<Arc<PersonalAgentEngine>> {
 pub async fn engine_for(bot: Option<i32>) -> Option<Arc<PersonalAgentEngine>> {
     let host = super::host::host()?;
     host.engine_for(bot).await
+}
+
+/// Where a row written now into assistant `bot`'s timeline stands in the
+/// turn it is running ([`PersonalAgentEngine::turn_at`]): for a row one
+/// assistant writes into another's (a mirror card, a message received).
+/// `None` when no engine of it is running, or none of its turns.
+pub async fn turn_at_of(bot: i32, cut: bool) -> Option<TurnAt> {
+    let host = super::host::host()?;
+    host.running_engine(bot).await?.turn_at(cut).await
 }
 
 /// What a segment owes the agent and how its compactions have gone. JSON on
@@ -821,7 +830,7 @@ impl PersonalAgentEngine {
         row.segment_id = Some(segment_id);
         row.batch_id = Some(batch_id);
         row.data = Some(serde_json::json!({ "state": "running", "started_at": Utc::now() }));
-        let row = svc::insert_row(&self.db.conn, self.bot().await, row)
+        let row = svc::insert_reply_row(&self.db.conn, self.bot().await, row)
             .await
             .expect("reply row");
         let mut st = self.state.lock().await;
@@ -976,6 +985,9 @@ impl PersonalAgentEngine {
                     tokio::spawn(async move { e.pump().await });
                 }
                 _ = liveness.tick() => {
+                    if self.bot().await == 0 {
+                        continue;
+                    }
                     self.liveness_tick().await;
                     self.reconcile_handed_over().await;
                     self.poll_task_dispatches().await;
@@ -985,6 +997,9 @@ impl PersonalAgentEngine {
                     self.acceptance_tick().await;
                 }
                 _ = reconcile.tick() => {
+                    if self.bot().await == 0 {
+                        continue;
+                    }
                     self.reconcile_dispatches().await;
                     self.ask_tick().await;
                     self.spawn_watch_tick();
@@ -995,6 +1010,9 @@ impl PersonalAgentEngine {
                     self.check_tick().await;
                 }
                 _ = due.tick() => {
+                    if self.bot().await == 0 {
+                        continue;
+                    }
                     self.due_tick().await;
                 }
             }
@@ -1757,6 +1775,7 @@ impl PersonalAgentEngine {
             },
             "options": options,
         }));
+        self.place_in_turn(&mut row).await;
         // The agent's own request names no input: it belongs to the turn's
         // only source, when there is one (4.11).
         if let Some(row) = self.push_row(row).await {
@@ -1825,6 +1844,7 @@ impl PersonalAgentEngine {
             "state": "pending",
             "questions": questions,
         }));
+        self.place_in_turn(&mut row).await;
         // The input the brain said it asks for, when it said (4.11).
         let named = self.state.lock().await.ask_for.remove(conn_id).flatten();
         if let Some(row) = self.push_row(row).await {
@@ -1845,6 +1865,7 @@ impl PersonalAgentEngine {
         row.batch_id = self.state.lock().await.turn.as_ref().map(|t| t.batch_id);
         row.ref_id = Some(approval_id.to_string());
         row.data = Some(serde_json::json!({ "kind": "plan_approval", "state": "pending" }));
+        self.place_in_turn(&mut row).await;
         self.push_row(row).await;
         self.emit(PersonalAgentChange::Status);
     }
@@ -2092,6 +2113,38 @@ impl PersonalAgentEngine {
         let state = self.manager.get_state(&conn_id).await?;
         let snap = state.read().await.reply_turns.snapshot(&token)?;
         Some(serde_json::json!({ "n": snap.step_count, "said": snap.last_text }))
+    }
+
+    /// Where a row written now stands in the turn running (§ turn order):
+    /// the turn's reply row and the step it is on; `None` outside a turn
+    /// with a reply. `cut`: the row is drawn between what the turn says (a
+    /// card, a message), not inside a run of it — the run being written
+    /// ends here, so what the turn says next comes after the row.
+    pub(crate) async fn turn_at(&self, cut: bool) -> Option<TurnAt> {
+        let (reply, token, conn_id) = self.reply_in_flight().await?;
+        let state = self.manager.get_state(&conn_id).await?;
+        let n = if cut {
+            state.write().await.reply_turns.cut(&token)?
+        } else {
+            state.read().await.reply_turns.snapshot(&token)?.step_count
+        };
+        Some(TurnAt { reply, n })
+    }
+
+    /// [`turn_at`](Self::turn_at) for `row`: a cut unless it is drawn in its
+    /// turn's bubble ([`NewRow::cuts`]).
+    pub(crate) async fn place_in_turn(&self, row: &mut NewRow) {
+        row.turn_at = self.turn_at(row.cuts()).await;
+    }
+
+    /// [`place_in_turn`](Self::place_in_turn) for a row written into
+    /// assistant `bot`'s timeline: in the turn that one is running.
+    pub(crate) async fn place_in_turn_on(&self, bot: i32, row: &mut NewRow) {
+        row.turn_at = if self.serves(bot).await {
+            self.turn_at(row.cuts()).await
+        } else {
+            turn_at_of(bot, row.cuts()).await
+        };
     }
 
     /// The reply in flight's row and the connection's copy of it now.
@@ -3951,7 +4004,7 @@ impl PersonalAgentEngine {
         let reply = if internal.is_some() {
             None
         } else {
-            svc::insert_row(&self.db.conn, self.bot().await, reply)
+            svc::insert_reply_row(&self.db.conn, self.bot().await, reply)
                 .await
                 .ok()
         };
@@ -5119,6 +5172,7 @@ impl PersonalAgentEngine {
         if !data.is_empty() {
             row.data = Some(serde_json::Value::Object(data));
         }
+        self.place_in_turn(&mut row).await;
         let written = match (reply_to, reply_data) {
             // An answer to one of the assistant's questions.
             (_, None) if answers.is_some() => {

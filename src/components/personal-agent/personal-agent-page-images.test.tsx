@@ -122,7 +122,7 @@ describe("local images in an assistant's conversation (#1347)", () => {
     render(<PersonalAgentPage />)
     await waitFor(() =>
       expect(screen.getByRole("img", { name: "shot" })).toHaveAttribute(
-        "src",
+        "srcset",
         `data:image/png;base64,${PNG}`
       )
     )
@@ -137,7 +137,7 @@ describe("local images in an assistant's conversation (#1347)", () => {
     render(<PersonalAgentPage />)
     await waitFor(() =>
       expect(screen.getByRole("img", { name: "chart" })).toHaveAttribute(
-        "src",
+        "srcset",
         `data:image/png;base64,${PNG}`
       )
     )

@@ -30,7 +30,8 @@ use super::engine::{enum_str, PersonalAgentEngine};
 use super::ledger;
 use super::messages::{MessageAuth, ResolvedMessage};
 use crate::db::service::personal_agent_handoff_service::NewSource;
-use crate::db::entities::personal_agent_dispatch::DispatchMode;
+use crate::db::entities::personal_agent_dispatch::{DispatchMode, DispatchState};
+use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::entities::personal_agent_notice::{
     self as notice_entity, NoticeKind, NoticeLevel, NoticeState,
 };
@@ -373,9 +374,32 @@ impl PersonalAgentEngine {
         if d.pr_fix.is_some() {
             super::pr_auto::forget_round(&self.db, &d).await;
         }
-        Ok(format!(
-            "Added to the handoff (version {version}); it reaches the work as soon as it is free."
-        ))
+        // Not started yet: a task to run, a round queued.
+        let waiting = match d.mode {
+            DispatchMode::Task => match d.work_task_id {
+                Some(t) => crate::db::service::work_task_service::get_model(&self.db.conn, t)
+                    .await
+                    .is_ok_and(|t| {
+                        matches!(
+                            t.status,
+                            WorkTaskStatus::Todo | WorkTaskStatus::Queued | WorkTaskStatus::Preparing
+                        )
+                    }),
+                None => true,
+            },
+            _ => d.state == DispatchState::Queued,
+        };
+        Ok(if waiting {
+            format!(
+                "Added to the handoff (version {version}); its work has not started yet — it goes \
+                 to the work the moment it starts. You hear if it cannot be delivered."
+            )
+        } else {
+            format!(
+                "Added to the handoff (version {version}); on its way to the work now — running \
+                 work gets it at once. You hear if it cannot be delivered."
+            )
+        })
     }
 
     /// Send a message to another assistant — or, when the owner asked to
@@ -654,6 +678,7 @@ impl PersonalAgentEngine {
             "display": display,
             "detail": detail,
         }));
+        self.place_in_turn(&mut row).await;
         let (notice, card) = svc::create_notice_with_row(
             &self.db.conn,
             self.bot().await,

@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useSyncExternalStore } from "react"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { useDocumentVisible } from "@/lib/document-visibility"
 
 /**
  * How long a step has been running, as far as this window has watched it:
@@ -38,6 +40,26 @@ function subscribeTick(listener: () => void): () => void {
 
 const noSubscription = () => () => {}
 
+/**
+ * The shared one-second clock on its own, for a row that keeps its own start
+ * time. One interval drives every caller, and none runs while nobody is live.
+ *
+ * A caller in a hidden-but-mounted surface, or in a hidden window, stops
+ * ticking: nobody can read the clock there. The reading it holds goes stale,
+ * and the first tick after it comes back (or the fresh stamp a first
+ * subscriber takes) brings it up to date.
+ */
+export function useSharedNow(live: boolean): number {
+  const hostHidden = useOverlayHostHidden()
+  const documentVisible = useDocumentVisible()
+  const active = live && !hostHidden && documentVisible
+  return useSyncExternalStore(
+    active ? subscribeTick : noSubscription,
+    () => now,
+    () => 0
+  )
+}
+
 export function useLiveElapsed(key: string, live: boolean): number | null {
   useEffect(() => {
     if (!live || startedAt.has(key)) return
@@ -47,11 +69,7 @@ export function useLiveElapsed(key: string, live: boolean): number | null {
       if (oldest !== undefined) startedAt.delete(oldest)
     }
   }, [key, live])
-  const current = useSyncExternalStore(
-    live ? subscribeTick : noSubscription,
-    () => now,
-    () => 0
-  )
+  const current = useSharedNow(live)
   if (!live) return null
   const start = startedAt.get(key)
   return start !== undefined && current >= start ? current - start : null

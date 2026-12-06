@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import { Profiler } from "react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -25,6 +26,8 @@ const fake = vi.hoisted(() => {
     reconnect: vi.fn(async () => true),
     /** contextKeys the component asked to reconnect, in order. */
     reconnectedKeys: [] as string[],
+    /** The component's store subscriptions, to tell it the entry changed. */
+    listeners: new Set<() => void>(),
   }
   return {
     state,
@@ -35,7 +38,10 @@ const fake = vi.hoisted(() => {
       getConnectPending: () => undefined,
       getConnectError: () => state.connectError,
       getActiveKey: () => null,
-      subscribeKey: () => () => {},
+      subscribeKey: (_key: string, cb: () => void) => {
+        state.listeners.add(cb)
+        return () => state.listeners.delete(cb)
+      },
       subscribeActiveKey: () => () => {},
     },
     actions: {
@@ -111,6 +117,44 @@ describe("ComposerConnectionStatus", () => {
     }
     fake.state.reconnect = vi.fn(async () => true)
     fake.state.reconnectedKeys = []
+    fake.state.listeners.clear()
+  })
+
+  it("draws nothing again while only a streaming reply moves through the connection", () => {
+    // The store hands out a new connection on every event of a streaming
+    // reply; nothing the heart shows moves with them. Read whole, it drew the
+    // heart and its popover again some forty times a second.
+    let draws = 0
+    // Present on every real entry, so a change to them is a change of value.
+    const base = connected({
+      status: "prompting",
+      liveMessage: null,
+      lastAppliedSeq: 0,
+    } as never)
+    fake.state.conn = base
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <Profiler id="status" onRender={() => (draws += 1)}>
+          <ComposerConnectionStatus tabId="tab-1" />
+        </Profiler>
+      </NextIntlClientProvider>
+    )
+    const settled = draws
+    const emit = (conn: ConnectionState) =>
+      act(() => {
+        fake.state.conn = conn
+        for (const cb of fake.state.listeners) cb()
+      })
+    emit({ ...base, liveMessage: { id: "m", content: [] } } as never)
+    emit({ ...base, lastAppliedSeq: 42 } as never)
+    expect(draws).toBe(settled)
+
+    // What it shows still reaches it.
+    emit(connected({ status: "connected" }))
+    expect(draws).toBeGreaterThan(settled)
+    expect(
+      screen.getByRole("button", { name: `${copy.title}: ${copy.connected}` })
+    ).toBeInTheDocument()
   })
 
   it("keeps the status readable on the trigger before anything is clicked", () => {

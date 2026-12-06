@@ -41,7 +41,6 @@ vi.mock("@/components/layout/workspace-folder-dialog", () => ({
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
   usePersonalAgent: () => ({
-    liveReplies: new Map(),
     dispatchById: new Map(),
     quoted: new Map(),
     requestQuoted: () => {},

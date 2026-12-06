@@ -36,7 +36,6 @@ vi.mock("@/lib/platform", () => platform)
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => 7,
   usePersonalAgent: () => ({
-    liveReplies: new Map(),
     dispatchById: new Map(),
     quoted: new Map(),
     requestQuoted: () => {},

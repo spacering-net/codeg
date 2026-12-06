@@ -1,4 +1,4 @@
-import { memo, useEffect } from "react"
+import { memo, useEffect, useLayoutEffect } from "react"
 import { act, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -21,6 +21,8 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => api)
 
 const bus = vi.hoisted(() => ({
+  /** Every store's subscription; `handler` hands a change to them all. */
+  handlers: new Set<(change: PersonalAgentChange) => void>(),
   handler: null as ((change: PersonalAgentChange) => void) | null,
   reconnect: null as (() => void) | null,
 }))
@@ -29,9 +31,13 @@ vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(
     async (event: string, handler: (change: PersonalAgentChange) => void) => {
       if (event === "task://changed") return () => {}
-      bus.handler = handler
+      bus.handlers.add(handler)
+      bus.handler = (change) => {
+        for (const h of [...bus.handlers]) h(change)
+      }
       return () => {
-        bus.handler = null
+        bus.handlers.delete(handler)
+        if (bus.handlers.size === 0) bus.handler = null
       }
     }
   ),
@@ -49,16 +55,22 @@ import {
   usePersonalAgent,
   usePersonalAgentSwitch,
   usePrefetchAssistant,
+  useLiveReplies,
+  useLiveReply,
   usePrimaryAgent,
   ViewedPersonalAgentProvider,
   WARM_STORES,
 } from "./personal-agent-context"
 
-type Ctx = ReturnType<typeof usePersonalAgent>
+type Ctx = ReturnType<typeof usePersonalAgent> & {
+  /** The replies in flight provided with it (`Probe`). */
+  live?: ReturnType<typeof useLiveReplies>
+}
 let ctx: Ctx | null = null
 function Probe({ onValue }: { onValue: (value: Ctx) => void }) {
   const value = usePersonalAgent()
-  useEffect(() => onValue(value))
+  const live = useLiveReplies()
+  useEffect(() => onValue({ ...value, live }))
   return null
 }
 const keep = (value: Ctx) => {
@@ -350,7 +362,7 @@ describe("PersonalAgentProvider, whose broadcast it is", () => {
     })
     expect(ctx?.snapshot?.agent?.id).toBe(8)
     expect(ctx?.rows.map((r) => r.id)).toEqual([30])
-    expect(ctx?.liveReplies.get(30)?.ver).toBe(1)
+    expect(ctx?.live?.get(30)?.ver).toBe(1)
   })
 
   it("a worker's store takes only its own and never guesses", async () => {
@@ -611,6 +623,64 @@ describe("ViewedPersonalAgentProvider", () => {
     expect(seen.mounts).toBe(1)
   })
 
+  it("draws a viewed assistant's reply words with the rows that came with them", async () => {
+    api.personalAgentGet.mockImplementation(async (bot: number | null) => ({
+      ...snapshot("here"),
+      agent: { id: bot ?? 1, name: bot == null ? "Nova" : "Reviewer" },
+    }))
+    const T1 = "2026-11-04T10:00:01Z"
+    const T2 = "2026-11-04T10:00:02Z"
+    const reply = row(40, "reply", T1, { data: { state: "running" } })
+    api.personalAgentTimeline.mockResolvedValue(page([reply]))
+    // Each commit as drawn: the rows, and what reply 40 says.
+    const drawn: { rows: number[]; words: string[] }[] = []
+    function Reader() {
+      const { rows } = usePersonalAgent()
+      const turn = useLiveReply(40)
+      useLayoutEffect(() => {
+        drawn.push({
+          rows: rows.map((r) => r.id),
+          words: (turn?.texts ?? []).map((t) => t.text),
+        })
+      })
+      return null
+    }
+    render(
+      <PersonalAgentProvider>
+        <ViewedPersonalAgentProvider viewBot={9}>
+          <Reader />
+        </ViewedPersonalAgentProvider>
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    expect(drawn[drawn.length - 1]?.rows).toEqual([40])
+    // A message lands and the reply goes on after it, together.
+    await act(async () => {
+      bus.handler?.({
+        bot_id: 9,
+        kind: "timeline",
+        rows: [row(41, "owner", T2)],
+      })
+      bus.handler?.({
+        bot_id: 9,
+        kind: "reply",
+        row_id: 40,
+        current: null,
+        texts: [{ n: 1, text: "after the message" }],
+        ver: 1,
+      })
+      await flush()
+    })
+    expect(drawn[drawn.length - 1]).toEqual({
+      rows: [40, 41],
+      words: ["after the message"],
+    })
+    // Never the words without the message they came after.
+    for (const d of drawn) {
+      if (d.words.length > 0) expect(d.rows).toContain(41)
+    }
+  })
+
   it("keeps the last work assistant while the next is read, and gives up waiting", async () => {
     // Assistant 7 is read at once; 8 only when released; 5 never.
     let release8: (() => void) | null = null
@@ -857,6 +927,49 @@ describe("PersonalAgentProvider, a reply in flight (P6)", () => {
     ver,
   })
 
+  it("draws a reply's words without drawing what reads the store again", async () => {
+    api.personalAgentGet.mockResolvedValueOnce(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValue(page([running]))
+    const drawn = { store: 0, reply: 0 }
+    const heard: string[][] = []
+    function Store() {
+      usePersonalAgent()
+      useEffect(() => {
+        drawn.store += 1
+      })
+      return null
+    }
+    function Reply({ id }: { id: number }) {
+      const turn = useLiveReply(id)
+      useEffect(() => {
+        drawn.reply += 1
+        heard.push((turn?.texts ?? []).map((t) => t.text))
+      })
+      return null
+    }
+    render(
+      <PersonalAgentProvider>
+        <Store />
+        <Reply id={40} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    const before = { ...drawn }
+    for (const [ver, texts] of [
+      [1, ["A"]],
+      [2, ["A", "B"]],
+    ] as const) {
+      await act(async () => {
+        bus.handler?.({ kind: "reply", row_id: 40, ...live(ver, [...texts]) })
+        await flush()
+      })
+    }
+    expect(heard[heard.length - 1]).toEqual(["A", "B"])
+    expect(drawn.reply - before.reply).toBe(2)
+    // What reads the store did not draw again.
+    expect(drawn.store).toBe(before.store)
+  })
+
   it("keeps the newest copy, whichever way it came, and none once settled", async () => {
     let late: ((s: PersonalAgentSnapshot) => void) | null = null
     api.personalAgentGet.mockResolvedValueOnce(snapshot("here"))
@@ -871,7 +984,7 @@ describe("PersonalAgentProvider, a reply in flight (P6)", () => {
       bus.handler?.({ kind: "reply", row_id: 40, ...live(7, ["A", "B"]) })
       await flush()
     })
-    expect(ctx?.liveReplies.get(40)?.ver).toBe(7)
+    expect(ctx?.live?.get(40)?.ver).toBe(7)
     // A snapshot read before that push, back after it: not taken.
     api.personalAgentGet.mockImplementationOnce(
       () =>
@@ -894,18 +1007,17 @@ describe("PersonalAgentProvider, a reply in flight (P6)", () => {
       } as unknown as PersonalAgentSnapshot)
       await flush()
     })
-    expect(ctx?.liveReplies.get(40)?.texts.map((t) => t.text)).toEqual([
-      "A",
-      "B",
-    ])
+    expect(ctx?.live?.get(40)?.texts.map((t) => t.text)).toEqual(["A", "B"])
     // The same copy again: nothing new.
-    const held = ctx?.liveReplies
+    const held = ctx?.live
     await act(async () => {
       bus.handler?.({ kind: "reply", row_id: 40, ...live(7, ["A", "B"]) })
       await flush()
     })
-    expect(ctx?.liveReplies).toBe(held)
-    // Settled: a push that comes late is not taken.
+    expect(ctx?.live).toBe(held)
+    // Settled: its row draws it, so its copy goes — the page holds no copy
+    // of a reply once done (or every reply streamed stayed held) — and a push
+    // that comes late is not taken.
     await act(async () => {
       bus.handler?.({
         kind: "timeline",
@@ -913,11 +1025,38 @@ describe("PersonalAgentProvider, a reply in flight (P6)", () => {
       })
       await flush()
     })
+    expect(ctx?.live?.has(40)).toBe(false)
     await act(async () => {
       bus.handler?.({ kind: "reply", row_id: 40, ...live(9, ["A", "B", "C"]) })
       await flush()
     })
-    expect(ctx?.liveReplies.get(40)?.ver).toBe(7)
+    expect(ctx?.live?.has(40)).toBe(false)
+  })
+
+  it("refuses a copy pushed right behind the row that settled it, before that row is drawn", async () => {
+    api.personalAgentGet.mockResolvedValueOnce(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValue(page([running]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    await act(async () => {
+      bus.handler?.({ kind: "reply", row_id: 40, ...live(7, ["A", "B"]) })
+      await flush()
+    })
+    expect(ctx?.live?.get(40)?.ver).toBe(7)
+    // Both in one go: the late copy comes before the settled row is drawn.
+    await act(async () => {
+      bus.handler?.({
+        kind: "timeline",
+        rows: [{ ...running, body: "B", data: { state: "done" } }],
+      })
+      bus.handler?.({ kind: "reply", row_id: 40, ...live(9, ["A", "B", "C"]) })
+      await flush()
+    })
+    expect(ctx?.live?.has(40)).toBe(false)
   })
 })
 
@@ -961,14 +1100,54 @@ describe("PersonalAgentProvider, back from a lost connection (P6)", () => {
       })
       await flush()
     })
-    expect(ctx?.liveReplies.has(40)).toBe(false)
+    expect(ctx?.live?.has(40)).toBe(false)
     // Drawn with the rows.
     await act(async () => {
       rows?.(page([reply, line]))
       await flush()
     })
     expect(ctx?.rows.some((r) => r.id === 41)).toBe(true)
-    expect(ctx?.liveReplies.get(40)?.ver).toBe(8)
+    expect(ctx?.live?.get(40)?.ver).toBe(8)
+  })
+
+  it("lets go of a copy pushed while it reads when the rows read say the reply is done", async () => {
+    const T = "2026-11-25T10:00:00Z"
+    const reply = row(40, "reply", T, { data: { state: "running" } })
+    api.personalAgentGet.mockResolvedValue(snapshot("here"))
+    api.personalAgentTimeline.mockResolvedValueOnce(page([reply]))
+    api.personalAgentDispatches.mockResolvedValue([])
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    let rows: ((p: TimelinePage) => void) | null = null
+    api.personalAgentTimeline.mockImplementationOnce(
+      () =>
+        new Promise<TimelinePage>((resolve) => {
+          rows = resolve
+        })
+    )
+    await act(async () => {
+      bus.reconnect?.()
+      await flush()
+    })
+    await act(async () => {
+      bus.handler?.({
+        kind: "reply",
+        row_id: 40,
+        current: null,
+        texts: [{ n: 1, text: "A" }],
+        ver: 8,
+      })
+      await flush()
+    })
+    await act(async () => {
+      rows?.(page([{ ...reply, body: "A", data: { state: "done" } }]))
+      await flush()
+    })
+    expect(ctx?.live?.has(40)).toBe(false)
   })
 })
 

@@ -225,7 +225,7 @@ export const AppearanceContext = createContext<AppearanceContextValue | null>(
  * (`useChatAnimationsEnabled`). `AppearanceContext`'s value is rebuilt on every
  * provider render — a theme change, every tick of a settings slider relayed
  * from the settings window — and the readers of this flag sit on the hot path
- * (`MessageListView`, every `Shimmer`, each reply's stats row), mostly behind
+ * (`MessageListView`, each reply's stats row), mostly behind
  * `memo` boundaries the big context would cut through. A bare boolean only
  * re-renders them when the flag itself flips. Defaults to on, which is also
  * what a tree with no provider gets.

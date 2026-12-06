@@ -6,7 +6,6 @@ import {
   useEffect,
   useMemo,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from "react"
 import type { Components } from "streamdown"
@@ -22,6 +21,7 @@ import {
   useImageActions,
 } from "@/components/message/image-actions"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { LOCAL_IMAGE_TAG } from "./remark-local-images"
 
 type ImageScope = {
   /** Null for a transcript whose folder is unknown. */
@@ -146,7 +146,8 @@ function LocalMarkdownImage({
   const picture = (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      key={target.path}
+      {...localImageSource(pathAsDestination(target.path), src)}
       alt={label}
       className="h-auto max-h-96 max-w-full object-contain"
       onError={() => setResult({ scope, path: target.path, data: null })}
@@ -191,21 +192,48 @@ function LocalMarkdownImage({
   )
 }
 
-export function MarkdownImageSpan({
-  // The parser node is not a DOM attribute.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  node: _node,
+/**
+ * The `<img>` attributes for a local image shown from the bytes read for it:
+ * the picture comes from `srcSet`, and `src` keeps a Markdown destination
+ * naming the file. Streamdown's table copy and download (2.8+) write each
+ * image as `![alt](src)` from its `src` attribute — with the data URL there, a
+ * table holding one screenshot copied a megabyte of base64 and failed against
+ * its size limit. With a 1x candidate in `srcset` a browser never requests
+ * `src`, so the destination goes only where Markdown is wanted.
+ *
+ * Only on an `<img>` made with them: React sets `srcset` before `src` when it
+ * creates an image, but in prop order when it updates one, and WebKit starts
+ * loading `src` as soon as it is set — so the caller keys the element to the
+ * file, and a bare `src` is never handed over while the bytes load.
+ */
+export function localImageSource(destination: string, shown: string) {
+  return { srcSet: shown, src: destination }
+}
+
+/**
+ * A file path as a destination that reads back as the same file: `%`, `#`
+ * and `?` escaped, which `localImagePath` takes for an escape, a fragment and
+ * a query (and Streamdown's export leaves as they are). Never a `file:` URL or
+ * any other address.
+ */
+function pathAsDestination(path: string): string {
+  return path.replace(/[%#?]/g, (c) => encodeURIComponent(c))
+}
+
+/** A local image's element (`remarkLocalImages`), drawn as the image. */
+function MarkdownLocalImage({
   children,
   ...props
-}: ComponentProps<"span"> & {
+}: {
   node?: unknown
+  children?: ReactNode
   "data-codeg-local-image"?: string
   "data-codeg-image-linked"?: string
 }) {
   // Non-empty, not merely present: `remarkLocalImages` only ever emits a
   // destination it already parsed, so a valueless attribute can only come from
-  // author-written raw HTML — leave that span as the plain text it is instead
-  // of decorating it with a broken-image icon.
+  // author-written raw HTML — leave that element as the plain text it is
+  // instead of decorating it with a broken-image icon.
   const source = props["data-codeg-local-image"]
   if (source) {
     return (
@@ -216,9 +244,11 @@ export function MarkdownImageSpan({
       />
     )
   }
-  return <span {...props}>{children}</span>
+  return <span>{children}</span>
 }
 
+/** Local images only: a `<span>` is left to render as itself (see
+ *  `LOCAL_IMAGE_TAG`). */
 export const markdownLocalImageComponents: Components = {
-  span: MarkdownImageSpan as Components["span"],
+  [LOCAL_IMAGE_TAG]: MarkdownLocalImage as Components[string],
 }

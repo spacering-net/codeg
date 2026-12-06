@@ -74,7 +74,6 @@ export function BotHero({
     <div
       className="flex w-full flex-col items-center text-center"
       data-pa-bot-page-head
-      data-pa-face-host
     >
       <div className="relative">
         <span aria-hidden className="pa-setup-halo" />

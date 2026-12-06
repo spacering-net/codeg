@@ -32,7 +32,10 @@ const MAX_TPS = 999.9
  * TODO: root-agent only; give sub-agent cards their own reading if cross-agent
  * delegation speed becomes something users ask about.
  */
-export function useTokenOutputSpeed(message: LiveMessage): number | null {
+export function useTokenOutputSpeed(
+  message: LiveMessage,
+  paused = false
+): number | null {
   const [tps, setTps] = useState<number | null>(null)
 
   // The sampler below runs off a timer rather than off this component's
@@ -45,6 +48,7 @@ export function useTokenOutputSpeed(message: LiveMessage): number | null {
   })
 
   useEffect(() => {
+    if (paused) return
     const counts = new TokenCountAccumulator()
     const tracker = new TokenSpeedTracker()
     let messageId: string | null = null
@@ -120,7 +124,7 @@ export function useTokenOutputSpeed(message: LiveMessage): number | null {
     }, SAMPLE_MS)
 
     return () => clearInterval(timer)
-  }, [])
+  }, [paused])
 
   return tps
 }

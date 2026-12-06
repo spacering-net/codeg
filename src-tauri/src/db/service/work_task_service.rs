@@ -1737,6 +1737,31 @@ pub async fn user_action_by_op(
     }))
 }
 
+/// How a guidance sent for the personal agent's ledger operation `op_id`
+/// reached task `task_id` (`steered` / `new_turn`), from its `guide` entry on
+/// the timeline (written once the guidance went out) — `None` without one.
+pub async fn guide_by_op(
+    conn: &DatabaseConnection,
+    task_id: i32,
+    op_id: &str,
+) -> Result<Option<String>, DbError> {
+    let candidates = work_task_event::Entity::find()
+        .filter(work_task_event::Column::TaskId.eq(task_id))
+        .filter(work_task_event::Column::Kind.eq("guide"))
+        .filter(work_task_event::Column::Payload.contains(op_id))
+        .all(conn)
+        .await?;
+    Ok(candidates.into_iter().find_map(|e| {
+        let p: serde_json::Value = serde_json::from_str(e.payload.as_deref()?).ok()?;
+        (p.get("op_id").and_then(|v| v.as_str()) == Some(op_id)).then(|| {
+            p.get("delivery")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }))
+}
+
 /// Shared body of every user-driven claim. `only_unplanned` narrows the CAS to
 /// tasks without a planned start (see `claim_unplanned_for_run`); a targeted
 /// start leaves it off, because pressing Start on one particular task IS the
@@ -2803,6 +2828,103 @@ pub async fn set_verdict_with_drafts(
         Some(serde_json::json!({ "verdict": verdict, "summary": summary })),
     )
     .await?;
+    txn.commit().await?;
+    Ok(true)
+}
+
+/// Set aside generation `run_seq`'s self-reported verdict while it still
+/// runs — the agent's `task_complete` came before guidance the user sent it,
+/// and the turn that guidance starts is what the run now ends on. Its own
+/// report, if it makes one, is recorded fresh; without one the run settles
+/// from its last answer like any other. `result_summary` is left as it is:
+/// the settle only reads it beside a verdict. `Ok(false)` = not this
+/// generation's, or it is not executing any more.
+pub async fn clear_verdict(
+    conn: &DatabaseConnection,
+    id: i32,
+    run_seq: i32,
+) -> Result<bool, DbError> {
+    let res = work_task::Entity::update_many()
+        .col_expr(
+            work_task::Column::Verdict,
+            Expr::value(Option::<String>::None),
+        )
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(work_task::Column::RunSeq.eq(run_seq))
+        .filter(
+            work_task::Column::Status
+                .is_in([WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput]),
+        )
+        .filter(work_task::Column::DeletedAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected == 1)
+}
+
+/// Record a note for the next run of a task waiting to run again (to do, or
+/// queued): a `user_action` of action `note`, which the next launch replays
+/// after the note the task was re-queued or retried with (`instruction_scan`).
+/// Claimed write-first on the status, so a launch that has started — whose
+/// claim moves the row to `preparing` — is never handed a note after its
+/// prompt was composed. A task queued by a follow-up is refused too: that
+/// launch sends the follow-up's own captured words and replays nothing.
+/// `Ok(false)` = not waiting to run any more (or not in a way a note reaches).
+pub async fn add_run_note(
+    conn: &DatabaseConnection,
+    id: i32,
+    note: &str,
+    blocks: &[serde_json::Value],
+) -> Result<bool, DbError> {
+    add_run_note_with_op(conn, id, note, blocks, None).await
+}
+
+/// [`add_run_note`] for the personal agent's ledger operation `op_id`, which
+/// rides in the note's `user_action` — found by [`user_action_by_op`], it
+/// proves the note was taken.
+pub async fn add_run_note_with_op(
+    conn: &DatabaseConnection,
+    id: i32,
+    note: &str,
+    blocks: &[serde_json::Value],
+    op_id: Option<&str>,
+) -> Result<bool, DbError> {
+    let txn = conn.begin().await?;
+    let claimed = work_task::Entity::update_many()
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(work_task::Column::Status.is_in([WorkTaskStatus::Todo, WorkTaskStatus::Queued]))
+        .filter(work_task::Column::DeletedAt.is_null())
+        .exec(&txn)
+        .await?;
+    if claimed.rows_affected != 1 {
+        txn.rollback().await?;
+        return Ok(false);
+    }
+    // How the row got to where it waits: the claim that queued a follow-up
+    // records its move from review in the same transaction.
+    let arrived_from_review = work_task_event::Entity::find()
+        .filter(work_task_event::Column::TaskId.eq(id))
+        .filter(work_task_event::Column::Kind.eq("status_changed"))
+        .order_by_desc(work_task_event::Column::Id)
+        .one(&txn)
+        .await?
+        .and_then(|event| event.payload)
+        .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok())
+        .is_some_and(|payload| payload.get("from").and_then(|v| v.as_str()) == Some("review"));
+    if arrived_from_review {
+        txn.rollback().await?;
+        return Ok(false);
+    }
+    let mut action = serde_json::json!({
+        "action": "note",
+        "note": note,
+        "blocks": blocks,
+    });
+    if let Some(op_id) = op_id {
+        action["op_id"] = serde_json::json!(op_id);
+    }
+    record_event(&txn, id, "user_action", "user", Some(action)).await?;
     txn.commit().await?;
     Ok(true)
 }

@@ -211,6 +211,14 @@ function start(): () => void {
 
 /** The roster, kept up to date while anything holds it. */
 export function useRoster(): RosterEntry[] | null {
+  useRosterHold()
+  return usePersonalAgentRoster((s) => s.entries)
+}
+
+/** Keep the roster read and its states coming, drawing nothing from it: for
+ *  what reads a part of it by a selector of its own. `useRoster` redraws its
+ *  caller with every assistant's every state. */
+export function useRosterHold(): void {
   useEffect(() => {
     holders += 1
     if (holders === 1) stop = start()
@@ -222,12 +230,11 @@ export function useRoster(): RosterEntry[] | null {
       }
     }
   }, [])
-  return usePersonalAgentRoster((s) => s.entries)
 }
 
 /** One assistant's live state, while the roster is held. */
 export function useBotLive(botId: number | null | undefined): BotLive | null {
-  useRoster()
+  useRosterHold()
   return usePersonalAgentRoster(
     (s) => s.entries?.find((e) => e.id === botId)?.live ?? null
   )

@@ -16,6 +16,7 @@
  */
 
 import type { BotLive, BotLook, RosterEntry } from "@/lib/types"
+import { formatDate } from "@/lib/date-format"
 
 /** A line an assistant last said, as a row shows it: its first line of
  *  markdown as plain words — no emphasis, code or strike marks, a link its
@@ -205,7 +206,7 @@ export function rosterTime(iso: string, now: number, locale: string): string {
   const days = Math.round((startOfDay(today) - startOfDay(at)) / 86_400_000)
   // Today — or ahead of this clock, which is the other clock's skew.
   if (days <= 0) {
-    return at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    return formatDate(at, locale, { hour: "2-digit", minute: "2-digit" })
   }
   if (days === 1) {
     const word = new Intl.RelativeTimeFormat(locale, {
@@ -213,8 +214,8 @@ export function rosterTime(iso: string, now: number, locale: string): string {
     }).format(-1, "day")
     return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1)
   }
-  if (days < 7) return at.toLocaleDateString(locale, { weekday: "short" })
-  return at.toLocaleDateString(locale, {
+  if (days < 7) return formatDate(at, locale, { weekday: "short" })
+  return formatDate(at, locale, {
     month: "numeric",
     day: "numeric",
     ...(at.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),

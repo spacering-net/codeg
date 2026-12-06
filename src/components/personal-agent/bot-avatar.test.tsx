@@ -39,6 +39,9 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  // A test that had the window hidden leaves none.
+  delete (document as { visibilityState?: string }).visibilityState
 })
 
 describe("an assistant's face", () => {
@@ -139,6 +142,47 @@ describe("an assistant's face", () => {
     expect(container.querySelectorAll(".pa-face-z")).toHaveLength(0)
   })
 
+  // The z's are spans in the face's own box, where the SVG drew them: its
+  // 0–100 is the face's box (the room lies outside it), so the first z,
+  // at 76 with its baseline at 14, is 76 units in, its top above the face.
+  it("puts the z's where the drawing had them, out of the pointer's way", () => {
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={100} look="sleeping" />
+    )
+    const [first] = Array.from(
+      container.querySelectorAll<HTMLElement>(".pa-face-z")
+    )
+    expect(first!.style.left).toBe(`${76 / 16}rem`)
+    expect(first!.style.top).toBe(`${(14 - 18 * 0.78) / 16}rem`)
+    expect(first!.style.fontSize).toBe(`${18 / 16}rem`)
+    expect(first!.className).toContain("pointer-events-none")
+    expect(first!.closest(".pa-face-move")).toBeNull()
+  })
+
+  // What a look moves is the box round the drawing; the dot and the star
+  // stay where they are, and so does the face's own box.
+  it("moves the drawing's box, never the dot, the star or the face", () => {
+    const { container } = render(
+      <BotAvatar
+        avatar={face}
+        name="Dev"
+        size={28}
+        look="working"
+        dot="unread"
+        star
+      />
+    )
+    const el = root(container)
+    const move = el.querySelector(":scope > .pa-face-move")!
+    expect(move.querySelector(":scope > svg .pa-face-art")).not.toBeNull()
+    expect(el.querySelector("[data-bot-dot]")!.closest(".pa-face-move")).toBe(
+      null
+    )
+    expect(
+      el.querySelector("svg.fill-amber-400")!.closest(".pa-face-move")
+    ).toBe(null)
+  })
+
   // WebKit cuts an animated SVG off at its own edges on screen: its box has
   // room round the face on every side, the face drawn where it always was,
   // and set inline so an icon rule of a parent (a card head's
@@ -219,6 +263,49 @@ function frames(n: number) {
   for (let i = 0; i < n; i++) act(() => vi.advanceTimersByTime(17))
 }
 
+/** An IntersectionObserver a test reports for: jsdom lays nothing out, so
+ *  what is on screen is what a test says. */
+function watching() {
+  const all: { cb: IntersectionObserverCallback; targets: Element[] }[] = []
+  class Driven {
+    readonly targets: Element[] = []
+    constructor(cb: IntersectionObserverCallback) {
+      all.push({ cb, targets: this.targets })
+    }
+    observe(target: Element) {
+      this.targets.push(target)
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("IntersectionObserver", Driven)
+  return {
+    /** Everything watched, by all of them. */
+    watched: () => all.flatMap((o) => o.targets),
+    /** It goes out of sight, or comes back. */
+    seen(target: Element, isIntersecting: boolean) {
+      for (const o of all) {
+        if (!o.targets.includes(target)) continue
+        o.cb(
+          [{ target, isIntersecting } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        )
+      }
+    },
+  }
+}
+
+/** The window hidden (a background tab, a minimised one), or shown. */
+function windowShown(shown: boolean) {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => (shown ? "visible" : "hidden"),
+  })
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+}
+
 describe("the pointer over a face", () => {
   it("perks it up each time it comes, turning it toward it while it stays", () => {
     const { container } = render(
@@ -271,6 +358,81 @@ describe("the pointer over a face", () => {
     expect(el.hasAttribute("data-hover")).toBe(false)
   })
 
+  it("follows it onto its hint and back, without a perk on return", () => {
+    const { container } = render(
+      <div data-pa-face-host>
+        <BotAvatar avatar={face} name="Dev" size={28} look="idle" />
+      </div>
+    )
+    // The hint, as a tooltip's: in a portal, outside the host.
+    const hint = document.createElement("div")
+    hint.setAttribute("data-pa-face-hint", "")
+    hint.textContent = "Edit avatar"
+    document.body.appendChild(hint)
+    const host = container.querySelector("[data-pa-face-host]")!
+    const el = root(container)
+    boxed(el)
+    const send = (
+      type: string,
+      target: EventTarget,
+      relatedTarget: EventTarget | null,
+      clientX = 0,
+      clientY = 0
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: type !== "pointerenter" && type !== "pointerleave",
+        clientX,
+        clientY,
+        relatedTarget,
+      })
+      Object.defineProperty(event, "pointerType", { value: "mouse" })
+      act(() => {
+        target.dispatchEvent(event)
+      })
+    }
+    try {
+      send("pointerenter", host, null, 114, 114)
+      frames(10)
+      expect(el.getAttribute("data-perk")).toBe("a")
+      // Off the host onto the hint: still over, and it looks down at it.
+      send("pointerleave", host, hint)
+      expect(el.hasAttribute("data-hover")).toBe(true)
+      send("pointermove", hint, null, 114, 300)
+      frames(10)
+      const down = art(el).innerHTML
+      send("pointermove", hint, null, 114, -300)
+      frames(10)
+      expect(art(el).innerHTML).not.toBe(down)
+      // Back on the host: no second perk.
+      send("pointerenter", host, hint, 114, 130)
+      frames(2)
+      expect(el.getAttribute("data-perk")).toBe("a")
+      expect(el.hasAttribute("data-hover")).toBe(true)
+      // Onto the hint again, then out of the window from it: gone.
+      send("pointerleave", host, hint)
+      send("pointerout", hint, null)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+      // Onto the hint, then somewhere else on the page: gone too.
+      send("pointerenter", host, null, 114, 114)
+      expect(el.getAttribute("data-perk")).toBe("b")
+      send("pointerleave", host, hint)
+      send("pointermove", document.body, null, 500, 500)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+      // Onto the hint, which goes from under the still pointer: the hover
+      // moving on to what is there now says it is gone.
+      send("pointerenter", host, null, 114, 114)
+      send("pointerleave", host, hint)
+      send("pointerover", document.body, null, 114, 140)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+      // Off the host elsewhere: gone at once.
+      send("pointerenter", host, null, 114, 114)
+      send("pointerleave", host, document.body)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+    } finally {
+      hint.remove()
+    }
+  })
+
   it("turns to it where WebKit never sees a group inside an SVG on screen", () => {
     // WebKit's IntersectionObserver: an element inside an SVG (the `<g>` a
     // face is drawn into) has an empty box and never intersects; the `<svg>`
@@ -301,7 +463,11 @@ describe("the pointer over a face", () => {
       const still = art(el).innerHTML
       boxed(el)
       frames(1)
-      expect(watched.map((t) => t.tagName.toLowerCase())).toEqual(["svg"])
+      // The drawing is watched at its `<svg>`, never at the `<g>` inside it
+      // (`holdFaceWhenUnseen` watches the face itself, which has a box).
+      const drawn = watched.filter((t) => t.tagName.toLowerCase() === "svg")
+      expect(drawn).toHaveLength(1)
+      expect(watched.some((t) => t.tagName.toLowerCase() === "g")).toBe(false)
       pointer("pointerenter", el, 128, 114)
       // Settled on it, so what follows is its answer to the move alone.
       frames(120)
@@ -513,6 +679,79 @@ describe("what a face is drawn as", () => {
   })
 })
 
+describe("a face nobody can see", () => {
+  it("holds its motion still out of sight, and goes on once it is back", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="sleeping" />
+    )
+    const el = root(container)
+    expect(el.querySelectorAll(".pa-face-z")).toHaveLength(3)
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+    act(() => io.seen(el, false))
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    act(() => io.seen(el, true))
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+  })
+
+  it("tells the two apart: out of sight, and the window hidden", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="idle" />
+    )
+    const el = root(container)
+    act(() => io.seen(el, false))
+    windowShown(false)
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    expect(el.hasAttribute("data-hidden")).toBe(true)
+    // The window back, the face still scrolled away: still held still.
+    windowShown(true)
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    expect(el.hasAttribute("data-hidden")).toBe(false)
+    act(() => io.seen(el, true))
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+  })
+
+  it("marks a face made while the window is hidden, and unmarks it gone", () => {
+    watching()
+    windowShown(false)
+    const { container, unmount } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="working" />
+    )
+    const el = root(container)
+    expect(el.hasAttribute("data-hidden")).toBe(true)
+    unmount()
+    expect(el.hasAttribute("data-hidden")).toBe(false)
+  })
+
+  it("holds a picture or a monogram still the same way", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar
+        avatar={{ kind: "monogram", text: "D", color: "blue" } as never}
+        name="Dev"
+        size={28}
+        look="working"
+      />
+    )
+    const el = root(container)
+    act(() => io.seen(el, false))
+    expect(el.hasAttribute("data-offscreen")).toBe(true)
+    act(() => io.seen(el, true))
+    expect(el.hasAttribute("data-offscreen")).toBe(false)
+  })
+
+  it("watches nothing for a face with nothing moving", () => {
+    const io = watching()
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} />
+    )
+    expect(io.watched()).toEqual([])
+    windowShown(false)
+    expect(root(container).hasAttribute("data-hidden")).toBe(false)
+  })
+})
+
 describe("a picture or a monogram for a face", () => {
   it("shows its state in a ring and the dot", () => {
     const { container } = render(
@@ -575,14 +814,25 @@ describe("the motion of a reply (globals.css)", () => {
   }
 
   it("moves a face's body all the while it replies, thinking too", () => {
-    expect(animated('.pa-face[data-bot-look="thinking"] .pa-face-body')).toBe(
-      "pa-face-ponder"
+    // The motion is on the box round its SVG (an HTML layer the compositor
+    // moves whole), never on the drawing inside the SVG: moved there, every
+    // frame of the loop lays out and paints the SVG again.
+    const moved = (look: string) =>
+      animated(`.pa-face[data-bot-look="${look}"] > .pa-face-move`)
+    expect(moved("thinking")).toBe("pa-face-ponder")
+    expect(moved("working")).toBe("pa-face-bob")
+    expect(moved("done")).toBe("pa-face-hop")
+    expect(css).not.toMatch(/\.pa-face-body\s*\{[^}]*animation:/)
+  })
+
+  it("moves nothing that reduced motion does not stop", () => {
+    // Under reduced motion `.pa-face *` stops every animation in a face; one
+    // on the face's own box would go on.
+    expect(css).not.toMatch(
+      /\.pa-face(\[[^\]]*\])+(:not\([^{]*\))?\s*\{[^}]*animation:/
     )
-    expect(animated('.pa-face[data-bot-look="working"] .pa-face-body')).toBe(
-      "pa-face-bob"
-    )
-    expect(animated('.pa-face[data-bot-look="done"] .pa-face-body')).toBe(
-      "pa-face-hop"
+    expect(css).toMatch(
+      /\.pa-face \*,\s*\.pa-face-ring\s*\{\s*animation: none !important;/
     )
   })
 
@@ -596,6 +846,30 @@ describe("the motion of a reply (globals.css)", () => {
       expect(animated(`.pa-face[data-bot-look="${look}"] > .pa-face-pic`)).toBe(
         name
       )
+      expect(css).toContain(`@keyframes ${name} {`)
+    }
+  })
+
+  it("holds it still, not away, out of sight or with the window hidden", () => {
+    // What `holdFaceWhenUnseen` marks: the animations stay as they are —
+    // same names, same times — and only their playing stops, so a face that
+    // comes back carries on from the pose it held.
+    const rule =
+      /\.pa-face\[data-offscreen\],\s*\.pa-face\[data-offscreen\] \*,\s*\.pa-face\[data-hidden\],\s*\.pa-face\[data-hidden\] \*\s*\{([^}]*)\}/.exec(
+        css
+      )
+    expect(rule, "the rule pausing a face out of sight").not.toBeNull()
+    // Important: a look's motion (`.pa-face[data-bot-look] > .pa-face-move`)
+    // is more specific than this rule, and its `animation` shorthand would
+    // set the play state back to running.
+    expect(rule![1]).toContain("animation-play-state: paused !important")
+    // And nothing of a face's motion was retimed to do it.
+    for (const name of [
+      "pa-face-sleep",
+      "pa-face-breathe",
+      "pa-face-z",
+      "pa-pic-bob",
+    ]) {
       expect(css).toContain(`@keyframes ${name} {`)
     }
   })

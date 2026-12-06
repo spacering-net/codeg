@@ -20,6 +20,7 @@ import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useAutomationsView } from "@/contexts/automations-view-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useActiveProjectFolderId } from "@/hooks/use-active-project-folder"
+import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   automationDelete,
@@ -105,12 +106,20 @@ export function AutomationsAuxTab() {
       : (projectAutomations.find((a) => a.id === selectedId) ?? null)
 
   // Relative times ("next in 3h") against one shared clock, refreshed each
-  // minute: the tab stays mounted for as long as the panel is open.
+  // minute while this tab is the one on screen: the body stays mounted for as
+  // long as the panel is open, so a clock here would otherwise re-render the
+  // whole list behind another tab every minute.
+  const active = useAuxTabActive("automations")
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
+    if (!active) return
+    // The reading went stale while the tab was off screen; take a fresh one
+    // as it comes back rather than up to a minute later.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now())
     const id = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(id)
-  }, [])
+  }, [active])
 
   const runAction = useCallback(
     async (fn: () => Promise<unknown>) => {

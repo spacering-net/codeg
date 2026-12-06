@@ -52,6 +52,10 @@ vi.mock("@/components/message/live-transcript-view", () => ({
   },
 }))
 vi.mock("./task-card", () => ({ StatusChip: () => <span /> }))
+vi.mock("./task-guide-box", () => ({
+  canGuideTask: () => false,
+  TaskGuideBox: () => null,
+}))
 
 function makeTask(
   status: WorkTaskStatus,

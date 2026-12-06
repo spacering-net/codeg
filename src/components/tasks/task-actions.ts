@@ -12,6 +12,7 @@ import {
   MessageSquareReply,
   TimerOff,
   MessageSquareText,
+  Navigation,
   Pencil,
   Play,
   RotateCw,
@@ -75,6 +76,9 @@ export interface TaskActionHandlers {
   /** Stops waiting for the background work the agent left going when its
    *  turn ended (see `WorkTask.background_wait`) and settles the task now. */
   onStopBackgroundWait: () => void
+  /** Opens the guide dialog ("引导"): more information or a correction for
+   *  the running agent, sent into its live session — no cancel needed. */
+  onGuide: () => void
 }
 
 type ActionLabelKey =
@@ -104,6 +108,8 @@ type ActionLabelKey =
   | "actionSchedule"
   | "actionStopBackgroundWait"
   | "actionStopBackgroundWaitHint"
+  | "actionGuide"
+  | "actionGuideHint"
 
 /**
  * The action set a task offers, shared by the board card and the list row so
@@ -170,7 +176,7 @@ export function buildTaskActions(
       case "queued":
       case "preparing":
       case "running":
-      case "awaiting_input":
+      case "awaiting_input": {
         // The agent is parked on a permission, a question or a plan approval,
         // and the session viewer is where all three are answered (pinned
         // above its transcript; a sub-agent's is badged on its card there). So
@@ -179,6 +185,19 @@ export function buildTaskActions(
         // one thing a first-time user should not do here. The session is
         // always there in practice: the engine flips to this status only from
         // `running`, which binds the conversation.
+        //
+        // A live agent takes guidance into its own session — the correction
+        // that used to mean stopping the task and re-queueing it with a note.
+        // Not before it runs: a queued / preparing task has no session yet.
+        const guide: TaskActionItem | null =
+          task.status === "running" || task.status === "awaiting_input"
+            ? {
+                icon: Navigation,
+                label: t("actionGuide"),
+                hint: t("actionGuideHint"),
+                onClick: handlers.onGuide,
+              }
+            : null
         if (task.status === "awaiting_input" && task.conversation_id != null) {
           primary = {
             icon: MessageSquareReply,
@@ -186,6 +205,7 @@ export function buildTaskActions(
             hint: t("actionRespondHint"),
             onClick: handlers.onViewSession,
           }
+          if (guide) secondaries.push(guide)
           // Spelled out: beside "respond", a bare "cancel" reads as
           // dismissing the request rather than stopping the task.
           secondaries.push({
@@ -202,7 +222,9 @@ export function buildTaskActions(
           label: t("actionCancel"),
           onClick: handlers.onCancel,
         }
+        if (guide) secondaries.push(guide)
         break
+      }
       case "review":
         if (isMergeQueued(task)) {
           // Already accepted — it is waiting for the project's merge slot, and

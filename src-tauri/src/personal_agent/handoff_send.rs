@@ -1,7 +1,12 @@
 //! Additions reach the work: what was added to a dispatch's bundle after
-//! the version its work has is sent to it, in the engine's tick, once the
-//! work is free to take it (a task in review, or failed; a conversation
-//! between rounds).
+//! the version its work has is sent to it, in the engine's tick — as a new
+//! round when the work is free to take one (a task in review, or failed; a
+//! conversation between rounds), as guidance at once when it runs
+//! (`guide`), and once it starts when it waits to.
+//!
+//! A guidance's word is its own: it reached the running work, or it did not
+//! — and one refused because the work moved under it is tried again by the
+//! work's new state.
 //!
 //! A send is a follow-up in the ledger, as codeg's own step. Whether it
 //! reached the work is read where it is known: a conversation's from the
@@ -17,8 +22,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::dispatch::FollowupReach;
 use super::engine::PersonalAgentEngine;
-use super::ledger::{self, FollowupCall, OpOutcome, SendTarget};
+use super::ledger::{self, FollowupCall, FollowupDelivery, OpOutcome, SendTarget};
 use crate::db::entities::personal_agent_action::ActionState;
 use crate::db::entities::personal_agent_dispatch::{self as dispatch_entity, DispatchMode, DispatchState};
 use crate::db::entities::work_task::WorkTaskStatus;
@@ -80,24 +86,60 @@ impl PersonalAgentEngine {
                 Box::pin(self.settle_handoff_send(&d)).await;
                 continue;
             }
-            if !self.free_for_additions(&d).await {
-                continue;
-            }
-            if let Err(e) = Box::pin(self.deliver_additions(&d)).await {
+            let guide = match self.addition_route(&d).await {
+                AdditionRoute::Round => false,
+                AdditionRoute::Guide => true,
+                AdditionRoute::Wait => continue,
+            };
+            if let Err(e) = Box::pin(self.deliver_additions(&d, guide)).await {
                 tracing::info!("pa.handoff: dispatch d{}: additions not sent: {e}", d.id);
             }
         }
     }
 
-    /// Whether dispatch `d`'s work can take an addition now: a task in
-    /// review or failed, a conversation between rounds with its session idle
-    /// and a session slot free (so the send goes out now, judged whole or
-    /// as an addition by the connection it finds) — each version tried
-    /// once.
-    async fn free_for_additions(&self, d: &dispatch_entity::Model) -> bool {
+    /// How dispatch `d`'s additions reach its work now (see
+    /// [`AdditionRoute`]) — each version tried once.
+    async fn addition_route(&self, d: &dispatch_entity::Model) -> AdditionRoute {
         if d.bundle_version.is_some() && d.bundle_version == d.send_failed_version {
-            return false;
+            return AdditionRoute::Wait;
         }
+        match d.mode {
+            DispatchMode::Task => {
+                let Some(task_id) = d.work_task_id else {
+                    return AdditionRoute::Wait;
+                };
+                let Ok(task) =
+                    crate::db::service::work_task_service::get_model(&self.db.conn, task_id).await
+                else {
+                    return AdditionRoute::Wait;
+                };
+                match task.status {
+                    // Landed meanwhile (a send tried again found it so): the
+                    // round's refusal tells the assistant, once.
+                    WorkTaskStatus::Review
+                    | WorkTaskStatus::Failed
+                    | WorkTaskStatus::Merging
+                    | WorkTaskStatus::Done => AdditionRoute::Round,
+                    WorkTaskStatus::Running | WorkTaskStatus::AwaitingInput => AdditionRoute::Guide,
+                    _ => AdditionRoute::Wait,
+                }
+            }
+            DispatchMode::Session | DispatchMode::Chat
+                if matches!(d.state, DispatchState::Running | DispatchState::WaitingInput)
+                    && d.connection_id.is_some() =>
+            {
+                AdditionRoute::Guide
+            }
+            _ if self.free_for_additions(d).await => AdditionRoute::Round,
+            _ => AdditionRoute::Wait,
+        }
+    }
+
+    /// Whether conversation dispatch `d` can take an addition as a new
+    /// round now: between rounds with its session idle and a session slot
+    /// free (so the send goes out now, judged whole or as an addition by the
+    /// connection it finds).
+    async fn free_for_additions(&self, d: &dispatch_entity::Model) -> bool {
         match d.mode {
             DispatchMode::Task => {
                 let Some(task_id) = d.work_task_id else {
@@ -156,9 +198,12 @@ impl PersonalAgentEngine {
     /// Send what dispatch `d`'s bundle gained after the version its work
     /// has, with its attachments: a follow-up as codeg's own step. The
     /// tool's checks on a follow-up's text are the tool's: none here.
+    /// `guide`: the work runs, and the send goes as guidance — off the tick,
+    /// which it would hold up for as long as a stopped turn takes to end.
     pub(super) async fn deliver_additions(
         self: &Arc<Self>,
         d: &dispatch_entity::Model,
+        guide: bool,
     ) -> Result<(), String> {
         let from = d.delivered_version.unwrap_or(1);
         let to = d.bundle_version.unwrap_or(1);
@@ -195,23 +240,29 @@ impl PersonalAgentEngine {
                     .await
                     .map_err(|e| e.to_string())?;
                 let intent = (task.status == WorkTaskStatus::Review).then(|| "revise".to_string());
-                // The run the claim starts.
-                (intent, Some(task.run_seq + 1))
+                // The run the claim starts — or the one guided.
+                (intent, Some(if guide { task.run_seq } else { task.run_seq + 1 }))
             }
             _ => (None, None),
         };
+        let own = format!("bot:{}", self.bot().await);
         let call = FollowupCall {
             dispatch_id: d.id,
             message,
             intent,
             asking_batch: None,
             blocks,
+            handoff: super::handoff::delta_card(&sources, from, to, &own),
         };
         let op_id = ledger::fresh_op_id();
+        // Guidance from the start, and running before the send is published:
+        // no look at the send judges it by the task's run before the
+        // guidance has its own word.
         let target = serde_json::to_value(SendTarget {
             dispatch_id: d.id,
             task_id: d.work_task_id,
             conversation_id: d.conversation_id,
+            delivery: guide.then_some(FollowupDelivery::Guide),
             ..Default::default()
         })
         .map_err(|e| e.to_string())?;
@@ -232,20 +283,62 @@ impl PersonalAgentEngine {
             Ledgered::New(op) => op,
             Ledgered::Earlier(_) => return Err("the send's record collided".into()),
         };
-        hsvc::mark_sending(&self.db.conn, d.id, to, &op_id, run_seq)
-            .await
-            .map_err(|e| e.to_string())?;
+        if guide {
+            self.set_live(&op_id, true).await;
+        }
+        if let Err(e) = hsvc::mark_sending(&self.db.conn, d.id, to, &op_id, run_seq).await {
+            self.set_live(&op_id, false).await;
+            return Err(e.to_string());
+        }
         tracing::info!("pa.handoff: dispatch d{}: sending versions {from}→{to}", d.id);
-        match Box::pin(self.run_followup(d, call, op)).await {
+        if guide {
+            let engine = self.clone();
+            let d = d.clone();
+            tokio::spawn(async move {
+                let sent = Box::pin(engine.run_followup(&d, call, op, FollowupReach::GuideOnly)).await;
+                if let Err(e) = sent {
+                    engine.send_not_taken(&d, &op_id, &e).await;
+                }
+            });
+            return Ok(());
+        }
+        match Box::pin(self.run_followup(d, call, op, FollowupReach::Rounds)).await {
             Ok(_) => Ok(()),
             Err(e) => {
-                // Not sent: its entry settled so, and the send with it (the
-                // ledger's word reaches `after_handoff_op`); here too, in case
-                // it never got that far.
-                self.finish_send(d, &op_id, Settle::Failed, Some(&e)).await;
+                self.send_not_taken(d, &op_id, &e).await;
                 Err(e)
             }
         }
+    }
+
+    /// Send `op_id` of dispatch `d` was not taken (`why`): its entry settled
+    /// so, and the send with it (the ledger's word reaches
+    /// `after_handoff_op`); here too, in case it never got that far. Refused
+    /// as the work moved: tried again by its new state.
+    async fn send_not_taken(&self, d: &dispatch_entity::Model, op_id: &str, why: &str) {
+        // Refused before its run marked it (taken over meanwhile, say).
+        self.set_live(op_id, false).await;
+        let how = if self.send_moved(op_id).await {
+            Settle::Again
+        } else {
+            Settle::Failed
+        };
+        self.finish_send(d, op_id, how, Some(why)).await;
+    }
+
+    /// What follow-up `op_id` recorded of how it went: its target.
+    async fn send_target(&self, op_id: &str) -> SendTarget {
+        svc::get_op(&self.db.conn, op_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|op| ledger::parse::<SendTarget>(op.target.as_deref()))
+            .unwrap_or_default()
+    }
+
+    /// Whether follow-up `op_id` was refused as its work moved under it.
+    async fn send_moved(&self, op_id: &str) -> bool {
+        self.send_target(op_id).await.moved
     }
 
     /// Settle dispatch `d`'s send `op_id` as `how`; one that did not reach
@@ -305,13 +398,25 @@ impl PersonalAgentEngine {
         let Ok(Some(d)) = hsvc::sending_by(&self.db.conn, op_id).await else {
             return;
         };
+        let target = self.send_target(op_id).await;
         let (how, why) = match outcome {
-            OpOutcome::Committed if d.mode == DispatchMode::Task => return,
+            // A task's round is judged by its run; its guidance, once the
+            // board took it (steered in, or sent as the run's next turn — a
+            // turn that fails then fails the run, which the assistant hears
+            // of), reached it: the next addition may follow at once.
+            OpOutcome::Committed
+                if d.mode == DispatchMode::Task && target.delivery != Some(FollowupDelivery::Guide) =>
+            {
+                return
+            }
+            // Before anything else: the executor got it and said no, which
+            // the ledger counts as received.
             OpOutcome::Committed if self.turned_down(op_id).await => {
                 (Settle::Failed, Some("the executor turned it down".to_string()))
             }
             OpOutcome::Committed => (Settle::Delivered, None),
             OpOutcome::Pending => return,
+            OpOutcome::NotExecuted(_) if target.moved => (Settle::Again, None),
             OpOutcome::NotExecuted(w) | OpOutcome::Unknown(w) => (Settle::Failed, Some(w.clone())),
         };
         self.finish_send(&d, op_id, how, why.as_deref()).await;
@@ -334,7 +439,25 @@ impl PersonalAgentEngine {
         let Some(op_id) = d.sending_op.clone() else {
             return;
         };
+        // A guidance still on its way (waiting for its turn's end, say): its
+        // own word settles it. A round is judged by its run as always.
+        let target = self.send_target(&op_id).await;
+        if target.delivery.is_some() && self.is_live(&op_id).await {
+            return;
+        }
+        // Whether it was refused as the work moved is read after how it
+        // settled: the refusal marks it before settling it.
         let (how, why) = match d.mode {
+            DispatchMode::Task if target.delivery == Some(FollowupDelivery::Guide) => {
+                match self.op_settled(&op_id).await {
+                    Some(OpOutcome::Committed) => (Settle::Delivered, None),
+                    Some(OpOutcome::NotExecuted(_)) if self.send_moved(&op_id).await => {
+                        (Settle::Again, None)
+                    }
+                    Some(OpOutcome::NotExecuted(w) | OpOutcome::Unknown(w)) => (Settle::Failed, Some(w)),
+                    _ => return,
+                }
+            }
             DispatchMode::Task => {
                 let Some(task) = (match d.work_task_id {
                     Some(t) => crate::db::service::work_task_service::get_model(&self.db.conn, t)
@@ -370,6 +493,9 @@ impl PersonalAgentEngine {
                     (Settle::Failed, Some("the executor turned it down".to_string()))
                 }
                 Some(OpOutcome::Committed) => (Settle::Delivered, None),
+                Some(OpOutcome::NotExecuted(_)) if self.send_moved(&op_id).await => {
+                    (Settle::Again, None)
+                }
                 Some(OpOutcome::NotExecuted(w) | OpOutcome::Unknown(w)) => (Settle::Failed, Some(w)),
                 _ => return,
             },
@@ -465,6 +591,19 @@ impl PersonalAgentEngine {
             self.emit_rows(vec![svc::to_row(updated)]);
         }
     }
+}
+
+/// How a dispatch's additions reach its work now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdditionRoute {
+    /// As a new round: a task in review or failed, a conversation between
+    /// rounds.
+    Round,
+    /// As guidance, at once: the work runs.
+    Guide,
+    /// Not now: work not started yet (a guidance goes once it runs), a
+    /// session the owner is at, no slot free — or a version that failed.
+    Wait,
 }
 
 /// The kind of event an assistant hears about its additions by.

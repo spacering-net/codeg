@@ -41,8 +41,9 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Shimmer } from "@/components/ai-elements/shimmer"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { cn } from "@/lib/utils"
+import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
 import { formatTokenCount } from "@/lib/token-format"
 import {
@@ -106,6 +107,9 @@ export function AsyncTaskRow({
         return cause.text
     }
   }, [isTurn, task.description, t, timeFormatter])
+  // Shown in a popover, portaled out of the chat's motion scope: the chat's
+  // animations setting has to reach its shimmer by hand.
+  const chatAnimations = useChatAnimationsEnabled()
   const name =
     isTurn && agentName ? t("agentWorking", { agent: agentName }) : task.name
 
@@ -155,18 +159,14 @@ export function AsyncTaskRow({
       ) : (
         <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
       )}
-      <span
+      <ShimmerText
+        active={!paused}
+        still={!chatAnimations}
         className="min-w-0 truncate font-medium text-foreground"
         title={isTurn ? (turnCause ?? name) : task.description || task.name}
       >
-        {paused ? (
-          name
-        ) : (
-          <Shimmer as="span" duration={1.4} shineColor="var(--primary)">
-            {name}
-          </Shimmer>
-        )}
-      </span>
+        {name}
+      </ShimmerText>
       {meta.length > 0 && (
         <span className="min-w-0 flex-1 basis-0 truncate text-muted-foreground/70 tabular-nums">
           {meta.join(" · ")}

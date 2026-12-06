@@ -70,6 +70,24 @@ use crate::web::event_bridge::{
 use crate::work_task::compact;
 use crate::work_task::git as task_git;
 
+mod guide;
+
+pub use guide::{GuideDelivery, GuideFrom};
+/// Why a guidance was refused, when the task moved under it — another
+/// state, or another run: sent again, it goes by the task as it is now.
+pub(crate) fn guide_refused_as_moved(why: &str) -> bool {
+    [guide::NOT_RUNNING, guide::TURN_ENDED, guide::OTHER_RUN].contains(&why)
+        || why.starts_with(guide::TURN_ENDED_UNSENT)
+}
+
+/// Whether a guidance was refused before anything of it went out: moved
+/// work, a stop the agent did not take in time, a held run busy with a turn
+/// of its own, nothing to send. Any other error may come after the send.
+pub(crate) fn guide_refused_before_sending(why: &str) -> bool {
+    guide_refused_as_moved(why)
+        || [guide::NOT_STOPPED, guide::HELD_BUSY, "guidance is required"].contains(&why)
+}
+
 /// Reconcile sweep cadence.
 const RECONCILE_INTERVAL_SECS: u64 = 30;
 
@@ -283,7 +301,18 @@ struct TurnEndHold {
     /// arriving now is decided by the settle's CAS like any other race with a
     /// turn's end.
     settling: bool,
+    /// Guidance going out on the held session as its next turn right now
+    /// (`guide`): the waiter does not settle until that send is decided. One
+    /// that went out takes the hold away — the run's next turn is a round of
+    /// its own — and one that did not leaves it as it was.
+    guiding: u32,
+    /// Which hold this is: its waiter settles this one only, never a later
+    /// hold on the same connection.
+    id: u64,
 }
+
+/// Hands out [`TurnEndHold::id`]s.
+static NEXT_HOLD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct TaskEngine {
     db: AppDatabase,
@@ -354,6 +383,12 @@ pub struct TaskEngine {
     /// Runs whose turn ended while their agent still had work going, keyed by
     /// connection id. See [`TurnEndHold`].
     holds: Arc<Mutex<HashMap<String, TurnEndHold>>>,
+    /// Guidance the user sent a running task ("引导") that still owes the
+    /// agent a delivery at its turn's end, keyed by connection id. See
+    /// [`guide::GuideSlot`].
+    /// Each slot is tagged with the generation (`run_seq`) it belongs to.
+    #[allow(clippy::type_complexity)]
+    guides: Arc<Mutex<HashMap<String, (i32, Arc<Mutex<guide::GuideSlot>>)>>>,
     /// The clock those holds run on; `None` turns holding off (see
     /// `turn_end_hold::HoldTiming::from_env`). Tests shorten it.
     hold_timing: Option<turn_end_hold::HoldTiming>,
@@ -431,6 +466,7 @@ pub fn build_task_engine(
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
+        guides: Arc::new(Mutex::new(HashMap::new())),
         hold_timing: turn_end_hold::HoldTiming::from_env(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -495,6 +531,7 @@ fn test_engine_full(
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
+        guides: Arc::new(Mutex::new(HashMap::new())),
         // Fast enough that a test sees a hold end in milliseconds of real
         // time; the database's own timers rule out pausing the clock instead.
         hold_timing: Some(turn_end_hold::HoldTiming {
@@ -3040,6 +3077,9 @@ impl TaskEngine {
         self.index.lock().await.remove(conn_id);
         self.compaction_turns.lock().await.remove(conn_id);
         self.turn_signals.lock().await.remove(conn_id);
+        // After `index`: guidance registered while the entry was there is
+        // dropped with the slot, and none can be registered after it.
+        self.guides.lock().await.remove(conn_id);
     }
 
     /// Abort a pre-prompt compaction this task's launch is waiting on. Called
@@ -3275,6 +3315,9 @@ impl TaskEngine {
                 // takeover. Anything else is a round still being launched:
                 // its signal and baseline are not this turn's to take.
                 let conn_id = &env.connection_id;
+                // After guidance being sent on the connection is decided (see
+                // `on_turn_complete`): it may take the hold away.
+                self.await_guide_send(conn_id).await;
                 if !self.index.lock().await.contains_key(conn_id) {
                     self.spawn_foreign_turn_refresh(conn_id).await;
                 } else if *origin == TurnCompletionOrigin::AgentInitiated
@@ -3532,6 +3575,10 @@ impl TaskEngine {
                     .then_some(run_seq),
             }
         };
+        // Only after `index` lets go of the connection: until then the slot
+        // keeps its `closed` mark, so guidance arriving in between is refused
+        // rather than registered on a fresh, open-looking slot.
+        self.guides.lock().await.remove(conn_id);
 
         // Emptied by the retraction alone: the row is parked on requests that
         // just became unanswerable, so return it to the survivor's `running`
@@ -3611,6 +3658,10 @@ impl TaskEngine {
             self.spawn_foreign_turn_refresh(conn_id).await;
             return;
         };
+        // Guidance going out on this connection right now — a held run's next
+        // turn, whose send takes the hold away — is decided first, so this
+        // turn's end is read against the hold as that send left it.
+        self.await_guide_send(conn_id).await;
         // A later turn on a connection already held for its agent's background
         // work — one Grok started on its own, or a prompt someone sent the
         // task's session meanwhile. The hold's waiter settles the generation.
@@ -3618,6 +3669,34 @@ impl TaskEngine {
             self.on_held_turn_complete(conn_id, stop_reason).await;
             return;
         }
+        // Guidance waiting for this turn's end — or the reason it was stopped
+        // — goes out as the next prompt on this same session, and the
+        // generation runs on instead of settling (see `guide`).
+        let dropped_guide = match self
+            .deliver_guides_at_turn_end(conn_id, task_id, run_seq, stop_reason)
+            .await
+        {
+            guide::GuidePass::Sent => return,
+            guide::GuidePass::NotOwed => false,
+            guide::GuidePass::Dropped => true,
+        };
+        // The pass can wait (for the task lock, for the lifecycle write); a
+        // cancel's teardown may have let the connection go meanwhile, or a
+        // re-queued run taken it over (a continued session reuses it). This
+        // turn's end has nothing left to settle then — and ending the
+        // connection would cut the new run's turn.
+        if self.index.lock().await.get(conn_id).copied() != Some((task_id, run_seq)) {
+            return;
+        }
+        // Stopped for guidance that then did not go out: not the user stopping
+        // the task — the turn ended, and the guidance can follow the run up
+        // in review.
+        let stop_reason =
+            if dropped_guide && self.dropped_guide_ends_turn(task_id, run_seq).await {
+                "end_turn"
+            } else {
+                stop_reason
+            };
 
         let summary = self.capture_summary(conn_id).await;
         // Taken before retire, which drops the same entry.
@@ -3636,6 +3715,8 @@ impl TaskEngine {
                 stop: CancellationToken::new(),
                 later: turn_end_hold::LaterTurns::default(),
                 settling: false,
+                guiding: 0,
+                id: NEXT_HOLD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             };
             self.begin_hold(conn_id, hold, timing, probe).await;
             return;
@@ -3653,10 +3734,17 @@ impl TaskEngine {
     /// settle is under way with what it had.
     async fn on_held_turn_complete(&self, conn_id: &str, stop_reason: &str) {
         let reply = turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
-        let signal = self.turn_signals.lock().await.remove(conn_id);
         let mut holds = self.holds.lock().await;
         let Some(hold) = holds.get_mut(conn_id).filter(|hold| !hold.settling) else {
             return;
+        };
+        // Taken under the holds lock, and only from a hold no guidance is
+        // being sent on: that send installs the guide turn's own signal (see
+        // `guide`), which an earlier turn's end must never take.
+        let signal = if hold.guiding == 0 {
+            self.turn_signals.lock().await.remove(conn_id)
+        } else {
+            None
         };
         // The baseline stays the held turn's: "did this round change
         // anything" is measured from the round's prompt.
@@ -3720,6 +3808,7 @@ impl TaskEngine {
     ) {
         let (task_id, run_seq) = (hold.task_id, hold.run_seq);
         let stop = hold.stop.clone();
+        let hold_id = hold.id;
         let reason = probe.blocker.map(turn_end_hold::busy_label);
         tracing::info!(
             "[work_task] task {task_id} turn ended with work still going ({}); holding              connection={conn_id} until it finishes",
@@ -3745,7 +3834,7 @@ impl TaskEngine {
         self.emit_upsert(task_id);
         let engine = Arc::clone(self);
         let conn_id = conn_id.to_string();
-        tokio::spawn(async move { engine.run_hold(conn_id, timing, stop).await });
+        tokio::spawn(async move { engine.run_hold(conn_id, timing, stop, hold_id).await });
     }
 
     /// The waiter of a held generation: wait out its agent's work, then settle
@@ -3755,25 +3844,35 @@ impl TaskEngine {
         conn_id: String,
         timing: turn_end_hold::HoldTiming,
         stop: CancellationToken,
+        hold_id: u64,
     ) {
         let result =
             turn_end_hold::wait_until_settled(&self.manager, &conn_id, timing, &stop).await;
         // Claimed, not removed: the entry keeps the reconcile tick and merge
-        // recovery off this generation until it is settled below.
-        let claimed = {
+        // recovery off this generation until it is settled below. This hold
+        // only — a later one on the connection has a waiter of its own — and
+        // not while guidance is going out on the session (a detached send,
+        // decided in a moment), which may take the hold away.
+        let claimed = loop {
             let mut holds = self.holds.lock().await;
-            holds.get_mut(&conn_id).map(|hold| {
-                hold.settling = true;
-                (
-                    hold.task_id,
-                    hold.run_seq,
-                    hold.stop_reason.clone(),
-                    hold.summary.take(),
-                    hold.signal.take(),
-                    hold.since,
-                    std::mem::take(&mut hold.later),
-                )
-            })
+            let Some(hold) = holds.get_mut(&conn_id).filter(|hold| hold.id == hold_id) else {
+                break None;
+            };
+            if hold.guiding > 0 {
+                drop(holds);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            hold.settling = true;
+            break Some((
+                hold.task_id,
+                hold.run_seq,
+                hold.stop_reason.clone(),
+                hold.summary.take(),
+                hold.signal.take(),
+                hold.since,
+                std::mem::take(&mut hold.later),
+            ));
         };
         let Some((task_id, run_seq, held_stop_reason, held_summary, signal, since, later)) = claimed
         else {
@@ -3812,7 +3911,10 @@ impl TaskEngine {
         };
         self.finish_generation(&conn_id, task_id, run_seq, &stop_reason, summary, signal)
             .await;
-        self.holds.lock().await.remove(&conn_id);
+        let mut holds = self.holds.lock().await;
+        if holds.get(&conn_id).is_some_and(|hold| hold.id == hold_id) {
+            holds.remove(&conn_id);
+        }
     }
 
     /// Stop waiting for a held generation's background work and settle it now
@@ -3822,6 +3924,11 @@ impl TaskEngine {
     pub async fn stop_background_wait(&self, task_id: i32) -> Result<(), String> {
         let holds = self.holds.lock().await;
         match holds.values().find(|hold| hold.task_id == task_id) {
+            // Guidance is going out as the run's next turn this instant: that
+            // send decides the wait (see `guide`).
+            Some(hold) if hold.guiding > 0 => Err(
+                "guidance is being sent to this task right now — try again in a moment".to_string(),
+            ),
             Some(hold) => {
                 hold.stop.cancel();
                 Ok(())
@@ -9120,6 +9227,11 @@ async fn instruction_scan(
         interrupted: None,
         interrupted_instruction: None,
     };
+    // Notes added while the task waited to run again (guidance that found the
+    // run over, `add_run_note`), newest first: they extend the retry/requeue
+    // note beneath them — or stand in for it when the task went back without
+    // one — as one instruction.
+    let mut notes: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
     for event in events {
         match event.kind.as_str() {
             "status_changed" => {
@@ -9144,7 +9256,18 @@ async fn instruction_scan(
                     break;
                 };
                 match action {
+                    "note" => {
+                        if scan.outstanding.is_none() {
+                            let text = payload.get("note").and_then(|v| v.as_str());
+                            notes.push((
+                                text.unwrap_or_default().to_string(),
+                                payload_blocks(&payload),
+                            ));
+                        }
+                        continue;
+                    }
                     "return" => {
+                        flush_notes(&mut scan, None, &mut notes);
                         let intent = FollowUpIntent::from_wire(
                             payload.get("intent").and_then(|v| v.as_str()),
                         )
@@ -9176,13 +9299,14 @@ async fn instruction_scan(
                     "retry" | "requeue" => {
                         if scan.outstanding.is_none() {
                             let Some(text) = payload.get("note").and_then(|v| v.as_str()) else {
+                                flush_notes(&mut scan, None, &mut notes);
                                 break;
                             };
-                            scan.outstanding = Some(Outstanding {
-                                kind: OutstandingKind::Restart,
-                                text: text.to_string(),
-                                attachments: payload_blocks(&payload),
-                            });
+                            flush_notes(
+                                &mut scan,
+                                Some((text.to_string(), payload_blocks(&payload))),
+                                &mut notes,
+                            );
                         }
                         // Keep looking: the turn this note interrupted lies
                         // deeper in the log.
@@ -9195,7 +9319,35 @@ async fn instruction_scan(
             _ => continue,
         }
     }
+    flush_notes(&mut scan, None, &mut notes);
     scan
+}
+
+/// Fold the notes gathered so far (`notes`, newest first) behind `base` — the
+/// retry/requeue note they were added after — into the outstanding
+/// instruction, oldest first. Nothing to fold leaves the scan as it was.
+fn flush_notes(
+    scan: &mut InstructionScan,
+    base: Option<(String, Vec<serde_json::Value>)>,
+    notes: &mut Vec<(String, Vec<serde_json::Value>)>,
+) {
+    if scan.outstanding.is_some() || (base.is_none() && notes.is_empty()) {
+        notes.clear();
+        return;
+    }
+    let mut texts = Vec::new();
+    let mut attachments = Vec::new();
+    for (text, blocks) in base.into_iter().chain(notes.drain(..).rev()) {
+        if !text.trim().is_empty() {
+            texts.push(text);
+        }
+        attachments.extend(blocks);
+    }
+    scan.outstanding = Some(Outstanding {
+        kind: OutstandingKind::Restart,
+        text: texts.join("\n\n"),
+        attachments,
+    });
 }
 
 /// Replay everything the launch still owes the user, oldest first, with each
@@ -10811,6 +10963,58 @@ mod tests {
         assert!(joined.contains("never got an answer"));
         assert!(joined.contains("why the extra table?"));
         assert!(!joined.contains("Latest review feedback to address"));
+    }
+
+    /// Notes added while a re-queued task waited to run extend the note it
+    /// was re-queued with, oldest first, attachments included — or stand in
+    /// for it when it went back without one.
+    #[tokio::test]
+    async fn run_notes_extend_the_requeue_note() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "requeue", "note": "check the logs first" }),
+        )
+        .await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({
+                "action": "note", "note": "use the v2 API",
+                "blocks": [{ "type": "text", "text": "x" }],
+            }),
+        )
+        .await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "note", "note": "and keep the old route" }),
+        )
+        .await;
+        let outstanding = outstanding_instruction(&db.conn, id)
+            .await
+            .expect("an outstanding instruction");
+        assert_eq!(outstanding.kind, OutstandingKind::Restart);
+        assert_eq!(
+            outstanding.text,
+            "check the logs first\n\nuse the v2 API\n\nand keep the old route"
+        );
+        assert_eq!(outstanding.attachments.len(), 1);
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "note", "note": "use the v2 API" }),
+        )
+        .await;
+        let outstanding = outstanding_instruction(&db.conn, id)
+            .await
+            .expect("a note on its own");
+        assert_eq!(outstanding.text, "use the v2 API");
     }
 
     /// The lookup is a barrier, not a filter: skipping past the newest
@@ -12452,6 +12656,8 @@ mod tests {
                 stop: CancellationToken::new(),
                 later: Default::default(),
                 settling: true,
+                guiding: 0,
+                id: 0,
             },
         );
         engine.cancel(task_id, None).await.expect("cancel");
@@ -12612,6 +12818,8 @@ mod tests {
                     stop: CancellationToken::new(),
                     later: Default::default(),
                     settling,
+                    guiding: 0,
+                    id: 0,
                 },
             );
             engine.reconcile_once().await;
@@ -16093,6 +16301,8 @@ mod tests {
                 stop: CancellationToken::new(),
                 later: Default::default(),
                 settling: false,
+                guiding: 0,
+                id: 0,
             },
         );
 
@@ -19429,5 +19639,455 @@ mod tests {
 
         f.engine.release_compact_slot(f.task_id, f.run_seq).await;
         assert!(f.engine.compacting.lock().await.is_empty());
+    }
+
+    // ── guidance ("引导") ──────────────────────────────────────────────────
+
+    /// The text of a prompt the engine sent on a live test connection, or
+    /// `None` when nothing was sent.
+    fn sent_prompt(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) -> Option<String> {
+        loop {
+            match rx.try_recv() {
+                Ok(crate::acp::connection::ConnectionCommand::Prompt { blocks, .. }) => {
+                    return blocks.iter().find_map(|b| match b {
+                        PromptInputBlock::Text { text } => Some(text.clone()),
+                        _ => None,
+                    });
+                }
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// `running_task` on a live connection whose turn is running — with no
+    /// mid-turn channel unless the test opens one.
+    async fn running_task_mid_turn() -> (
+        Arc<TaskEngine>,
+        i32,
+        tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) {
+        let (engine, task_id) = running_task().await;
+        let rx = engine
+            .manager
+            .insert_test_connection_live(
+                PARENT_CONN,
+                AgentType::ClaudeCode,
+                None,
+                EventEmitter::Noop,
+            )
+            .await;
+        engine
+            .manager
+            .get_state(PARENT_CONN)
+            .await
+            .expect("state")
+            .write()
+            .await
+            .turn_in_flight = true;
+        (engine, task_id, rx)
+    }
+
+    /// The turn on the live test connection ends normally, as the connection
+    /// itself would record it before broadcasting.
+    async fn end_live_turn(engine: &Arc<TaskEngine>, seq: u64, stop_reason: &str) {
+        {
+            let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+            let mut s = state.write().await;
+            s.turn_in_flight = false;
+            s.status = ConnectionStatus::Connected;
+        }
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, seq, stop_reason))
+            .await;
+    }
+
+    /// Wait (briefly) for the engine to stop the live test connection's turn.
+    async fn saw_cancel(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) -> bool {
+        for _ in 0..200 {
+            match rx.try_recv() {
+                Ok(crate::acp::connection::ConnectionCommand::Cancel) => return true,
+                Ok(_) => continue,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+        false
+    }
+
+    /// Send guidance on its own task, as a request would: it waits for the
+    /// turn it stops to end.
+    fn spawn_guide(
+        engine: &Arc<TaskEngine>,
+        task_id: i32,
+        text: &str,
+    ) -> tokio::task::JoinHandle<Result<GuideDelivery, String>> {
+        let engine = Arc::clone(engine);
+        let text = text.to_string();
+        tokio::spawn(async move { engine.guide(task_id, text, Vec::new(), None).await })
+    }
+
+    /// The reason for the feature: an agent with no way to take guidance
+    /// mid-turn (the pull note it reads when it checks does not count — that
+    /// is not "now") still gets it at once — its turn is stopped and the
+    /// guidance goes out as the next prompt on its own session — and the run
+    /// carries on instead of being canceled. A verdict it reported before the
+    /// guidance is set aside, so the next turn's end decides.
+    #[tokio::test]
+    async fn guidance_with_no_mid_turn_channel_stops_the_turn_and_follows_it() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.feedback_tool_available = true;
+        let run_seq = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row")
+            .run_seq;
+        assert!(
+            work_task_service::set_verdict(&engine.db.conn, task_id, run_seq, "blocked", None)
+                .await
+                .expect("verdict")
+        );
+
+        let guide = spawn_guide(&engine, task_id, "  use the v2 API  ");
+        assert!(saw_cancel(&mut rx).await, "the running turn is stopped");
+        assert!(state.read().await.feedback.is_empty(), "no pull note is left");
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("the guidance follows the turn");
+        assert!(prompt.contains("use the v2 API"), "{prompt}");
+        assert!(prompt.contains("task_complete"), "the old report is set aside");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        assert!(engine.index.lock().await.contains_key(PARENT_CONN));
+        let row = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row");
+        assert_eq!(row.verdict, None, "a blocked report predating it no longer fails the run");
+
+        let guides = event_payloads(&engine, task_id, "guide").await;
+        assert_eq!(guides.len(), 1);
+        assert_eq!(guides[0]["delivery"], "new_turn");
+        assert_eq!(guides[0]["text"], "use the v2 API");
+        let rounds = event_payloads(&engine, task_id, "round").await;
+        assert!(rounds.iter().any(|r| r["kind"] == "guide"));
+
+        // The turn the guidance started ends with nothing more owed: the run
+        // settles as any other.
+        end_live_turn(&engine, 2, "end_turn").await;
+        assert_eq!(sent_prompt(&mut rx), None);
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+    }
+
+    /// A turn that ends on its own before the stop lands carries the guidance
+    /// all the same.
+    #[tokio::test]
+    async fn guidance_follows_a_turn_that_ended_before_the_stop_landed() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let guide = spawn_guide(&engine, task_id, "rename it to Foo");
+        assert!(saw_cancel(&mut rx).await);
+        end_live_turn(&engine, 1, "end_turn").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("sent");
+        assert!(prompt.contains("rename it to Foo"), "{prompt}");
+        assert!(!prompt.contains("task_complete"), "nothing was reported to set aside");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+    }
+
+    /// A guidance refused because the task moved on (another state, another
+    /// run, its turn ending some other way first) reads as such to the
+    /// assistant that sent it; a real failure does not.
+    #[test]
+    fn a_refusal_as_the_task_moved_on_is_told_apart() {
+        for moved in [
+            guide::NOT_RUNNING.to_string(),
+            guide::TURN_ENDED.to_string(),
+            guide::OTHER_RUN.to_string(),
+            format!("{}refusal) before the guidance went out", guide::TURN_ENDED_UNSENT),
+        ] {
+            assert!(guide_refused_as_moved(&moved), "{moved}");
+        }
+        assert!(!guide_refused_as_moved("process exited"));
+    }
+
+    /// An assistant's guidance is the assistant's on the timeline, with the
+    /// operation it went under (what its ledger finds after a restart); one
+    /// longer than a steer may carry goes out whole as a new turn, even on a
+    /// session that could be steered.
+    #[tokio::test]
+    async fn an_assistants_long_guidance_goes_as_a_new_turn_under_its_name() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.native_steering_available = true;
+        let long = "x".repeat(crate::acp::feedback::MAX_FEEDBACK_CHARS + 1);
+        let guide = {
+            let engine = Arc::clone(&engine);
+            let long = long.clone();
+            tokio::spawn(async move {
+                let from = GuideFrom::Assistant {
+                    bot_id: 7,
+                    op_id: "pa-op-77".into(),
+                };
+                engine.guide_from(task_id, long, Vec::new(), None, from).await
+            })
+        };
+        assert!(saw_cancel(&mut rx).await, "not steered: the turn is stopped");
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("sent");
+        assert!(prompt.contains(&long), "whole");
+        let guides: Vec<_> = work_task_service::list_events(&engine.db.conn, task_id, 500)
+            .await
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "guide")
+            .collect();
+        assert_eq!(guides.len(), 1);
+        assert_eq!(guides[0].actor, "assistant");
+        let payload = guides[0].payload.clone().expect("payload");
+        assert_eq!(payload["bot_id"], 7);
+        assert_eq!(payload["op_id"], "pa-op-77");
+        assert_eq!(
+            work_task_service::guide_by_op(&engine.db.conn, task_id, "pa-op-77")
+                .await
+                .expect("query")
+                .as_deref(),
+            Some("new_turn")
+        );
+        assert_eq!(
+            work_task_service::guide_by_op(&engine.db.conn, task_id, "pa-op-7")
+                .await
+                .expect("query"),
+            None
+        );
+    }
+
+    /// A turn that fails while the guidance waits ends the run as it always
+    /// has, and the guidance comes back unsent — the box keeps it.
+    #[tokio::test]
+    async fn a_failed_turn_hands_the_guidance_back() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let guide = spawn_guide(&engine, task_id, "try the other approach");
+        assert!(saw_cancel(&mut rx).await);
+        end_live_turn(&engine, 1, "refusal").await;
+        let err = guide.await.expect("join").unwrap_err();
+        assert!(err.contains("refusal"), "{err}");
+        assert_eq!(sent_prompt(&mut rx), None);
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Failed);
+        assert!(event_payloads(&engine, task_id, "guide").await.is_empty());
+        assert!(engine.guides.lock().await.is_empty(), "the slot goes with the connection");
+        assert!(engine
+            .guide(task_id, "too late".into(), Vec::new(), None)
+            .await
+            .is_err());
+    }
+
+    /// An agent that does not answer the stop in time gets nothing: the
+    /// guidance is handed back, and the turn it stopped — ending later — is
+    /// not read as the user canceling the task: it settles into review, where
+    /// the guidance can follow it up.
+    #[tokio::test]
+    async fn guidance_the_agent_never_stopped_for_is_handed_back() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let guide = spawn_guide(&engine, task_id, "skip the slow suite");
+        assert!(saw_cancel(&mut rx).await);
+        let err = guide.await.expect("join").unwrap_err();
+        assert!(err.contains("did not stop"), "{err}");
+
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(sent_prompt(&mut rx), None, "a handed-back guidance never goes out");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+        assert!(event_payloads(&engine, task_id, "guide").await.is_empty());
+    }
+
+    /// A run held open for its agent's background work gives up the wait for
+    /// guidance: it goes out as the next turn at once, and the run carries on
+    /// — that turn's end handled like any other round's.
+    #[tokio::test]
+    async fn guidance_to_a_held_run_starts_its_next_turn() {
+        let (engine, task_id, mut rx) = turn_ends_with_a_running_shell(AgentType::ClaudeCode).await;
+        assert!(engine.holds.lock().await.contains_key(PARENT_CONN));
+
+        // A turn already going on the held session (one the agent started to
+        // read its work's results): an agent with no mid-turn channel cannot
+        // take it there, and the hold — and that turn — are left alone.
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.agent_initiated_turn = true;
+        let err = engine
+            .guide(task_id, "not yet".into(), Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("turn of its own"), "{err}");
+        assert!(engine.holds.lock().await.contains_key(PARENT_CONN));
+        assert_eq!(sent_prompt(&mut rx), None);
+        state.write().await.agent_initiated_turn = false;
+
+        let delivery = engine
+            .guide(task_id, "skip the slow suite".into(), Vec::new(), None)
+            .await
+            .expect("guide");
+        assert_eq!(delivery, GuideDelivery::NewTurn);
+        let prompt = sent_prompt(&mut rx).expect("sent at once");
+        assert!(prompt.contains("skip the slow suite"), "{prompt}");
+        assert!(!engine.holds.lock().await.contains_key(PARENT_CONN));
+        let waits = event_payloads(&engine, task_id, "background_wait_end").await;
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0]["outcome"], "guided");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+
+        // The guide turn's end is a round's end like any other: with the
+        // shell gone it settles the run.
+        {
+            let mut s = state.write().await;
+            s.apply_event(&async_task("b1", "shell", "completed", false));
+        }
+        end_live_turn(&engine, 2, "end_turn").await;
+        settles_to(&engine, task_id, WorkTaskStatus::Review).await;
+    }
+
+    /// The turn's end closes the slot under the same lock guidance registers
+    /// in: a guidance arriving after it is refused, never left on a slot no
+    /// turn end will read.
+    #[tokio::test]
+    async fn guidance_after_the_turn_end_was_handled_is_refused() {
+        let (engine, task_id, _rx) = running_task_mid_turn().await;
+        assert_eq!(
+            engine
+                .deliver_guides_at_turn_end(PARENT_CONN, task_id, 1, "end_turn")
+                .await,
+            guide::GuidePass::NotOwed
+        );
+        let err = engine
+            .guide(task_id, "late".into(), Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("finished its turn"), "{err}");
+        assert!(
+            event_payloads(&engine, task_id, "guide").await.is_empty(),
+            "a refused guidance is not recorded as sent"
+        );
+
+        // A continued session hands the same connection to the next run: it
+        // starts with a slot of its own, not the last run's closed one — and
+        // that earlier run's turn end leaves it alone.
+        let run_seq = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row")
+            .run_seq;
+        engine
+            .index
+            .lock()
+            .await
+            .insert(PARENT_CONN.into(), (task_id, run_seq + 1));
+        let next = engine
+            .open_slot(PARENT_CONN, task_id, run_seq + 1)
+            .await
+            .expect("slot");
+        assert!(
+            engine.open_slot(PARENT_CONN, task_id, run_seq).await.is_err(),
+            "guidance written for the earlier run never reaches the next one's slot"
+        );
+        assert!(!next.lock().await.closed);
+        assert_eq!(
+            engine
+                .deliver_guides_at_turn_end(PARENT_CONN, task_id, run_seq, "end_turn")
+                .await,
+            guide::GuidePass::NotOwed
+        );
+        assert!(
+            !engine
+                .open_slot(PARENT_CONN, task_id, run_seq + 1)
+                .await
+                .expect("slot")
+                .lock()
+                .await
+                .closed
+        );
+
+        // And once the run let the connection go, a fresh slot is never made.
+        engine.forget_connection(PARENT_CONN).await;
+        assert!(engine
+            .open_slot(PARENT_CONN, task_id, run_seq + 1)
+            .await
+            .is_err());
+        assert!(engine.guides.lock().await.is_empty());
+    }
+
+    /// A note for the next run only lands on a task waiting to run again:
+    /// once its launch is starting, its prompt may be composed already.
+    #[tokio::test]
+    async fn a_run_note_needs_a_task_waiting_to_run() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        assert!(!work_task_service::add_run_note(&db.conn, id, "use the v2 API", &[])
+            .await
+            .expect("note"));
+        let mut row = work_task_service::get_model(&db.conn, id)
+            .await
+            .expect("row")
+            .into_active_model();
+        row.status = Set(WorkTaskStatus::Queued);
+        row.update(&db.conn).await.expect("queued");
+        assert!(work_task_service::add_run_note(&db.conn, id, "use the v2 API", &[])
+            .await
+            .expect("note"));
+        assert_eq!(
+            outstanding_instruction(&db.conn, id)
+                .await
+                .expect("the note is owed")
+                .text,
+            "use the v2 API"
+        );
+        // An assistant's note carries its operation: found by it.
+        assert!(work_task_service::add_run_note_with_op(
+            &db.conn,
+            id,
+            "and keep the old route",
+            &[],
+            Some("pa-op-note")
+        )
+        .await
+        .expect("note"));
+        assert!(work_task_service::user_action_by_op(&db.conn, id, "pa-op-note")
+            .await
+            .expect("query")
+            .is_some());
+    }
+
+    /// Guidance only reaches a task that is running.
+    #[tokio::test]
+    async fn guidance_needs_a_running_task_and_some_text() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        assert!(engine.guide(task_id, "   ".into(), Vec::new(), None).await.is_err());
+        // Written for an earlier run: refused before anything is stopped.
+        let run_seq = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row")
+            .run_seq;
+        let err = engine
+            .guide(task_id, "stale".into(), Vec::new(), Some(run_seq - 1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("new run"), "{err}");
+        assert!(!saw_cancel(&mut rx).await, "the live turn is not stopped");
+
+        end_live_turn(&engine, 1, "end_turn").await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+        let err = engine
+            .guide(task_id, "one more thing".into(), Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("not running"), "{err}");
     }
 }

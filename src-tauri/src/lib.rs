@@ -2461,6 +2461,8 @@ mod tauri_app {
                 work_task_commands::work_task_return,
                 work_task_commands::work_task_cancel,
                 work_task_commands::work_task_stop_background_wait,
+                work_task_commands::work_task_guide,
+                work_task_commands::work_task_add_note,
                 work_task_commands::work_task_merge,
                 work_task_commands::work_task_merge_unqueue,
                 work_task_commands::work_task_deliver_pr,

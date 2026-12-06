@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
+import { Profiler } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -47,7 +48,6 @@ vi.mock("@/contexts/personal-agent-context", () => ({
     botId: 1,
     snapshot: pa.snapshot,
     dispatchById: new Map(),
-    liveReplies: new Map(),
     rows: [],
   }),
   usePrefetchAssistant: () => () => {},
@@ -409,6 +409,54 @@ describe("the roster", () => {
       ).toBe("working")
     )
     expect(screen.getByText("Running the tests")).toBeTruthy()
+  })
+
+  it("is drawn again by the clock only when what it shows changes", async () => {
+    // A command run for 6 s: "Running a few commands" until it has run
+    // 10 s, then "Waiting for the result". The ticks between say the same
+    // (its time is days back: no minute turning over in between).
+    const running = (patch: Partial<BotLive> = {}) =>
+      live(2, {
+        work: "busy",
+        face: "working",
+        updated_at: iso(0),
+        expires_at: iso(600_000),
+        last_activity_at: iso(-3 * 86_400_000),
+        activity: {
+          step: {
+            n: 1,
+            kind: "execute",
+            started_at: iso(-6_000),
+            status: "in_progress",
+          },
+        },
+        ...patch,
+      })
+    api.personalAgentBots.mockResolvedValue([
+      entry(1, "Nova"),
+      { ...entry(2, "Dev"), live: running() },
+    ])
+    let commits = 0
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW })
+    wrap(
+      <Profiler id="roster" onRender={() => (commits += 1)}>
+        <PersonalAgentRoster variant="sidebar" readOnly={false} />
+      </Profiler>
+    )
+    await screen.findByText("Running a few commands")
+    const before = commits
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(commits).toBe(before)
+    act(() => {
+      vi.advanceTimersByTime(3_000)
+    })
+    await screen.findByText("Waiting for the result")
+    expect(commits).toBeGreaterThan(before)
   })
 
   it("arranges one from its menu, and lists the hidden ones only when the filter asks for them", async () => {
@@ -1527,6 +1575,48 @@ describe("the pill of what needs the owner", () => {
       row(11, "notice", { notice: "changed", state: "applied" }),
     ])
     expect(ownerWaitTargets(items)).toEqual([10])
+  })
+
+  it("points at a request where it came in a turn laid out by step", () => {
+    // A permission asked before a card, the turn going on after it: the
+    // pill leads to it, not to the turn's conclusion.
+    const items = buildMessageItems([
+      ownerRow({
+        id: 10,
+        kind: "reply",
+        status: null,
+        batch_id: 7,
+        ordered: true,
+        body: "",
+        data: {
+          state: "running",
+          texts: [
+            { n: 1, text: "Running the tests" },
+            { n: 4, text: "Meanwhile" },
+          ],
+        },
+      }),
+      ownerRow({
+        id: 11,
+        kind: "permission",
+        status: null,
+        batch_id: 7,
+        ref_id: "p-1",
+        body: "Run tests",
+        data: { state: "pending" },
+        turn_at: { reply: 10, n: 2 },
+      }),
+      ownerRow({
+        id: 12,
+        kind: "dispatch",
+        status: null,
+        batch_id: 7,
+        dispatch_id: 5,
+        body: "Work",
+        turn_at: { reply: 10, n: 3 },
+      }),
+    ])
+    expect(ownerWaitTargets(items)).toEqual([11])
   })
 
   it("leaves out an acceptance card nothing can be done on any more (C6)", () => {

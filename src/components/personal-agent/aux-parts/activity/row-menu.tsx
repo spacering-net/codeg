@@ -254,13 +254,13 @@ export function RowMenu({
           variant="outline"
           // Round, as the buttons before it on the card's row, and as tall;
           // its ring alone until hovered or open.
-          className="size-7 rounded-full bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-muted"
+          className="size-6 rounded-full bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:bg-transparent dark:hover:bg-muted"
           disabled={disabled}
           aria-label={label ?? t("more")}
           title={label ?? t("more")}
           data-pa-row-menu
         >
-          <MoreHorizontal aria-hidden className="size-4" />
+          <MoreHorizontal aria-hidden className="size-3.5" />
         </Button>
       </PopoverTrigger>
       <PopoverContent

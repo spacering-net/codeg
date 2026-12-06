@@ -66,6 +66,7 @@ mod m20261125_000003_personal_agent_indexes;
 mod m20261128_000001_personal_agent_watch_error_kind;
 mod m20261130_000001_model_provider_protocols;
 mod m20261201_000001_personal_agent_handoff;
+mod m20261206_000001_personal_agent_turn_step;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -138,6 +139,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261128_000001_personal_agent_watch_error_kind::Migration),
             Box::new(m20261130_000001_model_provider_protocols::Migration),
             Box::new(m20261201_000001_personal_agent_handoff::Migration),
+            Box::new(m20261206_000001_personal_agent_turn_step::Migration),
         ]
     }
 }

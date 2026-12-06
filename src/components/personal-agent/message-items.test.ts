@@ -6,10 +6,12 @@ import {
   buildMessageItems,
   drawnRowIds,
   listRowsOf,
+  isLine,
   isUnseen,
   itemRowIds,
   newLineIndex,
   partEntries,
+  stepEntries,
   type MessageItem,
 } from "./message-items"
 import { textsIn, turnTexts } from "./turn-texts"
@@ -68,8 +70,22 @@ function shape(items: MessageItem[]): string[] {
         return `said:${i.row.id}(${saidText(i)})`
       case "work":
         return `work:${i.row.id}`
+      case "part":
+        return `part:${i.key}(${partText(i)})${i.conclusion ? "*" : ""}${
+          i.members.length ? `[${i.members.map((r) => r.id).join(",")}]` : ""
+        }`
     }
   })
+}
+
+/** What a part of a turn laid out by step draws of its texts. */
+function partText(
+  i: Extract<MessageItem, { kind: "part" }>,
+  live?: Parameters<typeof turnTexts>[1]
+): string {
+  return textsIn(turnTexts(i.row, live, i.part.lines), i.part)
+    .map((t) => t.text)
+    .join(" / ")
 }
 
 describe("lines between assistants", () => {
@@ -1621,5 +1637,435 @@ describe("a run of one rule's cards raised together", () => {
       null,
       null,
     ])
+  })
+})
+
+describe("turns laid out by step", () => {
+  /** The reply of a turn laid out by step: its runs, and its body the
+   *  last of them once it ended. */
+  const reply = (
+    id: number,
+    texts: [number, string][],
+    state = "done",
+    patch: Partial<TimelineRow> = {}
+  ) => {
+    const last = texts[texts.length - 1]
+    return row(id, "reply", {
+      batch_id: 7,
+      ordered: true,
+      body: state === "running" || !last ? "" : last[1],
+      data: {
+        state,
+        texts: texts.map(([n, text]) => ({ n, text })),
+        ...(state !== "running" && last ? { last_text_n: last[0] } : {}),
+      },
+      ...patch,
+    })
+  }
+  const at = (reply: number, n: number) => ({ turn_at: { reply, n } })
+  const work = (id: number, n: number, patch: Partial<TimelineRow> = {}) =>
+    row(id, "dispatch", {
+      batch_id: 7,
+      dispatch_id: 50,
+      body: "Add the page",
+      ...at(10, n),
+      ...patch,
+    })
+  const news = (id: number, patch: Partial<TimelineRow> = {}) =>
+    row(id, "result", { dispatch_id: 50, data: { state: "review" }, ...patch })
+
+  it("draws a turn's texts and the work it handed out in the order they came", () => {
+    // Text, text, the work (step 8), then the rest — not the texts
+    // together and the card under them.
+    const items = buildMessageItems([
+      row(1, "owner", { batch_id: 7, status: "answered" }),
+      reply(10, [
+        [1, "I'll check"],
+        [3, "Arranged"],
+        [9, "Done"],
+      ]),
+      work(11, 8),
+    ])
+    expect(shape(items)).toEqual([
+      "time",
+      "owner:1",
+      "part:p10:t1(I'll check / Arranged)",
+      "work:11",
+      "part:p10:t9(Done)*",
+    ])
+  })
+
+  it("draws a follow-up's card and the news of work whose card is above as lines", () => {
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "I'll check"],
+        [5, "Guided it"],
+      ]),
+      work(11, 3),
+      work(12, 4, { data: { followup: true, guide: "steered" } }),
+      news(13),
+    ])
+    const lines = items
+      .filter((i) => i.kind === "work" || i.kind === "event")
+      .map((i) => [i.key, isLine(i)])
+    expect(lines).toEqual([
+      ["w11", false],
+      ["w12", true],
+      ["e13", true],
+    ])
+    // A message next to a line ends its run, as next to a time line.
+    const before = items[items.findIndex((i) => i.key === "w12") - 1]
+    expect(before.kind !== "time" && before.tail).toBe(true)
+  })
+
+  it("keeps a follow-up a card when its work's own card is not above (it made way for its news)", () => {
+    // Not laid out by step: the work's card made way for its news, and the
+    // follow-up after it — under way — is the card that carries the work.
+    const items = buildMessageItems(
+      [
+        row(1, "dispatch", { batch_id: 3, dispatch_id: 50 }),
+        row(2, "result", { dispatch_id: 50, data: { state: "review" } }),
+        row(3, "dispatch", {
+          batch_id: 4,
+          dispatch_id: 50,
+          data: { followup: true, guide: "steered" },
+        }),
+      ],
+      new Set([50])
+    )
+    const drawn = items
+      .filter((i) => i.kind === "work" || i.kind === "event")
+      .map((i) => [i.kind, i.row.id, isLine(i)])
+    // The news in the work's card's place, then the follow-up's card.
+    expect(drawn).toEqual([
+      ["event", 2, false],
+      ["work", 3, false],
+    ])
+  })
+
+  it("keeps the work's card where it was handed out, its news where it came", () => {
+    // The work at step 3, its news while the turn ran (step 4), the rest.
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "I'll check card #47"],
+        [5, "Restored"],
+      ]),
+      work(11, 3),
+      news(12, at(10, 4)),
+      // Later news, after the turn: under it, the card still there.
+      news(13),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:t1(I'll check card #47)",
+      "work:11",
+      "event:12",
+      "part:p10:t5(Restored)*",
+      "event:13",
+    ])
+    const event = items.find(
+      (i) => i.kind === "event" && i.row.id === 12
+    ) as Extract<MessageItem, { kind: "event" }>
+    expect(event.key).toBe("e12")
+    expect(event.inPlaceOf).toBeUndefined()
+    expect(event.pills).toEqual([])
+  })
+
+  it("keeps the work's card when another card comes between it and its news", () => {
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "On it"],
+        [6, "Handed out"],
+      ]),
+      work(11, 3),
+      row(12, "notice", { data: { notice: "routine" }, ...at(10, 4) }),
+      news(13),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:t1(On it)",
+      "work:11",
+      "notice:12",
+      "part:p10:t6(Handed out)*",
+      "event:13",
+    ])
+  })
+
+  it("ends on a card the turn wrote last, its conclusion before it", () => {
+    const items = buildMessageItems([
+      reply(10, [[1, "Made four assistants"]]),
+      ...[11, 12].map((id) =>
+        row(id, "notice", { data: { notice: "changed" }, ...at(10, 2) })
+      ),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:t1(Made four assistants)*",
+      "notice:11",
+      "notice:12",
+    ])
+  })
+
+  it("gives a turn that said nothing an empty conclusion at its end", () => {
+    const items = buildMessageItems([reply(10, []), work(11, 2)])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "work:11",
+      "part:p10:end()*",
+    ])
+  })
+
+  it("draws a question in the bubble where it was asked, cutting nothing", () => {
+    const asked = row(12, "question", {
+      batch_id: 7,
+      ref_id: "q1",
+      data: { kind: "ask", state: "answered" },
+      ...at(10, 2),
+    })
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "Which one?"],
+        [3, "Then the first"],
+      ]),
+      asked,
+    ])
+    const parts = items.filter((i) => i.kind === "part")
+    expect(shape(parts)).toEqual([
+      "part:p10:t1(Which one? / Then the first)*[12]",
+    ])
+    const part = parts[0] as Extract<MessageItem, { kind: "part" }>
+    const turn = turnTexts(part.row, undefined, [])
+    expect(stepEntries(turn, part.members).map((e) => e.kind)).toEqual([
+      "text",
+      "row",
+      "text",
+    ])
+  })
+
+  it("draws a check's pill in its part, and a follow-up never sent as its card", () => {
+    const check = work(12, 2, { dispatch_id: 51, data: { check_for: 50 } })
+    const failed = work(13, 4, {
+      data: { followup: true, failed: true },
+    })
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "Checking"],
+        [5, "Asked again"],
+      ]),
+      check,
+      failed,
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:t1(Checking)[12]",
+      "work:13",
+      "part:p10:t5(Asked again)*",
+    ])
+  })
+
+  it("puts the delivery's rows that say no place at the turn's end", () => {
+    // A card made again after a restart: in the delivery, no place.
+    const items = buildMessageItems([
+      reply(10, [[1, "Handing it out"]]),
+      row(11, "dispatch", { batch_id: 7, dispatch_id: 50 }),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:t1(Handing it out)*",
+      "work:11",
+    ])
+  })
+
+  it("draws a message between assistants as a line at its step", () => {
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "Asking Dev"],
+        [3, "Dev has it"],
+      ]),
+      row(11, "exchange", {
+        batch_id: 7,
+        data: { direction: "out", peer: { id: 2, name: "Dev" } },
+        ...at(10, 2),
+      }),
+      // Received while the turn ran: a line too, where it came.
+      row(12, "exchange", {
+        data: { direction: "in", peer: { id: 3, name: "QA" } },
+        ...at(10, 3),
+      }),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:t1(Asking Dev)",
+      "exchange:11",
+      "part:p10:t3(Dev has it)*",
+      "exchange:12",
+    ])
+  })
+
+  it("draws what a reply never shown wrote, in the order it came", () => {
+    // A routine's run that said nothing but handed out work: its card
+    // stays when the news comes.
+    const items = buildMessageItems([
+      reply(10, [[1, "[[silent]]"]], "silent"),
+      row(11, "notice", { data: { notice: "rule" }, ...at(10, 3) }),
+      work(12, 2),
+      news(13),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "work:12",
+      "notice:11",
+      "event:13",
+    ])
+  })
+
+  it("draws a question of a reply never shown without its texts", () => {
+    const items = buildMessageItems([
+      reply(10, [[1, "[[silent]]"]], "silent"),
+      row(11, "question", {
+        batch_id: 7,
+        data: { kind: "ask", state: "answered" },
+        ...at(10, 2),
+      }),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "part:p10:r11()[11]",
+    ])
+  })
+
+  it("leaves a turn from before as it always was", () => {
+    // No mark: the reply's texts together, the work's card under them.
+    const items = buildMessageItems([
+      row(10, "reply", {
+        batch_id: 7,
+        body: "Done",
+        data: {
+          state: "done",
+          texts: [
+            { n: 1, text: "I'll check" },
+            { n: 9, text: "Done" },
+          ],
+          last_text_n: 9,
+        },
+      }),
+      row(11, "dispatch", {
+        batch_id: 7,
+        dispatch_id: 50,
+        data: { turn: { n: 8, said: null } },
+      }),
+    ])
+    expect(shape(items).filter((s) => s !== "time")).toEqual([
+      "reply:10[11]",
+      "work:11",
+    ])
+  })
+
+  it("grows as it comes in: each text once, the parts drawn keeping their keys", () => {
+    // The turn as it is written: a run pushed before any checkpoint, a
+    // card, the next run only pushed, the news, the end.
+    const running = (texts: [number, string][]) => reply(10, texts, "running")
+    const steps: {
+      rows: TimelineRow[]
+      runs: number[]
+      live: [number, string][]
+    }[] = [
+      { rows: [running([])], runs: [1], live: [[1, "I'll"]] },
+      {
+        rows: [running([[1, "I'll check"]]), work(11, 2)],
+        runs: [1],
+        live: [[1, "I'll check"]],
+      },
+      {
+        rows: [running([[1, "I'll check"]]), work(11, 2)],
+        runs: [1, 3],
+        live: [
+          [1, "I'll check"],
+          [3, "Handed"],
+        ],
+      },
+      {
+        rows: [running([[1, "I'll check"]]), work(11, 2), news(12, at(10, 3))],
+        runs: [1, 3, 4],
+        live: [
+          [1, "I'll check"],
+          [3, "Handed out"],
+          [4, "It is back"],
+        ],
+      },
+      {
+        rows: [
+          reply(10, [
+            [1, "I'll check"],
+            [3, "Handed out"],
+            [4, "It is back"],
+          ]),
+          work(11, 2),
+          news(12, at(10, 3)),
+        ],
+        runs: [],
+        live: [],
+      },
+    ]
+    const seen = new Map<string, string>()
+    for (const step of steps) {
+      const runs = new Map<number, number[]>(
+        step.runs.length ? [[10, step.runs]] : []
+      )
+      const live =
+        step.live.length > 0
+          ? {
+              current: null,
+              texts: step.live.map(([n, text]) => ({ n, text })),
+              ver: 99,
+            }
+          : undefined
+      const items = buildMessageItems(step.rows, undefined, runs)
+      const parts = items.filter(
+        (i): i is Extract<MessageItem, { kind: "part" }> => i.kind === "part"
+      )
+      // Every text drawn once.
+      const drawn = parts.flatMap((p) =>
+        textsIn(turnTexts(p.row, live, p.part.lines), p.part).map((t) => t.n)
+      )
+      expect(new Set(drawn).size).toBe(drawn.length)
+      // A part drawn before keeps its key, and what it drew it still
+      // draws, grown.
+      for (const p of parts) {
+        const text = partText(p, live)
+        const before = seen.get(p.key)
+        if (before != null) expect(text.startsWith(before)).toBe(true)
+        seen.set(p.key, text)
+      }
+      // Exactly one conclusion.
+      expect(parts.filter((p) => p.conclusion)).toHaveLength(1)
+    }
+    expect([...seen.keys()]).toEqual(["p10:t1", "p10:t3", "p10:t4"])
+  })
+
+  it("puts the new-messages line before the first thing the turn wrote", () => {
+    const items = buildMessageItems([
+      row(1, "owner", { batch_id: 7, status: "answered" }),
+      reply(10, [[3, "Handed out"]]),
+      work(11, 1),
+    ])
+    const i = newLineIndex(items, 10)
+    expect(items[i].kind === "work" || items[i].kind === "time").toBe(true)
+    expect(shape(items.slice(i)).filter((s) => s !== "time")).toEqual([
+      "work:11",
+      "part:p10:t3(Handed out)*",
+    ])
+  })
+
+  it("lists what a part draws for jumps: the conclusion the reply", () => {
+    const asked = row(12, "question", {
+      batch_id: 7,
+      data: { kind: "ask", state: "pending" },
+      ...at(10, 2),
+    })
+    const items = buildMessageItems([
+      reply(10, [
+        [1, "Before"],
+        [4, "After"],
+      ]),
+      asked,
+      work(11, 3),
+    ])
+    const parts = items.filter(
+      (i): i is Extract<MessageItem, { kind: "part" }> => i.kind === "part"
+    )
+    expect(parts.map(itemRowIds)).toEqual([[12], [10]])
+    expect(drawnRowIds(items).has(11)).toBe(true)
   })
 })

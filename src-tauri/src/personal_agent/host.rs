@@ -143,6 +143,10 @@ pub async fn run(host: Arc<EngineHost>) {
         let mut every = tokio::time::interval(super::live::BUSY_REPUSH);
         loop {
             every.tick().await;
+            if !ticker.assistants_set_up().await {
+                super::awake::hold(false);
+                continue;
+            }
             ticker.repush_busy();
             ticker.reach_tick().await;
             ticker.board_tick().await;
@@ -436,6 +440,15 @@ impl EngineHost {
             return None;
         }
         Some(self.ensure_worker(id).await)
+    }
+
+    /// Assistant `id`'s engine when one is there — the primary's, or a
+    /// worker's running — none made for asking.
+    pub async fn running_engine(&self, id: i32) -> Option<Arc<PersonalAgentEngine>> {
+        if self.primary.serves(id).await {
+            return Some(self.primary.clone());
+        }
+        self.existing_worker(id).await
     }
 
     /// Worker `id`'s engine when one is running — none is made for asking.

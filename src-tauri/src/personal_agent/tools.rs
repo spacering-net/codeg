@@ -400,10 +400,16 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 Some((batch_id, scope)) => FollowupAuth::Ledgered { batch_id, scope },
                 None => FollowupAuth::Direct,
             };
-            match engine
-                .followup_or_confirm(id, message, string(&args, "intent"), auth)
-                .await
-            {
+            // Detached from the call: a guidance waiting for the turn it
+            // stopped is never cut off halfway by the caller going away.
+            let intent = string(&args, "intent");
+            let followup = {
+                let engine = engine.clone();
+                tokio::spawn(async move {
+                    engine.followup_or_confirm(id, message, intent, auth).await
+                })
+            };
+            match followup.await.unwrap_or_else(|e| Err(e.to_string())) {
                 Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
                 Ok(Err(card)) => card.outcome("follow-up"),
                 Err(e) => ToolOutcome::refused(e),

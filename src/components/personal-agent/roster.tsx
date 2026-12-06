@@ -42,6 +42,7 @@
 
 import {
   Fragment,
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -95,6 +96,7 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import { Input } from "@/components/ui/input"
+import { ShimmerLight } from "@/components/ui/shimmer-text"
 import {
   personalAgentBotCopy,
   personalAgentRosterAct,
@@ -167,9 +169,22 @@ function dropGroupOf(key: string): DropGroup | null {
     : null
 }
 
-/** The clock, read fast only while it can change what is shown. */
-function useRosterNow(entries: readonly RosterEntry[] | null): number {
+/**
+ * The clock, read fast only while it can change what is shown — and taken
+ * only when it does: `shown(at)` is all the roster draws from the clock at
+ * `at`, and a tick that leaves it the same keeps the time held. Every row is
+ * drawn with the list, so a tick taken each second drew them all each second
+ * while one worked. New entries are checked against the clock at once.
+ */
+function useRosterNow(
+  entries: readonly RosterEntry[] | null,
+  shown: (at: number) => string
+): number {
   const [now, setNow] = useState(() => Date.now())
+  const shownRef = useRef(shown)
+  useEffect(() => {
+    shownRef.current = shown
+  })
   const fast = (entries ?? []).some(
     (e) =>
       e.live &&
@@ -178,12 +193,16 @@ function useRosterNow(entries: readonly RosterEntry[] | null): number {
         e.live.flash)
   )
   useEffect(() => {
-    const id = window.setInterval(
-      () => setNow(Date.now()),
-      fast ? TICK_FAST_MS : TICK_SLOW_MS
-    )
+    const tick = () => {
+      const at = Date.now()
+      setNow((held) =>
+        shownRef.current(at) === shownRef.current(held) ? held : at
+      )
+    }
+    tick()
+    const id = window.setInterval(tick, fast ? TICK_FAST_MS : TICK_SLOW_MS)
     return () => window.clearInterval(id)
-  }, [fast])
+  }, [fast, entries])
   return now
 }
 
@@ -530,7 +549,9 @@ export function useRosterUpkeep(readOnly: boolean) {
   }, [clearFor, readOnly])
 }
 
-export function PersonalAgentRoster({
+/** Memoized: what holds it (the sidebar, the page title's capsule) is drawn
+ *  again with stores the list does not read. */
+export const PersonalAgentRoster = memo(function PersonalAgentRoster({
   variant,
   readOnly,
   dialogs: heldDialogs,
@@ -585,8 +606,42 @@ export function PersonalAgentRoster({
   // The click a drag ends in is the drop's, not a click on the row.
   const swallowClick = useRef(false)
   const navRef = useRef<HTMLElement | null>(null)
-  const now = useRosterNow(entries)
   const list = useMemo(() => entries ?? [], [entries])
+  // Everything the rows draw from the clock: their faces, lines, times,
+  // hover cards' activity, and the order they sort in.
+  const shownAt = (at: number): string => {
+    const g = groupRoster(list, at, locale)
+    const order = [
+      g.pinned,
+      ...g.sections.map((x) => x.entries),
+      g.rest,
+      g.hidden,
+    ]
+      .map((l) => l.map((e) => e.id).join(","))
+      .join(";")
+    const rows = list.map((b) => {
+      const v = viewOf(b.live, at, b.roster?.unread_mark)
+      const line = v.stale ? null : rowLine(tt, b, v, at)
+      const time = b.live?.last_activity_at
+        ? rosterTime(b.live.last_activity_at, at, locale)
+        : ""
+      const doing =
+        b.live?.activity && v.busy ? activityText(tt, b.live.activity, at) : ""
+      return [
+        b.id,
+        v.look,
+        v.stale,
+        v.dot,
+        v.busy,
+        line?.tone,
+        line?.text,
+        time,
+        doing,
+      ].join("\u0001")
+    })
+    return `${order}|${rows.join("\u0002")}`
+  }
+  const now = useRosterNow(entries, shownAt)
 
   const currentId =
     viewBot ?? list.find((e) => e.kind === "primary")?.id ?? null
@@ -990,9 +1045,14 @@ export function PersonalAgentRoster({
         {line ? (
           <p
             data-pa-roster-line={line.tone}
-            className={cn("break-words", lineTone(line.tone))}
+            // As wide as its words: a busy line's light crosses its box.
+            className={cn(
+              "max-w-full self-start break-words",
+              lineTone(line.tone)
+            )}
           >
             {line.text}
+            {line.tone === "busy" ? <ShimmerLight text={line.text} /> : null}
           </p>
         ) : null}
         {view.stale ? (
@@ -1248,9 +1308,17 @@ export function PersonalAgentRoster({
           {shownLine ? (
             <span
               data-pa-roster-line={shownLine.tone}
-              className={cn("truncate text-xs", lineTone(shownLine.tone))}
+              // As wide as its words, not the row: a busy line's light
+              // crosses its box.
+              className={cn(
+                "max-w-full self-start truncate text-xs",
+                lineTone(shownLine.tone)
+              )}
             >
               {shownLine.text}
+              {shownLine.tone === "busy" ? (
+                <ShimmerLight text={shownLine.text} />
+              ) : null}
             </span>
           ) : null}
         </span>
@@ -1556,7 +1624,7 @@ export function PersonalAgentRoster({
         : null}
     </>
   )
-}
+})
 
 /** How near the edge of the list it scrolls in, the pointer dragging a
  *  row, by how much a step, and how often. */

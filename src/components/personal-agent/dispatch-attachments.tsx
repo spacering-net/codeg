@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils"
 
 import {
   asDispatchState,
+  asFollowupGuide,
   asMode,
   canOpenWork,
   INSET_HOVER,
@@ -108,6 +109,25 @@ function useTicking(on: boolean): number {
   return now
 }
 
+/** A follow-up's title: guidance says how it reached the work. */
+export function followupTitle(
+  t: ReturnType<typeof useTranslations<"PersonalAgent.dispatchCard">>,
+  data: TimelineRow["data"],
+  title: string
+): string {
+  if (data?.followup !== true) return title
+  switch (asFollowupGuide(data?.guide)) {
+    case "steered":
+      return t("guidedSteered", { title })
+    case "new_turn":
+      return t("guidedNewTurn", { title })
+    case "run_note":
+      return t("guidedRunNote", { title })
+    default:
+      return t("continue", { title })
+  }
+}
+
 function DispatchPill({
   row,
   info,
@@ -148,7 +168,7 @@ function DispatchPill({
       notSent={notSent}
       mode={info?.mode ?? asMode(data?.mode)}
       by={otherAssistant(info)}
-      title={data?.followup === true ? t("continue", { title }) : title}
+      title={followupTitle(t, data, title)}
       elapsed={elapsed}
       onOpen={canOpenWork(target) ? () => openWork(target) : null}
     />

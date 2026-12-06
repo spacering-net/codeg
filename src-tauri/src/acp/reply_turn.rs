@@ -430,6 +430,9 @@ impl ReplyTurn {
     }
 
     fn wait(&mut self, key: String, tool_id: Option<&str>, kind: &str, title: String) {
+        // The owner is asked here: what the turn says after the request is
+        // a run of its own, not more of the one before it.
+        self.close_run();
         let tool_id = tool_id.filter(|id| !id.is_empty());
         let entry = match tool_id {
             // The call the owner is asked about.
@@ -911,6 +914,21 @@ impl ReplyTurns {
             .iter()
             .find(|t| t.token == token)
             .and_then(ReplyTurn::current_raw)
+    }
+
+    /// A row is written at this point of turn `token` that the page draws
+    /// between what it said (a card, a message): the text run being written
+    /// ends here, so what the turn says next is a run after the row. The
+    /// steps so far — the row's place; `None` for a turn not held.
+    pub fn cut(&mut self, token: &str) -> Option<u32> {
+        let turn = self.turns.iter_mut().find(|t| t.token == token)?;
+        turn.close_run();
+        // The run it was on is over: no step is being written until the
+        // next one starts.
+        if turn.slot == Some(Slot::Text) {
+            turn.slot = None;
+        }
+        Some(turn.steps)
     }
 
     /// The engine settled the turn: forget it.
@@ -1589,5 +1607,44 @@ mod tests {
         assert!(current.awaiting);
         assert_eq!(current.kind, "execute");
         assert_eq!(current.input.unwrap()["command"], "rm -rf build");
+    }
+
+    /// A question with no tool call: what the turn says after it is a run of
+    /// its own, never more of the run before it.
+    #[test]
+    fn a_question_ends_the_run_before_it() {
+        let snap = run(&[
+            text("Before"),
+            AcpEvent::QuestionRequest {
+                question_id: "q1".into(),
+                questions: Vec::new(),
+            },
+            AcpEvent::QuestionResolved {
+                question_id: "q1".into(),
+                resolution: None,
+            },
+            text("After"),
+        ]);
+        let runs: Vec<(u32, String)> = snap.texts.iter().map(|t| (t.n, t.text.clone())).collect();
+        assert_eq!(runs, vec![(1, "Before".to_string()), (3, "After".to_string())]);
+    }
+
+    /// A row drawn between what the turn says, written halfway through a
+    /// run: the run ends at the row's place, what follows is a run after it.
+    #[test]
+    fn a_cut_ends_the_run_being_written() {
+        let mut turns = ReplyTurns::default();
+        turns.open("tok".into());
+        turns.apply(&text("Half of"), 1, true);
+        assert_eq!(turns.cut("tok"), Some(1));
+        turns.apply(&text("the rest"), 2, true);
+        let snap = turns.snapshot("tok").unwrap();
+        let runs: Vec<(u32, String)> = snap.texts.iter().map(|t| (t.n, t.text.clone())).collect();
+        assert_eq!(runs, vec![(1, "Half of".to_string()), (2, "the rest".to_string())]);
+        // A cut between steps changes nothing but says where it is.
+        turns.apply(&tool("t1", "Read", "in_progress"), 3, true);
+        assert_eq!(turns.cut("tok"), Some(3));
+        assert_eq!(turns.snapshot("tok").unwrap().step_count, 3);
+        assert_eq!(turns.cut("other"), None);
     }
 }

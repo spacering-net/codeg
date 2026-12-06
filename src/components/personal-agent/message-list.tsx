@@ -76,7 +76,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { usePersonalAgent } from "@/contexts/personal-agent-context"
+import {
+  useLiveReplies,
+  usePersonalAgent,
+} from "@/contexts/personal-agent-context"
 import { useChatMotion, useReducedMotion } from "@/hooks/use-chat-motion"
 import { readGroups, waitingKeys } from "@/lib/activity-groups"
 import { toErrorMessage } from "@/lib/app-error"
@@ -93,9 +96,13 @@ import { useMessageTime } from "./message-actions"
 import {
   buildMessageItems,
   isLine,
+  isOrdered,
   itemRowIds,
   listRowsOf,
   newLineIndex,
+  replyState,
+  runOrdinals,
+  turnMarkOf,
   type ListRow as ItemRow,
   type MessageItem,
 } from "./message-items"
@@ -107,7 +114,7 @@ import {
 import { OwnerBubble } from "./owner-bubble"
 import { PaReplyScope } from "./pa-card-scope"
 import { useQuoteAuthor, useQuotedRow } from "./quote-bar"
-import { ReplyBubble, SaidBubble } from "./reply-bubble"
+import { PartBubble, ReplyBubble, SaidBubble } from "./reply-bubble"
 import { conclusionOf, turnTexts } from "./turn-texts"
 import {
   afterScroll,
@@ -296,6 +303,7 @@ function TimeLine({ at }: { at: string }) {
 function rowIdOf(item: MessageItem): number | null {
   if (item.kind === "time") return null
   if (item.kind === "reply") return item.anchor.id
+  if (item.kind === "part") return item.row.id
   // A run of rule cards stands at its newest: one more that joins it came
   // in.
   if (item.kind === "notice" && item.rules)
@@ -426,6 +434,10 @@ export function ownerWaitTargets(
   for (const item of items) {
     if (item.kind === "reply") {
       if (item.attached.some(waits)) out.push(item.anchor.id)
+    } else if (item.kind === "part") {
+      // Where it came: its prompt is drawn in its own part.
+      const waiting = item.members.find(waits)
+      if (waiting) out.push(waiting.id)
     } else if (
       (item.kind === "notice" || item.kind === "mirror") &&
       waits(item.row)
@@ -566,11 +578,63 @@ function Item({ item }: { item: MessageItem }) {
       return <ExchangeRow item={item} />
     case "said":
       return <SaidBubble item={item} />
+    case "part":
+      return <PartBubble item={item} />
     case "mirror":
       return <MirrorCard item={item} />
     case "work":
       return <WorkCard item={item} />
   }
+}
+
+/** The text runs of the turns laid out by step being written, and a key
+ *  that changes only when one begins. */
+interface LiveRuns {
+  key: string
+  runs: ReadonlyMap<number, readonly number[]>
+}
+
+const NO_LIVE_RUNS: LiveRuns = { key: "", runs: new Map() }
+
+/**
+ * Hears every reply in flight (as the bubbles do) and hands the list the
+ * ordinals of the runs of each turn laid out by step that is being written
+ * (`runOrdinals`, the lines it wrote filling in as the builder's do) — only
+ * when they change: a run growing changes nothing, so the list is not drawn
+ * again with every word.
+ */
+function LiveRunsWatch({
+  rows,
+  held,
+  onChange,
+}: {
+  rows: readonly TimelineRow[]
+  held: string
+  onChange: (runs: LiveRuns) => void
+}) {
+  const live = useLiveReplies()
+  const next = useMemo(() => {
+    const runs = new Map<number, number[]>()
+    if (live.size === 0) return NO_LIVE_RUNS
+    const byId = new Map(rows.map((r) => [r.id, r]))
+    for (const [id, turn] of live) {
+      const row = byId.get(id)
+      if (!row || !isOrdered(row) || replyState(row) !== "running") continue
+      const lines = rows.filter(
+        (r) => r.turn_at?.reply === id && turnMarkOf(r) != null
+      )
+      runs.set(id, runOrdinals(row, turn, lines))
+    }
+    const key = [...runs]
+      .sort((a, b) => a[0] - b[0])
+      .map(([id, ns]) => `${id}:${ns.join(",")}`)
+      .join(";")
+    return key === "" ? NO_LIVE_RUNS : { key, runs }
+  }, [live, rows])
+  useEffect(() => {
+    if (next.key !== held) onChange(next)
+  }, [next, held, onChange])
+  return null
 }
 
 /** A message too far back to load around: shown on its own. */
@@ -813,16 +877,19 @@ export function MessageList({
     () => new Set(liveKey ? liveKey.split(",").map(Number) : []),
     [liveKey]
   )
+  // The text runs of each turn being written that is laid out by step, as
+  // last pushed (`LiveRunsWatch`): what cuts it into parts. The items are
+  // built again only when a run begins, not with every word.
+  const [liveRuns, setLiveRuns] = useState<LiveRuns>(NO_LIVE_RUNS)
   const items = useMemo(
-    () => buildMessageItems(rows, liveWork),
-    [rows, liveWork]
+    () => buildMessageItems(rows, liveWork, liveRuns.runs),
+    [rows, liveWork, liveRuns]
   )
   const rowsById = scope.rowsById
 
-  // The OverlayScrollbars viewport: it initializes a few frames after
-  // mount, so everything that scrolls waits for it. The list keeps the view
-  // still itself as rows above it change size (virtua): the browser's own
-  // anchoring would move it twice.
+  // The scrollport, once mounted: everything that scrolls waits for it. The
+  // list keeps the view still itself as rows above it change size (virtua):
+  // the browser's own anchoring would move it twice.
   const scrollRef = useRef<HTMLElement | null>(null)
   const [scrollReady, setScrollReady] = useState(false)
   const onViewport = useCallback((el: HTMLElement | null) => {
@@ -871,8 +938,10 @@ export function MessageList({
   const keepPlace = useCallback(() => {
     const held = keepAt.current
     const root = scrollRef.current
-    if (!held || !root) return
-    if (performance.now() > held.until) {
+    if (!held) return
+    // The list went (the page left): nothing to keep in place, and the frames
+    // asking for it each frame stop with it rather than run on for good.
+    if (!root || performance.now() > held.until) {
       keepAt.current = null
       return
     }
@@ -1021,9 +1090,25 @@ export function MessageList({
     // The reader's own input, on the list or its bar: what scrolls next is
     // theirs.
     const frame = frameRef.current
+    // A press held on the list counts as the reader's input until let go:
+    // dragging the scrollbar's thumb sends the page no moves (WebKit), and a
+    // thumb held a while before it moved scrolled with no input heard since.
+    let pressed = false
     const input = (e: Event) => {
       if (e.type === "pointermove" && (e as PointerEvent).buttons === 0) return
+      if (e.type === "pointerdown") pressed = true
       userAt.current = performance.now()
+    }
+    const release = (e: Event) => {
+      if (!pressed) return
+      // A move with no button down: let go where the page did not hear it.
+      if (e.type === "pointermove" && (e as PointerEvent).buttons !== 0) return
+      pressed = false
+      userAt.current = performance.now()
+    }
+    const releases = ["pointerup", "pointercancel", "pointermove"] as const
+    for (const type of releases) {
+      window.addEventListener(type, release, { passive: true, capture: true })
     }
     const inputs = [
       "wheel",
@@ -1046,7 +1131,8 @@ export function MessageList({
     content.addEventListener("click", toggled, { capture: true })
     const onScroll = () => {
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-      const user = performance.now() - userAt.current < USER_SCROLL_MS
+      const user =
+        pressed || performance.now() - userAt.current < USER_SCROLL_MS
       // The reader moved on: the place kept for them, or the message they
       // jumped to, is theirs to leave.
       if (keepAt.current && userAt.current > keepAt.current.since) {
@@ -1081,6 +1167,9 @@ export function MessageList({
       content.removeEventListener("click", toggled, { capture: true })
       for (const type of inputs) {
         frame?.removeEventListener(type, input, { capture: true })
+      }
+      for (const type of releases) {
+        window.removeEventListener(type, release, { capture: true })
       }
     }
   }, [scrollReady, toEnd, keepPlace, holdJump])
@@ -1193,6 +1282,9 @@ export function MessageList({
       // the line that cut it off came: it does not rise. Nor news in its
       // work's card's place: that card, moved on.
       item.kind !== "said" &&
+      // A turn laid out by step rises once, with its first part: the parts
+      // after a card are words it goes on with.
+      !(item.kind === "part" && !item.quote) &&
       !(item.kind === "event" && item.inPlaceOf != null) &&
       enterFrom != null &&
       enterFrom.bot === botId &&
@@ -1269,12 +1361,7 @@ export function MessageList({
   // corner, and shows its actions on hover.
   const placed = useMemo(() => {
     const above = items[newLineAt - 1]
-    if (
-      newLineAt <= 0 ||
-      above.kind === "time" ||
-      above.kind === "exchange" ||
-      above.tail
-    )
+    if (newLineAt <= 0 || above.kind === "time" || isLine(above) || above.tail)
       return items
     return items.map((item, i) =>
       i === newLineAt - 1 ? { ...above, tail: true } : item
@@ -1647,6 +1734,7 @@ export function MessageList({
 
   return (
     <>
+      <LiveRunsWatch rows={rows} held={liveRuns.key} onChange={setLiveRuns} />
       <div ref={frameRef} className="relative flex min-h-0 flex-1 flex-col">
         <Pill
           shown={pillShown && shown}
@@ -1687,10 +1775,14 @@ export function MessageList({
             data-pa-pill="bottom"
           />
         ) : null}
-        <ScrollArea
-          className="min-h-0 flex-1"
-          onViewportRef={onViewport}
-          defer={false}
+        {/* The browser's own scrollport, as the conversations' transcript
+            has: OverlayScrollbars read the list's size and styles on each
+            change inside it — a style and layout pass forced for each few
+            words a reply streams in. */}
+        <div
+          ref={onViewport}
+          data-pa-scrollport
+          className="scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none]"
         >
           <div
             ref={contentRef}
@@ -1780,7 +1872,7 @@ export function MessageList({
               </div>
             ) : null}
           </div>
-        </ScrollArea>
+        </div>
       </div>
       <PreviewDialog
         rowId={preview}

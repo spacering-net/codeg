@@ -1,11 +1,11 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { Nodes } from "mdast"
 import remarkGfm from "remark-gfm"
 import remarkParse from "remark-parse"
 import { unified } from "unified"
-import { Streamdown, defaultRehypePlugins } from "streamdown"
+import { Streamdown, defaultRehypePlugins, type Components } from "streamdown"
 import { readFileBase64 } from "@/lib/api"
 import { normalizeMathDelimiters } from "@/components/ai-elements/message"
 import { scrollportComponents } from "@/components/ai-elements/markdown-scrollport"
@@ -16,6 +16,7 @@ import {
 } from "@/components/ai-elements/markdown-image-zoom"
 import { rehypeLinkedImages } from "@/components/ai-elements/rehype-linked-images"
 import { useStreamdownPlugins } from "@/components/ai-elements/streamdown-plugins"
+import { localImageSource } from "@/components/ai-elements/markdown-local-image"
 import { BrowserLink } from "@/components/ui/browser-link"
 import {
   isPrimaryModifier,
@@ -284,7 +285,14 @@ function useLocalImageSrc(
   previewRoot: string | null,
   enabled: boolean
 ): string | undefined {
-  const [dataUrl, setDataUrl] = useState<string | undefined>(undefined)
+  // The bytes, with the reference they were read for: a new reference shows
+  // nothing until its own bytes are in. Held bare, the last image's stayed up
+  // while the next one loaded — and for good when it failed — under the new
+  // reference, so a table copied the new path beside the old picture.
+  const [read, setRead] = useState<{ ref: string; dataUrl: string } | null>(
+    null
+  )
+  const ref = `${src}\u0000${baseDir}\u0000${previewRoot}`
 
   // Protocol-relative "//host/…" srcs are REMOTE (the browser resolves them
   // against the page protocol) — never route them into local file IO, where
@@ -330,7 +338,8 @@ function useLocalImageSrc(
         if (cancelled) return
         try {
           const b64 = await readFileBase64(candidate)
-          if (!cancelled) setDataUrl(`data:${mime};base64,${b64}`)
+          if (!cancelled)
+            setRead({ ref, dataUrl: `data:${mime};base64,${b64}` })
           return
         } catch (err) {
           // Try the next interpretation of this destination.
@@ -347,10 +356,10 @@ function useLocalImageSrc(
     return () => {
       cancelled = true
     }
-  }, [isLocal, src, baseDir, previewRoot])
+  }, [isLocal, src, baseDir, previewRoot, ref])
 
   if (!isLocal) return src
-  return dataUrl
+  return read?.ref === ref ? read.dataUrl : undefined
 }
 
 function PreviewImage({
@@ -366,6 +375,13 @@ function PreviewImage({
 }) {
   const src = typeof props.src === "string" ? props.src : undefined
   const resolvedSrc = useLocalImageSrc(src, baseDir, previewRoot, enabled)
+  // A local file, once read: shown from its bytes, its destination as the
+  // document wrote it (already in destination form) kept for a table's copy
+  // and download.
+  const source =
+    src && resolvedSrc && resolvedSrc !== src
+      ? localImageSource(src, resolvedSrc)
+      : { src: resolvedSrc }
   // A click opens the picture at full size — unless it is a link's.
   const zoom = useImageZoom({
     src: resolvedSrc,
@@ -376,7 +392,13 @@ function PreviewImage({
   return (
     <ZoomButton zoom={zoom} label={props.alt ?? ""}>
       {/* eslint-disable-next-line @next/next/no-img-element, jsx-a11y/alt-text */}
-      <img {...props} src={resolvedSrc} />
+      <img
+        {...props}
+        // A new element once the bytes are in, never the waiting one updated
+        // (`localImageSource`: WebKit would request the destination).
+        key={`${src}\u0000${"srcSet" in source ? "read" : "waiting"}`}
+        {...source}
+      />
     </ZoomButton>
   )
 }
@@ -458,6 +480,98 @@ export function MarkdownDocumentPreview({
   // — a dev server on the codeg host through the port bridge), under the
   // editor's preference.
   const openUrlTarget = useOpenUrlTarget()
+  // The two openers are read when a link is clicked, not while drawing: kept
+  // out of the renderers below so a caller's new callback does not make them
+  // new components (`openFilePreview` is an inline arrow at one call site).
+  const openers = useRef({ openFilePreview, openUrlTarget })
+  useEffect(() => {
+    openers.current = { openFilePreview, openUrlTarget }
+  })
+
+  // The renderers, made again only when what they draw with changes.
+  // Streamdown draws a block again when one of its renderers is a different
+  // function, and a renderer that is a new component unmounts what it drew:
+  // made on every render, each image was put back and its file read again
+  // whenever the preview drew.
+  const components = useMemo<Components>(
+    () => ({
+      ...mermaidComponents,
+      ...scrollportComponents,
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      img: ({ node, ...imgProps }) => (
+        <PreviewImage
+          {...imgProps}
+          enabled={localRefsEnabled}
+          baseDir={baseDir}
+          previewRoot={effectivePreviewRoot}
+        />
+      ),
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      a: ({ node, href, children, ...aProps }) => {
+        // Protocol-relative "//host/…" is a WEB url — exclude it
+        // from the local branch (^\/\/) so it opens externally
+        // instead of being collapsed into a local file path.
+        // localRefsEnabled is false for UNC docs: never route a
+        // (possibly wrongly-collapsed) local target to the opener.
+        const isRelative = href && !/^[a-z][a-z0-9+.-]*:|^#|^\/\//i.test(href)
+        if (isRelative && href && localRefsEnabled) {
+          return (
+            <a
+              {...aProps}
+              href="#"
+              onClick={(e) => {
+                e.preventDefault()
+                // After preprocessing (absolute document dir) +
+                // rehype-harden, local hrefs ARE absolute
+                // filesystem paths like "/repo/docs/foo.md" —
+                // open directly; no folder involved.
+                const target = decodeLocalPath(
+                  href.replace(/[#?].*$/, "")
+                ).replace(/\/\/+/g, "/")
+                void openers.current.openFilePreview(target)
+              }}
+            >
+              {children}
+            </a>
+          )
+        }
+        // Pin protocol-relative urls to https: the webview's own
+        // scheme (tauri://) would otherwise hijack them.
+        const external = href?.startsWith("//") ? `https:${href}` : href
+        return external ? (
+          <BrowserLink
+            {...aProps}
+            href={external}
+            onClick={(e) => {
+              e.preventDefault()
+              openers.current.openUrlTarget(external, {
+                source: "editor",
+                modifier: isPrimaryModifier(e),
+              })
+            }}
+            // A middle click would otherwise take the native path (a
+            // background tab on the raw address, past the site rules);
+            // it opens "the other way", like a modified click.
+            onAuxClick={(e) => {
+              if (e.button !== 1) return
+              e.preventDefault()
+              openers.current.openUrlTarget(external, {
+                source: "editor",
+                modifier: true,
+              })
+            }}
+          >
+            {children}
+          </BrowserLink>
+        ) : (
+          // `[text]()` — nothing to open, so keep the text and drop
+          // the link rather than render a dead one.
+          <a {...aProps}>{children}</a>
+        )
+      },
+    }),
+    [localRefsEnabled, baseDir, effectivePreviewRoot]
+  )
 
   return (
     <div
@@ -471,80 +585,7 @@ export function MarkdownDocumentPreview({
         mode="static"
         parseIncompleteMarkdown={false}
         rehypePlugins={previewRehypePlugins}
-        components={{
-          ...mermaidComponents,
-          ...scrollportComponents,
-          // eslint-disable-next-line @typescript-eslint/no-unused-vars
-          img: ({ node, ...imgProps }) => (
-            <PreviewImage
-              {...imgProps}
-              enabled={localRefsEnabled}
-              baseDir={baseDir}
-              previewRoot={effectivePreviewRoot}
-            />
-          ),
-          // eslint-disable-next-line @typescript-eslint/no-unused-vars
-          a: ({ node, href, children, ...aProps }) => {
-            // Protocol-relative "//host/…" is a WEB url — exclude it
-            // from the local branch (^\/\/) so it opens externally
-            // instead of being collapsed into a local file path.
-            // localRefsEnabled is false for UNC docs: never route a
-            // (possibly wrongly-collapsed) local target to the opener.
-            const isRelative =
-              href && !/^[a-z][a-z0-9+.-]*:|^#|^\/\//i.test(href)
-            if (isRelative && href && localRefsEnabled) {
-              return (
-                <a
-                  {...aProps}
-                  href="#"
-                  onClick={(e) => {
-                    e.preventDefault()
-                    // After preprocessing (absolute document dir) +
-                    // rehype-harden, local hrefs ARE absolute
-                    // filesystem paths like "/repo/docs/foo.md" —
-                    // open directly; no folder involved.
-                    const target = decodeLocalPath(
-                      href.replace(/[#?].*$/, "")
-                    ).replace(/\/\/+/g, "/")
-                    void openFilePreview(target)
-                  }}
-                >
-                  {children}
-                </a>
-              )
-            }
-            // Pin protocol-relative urls to https: the webview's own
-            // scheme (tauri://) would otherwise hijack them.
-            const external = href?.startsWith("//") ? `https:${href}` : href
-            return external ? (
-              <BrowserLink
-                {...aProps}
-                href={external}
-                onClick={(e) => {
-                  e.preventDefault()
-                  openUrlTarget(external, {
-                    source: "editor",
-                    modifier: isPrimaryModifier(e),
-                  })
-                }}
-                // A middle click would otherwise take the native path (a
-                // background tab on the raw address, past the site rules);
-                // it opens "the other way", like a modified click.
-                onAuxClick={(e) => {
-                  if (e.button !== 1) return
-                  e.preventDefault()
-                  openUrlTarget(external, { source: "editor", modifier: true })
-                }}
-              >
-                {children}
-              </BrowserLink>
-            ) : (
-              // `[text]()` — nothing to open, so keep the text and drop
-              // the link rather than render a dead one.
-              <a {...aProps}>{children}</a>
-            )
-          },
-        }}
+        components={components}
       >
         {preprocessed}
       </Streamdown>

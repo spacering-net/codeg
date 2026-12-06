@@ -21,8 +21,11 @@ import {
   ChevronDown,
   ChevronUp,
   EyeOff,
+  CornerDownRight,
   MoreHorizontal,
   Repeat,
+  ShieldCheck,
+  TriangleAlert,
 } from "lucide-react"
 
 import { JsonRenderScope } from "@/components/ai-elements/json-render-pre"
@@ -38,7 +41,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import type { DispatchInfo, RoutineDraft } from "@/lib/types"
+import type { CheckVerdict, DispatchInfo, RoutineDraft } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +62,7 @@ import {
   Disclosure,
   FACT_LINK,
 } from "./acceptance-fold"
+import { CardLine } from "./card-line"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import {
@@ -69,6 +73,7 @@ import {
   DispatchStateChip,
   MARKDOWN_LIST_ROOM,
   num,
+  StateChip,
   CardMessage,
   SheetActions,
   SheetPart,
@@ -91,6 +96,7 @@ import {
   WorkStopButton,
 } from "./task-strip"
 import { StateIcon, WorkRow } from "./work-card"
+import { followupTitle } from "./dispatch-attachments"
 import {
   useWorkIgnored,
   useWorkWaitRows,
@@ -266,13 +272,18 @@ function EventActions({
   strip,
   live,
   next,
+  review = false,
   work = null,
 }: {
   strip: DispatchInfo | null
   /** The work as it is now, on its latest news: [Stop] while it moves. */
   live: DispatchInfo | null
-  /** The work accepted, as it is now: the board's next step. */
+  /** The work accepted, as it is now: the board's next step. Its task's
+   *  details, once opened from it, stay open while it is passed. */
   next?: DispatchInfo | null
+  /** Offer [Review] as the board's step for a task in review with no
+   *  acceptance (the work's own card, not while a check is on it). */
+  review?: boolean
   /** The work as it is now, on the card that says where it stands: [Ignore]
    *  while it waits on the owner — the same as its rows' on the activity —
    *  and, ignored as it stands, its buttons folded away. */
@@ -289,13 +300,13 @@ function EventActions({
   const [unfolded, setUnfolded] = useState(false)
   // Ignored afresh (it waited again, and was ignored again): folded again.
   if (!ignored && unfolded) setUnfolded(false)
-  const showsNext = next != null && boardNextShown(next, readOnly)
+  const showsNext = next != null && boardNextShown(next, readOnly, review)
   const buttons =
     (strip != null && hasTaskActions(strip)) || stoppable || showsNext
   if (!buttons && !waiting && !ignored) {
     // Nothing to show: the board's step still holds the task's details it
     // opened while the work moves on.
-    return next ? <BoardNext now={next} /> : null
+    return next ? <BoardNext now={next} review={review} /> : null
   }
   const folded = ignored && !(buttons && unfolded)
   const ignoredLine = (
@@ -314,7 +325,7 @@ function EventActions({
           held, not shown — the task's details it opened stay open. */}
       {next ? (
         <div className={folded ? "hidden" : "contents"}>
-          <BoardNext now={next} />
+          <BoardNext now={next} review={review} />
         </div>
       ) : null}
       {folded ? (
@@ -621,6 +632,130 @@ function ResultText({
 }
 
 export function EventCard({ item }: { item: EventItem }) {
+  return item.line ? <EventLine item={item} /> : <EventCardView item={item} />
+}
+
+/** News drawn as a line in the middle (`CardLine`): a check's — which
+ *  round, of what, what it found — or news of work whose own card is above
+ *  — its report, and how it stood then, or what its acceptance found. The
+ *  card a click away. */
+function EventLine({ item }: { item: EventItem }) {
+  const t = useTranslations("PersonalAgent")
+  const { dispatchById } = usePersonalAgent()
+  const row = item.row
+  const data = row.data
+  const info =
+    row.dispatch_id != null ? dispatchById.get(row.dispatch_id) : undefined
+  const title = info?.title ?? str(data, "title") ?? row.body
+  const checkFor = num(data, "check_for")
+  const round = num(data, "check_round")
+  const state = asDispatchState(data?.state)
+  // What a check found: its own, or — on a work's news — its acceptance's,
+  // as its card's acceptance says it (`AcceptanceFacts`): not a card of an
+  // earlier round than the check under way.
+  const fold = item.acceptance
+  const cardCheck = fold?.card ? num(fold.card.data, "check_dispatch_id") : null
+  const found = fold
+    ? (fold.result ??
+      (fold.card != null &&
+      (fold.check == null || fold.check.dispatch_id === cardCheck)
+        ? fold.card
+        : null))
+    : null
+  // A work's acceptance says how its run came out only while the news is
+  // of a run that came to be checked (in review, done): a run that failed
+  // or stopped since says so, not an earlier run's verdict.
+  // Nor a board task's run since that no check of it has looked at (sent
+  // back, run again): its acceptance is of an earlier run.
+  const earlierRun =
+    info?.task != null &&
+    info.acceptance != null &&
+    info.acceptance.current === false
+  const checkable =
+    !earlierRun &&
+    (state == null || state === "review" || state === "completed")
+  // A check under way, nothing found yet: which round.
+  const checking =
+    checkFor == null && fold?.check != null && found == null && checkable
+      ? (num(fold.check.data, "check_round") ?? 1)
+      : null
+  const verdict =
+    checkFor != null
+      ? data?.verdict != null
+        ? asVerdict(data.verdict)
+        : null
+      : found
+        ? asVerdict(found.data?.verdict)
+        : null
+  const hasVerdict =
+    checkFor != null ? data?.verdict != null : found != null && checkable
+  const label =
+    checkFor != null
+      ? round != null && round > 1
+        ? t("event.line.checkRound", { round, title })
+        : t("event.line.check", { title })
+      : t("event.line.report", { title })
+  const trailing = hasVerdict ? (
+    <span className={cn("font-medium", verdictText(verdict))}>
+      {checkFor != null
+        ? t(
+            `acceptance.verdict.${verdict ?? "unverified"}` as "acceptance.verdict.pass"
+          )
+        : t("event.line.accepted", {
+            verdict: t(
+              `acceptance.verdict.${verdict ?? "unverified"}` as "acceptance.verdict.pass"
+            ),
+          })}
+    </span>
+  ) : checking != null ? (
+    t("feed.checking", { round: checking })
+  ) : state ? (
+    t(`state.${state}` as "state.completed")
+  ) : null
+  return (
+    <CardLine
+      rowId={row.id}
+      data-pa-event-line-card={checkFor != null ? "check" : "news"}
+      icon={
+        checkFor != null ? (
+          <ShieldCheck
+            aria-hidden
+            className={cn("size-3.5 shrink-0", verdictText(verdict))}
+          />
+        ) : (
+          <StateIcon state={state} />
+        )
+      }
+      label={label}
+      trailing={trailing}
+      unread={row.read_at == null}
+      card={<EventCardView item={item} bare />}
+    />
+  )
+}
+
+/** A verdict's words' colour on a line: passed green, failed red,
+ *  unverified amber. */
+function verdictText(v: CheckVerdict | null): string {
+  switch (v) {
+    case "pass":
+      return "text-emerald-700 dark:text-emerald-300"
+    case "fail":
+      return "text-red-700 dark:text-red-300"
+    default:
+      return "text-amber-700 dark:text-amber-300"
+  }
+}
+
+/** The news as its card: a message of its own — or, `bare`, the card
+ *  alone, in the bubble its line opens (whole, never folded to a line). */
+function EventCardView({
+  item,
+  bare = false,
+}: {
+  item: EventItem
+  bare?: boolean
+}) {
   const t = useTranslations("PersonalAgent")
   const { dispatchById, botId } = usePersonalAgent()
   const { readOnly, jumpTo, agentName } = usePageScope()
@@ -685,7 +820,10 @@ export function EventCard({ item }: { item: EventItem }) {
   // The task card, on the latest news of its work: where it stands now.
   // Work under way again (a follow-up) has a card of its own that carries
   // it, and its [Stop].
-  const strip = now?.task ? now : null
+  // Not in a line's bubble: the work's own card above shows where it
+  // stands; the bubble is this news's — what it reported, what a check
+  // found.
+  const strip = now?.task && !bare ? now : null
   const answered = item.latest && info ? info.answered_for_you : 0
   const weekly =
     item.latest &&
@@ -705,7 +843,8 @@ export function EventCard({ item }: { item: EventItem }) {
     ? (info?.handoff ?? asHandoff(origin.data?.handoff))
     : null
   // Only one with something to show: no empty row to hold the band open.
-  const handoff = handed && handoffShows(handed) ? handed : null
+  // Nor, in the bubble, what the work was handed: its own card's.
+  const handoff = handed && handoffShows(handed) && !bare ? handed : null
   // A result made on what the work had then, when the owner has added to
   // it since.
   const resultVersion = num(data, "result_version")
@@ -733,7 +872,7 @@ export function EventCard({ item }: { item: EventItem }) {
     (stopped || (item.covered && mode !== "task" && !retryFailed))
   const unfolded = usePersonalAgentUi((s) => s.openResults[row.id] === true)
   const setUnfolded = usePersonalAgentUi((s) => s.setResultOpen)
-  const folded = foldable && !unfolded
+  const folded = foldable && !unfolded && !bare
   const actions = {
     rowId: row.id,
     text:
@@ -813,6 +952,170 @@ export function EventCard({ item }: { item: EventItem }) {
     replacedBy != null ||
     checkFor != null ||
     acceptance != null
+  // The work and its news one card, no bubble round it: the work its head
+  // — the way to the reply it answers at the end of its line, when that is
+  // not the message above (A2) — then where it stands, what came of it and
+  // its buttons, a hairline between.
+  const card = (
+    <CardMessage data-pa-event-card>
+      <WorkRow
+        flat
+        mode={mode}
+        title={title}
+        // The commit a merge landed as ends the line under the title
+        // (A5), where a narrow card cuts it rather than the menu.
+        meta={[
+          meta({
+            by,
+            mode,
+            folder: info?.folder_name ?? null,
+          }),
+          mergedAs,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        menu={
+          weekly || (foldable && !bare) ? (
+            <>
+              {weekly ? <WorkMenu info={weekly} botId={botId} /> : null}
+              {foldable && !bare ? (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={t("event.fold")}
+                  title={t("event.fold")}
+                  aria-expanded
+                  data-pa-event-fold
+                  onClick={() => setUnfolded(row.id, false)}
+                >
+                  <ChevronUp aria-hidden className="size-4" />
+                </Button>
+              ) : null}
+            </>
+          ) : null
+        }
+        source={
+          row.reply_to != null && !item.quotesPrevious
+            ? {
+                label: t("event.source"),
+                onClick: () => jumpTo(row.reply_to!),
+              }
+            : null
+        }
+        chip={
+          now ? (
+            newsLadder || now.task ? (
+              <LadderChip ladder={now.ladder} pr={now.task?.pr} />
+            ) : (
+              <DispatchStateChip state={now.state} />
+            )
+          ) : newsLadder ? (
+            <LadderChip ladder={newsLadder} />
+          ) : (
+            <DispatchStateChip state={state} />
+          )
+        }
+        onOpen={canOpenWork(target) ? () => openWork(target) : null}
+      />
+      {/* One band under the head: what it was handed, where it stands,
+            what it said in passing, what a check found, what came of it. */}
+      {/* Closed when nothing in it draws. */}
+      <SheetPart className="flex flex-col gap-2.5 empty:hidden [&:not(:has(>:not(:empty)))]:hidden">
+        {facts ? (
+          <div
+            className="flex min-w-0 flex-col gap-2.5 empty:hidden"
+            data-pa-event-facts
+          >
+            {handoff || reported ? (
+              <LabeledRows>
+                {handoff ? <HandoffSummary handoff={handoff} inRows /> : null}
+                {reported ? <ReportRow note={note} text={reportText} /> : null}
+              </LabeledRows>
+            ) : null}
+            {staleResult ? (
+              <p
+                className="text-xs break-words text-amber-700 dark:text-amber-300"
+                data-pa-stale-result
+              >
+                {t("dispatchCard.staleResult")}
+              </p>
+            ) : null}
+            {strip ? (
+              // The head says where it stands, and its line the project.
+              <TaskStrip d={strip} folder={false} />
+            ) : null}
+            {answered > 0 ? <AnsweredForYou count={answered} /> : null}
+            {retry ? (
+              <p
+                className="text-xs break-words text-muted-foreground"
+                data-pa-retry
+              >
+                {retry}
+              </p>
+            ) : null}
+            {replacedBy ? (
+              <p
+                className="text-xs break-words text-muted-foreground"
+                data-pa-replaced-by={replacedBy.dispatchId}
+              >
+                {replacedBy.rowId != null ? (
+                  <button
+                    type="button"
+                    className="underline-offset-2 hover:text-foreground hover:underline focus-visible:underline"
+                    onClick={() => jumpTo(replacedBy.rowId!)}
+                  >
+                    {t("event.replacedBy", { title: replacedBy.title })}
+                  </button>
+                ) : (
+                  t("event.replacedBy", { title: replacedBy.title })
+                )}
+              </p>
+            ) : null}
+            {checkFor != null ? (
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+                data-pa-check-result={verdict ?? ""}
+              >
+                <div className="flex items-center gap-1.5">
+                  <CheckLabel round={checkRound} />
+                  {data?.verdict !== undefined && data?.verdict !== null ? (
+                    <VerdictChip verdict={verdict} />
+                  ) : null}
+                </div>
+                {resultToggle}
+              </div>
+            ) : null}
+            {acceptance ? <AcceptanceFacts fold={acceptance} /> : null}
+          </div>
+        ) : null}
+        {/* What came of it: its gist, the note it ended with, the way to
+              the whole text. */}
+        {reported ? null : (
+          <ResultText
+            {...resultFold}
+            unfolded={foldable}
+            toggle={!toggleOnLine}
+          />
+        )}
+      </SheetPart>
+      {/* The board's next step for accepted work, the task card's
+            buttons, and [Stop] while the work is under way — on its latest
+            news only. */}
+      <EventActions
+        strip={strip}
+        live={now}
+        // Not in a line's bubble: the work's own card above offers it,
+        // and the task's dialogs it opens outlive the bubble there. No
+        // [Review] here (an earlier round's acceptance with a new round
+        // under way): the work's own card offers that.
+        next={!bare && acceptance?.card != null ? now : null}
+        // [Ignore] is the work's own card's, not a line's bubble's.
+        work={item.latest && !item.behind && !bare ? (info ?? null) : null}
+      />
+    </CardMessage>
+  )
+  if (bare) return card
   return (
     <MessageRow
       rowId={row.id}
@@ -823,164 +1126,7 @@ export function EventCard({ item }: { item: EventItem }) {
       actions={actions}
       aside={unread ? <UnreadMark /> : null}
     >
-      {/* The work and its news one card, no bubble round it: the work its
-          head — the way to the reply it answers at the end of its line,
-          when that is not the message above (A2) — then where it stands,
-          what came of it and its buttons, a hairline between. */}
-      <CardMessage data-pa-event-card>
-        <WorkRow
-          flat
-          mode={mode}
-          title={title}
-          // The commit a merge landed as ends the line under the title
-          // (A5), where a narrow card cuts it rather than the menu.
-          meta={[
-            meta({
-              by,
-              mode,
-              folder: info?.folder_name ?? null,
-            }),
-            mergedAs,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-          menu={
-            weekly || foldable ? (
-              <>
-                {weekly ? <WorkMenu info={weekly} botId={botId} /> : null}
-                {foldable ? (
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    className="text-muted-foreground hover:text-foreground"
-                    aria-label={t("event.fold")}
-                    title={t("event.fold")}
-                    aria-expanded
-                    data-pa-event-fold
-                    onClick={() => setUnfolded(row.id, false)}
-                  >
-                    <ChevronUp aria-hidden className="size-4" />
-                  </Button>
-                ) : null}
-              </>
-            ) : null
-          }
-          source={
-            row.reply_to != null && !item.quotesPrevious
-              ? {
-                  label: t("event.source"),
-                  onClick: () => jumpTo(row.reply_to!),
-                }
-              : null
-          }
-          chip={
-            now ? (
-              newsLadder || now.task ? (
-                <LadderChip ladder={now.ladder} pr={now.task?.pr} />
-              ) : (
-                <DispatchStateChip state={now.state} />
-              )
-            ) : newsLadder ? (
-              <LadderChip ladder={newsLadder} />
-            ) : (
-              <DispatchStateChip state={state} />
-            )
-          }
-          onOpen={canOpenWork(target) ? () => openWork(target) : null}
-        />
-        {/* One band under the head: what it was handed, where it stands,
-            what it said in passing, what a check found, what came of it. */}
-        {/* Closed when nothing in it draws. */}
-        <SheetPart className="flex flex-col gap-2.5 empty:hidden [&:not(:has(>:not(:empty)))]:hidden">
-          {facts ? (
-            <div
-              className="flex min-w-0 flex-col gap-2.5 empty:hidden"
-              data-pa-event-facts
-            >
-              {handoff || reported ? (
-                <LabeledRows>
-                  {handoff ? <HandoffSummary handoff={handoff} inRows /> : null}
-                  {reported ? (
-                    <ReportRow note={note} text={reportText} />
-                  ) : null}
-                </LabeledRows>
-              ) : null}
-              {staleResult ? (
-                <p
-                  className="text-xs break-words text-amber-700 dark:text-amber-300"
-                  data-pa-stale-result
-                >
-                  {t("dispatchCard.staleResult")}
-                </p>
-              ) : null}
-              {strip ? (
-                // The head says where it stands, and its line the project.
-                <TaskStrip d={strip} folder={false} />
-              ) : null}
-              {answered > 0 ? <AnsweredForYou count={answered} /> : null}
-              {retry ? (
-                <p
-                  className="text-xs break-words text-muted-foreground"
-                  data-pa-retry
-                >
-                  {retry}
-                </p>
-              ) : null}
-              {replacedBy ? (
-                <p
-                  className="text-xs break-words text-muted-foreground"
-                  data-pa-replaced-by={replacedBy.dispatchId}
-                >
-                  {replacedBy.rowId != null ? (
-                    <button
-                      type="button"
-                      className="underline-offset-2 hover:text-foreground hover:underline focus-visible:underline"
-                      onClick={() => jumpTo(replacedBy.rowId!)}
-                    >
-                      {t("event.replacedBy", { title: replacedBy.title })}
-                    </button>
-                  ) : (
-                    t("event.replacedBy", { title: replacedBy.title })
-                  )}
-                </p>
-              ) : null}
-              {checkFor != null ? (
-                <div
-                  className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-                  data-pa-check-result={verdict ?? ""}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <CheckLabel round={checkRound} />
-                    {data?.verdict !== undefined && data?.verdict !== null ? (
-                      <VerdictChip verdict={verdict} />
-                    ) : null}
-                  </div>
-                  {resultToggle}
-                </div>
-              ) : null}
-              {acceptance ? <AcceptanceFacts fold={acceptance} /> : null}
-            </div>
-          ) : null}
-          {/* What came of it: its gist, the note it ended with, the way to
-              the whole text. */}
-          {reported ? null : (
-            <ResultText
-              {...resultFold}
-              unfolded={foldable}
-              toggle={!toggleOnLine}
-            />
-          )}
-        </SheetPart>
-        {/* The board's next step for accepted work, the task card's
-            buttons, and [Stop] while the work is under way — on its latest
-            news only. */}
-        <EventActions
-          strip={strip}
-          live={now}
-          next={acceptance?.card != null ? now : null}
-          work={item.latest && !item.behind ? (info ?? null) : null}
-        />
-      </CardMessage>
+      {card}
     </MessageRow>
   )
 }
@@ -1006,7 +1152,58 @@ function useTicking(on: boolean): number {
  * A follow-up's says it continues the work.
  */
 export function WorkCard({ item }: { item: WorkItem }) {
-  const t = useTranslations("PersonalAgent")
+  return item.line ? <WorkLine item={item} /> : <WorkCardView item={item} />
+}
+
+/** A follow-up's card drawn as a line in the middle (`CardLine`): how it
+ *  reached the work — guided into its turn, as its next turn, a note, or
+ *  continued — and that it never went out, if it did not. The work's own
+ *  card says where it stands; this one a click away. */
+function WorkLine({ item }: { item: WorkItem }) {
+  const t = useTranslations("PersonalAgent.dispatchCard")
+  const { dispatchById } = usePersonalAgent()
+  const row = item.row
+  const info =
+    row.dispatch_id != null ? dispatchById.get(row.dispatch_id) : undefined
+  const notSent = row.data?.failed === true
+  const title = followupTitle(t, row.data, info?.title ?? row.body)
+  return (
+    <CardLine
+      rowId={row.id}
+      data-pa-work-line
+      icon={
+        notSent ? (
+          <TriangleAlert
+            aria-hidden
+            className="size-3.5 shrink-0 text-red-600 dark:text-red-400"
+          />
+        ) : (
+          <CornerDownRight
+            aria-hidden
+            className="size-3.5 shrink-0 rtl:-scale-x-100"
+          />
+        )
+      }
+      label={title}
+      trailing={
+        notSent ? (
+          <span className="text-red-600 dark:text-red-400">{t("notSent")}</span>
+        ) : null
+      }
+      card={<WorkCardView item={item} bare />}
+    />
+  )
+}
+
+function WorkCardView({
+  item,
+  bare = false,
+}: {
+  item: WorkItem
+  /** The card alone, in the bubble its line opens. */
+  bare?: boolean
+}) {
+  const t = useTranslations("PersonalAgent.dispatchCard")
   const { dispatchById } = usePersonalAgent()
   const { agentName } = usePageScope()
   const otherAssistant = useOtherAssistant()
@@ -1022,15 +1219,46 @@ export function WorkCard({ item }: { item: WorkItem }) {
   const mode = info?.mode ?? asMode(data?.mode)
   const followup = data?.followup === true
   const name = info?.title ?? row.body
-  const title = followup ? t("dispatchCard.continue", { title: name }) : name
-  const handoff = followup ? null : (info?.handoff ?? asHandoff(data?.handoff))
+  const title = followupTitle(t, data, name)
+  // What the card is about: a follow-up's own — what it added to the
+  // work's handoff (the owner's words, the notes), or the words it sent,
+  // or why it did not go out — not what the work was handed first, which
+  // the work's own card shows.
+  const own = followup ? asHandoff(data?.handoff) : null
+  const excerpt = followup ? str(data, "excerpt")?.trim() || null : null
+  // The envelope a handoff's additions go out in: not words to show.
+  const envelope = excerpt?.startsWith("<codeg-") ?? false
+  // A row sent before its card kept what it added has none of it to show
+  // (only the envelope's start): its head says what it was.
+  const handoff = followup
+    ? own && handoffShows(own)
+      ? own
+      : null
+    : (info?.handoff ?? asHandoff(data?.handoff))
+  // Its words, when it sent words of its own — or what codeg had the work
+  // do (a pull request round's contract).
+  const sent = followup
+    ? own?.task_excerpt?.trim() || (!own && !envelope ? excerpt : null)
+    : null
+  const sendError =
+    followup && data?.failed === true ? str(data, "error") : null
   const by = otherAssistant(info)
   const target = workTargetOf(info, row)
-  const running = state === "running"
+  // A follow-up that never went out (a turn laid out by step keeps its
+  // card): that, rather than where the work stands.
+  const notSent = data?.failed === true
+  const running = state === "running" && !notSent
   const tick = useTicking(running)
   const elapsed =
     running && info ? elapsedLabel(tick - Date.parse(info.updated_at)) : null
   const strip = info?.task ? info : null
+  // The work's own card says where it stands now, its buttons with it: the
+  // board's next step for its task in review — [Merge…], [Review], [Open
+  // on the board] — whatever it stands at, so the task's details it opened
+  // stay open as it moves on ([Review] not while a check is on it) — a
+  // follow-up's too when it is drawn as a card, the one carrying the work;
+  // not in a line's bubble.
+  const boardNext = strip != null && !bare ? strip : null
   // Stopped before any news: who stopped it, as its stop card says.
   const stopped =
     info?.state === "canceled" && info.stopped_by
@@ -1043,13 +1271,70 @@ export function WorkCard({ item }: { item: WorkItem }) {
           {elapsed}
         </span>
       ) : null}
-      {info?.task ? (
+      {notSent ? (
+        <StateChip state="failed">{t("notSent")}</StateChip>
+      ) : info?.task ? (
         <LadderChip ladder={info.ladder} pr={info.task.pr} />
       ) : (
         <DispatchStateChip state={state} />
       )}
     </span>
   )
+  const card = (
+    <CardMessage data-pa-event-card data-pa-work-card>
+      <WorkRow
+        flat
+        mode={mode}
+        title={title}
+        meta={meta({ by, mode, folder: info?.folder_name ?? null })}
+        chip={chip}
+        onOpen={canOpenWork(target) ? () => openWork(target) : null}
+      />
+      <SheetPart className="flex flex-col gap-2.5 empty:hidden">
+        {handoff ? <HandoffSummary handoff={handoff} /> : null}
+        {sent ? (
+          <LabeledRows>
+            <LabeledRow label={t("followupText")} data-pa-followup-text>
+              <p className="leading-5 break-words whitespace-pre-line text-foreground">
+                {sent}
+              </p>
+            </LabeledRow>
+          </LabeledRows>
+        ) : null}
+        {sendError ? (
+          <p
+            className="text-xs break-words text-red-600 dark:text-red-400"
+            data-pa-followup-error
+          >
+            {sendError}
+          </p>
+        ) : null}
+        {/* Where the work stands is its own card's — in a line's bubble; a
+            follow-up drawn as a card is the one that says it. */}
+        {strip && !(followup && bare) ? (
+          <TaskStrip d={strip} folder={false} />
+        ) : null}
+        {stopped && !(followup && bare) ? (
+          <p
+            className="text-xs break-words text-muted-foreground"
+            data-pa-stopped-by={info?.stopped_by}
+          >
+            {stopped}
+          </p>
+        ) : null}
+      </SheetPart>
+      <EventActions
+        // In a line's bubble: [Stop] on the work alone — the task card's
+        // ways in and [Ignore] are the work's own card's.
+        strip={followup && bare ? null : strip}
+        live={info ?? null}
+        next={boardNext}
+        review={boardNext != null && boardNext.ladder !== "checking"}
+        work={bare ? null : (info ?? null)}
+      />
+    </CardMessage>
+  )
+  if (bare) return card
   return (
     <MessageRow
       rowId={row.id}
@@ -1060,29 +1345,7 @@ export function WorkCard({ item }: { item: WorkItem }) {
       // Quoted, the work is its news's or the reply that handed it out.
       actions={{ rowId: row.id, text: title, at: row.created_at, quote: false }}
     >
-      <CardMessage data-pa-event-card data-pa-work-card>
-        <WorkRow
-          flat
-          mode={mode}
-          title={title}
-          meta={meta({ by, mode, folder: info?.folder_name ?? null })}
-          chip={chip}
-          onOpen={canOpenWork(target) ? () => openWork(target) : null}
-        />
-        <SheetPart className="flex flex-col gap-2.5 empty:hidden">
-          {handoff ? <HandoffSummary handoff={handoff} /> : null}
-          {strip ? <TaskStrip d={strip} folder={false} /> : null}
-          {stopped ? (
-            <p
-              className="text-xs break-words text-muted-foreground"
-              data-pa-stopped-by={info?.stopped_by}
-            >
-              {stopped}
-            </p>
-          ) : null}
-        </SheetPart>
-        <EventActions strip={strip} live={info ?? null} work={info ?? null} />
-      </CardMessage>
+      {card}
     </MessageRow>
   )
 }

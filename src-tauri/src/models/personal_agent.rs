@@ -311,6 +311,24 @@ pub struct TimelineRow {
     pub seen_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// A reply laid out by step: the rows written while its turn ran say
+    /// where (`turn_at`). `false` on a reply from before, and on every other
+    /// row.
+    pub ordered: bool,
+    /// Where it was written in a turn that was running: that turn's reply
+    /// row and the step it was on. `None` outside one, and on rows from
+    /// before.
+    pub turn_at: Option<TurnAt>,
+}
+
+/// Where a row was written in a running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnAt {
+    /// The turn's reply row.
+    pub reply: i32,
+    /// The step the turn was on: a text with this ordinal was written
+    /// before the row, a step after it comes after.
+    pub n: u32,
 }
 
 /// One page of the timeline, newest last.

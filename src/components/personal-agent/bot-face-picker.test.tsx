@@ -370,6 +370,33 @@ describe("the face that opens it", () => {
     )
   })
 
+  it('opens the bubble from its "Edit avatar" hint too', async () => {
+    wrap(
+      <BotFacePicker
+        value={BLOB}
+        name="Nova"
+        onChange={vi.fn()}
+        resetTo={DEFAULT}
+      />
+    )
+    fireEvent.focus(screen.getByRole("button", { name: "Edit avatar" }))
+    const hint = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-pa-face-hint]")
+      expect(el).not.toBeNull()
+      return el!
+    })
+    fireEvent.pointerDown(hint)
+    await waitFor(() =>
+      expect(document.querySelector("[data-pa-face-bubble]")).not.toBeNull()
+    )
+    // Closed by a press elsewhere: the hint does not come back with it.
+    await waitFor(() => {
+      fireEvent.pointerDown(document.body)
+      expect(document.querySelector("[data-pa-face-bubble]")).toBeNull()
+    })
+    expect(document.querySelector("[data-pa-face-hint]")).toBeNull()
+  })
+
   it("is only a face while it cannot be changed", () => {
     wrap(<BotFacePicker value={BLOB} name="Nova" onChange={vi.fn()} disabled />)
     expect(screen.getByRole("button", { name: "Edit avatar" })).toBeDisabled()

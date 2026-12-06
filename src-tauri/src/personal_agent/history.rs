@@ -469,12 +469,20 @@ pub(crate) fn session_docs(detail: &DbConversationDetail, made: Made) -> Vec<New
 
 // ── reading the sources ─────────────────────────────────────────────────────
 
+/// The account's preferences when a primary assistant is set up; `None`
+/// before one exists (or after it is deleted), so background indexing stays
+/// dormant instead of building an unused FTS5 index.
+async fn active_prefs(db: &AppDatabase) -> Option<Prefs> {
+    svc::primary_bot(&db.conn)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| AccountView::from_settings(&p.settings).prefs)
+}
+
 /// The account's preferences, from the primary's row.
 pub async fn prefs_of(db: &AppDatabase) -> Prefs {
-    match svc::primary_bot(&db.conn).await.ok().flatten() {
-        Some(p) => AccountView::from_settings(&p.settings).prefs,
-        None => Prefs::default(),
-    }
+    active_prefs(db).await.unwrap_or_default()
 }
 
 /// The rows of `T` changed after `(at, id)`, oldest change first.
@@ -499,24 +507,53 @@ macro_rules! changed_after {
 }
 
 /// Forget what is gone (rows, messages, tasks, conversations, a deleted
-/// assistant's) and what the owner no longer has searched.
-pub(crate) async fn tidy(db: &AppDatabase, index: &HistoryIndex) {
+/// assistant's) and what the owner no longer has searched — all of the
+/// conversations and tasks while no primary is set up. Whether it went
+/// through: a pass that could not read the account, or clear what it should
+/// have, is for the next pass to do again.
+pub(crate) async fn tidy(db: &AppDatabase, index: &HistoryIndex) -> bool {
     let _one = index.rows.lock().await;
     // No conversation is written while they are cleared.
     let _write = index.write.lock().await;
     let conn = &db.conn;
-    let prefs = prefs_of(db).await;
+    let mut done = true;
     if let Err(e) = store::prune(conn).await {
         tracing::debug!("[personal_agent] history prune: {e}");
+        done = false;
     }
+    // Unread is not "none set up": an index is not dropped on a failed read.
+    let prefs = match svc::primary_bot(conn).await {
+        Ok(p) => p.map(|p| AccountView::from_settings(&p.settings).prefs),
+        Err(e) => {
+            tracing::debug!("[personal_agent] history tidy: account unread: {e}");
+            return false;
+        }
+    };
     for (source, on) in [
-        (SESSION, prefs.searches_sessions()),
-        (TASK, prefs.searches_tasks()),
+        (
+            SESSION,
+            prefs.as_ref().is_some_and(Prefs::searches_sessions),
+        ),
+        (TASK, prefs.as_ref().is_some_and(Prefs::searches_tasks)),
     ] {
-        if !on && store::has_source(conn, source).await.unwrap_or(false) {
-            let _ = store::clear_source(conn, source).await;
+        if on {
+            continue;
+        }
+        match store::has_source(conn, source).await {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Err(e) = store::clear_source(conn, source).await {
+                    tracing::debug!("[personal_agent] history {source} not cleared: {e}");
+                    done = false;
+                }
+            }
+            Err(e) => {
+                tracing::debug!("[personal_agent] history {source} unread: {e}");
+                done = false;
+            }
         }
     }
+    done
 }
 
 /// The assistants deleted: their rows and the messages they sent are not
@@ -540,7 +577,7 @@ async fn deleted_bots(db: &AppDatabase) -> HashSet<i32> {
 pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
     let _one = index.rows.lock().await;
     let conn = &db.conn;
-    let prefs = prefs_of(db).await;
+    let prefs = active_prefs(db).await;
     let deleted = deleted_bots(db).await;
     // The timeline.
     loop {
@@ -633,7 +670,7 @@ pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
         }
     }
     // The board's tasks.
-    if !prefs.searches_tasks() {
+    if !prefs.as_ref().is_some_and(Prefs::searches_tasks) {
         return;
     }
     let mut by_dispatch: Option<HashMap<i32, Option<i32>>> = None;
@@ -692,7 +729,10 @@ pub(crate) async fn index_session(
         return;
     }
     let _write = index.write.lock().await;
-    if !prefs_of(db).await.searches_sessions() {
+    if !active_prefs(db)
+        .await
+        .is_some_and(|p| p.searches_sessions())
+    {
         return;
     }
     let res =
@@ -717,7 +757,10 @@ pub(crate) async fn read_sessions(
     let Ok(_one) = index.sessions.try_lock() else {
         return true;
     };
-    if !prefs_of(db).await.searches_sessions() {
+    if !active_prefs(db)
+        .await
+        .is_some_and(|p| p.searches_sessions())
+    {
         return false;
     }
     let Ok(stale) = store::stale_sessions(&db.conn).await else {
@@ -752,7 +795,10 @@ pub(crate) async fn read_sessions(
             Err(e) => {
                 tracing::debug!("[personal_agent] history: conversation {id} unreadable: {e}");
                 let _write = index.write.lock().await;
-                if prefs_of(db).await.searches_sessions() {
+                if active_prefs(db)
+                    .await
+                    .is_some_and(|p| p.searches_sessions())
+                {
                     let _ = store::stamp_session(conn, id, at).await;
                 }
             }
@@ -792,8 +838,20 @@ impl super::host::EngineHost {
     pub(super) async fn history_loop(self: Arc<Self>) {
         tokio::time::sleep(HISTORY_FIRST).await;
         let mut every = tokio::time::interval(HISTORY_EVERY);
+        let mut tidied_when_unconfigured = false;
         loop {
             every.tick().await;
+            if !self.assistants_set_up().await {
+                if !tidied_when_unconfigured {
+                    // Run one cleanup pass on startup (or after removing the
+                    // primary assistant) so any index built by earlier versions
+                    // is cleared, then stay dormant until an assistant exists;
+                    // a pass that did not go through is tried again.
+                    tidied_when_unconfigured = tidy(&self.db, &self.history).await;
+                }
+                continue;
+            }
+            tidied_when_unconfigured = false;
             tidy(&self.db, &self.history).await;
             read_rows(&self.db, &self.history).await;
             if !owner_away() {
@@ -1411,6 +1469,8 @@ mod tests {
             created_at: now,
             updated_at: now,
             bot_id: Some(2),
+            turn_reply_id: None,
+            turn_step: None,
         }
     }
 

@@ -34,6 +34,7 @@ import {
 } from "@/contexts/tasks-view-context"
 import { personalAgentNoticeAct } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { formatDate } from "@/lib/date-format"
 import type { DispatchInfo, Ladder, TodayRow } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { refreshActivity } from "@/stores/personal-agent-activity-store"
@@ -187,7 +188,7 @@ function useRowWords() {
   const tr = useTranslations("PersonalAgent.rules")
   const locale = useLocale()
   const clock = (iso: string) =>
-    new Date(iso).toLocaleTimeString(locale, {
+    formatDate(new Date(iso), locale, {
       hour: "2-digit",
       minute: "2-digit",
     })

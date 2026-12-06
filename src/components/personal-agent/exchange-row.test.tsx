@@ -24,7 +24,6 @@ vi.mock("@/lib/api", () => api)
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
   usePersonalAgent: () => ({
-    liveReplies: new Map(),
     dispatchById: new Map(),
     quoted: new Map(),
     requestQuoted: () => {},
@@ -189,9 +188,14 @@ describe("ExchangeRow", () => {
       kind: "worker" as const,
     }
     draw([line(1, "in"), line(2, "in", review)])
-    const run = screen.getByRole("button", {
-      name: /Exchanged 2 messages with Dev and Review/,
-    })
+    const run = screen.getByRole("button", { name: /^Exchanged 2 messages/ })
+    expect(run.textContent).toBe("Exchanged 2 messages with Dev and Review")
+    // Each assistant with its avatar, as a single line shows it.
+    expect(
+      [...run.querySelectorAll("[data-slot$='-avatar']")].map(
+        (a) => a.nextElementSibling?.textContent
+      )
+    ).toEqual(["Dev", "Review"])
     expect(screen.queryByRole("button", { name: /Message from/ })).toBeNull()
     fireEvent.click(run)
     expect(

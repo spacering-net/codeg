@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { defaultRehypePlugins } from "streamdown"
 
 import { rehypePluginsAllowingCodeg } from "./rehype-allow-codeg"
+import { LOCAL_IMAGE_TAG } from "./remark-local-images"
 
 /** Pull the href protocol allow-list out of a `[rehypeSanitize, schema]` tuple. */
 function hrefProtocols(plugin: unknown): string[] | undefined {
@@ -10,11 +11,19 @@ function hrefProtocols(plugin: unknown): string[] | undefined {
   return schema?.protocols?.href
 }
 
-/** Pull the `span` attribute allow-list out of the same tuple. */
-function spanAttributes(plugin: unknown): unknown[] | undefined {
+/** Pull one tag's attribute allow-list out of the same tuple. */
+function tagAttributes(plugin: unknown, tag: string): unknown[] | undefined {
   if (!Array.isArray(plugin)) return undefined
-  const schema = plugin[1] as { attributes?: { span?: unknown[] } } | undefined
-  return schema?.attributes?.span
+  const schema = plugin[1] as
+    | { attributes?: Record<string, unknown[]> }
+    | undefined
+  return schema?.attributes?.[tag]
+}
+
+/** Pull the tag allow-list out of the same tuple. */
+function tagNames(plugin: unknown): string[] | undefined {
+  if (!Array.isArray(plugin)) return undefined
+  return (plugin[1] as { tagNames?: string[] } | undefined)?.tagNames
 }
 
 describe("rehypePluginsAllowingCodeg", () => {
@@ -34,15 +43,21 @@ describe("rehypePluginsAllowingCodeg", () => {
     expect(href).toContain("https")
   })
 
-  it("allows the local-image span attributes under both hast spellings", () => {
+  it("allows the local-image element and its attributes under both hast spellings", () => {
     const sanitizeIndex = Object.keys(defaultRehypePlugins).indexOf("sanitize")
-    const span = spanAttributes(
+    const sanitize =
       rehypePluginsAllowingCodeg(defaultRehypePlugins)[sanitizeIndex]
-    )
+    const tags = tagNames(sanitize)
+    expect(tags).toContain(LOCAL_IMAGE_TAG)
+    expect(tags?.filter((tag) => tag === LOCAL_IMAGE_TAG)).toHaveLength(1)
+    // The shipped tags are all still there.
+    for (const tag of tagNames(defaultRehypePlugins.sanitize) ?? []) {
+      expect(tags).toContain(tag)
+    }
     // The camelCased names are what sanitize sees while `rehype-raw` runs
     // ahead of it; the dashed ones are what it would see without that
     // round-trip. Neither spelling alone is safe to rely on across upgrades.
-    expect(span).toEqual(
+    expect(tagAttributes(sanitize, LOCAL_IMAGE_TAG)).toEqual(
       expect.arrayContaining([
         "dataCodegLocalImage",
         "dataCodegImageLinked",
@@ -50,9 +65,15 @@ describe("rehypePluginsAllowingCodeg", () => {
         "data-codeg-image-linked",
       ])
     )
+    // A span no longer carries a local image (raw HTML naming one stays text).
+    const span = tagAttributes(sanitize, "span")
+    expect(span).not.toContain("dataCodegLocalImage")
+    expect(span).toEqual(expect.arrayContaining(["dataCodegForgeImage"]))
     // The shipped schema's own `span` entries (if any) are preserved.
-    for (const attribute of spanAttributes(defaultRehypePlugins.sanitize) ??
-      []) {
+    for (const attribute of tagAttributes(
+      defaultRehypePlugins.sanitize,
+      "span"
+    ) ?? []) {
       expect(span).toContainEqual(attribute)
     }
   })

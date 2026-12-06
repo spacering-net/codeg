@@ -23,6 +23,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { MessageResponse } from "@/components/ai-elements/message"
+import { useSharedNow } from "@/components/message/activity/use-live-elapsed"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import { cleanTitle } from "@/lib/activity/progress"
@@ -107,13 +109,15 @@ function StepLine({ step, live }: { step: StepInfo; live: boolean }) {
   const label = useStepLabel()(step)
   const elapsedLabel = useElapsedLabel()
   const [startedAt] = useState(() => Date.now())
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!live) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [live])
-  const ran = now - startedAt
+  // One shared one-second tick per window rather than one interval per row:
+  // a turn with eight running steps used to keep eight timers and eight
+  // separate renders a second. The clock still starts at the row's own first
+  // render, so the label reads the same.
+  const now = useSharedNow(live)
+  // The shared clock is seeded when the first row subscribes, so on this row's
+  // very first render it can still read an older stamp than `startedAt`; clamp
+  // instead of showing a negative clock for a second.
+  const ran = Math.max(0, now - startedAt)
   const elapsed = live && ran >= ELAPSED_AFTER_MS ? elapsedLabel(ran) : null
   const thinking = step.kind === "think"
   return (
@@ -128,14 +132,16 @@ function StepLine({ step, live }: { step: StepInfo; live: boolean }) {
           : "text-muted-foreground"
       )}
     >
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          live && (thinking || !step.awaiting) && "activity-shimmer"
-        )}
-        title={label}
-      >
-        {label}
+      {/* The label as wide as its words, in the room it fills: a running
+          label's light crosses its box. */}
+      <span className="flex min-w-0 flex-1">
+        <ShimmerText
+          active={live && (thinking || !step.awaiting)}
+          className="min-w-0 truncate"
+          title={label}
+        >
+          {label}
+        </ShimmerText>
       </span>
       {elapsed ? (
         <span className="shrink-0 text-xs tabular-nums">{elapsed}</span>

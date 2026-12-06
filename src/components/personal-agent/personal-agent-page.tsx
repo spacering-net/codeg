@@ -239,6 +239,11 @@ export function PersonalAgentPageTitle() {
   )
   const shown = snapshot?.agent ?? null
   const agent = picked ?? shown
+  // The time machine (8.2) reads only what is indexed, and nothing is until
+  // the primary is set up: not on a converted assistant's page before then.
+  const primarySetUp = usePersonalAgentRoster(
+    (s) => s.entries?.some((e) => e.kind === "primary") ?? false
+  )
   const title = picked ? botName(picked) : shown?.name?.trim() || t("title")
   const look = useBotLook(agent?.id ?? null)
   const readOnly = snapshot?.status.engine !== "here"
@@ -246,6 +251,8 @@ export function PersonalAgentPageTitle() {
   // the popover closing as one opens.
   const [rosterOpen, setRosterOpen] = useState(false)
   const rosterDialogs = useRosterDialogs()
+  // Held still: the list is memoized.
+  const closeRoster = useCallback(() => setRosterOpen(false), [])
   const dialogs = useMemo<RosterDialogs>(() => {
     const closing =
       <A extends unknown[]>(open: (...args: A) => void) =>
@@ -314,7 +321,7 @@ export function PersonalAgentPageTitle() {
                   variant="popover"
                   readOnly={readOnly}
                   dialogs={dialogs}
-                  onPick={() => setRosterOpen(false)}
+                  onPick={closeRoster}
                 />
               </PopoverContent>
             </Popover>
@@ -341,7 +348,7 @@ export function PersonalAgentPageTitle() {
             </button>
           ) : null}
           {/* The time machine (8.2). */}
-          {agent ? <HistorySearchButton /> : null}
+          {agent && primarySetUp ? <HistorySearchButton /> : null}
         </>
       }
     />

@@ -2144,6 +2144,7 @@ impl PersonalAgentEngine {
         row.segment_id = self.state.lock().await.connection_segment;
         row.data = Some(data);
         row.dispatch_id = w.dispatch_id;
+        self.place_in_turn_on(w.bot_id, &mut row).await;
         let made = svc::create_notice_with_row(
             &self.db.conn,
             w.bot_id,

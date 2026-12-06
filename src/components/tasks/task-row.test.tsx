@@ -65,6 +65,7 @@ function renderRow(
     onEdit: noop,
     onSchedule: noop,
     onStopBackgroundWait: noop,
+    onGuide: noop,
     ...handlers,
   }
   return render(

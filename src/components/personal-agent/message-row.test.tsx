@@ -39,8 +39,9 @@ vi.mock("@/lib/platform", () => ({
 vi.mock("sonner", () => ({ toast: toasts }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
+  useLiveReply: (id: number | null | undefined) =>
+    id == null ? undefined : pa.liveReplies.get(id),
   usePersonalAgent: () => ({
-    liveReplies: pa.liveReplies,
     dispatchById: pa.dispatchById,
     snapshot: pa.snapshot,
     quoted: new Map(),
@@ -62,7 +63,7 @@ import { buildMessageItems, type MessageItem } from "./message-items"
 import { bubbleCorners, MessageRow } from "./message-row"
 import { OwnerBubble } from "./owner-bubble"
 import { QuoteBar } from "./quote-bar"
-import { ReplyBubble, SaidBubble } from "./reply-bubble"
+import { PartBubble, ReplyBubble, SaidBubble } from "./reply-bubble"
 import {
   AGENT_SURFACE,
   CardMessage,
@@ -2154,9 +2155,14 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
       evidence: "- a.txt:1 still says two",
       note: null,
     })
+    // A check's news is a line in the middle, its card a click away.
     const open = draw(<EventCard item={eventOf([check])} />)
-    expect(open.container.textContent).toContain("a.txt:1 still says two")
-    expect(open.container.querySelector("[data-pa-show-text]")).toBeNull()
+    expect(open.container.querySelector("[data-pa-event-card]")).toBeNull()
+    expect(open.container.textContent).toContain("Acceptance check")
+    fireEvent.click(open.container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.textContent).toContain("a.txt:1 still says two")
+    expect(sheet.querySelector("[data-pa-show-text]")).toBeNull()
     cleanup()
     const folded = draw(
       <EventCard
@@ -2170,8 +2176,25 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
         ])}
       />
     )
-    expect(folded.container.textContent).not.toContain("a.txt:1")
-    expect(folded.container.querySelector("[data-pa-show-text]")).not.toBeNull()
+    fireEvent.click(folded.container.querySelector("[data-pa-card-line-open]")!)
+    const foldedSheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(foldedSheet.textContent).not.toContain("a.txt:1")
+    expect(foldedSheet.querySelector("[data-pa-show-text]")).not.toBeNull()
+  })
+
+  it("draws no time, quote or copy under a check's card in its line's bubble", () => {
+    const check = card({
+      check_for: 7,
+      check_round: 1,
+      verdict: "pass",
+      evidence: "- fine",
+      note: null,
+    })
+    const { container } = draw(<EventCard item={eventOf([check])} />)
+    fireEvent.click(container.querySelector("[data-pa-card-line-open]")!)
+    const sheet = document.querySelector("[data-pa-card-line-sheet]")!
+    expect(sheet.querySelector('[aria-label="Quote"]')).toBeNull()
+    expect(sheet.querySelector('[aria-label="Copy"]')).toBeNull()
   })
 
   it("draws no quote over it: the way to what it answers ends its head's line, a button of its own", () => {
@@ -2330,5 +2353,121 @@ describe("a quote of news or of a line between assistants (P6.3)", () => {
     fireEvent.click(quote.closest("button")!)
     expect(jumpTo).toHaveBeenCalledWith(61)
     pa.dispatchById = new Map()
+  })
+})
+
+describe("a turn laid out by step", () => {
+  afterEach(cleanup)
+
+  /** "Which one?" (step 1), a permission answered (step 2), "Then the
+   *  first" (step 3), a card (step 4), "Done" (step 5). */
+  function parts() {
+    const items = buildMessageItems([
+      row(10, "reply", {
+        batch_id: 7,
+        ordered: true,
+        body: "Done",
+        data: {
+          state: "done",
+          texts: [
+            { n: 1, text: "Which one?" },
+            { n: 3, text: "Then the first" },
+            { n: 5, text: "Done" },
+          ],
+          last_text_n: 5,
+        },
+      }),
+      row(11, "permission", {
+        batch_id: 7,
+        body: "Run tests",
+        turn_at: { reply: 10, n: 2 },
+        data: {
+          state: "answered",
+          option_id: "ok",
+          options: [{ option_id: "ok", name: "Allow once" }],
+        },
+      }),
+      row(12, "notice", {
+        body: "news",
+        data: { notice: "memory" },
+        turn_at: { reply: 10, n: 4 },
+      }),
+    ])
+    return items.filter(
+      (i): i is Extract<MessageItem, { kind: "part" }> => i.kind === "part"
+    )
+  }
+
+  it("draws an answer between the words it came between", () => {
+    const [first] = parts()
+    const { container } = draw(<PartBubble item={first} />)
+    const text = container.textContent ?? ""
+    const answer = text.indexOf("Allow once")
+    expect(answer).toBeGreaterThan(text.indexOf("Which one?"))
+    expect(text.indexOf("Then the first")).toBeGreaterThan(answer)
+    // Not the conclusion: no row of its own, nothing to quote.
+    expect(container.querySelector("[data-row-id='10']")).toBeNull()
+  })
+
+  it("keeps a question asked before a card answerable while the turn runs", () => {
+    const items = buildMessageItems([
+      row(10, "reply", {
+        batch_id: 7,
+        ordered: true,
+        data: {
+          state: "running",
+          texts: [
+            { n: 1, text: "Which?" },
+            { n: 4, text: "Meanwhile" },
+          ],
+        },
+      }),
+      row(11, "question", {
+        batch_id: 7,
+        ref_id: "q-1",
+        body: "Where first?",
+        turn_at: { reply: 10, n: 2 },
+        data: {
+          kind: "ask",
+          state: "pending",
+          questions: [
+            {
+              id: "q1",
+              question: "Where first?",
+              header: "Start",
+              multi_select: false,
+              options: [
+                { label: "The PR", description: "" },
+                { label: "Local changes", description: "" },
+              ],
+            },
+          ],
+        },
+      }),
+      row(12, "dispatch", {
+        batch_id: 7,
+        dispatch_id: 5,
+        body: "Work",
+        turn_at: { reply: 10, n: 3 },
+      }),
+    ])
+    const first = items.find(
+      (i): i is Extract<MessageItem, { kind: "part" }> =>
+        i.kind === "part" && !i.conclusion
+    )!
+    expect(first.members.map((r) => r.id)).toEqual([11])
+    draw(<PartBubble item={first} />, { liveRowId: 10 })
+    expect(
+      screen.getByRole("button", { name: /The PR/ }).hasAttribute("disabled")
+    ).toBe(false)
+  })
+
+  it("draws the conclusion as the reply", () => {
+    const [, last] = parts()
+    expect(last.conclusion).toBe(true)
+    const { container } = draw(<PartBubble item={last} />)
+    expect(container.querySelector("[data-row-id='10']")).not.toBeNull()
+    expect(container.textContent).toContain("Done")
+    expect(container.textContent).not.toContain("Which one?")
   })
 })

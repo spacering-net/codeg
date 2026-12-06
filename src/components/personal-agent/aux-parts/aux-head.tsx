@@ -18,7 +18,7 @@ import type { BotLook, PersonalAgentSnapshot } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import {
   usePersonalAgentRoster,
-  useRoster,
+  useRosterHold,
 } from "@/stores/personal-agent-roster-store"
 
 import { AgentMenu } from "../agent-menu"
@@ -313,20 +313,22 @@ function NotifyToggle({
   const t = useTranslations("PersonalAgent.detail")
   const { botId } = usePersonalAgent()
   const readOnly = snapshot.status.engine !== "here"
-  const entry = usePersonalAgentRoster((s) =>
-    s.entries?.find((e) => e.id === (snapshot.agent?.id ?? botId))
+  const id = snapshot.agent?.id ?? botId
+  // Its flags only: not redrawn with each of its states.
+  const flags = usePersonalAgentRoster(
+    (s) => s.entries?.find((e) => e.id === id)?.roster
   )
-  useRoster()
-  const on = entry?.roster.notify ?? true
+  useRosterHold()
+  const on = flags?.notify ?? true
   const label = `${t("notify")} · ${on ? t("notifyOn") : t("notifyOff")}`
   return (
     <Toggle
       size="sm"
       pressed={on}
-      disabled={readOnly || !entry}
+      disabled={readOnly || !flags || id == null}
       onPressedChange={(next) => {
-        if (!entry) return
-        void personalAgentRosterAct(entry.id, {
+        if (!flags || id == null) return
+        void personalAgentRosterAct(id, {
           act: "notify",
           on: next,
         }).catch((e) => toast.error(toErrorMessage(e)))

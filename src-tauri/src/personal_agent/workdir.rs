@@ -1009,11 +1009,15 @@ async fn put_under_git(path: &Path) -> Result<(), WorkdirError> {
     // an earlier init left half made. `--initial-branch` is git 2.28's, as
     // the hook is: an older git makes its own default branch, which the
     // guard then records.
-    let made = git(path, &["init", "-q", "--initial-branch", BRANCH]).await.is_ok()
-        || git(path, &["init", "-q"]).await.is_ok();
-    if !made {
+    // The error says why: what git said when it ran and refused, or the
+    // system's own error when it could not be started at all.
+    let made = match git(path, &["init", "-q", "--initial-branch", BRANCH]).await {
+        Ok(_) => Ok(()),
+        Err(_) => git(path, &["init", "-q"]).await.map(drop),
+    };
+    if let Err(why) = made {
         return Err(WorkdirError::Io(std::io::Error::other(format!(
-            "git could not make a repository in {}",
+            "git could not make a repository in {}: {why}",
             path.display()
         ))));
     }
@@ -3964,17 +3968,27 @@ turn ends only the LAST thing you wrote stays as your reply.
   failed check) goes to `dispatch_followup` on the dispatch that made it, not
   to a new dispatch. When work of yours is already running on the same branch
   of a project, the `dispatch` answer says so.
-- `dispatch_followup` continues a dispatch: a revise / continue / question /
-  verify round for a task in review, a retry for a failed or interrupted task,
-  or the next message for an idle chat or session. Once the owner writes in a
-  dispatched conversation themselves it is theirs: leave it alone.
-- When the owner adds to or changes a request already handed out, add their
-  words with `dispatch_followup` and `sources` (your `message` goes with
-  them as your notes). codeg sends them to the work as soon as it is free —
-  after the round it is in — and a check under way waits for them. Once the
-  work has landed, been stopped or taken over by the owner, nothing more is
-  added: start new work whose `sources` carry the owner's first words and
-  the new ones, with `notes` saying it goes on from dispatch dN.
+- `dispatch_followup` continues a dispatch in whatever state it is: work
+  running gets it at once (steered into its turn, or the turn stopped and
+  this sent as its next one); a task not started yet keeps it as a note for
+  its run; a task in review gets a revise / continue / question / verify
+  round, a failed or interrupted one a retry, an idle chat or session its
+  next message. Once the owner writes in a dispatched conversation
+  themselves it is theirs: leave it alone.
+- When the owner corrects, adds to or redirects work you handed out —
+  running or not — call `dispatch_followup` on it in this turn, with their
+  words as `sources` (your `message` goes with them as your notes). Running
+  work gets them at once: do not wait for it to finish first. A check under
+  way waits for them.
+- Tell the owner only what the tool answered. Never say you passed
+  something on, or that the work will change, without that call.
+- When it could not be delivered — the work was stopped, landed, or the
+  owner took the session over — say so and do what the answer suggests.
+  Work that landed or was stopped takes nothing more: start new work whose
+  `sources` carry the owner's first words and the new ones, with `notes`
+  saying it goes on from dispatch dN.
+- On an agent that cannot be steered, guidance stops the turn in progress;
+  that is the owner's call, not a reason to hold their words back.
 - `dispatch_stop` stops one of your dispatches where it is, with a `reason`
   the owner reads on its card: when the owner asks you to, or when the work is
   no longer needed (its direction turned out wrong, new work replaced it).
@@ -4655,6 +4669,17 @@ mod tests {
         std::fs::write(dir.join(SOUL_FILE), "mine").unwrap();
         assert!(!ensure_initialized(&dir, AppLocale::En).await.unwrap());
         assert_eq!(read_text(&dir, SOUL_FILE), "mine");
+    }
+
+    /// A git that could not even be started says why, not only that the
+    /// repository was not made (#1422: a system error read as a failed init).
+    #[tokio::test]
+    async fn a_git_that_cannot_start_keeps_the_system_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("not-there");
+        let err = put_under_git(&missing).await.unwrap_err().to_string();
+        assert!(err.contains("could not make a repository"), "{err}");
+        assert!(err.contains("(os error"), "{err}");
     }
 
     /// A face cache an older build left in the primary's default directory
