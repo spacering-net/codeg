@@ -232,7 +232,7 @@ pub fn eval_call(code: &str) -> String {
 /// the same reason they are: `browser-agent/probe.mjs` runs these exact bytes
 /// in real Chrome, which is the only place any of this JS is ever executed by
 /// a test.
-const RENDER_JS: &str = include_str!("../../../src/browser-injected/eval-render.js");
+const RENDER_JS: &str = include_str!("../../../../../src/browser-injected/eval-render.js");
 
 #[cfg(test)]
 mod tests {

@@ -48,7 +48,7 @@ pub mod git_repo;
 /// The SpaceRing Harness catalog: the one client, cache and set of rules
 /// every request to it goes through (both runtimes).
 pub mod harness;
-pub mod intern;
+pub use codeg_protocol::intern;
 pub mod keyring_store;
 pub mod logging;
 pub mod models;

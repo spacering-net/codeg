@@ -1,6 +1,7 @@
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::OnceLock;
 
 /// Wire prefix marking a custom (user-registered) ACP agent. The full wire
 /// form is `custom:<registry-id>`, e.g. `custom:goose`.
@@ -48,7 +49,7 @@ pub enum AgentType {
 }
 
 /// The twenty compile-time agents, in declaration order. Does NOT include
-/// custom agents — use [`crate::acp::registry::all_acp_agents`] for the live
+/// custom agents — use the app's `acp::registry::all_acp_agents` for the live
 /// set that includes them.
 pub const BUILTIN_AGENT_TYPES: &[AgentType] = &[
     AgentType::ClaudeCode,
@@ -232,6 +233,19 @@ impl<'de> Deserialize<'de> for AgentType {
     }
 }
 
+/// Where a custom agent's display name comes from: the app's custom-agent
+/// registry (`acp::custom_registry::display_name`), which lives in the app
+/// and is set by it ([`set_display_name_resolver`]) when it loads the
+/// registry. Unset, a custom agent displays as its raw id.
+static DISPLAY_NAME_RESOLVER: OnceLock<fn(&str) -> Option<&'static str>> = OnceLock::new();
+
+/// Tell [`AgentType`]'s `Display` where a custom agent's name is looked up.
+/// The first call wins; later ones are ignored (there is one registry per
+/// process).
+pub fn set_display_name_resolver(resolve: fn(&str) -> Option<&'static str>) {
+    let _ = DISPLAY_NAME_RESOLVER.set(resolve);
+}
+
 impl fmt::Display for AgentType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -257,8 +271,9 @@ impl fmt::Display for AgentType {
             AgentType::MiniMaxCode => write!(f, "MiniMax Code"),
             // Prefer the registered display name; fall back to the raw id when
             // the registry has not been hydrated (or the agent was deleted
-            // while conversations still reference it).
-            AgentType::Custom(id) => match crate::acp::custom_registry::display_name(id) {
+            // while conversations still reference it), and in a program that
+            // has no registry at all (no resolver set).
+            AgentType::Custom(id) => match DISPLAY_NAME_RESOLVER.get().and_then(|resolve| resolve(id)) {
                 Some(name) => write!(f, "{name}"),
                 None => write!(f, "{id}"),
             },

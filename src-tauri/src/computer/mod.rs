@@ -69,17 +69,17 @@
 //! - `indicator` — the strip above every window while anything is shared
 //! - `marker`    — the mark an action leaves where it landed
 
-pub mod agent;
+pub use codeg_protocol::computer::agent;
 pub mod appident;
 pub mod backend;
 pub mod driver;
 pub mod helper;
-pub mod keys;
+pub use codeg_protocol::computer::keys;
 pub mod procinfo;
 pub mod protocol;
 pub mod stop_shortcut;
-pub mod targets;
-pub mod types;
+pub use codeg_protocol::computer::targets;
+pub use codeg_protocol::computer::types;
 
 #[cfg(target_os = "macos")]
 pub mod codesign;
