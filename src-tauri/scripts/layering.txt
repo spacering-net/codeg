@@ -37,6 +37,7 @@ acp::binary_lookup codeg-core
 acp::codex_model_catalog codeg-core
 acp::custom_registry codeg-core
 acp::delegation::link codeg-core
+acp::delegation_shape codeg-core
 acp::error codeg-core
 acp::feedback codeg-core
 acp::generation_paths codeg-core
@@ -50,7 +51,6 @@ acp::reported_usage codeg-core
 acp::trae codeg-core
 acp::types codeg-core
 chat_channel::types codeg-core
-commands::backup::managed_sections codeg-core
 commands::config_sync::source_device codeg-core
 commands::conversation_ops codeg-core
 commands::folders codeg-core
@@ -75,7 +75,6 @@ computer codeg-acp
 terminal codeg-acp
 text_generation codeg-acp
 parsers::antigravity codeg-acp
-browser::service_source codeg-acp
 browser::service_url codeg-acp
 browser::services codeg-acp
 commands::acp codeg-acp

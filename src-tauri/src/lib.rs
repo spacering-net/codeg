@@ -178,7 +178,7 @@ mod tauri_app {
             }
         }
         // Unpublished first: from here on no CLI may pick this process.
-        if let Some(access) = app.try_state::<std::sync::Arc<crate::cli_run::CliAccess>>() {
+        if let Some(access) = app.try_state::<std::sync::Arc<crate::cli_run::listener::CliAccess>>() {
             access.unpublish_now();
         }
         if let Some(ws) = app.try_state::<web::WebServerState>() {
@@ -199,7 +199,7 @@ mod tauri_app {
     /// scheme (a debug build's id means another conversation in release).
     struct DesktopSessionOpener(tauri::AppHandle);
 
-    impl crate::cli_run::SessionOpener for DesktopSessionOpener {
+    impl crate::cli_run::service::SessionOpener for DesktopSessionOpener {
         fn open_conversation(&self, conversation_id: i32) {
             crate::deep_link::handle_raw_urls(
                 &self.0,
@@ -1417,7 +1417,7 @@ mod tauri_app {
                 // access. Managed before the web service may start below,
                 // which serves the same routes from this state.
                 {
-                    let service = crate::cli_run::CliRunService::new(
+                    let service = crate::cli_run::service::CliRunService::new(
                         &app.state::<db::AppDatabase>(),
                         &app.state::<ConnectionManager>(),
                         crate::web::event_bridge::EventEmitter::from_app(app.handle()),
@@ -1431,7 +1431,7 @@ mod tauri_app {
                         app.handle().clone(),
                     )));
                     let access =
-                        crate::cli_run::CliAccess::new(service.clone(), effective_data_dir.clone());
+                        crate::cli_run::listener::CliAccess::new(service.clone(), effective_data_dir.clone());
                     app.manage(service.clone());
                     app.manage(access.clone());
                     let db_conn = app.state::<db::AppDatabase>().conn.clone();
@@ -2357,11 +2357,11 @@ mod tauri_app {
                 crate::commands::custom_agents::acp_fetch_registry_catalog,
                 crate::commands::custom_agents::acp_add_registry_agent,
                 crate::commands::custom_agents::acp_current_platform,
-                acp_commands::skill_page::acp_list_agent_skills,
-                acp_commands::acp_list_agent_runtime_skills,
-                acp_commands::acp_read_agent_skill,
-                acp_commands::skill_page::acp_save_agent_skill,
-                acp_commands::skill_page::acp_delete_agent_skill,
+                crate::commands::agent_skills::skill_page::acp_list_agent_skills,
+                crate::commands::agent_skills::acp_list_agent_runtime_skills,
+                crate::commands::agent_skills::acp_read_agent_skill,
+                crate::commands::agent_skills::skill_page::acp_save_agent_skill,
+                crate::commands::agent_skills::skill_page::acp_delete_agent_skill,
                 acp_commands::opencode_list_plugins,
                 acp_commands::opencode_provider_catalog,
                 acp_commands::codex_bundled_catalog,
@@ -2445,7 +2445,7 @@ mod tauri_app {
                 work_task_commands::work_task_events,
                 work_task_commands::work_task_attention_count,
                 work_task_commands::work_task_create,
-                work_task_commands::work_task_update,
+                crate::commands::task_board_commands::work_task_update,
                 work_task_commands::work_task_reorder,
                 work_task_commands::work_task_delete,
                 work_task_commands::work_task_start,

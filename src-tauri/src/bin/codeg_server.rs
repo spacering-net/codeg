@@ -349,7 +349,7 @@ async fn async_main(
     // Build AppState
     let pet_state_handle = codeg_lib::pet_state_mapper::new_pet_state_handle();
     let connection_manager = codeg_lib::app_state::default_connection_manager();
-    let cli_runs = codeg_lib::cli_run::CliRunService::new(
+    let cli_runs = codeg_lib::cli_run::service::CliRunService::new(
         &db,
         &connection_manager,
         emitter.clone(),
@@ -357,7 +357,7 @@ async fn async_main(
         data_dir.clone(),
         codeg_lib::cli_run::wire::RuntimeKind::Server,
     );
-    let cli_access = codeg_lib::cli_run::CliAccess::new(cli_runs.clone(), data_dir.clone());
+    let cli_access = codeg_lib::cli_run::listener::CliAccess::new(cli_runs.clone(), data_dir.clone());
     let (
         delegation_broker,
         delegation_tokens,
