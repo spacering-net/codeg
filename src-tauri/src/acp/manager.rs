@@ -5442,6 +5442,63 @@ impl ConnectionManager {
         }
     }
 
+    /// Take the prompt locks of every live connection operating on `folder_id`
+    /// or launched inside `folder_path`:
+    /// - bound directly to `folder_id`,
+    /// - bound to (or resuming an external session of) a conversation in `rows`,
+    /// - or launched with `working_dir` matching `folder_path` (covers unsent drafts).
+    ///
+    /// Locks are taken in connection-id order so concurrent operations cannot deadlock.
+    pub async fn lock_folder_connections(
+        &self,
+        folder_id: i32,
+        folder_path: &str,
+        rows: &[RelocatingConversation],
+    ) -> ConversationConnectionsLock {
+        let all: Vec<_> = {
+            let conns = self.connections.lock().await;
+            conns
+                .iter()
+                .map(|(id, conn)| {
+                    (
+                        id.clone(),
+                        conn.agent_type,
+                        conn.state.clone(),
+                        conn.prompt_lock.clone(),
+                    )
+                })
+                .collect()
+        };
+        let mut matched = Vec::new();
+        for (id, agent_type, state, lock) in all {
+            let s = state.read().await;
+            let hit = s.folder_id == Some(folder_id)
+                || match s.conversation_id {
+                    Some(cid) => rows.iter().any(|r| r.id == cid),
+                    None => s.external_id.as_deref().is_some_and(|eid| {
+                        rows.iter().any(|r| {
+                            r.agent_type == agent_type && r.external_id.as_deref() == Some(eid)
+                        })
+                    }),
+                }
+                || launch_dir_matches(s.working_dir.as_deref(), folder_path);
+            if hit {
+                matched.push((id, lock));
+            }
+        }
+        matched.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut guards = Vec::with_capacity(matched.len());
+        let mut connection_ids = Vec::with_capacity(matched.len());
+        for (id, lock) in matched {
+            guards.push(lock.lock_owned().await);
+            connection_ids.push(id);
+        }
+        ConversationConnectionsLock {
+            connection_ids,
+            _guards: guards,
+        }
+    }
+
     /// The first reason any connection under `lock` must not be ended now:
     /// everything the idle sweep honours, plus a turn in flight and an open
     /// goal loop (its continuations are turns the agent starts itself, which

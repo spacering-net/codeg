@@ -2377,7 +2377,8 @@
         "setAliasPlaceholder": "Saisir un alias (laisser vide pour effacer)",
         "setAliasSave": "Enregistrer",
         "setAliasCancel": "Annuler",
-        "removeFromWorkspace": "Retirer de l'espace de travail"
+        "removeFromWorkspace": "Retirer de l'espace de travail",
+        "relocatePath": "Modifier le chemin…"
       },
       "manageConversations": {
         "title": "Gérer les conversations",
@@ -2458,7 +2459,11 @@
       "sectionAssistants": "Assistants",
       "timeGroupPrioritiesTooltip": "Comprend les sessions actuellement en cours d'exécution",
       "recentGroupingModeTime": "Passer au regroupement par date",
-      "recentGroupingModeFlat": "Passer à la liste plate"
+      "recentGroupingModeFlat": "Passer à la liste plate",
+      "missingFolderBadge": "Dossier introuvable sur le disque",
+      "missingFolderNotice": "Dossier supprimé ou déplacé",
+      "relocatePathAction": "Modifier le chemin",
+      "removeFolderAction": "Retirer"
     },
     "conversation": {
       "reloadFailed": "Échec du rechargement de la conversation : {message}",
@@ -2504,7 +2509,9 @@
         "toolError": "Erreur",
         "turnFailed": "Échec du tour"
       },
-      "moreActions": "Plus d’actions"
+      "moreActions": "Plus d’actions",
+      "missingFolderBanner": "Le dossier « {path} » a été supprimé ou déplacé. Mettez à jour son chemin pour continuer à discuter tout en conservant tout l’historique.",
+      "relocatePathAction": "Modifier le chemin"
     },
     "sessionDetails": {
       "menuLabel": "Détails de la session",
@@ -2664,7 +2671,8 @@
         "reconnectInterrupts": "La reconnexion redémarre l'agent et interrompt le travail en cours.",
         "reconnect": "Reconnecter",
         "reconnecting": "Reconnexion...",
-        "reconnectUnavailable": "Aucune session à laquelle se reconnecter pour l'instant."
+        "reconnectUnavailable": "Aucune session à laquelle se reconnecter pour l'instant.",
+        "relocateFolder": "Modifier le chemin du dossier"
       },
       "tasks": {
         "title": "Tâches"
@@ -3572,14 +3580,17 @@
       "acpConnections": {
         "actions": {
           "openAgentsSettings": "Ouvrir les paramètres des agents",
-          "retry": "Réessayer"
+          "retry": "Réessayer",
+          "relocateFolder": "Modifier le chemin"
         },
         "blocked": {
           "missingConfig": "Impossible de lire la configuration actuelle de l'agent.",
           "disabled": "{agent} est désactivé dans les paramètres des agents. Activez-le avant de vous connecter.",
           "unavailable": "{agent} n'est pas disponible sur la plateforme actuelle.",
           "sdkMissing": "Le SDK de {agent} n'est pas installé",
-          "adapterMissing": "L'adaptateur ACP de {agent} n'est pas installé"
+          "adapterMissing": "L'adaptateur ACP de {agent} n'est pas installé",
+          "workingDirMissingTitle": "Dossier supprimé ou déplacé",
+          "workingDirMissing": "Le dossier « {path} » n’existe plus sur le disque. Modifiez son chemin pour continuer."
         },
         "backendErrors": {
           "initializeTimeout": "Le handshake de connexion de {agent} a expiré (aucune réponse après 60 secondes). Ouvrez Paramètres pour vérifier la configuration de l'agent et du réseau.",
@@ -4605,6 +4616,20 @@
     },
     "toasts": {
       "cloneFailed": "Échec du clonage du dépôt"
+    },
+    "relocate": {
+      "title": "Modifier le chemin du dossier",
+      "description": "Sélectionnez le nouveau répertoire pour ce projet. Toutes les conversations existantes seront conservées et pourront reprendre sans interruption.",
+      "currentPathLabel": "Ancien chemin",
+      "historyPreservedNote": "L’historique des conversations IA reste consultable et reprenable après la mise à jour du chemin.",
+      "confirm": "Mettre à jour le chemin",
+      "relocatedToast": "Chemin de « {name} » mis à jour vers {path}",
+      "errors": {
+        "invalidDir": "Le chemin sélectionné n’existe pas ou n’est pas un répertoire.",
+        "alreadyExists": "Un autre dossier de l’espace de travail utilise déjà ce chemin.",
+        "busy": "Terminez ou arrêtez les tours d’agent actifs dans ce dossier avant de modifier son chemin.",
+        "notFound": "Ce dossier de l’espace de travail est introuvable."
+      }
     }
   },
   "ProjectBoot": {
