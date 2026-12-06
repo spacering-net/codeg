@@ -18,7 +18,6 @@
 use sea_orm::{ConnectionTrait, DbBackend, Statement, Value};
 use sea_orm_migration::prelude::*;
 
-use crate::models::model_provider::legacy;
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -119,7 +118,7 @@ impl MigrationTrait for Migration {
             .await?;
 
             // The bindings keep what their provider had.
-            let protocol = legacy::protocol(&agent_type).map(|p| p.as_str().to_string());
+            let protocol = legacy::protocol(&agent_type).map(str::to_string);
             db.execute(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "UPDATE agent_setting SET model_provider_protocol = ?, model_provider_model = ? \
@@ -192,6 +191,226 @@ enum AgentSetting {
     Table,
     ModelProviderProtocol,
     ModelProviderModel,
+}
+
+/// Reading a provider row written before providers were keyed by protocol,
+/// when each one belonged to a single agent type and kept that agent's model
+/// settings: `models::model_provider::legacy`, and the part of
+/// `acp::codex_model_catalog::parse_model_config` it reads, as they were
+/// when this migration was written, frozen here so what it converts never
+/// changes with them. Config sync, which still reads snapshots taken before
+/// this, keeps using the live ones; the root crate tests that the two agree.
+pub mod legacy {
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Map, Value};
+
+    /// One format a provider serves, at its base URL, serialised as
+    /// `ProviderEndpoint` is (`protocol` is the format's wire name).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Endpoint {
+        pub protocol: &'static str,
+        pub base_url: String,
+    }
+
+    /// A model the provider serves, serialised as `ProviderModelEntry` with
+    /// no name and no context window.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct ModelEntry {
+        pub id: String,
+    }
+
+    /// The agent type a legacy row was for: `agent_type`, else the first of
+    /// `agent_types_json` (rows from before the single-type migration).
+    pub fn agent_type(agent_type: &str, agent_types_json: Option<&str>) -> String {
+        if !agent_type.trim().is_empty() {
+            return agent_type.trim().to_string();
+        }
+        agent_types_json
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+            .and_then(|list| list.into_iter().next())
+            .unwrap_or_default()
+    }
+
+    /// The wire name of the format the agent a legacy row was for spoke to
+    /// it. Only Claude Code, Codex and Gemini could have a provider.
+    pub fn protocol(agent_type: &str) -> Option<&'static str> {
+        match agent_type {
+            "claude_code" => Some("anthropic_messages"),
+            "codex" => Some("openai_responses"),
+            "gemini" => Some("gemini"),
+            _ => None,
+        }
+    }
+
+    pub fn endpoints(agent_type: &str, api_url: &str) -> Vec<Endpoint> {
+        match protocol(agent_type) {
+            Some(protocol) if !api_url.trim().is_empty() => vec![Endpoint {
+                protocol,
+                base_url: api_url.trim().to_string(),
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The model ids a legacy row's agent-specific model value names, each
+    /// once, in order: Claude's slots and picker ids, Codex's custom slugs and
+    /// picked list ids, Gemini's model.
+    pub fn model_ids(agent_type: &str, model: Option<&str>) -> Vec<ModelEntry> {
+        let Some(raw) = model.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = Vec::new();
+        match agent_type {
+            "claude_code" => {
+                if let Ok(Value::Object(obj)) = serde_json::from_str(raw) {
+                    for key in [
+                        "main",
+                        "reasoning",
+                        "haiku",
+                        "sonnet",
+                        "opus",
+                        "fable",
+                        "customOption",
+                    ] {
+                        if let Some(id) = obj.get(key).and_then(|v| v.as_str()) {
+                            ids.push(id.to_string());
+                        }
+                    }
+                    if let Some(list) = obj.get("pickerModels").and_then(|v| v.as_array()) {
+                        ids.extend(list.iter().filter_map(|v| v.as_str()).map(str::to_string));
+                    }
+                }
+            }
+            "codex" => ids.extend(codex_model_ids(raw)),
+            _ => ids.push(raw.to_string()),
+        }
+        let mut seen = std::collections::HashSet::new();
+        ids.into_iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+            .map(|id| ModelEntry { id })
+            .collect()
+    }
+
+    /// A Codex custom model as the compact config stores it. Only `slug` is
+    /// read; the other fields are kept so a value of the wrong shape fails
+    /// the whole config, as the live parse does.
+    #[allow(dead_code)]
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CodexCustomEntry {
+        slug: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        #[serde(default)]
+        context_window: Option<u64>,
+        base: String,
+        #[serde(default)]
+        overrides: Map<String, Value>,
+    }
+
+    /// The compact Codex model config, less its `catalog` (read on its own,
+    /// leniently). `excluded_officials` is not read but kept for the same
+    /// reason as above.
+    #[allow(dead_code)]
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CodexModelConfig {
+        #[serde(default)]
+        customs: Vec<CodexCustomEntry>,
+        #[serde(default)]
+        excluded_officials: Vec<String>,
+        #[serde(default)]
+        default: Option<String>,
+    }
+
+    /// The ids a Codex model value names, as `parse_model_config` read it:
+    /// the customs' slugs, then the ids picked from the provider's list,
+    /// then the default.
+    ///
+    /// - New shape `{"customs":[…],"excludedOfficials":[…],"default":…,
+    ///   "catalog":{…}}` (any one of the keys is enough).
+    /// - Legacy `{"models":[…],"default":…}`: each model's slug.
+    /// - Any other JSON object: nothing.
+    /// - A bare slug (JSON-quoted or not): that slug.
+    fn codex_model_ids(raw: &str) -> Vec<String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(mut obj)) => {
+                if obj.contains_key("customs")
+                    || obj.contains_key("excludedOfficials")
+                    || obj.contains_key("catalog")
+                {
+                    let selected = obj
+                        .remove("catalog")
+                        .as_ref()
+                        .map(catalog_selected)
+                        .unwrap_or_default();
+                    let config: CodexModelConfig =
+                        serde_json::from_value(Value::Object(obj)).unwrap_or_default();
+                    let mut ids: Vec<String> =
+                        config.customs.into_iter().map(|c| c.slug).collect();
+                    ids.extend(selected);
+                    ids.extend(config.default);
+                    return ids;
+                }
+                if let Some(models) = obj.get("models").and_then(Value::as_array) {
+                    let mut ids: Vec<String> = models.iter().filter_map(legacy_slug).collect();
+                    ids.extend(obj.get("default").and_then(Value::as_str).map(str::to_owned));
+                    return ids;
+                }
+                Vec::new()
+            }
+            Ok(Value::String(s)) => single_slug(&s),
+            _ => single_slug(raw),
+        }
+    }
+
+    /// The slug of one legacy `{slug,base,…}` entry.
+    fn legacy_slug(m: &Value) -> Option<String> {
+        m.as_object()?
+            .get("slug")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    /// A bare slug: one custom cloning it, and the default.
+    fn single_slug(slug: &str) -> Vec<String> {
+        let slug = slug.trim().to_string();
+        if slug.is_empty() {
+            return Vec::new();
+        }
+        vec![slug.clone(), slug]
+    }
+
+    /// The ids picked from a provider's list (`catalog.selected`), trimmed,
+    /// sorted and each once; nothing when `catalog` is not an object.
+    fn catalog_selected(value: &Value) -> Vec<String> {
+        let Some(obj) = value.as_object() else {
+            return Vec::new();
+        };
+        let mut selected: Vec<String> = obj
+            .get("selected")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        selected.sort();
+        selected.dedup();
+        selected
+    }
 }
 
 #[cfg(test)]

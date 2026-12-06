@@ -159,8 +159,10 @@ impl ModelProviderInfo {
 
 /// Reading a provider row written before providers were keyed by protocol,
 /// when each one belonged to a single agent type and kept that agent's model
-/// settings. Shared by the migration that converted the rows and by config
-/// sync, which still has to read snapshots taken before it.
+/// settings. Config sync still has to read snapshots taken before the
+/// migration that converted the rows; that migration keeps a frozen copy of
+/// this (`codeg_db_schema::db::migration::frozen::legacy`), and
+/// `db::frozen_migration_tests` checks the two agree.
 pub mod legacy {
     use super::{ProviderEndpoint, ProviderModelEntry, ProviderProtocol};
 

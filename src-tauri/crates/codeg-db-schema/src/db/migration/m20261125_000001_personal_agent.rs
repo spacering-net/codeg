@@ -28,8 +28,6 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseTransaction, DbBackend, Statement, TransactionTrait,
 };
 
-use crate::models::personal_agent_bots::BotAvatar;
-
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
@@ -700,8 +698,7 @@ async fn convert_assistants(conn: &DatabaseTransaction) -> Result<(), DbErr> {
         let enabled: bool = row.try_get("", "enabled")?;
         let sort_order: i32 = row.try_get("", "sort_order")?;
         let uid = uuid::Uuid::new_v4().simple().to_string();
-        let avatar = serde_json::to_string(&BotAvatar::default_for(&uid))
-            .map_err(|e| DbErr::Custom(e.to_string()))?;
+        let avatar = default_avatar_json(&uid).map_err(|e| DbErr::Custom(e.to_string()))?;
         let persona = Some(description.trim())
             .filter(|d| !d.is_empty())
             .map(str::to_string);
@@ -745,12 +742,86 @@ async fn convert_assistants(conn: &DatabaseTransaction) -> Result<(), DbErr> {
     Ok(())
 }
 
+/// The shapes a converted assistant was given (`DEFAULT_SHAPES` of
+/// `models::personal_agent_bots` when this migration was written), frozen
+/// here so the faces this step picks never change with the live list.
+const DEFAULT_SHAPES: [&str; 12] = [
+    "terminal",
+    "braces",
+    "shield",
+    "chip",
+    "bug",
+    "cursor",
+    "gear",
+    "file",
+    "magnifier",
+    "package",
+    "rocket",
+    "mug",
+];
+/// The colours a converted assistant was given (`DEFAULT_COLORS`, frozen
+/// likewise).
+const DEFAULT_COLORS: [&str; 10] = [
+    "brown", "red", "orange", "yellow", "green", "teal", "blue", "purple", "magenta", "gray",
+];
+
+/// A face as the `personal_agent.avatar` column stores it (the `Face` arm
+/// of `BotAvatar`, serialised the same way).
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum FrozenAvatar {
+    Face { shape: String, color: String },
+}
+
+/// The default face for an assistant, by its uid, as the `avatar` column
+/// stores it: `BotAvatar::default_for` as it was when this migration was
+/// written (FNV-1a over the uid), frozen. The root crate tests that the live
+/// one still agrees.
+pub fn default_avatar_json(uid: &str) -> Result<String, serde_json::Error> {
+    let h = fnv1a(uid);
+    serde_json::to_string(&FrozenAvatar::Face {
+        shape: DEFAULT_SHAPES
+            [((h / DEFAULT_COLORS.len() as u32) % DEFAULT_SHAPES.len() as u32) as usize]
+            .to_string(),
+        color: DEFAULT_COLORS[(h % DEFAULT_COLORS.len() as u32) as usize].to_string(),
+    })
+}
+
+fn fnv1a(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
 #[cfg(test)]
 mod tests {
     use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
     use sea_orm_migration::MigratorTrait;
 
     use crate::db::migration::Migrator;
+
+    /// The frozen default face picks what it picked when this migration was
+    /// written (values worked out by hand from FNV-1a).
+    #[test]
+    fn the_frozen_default_face_is_the_one_released() {
+        for (uid, shape, color) in [
+            ("", "gear", "red"),
+            ("0f3a9c", "gear", "yellow"),
+            ("a", "rocket", "brown"),
+            ("codeg", "magnifier", "gray"),
+            ("3f1c2b9d8e7a4f60b1c2d3e4f5a6b7c8", "file", "orange"),
+            ("00000000000000000000000000000000", "gear", "gray"),
+        ] {
+            assert_eq!(
+                super::default_avatar_json(uid).expect("json"),
+                format!(r#"{{"kind":"face","shape":"{shape}","color":"{color}"}}"#),
+                "{uid:?}"
+            );
+        }
+    }
 
     async fn names(conn: &sea_orm::DatabaseConnection, sql: &str) -> Vec<String> {
         conn.query_all(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))

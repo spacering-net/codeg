@@ -1033,8 +1033,8 @@ pub async fn prune_for_conversations(
 }
 
 /// [`prune_for_conversations`] inside a transaction the caller holds and
-/// commits, without the lock: for a caller that runs before anything else
-/// writes the canvas (a migration).
+/// commits, without the lock. (`m20261201_000001_personal_agent_handoff`,
+/// which ran before anything else writes the canvas, keeps a frozen copy.)
 pub async fn prune_for_conversations_in<C: ConnectionTrait>(
     txn: &C,
     conversation_ids: &[i32],

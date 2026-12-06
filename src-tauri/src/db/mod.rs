@@ -6,6 +6,9 @@ pub use codeg_db_schema::db::{entities, migration};
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_helpers;
 
+#[cfg(test)]
+mod frozen_migration_tests;
+
 use std::path::Path;
 use std::time::Duration;
 
