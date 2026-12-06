@@ -713,7 +713,13 @@ struct Entry {
 
 fn registry() -> &'static RwLock<HashMap<&'static str, Entry>> {
     static REGISTRY: OnceLock<RwLock<HashMap<&'static str, Entry>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+    REGISTRY.get_or_init(|| {
+        // `AgentType`'s `Display` lives in `codeg_protocol`, which cannot see
+        // this registry: it names a custom agent through here once the
+        // registry exists (before that there is no name to find anyway).
+        crate::models::agent::set_display_name_resolver(display_name);
+        RwLock::new(HashMap::new())
+    })
 }
 
 fn fingerprint(def: &CustomAgentDef) -> String {

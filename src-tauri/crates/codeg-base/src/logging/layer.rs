@@ -268,9 +268,9 @@ mod tests {
     #[test]
     fn nested_spans_captured_root_to_leaf() {
         let recs = records_for("codeg_test_spans", || {
-            let outer = tracing::info_span!("outer", a = 1);
+            let outer = tracing::info_span!(target: "codeg_lib::logging::layer", "outer", a = 1);
             let _o = outer.enter();
-            let inner = tracing::info_span!("inner", b = 2);
+            let inner = tracing::info_span!(target: "codeg_lib::logging::layer", "inner", b = 2);
             let _i = inner.enter();
             tracing::info!(target: "codeg_test_spans", c = 3, "in span");
         });
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn span_field_recorded_after_creation_is_captured() {
         let recs = records_for("codeg_test_late", || {
-            let span = tracing::info_span!("late", id = tracing::field::Empty);
+            let span = tracing::info_span!(target: "codeg_lib::logging::layer", "late", id = tracing::field::Empty);
             let _g = span.enter();
             span.record("id", "abc");
             tracing::info!(target: "codeg_test_late", "after record");
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn span_field_named_message_is_kept() {
         let recs = records_for("codeg_test_spanmsg", || {
-            let span = tracing::info_span!("op", message = "span note");
+            let span = tracing::info_span!(target: "codeg_lib::logging::layer", "op", message = "span note");
             let _g = span.enter();
             tracing::info!(target: "codeg_test_spanmsg", "event msg");
         });

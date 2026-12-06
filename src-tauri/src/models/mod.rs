@@ -1,4 +1,4 @@
-pub mod agent;
+pub use codeg_protocol::models::agent;
 pub mod assistant;
 pub mod automation;
 pub mod background;

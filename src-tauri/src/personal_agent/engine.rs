@@ -61,7 +61,7 @@ use crate::models::personal_agent::{
     TurnAt, TurnInfo, UsageReading,
 };
 use crate::models::system::{AppLocale, LanguageMode};
-use crate::models::personal_agent_bots::BotAvatar;
+use crate::models::personal_agent_bots::{BotAvatar, BotAvatarExt};
 use crate::models::personal_agent_prefs::TidyMode;
 use crate::models::{AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
 use crate::web::event_bridge::{emit_event, EventEmitter};

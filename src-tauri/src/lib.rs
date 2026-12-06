@@ -25,7 +25,7 @@ mod app_error;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod app_menu;
 pub mod app_state;
-pub mod appimage_env;
+pub use codeg_base::appimage_env;
 pub mod automation;
 pub mod backgrounds;
 /// Built-in browser. Only its wire types and its grant rules compile in server
@@ -45,21 +45,21 @@ pub mod git_repo;
 /// The SpaceRing Harness catalog: the one client, cache and set of rules
 /// every request to it goes through (both runtimes).
 pub mod harness;
-pub mod intern;
+pub use codeg_protocol::intern;
 pub mod keyring_store;
 pub mod logging;
 pub mod models;
 mod network;
 pub mod office_watch;
 pub mod parsers;
-pub mod paths;
+pub use codeg_base::paths;
 pub mod personal_agent;
 pub mod pet_sessions;
 pub mod pet_state_mapper;
 pub mod pets;
 #[cfg(feature = "tauri-runtime")]
 pub mod preferences;
-pub mod process;
+pub use codeg_base::process;
 pub mod process_tree;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
@@ -933,11 +933,9 @@ mod tauri_app {
                 tauri::async_runtime::block_on(crate::logging::init::apply_persisted_level(
                     &db.conn,
                 ));
-                if let Some(hub) = crate::logging::hub::log_hub() {
-                    hub.set_emitter(crate::web::event_bridge::EventEmitter::from_app(
-                        app.handle(),
-                    ));
-                }
+                crate::logging::attach_event_emitter(
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                );
 
                 // Load saved appearance settings before any window is created.
                 tauri::async_runtime::block_on(windows::load_saved_zoom(&db.conn));

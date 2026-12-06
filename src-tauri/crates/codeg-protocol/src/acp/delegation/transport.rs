@@ -284,7 +284,7 @@ pub struct BrokerCreateWorkTaskRequest {
 /// `timeline_read`). One message for the whole group: the companion only checks
 /// the call's shape, and the app — which alone knows whether the caller is the
 /// personal agent's current connection — validates and answers it. Answered
-/// with a [`crate::personal_agent::tools::ToolOutcome`].
+/// with a `personal_agent::tools::ToolOutcome`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrokerPersonalAgentRequest {
     pub token: String,
@@ -761,7 +761,7 @@ pub async fn client_ask_round_trip(
 }
 
 /// Dispatch a `get_session_info` request and read back the serialized
-/// [`crate::acp::session_info::SessionInfo`] envelope (metadata + stats, and the
+/// `acp::session_info::SessionInfo` envelope (metadata + stats, and the
 /// recent messages when `max_messages > 0`).
 pub async fn client_session_round_trip(
     socket_path: &str,
@@ -822,7 +822,7 @@ pub async fn client_create_work_task_round_trip(
 }
 
 /// Dispatch one personal-agent tool call and read back the serialized
-/// [`crate::personal_agent::tools::ToolOutcome`].
+/// `personal_agent::tools::ToolOutcome`.
 pub async fn client_personal_agent_round_trip(
     socket_path: &str,
     req: &BrokerPersonalAgentRequest,

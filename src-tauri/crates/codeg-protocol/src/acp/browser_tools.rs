@@ -528,7 +528,7 @@ impl BrowserTabOp {
 /// Listener-facing access to the built-in browser's agent surface. The
 /// production impl (`crate::commands::browser::McpBrowserTools`) exists only in
 /// the desktop build; server mode and tests use [`NoBrowserTabs`]. Mirrors
-/// [`crate::acp::session_info::SessionInfoAccess`].
+/// `acp::session_info::SessionInfoAccess`.
 #[async_trait]
 pub trait BrowserToolAccess: Send + Sync {
     /// Every tab this agent may be told about. Never an error: "no tabs" and

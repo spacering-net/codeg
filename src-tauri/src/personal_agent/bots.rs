@@ -31,7 +31,8 @@ use crate::db::service::personal_agent_service::{
 use crate::models::assistant::AssistantAgentConfig;
 use crate::models::personal_agent::{PersonalAgentChange, PersonalAgentSettings, TimelineRow};
 use crate::models::personal_agent_bots::{
-    BotAvatar, BotDeleteOptions, BotImpact, ImpactBot, ImpactWork, PickedFrom, PickedOption,
+    BotAvatar, BotAvatarExt, BotDeleteOptions, BotImpact, ImpactBot, ImpactWork, PickedFrom,
+    PickedOption,
 };
 use crate::models::system::AppLocale;
 use crate::models::AgentType;

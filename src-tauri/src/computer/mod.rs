@@ -70,14 +70,14 @@
 //! - `indicator` — the strip above every window while anything is shared
 //! - `marker`    — the mark an action leaves where it landed
 
-pub mod agent;
+pub use codeg_protocol::computer::agent;
 pub mod backend;
 pub mod driver;
-pub mod keys;
+pub use codeg_protocol::computer::keys;
 pub mod protocol;
 pub mod stop_shortcut;
-pub mod targets;
-pub mod types;
+pub use codeg_protocol::computer::targets;
+pub use codeg_protocol::computer::types;
 
 // Shared with the helper, which is a package of its own
 // (`apps/codeg-computer-helper`); its executor (`helper`) is not linked here.

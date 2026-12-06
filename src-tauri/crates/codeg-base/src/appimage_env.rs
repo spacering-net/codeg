@@ -119,7 +119,18 @@ pub fn drop_codeg_only(command: &mut Command) {
 /// not: Codeg Web's SRN sign-in (`srn::web::config`) — the public URL, the
 /// client ID and, above all, the path of the client secret's file. Agents,
 /// terminals and their MCP servers run code the operator does not control.
-pub const CODEG_ONLY: &[&str] = crate::srn::web::config::CHILD_HIDDEN_ENV;
+pub const CODEG_ONLY: &[&str] = CHILD_HIDDEN_ENV;
+
+/// Codeg Web's public address (`srn::web::config`, which re-exports it).
+pub const SRN_PUBLIC_URL_ENV: &str = "CODEG_PUBLIC_URL";
+/// Codeg Web's own SRN client ID (`srn::web::config`, which re-exports it).
+pub const SRN_CLIENT_ID_ENV: &str = "CODEG_SRN_CLIENT_ID";
+/// The file holding Codeg Web's SRN client secret (`srn::web::config`, which
+/// re-exports it).
+pub const SRN_CLIENT_SECRET_FILE_ENV: &str = "CODEG_SRN_CLIENT_SECRET_FILE";
+
+/// What no program Codeg starts inherits.
+pub const CHILD_HIDDEN_ENV: &[&str] = &[SRN_PUBLIC_URL_ENV, SRN_CLIENT_ID_ENV, SRN_CLIENT_SECRET_FILE_ENV];
 
 /// [`restore`] for a tokio command.
 pub fn restore_tokio(command: &mut tokio::process::Command) {

@@ -1,7 +1,7 @@
 //! Process-lifetime string interning for **runtime-defined agent metadata**.
 //!
 //! `AgentType` is `Copy` and threaded by value through ~900 call sites, and
-//! [`crate::acp::registry::AcpAgentMeta`] / [`crate::acp::registry::AgentDistribution`]
+//! `acp::registry::AcpAgentMeta` / `acp::registry::AgentDistribution`
 //! are built entirely from `&'static str` because every agent used to be a
 //! compile-time constant. Custom ACP agents break that assumption: their id,
 //! name, package spec and download URLs come from the database at runtime.

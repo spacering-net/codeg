@@ -411,9 +411,7 @@ async fn async_main(
 
     // Logging phase 3: wire the emitter so the Logs viewer's live tail
     // (`logs://appended`) reaches WS clients.
-    if let Some(hub) = codeg_lib::logging::hub::log_hub() {
-        hub.set_emitter(state.emitter.clone());
-    }
+    codeg_lib::logging::attach_event_emitter(state.emitter.clone());
 
     // Apply persisted delegation settings (depth, enabled) before
     // the listener starts accepting so even the first companion request

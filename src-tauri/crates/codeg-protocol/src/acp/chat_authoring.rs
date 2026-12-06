@@ -171,7 +171,7 @@ impl AuthoringOutcome {
 /// helpers the UI uses (so the board / automations list get their broadcasts and
 /// the work-task pump its nudge). Kept as a trait so the listener stays
 /// decoupled from the DB and tests can stub it. Mirrors
-/// [`crate::acp::work_task_tools::WorkTaskToolAccess`].
+/// `acp::work_task_tools::WorkTaskToolAccess`.
 #[async_trait]
 pub trait ChatAuthoringAccess: Send + Sync {
     async fn create_automation(

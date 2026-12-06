@@ -8,4 +8,4 @@ src-tauri/resources/codex/bundled-catalog.json
 docs/
 pnpm-lock.yaml
 browser-agent/vendor/
-src-tauri/src/browser/js/
+src-tauri/crates/codeg-protocol/src/browser/js/

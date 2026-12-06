@@ -224,6 +224,17 @@ pub fn codeg_text_generation_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(CODEG_DIR_NAME).join(TEXT_GENERATION_DIR_NAME))
 }
 
+/// Make a path absolute without requiring it to exist on disk. Falls back
+/// to the original path if the current directory is unreadable.
+pub fn absolutize(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(p))
+        .unwrap_or_else(|_| p.to_path_buf())
+}
+
 /// The data directory the desktop app exports as `CODEG_DATA_DIR` at the top
 /// of `run()`, before the logging init or anything else reads it: a preset
 /// `CODEG_DATA_DIR` (the operator's, or inherited from the codeg that launched
@@ -244,9 +255,9 @@ pub fn desktop_data_dir(
     identifier: &str,
 ) -> Option<PathBuf> {
     if let Some(custom) = preset.filter(|s| !s.is_empty()) {
-        return Some(crate::git_credential::absolutize(Path::new(custom)));
+        return Some(absolutize(Path::new(custom)));
     }
-    platform_data_dir.map(|dir| crate::git_credential::absolutize(&dir.join(identifier)))
+    platform_data_dir.map(|dir| absolutize(&dir.join(identifier)))
 }
 
 /// Single source of truth for "where does the database live, and where
@@ -275,9 +286,9 @@ pub fn desktop_data_dir(
 /// operator pre-set `CODEG_DATA_DIR` to a custom location.
 pub fn resolve_effective_data_dir(tauri_fallback: &Path) -> PathBuf {
     if let Some(custom) = std::env::var_os("CODEG_DATA_DIR").filter(|s| !s.is_empty()) {
-        return crate::git_credential::absolutize(Path::new(&custom));
+        return absolutize(Path::new(&custom));
     }
-    crate::git_credential::absolutize(tauri_fallback)
+    absolutize(tauri_fallback)
 }
 
 /// Drop the Windows extended-length ("verbatim") prefix from a path, so the
