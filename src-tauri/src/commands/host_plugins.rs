@@ -1,0 +1,214 @@
+use std::sync::Arc;
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::app_error::AppCommandError;
+use crate::host_plugins::source::{self, PluginIndex, Registry};
+use crate::host_plugins::{
+    ExpectedPlugin, HostPlugins, InstallPreview, InstalledPlugin, Mutation, PluginSettings,
+    PluginUpdate, SettingsChangedEvent, SettingsRequest, CATALOG_CHANGED, SETTINGS_CHANGED,
+};
+use crate::web::event_bridge::{emit_event, EventEmitter};
+
+pub async fn apply_core(
+    plugins: &Arc<HostPlugins>,
+    emitter: &EventEmitter,
+    mutation: Mutation,
+) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+    let catalog = plugins.apply_async(mutation).await?;
+    emit_event(emitter, CATALOG_CHANGED, ());
+    Ok(catalog)
+}
+
+pub async fn preview_install_core(
+    plugins: &HostPlugins,
+    input: &str,
+    registry: Registry,
+    expected: Option<ExpectedPlugin>,
+) -> Result<InstallPreview, AppCommandError> {
+    plugins.preview_install(input, registry, expected).await
+}
+
+pub fn confirm_install_core(
+    plugins: &HostPlugins,
+    emitter: &EventEmitter,
+    ticket: Uuid,
+) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+    let catalog = plugins.confirm_install(ticket)?;
+    emit_event(emitter, CATALOG_CHANGED, ());
+    Ok(catalog)
+}
+
+pub async fn update_core(
+    plugins: &HostPlugins,
+    emitter: &EventEmitter,
+    plugin_id: &str,
+) -> Result<PluginUpdate, AppCommandError> {
+    let update = plugins.update(plugin_id).await?;
+    if update.updated {
+        emit_event(emitter, CATALOG_CHANGED, ());
+    }
+    Ok(update)
+}
+
+pub async fn fetch_index_core(url: &str) -> Result<PluginIndex, AppCommandError> {
+    source::fetch_index(url).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_list(
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+    plugins.list()
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_apply(
+    app: tauri::AppHandle,
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    mutation: Mutation,
+) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+    apply_core(&plugins, &EventEmitter::from_app(&app), mutation).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_activity(
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    plugin_id: String,
+    folder_id: i32,
+) -> Result<Vec<crate::host_plugins::TurnActivity>, AppCommandError> {
+    plugins.activity(&plugin_id, folder_id)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_update(
+    app: tauri::AppHandle,
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    plugin_id: String,
+) -> Result<PluginUpdate, AppCommandError> {
+    update_core(&plugins, &EventEmitter::from_app(&app), &plugin_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_fetch_index(url: String) -> Result<PluginIndex, AppCommandError> {
+    fetch_index_core(&url).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_preview_install(
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    input: String,
+    registry: Registry,
+    expected: Option<ExpectedPlugin>,
+) -> Result<InstallPreview, AppCommandError> {
+    preview_install_core(&plugins, &input, registry, expected).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_confirm_install(
+    app: tauri::AppHandle,
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    ticket: Uuid,
+) -> Result<Vec<InstalledPlugin>, AppCommandError> {
+    confirm_install_core(&plugins, &EventEmitter::from_app(&app), ticket)
+}
+
+pub async fn call_core(
+    plugins: &Arc<HostPlugins>,
+    plugin_id: String,
+    method: String,
+    input: Value,
+    conversation_id: Option<i32>,
+) -> Result<Value, AppCommandError> {
+    plugins
+        .call(&plugin_id, method, input, conversation_id)
+        .await
+}
+
+pub async fn client_html_core(
+    plugins: &Arc<HostPlugins>,
+    plugin_id: String,
+) -> Result<Arc<str>, AppCommandError> {
+    let plugins = plugins.clone();
+    tokio::task::spawn_blocking(move || plugins.client_html(&plugin_id))
+        .await
+        .map_err(|_| {
+            AppCommandError::new(
+                crate::app_error::AppErrorCode::TaskExecutionFailed,
+                "Plugin client HTML operation stopped",
+            )
+        })?
+}
+
+pub async fn settings_core(
+    plugins: &Arc<HostPlugins>,
+    emitter: &EventEmitter,
+    plugin_id: String,
+    request: SettingsRequest,
+) -> Result<PluginSettings, AppCommandError> {
+    let plugins = plugins.clone();
+    let saved = matches!(request, SettingsRequest::Save { .. });
+    let id = plugin_id.clone();
+    let settings = tokio::task::spawn_blocking(move || match request {
+        SettingsRequest::Read => plugins.settings(&id),
+        SettingsRequest::Save { revision, value } => plugins.save_settings(&id, revision, value),
+    })
+    .await
+    .map_err(|_| {
+        AppCommandError::new(
+            crate::app_error::AppErrorCode::TaskExecutionFailed,
+            "Plugin settings operation stopped",
+        )
+    })??;
+    if saved {
+        emit_event(
+            emitter,
+            SETTINGS_CHANGED,
+            SettingsChangedEvent {
+                plugin_id,
+                revision: settings.revision,
+            },
+        );
+    }
+    Ok(settings)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_call(
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    plugin_id: String,
+    method: String,
+    input: Value,
+    conversation_id: Option<i32>,
+) -> Result<Value, AppCommandError> {
+    call_core(&plugins, plugin_id, method, input, conversation_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_client_html(
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    plugin_id: String,
+) -> Result<Arc<str>, AppCommandError> {
+    client_html_core(&plugins, plugin_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn host_plugins_settings(
+    app: tauri::AppHandle,
+    plugins: tauri::State<'_, Arc<HostPlugins>>,
+    plugin_id: String,
+    request: SettingsRequest,
+) -> Result<PluginSettings, AppCommandError> {
+    settings_core(&plugins, &EventEmitter::from_app(&app), plugin_id, request).await
+}
