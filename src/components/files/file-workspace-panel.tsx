@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
-import { ChevronDown, ChevronRight, FileCode2, FileIcon } from "lucide-react"
+import { useBrowserSurface } from "@/hooks/use-browser-surface"
+import { ChevronDown, ChevronRight, Compass, FileCode2, FileIcon } from "lucide-react"
 import type {
   editor as MonacoEditorNs,
   IDisposable,
@@ -778,6 +779,8 @@ export function FileWorkspacePanel() {
 
 function FileWorkspacePanelBody() {
   const t = useTranslations("Folder.fileWorkspacePanel")
+  const fileWorkspaceT = useTranslations("Folder.fileWorkspace")
+  const browserSurface = useBrowserSurface()
   const { activeFileTab, pendingFileReveal, previewFileTabIds } =
     useWorkspaceFileTabs()
   const {
@@ -1692,6 +1695,19 @@ function FileWorkspacePanelBody() {
       <div className="h-full flex flex-col items-center justify-center text-center px-6">
         <FileCode2 className="h-8 w-8 text-muted-foreground/60 mb-3" />
         <p className="text-sm text-muted-foreground">{t("openFileOrDiff")}</p>
+        {/* An empty column is where a person stands before they have opened
+            anything, and until now it offered nothing to press — the browser
+            lived only behind a "+" that this same emptiness removed. */}
+        {browserSurface.available && (
+          <button
+            type="button"
+            onClick={() => void browserSurface.openPage()}
+            className="mt-3 inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs text-foreground/80 transition-colors hover:bg-accent hover:text-accent-foreground"
+          >
+            <Compass className="h-3.5 w-3.5" />
+            {fileWorkspaceT("newBrowserTab")}
+          </button>
+        )}
       </div>
     )
   }

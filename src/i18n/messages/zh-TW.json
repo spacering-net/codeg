@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "循環切換助手",
         "description": "在助手頁：依最近開啟的順序切換助手"
+      },
+      "open_browser_tab": {
+        "title": "開啟瀏覽器分頁",
+        "description": "開啟空白分頁，網址列已就緒。"
+      },
+      "focus_address_bar": {
+        "title": "聚焦網址列",
+        "description": "將游標移到目前頁面的網址列。"
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "輸入關鍵字搜尋會話",
       "typeToSearchFiles": "輸入關鍵字搜尋檔案或目錄",
       "noResults": "找不到結果。",
-      "untitledConversation": "未命名會話"
+      "untitledConversation": "未命名會話",
+      "openInBrowser": "在瀏覽器中開啟 {url}"
     },
     "folderTitleBar": {
       "showSidebar": "顯示側邊欄",

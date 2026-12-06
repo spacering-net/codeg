@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "アシスタントを順に切り替え",
         "description": "アシスタントページで：最近開いたアシスタントの間で切り替える"
+      },
+      "open_browser_tab": {
+        "title": "ブラウザタブを開く",
+        "description": "アドレス欄を使える状態で空のタブを開きます。"
+      },
+      "focus_address_bar": {
+        "title": "アドレスバーに移動",
+        "description": "開いているページのアドレス欄にカーソルを移します。"
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "入力して会話を検索",
       "typeToSearchFiles": "入力してファイルまたはディレクトリを検索",
       "noResults": "結果が見つかりません。",
-      "untitledConversation": "無題の会話"
+      "untitledConversation": "無題の会話",
+      "openInBrowser": "{url} をブラウザで開く"
     },
     "folderTitleBar": {
       "showSidebar": "サイドバーを表示",

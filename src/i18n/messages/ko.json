@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "어시스턴트 순환 전환",
         "description": "어시스턴트 페이지에서: 최근에 연 어시스턴트 사이를 전환"
+      },
+      "open_browser_tab": {
+        "title": "브라우저 탭 열기",
+        "description": "주소 입력란을 쓸 수 있는 빈 탭을 엽니다."
+      },
+      "focus_address_bar": {
+        "title": "주소 표시줄로 이동",
+        "description": "열린 페이지의 주소 입력란으로 커서를 옮깁니다."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "입력하여 대화를 검색하세요",
       "typeToSearchFiles": "입력하여 파일 또는 디렉토리를 검색하세요",
       "noResults": "검색 결과가 없습니다.",
-      "untitledConversation": "제목 없는 대화"
+      "untitledConversation": "제목 없는 대화",
+      "openInBrowser": "브라우저에서 {url} 열기"
     },
     "folderTitleBar": {
       "showSidebar": "사이드바 표시",

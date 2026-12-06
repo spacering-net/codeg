@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "Alternar assistentes",
         "description": "Na página de assistentes: alternar entre os assistentes abertos mais recentemente"
+      },
+      "open_browser_tab": {
+        "title": "Abrir aba do navegador",
+        "description": "Abre uma aba vazia com o campo de endereço pronto."
+      },
+      "focus_address_bar": {
+        "title": "Focar a barra de endereço",
+        "description": "Coloca o cursor no campo de endereço da página aberta."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "Digite para buscar conversas",
       "typeToSearchFiles": "Digite para buscar arquivos ou diretórios",
       "noResults": "Nenhum resultado encontrado.",
-      "untitledConversation": "Conversa sem título"
+      "untitledConversation": "Conversa sem título",
+      "openInBrowser": "Abrir {url} no navegador"
     },
     "folderTitleBar": {
       "showSidebar": "Mostrar barra lateral",

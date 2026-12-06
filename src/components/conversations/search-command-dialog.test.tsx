@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { SearchCommandDialog } from "./search-command-dialog"
 import enMessages from "@/i18n/messages/en.json"
@@ -25,10 +25,28 @@ vi.mock("@/contexts/tab-context", () => ({
 
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ openConversations: vi.fn() }),
+  useOptionalWorkbenchRoute: () => ({
+    openConversations: vi.fn(),
+    isConversations: true,
+  }),
 }))
 
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({ openFilePreview: vi.fn() }),
+  useOptionalWorkspaceActions: () => ({
+    openFilePreview: vi.fn(),
+    openBrowserTab: vi.fn(),
+  }),
+}))
+
+// The browser group is offered from here; the focus tests below want the list
+// without it, so it starts unavailable.
+const browserMock = vi.hoisted(() => ({ available: false }))
+vi.mock("@/lib/browser/use-browser-capabilities", () => ({
+  useBrowserCapabilities: () => ({ available: browserMock.available }),
+}))
+vi.mock("@/lib/browser/browser-api", () => ({
+  browserListTabs: vi.fn(async () => []),
 }))
 
 vi.mock("@/contexts/aux-panel-context", () => ({
@@ -153,5 +171,50 @@ describe("SearchCommandDialog focus", () => {
     fileTree.reset.mockClear()
     rerender(dialog(false))
     expect(fileTree.reset).toHaveBeenCalledExactlyOnceWith(true)
+  })
+})
+
+describe("SearchCommandDialog — going to a page", () => {
+  beforeEach(() => {
+    workspace.activeFolderId = null
+    workspace.conversations = []
+    browserMock.available = true
+  })
+
+  afterEach(() => {
+    browserMock.available = false
+  })
+
+  it("offers a browser tab while the list is empty", async () => {
+    renderDialog()
+    expect(
+      await screen.findByText(enMessages.Folder.statusBar.quickActions.browserTab)
+    ).toBeTruthy()
+  })
+
+  it("offers to open what reads as an address, and not what does not", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const input = await screen.findByPlaceholderText(
+      enMessages.Folder.search.placeholder
+    )
+
+    // A word is a search, not a host — no address row appears for it.
+    await user.type(input, "auth")
+    expect(screen.queryByText("https://auth/")).toBeNull()
+
+    await user.clear(input)
+    await user.type(input, "example.com")
+    // What the tab will actually load, not what was typed.
+    expect(await screen.findByText("https://example.com/")).toBeTruthy()
+  })
+
+  it("stays out of the list entirely when the browser cannot run here", async () => {
+    browserMock.available = false
+    renderDialog()
+    await screen.findByPlaceholderText(enMessages.Folder.search.placeholder)
+    expect(
+      screen.queryByText(enMessages.Folder.statusBar.quickActions.browserTab)
+    ).toBeNull()
   })
 })

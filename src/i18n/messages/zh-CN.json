@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "循环切换助手",
         "description": "在助手页：按最近打开的顺序切换助手"
+      },
+      "open_browser_tab": {
+        "title": "打开浏览器标签页",
+        "description": "打开一个空白标签页，地址栏已就绪。"
+      },
+      "focus_address_bar": {
+        "title": "聚焦地址栏",
+        "description": "将光标移到当前页面的地址栏。"
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "输入关键词搜索会话",
       "typeToSearchFiles": "输入关键词搜索文件或目录",
       "noResults": "未找到结果。",
-      "untitledConversation": "未命名会话"
+      "untitledConversation": "未命名会话",
+      "openInBrowser": "在浏览器中打开 {url}"
     },
     "folderTitleBar": {
       "showSidebar": "显示侧边栏",

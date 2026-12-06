@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "Cycle Assistants",
         "description": "On the assistants page: switch between the assistants opened most recently"
+      },
+      "open_browser_tab": {
+        "title": "Open browser tab",
+        "description": "Open an empty browser tab with the address field ready."
+      },
+      "focus_address_bar": {
+        "title": "Focus the address bar",
+        "description": "Puts the cursor in the open page's address field."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "Type to search conversations",
       "typeToSearchFiles": "Type to search files or directories",
       "noResults": "No results found.",
-      "untitledConversation": "Untitled conversation"
+      "untitledConversation": "Untitled conversation",
+      "openInBrowser": "Open {url} in the browser"
     },
     "folderTitleBar": {
       "showSidebar": "Show Sidebar",

@@ -62,6 +62,10 @@ import {
 } from "./browser-agent-access"
 import { BrowserDeviceMenu } from "./browser-device-menu"
 import { BrowserSendToChatControl } from "./browser-page-handoff"
+import {
+  BROWSER_ADDRESS_FOCUS_EVENT,
+  claimBrowserAddressFocus,
+} from "@/lib/browser/browser-address-focus"
 import { ICON_BTN } from "./browser-toolbar-buttons"
 
 /** How far the pointer may travel between press and release and still count
@@ -219,6 +223,23 @@ export function BrowserToolbar({
   useEffect(() => {
     if (openedBlank) inputRef.current?.focus()
   }, [openedBlank])
+
+  // ⌘L and the palette ask for "the address bar", not for a particular tab:
+  // the one on screen answers. Two can be mounted at once (a transcript drawer
+  // beside a file column), so the first that is really laid out claims it and
+  // the other stays quiet rather than stealing the caret back.
+  useEffect(() => {
+    const onRequest = (event: Event) => {
+      const input = inputRef.current
+      if (!input || !input.isConnected || input.getClientRects().length === 0) return
+      if (!claimBrowserAddressFocus(event)) return
+      setEditing(true)
+      input.focus()
+      input.select()
+    }
+    window.addEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onRequest)
+    return () => window.removeEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onRequest)
+  }, [])
 
   // Focusing the bar hands over the whole address, so it can be overtyped in
   // one go — what every browser's address bar does, and the only reason to

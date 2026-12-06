@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "Alterner entre les assistants",
         "description": "Sur la page des assistants : passer d’un assistant récemment ouvert à l’autre"
+      },
+      "open_browser_tab": {
+        "title": "Ouvrir un onglet de navigateur",
+        "description": "Ouvre un onglet vide avec le champ d'adresse prêt."
+      },
+      "focus_address_bar": {
+        "title": "Focus sur la barre d'adresse",
+        "description": "Place le curseur dans le champ d'adresse de la page ouverte."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "Tapez pour rechercher des conversations",
       "typeToSearchFiles": "Tapez pour rechercher des fichiers ou répertoires",
       "noResults": "Aucun résultat trouvé.",
-      "untitledConversation": "Conversation sans titre"
+      "untitledConversation": "Conversation sans titre",
+      "openInBrowser": "Ouvrir {url} dans le navigateur"
     },
     "folderTitleBar": {
       "showSidebar": "Afficher la barre latérale",

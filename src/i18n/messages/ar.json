@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "التنقّل بين المساعدين",
         "description": "في صفحة المساعدين: التبديل بين المساعدين الذين فُتحوا مؤخرًا"
+      },
+      "open_browser_tab": {
+        "title": "فتح علامة تبويب للمتصفح",
+        "description": "يفتح علامة تبويب فارغة وحقل العنوان جاهز."
+      },
+      "focus_address_bar": {
+        "title": "الانتقال إلى شريط العنوان",
+        "description": "يضع المؤشر في حقل عنوان الصفحة المفتوحة."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "اكتب للبحث في المحادثات",
       "typeToSearchFiles": "اكتب للبحث في الملفات أو المجلدات",
       "noResults": "لم يتم العثور على نتائج.",
-      "untitledConversation": "محادثة بدون عنوان"
+      "untitledConversation": "محادثة بدون عنوان",
+      "openInBrowser": "فتح {url} في المتصفح"
     },
     "folderTitleBar": {
       "showSidebar": "إظهار الشريط الجانبي",
