@@ -30,26 +30,31 @@ pnpm build                     # 静态导出构建
 
 ### 后端 Rust（在 `src-tauri/` 目录下执行）
 
-`src-tauri/` 是 Cargo workspace，`default-members = ["."]`：不带 `-p`/`--workspace` 的命令只作用于根包 `codeg`。
+`src-tauri/` 是 Cargo workspace，`default-members = ["."]`：不带 `-p`/`--workspace` 的命令只作用于根包 `codeg`。根包与中间层五个包（`codeg-core`、`codeg-acp`、`codeg-work`、`codeg-harness`、`codeg-personal-agent`）在 CI 里一起测，下面用 `$APP` 代表这组 `-p`：
 
 ```bash
+APP="-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent"
+
 # 桌面模式（默认 feature）
 cargo check
-cargo test --features test-utils
-cargo clippy --all-targets --features test-utils -- -D warnings
+cargo test $APP --features codeg/test-utils
+cargo clippy $APP --all-targets --features codeg/test-utils -- -D warnings
 
 # 服务器模式
 cargo check --no-default-features --features server-bin --bin codeg-server
-cargo test --no-default-features --features server-bin --bin codeg-server --lib
-cargo clippy --no-default-features --features server-bin --bin codeg-server --lib -- -D warnings
+cargo test $APP --no-default-features --features codeg/server-bin --lib --bins
+cargo clippy $APP --no-default-features --features codeg/server-bin --lib --bins -- -D warnings
 
-# 拆出的库与程序包（crates/*、apps/*，CI 的 crates 格）
-cargo test --workspace --exclude codeg --features codeg-history/test-utils
-cargo clippy --workspace --exclude codeg --all-targets --features codeg-history/test-utils -- -D warnings
+# 单个中间层包（改了哪个包就只测它和它上面的包，下面的包不重编）
+cargo test -p codeg-acp --features codeg-acp/test-utils
+
+# 其余拆出的库与程序包（crates/codeg-{base,protocol,db-schema,history}、apps/*，CI 的 crates 格）
+cargo test --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils
+cargo clippy --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils -- -D warnings
 cargo check -p codeg-mcp                       # 单个包：codeg-mcp / codeg-cli / codeg-computer-helper / codeg-history …
 cargo clippy -p codeg-mcp --all-targets -- -D warnings
-bash scripts/check-crate-boundaries.sh         # 新包不得依赖 codeg、tauri、wry、axum、sea-orm（db-schema 除外）
-python3 scripts/check_tracing_targets.py       # 新包里的 tracing 宏必须写明原 target（codeg_lib::…）
+bash scripts/check-crate-boundaries.sh         # 依赖方向（见下文）与服务器构建不含 tauri
+python3 scripts/check_tracing_targets.py       # crates/、apps/ 里的 tracing 宏必须写明原 target（codeg_lib::…）
 
 # 解析器快照评审（输出变化时）
 cargo insta review
@@ -72,7 +77,12 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **`codeg-cli`**：命令行客户端（`codeg-cli run …`）。
 - **`codeg-computer-helper`**：computer use 执行端（执行部分在它的默认 feature `exec` 下；根包以 `default-features = false` 依赖它与宿主共用的模块）。
 
-`crates/` 下是从根包拆出的库：`codeg-base`（paths、process、logging 等）、`codeg-protocol`（跨进程的消息与值类型）、`codeg-db-schema`（db entities、migration）、`codeg-history`（parsers、消息与会话模型）。根包在原模块路径重导出它们（`crate::paths`、`crate::parsers::codex` 等路径不变）。依赖只能向下：这些包不得依赖 `codeg`、tauri、wry、axum、sea-orm（`codeg-db-schema` 除外）；包里的 tracing 宏、`#[instrument]` 都显式写原来的 target（`target: "codeg_lib::…"`），保住用户按 target 保存的日志过滤。
+`crates/` 下是从根包拆出的库，分两层：
+
+- 底层：`codeg-base`（paths、process、logging 等）、`codeg-protocol`（跨进程的消息与值类型）、`codeg-db-schema`（db entities、migration）、`codeg-history`（parsers、消息与会话模型）。不得依赖 `codeg`、中间层、tauri、wry、axum、sea-orm（`codeg-db-schema`、`codeg-history` 除外）。
+- 中间层，自下而上：`codeg-core`（models、db 服务、事件接口 `web::event_bridge`、ACP 数据类型、agent 目录、会话公共函数 `commands::conversation_ops` 等）→ `codeg-acp`（ACP 连接、终端、computer use、MCP 配置）→ `codeg-work`（看板、forge、提交信息）与 `codeg-harness`（Harness、技能、SRN），两者互不依赖 → `codeg-personal-agent` → 根包 `codeg`。哪个模块在哪个包，看 `crates/*/src/` 的目录。
+
+模块在各包里保持原路径（`src/acp/manager.rs` 搬到 `crates/codeg-acp/src/acp/manager.rs`，仍是 `crate::acp::manager`）。一个模块分在几个包里时，上层包里的同名模块是“门面”：放本包的部分，并重导出下层包的部分；根包在原路径重导出全部（`codeg_lib::…` 路径不变）。下层需要上层的东西时，用下层定义、上层在启动时注入的钩子（`acp::pa_bridge`、`acp::chat_bridge`、`work_task::pa_hooks`、`db::init_database_with` 等），钩子没装时的行为等于“上层不在”。中间层包都有 `tauri-runtime`（tauri 只是它的可选依赖）和 `test-utils` 两个 feature，由根包转发；某个包的测试辅助要给别的包的测试用时，放在 `#[cfg(any(test, feature = "test-utils"))]` 下。依赖方向和“服务器构建不含 tauri”由 `scripts/check-crate-boundaries.sh` 检查。所有拆出的包里，tracing 宏、`#[instrument]` 都显式写原来的 target（`target: "codeg_lib::…"`），保住用户按 target 保存的日志过滤。
 
 **版本**：发版改 `src-tauri/Cargo.toml` 的 `[workspace.package]` 里的 `version`（所有成员继承，`Cargo.lock` 里各成员的版本行随之更新），同时改 `tauri.conf.json`、`package.json`。`release.yml` 可手动触发（`workflow_dispatch`）做发版演练：按 `tauri.conf.json` 的版本构建全部产物并作为 workflow artifact 上传，不建 release、不推镜像。
 
@@ -83,7 +93,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **`web/router.rs`** — Axum 路由，接受 `Arc<AppState>`
 - **`web/handlers/`** — HTTP API 端点，全部使用 `Extension<Arc<AppState>>`
 
-### Rust 后端（`src-tauri/src/`，以及 `crates/`、`apps/`）
+### Rust 后端（`src-tauri/src/`，以及 `crates/`、`apps/`；下面按模块路径列，实际文件可能在中间层某个包里）
 
 后端负责读取和解析本地文件系统上的代理会话文件：
 
