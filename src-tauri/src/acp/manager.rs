@@ -2178,6 +2178,14 @@ impl ConnectionManager {
                         },
                     )
                     .await;
+                    if parent_conv_for_event.is_some() {
+                        // A delegated child can already have explicit model and
+                        // reasoning selections. Record its effective selectors
+                        // now so a restart does not go back to launch defaults.
+                        task_selection
+                            .persist(&task_conn_id, &task_state, Some(&task_emitter))
+                            .await;
+                    }
                     // Sidebar sync: a conversation born here (agent path — a
                     // prompt sent without a pre-created row, not the create
                     // button) must reach every client immediately via the global
@@ -5752,6 +5760,36 @@ pub struct ConnectionManagerSpawner {
     pub data_dir: Arc<PathBuf>,
 }
 
+/// Use the target's ACP selector IDs, not a baked-in CLI or model table.
+fn delegation_selector(
+    options: &[crate::acp::types::SessionConfigOptionInfo],
+    reasoning: bool,
+) -> Result<(&str, &crate::acp::types::SessionConfigSelectInfo), String> {
+    use crate::acp::types::SessionConfigKindInfo::Select;
+    let label = if reasoning { "reasoning" } else { "model" };
+    let is_effort = |name: &str| matches!(name, "thought_level" | "reasoning_effort" | "effort");
+    let mut matches = options.iter().filter_map(|option| {
+        let Select(select) = &option.kind else {
+            return None;
+        };
+        let category = option.category.as_deref().unwrap_or_default();
+        // Some adapters categorize their reasoning_effort selector as model.
+        // An explicit permission-mode category always wins over ID aliases.
+        let effort =
+            is_effort(category) || (matches!(category, "" | "model") && is_effort(&option.id));
+        let model =
+            !effort && (category == "model" || (category.is_empty() && option.id == "model"));
+        (if reasoning { effort } else { model }).then_some((option.id.as_str(), select))
+    });
+    let found = matches
+        .next()
+        .ok_or_else(|| format!("target agent does not expose a {label} selector"))?;
+    if matches.next().is_some() {
+        return Err(format!("target agent exposes multiple {label} selectors"));
+    }
+    Ok(found)
+}
+
 #[async_trait::async_trait]
 impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpawner {
     async fn spawn(
@@ -5821,6 +5859,95 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
             .inherit_cli_run_tag(parent_connection_id, &connection_id)
             .await;
         Ok(connection_id)
+    }
+
+    async fn configure_child(
+        &self,
+        conn_id: &str,
+        selection: &crate::acp::delegation::types::DelegationModelSelection,
+    ) -> Result<(), crate::acp::delegation::spawner::SpawnerError> {
+        use crate::acp::delegation::spawner::SpawnerError::Spawn;
+
+        const TIMEOUT: Duration = Duration::from_secs(60);
+        let mut options = self
+            .manager
+            .wait_for_session_options(conn_id, TIMEOUT)
+            .await
+            .map_err(|e| Spawn(e.to_string()))?
+            .config_options;
+        let requested = [
+            (false, selection.model.as_deref()),
+            (true, selection.reasoning.as_deref()),
+        ];
+        // Switching models can change which effort IDs the child offers.
+        for (reasoning, value) in requested {
+            let Some(value) = value else { continue };
+            let (id, select) = delegation_selector(&options, reasoning).map_err(Spawn)?;
+            if select.current_value == value {
+                continue;
+            }
+            let choices: Vec<_> = select
+                .options
+                .iter()
+                .chain(select.groups.iter().flat_map(|group| &group.options))
+                .map(|option| option.value.as_str())
+                .collect();
+            if !choices.contains(&value) {
+                let available = choices.into_iter().take(16).collect::<Vec<_>>().join(", ");
+                return Err(Spawn(format!(
+                    "unsupported {id}={value:?}; available choices (up to 16): {available}"
+                )));
+            }
+            let id = id.to_owned();
+            let outcome = tokio::time::timeout(
+                TIMEOUT,
+                self.manager
+                    .set_config_option_and_wait(conn_id, id.clone(), value.to_owned()),
+            )
+            .await
+            .map_err(|_| Spawn(format!("timed out setting {id}")))?
+            .map_err(|error| Spawn(error.to_string()))?;
+            match outcome {
+                SetterOutcome::Confirmed { current } if current == value => {}
+                SetterOutcome::Accepted => {
+                    // Some agent-specific RPCs acknowledge without returning a
+                    // selector list. Require the adapter's effective state below.
+                }
+                SetterOutcome::Refused { message } => return Err(Spawn(message)),
+                other => {
+                    return Err(Spawn(format!(
+                        "target did not select {id}={value:?}: {other:?}"
+                    )))
+                }
+            }
+            let state = self.manager.get_state(conn_id).await.ok_or_else(|| {
+                Spawn("child disconnected while selecting model or reasoning".into())
+            })?;
+            options = state
+                .read()
+                .await
+                .config_options
+                .clone()
+                .unwrap_or_default();
+            if delegation_selector(&options, reasoning)
+                .map_err(Spawn)?
+                .1
+                .current_value
+                != value
+            {
+                return Err(Spawn(format!("target did not confirm {id}={value:?}")));
+            }
+        }
+        // A reasoning-setting RPC must not move an explicit model selection.
+        for (reasoning, value) in requested {
+            if let Some(value) = value {
+                let (id, select) = delegation_selector(&options, reasoning).map_err(Spawn)?;
+                if select.current_value != value {
+                    return Err(Spawn(format!("target no longer holds {id}={value:?}")));
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn send_prompt_linked_for_delegation(
@@ -7582,6 +7709,85 @@ mod tests {
             mgr.set_mode_and_wait("missing", "plan".to_string()).await,
             Err(AcpError::ConnectionNotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn delegation_uses_the_childs_model_reactive_effort_selector() {
+        use crate::acp::delegation::spawner::ConnectionSpawner;
+        use crate::acp::delegation::types::DelegationModelSelection;
+        use crate::acp::types::SessionConfigOptionInfo;
+        let selector = |id: &str, category: &str, current: &str, other: &str| {
+            serde_json::from_value::<SessionConfigOptionInfo>(serde_json::json!({
+                "id": id, "name": id, "category": category,
+                "kind": {
+                    "type": "select", "current_value": current, "groups": [],
+                    "options": [{"name": current, "value": current}, {"name": other, "value": other}]
+                }
+            }))
+            .unwrap()
+        };
+        let mgr = Arc::new(ConnectionManager::new());
+        let mut rx = insert_live_connection(&mgr, "child", AgentType::OpenCode, None).await;
+        let state = state_of(&mgr, "child").await;
+        {
+            let mut state = state.write().await;
+            state.selectors_ready = true;
+            state.config_options = Some(vec![
+                selector("engine", "model", "provider/a", "provider/b"),
+                selector("depth", "thought_level", "small", "medium"),
+            ]);
+        }
+        let spawner = ConnectionManagerSpawner {
+            manager: mgr,
+            db: Arc::new(crate::db::test_helpers::fresh_in_memory_db().await),
+            data_dir: Arc::new(PathBuf::from("/tmp")),
+        };
+        let child = tokio::spawn(async move {
+            for (id, value, options) in [
+                (
+                    "engine",
+                    "provider/b",
+                    vec![
+                        selector("engine", "model", "provider/b", "provider/a"),
+                        selector("depth", "thought_level", "medium", "deep"),
+                    ],
+                ),
+                (
+                    "depth",
+                    "deep",
+                    vec![
+                        selector("engine", "model", "provider/b", "provider/a"),
+                        selector("depth", "thought_level", "deep", "medium"),
+                    ],
+                ),
+            ] {
+                let Some(ConnectionCommand::SetConfigOption {
+                    config_id,
+                    value_id,
+                    reply,
+                }) = rx.recv().await
+                else {
+                    panic!("expected a config setter");
+                };
+                assert_eq!((config_id.as_str(), value_id.as_str()), (id, value));
+                state.write().await.config_options = Some(options);
+                reply
+                    .unwrap()
+                    .send(Ok(SetterOutcome::Confirmed { current: value_id }))
+                    .unwrap();
+            }
+        });
+        spawner
+            .configure_child(
+                "child",
+                &DelegationModelSelection {
+                    model: Some("provider/b".into()),
+                    reasoning: Some("deep".into()),
+                },
+            )
+            .await
+            .unwrap();
+        child.await.unwrap();
     }
 
     #[tokio::test]

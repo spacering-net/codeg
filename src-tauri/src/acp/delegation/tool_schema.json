@@ -39,6 +39,14 @@
           "type": "string",
           "description": "Complete prompt: goal, background, absolute paths, constraints, and what to return."
         },
+        "model": {
+          "type": "string",
+          "description": "Optional model ID from the target agent's model picker, for this child only. Only for direct calls with agent_type. Omit to keep the normal default."
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Optional reasoning effort ID supported by the selected model (for example medium or high). Only for direct calls with agent_type. Omit to keep normal model behavior."
+        },
         "working_dir": {
           "type": "string",
           "description": "Absolute path to run in. Defaults to this session's directory."

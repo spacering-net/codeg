@@ -828,3 +828,24 @@ have it hand in a verdict with `--output-schema`: see
 - **Nested runs** are kept to one level and to their parent's policy (see
   [Permissions](#permissions)) — against accidents, not as a security
   boundary.
+
+### Per-delegation model selection
+
+For a direct `codeg-mcp` delegation, pass the target CLI's model ID and/or
+reasoning value from its session picker. For example:
+
+```json
+{
+  "agent_type": "codex",
+  "task": "Review the proposed change and report findings.",
+  "model": "gpt-6.2-astra",
+  "reasoning": "high"
+}
+```
+
+Both fields are optional and apply only to the child session. Codeg sets the
+model first, then checks the reasoning choices for that model. If the target
+does not expose the requested selector or rejects the value, Codeg does not
+send the task. Model IDs and reasoning values depend on the installed CLI
+and provider. Calls targeting a saved assistant keep its
+configuration and cannot combine it with these overrides.

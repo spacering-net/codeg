@@ -175,6 +175,7 @@ pub struct ChildResumeContext {
     /// may since have moved to another agent, while the session being resumed
     /// is still the original agent's.
     pub assistant: ResumeAssistant,
+    pub selection: Option<crate::models::ConversationSelection>,
 }
 
 /// What a resume knows of the assistant a child ran as.
@@ -1456,6 +1457,7 @@ pub struct DelegationMatchKey {
     pub target: crate::acp::delegation::types::DelegationTarget,
     pub task: String,
     pub working_dir: Option<String>,
+    pub model_selection: super::types::DelegationModelSelection,
 }
 
 /// One captured parent-side `delegate_to_agent` tool_call awaiting its
@@ -2594,6 +2596,7 @@ impl DelegationBroker {
                         target: req.target(),
                         task: req.task.clone(),
                         working_dir: req.requested_working_dir.clone(),
+                        model_selection: req.model_selection.clone(),
                     };
                     let _ = self
                         .take_matching_tool_call(&req.parent_connection_id, &key)
@@ -2626,6 +2629,7 @@ impl DelegationBroker {
                 target: req.target(),
                 task: req.task.clone(),
                 working_dir: req.requested_working_dir.clone(),
+                model_selection: req.model_selection.clone(),
             };
             let claimed = self
                 .claim_pending_tool_call_with_brief_wait(&req.parent_connection_id, &match_key)
@@ -2676,6 +2680,14 @@ impl DelegationBroker {
                         if let Ok(at) = serde_json::to_value(req.agent_type) {
                             raw_input.insert("agent_type".into(), at);
                         }
+                    }
+                }
+                for (key, value) in [
+                    ("model", req.model_selection.model.as_ref()),
+                    ("reasoning", req.model_selection.reasoning.as_ref()),
+                ] {
+                    if let Some(value) = value {
+                        raw_input.insert(key.into(), serde_json::Value::String(value.clone()));
                     }
                 }
                 if let Some(dir) = req.requested_working_dir.as_deref() {
@@ -2806,6 +2818,32 @@ impl DelegationBroker {
                 },
                 None,
             );
+        }
+
+        if !req.model_selection.is_empty() {
+            if let Err(error) = self
+                .spawner
+                .configure_child(&child_connection_id, &req.model_selection)
+                .await
+            {
+                let _ = self.spawner.disconnect(&child_connection_id).await;
+                self.drop_inflight(inflight_id).await;
+                return report_err(
+                    req.agent_type,
+                    DelegationError::SpawnFailed(error.to_string()),
+                    None,
+                );
+            }
+            if self.take_inflight_cancel(inflight_id).await {
+                let _ = self.spawner.disconnect(&child_connection_id).await;
+                return report_err(
+                    req.agent_type,
+                    DelegationError::Canceled {
+                        reason: "parent canceled".into(),
+                    },
+                    None,
+                );
+            }
         }
 
         // --- Send linked prompt ------------------------------------------------
@@ -4539,8 +4577,12 @@ impl DelegationBroker {
         // from its row's snapshot, never from the assistant's current row nor
         // the per-agent defaults; no depth re-check — the child row already
         // exists at its chain position, resume adds no node.
-        let (preferred_mode_id, preferred_config_values) =
-            launch_preferences(assistant, cfg.agent_defaults.get(&ctx.agent_type));
+        let (preferred_mode_id, preferred_config_values) = match (&ctx.selection, assistant) {
+            // The ordinary conversation selector state already holds the effective
+            // per-run choices. Do not reintroduce today's global defaults on resume.
+            (Some(saved), None) => (saved.mode_id.clone(), saved.config_values.clone()),
+            _ => launch_preferences(assistant, cfg.agent_defaults.get(&ctx.agent_type)),
+        };
         // Checkpoint #1: a parent cancel during the gates — nothing spawned yet.
         if self.take_inflight_cancel(inflight_id).await {
             return report_from_outcome(
@@ -5200,7 +5242,16 @@ impl ChildStatusLookup for DbChildStatusLookup {
                 }
             },
         };
+        let selection = if matches!(&assistant, ResumeAssistant::None) {
+            crate::db::service::conversation_service::get_selector_state(&self.db.conn, summary.id)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         Some(ChildResumeContext {
+            selection,
             child_conversation_id: summary.id,
             status: task_status_from_row(&summary.status),
             agent_type: summary.agent_type,
@@ -5241,6 +5292,7 @@ mod tests {
 
     fn request(parent_conv: i32, tool_use: &str) -> DelegationRequest {
         DelegationRequest {
+            model_selection: Default::default(),
             parent_connection_id: "parent-conn".into(),
             parent_conversation_id: parent_conv,
             parent_tool_use_id: tool_use.into(),
@@ -6537,6 +6589,7 @@ mod tests {
 
     fn key_for(agent_type: AgentType, task: &str) -> DelegationMatchKey {
         DelegationMatchKey {
+            model_selection: Default::default(),
             target: crate::acp::delegation::types::DelegationTarget::Agent(agent_type),
             task: task.to_string(),
             working_dir: None,
@@ -6545,6 +6598,7 @@ mod tests {
 
     fn key_with_dir(task: &str, working_dir: &str) -> DelegationMatchKey {
         DelegationMatchKey {
+            model_selection: Default::default(),
             target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
             task: task.to_string(),
             working_dir: Some(working_dir.to_string()),
@@ -7255,6 +7309,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn equal_tasks_with_distinct_models_claim_the_right_card_in_reverse_order() {
+        let broker = DelegationBroker::new(
+            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
+            shallow_lookup(),
+        );
+        let mut sol = task_key("review");
+        sol.model_selection.model = Some("gpt-6.2-sol".into());
+        sol.model_selection.reasoning = Some("medium".into());
+        let mut astra = sol.clone();
+        astra.model_selection.model = Some("gpt-6.2-astra".into());
+        astra.model_selection.reasoning = Some("high".into());
+        for (id, key) in [("sol", sol.clone()), ("astra", astra.clone())] {
+            broker
+                .register_pending_tool_call_with_key("p1", id.into(), Some(key))
+                .await;
+        }
+        for (id, key) in [("astra", astra), ("sol", sol)] {
+            let matched = broker
+                .claim_pending_tool_call_with_brief_wait("p1", &key)
+                .await;
+            assert_eq!(matched.map(|(id, _)| id).as_deref(), Some(id));
+        }
+    }
+
+    #[tokio::test]
     async fn keyed_pending_entry_drains_via_tombstone() {
         // The drain path the no-cap design relies on: when the parent-side ACP
         // tool_call goes terminal before its MCP round-trip ever claims it,
@@ -7871,7 +7950,10 @@ mod tests {
                 "parent-conn",
                 "tc-keyed".into(),
                 Some(DelegationMatchKey {
-                    target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::ClaudeCode),
+                    model_selection: Default::default(),
+                    target: crate::acp::delegation::types::DelegationTarget::Agent(
+                        AgentType::ClaudeCode,
+                    ),
                     task: "do x".into(),
                     working_dir: None,
                 }),
@@ -10042,6 +10124,7 @@ mod tests {
         );
         enable_delegation(&broker).await;
         let key = DelegationMatchKey {
+            model_selection: Default::default(),
             target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::ClaudeCode),
             task: "do x".into(),
             working_dir: None,
@@ -10281,6 +10364,7 @@ mod tests {
 
     fn resume_ctx(status: TaskStatus) -> ChildResumeContext {
         ChildResumeContext {
+            selection: None,
             child_conversation_id: 42,
             status,
             agent_type: AgentType::ClaudeCode,
@@ -10981,6 +11065,39 @@ mod tests {
         let stamped = unknown_report("t").with_assistant(Some(&reviewer().identity()));
         assert_eq!(stamped.assistant_id, None);
         assert_eq!(stamped.assistant_name, None);
+    }
+
+    #[tokio::test]
+    async fn resuming_a_direct_child_uses_its_saved_model_and_effort() {
+        let values = BTreeMap::from([
+            ("model".to_string(), "gpt-6.2-astra".to_string()),
+            ("effort".to_string(), "high".to_string()),
+        ]);
+        let ctx = ChildResumeContext {
+            agent_type: AgentType::Codex,
+            selection: Some(crate::models::ConversationSelection {
+                config_values: values.clone(),
+                ..Default::default()
+            }),
+            ..resume_ctx(TaskStatus::Canceled)
+        };
+        let (mock, _, broker) = resume_harness(Some(ctx)).await;
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                agent_defaults: codex_defaults(),
+                ..DelegationConfig::default()
+            })
+            .await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-r")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+        let ack = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        assert_eq!(
+            mock.resume_spawn_args.lock().await[0].preferred_config_values,
+            values
+        );
     }
 
     /// A resumed assistant child replays the snapshot its row was written with
