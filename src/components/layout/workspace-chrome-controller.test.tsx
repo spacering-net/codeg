@@ -93,9 +93,20 @@ vi.mock("@/contexts/workspace-context", () => ({
     openBrowserTab: vi.fn(),
     setActivePane: spies.setActivePane,
   }),
+  // `useBrowserSurface` — which the chrome asks where a page would go — reads
+  // the optional form of the actions so it can run outside a workspace too.
+  useOptionalWorkspaceActions: () => null,
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ openConversations: vi.fn() }),
+  // The workspace chrome asks the browser surface where a page would go, and
+  // that hook reads the optional route. No route in these tests.
+  useOptionalWorkbenchRoute: () => null,
+}))
+// These tests are about ⌘W, not about pages: the browser surface asks the
+// backend what it can do, and there is no backend here.
+vi.mock("@/lib/browser/use-browser-capabilities", () => ({
+  useBrowserCapabilities: () => null,
 }))
 vi.mock("@/contexts/search-dialog-context", () => ({
   useSearchDialog: () => ({ open: false, setOpen: vi.fn() }),

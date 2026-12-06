@@ -104,7 +104,10 @@ export function FileWorkspaceTabBar() {
   const lastTabActive =
     activeFileIndex >= 0 && activeFileIndex === fileTabs.length - 1
 
-  if (fileTabs.length === 0) return null
+  // A strip with no tabs keeps its trailing row: the "+" is the only way to
+  // open a file or a browser tab by hand from here, and returning null took it
+  // away exactly when a person had nothing open yet (the case the status bar's
+  // launcher was added to cover). The strip is just empty to the left of it.
 
   return (
     <Reorder.Group

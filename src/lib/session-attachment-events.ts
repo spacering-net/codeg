@@ -64,8 +64,18 @@ export const ATTACH_PAGE_TO_SESSION_EVENT = "codeg:attach-page-to-session"
  * rest are named by the caller in the user's own language.
  */
 export interface AttachPageToSessionDetail {
-  /** The conversation tab whose composer receives it. */
-  tabId: string
+  /** The conversation tab whose composer receives it. Omitted when the target
+   *  is a composer that is not a conversation — the assistant's own box, named
+   *  by `targetTabId` instead. */
+  tabId?: string
+  /**
+   * The composer this is addressed to, when the sender knows it exactly rather
+   * than by conversation tab: the assistant page's box has no tab id to name.
+   * A listener accepts a detail whose `targetTabId` is its own, and ignores one
+   * addressed to a different composer. Omitted, `tabId` decides — the rule
+   * every sender used before this field existed.
+   */
+  targetTabId?: string
   label: string
   text: string
   /** Names the block for the agent: the page's address, with anything
@@ -94,6 +104,23 @@ export function emitAttachPageToSession(
   )
   window.dispatchEvent(event)
   return event.detail.accepted === true
+}
+
+/**
+ * Whether a hand-off is for the composer with this id.
+ *
+ * A detail that names its target is only for that composer — two boxes can be
+ * mounted at once (a conversation's and the assistant's), and a page picked for
+ * one must not land in both. A detail without one is addressed the way it
+ * always was, by conversation tab id.
+ */
+export function pageHandoffIsFor(
+  detail: AttachPageToSessionDetail,
+  composerId: string
+): boolean {
+  return detail.targetTabId !== undefined
+    ? detail.targetTabId === composerId
+    : detail.tabId === composerId
 }
 
 export const APPEND_TEXT_TO_SESSION_EVENT = "codeg:append-text-to-session"

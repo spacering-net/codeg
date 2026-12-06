@@ -29,6 +29,19 @@ vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
 }))
 
+const handoff = vi.hoisted(() => ({
+  // The editor the shared page hand-off puts a badge into; null until a test
+  // gives the box one.
+  // Enough of an editor for the code that reads one: the doc walk the badge
+  // count does, and the DOM node the height observer measures.
+  editor: null as null | {
+    state: { doc: { descendants: () => void } }
+    view: { dom: HTMLElement }
+  },
+  insertFileReferences: vi.fn(),
+  appendFilesFromInput: vi.fn(async (_files: unknown) => {}),
+}))
+
 // The editor and the attachment plumbing are the conversation box's own,
 // tested there: a plain text field stands in for the editor.
 vi.mock("@/components/chat/composer/rich-composer", () => ({
@@ -75,7 +88,7 @@ vi.mock("@/components/chat/composer/rich-composer", () => ({
         }),
         clear: () => setText(""),
         focus: () => {},
-        getEditor: () => null,
+        getEditor: () => handoff.editor,
       }
     }, [onChange])
     const { onReady } = props
@@ -116,6 +129,8 @@ vi.mock("@/components/chat/composer/use-composer-attachments", () => ({
     isDragActive: false,
     showNativePaperclip: true,
     removeAttachment: () => {},
+    insertFileReferences: handoff.insertFileReferences,
+    appendFilesFromInput: handoff.appendFilesFromInput,
   }),
 }))
 vi.mock("@/components/chat/composer/use-reference-search", () => ({
@@ -144,6 +159,7 @@ import {
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { emitAttachPageToSession } from "@/lib/session-attachment-events"
 
 import { PersonalAgentComposer } from "./composer"
 
@@ -633,5 +649,83 @@ describe("PersonalAgentComposer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }))
     })
     expect(onSent).not.toHaveBeenCalled()
+  })
+})
+
+// What the browser's "send to chat" hands over arrives here, in the box that
+// asked for it: a pick, a screenshot, the console — the same badge the
+// conversation's box shows. Addressed anywhere else, it is left alone.
+describe("PersonalAgentComposer and a page from the built-in browser", () => {
+  beforeEach(() => {
+    handoff.insertFileReferences.mockClear()
+    handoff.appendFilesFromInput.mockClear()
+    handoff.editor = {
+      state: { doc: { descendants: () => {} } },
+      view: { dom: document.createElement("div") },
+    }
+  })
+  afterEach(() => {
+    handoff.editor = null
+  })
+
+  it("takes a page addressed to its own box", async () => {
+    draw(null)
+    let accepted = false
+    act(() => {
+      accepted = emitAttachPageToSession({
+        targetTabId: "personal-agent:7",
+        label: "button#export",
+        text: "Captured from a web page in the built-in browser\n\n- element: button#export",
+        uri: "https://example.com/orders",
+      })
+    })
+
+    // The sender learns it landed, so it can say "Added to the chat".
+    expect(accepted).toBe(true)
+    expect(handoff.insertFileReferences).toHaveBeenCalledTimes(1)
+    const [refs, options] = handoff.insertFileReferences.mock.calls[0] as [
+      Array<{ name: string; ref: string; realBlock: { text: string } }>,
+      { atCaret: boolean },
+    ]
+    // Named by the page, not by us, and carrying the block the agent reads.
+    expect(refs[0].name).toBe("button#export")
+    expect(refs[0].ref).toBe("https://example.com/orders")
+    expect(refs[0].realBlock.text).toContain("- element: button#export")
+    expect(options).toEqual({ atCaret: true })
+  })
+
+  it("takes the picture of it through the ordinary image path", async () => {
+    draw(null)
+    const image = new File(["AAAA"], "page.png", { type: "image/png" })
+    act(() => {
+      emitAttachPageToSession({
+        targetTabId: "personal-agent:7",
+        label: "Page screenshot",
+        text: "- screenshot: the visible 10×10 CSS px",
+        uri: "https://example.com/orders",
+        image,
+      })
+    })
+
+    expect(handoff.appendFilesFromInput).toHaveBeenCalledWith([image])
+    expect(handoff.insertFileReferences).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves a page addressed to a conversation alone", async () => {
+    draw(null)
+    let accepted = true
+    act(() => {
+      accepted = emitAttachPageToSession({
+        tabId: "tab-1",
+        targetTabId: "tab-1",
+        label: "button#export",
+        text: "Captured from a web page in the built-in browser",
+        uri: "https://example.com/orders",
+      })
+    })
+
+    expect(accepted).toBe(false)
+    expect(handoff.insertFileReferences).not.toHaveBeenCalled()
+    expect(handoff.appendFilesFromInput).not.toHaveBeenCalled()
   })
 })

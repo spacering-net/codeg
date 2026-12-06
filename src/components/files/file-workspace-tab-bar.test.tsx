@@ -390,3 +390,20 @@ describe("FileWorkspaceTabBar — browser tab hover", () => {
     )
   })
 })
+
+describe("FileWorkspaceTabBar — nothing open at all", () => {
+  it("keeps the '+' on screen with no tabs, so a page can be opened by hand", async () => {
+    // The strip used to render nothing when it had no tabs — which took the
+    // "+" with it, and left a person with an empty column and no way to open a
+    // browser tab from there.
+    mocks.fileTabs = []
+    renderStrip()
+    expect(screen.getByRole("button", { name: "New tab" })).toBeTruthy()
+
+    await openAddMenu()
+    expect(screen.getByRole("menuitem", { name: "Browser tab" })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Browser tab" }))
+    expect(mocks.openBrowserTab).toHaveBeenCalledTimes(1)
+  })
+})
