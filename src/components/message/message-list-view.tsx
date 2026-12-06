@@ -13,10 +13,13 @@ import {
 } from "react"
 import {
   isLiveTurnId,
-  selectTimelineTurns,
   useConversationRuntimeActions,
-  useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
+import { useDocumentVisible } from "@/lib/document-visibility"
 import { isWindowedDetail } from "@/lib/turn-window"
 import { CompletedTurnContent } from "./completed-turn-content"
 import { ContextCompactionCard } from "./context-compaction-card"
@@ -1669,17 +1672,20 @@ function LiveActivityBar({
   runs,
   onStopAsyncTask,
   agentName,
+  paused,
 }: {
   /** The running turn, `null` when none runs. */
   message: ComponentProps<typeof LiveTurnStats>["message"]
   runs: LiveRunsList
   onStopAsyncTask?: (taskId: string) => Promise<boolean>
   agentName?: string
+  paused?: boolean
 }) {
   if (!message && runs.count === 0) return <div className="h-8" />
   return (
     <LiveTurnStats
       message={message}
+      paused={paused}
       trailing={
         runs.count > 0 ? (
           <LiveRunsChip
@@ -1753,17 +1759,53 @@ export function MessageListView({
   // Resolved once for the whole thread rather than per reply: the labels are a
   // property of the agent, not of any one turn.
   const modelLabel = useModelLabels(agentType)
-  // Subscribe to only this conversation's session + derived timeline. Another
-  // conversation's streaming token no longer re-renders this view; the timeline
-  // selector returns a reference-stable array (memoized per session object) so
-  // unrelated dispatches are inert here.
-  const session = useConversationRuntimeStore(
-    (s) => s.byConversationId.get(conversationId) ?? null
+  // Pause runtime store subscriptions while this transcript is off screen
+  // (inactive tab, covered workspace route, or minimized window) so background
+  // streaming sessions do not re-render hidden DOM trees. Keep feeding the
+  // store when this is the active tab and the visible Session Details side
+  // panel is displaying its live plan/navigator (e.g. while files are
+  // maximized beside the aux panel).
+  const hostHidden = useOverlayHostHidden()
+  const documentVisible = useDocumentVisible()
+  const auxPanel = useOptionalAuxPanelContext()
+  // `isOpen` is the user's choice, kept while a full-page route (tasks,
+  // automations) collapses the panel; it is only on screen on the
+  // conversations route.
+  const workbenchRoute = useOptionalWorkbenchRoute()
+  const sessionDetailsShowing =
+    insightsInSidebar &&
+    isActive &&
+    auxPanel !== null &&
+    auxPanel.isOpen &&
+    auxPanel.activeTab === "session_details" &&
+    (workbenchRoute === null || workbenchRoute.isConversations)
+  const surfaceVisible = documentVisible && isVisible && !hostHidden
+  const runtimeLive =
+    surfaceVisible || (documentVisible && isVisible && sessionDetailsShowing)
+
+  const { session, timelineTurns } = useVisibleRuntimeSession(
+    conversationId,
+    runtimeLive
   )
+  // A held transcript takes everything that streamed meanwhile in the render
+  // that reveals it. Snap the thread down to that growth instead of springing
+  // through it on screen (it used to land, and the spring run, out of sight).
+  // Released two frames on, after the reveal's own layout and the row
+  // measurements that follow it.
+  const [snapOnReveal, setSnapOnReveal] = useState(false)
+  if (!runtimeLive && !snapOnReveal) setSnapOnReveal(true)
+  useEffect(() => {
+    if (!runtimeLive || !snapOnReveal) return
+    let inner = 0
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setSnapOnReveal(false))
+    })
+    return () => {
+      cancelAnimationFrame(outer)
+      cancelAnimationFrame(inner)
+    }
+  }, [runtimeLive, snapOnReveal])
   const liveMessage = session?.liveMessage ?? null
-  const timelineTurns = useConversationRuntimeStore((s) =>
-    selectTimelineTurns(s, conversationId)
-  )
 
   // Reverse infinite scroll: older history exists above the loaded window
   // (windowed detail with a non-zero offset). Legacy full responses never
@@ -2368,6 +2410,7 @@ export function MessageListView({
     scrollApiRef,
     smooth: chatAnimations,
     loadOlderTurnsThrough,
+    held: !runtimeLive,
   })
 
   // --- Session Details side panel ---------------------------------------------
@@ -2554,6 +2597,7 @@ export function MessageListView({
         runs={liveRunList}
         onStopAsyncTask={liveRuns?.onStopAsyncTask}
         agentName={liveRuns?.agentName}
+        paused={!surfaceVisible}
       />
     </SlideSlot>
   )
@@ -2661,7 +2705,7 @@ export function MessageListView({
         <MessageThread
           className="flex-1 min-h-0"
           resize={
-            !chatAnimations
+            !chatAnimations || snapOnReveal
               ? "instant"
               : shouldUseSmoothResize
                 ? "smooth"

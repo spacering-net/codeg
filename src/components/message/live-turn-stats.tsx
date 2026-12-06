@@ -21,6 +21,9 @@ interface LiveTurnStatsProps {
   message: LiveMessage | null
   /** Drawn after the figures, at the row's end — the "N running" chip. */
   trailing?: ReactNode
+  /** Suspend the elapsed clock and token-speed sampler while the surface is
+   *  hidden (background tab, covered workspace, or minimized window). */
+  paused?: boolean
 }
 
 interface LineChangeStats {
@@ -319,13 +322,19 @@ export function extractLiveEditStats(message: LiveMessage): LiveEditStats {
  * Narrow, the row sheds the edit figures first, then the speed; the time and
  * the trailing chip stay.
  */
-export function LiveTurnStats({ message, trailing }: LiveTurnStatsProps) {
+export function LiveTurnStats({
+  message,
+  trailing,
+  paused = false,
+}: LiveTurnStatsProps) {
   return (
     <div className="@container/turnstats shrink-0">
       <div className="flex min-h-8 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-1 text-xs leading-none text-muted-foreground">
         {/* Keyed by its turn: a turn that starts while the last one's figures
             are still on screen gets figures of its own, its clock from zero. */}
-        {message && <LiveTurnFigures key={message.id} message={message} />}
+        {message && (
+          <LiveTurnFigures key={message.id} message={message} paused={paused} />
+        )}
         {message && trailing ? (
           <span className="text-border leading-none">|</span>
         ) : null}
@@ -335,12 +344,20 @@ export function LiveTurnStats({ message, trailing }: LiveTurnStatsProps) {
   )
 }
 
-function LiveTurnFigures({ message }: { message: LiveMessage }) {
+function LiveTurnFigures({
+  message,
+  paused,
+}: {
+  message: LiveMessage
+  paused: boolean
+}) {
   const locale = useLocale()
   const t = useTranslations("Folder.chat.liveTurnStats")
-  const [elapsed, setElapsed] = useState(() => Date.now() - message.startedAt)
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+  )
   const editStats = useMemo(() => extractLiveEditStats(message), [message])
-  const tps = useTokenOutputSpeed(message)
+  const tps = useTokenOutputSpeed(message, paused)
   const compactNumberFormatter = useMemo(
     () =>
       new Intl.NumberFormat(locale, {
@@ -351,13 +368,21 @@ function LiveTurnFigures({ message }: { message: LiveMessage }) {
   )
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      setElapsed(Date.now() - message.startedAt)
-    }, 1_000)
-    return () => clearInterval(timer)
-  }, [message.startedAt])
+    if (paused) return
+    const tick = () => {
+      setElapsedSeconds(
+        Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+      )
+    }
+    const resumeTimer = setTimeout(tick, 0)
+    const timer = setInterval(tick, 1_000)
+    return () => {
+      clearTimeout(resumeTimer)
+      clearInterval(timer)
+    }
+  }, [message.startedAt, paused])
 
-  const elapsedLabel = formatElapsedLabel(elapsed, t)
+  const elapsedLabel = formatElapsedLabel(elapsedSeconds * 1_000, t)
 
   return (
     <>

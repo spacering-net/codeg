@@ -1712,8 +1712,11 @@ impl super::host::EngineHost {
     /// One incremental pass of the usage dashboard's sync, quietly: a pass
     /// already running (the usage page's) is left to finish.
     pub(super) async fn sync_usage(&self) {
-        // The conversations it parses go to the time machine as well (8.2).
-        let index = match self.primary().prefs().await.searches_sessions() {
+        // The conversations it parses go to the time machine as well (8.2),
+        // only once an assistant is actually set up.
+        let index = match self.assistants_set_up().await
+            && self.primary().prefs().await.searches_sessions()
+        {
             true => Some(super::history::IndexAsParsed {
                 db: &self.db,
                 index: &self.history,
@@ -1747,6 +1750,9 @@ impl super::host::EngineHost {
         let mut every = tokio::time::interval(USAGE_SYNC_EVERY);
         loop {
             every.tick().await;
+            if !self.assistants_set_up().await {
+                continue;
+            }
             let mut busy = false;
             for e in self.engines().await {
                 if e.busy().await {

@@ -143,6 +143,10 @@ pub async fn run(host: Arc<EngineHost>) {
         let mut every = tokio::time::interval(super::live::BUSY_REPUSH);
         loop {
             every.tick().await;
+            if !ticker.assistants_set_up().await {
+                super::awake::hold(false);
+                continue;
+            }
             ticker.repush_busy();
             ticker.reach_tick().await;
             ticker.board_tick().await;
