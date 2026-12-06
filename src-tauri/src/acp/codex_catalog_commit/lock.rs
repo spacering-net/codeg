@@ -239,7 +239,7 @@ pub(crate) fn acquire_file_named(
 }
 
 fn this_host() -> String {
-    crate::commands::config_sync::snapshot::source_device()
+    crate::commands::config_sync::source_device::source_device()
 }
 
 #[cfg(test)]
