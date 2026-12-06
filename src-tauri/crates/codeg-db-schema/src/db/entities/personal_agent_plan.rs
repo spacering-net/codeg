@@ -61,10 +61,10 @@ pub struct Model {
     pub thread_id: Option<i32>,
     #[sea_orm(column_type = "Text", nullable)]
     pub stuck_reason: Option<String>,
-    /// JSON list ([`crate::personal_agent::plans::Change`]).
+    /// JSON list (`codeg_lib::personal_agent::plans::Change`).
     #[sea_orm(column_type = "Text")]
     pub changes: String,
-    /// JSON ([`crate::personal_agent::plans::Told`]).
+    /// JSON (`codeg_lib::personal_agent::plans::Told`).
     #[sea_orm(column_type = "Text", nullable)]
     pub told: Option<String>,
     pub started_at: Option<DateTimeUtc>,

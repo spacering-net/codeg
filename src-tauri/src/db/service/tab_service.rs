@@ -248,23 +248,6 @@ async fn delete_conversations_tab_rows<C: ConnectionTrait>(
         .rows_affected)
 }
 
-/// [`delete_conversation_tabs_and_bump`] for several conversations, inside a
-/// transaction the caller holds and commits, with no event to send: for a
-/// caller that runs before anything listens (a migration). Bumps the version
-/// all the same.
-pub async fn delete_conversations_tabs_in<C: ConnectionTrait>(
-    conn: &C,
-    conversation_ids: &[i32],
-) -> Result<(), DbError> {
-    if conversation_ids.is_empty() {
-        return Ok(());
-    }
-    delete_conversations_tab_rows(conn, conversation_ids).await?;
-    let next = get_tabs_version(conn).await? + 1;
-    app_metadata_service::upsert_value(conn, OPENED_TABS_VERSION_KEY, &next.to_string()).await?;
-    Ok(())
-}
-
 /// Point every persisted tab of `conversation_ids` at the folder its
 /// conversation row is in NOW (read inside the same transaction, so a move
 /// that lands after another one still leaves the tab on the final folder).

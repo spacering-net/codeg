@@ -8,10 +8,16 @@
 //! their directories, the owner's profile, the rules' state and the routines
 //! stay; everything they were doing is cleared.
 
-use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, TransactionTrait};
+use chrono::Utc;
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, ConnectionTrait, DatabaseTransaction,
+    DbBackend, EntityTrait, IntoActiveModel, QueryFilter, Set, Statement, TransactionTrait,
+};
 use sea_orm_migration::prelude::*;
 
 use super::m20261125_000001_personal_agent::add_column;
+use crate::db::entities::canvas_node::{self, CanvasNodeKind};
+use crate::db::entities::{app_metadata, opened_tab};
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -201,12 +207,13 @@ async fn clear_run_data(txn: &DatabaseTransaction) -> Result<(), DbErr> {
             [now.into()],
         ))
         .await?;
-        crate::db::service::tab_service::delete_conversations_tabs_in(txn, &brains)
+        // A failure reads as the services' own did (their `DbError` shown).
+        delete_conversations_tabs(txn, &brains)
             .await
-            .map_err(|e| DbErr::Custom(e.to_string()))?;
-        crate::db::service::canvas_service::prune_for_conversations_in(txn, &brains)
+            .map_err(|e| DbErr::Custom(format!("database error: {e}")))?;
+        prune_canvas_for_conversations(txn, &brains)
             .await
-            .map_err(|e| DbErr::Custom(e.to_string()))?;
+            .map_err(|e| DbErr::Custom(format!("database error: {e}")))?;
     }
     Ok(())
 }
@@ -257,6 +264,136 @@ async fn reset_rule(txn: &DatabaseTransaction, rule: &str, stamp: &str) -> Resul
             .await?;
         }
     }
+    Ok(())
+}
+
+// What the sidebar's delete does to a conversation's tabs and canvas
+// references (`db::service::tab_service::delete_conversations_tabs_in` and
+// `db::service::canvas_service::prune_for_conversations_in`, with the
+// `app_metadata` reads and writes they make), as they were when this
+// migration was written, frozen here: the schema crate cannot call the
+// services.
+
+/// `app_metadata` key of the open tabs' version.
+const OPENED_TABS_VERSION_KEY: &str = "opened_tabs_version";
+/// `app_metadata` key of the canvas' revision.
+const CANVAS_REVISION_KEY: &str = "canvas_revision";
+
+/// Close every tab of `conversation_ids` and bump the tabs' version.
+async fn delete_conversations_tabs(
+    txn: &DatabaseTransaction,
+    conversation_ids: &[i32],
+) -> Result<(), DbErr> {
+    if conversation_ids.is_empty() {
+        return Ok(());
+    }
+    opened_tab::Entity::delete_many()
+        .filter(opened_tab::Column::ConversationId.is_in(conversation_ids.to_vec()))
+        .exec(txn)
+        .await?;
+    let next = metadata_counter(txn, OPENED_TABS_VERSION_KEY).await? + 1;
+    upsert_metadata(txn, OPENED_TABS_VERSION_KEY, &next.to_string()).await
+}
+
+/// Take `conversation_ids` off every canvas board: delete the nodes bound to
+/// them, drop them from every custom region's members, and bump the
+/// canvas' revision when anything changed. The revision row is touched
+/// first, so the transaction claims the writer lock before it reads.
+async fn prune_canvas_for_conversations(
+    txn: &DatabaseTransaction,
+    conversation_ids: &[i32],
+) -> Result<(), DbErr> {
+    if conversation_ids.is_empty() {
+        return Ok(());
+    }
+    let touched = app_metadata::Entity::update_many()
+        .col_expr(
+            app_metadata::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(Utc::now()),
+        )
+        .filter(app_metadata::Column::Key.eq(CANVAS_REVISION_KEY))
+        .exec(txn)
+        .await?;
+    if touched.rows_affected == 0 {
+        upsert_metadata(txn, CANVAS_REVISION_KEY, "0").await?;
+    }
+
+    let doomed = canvas_node::Entity::find()
+        .filter(canvas_node::Column::ConversationId.is_in(conversation_ids.iter().copied()))
+        .all(txn)
+        .await?;
+    let deleted_ids: Vec<i32> = doomed.iter().map(|n| n.id).collect();
+    if !deleted_ids.is_empty() {
+        canvas_node::Entity::delete_many()
+            .filter(canvas_node::Column::Id.is_in(deleted_ids.iter().copied()))
+            .exec(txn)
+            .await?;
+    }
+
+    let customs = canvas_node::Entity::find()
+        .filter(canvas_node::Column::Kind.eq(CanvasNodeKind::Custom))
+        .all(txn)
+        .await?;
+    let mut updated = false;
+    let now = Utc::now();
+    for region in customs {
+        let members: Vec<i32> = region
+            .member_ids
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Vec<i32>>(s).ok())
+            .unwrap_or_default();
+        let next: Vec<i32> = members
+            .iter()
+            .copied()
+            .filter(|m| !conversation_ids.contains(m))
+            .collect();
+        if next.len() == members.len() {
+            continue;
+        }
+        let mut active = region.into_active_model();
+        active.member_ids = Set(Some(
+            serde_json::to_string(&next).unwrap_or_else(|_| "[]".to_string()),
+        ));
+        active.updated_at = Set(now);
+        active.update(txn).await?;
+        updated = true;
+    }
+
+    if deleted_ids.is_empty() && !updated {
+        return Ok(());
+    }
+    let next = metadata_counter(txn, CANVAS_REVISION_KEY).await? + 1;
+    upsert_metadata(txn, CANVAS_REVISION_KEY, &next.to_string()).await
+}
+
+/// A counter kept in `app_metadata`; missing or unreadable reads as 0.
+async fn metadata_counter(txn: &DatabaseTransaction, key: &str) -> Result<i64, DbErr> {
+    let row = app_metadata::Entity::find()
+        .filter(app_metadata::Column::Key.eq(key))
+        .filter(app_metadata::Column::DeletedAt.is_null())
+        .one(txn)
+        .await?;
+    Ok(row.and_then(|m| m.value.parse::<i64>().ok()).unwrap_or(0))
+}
+
+/// Write `value` under `key` in `app_metadata`, made when it is not there.
+async fn upsert_metadata(txn: &DatabaseTransaction, key: &str, value: &str) -> Result<(), DbErr> {
+    let now = Utc::now();
+    app_metadata::Entity::insert(app_metadata::ActiveModel {
+        id: NotSet,
+        key: Set(key.to_string()),
+        value: Set(value.to_string()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: NotSet,
+    })
+    .on_conflict(
+        sea_orm::sea_query::OnConflict::column(app_metadata::Column::Key)
+            .update_columns([app_metadata::Column::Value, app_metadata::Column::UpdatedAt])
+            .to_owned(),
+    )
+    .exec(txn)
+    .await?;
     Ok(())
 }
 
@@ -456,6 +593,54 @@ mod tests {
             .await
             .expect("lose the registration");
             Migrator::up(&conn, None).await.expect("run again");
+        }
+    }
+
+    /// The brain conversations leave the tabs and the canvas as a deleted
+    /// conversation does: their tabs close, the node pinned to one goes, a
+    /// region keeps its other members, and the tabs' version and the canvas'
+    /// revision move on. The other conversation's stay.
+    #[tokio::test]
+    async fn the_brains_leave_the_tabs_and_the_canvas() {
+        let conn = released_at_work().await;
+        let at = "'2026-11-20 00:00:00'";
+        for sql in [
+            format!(
+                "INSERT INTO opened_tab (id, folder_id, conversation_id, agent_type, position, \
+                 is_active, is_pinned, created_at, updated_at) VALUES \
+                 (1, 1, 10, 'codex', 0, TRUE, FALSE, {at}, {at}), \
+                 (2, 1, 11, 'codex', 1, FALSE, FALSE, {at}, {at})"
+            ),
+            format!(
+                "INSERT INTO canvas_node (id, board_id, kind, conversation_id, member_ids, \
+                 collapsed, grid_columns, grid_rows, x, y, width, height, created_at, updated_at) \
+                 VALUES \
+                 (1, 1, 'conversation', 10, NULL, 0, 0, 0, 0.0, 0.0, 200.0, 140.0, {at}, {at}), \
+                 (2, 1, 'custom', NULL, '[10,11]', 0, 0, 0, 0.0, 0.0, 400.0, 300.0, {at}, {at}), \
+                 (3, 1, 'conversation', 11, NULL, 0, 0, 0, 0.0, 0.0, 200.0, 140.0, {at}, {at})"
+            ),
+        ] {
+            conn.execute_unprepared(&sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        Migrator::up(&conn, None).await.expect("upgrade");
+        assert_eq!(
+            names(&conn, "SELECT CAST(conversation_id AS TEXT) FROM opened_tab").await,
+            vec!["11"]
+        );
+        assert_eq!(
+            names(&conn, "SELECT CAST(id AS TEXT) FROM canvas_node ORDER BY id").await,
+            vec!["2", "3"]
+        );
+        assert_eq!(
+            names(&conn, "SELECT member_ids FROM canvas_node WHERE id = 2").await,
+            vec!["[11]"]
+        );
+        for key in ["opened_tabs_version", "canvas_revision"] {
+            assert_eq!(
+                names(&conn, &format!("SELECT value FROM app_metadata WHERE key = '{key}'")).await,
+                vec!["1"],
+                "{key}"
+            );
         }
     }
 

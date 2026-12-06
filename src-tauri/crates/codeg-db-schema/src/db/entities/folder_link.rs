@@ -7,7 +7,7 @@ use sea_orm::entity::prelude::*;
 /// resolving somewhere else).
 ///
 /// Doubles as the authorization record consulted by the workspace path guard —
-/// see `crate::folder_links`.
+/// see `codeg_lib::folder_links`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "folder_link")]
 pub struct Model {

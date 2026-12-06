@@ -63,13 +63,13 @@ pub struct Model {
     pub mergeable: Option<bool>,
     #[sea_orm(column_type = "Text", nullable)]
     pub merge_state: Option<String>,
-    /// The head's checks as last read ([`crate::personal_agent::watch::CheckTally`]).
+    /// The head's checks as last read (`codeg_lib::personal_agent::watch::CheckTally`).
     #[sea_orm(column_type = "Text", nullable)]
     pub checks: Option<String>,
     /// The last read whole (`ForgeChangeDetail` as JSON), for `pr_status`.
     #[sea_orm(column_type = "Text", nullable)]
     pub detail: Option<String>,
-    /// Where it stands ([`crate::personal_agent::watch::Phase`]).
+    /// Where it stands (`codeg_lib::personal_agent::watch::Phase`).
     #[sea_orm(column_type = "Text", nullable)]
     pub phase: Option<String>,
     /// `phase@head` last told.
