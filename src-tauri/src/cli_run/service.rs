@@ -59,9 +59,7 @@ use super::worktree::RunWorktree;
 
 pub use codeg_protocol::cli_run::service::*;
 
-/// Owner label of every CLI connection: not a window, so closing one never
-/// takes a run with it (`disconnect_by_owner_window`).
-pub const CLI_OWNER_LABEL: &str = "cli";
+pub use super::CLI_OWNER_LABEL;
 
 /// How long a reservation waits for its `start` — room to upload a 10 MiB
 /// prompt over a slow link.

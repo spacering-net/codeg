@@ -41,6 +41,8 @@ pub mod config_sync;
 pub mod conversation_ops;
 pub mod conversation_tags;
 pub mod conversations;
+#[cfg(test)]
+mod conversations_manager_tests;
 /// "New folder" in the directory browser (both runtimes).
 pub mod create_directory;
 pub mod custom_agents;
@@ -109,6 +111,9 @@ pub mod session_info;
 pub mod srn;
 pub mod system_settings;
 pub mod system_settings_store;
+/// The board-task Tauri commands that take root-package state (desktop).
+#[cfg(feature = "tauri-runtime")]
+pub mod task_board_commands;
 pub mod terminal;
 pub mod token_usage;
 pub mod turn_window;

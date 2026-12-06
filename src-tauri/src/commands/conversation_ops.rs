@@ -131,7 +131,7 @@ fn parse_delegate_task_id(output: &str) -> Option<String> {
 /// walker must peel the same envelopes, or a card and the meta injected beneath
 /// it disagree about which task a call names.
 fn find_task_id_in_value(value: &serde_json::Value, depth: u8) -> Option<String> {
-    use crate::acp::lifecycle::ARGS_WRAPPER_KEYS;
+    use crate::acp::delegation_shape::ARGS_WRAPPER_KEYS;
 
     if depth > 4 {
         return None;
@@ -208,7 +208,7 @@ fn parse_resume_task_id(input: &str) -> Option<String> {
 /// `running` its ack reported, forever — the child's real outcome landed on the
 /// DB row, not on the resume result.
 ///
-/// Any OTHER tool block whose title+args pass `crate::acp::lifecycle::is_delegation_invocation`
+/// Any OTHER tool block whose title+args pass `crate::acp::delegation_shape::is_delegation_invocation`
 /// binds by `tool_use_id` exactly like `delegate_to_agent`. This is what covers
 /// opencode 2.x code mode: the host wraps the MCP call in its `execute` tool, so
 /// the persisted block's title is `execute` and the real invocation lives inside
@@ -279,7 +279,7 @@ fn inject_delegation_meta(turns: &mut [MessageTurn], children: &[DbConversationS
                         .as_deref()
                         .and_then(parse_resume_task_id)
                         .and_then(|task_id| by_task_id.get(task_id.as_str()).copied())
-                } else if crate::acp::lifecycle::is_delegation_invocation(
+                } else if crate::acp::delegation_shape::is_delegation_invocation(
                     tool_name,
                     input_preview.as_deref(),
                 ) {

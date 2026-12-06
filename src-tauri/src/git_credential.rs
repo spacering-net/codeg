@@ -1020,7 +1020,7 @@ mod tests {
 
             rt.block_on(async {
                 // Seed: real on-disk DB with migrations + one github_accounts entry.
-                let db = crate::db::init_database(&data_dir, "test")
+                let db = crate::db::init_database_with(&data_dir, "test", |_| Ok(()))
                     .await
                     .expect("init db");
 
