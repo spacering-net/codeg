@@ -273,10 +273,13 @@ impl fmt::Display for AgentType {
             // the registry has not been hydrated (or the agent was deleted
             // while conversations still reference it), and in a program that
             // has no registry at all (no resolver set).
-            AgentType::Custom(id) => match DISPLAY_NAME_RESOLVER.get().and_then(|resolve| resolve(id)) {
-                Some(name) => write!(f, "{name}"),
-                None => write!(f, "{id}"),
-            },
+            AgentType::Custom(id) => {
+                let id: &str = id;
+                match DISPLAY_NAME_RESOLVER.get().and_then(|resolve| resolve(id)) {
+                    Some(name) => write!(f, "{name}"),
+                    None => write!(f, "{id}"),
+                }
+            }
         }
     }
 }
