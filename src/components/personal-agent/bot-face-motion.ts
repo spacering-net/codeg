@@ -241,11 +241,66 @@ export function __resetFaceMotionForTests(): void {
   frame = 0
 }
 
-/** Whether the window is hidden (a background tab, a minimised window). */
-function windowHidden(): boolean {
-  return (
-    typeof document !== "undefined" && document.visibilityState === "hidden"
-  )
+/**
+ * Whether this window is out of sight: a background tab, a minimised window,
+ * or one hidden from the taskbar.
+ *
+ * `document.visibilityState` alone is not enough on Windows: minimising a
+ * WebView2 window keeps the document "visible" — measured on this build — so a
+ * minimised Codeg went on drawing its faces at 0.12 core. The native window
+ * state is the only honest signal there, so the first face that mounts starts
+ * following the minimised/hidden flags.
+ *
+ * Losing focus is NOT being out of sight: a window sitting beside a terminal
+ * is fully visible, and faces that froze every time the person typed in
+ * another window would look broken rather than thrifty.
+ */
+let nativeUnattended: boolean | null = null
+const unattendedListeners = new Set<() => void>()
+let unattendedTracking: Promise<void> | null = null
+
+function publishUnattended(idle: boolean): void {
+  if (nativeUnattended === idle) return
+  nativeUnattended = idle
+  for (const listener of unattendedListeners) listener()
+}
+
+function trackWindowAttention(): Promise<void> {
+  unattendedTracking ??= (async () => {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window")
+      const win = getCurrentWindow()
+      const read = async () => {
+        try {
+          const [visible, minimized] = await Promise.all([
+            win.isVisible(),
+            win.isMinimized(),
+          ])
+          publishUnattended(!visible || minimized)
+        } catch {
+          /* a window that cannot answer leaves the last answer standing */
+        }
+      }
+      await win.onFocusChanged(() => void read())
+      await win.onResized(() => void read())
+      await read()
+    } catch {
+      // No native window (a browser tab): `document.visibilityState` — which
+      // `windowUnseen` already reads — is the only answer there is.
+      publishUnattended(false)
+    }
+  })()
+  return unattendedTracking
+}
+
+function windowUnseen(): boolean {
+  if (
+    typeof document !== "undefined" &&
+    document.visibilityState === "hidden"
+  ) {
+    return true
+  }
+  return nativeUnattended === true
 }
 
 /**
@@ -265,8 +320,10 @@ export function holdFaceWhenUnseen(el: Element): () => void {
   }
   const sync = () => {
     mark("data-offscreen", !onScreen)
-    mark("data-hidden", windowHidden())
+    mark("data-hidden", windowUnseen())
   }
+  unattendedListeners.add(sync)
+  void trackWindowAttention()
   const io =
     typeof IntersectionObserver === "function"
       ? new IntersectionObserver((entries) => {
@@ -285,6 +342,7 @@ export function holdFaceWhenUnseen(el: Element): () => void {
   sync()
   return () => {
     io?.disconnect()
+    unattendedListeners.delete(sync)
     document.removeEventListener("visibilitychange", sync)
     mark("data-offscreen", false)
     mark("data-hidden", false)
