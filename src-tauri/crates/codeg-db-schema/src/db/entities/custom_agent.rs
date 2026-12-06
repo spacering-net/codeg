@@ -1,7 +1,7 @@
 use sea_orm::entity::prelude::*;
 
-/// A user-registered ACP agent. See `crate::acp::custom_registry` for how a row
-/// becomes launch metadata, and `crate::models::agent::AgentType::Custom` for
+/// A user-registered ACP agent. See `codeg_lib::acp::custom_registry` for how a row
+/// becomes launch metadata, and `codeg_lib::models::agent::AgentType::Custom` for
 /// how it is referenced from conversations.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "custom_agent")]

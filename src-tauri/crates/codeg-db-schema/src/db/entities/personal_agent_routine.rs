@@ -50,13 +50,13 @@ pub struct Model {
     pub zone_used: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub event_kind: Option<String>,
-    /// JSON ([`crate::personal_agent::routines::EventFilter`]).
+    /// JSON (`codeg_lib::personal_agent::routines::EventFilter`).
     #[sea_orm(column_type = "Text", nullable)]
     pub event_filter: Option<String>,
-    /// JSON ([`crate::personal_agent::routines::DispatchTemplate`]).
+    /// JSON (`codeg_lib::personal_agent::routines::DispatchTemplate`).
     #[sea_orm(column_type = "Text", nullable)]
     pub dispatch: Option<String>,
-    /// JSON ([`crate::personal_agent::routines::Precheck`]).
+    /// JSON (`codeg_lib::personal_agent::routines::Precheck`).
     #[sea_orm(column_type = "Text", nullable)]
     pub precheck: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]

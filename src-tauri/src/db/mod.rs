@@ -1,7 +1,7 @@
-pub mod entities;
 pub mod error;
-pub mod migration;
 pub mod service;
+// The schema lives in its own crate; its modules keep their paths here.
+pub use codeg_db_schema::db::{entities, migration};
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_helpers;

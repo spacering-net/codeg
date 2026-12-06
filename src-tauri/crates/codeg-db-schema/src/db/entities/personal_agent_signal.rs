@@ -9,7 +9,7 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
-    /// One of [`crate::personal_agent::signals::KINDS`].
+    /// One of `codeg_lib::personal_agent::signals::KINDS`.
     #[sea_orm(column_type = "Text")]
     pub kind: String,
     /// Its identity: the same thing is recorded once.
