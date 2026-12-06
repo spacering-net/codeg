@@ -142,6 +142,47 @@ describe("an assistant's face", () => {
     expect(container.querySelectorAll(".pa-face-z")).toHaveLength(0)
   })
 
+  // The z's are spans in the face's own box, where the SVG drew them: its
+  // 0–100 is the face's box (the room lies outside it), so the first z,
+  // at 76 with its baseline at 14, is 76 units in, its top above the face.
+  it("puts the z's where the drawing had them, out of the pointer's way", () => {
+    const { container } = render(
+      <BotAvatar avatar={face} name="Dev" size={100} look="sleeping" />
+    )
+    const [first] = Array.from(
+      container.querySelectorAll<HTMLElement>(".pa-face-z")
+    )
+    expect(first!.style.left).toBe(`${76 / 16}rem`)
+    expect(first!.style.top).toBe(`${(14 - 18 * 0.78) / 16}rem`)
+    expect(first!.style.fontSize).toBe(`${18 / 16}rem`)
+    expect(first!.className).toContain("pointer-events-none")
+    expect(first!.closest(".pa-face-move")).toBeNull()
+  })
+
+  // What a look moves is the box round the drawing; the dot and the star
+  // stay where they are, and so does the face's own box.
+  it("moves the drawing's box, never the dot, the star or the face", () => {
+    const { container } = render(
+      <BotAvatar
+        avatar={face}
+        name="Dev"
+        size={28}
+        look="working"
+        dot="unread"
+        star
+      />
+    )
+    const el = root(container)
+    const move = el.querySelector(":scope > .pa-face-move")!
+    expect(move.querySelector(":scope > svg .pa-face-art")).not.toBeNull()
+    expect(el.querySelector("[data-bot-dot]")!.closest(".pa-face-move")).toBe(
+      null
+    )
+    expect(
+      el.querySelector("svg.fill-amber-400")!.closest(".pa-face-move")
+    ).toBe(null)
+  })
+
   // WebKit cuts an animated SVG off at its own edges on screen: its box has
   // room round the face on every side, the face drawn where it always was,
   // and set inline so an icon rule of a parent (a card head's
@@ -698,19 +739,26 @@ describe("the motion of a reply (globals.css)", () => {
   }
 
   it("moves a face's body all the while it replies, thinking too", () => {
-    // The motion is on the face's own box (an HTML layer the compositor
-    // moves whole), never on the drawing inside its SVG: moved there, every
+    // The motion is on the box round its SVG (an HTML layer the compositor
+    // moves whole), never on the drawing inside the SVG: moved there, every
     // frame of the loop lays out and paints the SVG again.
-    expect(animated('.pa-face[data-bot-look="thinking"]:not(:has(> .pa-face-pic))')).toBe(
-      "pa-face-ponder"
-    )
-    expect(animated('.pa-face[data-bot-look="working"]:not(:has(> .pa-face-pic))')).toBe(
-      "pa-face-bob"
-    )
-    expect(animated('.pa-face[data-bot-look="done"]:not(:has(> .pa-face-pic))')).toBe(
-      "pa-face-hop"
-    )
+    const moved = (look: string) =>
+      animated(`.pa-face[data-bot-look="${look}"] > .pa-face-move`)
+    expect(moved("thinking")).toBe("pa-face-ponder")
+    expect(moved("working")).toBe("pa-face-bob")
+    expect(moved("done")).toBe("pa-face-hop")
     expect(css).not.toMatch(/\.pa-face-body\s*\{[^}]*animation:/)
+  })
+
+  it("moves nothing that reduced motion does not stop", () => {
+    // Under reduced motion `.pa-face *` stops every animation in a face; one
+    // on the face's own box would go on.
+    expect(css).not.toMatch(
+      /\.pa-face(\[[^\]]*\])+(:not\([^{]*\))?\s*\{[^}]*animation:/
+    )
+    expect(css).toMatch(
+      /\.pa-face \*,\s*\.pa-face-ring\s*\{\s*animation: none !important;/
+    )
   })
 
   it("moves a picture's too, and hops it once done", () => {
@@ -736,7 +784,10 @@ describe("the motion of a reply (globals.css)", () => {
         css
       )
     expect(rule, "the rule pausing a face out of sight").not.toBeNull()
-    expect(rule![1]).toContain("animation-play-state: paused")
+    // Important: a look's motion (`.pa-face[data-bot-look] > .pa-face-move`)
+    // is more specific than this rule, and its `animation` shorthand would
+    // set the play state back to running.
+    expect(rule![1]).toContain("animation-play-state: paused !important")
     // And nothing of a face's motion was retimed to do it.
     for (const name of [
       "pa-face-sleep",

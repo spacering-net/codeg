@@ -5514,12 +5514,12 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 /* ── An assistant's face (10.6, `bot-avatar.tsx`) ───────────────────────────
    The drawing (`bot-shapes.ts`) turns as a whole with the look and toward
    the pointer, drawn again by script; what moves it whole without drawing it
-   again is here. The body (`.pa-face-body`: the drawing) bobs, breathes,
-   sways or hops with the look, and perks up (`.pa-face-perk`, inside it)
-   when the pointer comes over it; the eyes blink (`.pa-face-lids`, a group
-   of the drawing; `data-blink` on the face). All in the SVG's own units (a
-   100 × 100 box), so a motion is the same share of a face at any size: a
-   tenth of it or so, enough to be seen on a 28px face. The body squashes
+   again is here. The box round its SVG (`.pa-face-move`) bobs, breathes,
+   sways or hops with the look; the drawing perks up (`.pa-face-perk`, in
+   the SVG) when the pointer comes over it; the eyes blink (`.pa-face-lids`,
+   a group of the drawing; `data-blink` on the face). All in the face's own
+   units (a 100 × 100 box), so a motion is the same share of a face at any
+   size: a tenth of it or so, enough to be seen on a 28px face. It squashes
    and stretches from its foot. The dot's ring is the background it sits on:
    a parent drawing it on another colour sets `--pa-dot-ring`. The drawing's
    paints are its colour's tones, a stylesheet of their own
@@ -5528,12 +5528,18 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   --pa-dot-ring: var(--background);
   /* One of the face's own units (its 100 × 100 box's) in pixels, set on the
      face itself by `bot-avatar.tsx`. The motions below are written in those
-     units and move the face's own box, which is a layer of its own: the
-     compositor moves it whole and nothing is drawn again. Moved inside the
-     SVG instead (as `.pa-face-body` once was) Chromium re-lays-out and
-     repaints the drawing on every frame of the loop — measured here at
-     ~2.4 cores of a 20-core machine for the faces of one idle workspace. */
+     units. */
   --pa-u: 1px;
+}
+
+/* What a look moves: an HTML box over the face's own, holding its SVG — a
+   layer of its own, so the compositor moves it whole and nothing is drawn
+   again. Moved inside the SVG instead (as `.pa-face-body` once was) Chromium
+   re-lays-out and repaints the drawing on every frame of the loop. The dot,
+   the star and the z's are beside it, not in it, so they stay put; and the
+   face's own box never moves, so where the pointer is is measured from a
+   face at rest. It squashes and stretches from the drawing's foot. */
+.pa-face-move {
   transform-origin: 50% 94%;
 }
 
@@ -5566,30 +5572,29 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 
 /* Thinking: tilting its head one way and the other, lifting a little each
    time — moving the whole time it thinks, not only its eyes. */
-.pa-face[data-bot-look="thinking"]:not(:has(> .pa-face-pic)) {
+.pa-face[data-bot-look="thinking"] > .pa-face-move {
   animation: pa-face-ponder var(--motion-breathe) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="working"]:not(:has(> .pa-face-pic)) {
+.pa-face[data-bot-look="working"] > .pa-face-move {
   animation: pa-face-bob var(--motion-bounce) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="waiting"]:not(:has(> .pa-face-pic)) {
+.pa-face[data-bot-look="waiting"] > .pa-face-move {
   animation: pa-face-breathe var(--motion-breathe) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="stuck"]:not(:has(> .pa-face-pic)) {
-  animation: pa-face-sway calc(var(--motion-breathe) * 1.5) ease-in-out
-    infinite;
+.pa-face[data-bot-look="stuck"] > .pa-face-move {
+  animation: pa-face-sway calc(var(--motion-breathe) * 1.5) ease-in-out infinite;
 }
 
-.pa-face[data-bot-look="sleeping"]:not(:has(> .pa-face-pic)) {
+.pa-face[data-bot-look="sleeping"] > .pa-face-move {
   animation: pa-face-sleep calc(var(--motion-breathe) * 1.25) ease-in-out
     infinite;
 }
 
 /* Done: two hops once it has turned round (`DONE_SPIN_S`). */
-.pa-face[data-bot-look="done"]:not(:has(> .pa-face-pic)) {
+.pa-face[data-bot-look="done"] > .pa-face-move {
   animation: pa-face-hop 640ms var(--motion-ease-standard) 800ms 2;
 }
 
@@ -5602,6 +5607,8 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   line-height: 1;
   font-weight: 700;
   color: var(--muted-foreground);
+  /* As the `<text>` it was: grown from its top-left. */
+  transform-origin: 0 0;
   animation: pa-face-z calc(var(--motion-breathe) * 1.25) ease-out infinite;
   /* No `will-change` here: the transform animation already puts each glyph on
      its own compositor layer, and asking for it up front costs one layer per
@@ -5648,12 +5655,14 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
    face holds where it is: `holdFaceWhenUnseen` (bot-face-motion) marks it,
    and the animations of everything in it stop where they were rather than
    being taken away, so the face that comes back carries on from the pose it
-   held. Nothing shows: a paused face is one nobody can see. */
+   held. Nothing shows: a paused face is one nobody can see. Important: the
+   rules giving a look its motion are more specific than these, and their
+   `animation` shorthand sets the play state back to running. */
 .pa-face[data-offscreen],
 .pa-face[data-offscreen] *,
 .pa-face[data-hidden],
 .pa-face[data-hidden] * {
-  animation-play-state: paused;
+  animation-play-state: paused !important;
 }
 
 /* Thinking: its head tilted one way, then the other, lifted a little. */

@@ -623,8 +623,8 @@ function FaceAvatar({
       aria-label={label ?? name}
       className={cn("pa-face relative inline-flex shrink-0", className)}
       // `--pa-u`: one of its own units (its 100 × 100 box's) in pixels — the
-      // motions of a look are written in them, and move this box, not the
-      // SVG's drawing inside it (globals.css).
+      // motions of a look are written in them, and move `.pa-face-move`, not
+      // the SVG's drawing inside it (globals.css).
       style={
         {
           width: rem(size),
@@ -637,38 +637,47 @@ function FaceAvatar({
           face so the face sits as ever: its hops and stretches, and the z's
           of its sleep, reach well past the box, and WebKit cuts an animated
           SVG off at its own edges on screen, whatever its overflow — so the
-          edges are where nothing is drawn. Never in the pointer's way. */}
-      <svg
-        viewBox={`${-FACE_ROOM} ${-FACE_ROOM} ${100 + 2 * FACE_ROOM} ${100 + 2 * FACE_ROOM}`}
-        className="pointer-events-none absolute max-w-none"
-        data-pa-tone={color}
-        // Inline, so a parent's rule for the icons in it (a card head's
-        // `[&_svg]:size-3.5`) never resizes it.
-        style={{
-          left: `${-FACE_ROOM}%`,
-          top: `${-FACE_ROOM}%`,
-          width: `${100 + 2 * FACE_ROOM}%`,
-          height: `${100 + 2 * FACE_ROOM}%`,
-        }}
-        overflow="visible"
+          edges are where nothing is drawn. Never in the pointer's way.
+          What a look moves is the box round it (`.pa-face-move`), an HTML
+          layer the compositor moves whole: moved inside the SVG, the drawing
+          is laid out and painted again on every frame of the loop. The z's,
+          the star and the dot stay put beside it, as ever. */}
+      <span
         aria-hidden
+        className="pa-face-move pointer-events-none absolute inset-0"
       >
-        <g className="pa-face-body">
-          <g className="pa-face-perk">
-            <g
-              ref={artRef}
-              className="pa-face-art"
-              transform={`scale(${ART_SCALE})`}
-              dangerouslySetInnerHTML={html}
-            />
+        <svg
+          viewBox={`${-FACE_ROOM} ${-FACE_ROOM} ${100 + 2 * FACE_ROOM} ${100 + 2 * FACE_ROOM}`}
+          className="pointer-events-none absolute max-w-none"
+          data-pa-tone={color}
+          // Inline, so a parent's rule for the icons in it (a card head's
+          // `[&_svg]:size-3.5`) never resizes it.
+          style={{
+            left: `${-FACE_ROOM}%`,
+            top: `${-FACE_ROOM}%`,
+            width: `${100 + 2 * FACE_ROOM}%`,
+            height: `${100 + 2 * FACE_ROOM}%`,
+          }}
+          overflow="visible"
+          aria-hidden
+        >
+          <g className="pa-face-body">
+            <g className="pa-face-perk">
+              <g
+                ref={artRef}
+                className="pa-face-art"
+                transform={`scale(${ART_SCALE})`}
+                dangerouslySetInnerHTML={html}
+              />
+            </g>
           </g>
-        </g>
-      </svg>
+        </svg>
+      </span>
       {/* The z's of its sleep: spans over the face, not `<text>` in its SVG.
           Moved in an SVG, every frame of the loop draws the drawing again;
           a span is a layer of its own, moved by the compositor (globals.css,
-          `.pa-face-z`). Placed in the face's own units, in the room the SVG
-          is laid over it. */}
+          `.pa-face-z`). Placed in the face's own units: the face's box is
+          the SVG's 0–100, its room lying outside it. */}
       {displayed === "sleeping" && size >= Z_MIN_SIZE
         ? ZS.map((z) => {
             const unit = size / 100
@@ -676,11 +685,11 @@ function FaceAvatar({
               <span
                 key={z.d}
                 aria-hidden
-                className="pa-face-z"
+                className="pa-face-z pointer-events-none select-none"
                 style={{
-                  left: rem((z.x + FACE_ROOM) * unit),
+                  left: rem(z.x * unit),
                   // A text's `y` is its baseline; a span's `top` its edge.
-                  top: rem((z.y + FACE_ROOM) * unit - z.s * unit * 0.78),
+                  top: rem((z.y - z.s * 0.78) * unit),
                   fontSize: rem(z.s * unit),
                   animationDelay: `calc(var(--motion-breathe) * ${z.d * 0.4})`,
                 }}
