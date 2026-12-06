@@ -187,6 +187,24 @@ jobs:
           mkdir -p out
           printf '<!doctype html><html><body></body></html>\n' > out/index.html
 
+      - name: Sample memory and swap on macOS (workspace split, temporary)
+        # The macOS desktop cell's compile time is bimodal (14 vs 190 min on
+        # the same cache); the suspicion is one huge rustc paging on the 7 GB
+        # runner. Every 30 s: swap use, the kernel's free-memory level, page
+        # and swap counters, the three largest processes. Kept until the
+        # crate split's effect is measured, then removed.
+        if: runner.os == 'macOS' && matrix.mode == 'desktop'
+        run: |
+          nohup bash -c '
+            while true; do
+              echo "=== $(date -u +%H:%M:%S)"
+              sysctl vm.swapusage kern.memorystatus_level
+              vm_stat | grep -E "Pages (free|active|inactive|wired down|occupied by compressor)|Swapins|Swapouts"
+              ps -axo rss=,comm= | sort -rn | head -3 | awk "{printf \"%6.0f MB %s\n\", \$1/1024, \$2}"
+              sleep 30
+            done
+          ' > "$RUNNER_TEMP/mem-sampler.log" 2>&1 &
+
       - name: cargo test
         # Windows desktop test binaries link the Tauri runtime and can fail at
         # process load on GitHub-hosted runners before Rust tests start. Keep
@@ -194,6 +212,30 @@ jobs:
         # run the executable test suites.
         working-directory: src-tauri
         run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
+
+      - name: Upload the macOS memory samples
+        if: always() && runner.os == 'macOS' && matrix.mode == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mem-sampler-${{ matrix.mode }}
+          path: ${{ runner.temp }}/mem-sampler.log
+          if-no-files-found: ignore
+
+      - name: List the tests (workspace split, temporary)
+        # Every test name per test binary, so the crate split can be checked
+        # for tests that went missing (compared across runs; renames are in
+        # the split's rename table). Listing reuses the binaries just built.
+        if: success() && !(matrix.os == 'windows-latest' && matrix.mode == 'desktop')
+        working-directory: src-tauri
+        shell: bash
+        run: cargo test ${{ matrix.cargo_args }} -- --list > "$RUNNER_TEMP/test-list.txt" 2>&1
+
+      - name: Upload the test list
+        if: success() && !(matrix.os == 'windows-latest' && matrix.mode == 'desktop')
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-list-${{ matrix.os }}-${{ matrix.mode }}
+          path: ${{ runner.temp }}/test-list.txt
 
       - name: cargo clippy
         # Clippy on each (os, mode) cell — desktop covers tauri-only code
