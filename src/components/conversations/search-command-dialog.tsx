@@ -316,13 +316,17 @@ export function SearchCommandDialog({
         {/* Conversations tab */}
         {activeTab === "conversations" && (
           <>
-            <CommandEmpty>
-              {searching
-                ? t("searching")
-                : !query.trim() && !agentFilter
-                  ? t("typeToSearch")
-                  : t("noResults")}
-            </CommandEmpty>
+            {/* An address that is about to open a page is a result, not a
+                miss: "No results found." above it would be a lie. */}
+            {!(typedAddress && browserSurface.placement) && (
+              <CommandEmpty>
+                {searching
+                  ? t("searching")
+                  : !query.trim() && !agentFilter
+                    ? t("typeToSearch")
+                    : t("noResults")}
+              </CommandEmpty>
+            )}
             {results.length > 0 && (
               <CommandGroup>
                 {results.map((conv) => (

@@ -207,6 +207,8 @@ describe("SearchCommandDialog — going to a page", () => {
     await user.type(input, "example.com")
     // What the tab will actually load, not what was typed.
     expect(await screen.findByText("https://example.com/")).toBeTruthy()
+    // And it is not also announced as a search that found nothing.
+    expect(screen.queryByText(enMessages.Folder.search.noResults)).toBeNull()
   })
 
   it("stays out of the list entirely when the browser cannot run here", async () => {
