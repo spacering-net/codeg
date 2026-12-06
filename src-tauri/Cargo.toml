@@ -1,9 +1,143 @@
+[workspace]
+# The root package (the app, `codeg-server` and `codeg_lib`) plus the crates
+# split out of it. Plain `cargo build` / `cargo test` here, the Tauri CLI and
+# the CI caches still mean the root package alone (`default-members`); the
+# others are reached with `-p` or `--workspace`.
+members = ["crates/*", "apps/*"]
+default-members = ["."]
+resolver = "2"
+
+[workspace.package]
+# The product version: a release bumps this line (and `tauri.conf.json`,
+# `package.json`); every member inherits it.
+version = "0.52.0"
+edition = "2021"
+authors = ["feitao"]
+
+[workspace.dependencies]
+codeg-base = { path = "crates/codeg-base" }
+codeg-protocol = { path = "crates/codeg-protocol" }
+codeg-db-schema = { path = "crates/codeg-db-schema" }
+codeg-history = { path = "crates/codeg-history" }
+codeg-computer-helper = { path = "apps/codeg-computer-helper", default-features = false }
+codeg-mcp = { path = "apps/codeg-mcp" }
+codeg-cli = { path = "apps/codeg-cli" }
+# Third-party: the versions and features the root package declares (its own
+# entries below carry the reasons). Members take these with `workspace = true`.
+# `serde_json` names `preserve_order` and `raw_value` itself: in the root
+# package they are switched on only by other dependencies, which a member
+# compiled on its own does not have.
+aes-gcm = { version = "0.10", features = ["stream"] }
+agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage"] }
+argon2 = { version = "0.5" }
+async-trait = { version = "0.1" }
+async_zip = { version = "0.0.18", features = ["tokio", "deflate"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+axum-test = { version = "17", features = ["ws"] }
+base64 = { version = "0.22" }
+block2 = { version = "0.6" }
+boon = { version = "0.6" }
+bzip2 = { version = "0.5" }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10" }
+clap = { version = "4.5", features = ["derive", "env"] }
+core-foundation = { version = "0.10" }
+core-foundation-sys = { version = "0.8" }
+cron = { version = "0.12" }
+dirs = { version = "6" }
+fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", version = "0.0.0" }
+flate2 = { version = "1" }
+futures = { version = "0.3" }
+futures-lite = { version = "2" }
+futures-util = { version = "0.3" }
+gtk = { version = "0.18" }
+hmac = { version = "0.12" }
+http = { version = "1" }
+http-body = { version = "1" }
+hyper = { version = "1" }
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio"] }
+iana-time-zone = { version = "0.1" }
+if-addrs = { version = "0.13" }
+ignore = { version = "0.4" }
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "gif"] }
+include_dir = { version = "0.7" }
+insta = { version = "1", features = ["json", "redactions"] }
+javascriptcore-rs = { version = "=1.1.2" }
+jsonc-parser = { version = "0.34.0", features = ["cst", "serde"] }
+junction = { version = "1" }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+kill_tree = { version = "0.2", features = ["tokio"] }
+libc = { version = "0.2" }
+mac-notification-sys = { version = "0.6" }
+minisign-verify = { version = "0.3" }
+notify = { version = "6" }
+objc2 = { version = "0.6" }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSView", "NSWindow", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSError", "NSObject", "NSArray", "NSValue", "NSURLRequest", "NSURL", "NSEnumerator", "NSObjCRuntime", "NSGeometry", "NSRange", "NSThread", "NSDate", "NSSet", "NSProcessInfo", "NSUUID", "NSURLError"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler", "WKFrameInfo", "WKSnapshotConfiguration", "WKFindConfiguration", "WKFindResult", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKUIDelegate", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKContentRuleList", "WKContentRuleListStore"] }
+percent-encoding = { version = "2" }
+portable-pty = { version = "0.8" }
+prost = { version = "0.13" }
+qrcode = { version = "0.14" }
+rand = { version = "0.8" }
+regex = { version = "1" }
+reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
+ring = { version = "0.17" }
+rusqlite = { version = "0.32", features = ["backup"] }
+sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
+semver = { version = "1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+serde_yaml = { version = "0.9" }
+sha1 = { version = "0.10" }
+sha2 = { version = "0.10" }
+tar = { version = "0.4" }
+tauri = { version = "2.12", features = ["tray-icon", "devtools"] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-autostart = { version = "2" }
+tauri-plugin-deep-link = { version = "2" }
+tauri-plugin-dialog = { version = "2" }
+tauri-plugin-global-shortcut = { version = "2" }
+tauri-plugin-notification = { version = "2" }
+tauri-plugin-opener = { version = "2" }
+tauri-plugin-process = { version = "2" }
+tauri-plugin-single-instance = { version = "2" }
+tauri-plugin-updater = { version = "2.14" }
+tauri-plugin-window-state = { version = "2" }
+tauri-runtime-wry = { version = "2.12", default-features = false }
+temp-env = { version = "0.3", features = ["async_closure"] }
+tempfile = { version = "3" }
+thiserror = { version = "2" }
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
+toml = { version = "0.8" }
+toml_edit = { version = "0.19" }
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "compression-br"] }
+tower-service = { version = "0.3" }
+tracing = { version = "0.1" }
+tracing-appender = { version = "0.2" }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt", "registry", "std"] }
+url = { version = "2" }
+urlencoding = { version = "2" }
+uuid = { version = "1", features = ["v4"] }
+walkdir = { version = "2" }
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+webview2-com = { version = "0.39" }
+which = { version = "7" }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Com", "Win32_System_Ole", "Win32_System_StationsAndDesktops", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Power"] }
+x11rb = { version = "0.13" }
+zip = { version = "2" }
+zstd = { version = "0.13" }
+
 [package]
 name = "codeg"
-version = "0.52.0"
+version.workspace = true
 description = "Agent Code Generation App"
-authors = ["feitao"]
-edition = "2021"
+authors.workspace = true
+edition.workspace = true
 default-run = "codeg"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -52,29 +186,23 @@ tauri-runtime = [
 # Exposes test scaffolding (`AppState::new_for_test`, `EventEmitter::test_web_only`,
 # `ConnectionManager::insert_test_connection`, parser `with_base_dir`, the
 # `db::test_helpers` module) for integration tests in `tests/*.rs`. Without
-# this feature the items are physically uncompiled in release builds. It
-# also builds the four standalone binaries below, so the test and lint runs
-# cover them.
-test-utils = ["computer-helper", "server-bin", "mcp-bin", "cli-bin"]
-# The `codeg-computer-helper` binary. Off unless asked for: the Tauri CLI puts
-# every binary target whose features are on into a bundle, and the copy
-# `tauri build` would compile is not the helper that ships. That is the one
-# `prepare-sidecars` builds with this feature — a sidecar, and on macOS an app
-# of its own (see `tauri.macos.conf.json`).
-computer-helper = ["dep:x11rb"]
-# The `codeg-server` binary. Off unless asked for, for the same reason: the
-# desktop app serves its web interface from its own process and has no use
-# for a second server, so it must not ship one (70–90 MB) in its bundle.
+# this feature the items are physically uncompiled in release builds. The
+# workspace crates the scaffolding moved into each have a `test-utils` of
+# their own, forwarded from here.
+test-utils = [
+    "server-bin",
+    "codeg-base/test-utils",
+    "codeg-protocol/test-utils",
+    "codeg-db-schema/test-utils",
+    "codeg-history/test-utils",
+]
+# The `codeg-server` binary. Off unless asked for: the Tauri CLI puts every
+# binary target whose features are on into a bundle, and the desktop app
+# serves its web interface from its own process and has no use for a second
+# server, so it must not ship one (70–90 MB) in its bundle. (`codeg-mcp`,
+# `codeg-cli` and `codeg-computer-helper` are packages of their own under
+# `apps/`, built by `prepare-sidecars` with `-p`.)
 server-bin = []
-# The `codeg-cli` binary: the headless client of a running codeg (`codeg-cli
-# run …`). Off unless asked for, like the other sidecars: the copy that ships
-# in the desktop bundle is the one `prepare-sidecars` builds.
-cli-bin = ["dep:clap"]
-# The `codeg-mcp` binary, likewise: the companion that ships is the sidecar
-# `prepare-sidecars` builds without the desktop features, and the copy `tauri
-# build` would compile — with them, WebKit and all — would replace it in the
-# bundle.
-mcp-bin = []
 # Built-in browser. `browser-child` compiles the embedded surface: a wry child
 # webview created directly through tauri-runtime-wry's re-exported `wry`
 # (`WebViewBuilder::build_as_child`), which is exactly how tauri-runtime-wry
@@ -102,29 +230,6 @@ name = "codeg-server"
 path = "src/bin/codeg_server.rs"
 required-features = ["server-bin"]
 
-# The MCP companion each agent session runs. Built only with `mcp-bin` (and,
-# for the real thing, without the default features).
-[[bin]]
-name = "codeg-mcp"
-path = "src/bin/codeg_mcp.rs"
-required-features = ["mcp-bin"]
-
-# The command-line client: a thin HTTP client of a running desktop app or
-# codeg-server. Built only with `cli-bin` (and, for the real thing, without the
-# default features).
-[[bin]]
-name = "codeg-cli"
-path = "src/bin/codeg_cli.rs"
-required-features = ["cli-bin"]
-
-# The computer-use executor: holds the OS permissions (macOS TCC) in place of
-# codeg, and runs the pinned cua-driver as its child. No Tauri: it is launched
-# by the desktop app and serves only it. Built only with `computer-helper`.
-[[bin]]
-name = "codeg-computer-helper"
-path = "src/bin/codeg_computer_helper.rs"
-required-features = ["computer-helper"]
-
 # Runs the `codeg-server` binary, so only where that is built.
 [[test]]
 name = "credential_helper_subprocess"
@@ -135,6 +240,16 @@ required-features = ["server-bin"]
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
+# Workspace crates (see `.docs/rust-workspace-plan.md`). Their modules keep the
+# paths they had here and are re-exported at those paths, so `crate::paths`,
+# `crate::parsers::codex` and the rest still resolve.
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+codeg-db-schema = { workspace = true }
+codeg-history = { workspace = true }
+# Only the modules codeg itself shares with the helper; the executor (`exec`)
+# and its `x11rb` stay out of the app.
+codeg-computer-helper = { workspace = true }
 # `devtools` is what makes the web inspector exist in a RELEASE build — in a
 # debug one `debug_assertions` already does. It reaches wry through
 # tauri-runtime-wry, which is where a browser tab's child webview is built, and
@@ -159,8 +274,6 @@ tauri-runtime-wry = { version = "2.12", optional = true, default-features = fals
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 async-trait = "0.1"
-# `codeg-cli`'s argument parser (feature `cli-bin`).
-clap = { version = "4.5", features = ["derive", "env"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The JSON Schema a `codeg-cli --output-schema` run's result is checked against
@@ -352,11 +465,6 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 # feature — if wry ever stops asking for it, the failure is a version error
 # here rather than a missing symbol somewhere in the shim.
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"], optional = true }
-# The computer-use helper asks the X11 window manager what the driver's
-# listing leaves unsaid — which windows are minimized, which on another
-# desktop — and which modifier keys are held. The helper's alone, so only
-# with `computer-helper`. Pure Rust; the version the driver itself uses.
-x11rb = { version = "0.13", optional = true }
 gtk = { version = "0.18", optional = true }
 javascriptcore-rs = { version = "=1.1.2", optional = true }
 
@@ -364,6 +472,8 @@ javascriptcore-rs = { version = "=1.1.2", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+# `tests/it/delegation_e2e_uds.rs` drives the companion in-process.
+codeg-mcp = { workspace = true }
 tempfile = "3"
 temp-env = { version = "0.3", features = ["async_closure"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }
