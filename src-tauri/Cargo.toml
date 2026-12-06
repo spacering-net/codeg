@@ -3,7 +3,10 @@
 # split out of it. Plain `cargo build` / `cargo test` here, the Tauri CLI and
 # the CI caches still mean the root package alone (`default-members`); the
 # others are reached with `-p` or `--workspace`.
-members = ["crates/*", "apps/*"]
+# `.` is the root package itself — implicit for Cargo, but tauri-action only
+# resolves `version.workspace = true` for a package that a `members` entry
+# names (its `getWorkspaceDir`).
+members = [".", "crates/*", "apps/*"]
 default-members = ["."]
 resolver = "2"
 
