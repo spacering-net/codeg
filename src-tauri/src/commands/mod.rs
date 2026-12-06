@@ -1,4 +1,7 @@
 pub mod acp;
+/// An agent's own skills on the Skills page and in the composer menus,
+/// through the skills engine (both runtimes).
+pub mod agent_skills;
 #[cfg(feature = "tauri-runtime")]
 pub mod app_update;
 pub mod assistants;
