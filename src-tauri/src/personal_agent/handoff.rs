@@ -223,7 +223,7 @@ pub async fn read_along(
             continue;
         }
         match block_size(&b).await {
-            Some(n) if n <= *budget && n <= crate::web::handlers::files::UPLOAD_MAX_BYTES => {
+            Some(n) if n <= *budget && n <= crate::web::upload_limit::UPLOAD_MAX_BYTES => {
                 *budget -= n;
                 blocks.push(b);
             }

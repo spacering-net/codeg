@@ -36,7 +36,7 @@ use crate::acp::types::{
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
-use crate::commands::conversations::{
+use crate::commands::conversation_ops::{
     create_conversation_core, emit_conversation_upsert, get_folder_conversation_core,
 };
 use crate::commands::folders::{
