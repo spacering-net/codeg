@@ -378,7 +378,7 @@ impl HermesParser {
             match self.lineage_usage(conn, conversation_id).await {
                 Ok(totals) => totals,
                 Err(e) => {
-                    tracing::debug!(
+                    tracing::debug!(target: "codeg_lib::parsers::hermes",
                         conversation_id,
                         error = %e,
                         "[hermes] lineage usage unavailable; reading the session's own columns"
@@ -563,12 +563,12 @@ impl AgentParser for HermesParser {
 /// path uses: honors `HERMES_HOME` (trimmed, then taken VERBATIM — Hermes'
 /// own `get_hermes_home` does NOT expand `~`), defaults to `~/.hermes`, falls
 /// back to `.` when the home dir is unknown.
-pub(crate) fn resolve_hermes_home_dir() -> PathBuf {
+pub fn resolve_hermes_home_dir() -> PathBuf {
     resolve_hermes_home_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_hermes_home_dir`] for the Hermes launched with `env`.
-pub(crate) fn resolve_hermes_home_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_hermes_home_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_hermes_home(env.var("HERMES_HOME"), dirs::home_dir())
 }
 

@@ -62,12 +62,12 @@ use crate::parsers::{
 /// Not mirrored, deliberately: the `--config-dir` FLAG, which codeg never
 /// passes, and the `QODERCN_*` twin, which belongs to the separate `.qoder-cn`
 /// distribution rather than the `@qoder-ai/qodercli` package pinned here.
-pub(crate) fn resolve_qoder_config_dir() -> PathBuf {
+pub fn resolve_qoder_config_dir() -> PathBuf {
     resolve_qoder_config_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_qoder_config_dir`] for the Qoder launched with `env`.
-pub(crate) fn resolve_qoder_config_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_qoder_config_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_qoder_config_dir_from(
         env.var_os("QODER_CONFIG_DIR"),
         env.var_os("QODER_CLI_HOME"),
@@ -83,7 +83,7 @@ pub(crate) fn resolve_qoder_config_dir_for_env(env: &AgentEnv) -> PathBuf {
 /// move it, but `QODER_CLI_HOME` does —
 /// `getGlobalAgentsDir(){ return join(pa(), ".agents") }`, and
 /// `getUserAgentSkillsDir()` joins `skills` onto that.
-pub(crate) fn resolve_qoder_home() -> PathBuf {
+pub fn resolve_qoder_home() -> PathBuf {
     resolve_qoder_home_for_env(&AgentEnv::inherited())
 }
 
@@ -124,10 +124,10 @@ fn resolve_qoder_config_dir_from(
 /// that renames the user dir renames this one — both default to `.qoder`.
 ///
 /// Cached in a `OnceLock` rather than returned by value because
-/// [`super::super::commands::acp::SkillStorageSpec`] holds `&'static str`: the
+/// `codeg_lib::commands::acp::SkillStorageSpec` holds `&'static str`: the
 /// variable is read once per process and cannot change under a running CLI, so
 /// a process-lifetime string is the honest representation, not a leak.
-pub(crate) fn qoder_project_skills_rel_dir() -> &'static str {
+pub fn qoder_project_skills_rel_dir() -> &'static str {
     static REL_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     REL_DIR
         .get_or_init(|| {
@@ -1002,13 +1002,13 @@ fn with_recorded_ask_answers(record: &Value, mut content: Vec<ContentBlock>) -> 
 
 /// Qoder's native question tool, by the name it records in transcripts and
 /// stamps on its live `tool_call` (`_meta.qoder.toolName`).
-pub(crate) const QODER_ASK_USER_QUESTION_TOOL: &str = "AskUserQuestion";
+pub const QODER_ASK_USER_QUESTION_TOOL: &str = "AskUserQuestion";
 
 /// One question of a Qoder `AskUserQuestion` call, as the call's own input
 /// states it: `questions[i]` of the live `tool_call`'s `rawInput`, and of the
 /// `toolUseResult` the transcript records next to the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QoderAskQuestion {
+pub struct QoderAskQuestion {
     question: String,
     header: String,
     multi_select: bool,
@@ -1019,7 +1019,7 @@ impl QoderAskQuestion {
     /// The questions of an `AskUserQuestion` input, in order. `None` unless
     /// every entry carries its `question` text: that text is what Qoder keys
     /// each answer by, so a list missing one cannot be matched to the answers.
-    pub(crate) fn list_from(questions: Option<&Value>) -> Option<Vec<Self>> {
+    pub fn list_from(questions: Option<&Value>) -> Option<Vec<Self>> {
         let parsed = questions?
             .as_array()?
             .iter()
@@ -1169,7 +1169,7 @@ enum LabelReading {
 /// string for everything it records or streams (see [`QoderAskQuestion::picks`]).
 /// `questions` are the call's own, in order, as its opening `tool_call`
 /// carried them.
-pub(crate) fn qoder_ask_envelope_from_reply(
+pub fn qoder_ask_envelope_from_reply(
     questions: &[QoderAskQuestion],
     reply: &serde_json::Map<String, Value>,
 ) -> Option<String> {
@@ -1227,7 +1227,7 @@ fn qoder_ask_envelope(answered: Vec<(&QoderAskQuestion, Vec<String>)>) -> String
 /// `None` for anything else, including a declined ask, whose recorded result
 /// is only `{isHardFailure}`; and when no question was answered, which leaves
 /// the call's own output in place.
-pub(crate) fn qoder_ask_envelope_from_recorded(recorded: &Value) -> Option<String> {
+pub fn qoder_ask_envelope_from_recorded(recorded: &Value) -> Option<String> {
     let questions = QoderAskQuestion::list_from(recorded.get("questions"))?;
     let answers = recorded.get("answers")?.as_object()?;
     let answered: Vec<_> = questions
@@ -1276,7 +1276,7 @@ const QODER_ANSWERED_SUFFIX: &str = ". You can now continue with these answers i
 /// `None`, leaving the frame's own output in place, for any text that is not
 /// that sentence: a rejection, the "did not answer" sentence, a future
 /// rewording, or entries that do not line up with the questions.
-pub(crate) fn qoder_ask_envelope_from_result_text(
+pub fn qoder_ask_envelope_from_result_text(
     questions: &[QoderAskQuestion],
     text: &str,
 ) -> Option<String> {
@@ -1968,13 +1968,20 @@ mod tests {
             Some(5 + 2 + 5 + 1_000 + 34_000 + 300)
         );
         // The board's side of that number: its per-turn facts are built from
-        // turn usage, which is why the fold lands there and not only in the
-        // session total.
-        let facts = crate::commands::token_usage::facts_from_turns(
-            &detail.turns,
-            detail.summary.model.as_deref(),
-        );
-        let board_total: i64 = facts.iter().map(|f| f.total_tokens()).sum();
+        // turn usage (input, output, cache creation and cache read, summed —
+        // `codeg_lib`'s `commands::token_usage::facts_from_turns`), which is
+        // why the fold lands there and not only in the session total.
+        let board_total: u64 = detail
+            .turns
+            .iter()
+            .filter_map(|turn| turn.usage.as_ref())
+            .map(|usage| {
+                usage.input_tokens
+                    + usage.output_tokens
+                    + usage.cache_creation_input_tokens
+                    + usage.cache_read_input_tokens
+            })
+            .sum();
         assert_eq!(board_total, 5 + 2 + 5 + 1_000 + 34_000 + 300);
     }
 

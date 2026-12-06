@@ -41,14 +41,14 @@ fn system_tag_regex() -> &'static Regex {
 /// (`lib/background-agent.ts`) splits on it and renders a lifecycle card;
 /// anything else renders the preview verbatim, so the prefix must never occur
 /// in organic tool output.
-pub(crate) const BACKGROUND_TASK_MARKER: &str = "[[codeg-background-task]]";
+pub const BACKGROUND_TASK_MARKER: &str = "[[codeg-background-task]]";
 
 /// Cap for the folded `<result>` markdown carried on the lifecycle marker —
 /// generous for a sub-agent summary, bounded against a pathological one. Also
 /// applied by `background_watch.rs` to the `<result>` it carries on a live
 /// `settled` event, so the live-flipped card matches the cold-parse cap and an
 /// oversized report can't blow the event-stream size budget.
-pub(crate) const BACKGROUND_RESULT_MAX_CHARS: usize = 16_000;
+pub const BACKGROUND_RESULT_MAX_CHARS: usize = 16_000;
 
 /// Latest `<task-notification>` observed for a background task id.
 struct BackgroundNotification {
@@ -99,7 +99,7 @@ fn record_task_notification(
 /// `&lt;` in its summary line and inside the report's code, where markdown
 /// leaves entities alone. `&amp;` is undone last, so an entity the text itself
 /// spelled out (`&amp;lt;`) stays one (`&lt;`).
-pub(crate) fn unescape_task_notification_text(text: &str) -> String {
+pub fn unescape_task_notification_text(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
@@ -143,7 +143,7 @@ fn task_notification_note_regex() -> &'static Regex {
 /// description holding `<note>`), so a `<note>` there is always the CLI's. A
 /// notification without the note (every CLI before the note existed) is final,
 /// as it always was.
-pub(crate) fn task_notification_is_interim(raw: &str) -> bool {
+pub fn task_notification_is_interim(raw: &str) -> bool {
     let head = raw.split("<result>").next().unwrap_or(raw);
     let completed = capture_tag(task_notification_status_regex(), head)
         .is_none_or(|status| status == "completed");
@@ -164,7 +164,7 @@ pub(crate) fn task_notification_is_interim(raw: &str) -> bool {
 /// folded into the running turn as a `queued_command` attachment with
 /// `commandMode: "task-notification"` and the notification as its `prompt`
 /// string.
-pub(crate) fn queued_task_notification(value: &serde_json::Value) -> Option<&str> {
+pub fn queued_task_notification(value: &serde_json::Value) -> Option<&str> {
     if value.get("type").and_then(|t| t.as_str()) != Some("attachment") {
         return None;
     }
@@ -180,17 +180,17 @@ pub(crate) fn queued_task_notification(value: &serde_json::Value) -> Option<&str
         .filter(|raw| raw.trim_start().starts_with("<task-notification>"))
 }
 
-pub(crate) fn task_notification_task_id_regex() -> &'static Regex {
+pub fn task_notification_task_id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<task-id>(.*?)</task-id>").unwrap())
 }
 
-pub(crate) fn task_notification_status_regex() -> &'static Regex {
+pub fn task_notification_status_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<status>(.*?)</status>").unwrap())
 }
 
-pub(crate) fn task_notification_summary_regex() -> &'static Regex {
+pub fn task_notification_summary_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<summary>(.*?)</summary>").unwrap())
 }
@@ -201,18 +201,18 @@ pub(crate) fn task_notification_summary_regex() -> &'static Regex {
 /// exact launch card without a separate ack→id map (both ids are siblings in the
 /// notification record). An MCP call moved to the background notifies without
 /// one.
-pub(crate) fn task_notification_tool_use_id_regex() -> &'static Regex {
+pub fn task_notification_tool_use_id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<tool-use-id>(.*?)</tool-use-id>").unwrap())
 }
 
-pub(crate) fn task_notification_result_regex() -> &'static Regex {
+pub fn task_notification_result_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<result>(.*?)</result>").unwrap())
 }
 
 /// First capture group of `re` in `text`, trimmed; `None` when absent/empty.
-pub(crate) fn capture_tag(re: &Regex, text: &str) -> Option<String> {
+pub fn capture_tag(re: &Regex, text: &str) -> Option<String> {
     re.captures(text)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string())
@@ -249,7 +249,7 @@ fn command_args_regex() -> &'static Regex {
 /// user message whose string content holds `<command-name>`, `<command-message>`
 /// and `<command-args>` tags. Reconstruct the original input as `/name args`
 /// (e.g. `/init 初始化`). Returns `None` when no `<command-name>` tag is present.
-pub(crate) fn slash_command_display(text: &str) -> Option<String> {
+pub fn slash_command_display(text: &str) -> Option<String> {
     let name = command_name_regex()
         .captures(text)
         .and_then(|c| c.get(1))
@@ -717,7 +717,7 @@ fn rebuild_diff_from_structured_patch(
     Some(output)
 }
 
-pub(crate) fn is_meta_message(value: &serde_json::Value) -> bool {
+pub fn is_meta_message(value: &serde_json::Value) -> bool {
     value
         .get("isMeta")
         .and_then(|v| v.as_bool())
@@ -742,7 +742,7 @@ pub(crate) fn is_meta_message(value: &serde_json::Value) -> bool {
 /// under-matching — a future CLI that pads the marker would show the raw text
 /// again, which is visible and fixable, where over-matching silently deletes
 /// what someone actually said.
-pub(crate) fn is_interrupt_marker(value: &serde_json::Value) -> bool {
+pub fn is_interrupt_marker(value: &serde_json::Value) -> bool {
     const MARKERS: [&str; 2] = [
         "[Request interrupted by user]",
         "[Request interrupted by user for tool use]",
@@ -794,7 +794,7 @@ pub(crate) fn is_interrupt_marker(value: &serde_json::Value) -> bool {
 /// `humanTurn` only when there is none. The text is `prompt`, a string or a
 /// block array shaped like a user record's `message.content`; never `rendered`,
 /// which is the system-reminder wrapper the model reads.
-pub(crate) fn queued_human_prompt(value: &serde_json::Value) -> Option<&serde_json::Value> {
+pub fn queued_human_prompt(value: &serde_json::Value) -> Option<&serde_json::Value> {
     if value.get("type").and_then(|t| t.as_str()) != Some("attachment") || is_meta_message(value) {
         return None;
     }
@@ -835,7 +835,7 @@ pub(crate) fn queued_human_prompt(value: &serde_json::Value) -> Option<&serde_js
 /// names (verified against the qodercli 1.1.23 bundle, whose transcript record
 /// set includes `custom-title` and `ai-title`), so `parsers::qoder` resolves
 /// titles through this exact helper rather than a second spelling of the rule.
-pub(crate) fn capture_title_record(
+pub fn capture_title_record(
     value: &serde_json::Value,
     msg_type: &str,
     custom_title: &mut Option<String>,
@@ -881,7 +881,7 @@ pub(crate) fn capture_title_record(
 /// answer on its own output keeps the two producers equal (`[archived]
 /// [archived] X` reads `X` either way). AIR's `storedTitle` drops them all as
 /// well, so it never writes two.
-pub(crate) fn displayed_session_title(raw: &str) -> Option<String> {
+pub fn displayed_session_title(raw: &str) -> Option<String> {
     // What AIR's pattern calls white space: Java's ASCII `\s`.
     const AIR_WHITESPACE: [char; 6] = [' ', '\t', '\n', '\u{0B}', '\u{0C}', '\r'];
     let mut visible = raw.trim();
@@ -905,7 +905,7 @@ pub(crate) fn displayed_session_title(raw: &str) -> Option<String> {
 /// compaction (the `isCompactSummary` record): the summary of the history it
 /// dropped, framed as a `user` turn addressed to the model. `pub(crate)`: the
 /// background watcher must never take one for a prompt that opens a turn.
-pub(crate) const CONTEXT_CONTINUATION_PREFIX: &str =
+pub const CONTEXT_CONTINUATION_PREFIX: &str =
     "This session is being continued from a previous conversation";
 
 /// The text of a continuation-summary message, if `content` is one. It is
@@ -995,7 +995,7 @@ fn continuation_summary_text(message: &str) -> String {
 
 /// Whether a reconstructed slash-command display line is a `/compact`
 /// invocation — bare, or carrying the focus instructions it accepts.
-pub(crate) fn is_compact_command(display: &str) -> bool {
+pub fn is_compact_command(display: &str) -> bool {
     display == "/compact" || display.starts_with("/compact ")
 }
 
@@ -1097,7 +1097,7 @@ fn compaction_blocks(value: &serde_json::Value, tool_use_id: String) -> Vec<Cont
 /// record it writes for a failed API turn (alongside `isApiErrorMessage`), so
 /// `parsers::qoder` shares this predicate — see `is_non_conversational_assistant`
 /// there for the error-record half.
-pub(crate) fn is_synthetic_assistant(value: &serde_json::Value) -> bool {
+pub fn is_synthetic_assistant(value: &serde_json::Value) -> bool {
     value
         .get("message")
         .and_then(|m| m.get("model"))
@@ -1116,7 +1116,7 @@ pub(crate) fn is_synthetic_assistant(value: &serde_json::Value) -> bool {
 ///
 /// `pub(crate)`: Qoder writes its failed turns the same way (see
 /// `parsers::qoder::is_non_conversational_assistant`).
-pub(crate) fn api_error_text(value: &serde_json::Value) -> Option<String> {
+pub fn api_error_text(value: &serde_json::Value) -> Option<String> {
     if !value
         .get("isApiErrorMessage")
         .and_then(serde_json::Value::as_bool)
@@ -1291,7 +1291,7 @@ impl ClaudeParser {
 /// `session_id` is embedded in a filename, so path-traversal shapes are
 /// rejected outright (`is_safe_subagent_id`: separators, `..`, drive colon,
 /// NUL).
-pub(crate) fn find_session_file_in(base_dir: &Path, session_id: &str) -> Option<PathBuf> {
+pub fn find_session_file_in(base_dir: &Path, session_id: &str) -> Option<PathBuf> {
     if session_id.is_empty() || !is_safe_subagent_id(session_id) {
         return None;
     }
@@ -1313,7 +1313,7 @@ pub(crate) fn find_session_file_in(base_dir: &Path, session_id: &str) -> Option<
 /// ACP session id stays the same. The successor sits next to `current_file`,
 /// its early records contain `<command-name>/clear</command-name>`, and it
 /// starts at about the timestamp the old file stops. Returns `(new_id, path)`.
-pub(crate) fn find_clear_rollover_successor(
+pub fn find_clear_rollover_successor(
     current_file: &Path,
     current_session_id: &str,
 ) -> Option<(String, PathBuf)> {
@@ -1379,7 +1379,7 @@ pub(crate) fn find_clear_rollover_successor(
 
 /// Follow `/clear` rollovers until the latest transcript. Caps the chain so a
 /// corrupt directory cannot loop. Identity when there is no successor.
-pub(crate) fn follow_clear_rollover_chain(
+pub fn follow_clear_rollover_chain(
     current_file: &Path,
     current_session_id: &str,
 ) -> (String, PathBuf) {
@@ -1411,7 +1411,7 @@ const CLEAR_ROLLOVER_PEEK_LINES: usize = 40;
 /// which an UNRELATED session in the same project directory could clear and
 /// be mistaken for this one's successor. Five minutes covers the former
 /// without opening the latter to the hour the first draft allowed.
-pub(crate) const CLEAR_ROLLOVER_MAX_GAP_SECS: i64 = 300;
+pub const CLEAR_ROLLOVER_MAX_GAP_SECS: i64 = 300;
 /// How far BEFORE the predecessor's last record a successor's `/clear` record
 /// may be stamped. Non-zero because the two files are written by one process
 /// in one burst and the CLI's timestamps are not monotonic across them.
@@ -1677,19 +1677,19 @@ impl ClaudeParser {
     }
 }
 
-pub(crate) fn resolve_claude_config_dir() -> PathBuf {
+pub fn resolve_claude_config_dir() -> PathBuf {
     resolve_claude_config_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The config dir of the Claude launched with `env`: its `CLAUDE_CONFIG_DIR`,
 /// else `~/.claude`.
-pub(crate) fn resolve_claude_config_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_claude_config_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_claude_config_dir_from(env.var_os("CLAUDE_CONFIG_DIR"), dirs::home_dir())
 }
 
 /// Where the Claude launched with `env` keeps its transcripts:
 /// `<config dir>/projects/<encoded cwd>/<session id>.jsonl`.
-pub(crate) fn resolve_claude_projects_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_claude_projects_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_claude_config_dir_for_env(env).join("projects")
 }
 
@@ -1807,19 +1807,19 @@ impl AgentParser for ClaudeParser {
 /// interpretation over an incremental transcript tail; full-file behavior is
 /// unchanged (guarded by the parser snapshot tests and the whole-vs-chunked
 /// differential test in this file's test module).
-pub(crate) struct ClaudeRecordAccumulator {
+pub struct ClaudeRecordAccumulator {
     /// Session transcript path — the subagent-stats lookup resolves
     /// `<session>/subagents/agent-<id>.jsonl` relative to it.
     session_path: PathBuf,
-    pub(crate) messages: Vec<UnifiedMessage>,
-    pub(crate) cwd: Option<String>,
-    pub(crate) git_branch: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) title: Option<String>,
-    pub(crate) ai_title: Option<String>,
-    pub(crate) custom_title: Option<String>,
-    pub(crate) first_timestamp: Option<DateTime<Utc>>,
-    pub(crate) last_timestamp: Option<DateTime<Utc>>,
+    pub messages: Vec<UnifiedMessage>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+    pub ai_title: Option<String>,
+    pub custom_title: Option<String>,
+    pub first_timestamp: Option<DateTime<Utc>>,
+    pub last_timestamp: Option<DateTime<Utc>>,
     /// A user-typed slash command is buffered (with its promptId) until a later
     /// record confirms it drove a real turn — see `pending_command_verdict`.
     /// Client commands (`/model`, `/compact`) are refuted by the next prompt and
@@ -1902,7 +1902,7 @@ pub(crate) struct ClaudeRecordAccumulator {
 }
 
 impl ClaudeRecordAccumulator {
-    pub(crate) fn new(session_path: PathBuf) -> Self {
+    pub fn new(session_path: PathBuf) -> Self {
         Self {
             session_path,
             messages: Vec::new(),
@@ -1957,7 +1957,7 @@ impl ClaudeRecordAccumulator {
     /// response fragments, while this parser merges adjacent thinking-only
     /// fragments, so both may claim for `messages.len() - 1`; passing the index
     /// explicitly keeps the demotion bookkeeping correct for every shape.
-    pub(crate) fn claim_assistant_usage(
+    pub fn claim_assistant_usage(
         messages: &mut [UnifiedMessage],
         usage_owner_by_message_id: &mut std::collections::HashMap<String, usize>,
         message_id: Option<&str>,
@@ -2003,7 +2003,7 @@ impl ClaudeRecordAccumulator {
     /// order [`super::backfill_turn_durations`] walks them in. File order is
     /// not time order: a resume replays history into the same file, its
     /// notifications included.
-    pub(crate) fn chronological_turn_starts(&self) -> Vec<DateTime<Utc>> {
+    pub fn chronological_turn_starts(&self) -> Vec<DateTime<Utc>> {
         let mut starts = self.turn_starts.clone();
         starts.sort_unstable();
         starts.dedup();
@@ -2013,7 +2013,7 @@ impl ClaudeRecordAccumulator {
     /// Feed one raw JSONL line. Blank and non-JSON lines are skipped, mirroring
     /// the historical `BufReader::lines()` loop (whose per-line errors were
     /// skipped via `Err(_) => continue`).
-    pub(crate) fn feed_line(&mut self, line: &str) {
+    pub fn feed_line(&mut self, line: &str) {
         if line.trim().is_empty() {
             return;
         }
@@ -2024,7 +2024,7 @@ impl ClaudeRecordAccumulator {
         self.feed_value(value);
     }
 
-    pub(crate) fn feed_value(&mut self, value: serde_json::Value) {
+    pub fn feed_value(&mut self, value: serde_json::Value) {
         let Self {
             session_path: path,
             messages,
@@ -2834,7 +2834,7 @@ impl ClaudeRecordAccumulator {
     /// without claiming the task still runs.
     /// Follows the parser's established output-rewrite pattern
     /// (`structuredPatch` diffs, `structurize_read_tool_output`).
-    pub(crate) fn apply_background_lifecycle(&self, messages: &mut [UnifiedMessage]) {
+    pub fn apply_background_lifecycle(&self, messages: &mut [UnifiedMessage]) {
         if self.background_acks.is_empty() {
             return;
         }
@@ -2885,7 +2885,7 @@ impl ClaudeRecordAccumulator {
     /// its POSITION is deferred, and at the end of a complete file the tail is
     /// that position: nothing follows for the card to wrap, and the card belongs
     /// under the prompt that set it, which is exactly where the tail is.
-    pub(crate) fn finalize_background_lifecycle(&mut self) {
+    pub fn finalize_background_lifecycle(&mut self) {
         release_pending_goal(
             &mut self.messages,
             &mut self.pending_goal_open,
@@ -3011,7 +3011,7 @@ fn parse_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
 /// `pub(crate)`: shared with `parsers::qoder`, whose transcript uses the same
 /// envelope — including the block-ARRAY content shape qoder writes for every
 /// ACP-entrypoint prompt and for any prompt carrying attachments.
-pub(crate) fn extract_user_text(value: &serde_json::Value) -> Option<String> {
+pub fn extract_user_text(value: &serde_json::Value) -> Option<String> {
     let message = value.get("message")?;
     let content = message.get("content")?;
 
@@ -3036,7 +3036,7 @@ pub(crate) fn extract_user_text(value: &serde_json::Value) -> Option<String> {
 
 /// `pub(crate)`: shared with `parsers::qoder` (same envelope: string or block
 /// array, `image` blocks, `tool_result` / `server_tool_result` with images).
-pub(crate) fn extract_user_content(value: &serde_json::Value) -> Vec<ContentBlock> {
+pub fn extract_user_content(value: &serde_json::Value) -> Vec<ContentBlock> {
     value
         .get("message")
         .and_then(|message| message.get("content"))
@@ -3133,7 +3133,7 @@ fn user_content_blocks(content: &serde_json::Value) -> Vec<ContentBlock> {
 /// for a resource or a resource link in the prompt: `[@name](uri)` for a
 /// `file://` or `zed://` uri, named after its last path segment, and the bare
 /// uri for anything else (a web page, a pasted file's `clipboard://` uri).
-pub(crate) fn claude_uri_link(uri: &str) -> String {
+pub fn claude_uri_link(uri: &str) -> String {
     let named = |rest: &str| {
         let name = rest
             .rsplit('/')
@@ -3285,7 +3285,7 @@ fn parse_data_uri_image(raw: &str) -> Option<(String, String)> {
 ///
 /// Keyed on the tool NAME, never on shape: `path` is Grep's and Glob's own
 /// argument and must not turn into a `file_path` there.
-pub(crate) fn canonical_file_tool_input(
+pub fn canonical_file_tool_input(
     tool_name: &str,
     input: &serde_json::Value,
 ) -> Option<serde_json::Value> {
@@ -3468,7 +3468,7 @@ fn tool_input_json(tool_name: &str, input: &serde_json::Value) -> String {
 
 /// `pub(crate)`: shared with `parsers::qoder` (same `text`/`thinking`/
 /// `tool_use`/`server_tool_use` block shapes).
-pub(crate) fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
+pub fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
     let mut blocks = Vec::new();
     let message = match value.get("message") {
         Some(m) => m,
@@ -3543,10 +3543,10 @@ pub(crate) fn extract_assistant_content(value: &serde_json::Value) -> Vec<Conten
 const ADVISOR_REDACTED_RESULT_TEXT: &str = "Advisor guidance applied server-side.";
 
 /// One `advisor_tool_result` block, read the way the live path reports it.
-pub(crate) struct AdvisorToolResult {
-    pub(crate) tool_use_id: String,
-    pub(crate) text: Option<String>,
-    pub(crate) is_error: bool,
+pub struct AdvisorToolResult {
+    pub tool_use_id: String,
+    pub text: Option<String>,
+    pub is_error: bool,
 }
 
 /// The result of a call to Claude's `advisor` server tool (the `advisorModel`
@@ -3566,7 +3566,7 @@ pub(crate) struct AdvisorToolResult {
 ///
 /// An unknown `content.type` yields no text and no failure: the call happened,
 /// and nothing here can say more.
-pub(crate) fn advisor_tool_result(item: &serde_json::Value) -> Option<AdvisorToolResult> {
+pub fn advisor_tool_result(item: &serde_json::Value) -> Option<AdvisorToolResult> {
     let tool_use_id = item
         .get("tool_use_id")
         .and_then(|v| v.as_str())
@@ -3595,7 +3595,7 @@ pub(crate) fn advisor_tool_result(item: &serde_json::Value) -> Option<AdvisorToo
 
 /// `pub(crate)`: shared with `parsers::qoder` — qoder meters its subscription
 /// in `credits` but writes the same Anthropic-shaped token counters alongside.
-pub(crate) fn extract_usage(value: &serde_json::Value) -> Option<TurnUsage> {
+pub fn extract_usage(value: &serde_json::Value) -> Option<TurnUsage> {
     let usage = value.get("message")?.get("usage")?;
     Some(TurnUsage {
         input_tokens: usage
@@ -3779,7 +3779,7 @@ fn is_fork_directive_record(value: &serde_json::Value) -> bool {
 /// One parsed sub-agent transcript: the tool calls, the mixed timeline,
 /// the deduped usage, the first record's timestamp, and the
 /// first-to-last-timestamped-record span (`None` without a real interval).
-pub(crate) type SubagentTranscript = (
+pub type SubagentTranscript = (
     Vec<AgentToolCall>,
     Vec<AgentTimelineEntry>,
     Option<TurnUsage>,
@@ -3824,7 +3824,7 @@ pub(crate) type SubagentTranscript = (
 /// Fork rule: a `subagent_type: "fork"` child's transcript opens with context
 /// it inherited, and everything up to its directive message is dropped from
 /// all five results (see [`is_fork_directive_record`]).
-pub(crate) fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
+pub fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
     let file = match fs::File::open(path) {
         Ok(f) => f,
         Err(_) => return (Vec::new(), Vec::new(), None, None, None),
@@ -4109,7 +4109,7 @@ fn dedent_handback(text: &str) -> String {
         .join("\n")
 }
 
-pub(crate) fn extract_tool_result_text(item: &serde_json::Value) -> Option<String> {
+pub fn extract_tool_result_text(item: &serde_json::Value) -> Option<String> {
     let content = item.get("content")?;
     if let Some(text) = content.as_str() {
         return Some(unwrap_handback_frame(text).unwrap_or_else(|| text.to_string()));
@@ -4188,7 +4188,7 @@ fn is_tool_result_only(msg: &UnifiedMessage) -> bool {
 /// `pub(crate)`: the background watcher (`crate::acp::background_watch`) runs
 /// this same Stage-B grouping over an incremental record suffix so overlay
 /// turns assemble exactly like a full detail parse would.
-pub(crate) fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
+pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
     let mut turns = Vec::new();
     let mut i = 0;
 

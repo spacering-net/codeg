@@ -23,12 +23,10 @@
 //! alike, so the ring, the session details and the work-task compaction
 //! threshold all read the same figure.
 
-use serde_json::Value;
-
 /// Sorts codex's usage reports, in stream order, into context readings and the
 /// reports of requests that ran a hosted web search.
 #[derive(Debug, Default)]
-pub(crate) struct ContextReadings {
+pub struct ContextReadings {
     /// A hosted web search ran in the request now in flight.
     searched: bool,
     /// The latest report's `used`, and whether it was read as the context.
@@ -37,13 +35,13 @@ pub(crate) struct ContextReadings {
 
 impl ContextReadings {
     /// A hosted web search ran in the request now in flight.
-    pub(crate) fn web_search_ran(&mut self) {
+    pub fn web_search_ran(&mut self) {
         self.searched = true;
     }
 
     /// A turn opened. A search whose request never reported (the turn was
     /// interrupted mid-request) has no report left to set aside.
-    pub(crate) fn turn_started(&mut self) {
+    pub fn turn_started(&mut self) {
         self.searched = false;
     }
 
@@ -53,7 +51,7 @@ impl ContextReadings {
     /// codex re-sends its latest report as each request opens — so it says
     /// nothing about the request now in flight: it keeps the latest report's
     /// verdict and leaves a pending search to the report it belongs to.
-    pub(crate) fn admit(&mut self, used: u64) -> bool {
+    pub fn admit(&mut self, used: u64) -> bool {
         if let Some((latest, read)) = self.latest {
             if latest == used {
                 return read;
@@ -63,15 +61,6 @@ impl ContextReadings {
         self.latest = Some((used, read));
         read
     }
-}
-
-/// Whether a codex-acp tool call's `rawInput` is a hosted web search. Through
-/// 1.13.x codex-acp passed the app-server item's own `type` through
-/// (`createWebSearchRawInput`); 2.0.0 sends codeg (an AIR client) only
-/// `{query, action}` — see `air_contract::is_codex_web_search_input`, which
-/// reads both.
-pub(crate) fn is_web_search_input(raw_input: Option<&Value>) -> bool {
-    crate::acp::air_contract::is_codex_web_search_input(raw_input)
 }
 
 #[cfg(test)]
@@ -111,20 +100,5 @@ mod tests {
         readings.web_search_ran();
         readings.turn_started();
         assert!(readings.admit(12_000));
-    }
-
-    #[test]
-    fn a_web_search_is_recognized_by_its_item_type() {
-        let search = serde_json::json!({
-            "type": "webSearch",
-            "id": "ws_1",
-            "query": "q",
-            "action": {"type": "search", "query": "q"},
-        });
-        assert!(is_web_search_input(Some(&search)));
-        // codex-acp's other `kind: "search"` calls carry no such type: a fuzzy
-        // file search sends `{query}`, an `rg` it ran sends no `rawInput`.
-        assert!(!is_web_search_input(Some(&serde_json::json!({"query": "q"}))));
-        assert!(!is_web_search_input(None));
     }
 }

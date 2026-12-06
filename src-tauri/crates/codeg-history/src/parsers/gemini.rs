@@ -1096,13 +1096,13 @@ impl GeminiParser {
     }
 }
 
-pub(crate) fn resolve_gemini_base_dir() -> PathBuf {
+pub fn resolve_gemini_base_dir() -> PathBuf {
     resolve_gemini_base_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The `.gemini` dir of the Gemini CLI launched with `env`: under its
 /// `GEMINI_CLI_HOME`, else under `~`.
-pub(crate) fn resolve_gemini_base_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_gemini_base_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_gemini_base_dir_from(env.var_os("GEMINI_CLI_HOME"), dirs::home_dir())
 }
 

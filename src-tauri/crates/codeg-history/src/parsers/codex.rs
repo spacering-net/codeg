@@ -24,7 +24,7 @@ use crate::parsers::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CodexText {
+pub enum CodexText {
     Display,
     Fork,
 }
@@ -224,7 +224,7 @@ impl CodexParser {
         }
     }
 
-    pub(crate) fn with_text(mut self, text: CodexText) -> Self {
+    pub fn with_text(mut self, text: CodexText) -> Self {
         self.text = text;
         self
     }
@@ -325,14 +325,14 @@ impl CodexParser {
             .collect();
         while let Some((header_idx, base_id, cut)) = inherited_history_pointer(&lines) {
             if !visited.insert(base_id.clone()) {
-                tracing::warn!(
+                tracing::warn!(target: "codeg_lib::parsers::codex",
                     rollout_id = %base_id,
                     "[codex] rollout history points back into itself; rendering what was reached"
                 );
                 break;
             }
             let Some(base_path) = self.find_rollout_by_rollout_id(&base_id) else {
-                tracing::debug!(
+                tracing::debug!(target: "codeg_lib::parsers::codex",
                     rollout_id = %base_id,
                     "[codex] rollout inherits from a rollout with no file here"
                 );
@@ -630,7 +630,7 @@ impl CodexParser {
     /// Load Codex's append-only session title index. The transcript remains the
     /// fallback source, so a missing/unreadable index or a malformed line is
     /// deliberately ignored. Later non-empty records for the same session win.
-    pub(crate) fn load_thread_name_index(&self) -> HashMap<String, String> {
+    pub fn load_thread_name_index(&self) -> HashMap<String, String> {
         let mut titles = HashMap::new();
         let Some(home_dir) = self.base_dir.parent() else {
             return titles;
@@ -1105,13 +1105,13 @@ impl CodexParser {
     }
 }
 
-pub(crate) fn resolve_codex_home_dir() -> PathBuf {
+pub fn resolve_codex_home_dir() -> PathBuf {
     resolve_codex_home_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The home of the Codex launched with `env`: its `CODEX_HOME`, else
 /// `~/.codex`.
-pub(crate) fn resolve_codex_home_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_codex_home_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_codex_home_dir_from(env.var_os("CODEX_HOME"), dirs::home_dir())
 }
 
@@ -6884,7 +6884,7 @@ fn codex_thread_title(name: &str) -> Option<String> {
 
 /// Whether a session-index name is one `load_thread_name_index` takes; backup
 /// restore merges the index by the same test (`ExternalSource::indexes`).
-pub(crate) fn is_usable_thread_name(name: &str) -> bool {
+pub fn is_usable_thread_name(name: &str) -> bool {
     codex_thread_title(name).is_some()
 }
 

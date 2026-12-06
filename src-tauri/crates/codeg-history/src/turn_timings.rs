@@ -213,7 +213,7 @@ pub fn enqueue_turn_timing(
         if let Err(e) = spawned {
             // No consumer: the channel fills to cap and every later enqueue
             // drops. Journaling is best-effort by contract.
-            tracing::debug!("[turn-timings] failed to spawn writer thread: {e}");
+            tracing::debug!(target: "codeg_lib::turn_timings", "[turn-timings] failed to spawn writer thread: {e}");
         }
         tx
     });
@@ -227,7 +227,7 @@ pub fn enqueue_turn_timing(
         })
         .is_err()
     {
-        tracing::debug!("[turn-timings] journal queue full or closed; entry dropped");
+        tracing::debug!(target: "codeg_lib::turn_timings", "[turn-timings] journal queue full or closed; entry dropped");
     }
     ack_rx
 }
@@ -245,7 +245,7 @@ pub fn append_turn_timing_in(
     timing: &TurnTiming,
 ) {
     let Some(path) = journal_path_in(root, agent, session_id) else {
-        tracing::debug!("[turn-timings] skipping journal append: unsafe id agent={agent} session={session_id}");
+        tracing::debug!(target: "codeg_lib::turn_timings", "[turn-timings] skipping journal append: unsafe id agent={agent} session={session_id}");
         return;
     };
     let Ok(line) = serde_json::to_string(timing) else {
@@ -264,7 +264,7 @@ pub fn append_turn_timing_in(
         f.write_all(format!("{line}\n").as_bytes())
     };
     if let Err(e) = write() {
-        tracing::debug!("[turn-timings] journal append failed for {}: {e}", path.display());
+        tracing::debug!(target: "codeg_lib::turn_timings", "[turn-timings] journal append failed for {}: {e}", path.display());
     }
 }
 
@@ -284,7 +284,7 @@ pub fn append_turn_timing_in(
 /// Strict `<` keeps legitimately tied starts; the in-process append lock
 /// (see [`append_turn_timing_in`]) makes disorder rare to begin with.
 pub fn read_turn_timings(agent: &str, session_id: &str) -> Vec<TurnTiming> {
-    read_turn_timings_in(&crate::paths::codeg_turn_timings_root(), agent, session_id)
+    read_turn_timings_in(&codeg_base::paths::codeg_turn_timings_root(), agent, session_id)
 }
 
 /// Root-injectable core of [`read_turn_timings`].
@@ -319,7 +319,7 @@ pub fn read_turn_timings_in(
         // journal (see the doc comment on [`read_turn_timings`]).
         if let Some(prev) = out.last() {
             if t.started_at_ms < prev.started_at_ms {
-                tracing::debug!(
+                tracing::debug!(target: "codeg_lib::turn_timings",
                     "[turn-timings] journal for {agent}/{session_id} is out of order; rejecting all entries"
                 );
                 return Vec::new();

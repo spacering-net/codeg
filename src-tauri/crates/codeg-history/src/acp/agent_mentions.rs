@@ -5,12 +5,12 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::types::PromptInputBlock;
-use crate::models::agent::{is_valid_custom_agent_id, BUILTIN_AGENT_TYPES};
+use codeg_protocol::models::agent::{is_valid_custom_agent_id, BUILTIN_AGENT_TYPES};
 
 // Reserved at every Codeg prompt ingress before any routing frame is appended.
 // The parser may therefore treat a structurally valid RS-bounded frame as
 // Codeg-authored without deleting an API caller's control-character text.
-pub(crate) const ROUTE_FRAME_SEPARATOR: char = '\u{001e}';
+pub const ROUTE_FRAME_SEPARATOR: char = '\u{001e}';
 const ROUTE_FRAME_KIND: &str = "codeg_internal_agent_routes";
 /// Opening bytes of the frame's descriptor line — the anchor used to find a
 /// frame in a transcript that no longer has the separators around it (see
@@ -142,7 +142,7 @@ fn visible_agent_reference_types(blocks: &[PromptInputBlock]) -> Vec<String> {
 /// The original blocks remain untouched until the connection loop, so
 /// broadcasts, previews, and optimistic user messages never contain this
 /// internal block.
-pub(crate) fn append_agent_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enabled: bool) {
+pub fn append_agent_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enabled: bool) {
     if !delegation_enabled {
         return;
     }
@@ -229,7 +229,7 @@ fn valid_agent_wire_syntax(agent_type: &str) -> bool {
         .iter()
         .any(|candidate| candidate.as_wire() == agent_type)
         || agent_type
-            .strip_prefix(crate::models::agent::CUSTOM_AGENT_WIRE_PREFIX)
+            .strip_prefix(codeg_protocol::models::agent::CUSTOM_AGENT_WIRE_PREFIX)
             .is_some_and(is_valid_custom_agent_id)
 }
 
@@ -385,7 +385,7 @@ fn visible_assistant_reference_ids(blocks: &[PromptInputBlock]) -> Vec<i32> {
 /// route, and past [`MAX_ASSISTANT_ROUTES_PER_FRAME`] the routes continue in
 /// another frame of the same kind — each one complete and individually
 /// strippable.
-pub(crate) fn append_assistant_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enabled: bool) {
+pub fn append_assistant_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enabled: bool) {
     if !delegation_enabled {
         return;
     }
@@ -514,7 +514,7 @@ struct AssistantProfile {
 /// opening, and long material before the request is how prompts read best.
 /// The instructions are JSON-escaped onto one line, so the body keeps its
 /// three-line shape and can never carry a raw separator of its own.
-pub(crate) fn render_assistant_brief(name: &str, instructions: &str) -> Option<String> {
+pub fn render_assistant_brief(name: &str, instructions: &str) -> Option<String> {
     if instructions.trim().is_empty() {
         return None;
     }
@@ -530,7 +530,7 @@ pub(crate) fn render_assistant_brief(name: &str, instructions: &str) -> Option<S
     if body.len() > MAX_ASSISTANT_BRIEF_FRAME_BYTES {
         // Unreachable within the service's length limits; refusing beats
         // sending a frame no transcript reader could strip again.
-        tracing::warn!(
+        tracing::warn!(target: "codeg_lib::acp::agent_mentions",
             "[assistant] brief for {name:?} is {} bytes (limit {MAX_ASSISTANT_BRIEF_FRAME_BYTES}); not sent",
             body.len()
         );
@@ -590,7 +590,7 @@ fn is_operation_id(op_id: &str) -> bool {
 
 /// Render the frame naming the ledger operation `op_id` (see
 /// [`OPERATION_FRAME_KIND`]); `None` for an id it cannot carry.
-pub(crate) fn render_operation_frame(op_id: &str) -> Option<String> {
+pub fn render_operation_frame(op_id: &str) -> Option<String> {
     if !is_operation_id(op_id) {
         return None;
     }
@@ -637,7 +637,7 @@ fn parse_operation_body(candidate: &str) -> Option<String> {
 
 /// The operation ids of every operation frame in `text`, in order — read
 /// before anything strips the frames.
-pub(crate) fn operation_ids_in(text: &str) -> Vec<String> {
+pub fn operation_ids_in(text: &str) -> Vec<String> {
     let mut ids = Vec::new();
     for (start, end) in internal_frame_spans(text) {
         let body = text[start..end].trim_matches(ROUTE_FRAME_SEPARATOR);
@@ -848,7 +848,7 @@ fn unseparated_frame_end(input: &str, start: usize, max_bytes: usize) -> Option<
 /// strength of its body alone (see [`find_unseparated_frame`]); only the body
 /// goes, and the whitespace an agent put where the separators were is left to
 /// the caller's trim.
-pub(crate) fn strip_internal_frames(input: &str) -> String {
+pub fn strip_internal_frames(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut cursor = 0;
     while let Some((start, end)) = find_internal_frame(input, cursor) {
@@ -874,14 +874,14 @@ pub(crate) fn strip_internal_frames(input: &str) -> String {
     output
 }
 
-pub(crate) fn contains_internal_frames(input: &str) -> bool {
+pub fn contains_internal_frames(input: &str) -> bool {
     find_internal_frame(input, 0).is_some()
 }
 
 /// Byte spans of every complete frame in `input`, in order — for a reader that
 /// must know exactly where the user's own text ends (the Cursor turn-timing
 /// pairing), which [`strip_internal_frames`]'s newline absorption hides.
-pub(crate) fn internal_frame_spans(input: &str) -> Vec<(usize, usize)> {
+pub fn internal_frame_spans(input: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut cursor = 0;
     while let Some((start, end)) = find_internal_frame(input, cursor) {
@@ -916,7 +916,7 @@ pub(crate) fn internal_frame_spans(input: &str) -> Vec<(usize, usize)> {
 /// the same one the separator cut has always had.
 ///
 /// [`title_from_user_text`]: crate::parsers::title_from_user_text
-pub(crate) fn cut_at_route_frame_marker(text: &mut String) {
+pub fn cut_at_route_frame_marker(text: &mut String) {
     let Some(cut) = text
         .find(ROUTE_FRAME_SEPARATOR)
         .into_iter()
@@ -968,7 +968,7 @@ fn find_halved_body_prefix(text: &str) -> Option<usize> {
 /// The record contains one or more valid internal frames and no user-visible
 /// content. Used by the Codex parser to avoid phantom turns and promotion
 /// coverage from adapters that persist ACP text blocks separately.
-pub(crate) fn contains_only_internal_frames(input: &str) -> bool {
+pub fn contains_only_internal_frames(input: &str) -> bool {
     contains_internal_frames(input) && strip_internal_frames(input).trim().is_empty()
 }
 
@@ -994,7 +994,7 @@ pub(crate) fn contains_only_internal_frames(input: &str) -> bool {
 /// Must run before any conversation DB, broadcast, title, ledger, or
 /// command-channel side effect, so the stored / broadcast / on-the-wire copies
 /// of the message stay identical.
-pub(crate) fn strip_route_separator_from_prompt(blocks: &mut [PromptInputBlock]) -> bool {
+pub fn strip_route_separator_from_prompt(blocks: &mut [PromptInputBlock]) -> bool {
     fn scrub(value: &mut String) -> bool {
         if !value.contains(ROUTE_FRAME_SEPARATOR) {
             return false;

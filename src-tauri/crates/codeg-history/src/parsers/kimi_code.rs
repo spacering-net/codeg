@@ -24,12 +24,12 @@ use crate::parsers::{
 /// Resolve Kimi Code's data home, honoring `KIMI_CODE_HOME`, else `~/.kimi-code`
 /// (mirrors `resolve_codebuddy_config_dir`). The transcript store lives under
 /// the `sessions/` subdirectory of this path.
-pub(crate) fn resolve_kimi_code_home_dir() -> PathBuf {
+pub fn resolve_kimi_code_home_dir() -> PathBuf {
     resolve_kimi_code_home_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The data home of the Kimi Code launched with `env`.
-pub(crate) fn resolve_kimi_code_home_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_kimi_code_home_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_kimi_code_home_from(env.var_os("KIMI_CODE_HOME"), dirs::home_dir())
 }
 
@@ -96,7 +96,7 @@ pub struct KimiCodeParser {
 /// Whether a `session_index.jsonl` work dir is one `load_work_dir_index`
 /// keeps; backup restore merges the index by the same test
 /// (`ExternalSource::indexes`).
-pub(crate) fn is_usable_work_dir(dir: &str) -> bool {
+pub fn is_usable_work_dir(dir: &str) -> bool {
     !dir.trim().is_empty()
 }
 
@@ -956,7 +956,7 @@ fn tool_result_preview(result: &Value) -> Option<String> {
 }
 
 /// Kimi Code's plan-review tool.
-pub(crate) const KIMI_EXIT_PLAN_MODE_TOOL: &str = "ExitPlanMode";
+pub const KIMI_EXIT_PLAN_MODE_TOOL: &str = "ExitPlanMode";
 
 /// Whether an `ExitPlanMode` result is one Kimi itself means as a success.
 ///
@@ -972,7 +972,7 @@ pub(crate) const KIMI_EXIT_PLAN_MODE_TOOL: &str = "ExitPlanMode";
 /// 2.5.3 through 2.6.2 share; any other text keeps the status Kimi sent.
 /// From 2.8.0 an approved plan is recorded with `isError: false` by Kimi
 /// itself; a dismissed review still carries `isError: true`.
-pub(crate) fn kimi_plan_review_kept_ok(output: &str) -> bool {
+pub fn kimi_plan_review_kept_ok(output: &str) -> bool {
     const OK_PREFIXES: &[&str] = &[
         "Exited plan mode.",
         "Plan approval dismissed.",
@@ -1360,7 +1360,7 @@ fn read_state_title(session_dir: &Path) -> Option<String> {
 /// first attachment starts. What is left becomes a title the way codeg titles
 /// a session after its first prompt ([`title_from_user_text`]). `None` when
 /// nothing is left, and for Kimi's placeholder for an untitled session.
-pub(crate) fn displayed_session_title(raw: &str) -> Option<String> {
+pub fn displayed_session_title(raw: &str) -> Option<String> {
     let typed = [RESOURCE_OPENING, RESOURCE_LINK_OPENING]
         .iter()
         .filter_map(|opening| raw.find(opening))

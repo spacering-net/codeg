@@ -29,7 +29,7 @@ const BROWSER_SERVER_NAME: &str = "chrome_devtools";
 
 /// The words the ACP server sends the user for a turn its executor ended with
 /// `raw`.
-pub(crate) fn turn_failure_text(raw: &str) -> String {
+pub fn turn_failure_text(raw: &str) -> String {
     browser_failure_message(raw)
         .or_else(|| mcp_load_failed_message(raw))
         .or_else(|| quota_exhausted_message(raw))
@@ -38,7 +38,7 @@ pub(crate) fn turn_failure_text(raw: &str) -> String {
 
 /// The AIR failure category (`access|limit|request|service|unknown`) the raw
 /// executor error falls in, read off its Google API status.
-pub(crate) fn failure_category(raw: &str) -> &'static str {
+pub fn failure_category(raw: &str) -> &'static str {
     if quota_reason(raw).as_deref() == Some(QUOTA_EXHAUSTED_REASON) {
         return "limit";
     }

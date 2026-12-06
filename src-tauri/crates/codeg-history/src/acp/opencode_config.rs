@@ -31,10 +31,10 @@ use crate::parsers::AgentEnv;
 
 /// The config file names OpenCode 2 loads from a directory, in load order: the
 /// later one wins.
-pub(crate) const CONFIG_FILE_NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
+pub const CONFIG_FILE_NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 
 /// The global config directory of an OpenCode launched with `env`.
-pub(crate) fn config_dir_for_env(env: &AgentEnv) -> Option<PathBuf> {
+pub fn config_dir_for_env(env: &AgentEnv) -> Option<PathBuf> {
     if let Some(dir) = env.var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
@@ -43,13 +43,13 @@ pub(crate) fn config_dir_for_env(env: &AgentEnv) -> Option<PathBuf> {
 
 /// [`config_dir_for_env`] for an OpenCode launched with codeg's own
 /// environment.
-pub(crate) fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     config_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The file codeg reads and edits in `dir`: `opencode.jsonc` when it exists,
 /// since it is loaded last and wins, else `opencode.json`.
-pub(crate) fn config_file_in(dir: &Path) -> PathBuf {
+pub fn config_file_in(dir: &Path) -> PathBuf {
     let jsonc = dir.join(CONFIG_FILE_NAMES[1]);
     if jsonc.is_file() {
         jsonc
@@ -60,14 +60,14 @@ pub(crate) fn config_file_in(dir: &Path) -> PathBuf {
 
 /// The global config file of an OpenCode launched with codeg's own
 /// environment (see [`config_file_in`]).
-pub(crate) fn config_file() -> Option<PathBuf> {
+pub fn config_file() -> Option<PathBuf> {
     config_dir().map(|dir| config_file_in(&dir))
 }
 
 /// What OpenCode's parser accepts: JSON plus comments and trailing commas.
 /// The crate's defaults also take JSON5 forms (single quotes, hex numbers, …)
 /// that OpenCode rejects, so those stay off: text codeg accepts must load.
-pub(crate) fn parse_options() -> ParseOptions {
+pub fn parse_options() -> ParseOptions {
     ParseOptions {
         allow_comments: true,
         allow_trailing_commas: true,
@@ -88,7 +88,7 @@ fn strip_bom(text: &str) -> &str {
 
 /// `text` (JSON with comments and trailing commas allowed) as a value, or the
 /// parse error. Empty text is `{}`: an empty file is no config.
-pub(crate) fn parse(text: &str) -> Result<Value, String> {
+pub fn parse(text: &str) -> Result<Value, String> {
     let text = strip_bom(text);
     if text.trim().is_empty() {
         return Ok(Value::Object(Default::default()));
@@ -97,7 +97,7 @@ pub(crate) fn parse(text: &str) -> Result<Value, String> {
 }
 
 /// [`parse`], requiring an object at the root, as a config file must have.
-pub(crate) fn parse_object(text: &str) -> Result<serde_json::Map<String, Value>, String> {
+pub fn parse_object(text: &str) -> Result<serde_json::Map<String, Value>, String> {
     match parse(text)? {
         Value::Object(map) => Ok(map),
         _ => Err("the root must be a JSON object".to_string()),
@@ -105,7 +105,7 @@ pub(crate) fn parse_object(text: &str) -> Result<serde_json::Map<String, Value>,
 }
 
 /// `value` as input for the CST editor.
-pub(crate) fn cst_value(value: &Value) -> CstInputValue {
+pub fn cst_value(value: &Value) -> CstInputValue {
     match value {
         Value::Null => CstInputValue::Null,
         Value::Bool(b) => CstInputValue::Bool(*b),
@@ -122,7 +122,7 @@ pub(crate) fn cst_value(value: &Value) -> CstInputValue {
 
 /// Set `key` on `object` to `value`, in place when the key exists (keeping its
 /// position and the comments around it), appended otherwise.
-pub(crate) fn set_property(object: &CstObject, key: &str, value: &Value) {
+pub fn set_property(object: &CstObject, key: &str, value: &Value) {
     match object.get(key) {
         Some(prop) => prop.set_value(cst_value(value)),
         None => {
@@ -132,7 +132,7 @@ pub(crate) fn set_property(object: &CstObject, key: &str, value: &Value) {
 }
 
 /// Remove `key` from `object`; whether it was there.
-pub(crate) fn remove_property(object: &CstObject, key: &str) -> bool {
+pub fn remove_property(object: &CstObject, key: &str) -> bool {
     match object.get(key) {
         Some(prop) => {
             prop.remove();
@@ -146,7 +146,7 @@ pub(crate) fn remove_property(object: &CstObject, key: &str) -> bool {
 /// not touch — comments, formatting, key order — is kept byte for byte. Text
 /// that is empty becomes `{}` first; text that does not parse, or whose root is
 /// not an object, is refused rather than replaced.
-pub(crate) fn edit_object(text: &str, edit: impl FnOnce(&CstObject)) -> Result<String, String> {
+pub fn edit_object(text: &str, edit: impl FnOnce(&CstObject)) -> Result<String, String> {
     let body = strip_bom(text);
     let source = if body.trim().is_empty() { "{}\n" } else { body };
     parse_object(source)?;
@@ -160,21 +160,6 @@ pub(crate) fn edit_object(text: &str, edit: impl FnOnce(&CstObject)) -> Result<S
         out.push('\n');
     }
     Ok(out)
-}
-
-/// Write `text` to `path` atomically (a sibling temp file renamed over it), so
-/// a crash mid-write never leaves OpenCode a truncated config.
-///
-/// Otherwise it acts like writing the file in place: a symlinked config (a
-/// dotfiles checkout) is written through the link, which stays a link, and an
-/// existing file keeps its permissions. The config can hold credentials (an
-/// MCP server's headers, a provider's `apiKey`), so the temp file is readable
-/// by its owner only while it is written, and a file codeg creates stays so.
-pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    // The one writer every agent config goes through: a sibling temp file,
-    // synced, renamed over the target a symlink resolves to.
-    crate::commands::mcp_engine::fsio::write_atomic(path, text.as_bytes())
-        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -274,82 +259,5 @@ mod tests {
         let fresh =
             edit_object("", |root| set_property(root, "a", &serde_json::json!(1))).expect("fresh");
         assert_eq!(parse(&fresh).expect("parses"), serde_json::json!({"a": 1}));
-    }
-
-    #[test]
-    fn writes_replace_the_file_atomically() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("nested").join("opencode.json");
-        write_atomic(&path, "{\"a\": 1}\n").expect("write");
-        write_atomic(&path, "{\"a\": 2}\n").expect("rewrite");
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("read"),
-            "{\"a\": 2}\n"
-        );
-        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .expect("list")
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_rewrite_keeps_the_files_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mode =
-            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
-
-        // A file codeg creates is private: it may hold credentials.
-        let created = dir.path().join("opencode.json");
-        write_atomic(&created, "{}\n").expect("create");
-        assert_eq!(mode(&created), 0o600);
-
-        // A file that exists keeps whatever the user gave it.
-        for kept in [0o600, 0o640, 0o644] {
-            std::fs::set_permissions(&created, std::fs::Permissions::from_mode(kept))
-                .expect("chmod");
-            write_atomic(&created, "{\"a\": 1}\n").expect("rewrite");
-            assert_eq!(mode(&created), kept);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlinked_config_is_written_through_its_link() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let dotfiles = dir.path().join("dotfiles");
-        std::fs::create_dir_all(&dotfiles).expect("mkdir");
-        let real = dotfiles.join("opencode.jsonc");
-        std::fs::write(&real, "{}\n").expect("seed");
-        let config_dir = dir.path().join("config");
-        std::fs::create_dir_all(&config_dir).expect("mkdir");
-        let link = config_dir.join("opencode.jsonc");
-        std::os::unix::fs::symlink("../dotfiles/opencode.jsonc", &link).expect("link");
-
-        write_atomic(&link, "{\"a\": 1}\n").expect("write");
-        assert!(std::fs::symlink_metadata(&link)
-            .expect("lstat")
-            .file_type()
-            .is_symlink());
-        assert_eq!(
-            std::fs::read_to_string(&real).expect("read"),
-            "{\"a\": 1}\n"
-        );
-
-        // A dangling link gets its target created.
-        let dangling = config_dir.join("opencode.json");
-        std::os::unix::fs::symlink("../dotfiles/opencode.json", &dangling).expect("link");
-        write_atomic(&dangling, "{}\n").expect("write");
-        assert!(std::fs::symlink_metadata(&dangling)
-            .expect("lstat")
-            .file_type()
-            .is_symlink());
-        assert_eq!(
-            std::fs::read_to_string(dotfiles.join("opencode.json")).expect("read"),
-            "{}\n"
-        );
     }
 }

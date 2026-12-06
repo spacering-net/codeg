@@ -38,7 +38,7 @@ use serde_json::Value;
 use crate::acp::js_text::is_js_blank;
 
 /// codex-acp 2.3.0's `INVALID_ENCRYPTED_CONTENT_MESSAGE`, word for word.
-pub(crate) const INVALID_ENCRYPTED_CONTENT_MESSAGE: &str =
+pub const INVALID_ENCRYPTED_CONTENT_MESSAGE: &str =
     "The current provider can't read this thread's earlier reasoning, \
 which another provider or account encrypted. This happens after the provider changes in a thread. \
 Switch back to the previous provider or start a new thread.";
@@ -87,7 +87,7 @@ const SERVICE_ERROR_TYPES: &[&str] = &[
 /// custom JSON a provider wrote is never cut down to one field of it. The
 /// encrypted-content check comes first and reads any JSON, as the adapter's
 /// does: its gateway shapes carry keys the envelope rule refuses.
-pub(crate) fn readable_service_error_message(text: &str) -> Option<String> {
+pub fn readable_service_error_message(text: &str) -> Option<String> {
     if WORKSPACE_ROUTING_UNAVAILABLE_MESSAGES.contains(&text) {
         return Some(workspace_routing_unavailable_message(text));
     }

@@ -537,7 +537,7 @@ impl SessionWriter {
                     if file.write_all(b"\n").is_err() {
                         self.poisoned = true;
                     }
-                    tracing::error!(
+                    tracing::error!(target: "codeg_lib::acp_transcript",
                         "[acp-transcript] partial write to {} could not be rolled back \
                          ({e}; rollback: {rollback}); dropping {} buffered record(s) rather \
                          than risk duplicating them{}",
@@ -567,14 +567,14 @@ impl SessionWriter {
         // until it recovers: a wedged disk would otherwise log every window for
         // as long as the app runs.
         if self.consecutive_failures == FAILURES_BEFORE_REPORTING {
-            tracing::error!(
+            tracing::error!(target: "codeg_lib::acp_transcript",
                 "[acp-transcript] cannot write {} ({e}); {} record(s) buffered and retrying — \
                  history for this session is not being saved",
                 self.path.display(),
                 self.pending.len()
             );
         } else {
-            tracing::debug!("[acp-transcript] deferring write to {}: {e}", self.path.display());
+            tracing::debug!(target: "codeg_lib::acp_transcript", "[acp-transcript] deferring write to {}: {e}", self.path.display());
         }
     }
 }
@@ -769,7 +769,7 @@ fn enqueue(path: PathBuf, record: PendingRecord) -> tokio::sync::oneshot::Receiv
             .name("acp-transcript-writer".into())
             .spawn(move || run_writer(rx));
         if let Err(e) = spawned {
-            tracing::debug!("[acp-transcript] failed to spawn writer thread: {e}");
+            tracing::debug!(target: "codeg_lib::acp_transcript", "[acp-transcript] failed to spawn writer thread: {e}");
         }
         tx
     });
@@ -787,7 +787,7 @@ fn enqueue(path: PathBuf, record: PendingRecord) -> tokio::sync::oneshot::Receiv
         // The job comes back inside the error and is dropped here, which
         // releases the guard: a record that will never land must not keep
         // claiming the session has history.
-        tracing::debug!("[acp-transcript] queue full or closed; record dropped");
+        tracing::debug!(target: "codeg_lib::acp_transcript", "[acp-transcript] queue full or closed; record dropped");
     }
     ack_rx
 }
@@ -846,7 +846,7 @@ pub fn record_header(
     agent_dir: &str,
     header: &TranscriptHeader,
 ) -> tokio::sync::oneshot::Receiver<()> {
-    record_header_in(&crate::paths::codeg_acp_transcripts_root(), agent_dir, header)
+    record_header_in(&codeg_base::paths::codeg_acp_transcripts_root(), agent_dir, header)
 }
 
 /// Root-injectable core of [`record_header`].
@@ -869,7 +869,7 @@ pub fn record_entry(
     payload: serde_json::Value,
 ) -> tokio::sync::oneshot::Receiver<()> {
     record_entry_in(
-        &crate::paths::codeg_acp_transcripts_root(),
+        &codeg_base::paths::codeg_acp_transcripts_root(),
         agent_dir,
         session_id,
         kind,
@@ -903,7 +903,7 @@ pub fn record_steer(
     payload: serde_json::Value,
 ) -> tokio::sync::oneshot::Receiver<()> {
     record_steer_in(
-        &crate::paths::codeg_acp_transcripts_root(),
+        &codeg_base::paths::codeg_acp_transcripts_root(),
         agent_dir,
         session_id,
         payload,
@@ -935,7 +935,7 @@ fn queue_for(
     record: PendingRecord,
 ) -> tokio::sync::oneshot::Receiver<()> {
     let Some(path) = transcript_path_in(root, agent_dir, session_id) else {
-        tracing::debug!(
+        tracing::debug!(target: "codeg_lib::acp_transcript",
             "[acp-transcript] skipping record: unsafe id agent={agent_dir} session={session_id}"
         );
         let (_tx, rx) = tokio::sync::oneshot::channel();
@@ -952,7 +952,7 @@ fn queue_for(
 /// deterministic.
 pub fn append_line_in(root: &Path, agent_dir: &str, session_id: &str, line: &str) {
     let Some(path) = transcript_path_in(root, agent_dir, session_id) else {
-        tracing::debug!(
+        tracing::debug!(target: "codeg_lib::acp_transcript",
             "[acp-transcript] skipping append: unsafe id agent={agent_dir} session={session_id}"
         );
         return;
@@ -971,7 +971,7 @@ pub fn append_line_in(root: &Path, agent_dir: &str, session_id: &str, line: &str
         f.write_all(format!("{line}\n").as_bytes())
     };
     if let Err(e) = write() {
-        tracing::debug!(
+        tracing::debug!(target: "codeg_lib::acp_transcript",
             "[acp-transcript] append failed for {}: {e}",
             path.display()
         );
@@ -983,7 +983,7 @@ pub fn append_line_in(root: &Path, agent_dir: &str, session_id: &str, line: &str
 /// cannot poison the rest of the history.
 pub fn read_transcript(agent_dir: &str, session_id: &str) -> Transcript {
     read_transcript_in(
-        &crate::paths::codeg_acp_transcripts_root(),
+        &codeg_base::paths::codeg_acp_transcripts_root(),
         agent_dir,
         session_id,
     )
@@ -1103,7 +1103,7 @@ pub fn read_header_in(root: &Path, agent_dir: &str, session_id: &str) -> Option<
 /// that was redundant anyway.
 pub fn has_recorded_history(agent_dir: &str, session_id: &str) -> bool {
     has_recorded_history_in(
-        &crate::paths::codeg_acp_transcripts_root(),
+        &codeg_base::paths::codeg_acp_transcripts_root(),
         agent_dir,
         session_id,
     )
@@ -1167,11 +1167,11 @@ pub fn read_chain_in(root: &Path, agent_dir: &str, session_id: &str) -> Transcri
 
     while let Some(id) = cursor.take() {
         if !visited.insert(id.clone()) {
-            tracing::debug!("[acp-transcript] continuation cycle at {id}; stopping walk");
+            tracing::debug!(target: "codeg_lib::acp_transcript", "[acp-transcript] continuation cycle at {id}; stopping walk");
             break;
         }
         if chain.len() >= MAX_CONTINUATION_DEPTH {
-            tracing::debug!(
+            tracing::debug!(target: "codeg_lib::acp_transcript",
                 "[acp-transcript] continuation chain exceeded {MAX_CONTINUATION_DEPTH}; truncating"
             );
             break;
@@ -1217,11 +1217,11 @@ pub fn continuation_ancestors_in(root: &Path, agent_dir: &str, session_id: &str)
 
     while let Some(id) = cursor.take() {
         if !visited.insert(id.clone()) {
-            tracing::debug!("[acp-transcript] continuation cycle at {id}; stopping walk");
+            tracing::debug!(target: "codeg_lib::acp_transcript", "[acp-transcript] continuation cycle at {id}; stopping walk");
             break;
         }
         if out.len() >= MAX_CONTINUATION_DEPTH {
-            tracing::debug!(
+            tracing::debug!(target: "codeg_lib::acp_transcript",
                 "[acp-transcript] continuation chain exceeded {MAX_CONTINUATION_DEPTH}; truncating"
             );
             break;
@@ -1235,7 +1235,7 @@ pub fn continuation_ancestors_in(root: &Path, agent_dir: &str, session_id: &str)
 /// [`continuation_ancestors_in`] against the real transcripts root.
 pub fn continuation_ancestors(agent_dir: &str, session_id: &str) -> Vec<String> {
     continuation_ancestors_in(
-        &crate::paths::codeg_acp_transcripts_root(),
+        &codeg_base::paths::codeg_acp_transcripts_root(),
         agent_dir,
         session_id,
     )

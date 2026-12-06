@@ -47,12 +47,12 @@ use crate::parsers::{
 /// directory; it is walked recursively, which covers both layouts — the default
 /// `--<dashed-cwd>--/` buckets and the FLAT directory a custom `sessionDir`
 /// produces (pi uses the configured path verbatim, with no per-cwd bucket).
-pub(crate) fn resolve_pi_sessions_dir() -> PathBuf {
+pub fn resolve_pi_sessions_dir() -> PathBuf {
     resolve_pi_sessions_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_pi_sessions_dir`] for the pi launched with `env`.
-pub(crate) fn resolve_pi_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_pi_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_pi_sessions_dir_from(
         env.var_os("PI_CODING_AGENT_SESSION_DIR"),
         env.var_os("PI_CODING_AGENT_DIR"),
@@ -63,7 +63,7 @@ pub(crate) fn resolve_pi_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
 /// Pi's agent directory: `PI_CODING_AGENT_DIR` (through pi's tilde rule), else
 /// `~/.pi/agent`. The same rule [`resolve_pi_sessions_dir_from`] applies before
 /// it looks for `sessions`, kept in one place so the two can't drift.
-pub(crate) fn resolve_pi_agent_dir_from(
+pub fn resolve_pi_agent_dir_from(
     agent_dir_env: Option<OsString>,
     home_dir: Option<&Path>,
 ) -> PathBuf {
@@ -80,12 +80,12 @@ pub(crate) fn resolve_pi_agent_dir_from(
     }
 }
 
-pub(crate) fn resolve_pi_agent_dir() -> PathBuf {
+pub fn resolve_pi_agent_dir() -> PathBuf {
     resolve_pi_agent_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_pi_agent_dir`] for the pi launched with `env`.
-pub(crate) fn resolve_pi_agent_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_pi_agent_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_pi_agent_dir_from(
         env.var_os("PI_CODING_AGENT_DIR"),
         dirs::home_dir().as_deref(),
@@ -118,7 +118,7 @@ const PI_DEFAULT_MODEL_CONTEXT_WINDOW: u64 = 128_000;
 /// `grok::grok_catalog_context_window(home, model)`: the lookup stays a function
 /// of its inputs, so a test drives it from a fixture instead of whatever
 /// `models.json` the machine running the suite happens to have.
-pub(crate) fn pi_declared_context_window(
+pub fn pi_declared_context_window(
     agent_dir: &Path,
     provider: Option<&str>,
     model: Option<&str>,
@@ -762,7 +762,7 @@ const PI_RECORDED_PROMPT_SUFFIXES: [&str; 6] = [
 /// made one space and the ends trimmed (JavaScript's `\s`), then the first
 /// 80 code points. `None` for a prompt with no text, which it leaves unnamed
 /// and names after the next one instead.
-pub(crate) fn pi_acp_prompt_title<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+pub fn pi_acp_prompt_title<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let joined = texts.into_iter().collect::<Vec<_>>().join(" ");
     let collapsed = joined
         .split(is_js_whitespace)
@@ -778,7 +778,7 @@ pub(crate) fn pi_acp_prompt_title<'a>(texts: impl IntoIterator<Item = &'a str>) 
 /// pi-acp gives the session after such a prompt — live
 /// (`acp::session_title::PiPromptTitle`) and here alike — since the message
 /// pi records then need not be the text the name was taken from.
-pub(crate) fn is_pi_slash_prompt(text: &str) -> bool {
+pub fn is_pi_slash_prompt(text: &str) -> bool {
     text.trim_start_matches(is_js_whitespace).starts_with('/')
 }
 
@@ -1478,7 +1478,7 @@ fn tool_arguments_preview(arguments: Option<&Value>) -> Option<String> {
 ///
 /// `None` for a missing / null / empty value, and for any shape carrying no text
 /// block at all; callers decide what to fall back to.
-pub(crate) fn tool_result_content_text(content: &Value) -> Option<String> {
+pub fn tool_result_content_text(content: &Value) -> Option<String> {
     if let Some(text) = content.as_str() {
         return (!text.is_empty()).then(|| text.to_string());
     }

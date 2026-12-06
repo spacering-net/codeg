@@ -66,7 +66,7 @@ const SCANNED_LINE_MARKERS: [&str; 4] = [
 ///
 /// The returned total remains useful when a failed/empty turn produced usage
 /// but no assistant turn for the ACP projection to carry.
-pub(crate) fn enrich_turns(
+pub fn enrich_turns(
     sessions_dir: &Path,
     session_ids: &[String],
     turns: &mut [MessageTurn],

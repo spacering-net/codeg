@@ -53,12 +53,12 @@ use crate::parsers::{
 /// `KIRO_HOME=/tmp/kh`, `kiro-cli acp` writes `/tmp/kh/sessions/cli/<id>.json`
 /// and `/tmp/kh/settings/cli.json`. The value is taken verbatim (no `~`
 /// expansion), which is what the file-system runtime's root slot mirrors.
-pub(crate) fn resolve_kiro_home_dir() -> PathBuf {
+pub fn resolve_kiro_home_dir() -> PathBuf {
     resolve_kiro_home_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The `.kiro` directory of the Kiro launched with `env`.
-pub(crate) fn resolve_kiro_home_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_kiro_home_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_kiro_home_dir_from(env.var_os("KIRO_HOME"), dirs::home_dir())
 }
 
@@ -70,7 +70,7 @@ fn resolve_kiro_home_dir_from(kiro_home: Option<OsString>, home: Option<PathBuf>
 }
 
 /// `<KIRO_HOME>/sessions` — the whole sessions tree (only `cli/` today).
-pub(crate) fn resolve_kiro_sessions_root() -> PathBuf {
+pub fn resolve_kiro_sessions_root() -> PathBuf {
     resolve_kiro_home_dir().join("sessions")
 }
 
@@ -468,7 +468,7 @@ fn tool_result_blocks(data: &Value, tools: &HashMap<String, CanonicalTool>) -> V
 /// stream alike (`acp::connection`), so a card renders the same while it runs
 /// and after a reload.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CanonicalTool {
+pub struct CanonicalTool {
     pub name: &'static str,
     pub input: Value,
 }
@@ -482,7 +482,7 @@ const TOOL_PURPOSE_KEY: &str = "__tool_use_purpose";
 /// The purpose becomes `description`, which the terminal card shows as the
 /// command's caption (and the tool header as its title), exactly like Claude
 /// Code's own `Bash` description.
-pub(crate) fn canonical_tool(name: &str, input: &Value) -> Option<CanonicalTool> {
+pub fn canonical_tool(name: &str, input: &Value) -> Option<CanonicalTool> {
     let args = input.as_object()?;
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let mut out = serde_json::Map::new();
@@ -615,7 +615,7 @@ pub(crate) fn canonical_tool(name: &str, input: &Value) -> Option<CanonicalTool>
 /// carries. An MCP tool that merely shares an argument name (`command`,
 /// `operations`) is left alone, or its other arguments would vanish from
 /// what the user is approving.
-pub(crate) fn tool_name_from_input(input: &Value) -> Option<&'static str> {
+pub fn tool_name_from_input(input: &Value) -> Option<&'static str> {
     let args = input.as_object()?;
     if let Some(operations) = args.get("operations").and_then(Value::as_array) {
         let known = operations.iter().all(|op| {
@@ -700,7 +700,7 @@ fn result_json_text(value: &Value) -> String {
 /// A live `rawOutput` — `{"items":[{"Text":"…"} | {"Json":{…}} | {"Image":…}]}`
 /// — as the text the same result gets from the history parser. `None` when it
 /// is not that envelope, so the caller keeps its generic handling.
-pub(crate) fn live_tool_output_text(raw_output: &Value) -> Option<String> {
+pub fn live_tool_output_text(raw_output: &Value) -> Option<String> {
     let items = raw_output.get("items")?.as_array()?;
     let texts: Vec<String> = items
         .iter()
@@ -717,7 +717,7 @@ pub(crate) fn live_tool_output_text(raw_output: &Value) -> Option<String> {
 /// A `read` result that starts past line 1, as the `{start_line, content}`
 /// the read card numbers its lines from (Kiro returns the bare lines). Every
 /// other result is returned unchanged.
-pub(crate) fn structure_tool_output(canonical: Option<&CanonicalTool>, text: String) -> String {
+pub fn structure_tool_output(canonical: Option<&CanonicalTool>, text: String) -> String {
     let start_line = canonical
         .filter(|tool| tool.name == "read")
         .and_then(|tool| tool.input.get("offset"))

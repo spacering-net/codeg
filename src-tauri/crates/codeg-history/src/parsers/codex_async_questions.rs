@@ -32,10 +32,10 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::Value;
 
 /// The tool name codex records the call under.
-pub(crate) const TOOL_NAME: &str = "request_user_input_async";
+pub const TOOL_NAME: &str = "request_user_input_async";
 /// The tool name the card renders under: Plan mode's question tool, which the
 /// frontend already draws as the answered-question card.
-pub(crate) const CARD_TOOL_NAME: &str = "request_user_input";
+pub const CARD_TOOL_NAME: &str = "request_user_input";
 
 const REPLY_START: &str = "<send_user_message_question_reply>";
 const REPLY_END: &str = "</send_user_message_question_reply>";
@@ -59,7 +59,7 @@ struct Question {
 }
 
 /// One `request_user_input_async` call, and what the user answered.
-pub(crate) struct AsyncQuestionCall {
+pub struct AsyncQuestionCall {
     questions: Vec<Question>,
     /// Answer text by question index, from the reply envelope.
     answers: BTreeMap<usize, String>,
@@ -67,13 +67,13 @@ pub(crate) struct AsyncQuestionCall {
     dismissed: bool,
     /// Where the call's result card sits in the message list, once its output
     /// has been read.
-    pub(crate) result_index: Option<usize>,
+    pub result_index: Option<usize>,
 }
 
 impl AsyncQuestionCall {
     /// The call from its `function_call` arguments; `None` when they hold no
     /// question.
-    pub(crate) fn from_arguments(args: &Value) -> Option<Self> {
+    pub fn from_arguments(args: &Value) -> Option<Self> {
         let questions: Vec<Question> = args
             .get("questions")?
             .as_array()?
@@ -110,7 +110,7 @@ impl AsyncQuestionCall {
 
     /// The card's input: codex's `request_user_input` arguments. The ids are
     /// the ones codex-acp gives the same questions on the live form.
-    pub(crate) fn card_input(&self) -> String {
+    pub fn card_input(&self) -> String {
         let questions: Vec<Value> = self
             .questions
             .iter()
@@ -137,7 +137,7 @@ impl AsyncQuestionCall {
     /// an answer is the declined card codeg draws live for it,
     /// `{"answers": [], "declined": true}`
     /// (`acp::question::grok_result_card_output`).
-    pub(crate) fn card_output(&self) -> String {
+    pub fn card_output(&self) -> String {
         if self.dismissed && self.answers.is_empty() {
             return serde_json::json!({ "answers": [], "declined": true }).to_string();
         }
@@ -234,7 +234,7 @@ fn reply_target(question_item_id: &str) -> Option<(String, usize)> {
 }
 
 /// What a user message is, with respect to async questions.
-pub(crate) enum ReplyMessage {
+pub enum ReplyMessage {
     /// Not a reply envelope: render it as it is.
     NotAReply,
     /// Every reply answers a call of this rollout: the answers went onto those
@@ -247,7 +247,7 @@ pub(crate) enum ReplyMessage {
 
 /// Read a user message as a reply to `calls`, recording the answers on them.
 /// Idempotent, so the twin records of one message may both pass through here.
-pub(crate) fn take_reply(
+pub fn take_reply(
     text: &str,
     calls: &mut HashMap<String, AsyncQuestionCall>,
 ) -> ReplyMessage {

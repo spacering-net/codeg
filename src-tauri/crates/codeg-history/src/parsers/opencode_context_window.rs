@@ -45,14 +45,14 @@ use crate::parsers::AgentEnv;
 /// id that provider knows it by. Kept exactly as the transcript spells both,
 /// since they are looked up as keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ModelRef {
-    pub(crate) provider_id: Option<String>,
-    pub(crate) model_id: String,
+pub struct ModelRef {
+    pub provider_id: Option<String>,
+    pub model_id: String,
 }
 
 impl ModelRef {
     /// `None` without a model id. A blank provider counts as no provider.
-    pub(crate) fn new(provider_id: Option<&str>, model_id: Option<&str>) -> Option<Self> {
+    pub fn new(provider_id: Option<&str>, model_id: Option<&str>) -> Option<Self> {
         let model_id = model_id.filter(|id| !id.trim().is_empty())?;
         let provider_id = provider_id
             .filter(|id| !id.trim().is_empty())
@@ -70,39 +70,39 @@ impl ModelRef {
 /// nothing at all (the [`Default`]), which leaves the caller's name guess in
 /// charge instead of whatever the machine running the suite has installed.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ModelLimitSources {
+pub struct ModelLimitSources {
     /// The global config directory: `$OPENCODE_CONFIG_DIR`, which in
     /// OpenCode 2 REPLACES `$XDG_CONFIG_HOME/opencode` rather than adding to it
     /// (see `acp::opencode_config::config_dir_for_env`).
-    pub(crate) config_dir: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
     /// `$OPENCODE_CONFIG`: one more config file, over the global ones.
-    pub(crate) config_file: Option<PathBuf>,
+    pub config_file: Option<PathBuf>,
     /// `$OPENCODE_CONFIG_CONTENT`: a config document held in the environment,
     /// merged over every file but the managed ones.
-    pub(crate) config_content: Option<String>,
+    pub config_content: Option<String>,
     /// The platform's system config directory, whose files are managed
     /// settings that override everything else
     /// (`ConfigDiscovery.systemDirectory`).
-    pub(crate) system_dir: Option<PathBuf>,
+    pub system_dir: Option<PathBuf>,
     /// Whether the session directory's own config counts. OpenCode skips it
     /// under `OPENCODE_CONFIG_PROJECT_DISABLE` (or the older
     /// `OPENCODE_DISABLE_PROJECT_CONFIG`).
-    pub(crate) project_config: bool,
+    pub project_config: bool,
     /// The outermost directory the project walk reads. OpenCode walks to the
     /// filesystem root (`None`); a test bounds the walk to its fixture, so
     /// nothing above it — a home directory a temporary one may sit in — is read.
-    pub(crate) walk_boundary: Option<PathBuf>,
+    pub walk_boundary: Option<PathBuf>,
     /// `$OPENCODE_MODELS_PATH`: the catalog file OpenCode reads in place of
     /// its cache.
-    pub(crate) catalog_file: Option<PathBuf>,
+    pub catalog_file: Option<PathBuf>,
     /// Whether the catalog OpenCode 2 caches in its own database counts.
-    pub(crate) database_catalog: bool,
+    pub database_catalog: bool,
     /// `$OPENCODE_MODELS_URL`, which names the cached catalog's database key.
-    pub(crate) models_url: Option<String>,
+    pub models_url: Option<String>,
     /// The `models.json` OpenCode 1.x cached its catalog in.
-    pub(crate) legacy_catalog_file: Option<PathBuf>,
+    pub legacy_catalog_file: Option<PathBuf>,
     /// Whether codeg's bundled models.dev snapshot answers last.
-    pub(crate) bundled_catalog: bool,
+    pub bundled_catalog: bool,
 }
 
 /// One config document OpenCode merges: a file, or `$OPENCODE_CONFIG_CONTENT`.
@@ -132,7 +132,7 @@ impl ModelLimitSources {
     /// The files the OpenCode launched with `env` reads: its environment is
     /// codeg's with the agent's own overrides laid over it, so the same
     /// variables send both to the same files.
-    pub(crate) fn for_env(env: &AgentEnv) -> Self {
+    pub fn for_env(env: &AgentEnv) -> Self {
         let env_path = |key: &str| {
             env.var_os(key)
                 .filter(|value| !value.is_empty())
@@ -172,7 +172,7 @@ impl ModelLimitSources {
     /// plus `:` and `Hash.fast(source)`, the source's hex SHA-1 (a 2.2.0 run
     /// against `http://127.0.0.1:18504` wrote
     /// `models-dev:v2:catalog:fb73518eae8e5cbcf17e14439fe08f166c8420a5`).
-    pub(crate) fn database_catalog_key(&self) -> Option<String> {
+    pub fn database_catalog_key(&self) -> Option<String> {
         const DEFAULT_SOURCE: &str = "https://models.opencode.ai";
         const KEY: &str = "models-dev:v2:catalog";
         if !self.database_catalog || self.catalog_file.is_some() {
@@ -198,7 +198,7 @@ impl ModelLimitSources {
     /// `None` when no source names the model. `database` is the catalog
     /// OpenCode 2 cached in the session's own database, when there is one
     /// ([`database_catalog`]).
-    pub(crate) fn context_window(
+    pub fn context_window(
         &self,
         directory: Option<&Path>,
         model: &ModelRef,
@@ -479,11 +479,11 @@ fn index_models_dev(raw: &str) -> ContextIndex {
 /// `{"updatedAt", "digest", "body"}` with `body` the catalog's raw JSON text
 /// (`core/src/models-dev.ts`, `writeCache`).
 #[derive(Clone, Debug)]
-pub(crate) struct DatabaseCatalog(Arc<ContextIndex>);
+pub struct DatabaseCatalog(Arc<ContextIndex>);
 
 #[cfg(test)]
 impl DatabaseCatalog {
-    pub(crate) fn from_catalog(catalog: &Value) -> Self {
+    pub fn from_catalog(catalog: &Value) -> Self {
         Self(Arc::new(index_catalog(catalog)))
     }
 }
@@ -501,7 +501,7 @@ struct CachedDatabaseCatalog {
 /// which every refresh OpenCode writes does. `None` when the database has no
 /// such row — no `kv` table (a 1.x database), or a 2.x one that has not
 /// fetched the catalog yet.
-pub(crate) async fn database_catalog(
+pub async fn database_catalog(
     conn: &DatabaseConnection,
     database: &Path,
     key: &str,

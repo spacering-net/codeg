@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::Path;
 
-use codeg_lib::parsers::{
+use codeg_history::parsers::{
     claude::ClaudeParser, cline::ClineParser, codex::CodexParser, gemini::GeminiParser,
     hermes::HermesParser, kimi_code::KimiCodeParser, kiro::KiroParser, openclaw::OpenClawParser,
     opencode::OpenCodeParser, AgentParser,

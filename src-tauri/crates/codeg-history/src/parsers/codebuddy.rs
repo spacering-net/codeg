@@ -25,12 +25,12 @@ use crate::parsers::{
 
 /// Resolve CodeBuddy's config dir, honoring `CODEBUDDY_CONFIG_DIR`, else
 /// `~/.codebuddy` (mirrors `resolve_claude_config_dir`).
-pub(crate) fn resolve_codebuddy_config_dir() -> PathBuf {
+pub fn resolve_codebuddy_config_dir() -> PathBuf {
     resolve_codebuddy_config_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The config dir of the CodeBuddy launched with `env`.
-pub(crate) fn resolve_codebuddy_config_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_codebuddy_config_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_codebuddy_config_dir_from(env.var_os("CODEBUDDY_CONFIG_DIR"), dirs::home_dir())
 }
 
@@ -963,7 +963,7 @@ fn parse_tool_arguments(value: &Value) -> Option<Value> {
 /// keeping it also stops the live `inferFromInput` from misclassifying
 /// `cancel_delegation`'s `{task_id}` as a generic task. Shared with the live ACP
 /// path in `acp/connection.rs`.
-pub(crate) fn deferred_tool_name(arguments: &Value) -> Option<&str> {
+pub fn deferred_tool_name(arguments: &Value) -> Option<&str> {
     let obj = arguments.as_object()?;
     obj.get("params")?;
     obj.get("toolName")
@@ -1063,7 +1063,7 @@ fn deferred_result_envelope(value: &Value) -> Option<String> {
 /// that closes the text, right after a numbered line, is taken off, so any
 /// other result keeps its text as sent; what is left is exactly what 2.183.0
 /// sent for the same read.
-pub(crate) fn strip_read_range_hint(text: &str) -> &str {
+pub fn strip_read_range_hint(text: &str) -> &str {
     const OPEN: &str = "\n<system-reminder data-role=\"tool-hint\">";
     const CLOSE: &str = "</system-reminder>";
     let Some(body) = text.strip_suffix(CLOSE) else {

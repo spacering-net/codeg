@@ -134,7 +134,7 @@ fn fingerprint(path: &Path, companions: &[&Path]) -> Option<Fingerprint> {
 ///   across the parse. If the file was written while we read it (a torn read, or
 ///   the actively-streaming session file), we return the parse but don't cache
 ///   it, so the next list re-parses the settled bytes.
-pub(crate) fn get_or_parse<F>(
+pub fn get_or_parse<F>(
     agent_type: AgentType,
     path: &Path,
     parse: F,
@@ -153,7 +153,7 @@ where
 /// event log to `<id>.jsonl` as a turn streams and rewrites the metadata in
 /// `<id>.json` (title, working directory, model) when it ends — so neither file
 /// alone decides the summary.
-pub(crate) fn get_or_parse_with_companions<F>(
+pub fn get_or_parse_with_companions<F>(
     agent_type: AgentType,
     path: &Path,
     companions: &[&Path],

@@ -293,14 +293,14 @@ struct ApiTokenMetrics {
 // Parser
 // ---------------------------------------------------------------------------
 
-pub(crate) fn cline_data_dir() -> PathBuf {
+pub fn cline_data_dir() -> PathBuf {
     cline_data_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The data dir of the Cline launched with `env`, by Cline's own rule
 /// (`resolveClineDataDir`): `CLINE_DATA_DIR`, else `<CLINE_DIR>/data`, else
 /// `~/.cline/data`, each value trimmed.
-pub(crate) fn cline_data_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn cline_data_dir_for_env(env: &AgentEnv) -> PathBuf {
     let set = |key: &str| {
         env.var(key)
             .map(|value| value.trim().to_string())

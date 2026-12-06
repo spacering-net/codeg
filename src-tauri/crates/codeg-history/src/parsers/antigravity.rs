@@ -50,7 +50,6 @@
 //! arm is self-describing, while the enum has 118 values whose numbering is
 //! upstream's to change.
 
-pub(crate) mod background;
 mod failure;
 
 use std::collections::{HashMap, HashSet};
@@ -74,17 +73,17 @@ use crate::parsers::{
 
 /// Bound a single tool output / input preview so one enormous step cannot blow
 /// up a conversation payload. Mirrors the Cursor and Grok parsers' caps.
-const TOOL_OUTPUT_CAP: usize = 16_000;
-const TOOL_INPUT_CAP: usize = 8_000;
+pub const TOOL_OUTPUT_CAP: usize = 16_000;
+pub const TOOL_INPUT_CAP: usize = 8_000;
 /// Bound assistant/user text too — a `view_file` step can inline a whole file.
-const TEXT_CAP: usize = 200_000;
+pub const TEXT_CAP: usize = 200_000;
 
-const SESSIONS_DIR_NAME: &str = "conversations";
-const BRAIN_DIR_NAME: &str = "brain";
-const ACP_SUBDIR: &str = "antigravity-acp";
-const CLI_SUBDIR: &str = "antigravity-cli";
-const SUMMARY_DB_NAME: &str = "conversation_summaries.db";
-const METADATA_FILE_SUFFIX: &str = "meta";
+pub const SESSIONS_DIR_NAME: &str = "conversations";
+pub const BRAIN_DIR_NAME: &str = "brain";
+pub const ACP_SUBDIR: &str = "antigravity-acp";
+pub const CLI_SUBDIR: &str = "antigravity-cli";
+pub const SUMMARY_DB_NAME: &str = "conversation_summaries.db";
+pub const METADATA_FILE_SUFFIX: &str = "meta";
 
 // ---------------------------------------------------------------------------
 // Path resolution (mirrors the server's own `acp_server/paths.py`)
@@ -97,12 +96,12 @@ const METADATA_FILE_SUFFIX: &str = "meta";
 ///
 /// Empty counts as unset — Python treats `""` as falsy at that branch — so a
 /// blank override never resolves the home to the process's cwd.
-pub(crate) fn resolve_gemini_home() -> PathBuf {
+pub fn resolve_gemini_home() -> PathBuf {
     resolve_gemini_home_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_gemini_home`] for the server launched with `env`.
-pub(crate) fn resolve_gemini_home_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_gemini_home_for_env(env: &AgentEnv) -> PathBuf {
     resolve_gemini_home_from(env.var_os("GEMINI_HOME"), dirs::home_dir())
 }
 
@@ -120,14 +119,14 @@ pub(crate) fn resolve_gemini_home_for_env(env: &AgentEnv) -> PathBuf {
 /// codeg's: `merge_agent_env` copies `HOME` into the child like any other
 /// variable, so `HOME=/srv/agy GEMINI_HOME=~/profile` means `/srv/agy/profile`
 /// to the server and nothing else.
-pub(crate) fn resolve_gemini_home_from_value(
+pub fn resolve_gemini_home_from_value(
     value: Option<std::ffi::OsString>,
     home_dir: Option<PathBuf>,
 ) -> PathBuf {
     resolve_gemini_home_from(value, home_dir)
 }
 
-fn resolve_gemini_home_from(
+pub fn resolve_gemini_home_from(
     gemini_home_env: Option<std::ffi::OsString>,
     home_dir: Option<PathBuf>,
 ) -> PathBuf {
@@ -142,12 +141,12 @@ fn resolve_gemini_home_from(
 
 /// `<home>/antigravity-cli/conversations` — the Antigravity CLI's session
 /// trajectories, which `agy acp` writes too.
-pub(crate) fn resolve_antigravity_sessions_dir() -> PathBuf {
+pub fn resolve_antigravity_sessions_dir() -> PathBuf {
     resolve_antigravity_sessions_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_antigravity_sessions_dir`] for the CLI launched with `env`.
-pub(crate) fn resolve_antigravity_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_antigravity_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_gemini_home_for_env(env)
         .join(CLI_SUBDIR)
         .join(SESSIONS_DIR_NAME)
@@ -156,12 +155,12 @@ pub(crate) fn resolve_antigravity_sessions_dir_for_env(env: &AgentEnv) -> PathBu
 /// `<home>/antigravity-acp/conversations` — the sessions the standalone
 /// `agy_acp_server` wrote, read (and backed up) until each is migrated into the
 /// CLI's tree on open.
-pub(crate) fn resolve_antigravity_legacy_sessions_dir() -> PathBuf {
+pub fn resolve_antigravity_legacy_sessions_dir() -> PathBuf {
     resolve_antigravity_legacy_sessions_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_antigravity_legacy_sessions_dir`] for the CLI launched with `env`.
-pub(crate) fn resolve_antigravity_legacy_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_antigravity_legacy_sessions_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_gemini_home_for_env(env)
         .join(ACP_SUBDIR)
         .join(SESSIONS_DIR_NAME)
@@ -169,14 +168,14 @@ pub(crate) fn resolve_antigravity_legacy_sessions_dir_for_env(env: &AgentEnv) ->
 
 /// `<home>/config` — the config shared with every other Gemini/Antigravity
 /// surface on the machine (`hooks.json`, `mcp_config.json`, `skills/`).
-pub(crate) fn resolve_antigravity_shared_config_dir() -> PathBuf {
+pub fn resolve_antigravity_shared_config_dir() -> PathBuf {
     resolve_gemini_home().join("config")
 }
 
 /// `<home>/antigravity-cli` — the Antigravity CLI's own subtree. The ACP server
 /// reads the user's CLI-installed skills out of it so they need not be
 /// installed twice.
-pub(crate) fn resolve_antigravity_cli_dir() -> PathBuf {
+pub fn resolve_antigravity_cli_dir() -> PathBuf {
     resolve_gemini_home().join("antigravity-cli")
 }
 
@@ -192,7 +191,7 @@ pub(crate) fn resolve_antigravity_cli_dir() -> PathBuf {
 /// - `Ok(true)`：本次成功执行了迁移；
 /// - `Ok(false)`：无需迁移（目标已存在非空 DB、旧会话不存在/为空、或 id 非法）；
 /// - `Err(_)`：迁移过程中发生 SQLite 或文件系统错误。
-pub(crate) fn migrate_legacy_session_to_cli(
+pub fn migrate_legacy_session_to_cli(
     gemini_home: &Path,
     session_id: &str,
 ) -> Result<bool, String> {
@@ -262,7 +261,7 @@ pub(crate) fn migrate_legacy_session_to_cli(
 }
 
 /// 仅允许单个普通路径组件作为会话 ID，防止路径穿越。
-fn is_safe_session_id(session_id: &str) -> bool {
+pub fn is_safe_session_id(session_id: &str) -> bool {
     if session_id.is_empty() || session_id.contains('/') || session_id.contains('\\') {
         return false;
     }
@@ -273,13 +272,13 @@ fn is_safe_session_id(session_id: &str) -> bool {
     )
 }
 
-fn is_non_empty_file(path: &Path) -> bool {
+pub fn is_non_empty_file(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|meta| meta.is_file() && meta.len() > 0)
         .unwrap_or(false)
 }
 
-fn next_migration_nonce() -> u64 {
+pub fn next_migration_nonce() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -290,7 +289,7 @@ fn next_migration_nonce() -> u64 {
 /// 优先使用 SQLite Online Backup API（自动合并 `-wal` 中的未 checkpoint 页），
 /// 先尝试只读打开，遇 `SQLITE_READONLY_RECOVERY` 时回退读写模式（与解析器一致）。
 /// 若源库不存在非空 `-wal` 且 SQLite 备份异常，则回退普通文件拷贝。
-fn copy_legacy_sqlite_db(src: &Path, dest: &Path) -> Result<(), String> {
+pub fn copy_legacy_sqlite_db(src: &Path, dest: &Path) -> Result<(), String> {
     let try_backup = |flags: OpenFlags| -> Result<(), rusqlite::Error> {
         let _ = std::fs::remove_file(dest);
         let conn = Connection::open_with_flags(src, flags)?;
@@ -334,7 +333,7 @@ fn copy_legacy_sqlite_db(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// 迁移旧会话的 `brain/<session_id>` 目录（若源存在且目标不存在）。
-fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
+pub fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
     if !src.is_dir() || dest.exists() {
         return;
     }
@@ -342,7 +341,7 @@ fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
         return;
     };
     if let Err(err) = std::fs::create_dir_all(parent) {
-        tracing::warn!(
+        tracing::warn!(target: "codeg_lib::parsers::antigravity",
             "[antigravity] 创建目标 brain 父目录失败 ({}): {err}",
             parent.display()
         );
@@ -355,7 +354,7 @@ fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
     ));
     if let Err(err) = copy_dir_recursive(src, &tmp_dir) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        tracing::warn!(
+        tracing::warn!(target: "codeg_lib::parsers::antigravity",
             "[antigravity] 复制旧 brain 目录失败 ({} -> {}): {err}",
             src.display(),
             dest.display()
@@ -368,7 +367,7 @@ fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
     }
     if let Err(err) = std::fs::rename(&tmp_dir, dest) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        tracing::warn!(
+        tracing::warn!(target: "codeg_lib::parsers::antigravity",
             "[antigravity] 提交迁移 brain 目录失败 ({} -> {}): {err}",
             tmp_dir.display(),
             dest.display()
@@ -377,7 +376,7 @@ fn migrate_legacy_brain_dir(src: &Path, dest: &Path, session_id: &str) {
 }
 
 /// 递归复制普通目录与文件，跳过符号链接以防循环或逃逸目录树。
-fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+pub fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -402,71 +401,71 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct Timestamp {
+pub struct Timestamp {
     #[prost(int64, tag = "1")]
-    seconds: i64,
+    pub seconds: i64,
     #[prost(int32, tag = "2")]
-    nanos: i32,
+    pub nanos: i32,
 }
 
 /// `exa.codeium_common_pb.ChatToolCall` — the model's tool invocation. Present
 /// both inside `planner_response.tool_calls` (the announcement) and on the
 /// executing step's `metadata.tool_call` (the correlation key).
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ChatToolCall {
+pub struct ChatToolCall {
     #[prost(string, tag = "1")]
-    id: String,
+    pub id: String,
     #[prost(string, tag = "2")]
-    name: String,
+    pub name: String,
     #[prost(string, tag = "3")]
-    arguments_json: String,
+    pub arguments_json: String,
 }
 
 /// `exa.codeium_common_pb.ModelUsageStats`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ModelUsageStats {
+pub struct ModelUsageStats {
     #[prost(uint64, tag = "2")]
-    input_tokens: u64,
+    pub input_tokens: u64,
     #[prost(uint64, tag = "3")]
-    output_tokens: u64,
+    pub output_tokens: u64,
     #[prost(uint64, tag = "4")]
-    cache_write_tokens: u64,
+    pub cache_write_tokens: u64,
     #[prost(uint64, tag = "5")]
-    cache_read_tokens: u64,
+    pub cache_read_tokens: u64,
 }
 
 /// `exa.codeium_common_pb.ModelInfo` — only the two human-readable names.
 /// Only the standalone server wrote it into step metadata; `agy acp` leaves it
 /// out and names the model in `gen_metadata` instead (see [`GenMetadata`]).
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ModelInfo {
+pub struct ModelInfo {
     #[prost(string, tag = "8")]
-    model_name: String,
+    pub model_name: String,
     #[prost(string, tag = "20")]
-    display_name: String,
+    pub display_name: String,
 }
 
 /// `exa.cortex_pb.CortexStepMetadata`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct StepMetadata {
+pub struct StepMetadata {
     #[prost(message, optional, tag = "1")]
-    created_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
     #[prost(message, optional, tag = "4")]
-    tool_call: Option<ChatToolCall>,
+    pub tool_call: Option<ChatToolCall>,
     #[prost(message, optional, tag = "8")]
-    completed_at: Option<Timestamp>,
+    pub completed_at: Option<Timestamp>,
     #[prost(message, optional, tag = "9")]
-    model_usage: Option<ModelUsageStats>,
+    pub model_usage: Option<ModelUsageStats>,
     /// `generator_model` — the model ENUM the step was generated with. Not a
     /// display name, but the key that finds one in [`GenMetadata`].
     #[prost(int32, tag = "11")]
-    generator_model: i32,
+    pub generator_model: i32,
     /// The execution (one per prompt) the step belongs to — the
     /// `gen_metadata` rows carry the same id.
     #[prost(string, tag = "12")]
-    execution_id: String,
+    pub execution_id: String,
     #[prost(message, optional, tag = "24")]
-    model_info: Option<ModelInfo>,
+    pub model_info: Option<ModelInfo>,
 }
 
 /// One `gen_metadata.data` row: what a model call was sent with. Only the
@@ -474,28 +473,28 @@ struct StepMetadata {
 /// this is where its sessions name the model (`request.model_name`, e.g.
 /// `gemini-3.8-flash-low`, the same spelling the old `model_info` used).
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenMetadata {
+pub struct GenMetadata {
     #[prost(message, optional, tag = "3")]
-    request: Option<GenRequest>,
+    pub request: Option<GenRequest>,
     #[prost(string, tag = "4")]
-    execution_id: String,
+    pub execution_id: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenRequest {
+pub struct GenRequest {
     /// The model enum — the same value as the step's `generator_model`.
     #[prost(int32, tag = "1")]
-    model: i32,
+    pub model: i32,
     #[prost(string, tag = "28")]
-    model_name: String,
+    pub model_name: String,
 }
 
 /// `exa.codeium_common_pb.TextOrScopeItem` — one chunk of a structured prompt.
 /// The `item` arm is a context-scope reference with no text of its own.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct TextOrScopeItem {
+pub struct TextOrScopeItem {
     #[prost(string, tag = "1")]
-    text: String,
+    pub text: String,
 }
 
 /// `exa.cortex_pb.CortexStepUserInput`. `query` is the plain prompt; `items` is
@@ -503,133 +502,133 @@ struct TextOrScopeItem {
 /// question. All three are decoded because which one is populated depends on
 /// how the prompt was submitted.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct UserInput {
+pub struct UserInput {
     #[prost(string, tag = "1")]
-    query: String,
+    pub query: String,
     #[prost(string, tag = "2")]
-    user_response: String,
+    pub user_response: String,
     #[prost(message, repeated, tag = "3")]
-    items: Vec<TextOrScopeItem>,
+    pub items: Vec<TextOrScopeItem>,
 }
 
 /// `exa.cortex_pb.CortexStepPlannerResponse` — one assistant step.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct PlannerResponse {
+pub struct PlannerResponse {
     #[prost(string, tag = "1")]
-    response: String,
+    pub response: String,
     #[prost(string, tag = "3")]
-    thinking: String,
+    pub thinking: String,
     #[prost(message, repeated, tag = "7")]
-    tool_calls: Vec<ChatToolCall>,
+    pub tool_calls: Vec<ChatToolCall>,
 }
 
 /// `exa.cortex_pb.RunCommandOutput`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct RunCommandOutput {
+pub struct RunCommandOutput {
     #[prost(string, tag = "1")]
-    full: String,
+    pub full: String,
     #[prost(string, tag = "2")]
-    truncated: String,
+    pub truncated: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct RunCommand {
+pub struct RunCommand {
     #[prost(string, tag = "1")]
-    command: String,
+    pub command: String,
     #[prost(int32, tag = "6")]
-    exit_code: i32,
+    pub exit_code: i32,
     #[prost(string, tag = "23")]
-    command_line: String,
+    pub command_line: String,
     #[prost(message, optional, tag = "21")]
-    combined_output: Option<RunCommandOutput>,
+    pub combined_output: Option<RunCommandOutput>,
     #[prost(string, tag = "4")]
-    stdout: String,
+    pub stdout: String,
     #[prost(string, tag = "5")]
-    stderr: String,
+    pub stderr: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ViewFile {
+pub struct ViewFile {
     #[prost(string, tag = "1")]
-    absolute_path_uri: String,
+    pub absolute_path_uri: String,
     #[prost(string, tag = "4")]
-    content: String,
+    pub content: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct WriteToFile {
+pub struct WriteToFile {
     #[prost(string, tag = "1")]
-    target_file_uri: String,
+    pub target_file_uri: String,
     #[prost(bool, tag = "4")]
-    file_created: bool,
+    pub file_created: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct FileChange {
+pub struct FileChange {
     #[prost(string, tag = "1")]
-    absolute_path_uri: String,
+    pub absolute_path_uri: String,
     #[prost(string, tag = "5")]
-    instruction: String,
+    pub instruction: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GrepSearch {
+pub struct GrepSearch {
     #[prost(string, tag = "1")]
-    query: String,
+    pub query: String,
     #[prost(string, tag = "3")]
-    raw_output: String,
+    pub raw_output: String,
     #[prost(string, tag = "5")]
-    grep_error: String,
+    pub grep_error: String,
     #[prost(uint32, tag = "7")]
-    total_results: u32,
+    pub total_results: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ListDirectory {
+pub struct ListDirectory {
     #[prost(string, tag = "1")]
-    directory_path_uri: String,
+    pub directory_path_uri: String,
     #[prost(string, repeated, tag = "2")]
-    children: Vec<String>,
+    pub children: Vec<String>,
     #[prost(bool, tag = "4")]
-    dir_not_found: bool,
+    pub dir_not_found: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct McpTool {
+pub struct McpTool {
     #[prost(string, tag = "1")]
-    server_name: String,
+    pub server_name: String,
     #[prost(message, optional, tag = "2")]
-    tool_call: Option<ChatToolCall>,
+    pub tool_call: Option<ChatToolCall>,
     #[prost(string, tag = "3")]
-    result_string: String,
+    pub result_string: String,
     #[prost(bool, tag = "7")]
-    user_rejected: bool,
+    pub user_rejected: bool,
 }
 
 /// `google.protobuf.Any`. Only the two wire fields — the payload is decoded by
 /// hand after checking `type_url`, because the inner messages live in Go-side
 /// protos that are not worth mirroring whole.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ProtoAny {
+pub struct ProtoAny {
     #[prost(string, tag = "1")]
-    type_url: String,
+    pub type_url: String,
     #[prost(bytes = "vec", tag = "2")]
-    value: Vec<u8>,
+    pub value: Vec<u8>,
 }
 
 /// `antigravity.localharness.ToolResponse` — the payload the Go harness packs
 /// into [`AgencyToolCall::response_messages`].
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct HarnessToolResponse {
+pub struct HarnessToolResponse {
     #[prost(string, tag = "2")]
-    response_json: String,
+    pub response_json: String,
     #[prost(string, tag = "5")]
-    error_message: String,
+    pub error_message: String,
 }
 
 /// The fully-qualified message name that marks a [`ProtoAny`] as a harness tool
 /// response.
-const HARNESS_TOOL_RESPONSE_TYPE: &str = "antigravity.localharness.ToolResponse";
+pub const HARNESS_TOOL_RESPONSE_TYPE: &str = "antigravity.localharness.ToolResponse";
 
 impl ProtoAny {
     /// Whether this `Any` holds `name`.
@@ -640,7 +639,7 @@ impl ProtoAny {
     /// payload is decoded only after this passes, because prost will happily
     /// read arbitrary bytes as a message of two strings and hand back junk;
     /// the type check, not the decode, is what makes that safe.
-    fn holds(&self, name: &str) -> bool {
+    pub fn holds(&self, name: &str) -> bool {
         self.type_url
             .rsplit('/')
             .next()
@@ -655,47 +654,47 @@ impl ProtoAny {
 /// decoded as well: without it such a step has no body, and a tool call with no
 /// result renders as a spinner that never resolves.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct AgencyToolCall {
+pub struct AgencyToolCall {
     #[prost(string, tag = "2")]
-    function_name: String,
+    pub function_name: String,
     #[prost(message, repeated, tag = "4")]
-    response_messages: Vec<ProtoAny>,
+    pub response_messages: Vec<ProtoAny>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct SearchWeb {
+pub struct SearchWeb {
     #[prost(string, tag = "1")]
-    query: String,
+    pub query: String,
     #[prost(string, tag = "5")]
-    summary: String,
+    pub summary: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ReadUrlContent {
+pub struct ReadUrlContent {
     #[prost(string, tag = "1")]
-    url: String,
+    pub url: String,
     #[prost(string, tag = "3")]
-    resolved_url: String,
+    pub resolved_url: String,
 }
 
 /// `exa.cortex_pb.CortexErrorDetails`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ErrorDetails {
+pub struct ErrorDetails {
     #[prost(string, tag = "1")]
-    user_error_message: String,
+    pub user_error_message: String,
     #[prost(string, tag = "2")]
-    short_error: String,
+    pub short_error: String,
     #[prost(string, tag = "3")]
-    full_error: String,
+    pub full_error: String,
 }
 
 /// `exa.cortex_pb.AskQuestionOption`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct AntigravityAskOption {
+pub struct AntigravityAskOption {
     #[prost(string, tag = "1")]
-    id: String,
+    pub id: String,
     #[prost(string, tag = "2")]
-    text: String,
+    pub text: String,
 }
 
 /// `exa.cortex_pb.AskQuestionEntry`: one question of an `ask_question` step and
@@ -709,27 +708,27 @@ struct AntigravityAskOption {
 /// `skipped` (a Stop while the question waits stores the same; 1.5.0 stored no
 /// step for that).
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct AntigravityAskItem {
+pub struct AntigravityAskItem {
     #[prost(string, tag = "1")]
-    question: String,
+    pub question: String,
     #[prost(message, repeated, tag = "2")]
-    options: Vec<AntigravityAskOption>,
+    pub options: Vec<AntigravityAskOption>,
     #[prost(bool, tag = "3")]
-    is_multi_select: bool,
+    pub is_multi_select: bool,
     /// `selected_option_ids`.
     #[prost(string, repeated, tag = "4")]
-    chosen_ids: Vec<String>,
+    pub chosen_ids: Vec<String>,
     #[prost(string, tag = "5")]
-    write_in_response: String,
+    pub write_in_response: String,
     #[prost(bool, tag = "6")]
-    skipped: bool,
+    pub skipped: bool,
 }
 
 /// `exa.cortex_pb.CortexStepAskQuestion`, carried on `Step` field 154.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct AntigravityAskQuestions {
+pub struct AntigravityAskQuestions {
     #[prost(message, repeated, tag = "1")]
-    items: Vec<AntigravityAskItem>,
+    pub items: Vec<AntigravityAskItem>,
 }
 
 /// The `CHECKPOINT` step (step type 23) a context compaction leaves: agy
@@ -737,190 +736,190 @@ struct AntigravityAskQuestions {
 /// summary and the prompts it kept ride in fields this parser does not need).
 /// A failed summarization stores an `error_message` step instead.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct CheckpointStep {}
+pub struct CheckpointStep {}
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ErrorMessageStep {
+pub struct ErrorMessageStep {
     #[prost(message, optional, tag = "3")]
-    error: Option<ErrorDetails>,
+    pub error: Option<ErrorDetails>,
     #[prost(bool, tag = "5")]
-    should_show_user: bool,
+    pub should_show_user: bool,
 }
 
 // Native notifications include the original typed message. The sender id is
 // independent of the human-readable (and possibly truncated) result text.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct SystemMessage {
+pub struct SystemMessage {
     /// The display form of the message (`Message from <Role> (<type>)` plus its
     /// body), checked against 1.5.20. Field 1 of the step is the same text as
     /// one flat `[Message] … content=` line for the model; this keeps the body
     /// apart from that envelope.
     #[prost(message, optional, tag = "2")]
-    display: Option<SystemMessageDisplay>,
+    pub display: Option<SystemMessageDisplay>,
     #[prost(string, tag = "3")]
-    kind: String,
+    pub kind: String,
     #[prost(message, optional, tag = "4")]
-    message: Option<TaskMessage>,
+    pub message: Option<TaskMessage>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct SystemMessageDisplay {
+pub struct SystemMessageDisplay {
     #[prost(message, optional, tag = "10")]
-    body: Option<SystemMessageBody>,
+    pub body: Option<SystemMessageBody>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct SystemMessageBody {
+pub struct SystemMessageBody {
     #[prost(string, tag = "1")]
-    text: String,
+    pub text: String,
 }
 
 /// `kind` of a message one agent sent another with `send_message` — a
 /// sub-agent's report to its parent, or the parent's task to a sub-agent.
-const AGENT_MESSAGE_KIND: &str = "agent_message";
+pub const AGENT_MESSAGE_KIND: &str = "agent_message";
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct TaskMessage {
+pub struct TaskMessage {
     #[prost(string, tag = "1")]
-    id: String,
+    pub id: String,
     #[prost(string, tag = "2")]
-    recipient: String,
+    pub recipient: String,
     #[prost(string, tag = "3")]
-    sender: String,
+    pub sender: String,
     #[prost(int32, tag = "5")]
-    priority: i32,
+    pub priority: i32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct NativeTask {
+pub struct NativeTask {
     #[prost(string, tag = "1")]
-    id: String,
+    pub id: String,
     #[prost(string, tag = "7")]
-    title: String,
+    pub title: String,
     #[prost(message, optional, tag = "8")]
-    moved_to_background_at: Option<Timestamp>,
+    pub moved_to_background_at: Option<Timestamp>,
 }
 
 // Antigravity 1.5.13 executes shell and file tools through this generic arm.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenericTool {
+pub struct GenericTool {
     #[prost(message, optional, tag = "2")]
-    result: Option<GenericResult>,
+    pub result: Option<GenericResult>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenericResult {
+pub struct GenericResult {
     #[prost(string, tag = "1")]
-    text: String,
+    pub text: String,
     #[prost(message, optional, tag = "3")]
-    render: Option<GenericRender>,
+    pub render: Option<GenericRender>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenericRender {
+pub struct GenericRender {
     /// The card's subject. Several tools write it more than once (a command's
     /// summary line, then its sandbox badge); protobuf merges repeated
     /// occurrences of a singular message, which is harmless here because only
     /// `invoke_subagent` fills field 5.
     #[prost(message, optional, tag = "9")]
-    subject: Option<GenericRenderSubject>,
+    pub subject: Option<GenericRenderSubject>,
     #[prost(message, optional, tag = "10")]
-    details: Option<GenericRenderDetails>,
+    pub details: Option<GenericRenderDetails>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenericRenderSubject {
+pub struct GenericRenderSubject {
     /// The sub-agent an `invoke_subagent` call created (1.5.20).
     #[prost(message, optional, tag = "5")]
-    subagent: Option<LaunchedSubagent>,
+    pub subagent: Option<LaunchedSubagent>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct LaunchedSubagent {
+pub struct LaunchedSubagent {
     /// The child's own conversation id — the name of its trajectory `.db`.
     #[prost(string, tag = "1")]
-    conversation_id: String,
+    pub conversation_id: String,
     #[prost(string, tag = "2")]
-    role: String,
+    pub role: String,
     #[prost(string, tag = "3")]
-    type_name: String,
+    pub type_name: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct GenericRenderDetails {
+pub struct GenericRenderDetails {
     #[prost(message, optional, tag = "3")]
-    command: Option<CommandResult>,
+    pub command: Option<CommandResult>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct CommandResult {
+pub struct CommandResult {
     #[prost(int32, optional, tag = "3")]
-    exit_code: Option<i32>,
+    pub exit_code: Option<i32>,
     #[prost(string, tag = "4")]
-    output: String,
+    pub output: String,
 }
 
 /// `gemini_coder.Step`. Every field is one arm of the real `oneof step` (plus
 /// the four common fields at the top), decoded as independent optionals — a
 /// oneof is just ordinary fields on the wire.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct Step {
+pub struct Step {
     #[prost(int32, tag = "4")]
-    status: i32,
+    pub status: i32,
     #[prost(message, optional, tag = "5")]
-    metadata: Option<StepMetadata>,
+    pub metadata: Option<StepMetadata>,
     #[prost(message, optional, tag = "31")]
-    error: Option<ErrorDetails>,
+    pub error: Option<ErrorDetails>,
 
     #[prost(message, optional, tag = "13")]
-    grep_search: Option<GrepSearch>,
+    pub grep_search: Option<GrepSearch>,
     #[prost(message, optional, tag = "14")]
-    view_file: Option<ViewFile>,
+    pub view_file: Option<ViewFile>,
     #[prost(message, optional, tag = "15")]
-    list_directory: Option<ListDirectory>,
+    pub list_directory: Option<ListDirectory>,
     #[prost(message, optional, tag = "19")]
-    user_input: Option<UserInput>,
+    pub user_input: Option<UserInput>,
     #[prost(message, optional, tag = "20")]
-    planner_response: Option<PlannerResponse>,
+    pub planner_response: Option<PlannerResponse>,
     #[prost(message, optional, tag = "23")]
-    write_to_file: Option<WriteToFile>,
+    pub write_to_file: Option<WriteToFile>,
     #[prost(message, optional, tag = "24")]
-    error_message: Option<ErrorMessageStep>,
+    pub error_message: Option<ErrorMessageStep>,
     #[prost(message, optional, tag = "28")]
-    run_command: Option<RunCommand>,
+    pub run_command: Option<RunCommand>,
     #[prost(message, optional, tag = "30")]
-    checkpoint: Option<CheckpointStep>,
+    pub checkpoint: Option<CheckpointStep>,
     #[prost(message, optional, tag = "40")]
-    read_url_content: Option<ReadUrlContent>,
+    pub read_url_content: Option<ReadUrlContent>,
     #[prost(message, optional, tag = "42")]
-    search_web: Option<SearchWeb>,
+    pub search_web: Option<SearchWeb>,
     #[prost(message, optional, tag = "47")]
-    mcp_tool: Option<McpTool>,
+    pub mcp_tool: Option<McpTool>,
     #[prost(message, optional, tag = "98")]
-    file_change: Option<FileChange>,
+    pub file_change: Option<FileChange>,
     #[prost(message, optional, tag = "114")]
-    system_message: Option<SystemMessage>,
+    pub system_message: Option<SystemMessage>,
     #[prost(message, optional, tag = "140")]
-    generic_tool: Option<GenericTool>,
+    pub generic_tool: Option<GenericTool>,
     #[prost(message, optional, tag = "148")]
-    task: Option<NativeTask>,
+    pub task: Option<NativeTask>,
     #[prost(message, optional, tag = "116")]
-    agency_tool_call: Option<AgencyToolCall>,
+    pub agency_tool_call: Option<AgencyToolCall>,
     #[prost(message, optional, tag = "154")]
-    ask_question: Option<AntigravityAskQuestions>,
+    pub ask_question: Option<AntigravityAskQuestions>,
 }
 
-const STEP_STATUS_DONE: i32 = 3;
+pub const STEP_STATUS_DONE: i32 = 3;
 /// `CORTEX_STEP_STATUS_CANCELED`.
-const STEP_STATUS_CANCELED: i32 = 6;
-const STEP_STATUS_ERROR: i32 = 7;
+pub const STEP_STATUS_CANCELED: i32 = 6;
+pub const STEP_STATUS_ERROR: i32 = 7;
 
 impl Step {
-    fn terminal(&self) -> bool {
+    pub fn terminal(&self) -> bool {
         matches!(self.status, 3..=7 | 12)
     }
 
-    fn task_message(&self) -> Option<&TaskMessage> {
+    pub fn task_message(&self) -> Option<&TaskMessage> {
         let notification = self.system_message.as_ref()?;
         (notification.kind == "task_notification").then_some(notification.message.as_ref()?)
     }
@@ -928,25 +927,25 @@ impl Step {
     /// A message delivered to this trajectory that wakes its planner: a native
     /// task's notification, or a sub-agent's `send_message` — the same
     /// envelope, read the same way.
-    fn delivered_message(&self) -> Option<&TaskMessage> {
+    pub fn delivered_message(&self) -> Option<&TaskMessage> {
         self.task_message().or_else(|| {
             self.agent_message()?;
             self.system_message.as_ref()?.message.as_ref()
         })
     }
 
-    fn final_answer(&self) -> bool {
+    pub fn final_answer(&self) -> bool {
         self.status == STEP_STATUS_DONE
             && self.planner_response.as_ref().is_some_and(|planner| {
                 planner.tool_calls.is_empty() && !planner.response.trim().is_empty()
             })
     }
 
-    fn generic_result(&self) -> Option<&GenericResult> {
+    pub fn generic_result(&self) -> Option<&GenericResult> {
         self.generic_tool.as_ref()?.result.as_ref()
     }
 
-    fn command_result(&self) -> Option<&CommandResult> {
+    pub fn command_result(&self) -> Option<&CommandResult> {
         self.generic_result()?
             .render
             .as_ref()?
@@ -957,7 +956,7 @@ impl Step {
     }
 
     /// The sub-agent this step's `invoke_subagent` call created.
-    fn launched_subagent(&self) -> Option<&LaunchedSubagent> {
+    pub fn launched_subagent(&self) -> Option<&LaunchedSubagent> {
         self.generic_result()?
             .render
             .as_ref()?
@@ -969,7 +968,7 @@ impl Step {
     }
 
     /// A `send_message` delivered to this trajectory: `(sender, body)`.
-    fn agent_message(&self) -> Option<(&str, &str)> {
+    pub fn agent_message(&self) -> Option<(&str, &str)> {
         let notification = self.system_message.as_ref()?;
         if notification.kind != AGENT_MESSAGE_KIND {
             return None;
@@ -980,11 +979,11 @@ impl Step {
     }
 
     /// Whether this step is a context compaction that went through.
-    fn compacted(&self) -> bool {
+    pub fn compacted(&self) -> bool {
         self.checkpoint.is_some() && self.status == STEP_STATUS_DONE
     }
 
-    fn exit_code(&self) -> Option<i64> {
+    pub fn exit_code(&self) -> Option<i64> {
         self.command_result()
             .and_then(|r| r.exit_code)
             .or_else(|| self.run_command.as_ref().map(|r| r.exit_code))
@@ -993,7 +992,7 @@ impl Step {
 }
 
 impl Timestamp {
-    fn to_utc(&self) -> Option<DateTime<Utc>> {
+    pub fn to_utc(&self) -> Option<DateTime<Utc>> {
         Utc.timestamp_opt(self.seconds, self.nanos.clamp(0, 999_999_999) as u32)
             .single()
     }
@@ -1001,7 +1000,7 @@ impl Timestamp {
 
 impl ErrorDetails {
     /// The most user-facing message this error carries, if any.
-    fn best_message(&self) -> Option<String> {
+    pub fn best_message(&self) -> Option<String> {
         [
             &self.user_error_message,
             &self.short_error,
@@ -1014,7 +1013,7 @@ impl ErrorDetails {
 
     /// The executor's raw error string, the one the ACP server words its
     /// account from (see [`failure`]).
-    fn raw_error(&self) -> Option<&str> {
+    pub fn raw_error(&self) -> Option<&str> {
         [&self.short_error, &self.full_error]
             .into_iter()
             .map(|s| s.trim())
@@ -1024,10 +1023,10 @@ impl ErrorDetails {
 
 /// A failure that ENDED a turn, worded as the ACP server told it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TurnFailure {
-    pub(crate) text: String,
+pub struct TurnFailure {
+    pub text: String,
     /// AIR category (`access|limit|request|service|unknown`).
-    pub(crate) category: &'static str,
+    pub category: &'static str,
 }
 
 impl Step {
@@ -1038,7 +1037,7 @@ impl Step {
     /// `agent_message_chunk` and ends the turn `end_turn`. An `error_message`
     /// WITHOUT the flag is model-facing (an invalid tool call the model is
     /// asked to fix), and the turn goes on.
-    fn turn_failure(&self) -> Option<TurnFailure> {
+    pub fn turn_failure(&self) -> Option<TurnFailure> {
         let step = self.error_message.as_ref().filter(|e| e.should_show_user)?;
         let details = step.error.as_ref()?;
         let (text, category) = match details.raw_error() {
@@ -1065,7 +1064,7 @@ impl Step {
 /// a turn ends, because the server tells the failure as an ordinary reply
 /// chunk. Measured on 1.5.2: the step is on disk before the prompt response
 /// is sent.
-pub(crate) fn newest_round_failure(
+pub fn newest_round_failure(
     sessions_dir: &Path,
     session_id: &str,
     since: DateTime<Utc>,
@@ -1093,7 +1092,7 @@ pub(crate) fn newest_round_failure(
 /// streams one `usage_update` (the summarization call's) and ends `end_turn`.
 /// The trajectory's `CHECKPOINT` step, on disk before the prompt response is
 /// sent, is the only sign it compacted.
-pub(crate) fn newest_round_compaction(
+pub fn newest_round_compaction(
     sessions_dir: &Path,
     session_id: &str,
     since: DateTime<Utc>,
@@ -1110,7 +1109,7 @@ pub(crate) fn newest_round_compaction(
 /// The steps of `session_id`'s trajectory and the position of its newest
 /// prompt, provided that prompt was stored at or after `since` — i.e. it is
 /// the turn that just ended, not an earlier one.
-fn newest_round(
+pub fn newest_round(
     sessions_dir: &Path,
     session_id: &str,
     since: DateTime<Utc>,
@@ -1137,7 +1136,7 @@ fn newest_round(
 /// frontend's `lib/context-compaction.ts`) for a `CHECKPOINT` step: agy
 /// records no token counts on it, so it is the bare marker. The `ToolUse` needs
 /// its paired `ToolResult`, or the card reads as still running.
-fn compaction_blocks(tool_use_id: String) -> Vec<ContentBlock> {
+pub fn compaction_blocks(tool_use_id: String) -> Vec<ContentBlock> {
     vec![
         ContentBlock::ToolUse {
             tool_use_id: Some(tool_use_id.clone()),
@@ -1166,7 +1165,7 @@ fn compaction_blocks(tool_use_id: String) -> Vec<ContentBlock> {
 /// `--gemini-dir` instead). Resolve only the requested session there; a
 /// different configured profile must not be merged wholesale with the
 /// default profile.
-fn default_trajectory_dir() -> Option<PathBuf> {
+pub fn default_trajectory_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| {
         home.join(".gemini")
             .join(CLI_SUBDIR)
@@ -1178,7 +1177,7 @@ fn default_trajectory_dir() -> Option<PathBuf> {
 /// id, child conversation id)`, read off its trajectory: the live stream names
 /// neither side of that link on any one frame (see
 /// `acp::connection::antigravity_live_stamps`).
-pub(crate) fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(String, String)> {
+pub fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(String, String)> {
     if !crate::parsers::is_safe_subagent_id(session_id) {
         return Vec::new();
     }
@@ -1200,8 +1199,8 @@ pub(crate) fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(S
 
 /// Write a trajectory that launched `child` with call `call_id`, as agy 1.5.20
 /// records it — for the live path's tests, which cannot build a [`Step`].
-#[cfg(test)]
-pub(crate) fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, child: &str) {
+#[cfg(any(test, feature = "test-utils"))]
+pub fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, child: &str) {
     let call = ChatToolCall {
         id: call_id.into(),
         name: INVOKE_SUBAGENT_TOOL_NAME.into(),
@@ -1244,8 +1243,8 @@ pub(crate) fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: 
 
 /// Write a trajectory whose newest round, prompted at `prompted_at` (Unix
 /// seconds), is a `/compact` that went through — for the live path's tests.
-#[cfg(test)]
-pub(crate) fn write_test_compaction_round(dir: &Path, session_id: &str, prompted_at: i64) {
+#[cfg(any(test, feature = "test-utils"))]
+pub fn write_test_compaction_round(dir: &Path, session_id: &str, prompted_at: i64) {
     let at = |seconds| {
         Some(StepMetadata {
             created_at: Some(Timestamp { seconds, nanos: 0 }),
@@ -1283,7 +1282,7 @@ pub(crate) fn write_test_compaction_round(dir: &Path, session_id: &str, prompted
     }
 }
 
-fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathBuf {
+pub fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathBuf {
     let name = format!("{id}.db");
     let configured = directory.join(&name);
     if configured.is_file() {
@@ -1296,13 +1295,13 @@ fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> PathB
 }
 
 pub struct AntigravityParser {
-    base_dir: PathBuf,
+    pub base_dir: PathBuf,
     /// Sessions the standalone `agy_acp_server` wrote before codeg switched to
     /// `agy acp`. Still listed so that history does not disappear.
-    legacy_dir: Option<PathBuf>,
+    pub legacy_dir: Option<PathBuf>,
     /// The CLI's default tree under the OS home, consulted only for a session
     /// the caller already identified (see [`default_trajectory_dir`]).
-    fallback: Option<PathBuf>,
+    pub fallback: Option<PathBuf>,
 }
 
 impl AntigravityParser {
@@ -1334,18 +1333,18 @@ impl AntigravityParser {
         }
     }
 
-    fn dirs(&self) -> impl Iterator<Item = &PathBuf> {
+    pub fn dirs(&self) -> impl Iterator<Item = &PathBuf> {
         std::iter::once(&self.base_dir).chain(self.legacy_dir.iter())
     }
 
-    fn resolve_db(&self, conversation_id: &str) -> Option<PathBuf> {
+    pub fn resolve_db(&self, conversation_id: &str) -> Option<PathBuf> {
         self.dirs()
             .chain(self.fallback.iter())
             .map(|dir| dir.join(format!("{conversation_id}.db")))
             .find(|path| path.is_file())
     }
 
-    fn resolve_meta(&self, conversation_id: &str) -> Option<PathBuf> {
+    pub fn resolve_meta(&self, conversation_id: &str) -> Option<PathBuf> {
         self.dirs()
             .map(|dir| dir.join(format!("{conversation_id}.{METADATA_FILE_SUFFIX}")))
             .find(|path| path.is_file())
@@ -1354,14 +1353,14 @@ impl AntigravityParser {
     /// `<cli>/conversation_summaries.db`, the CLI's own index beside the
     /// `conversations/` directory. The standalone server kept no such index;
     /// its cwd came from the `.meta` sidecar.
-    fn summary_db_path(&self) -> PathBuf {
+    pub fn summary_db_path(&self) -> PathBuf {
         self.base_dir
             .parent()
             .map(|parent| parent.join(SUMMARY_DB_NAME))
             .unwrap_or_default()
     }
 
-    fn build(
+    pub fn build(
         &self,
         conversation_id: &str,
         db_path: &Path,
@@ -1414,7 +1413,7 @@ impl AntigravityParser {
         parsed
     }
 
-    fn summary_from(&self, conversation_id: &str, parsed: &SessionParse) -> ConversationSummary {
+    pub fn summary_from(&self, conversation_id: &str, parsed: &SessionParse) -> ConversationSummary {
         ConversationSummary {
             id: conversation_id.to_string(),
             agent_type: AgentType::Antigravity,
@@ -1445,7 +1444,7 @@ impl AntigravityParser {
     /// their sub-agent sessions. The card already names the child (its
     /// `antigravitySubagent` meta), so opening the full transcript needs none
     /// of this; this is what makes the card readable without opening it.
-    fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
+    pub fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
         for launch in &parsed.subagent_launches {
             let Some(db_path) = self.resolve_db(&launch.child_id) else {
                 continue;
@@ -1475,7 +1474,7 @@ impl AntigravityParser {
 /// The Agent card's `agent_stats` for one sub-agent, from the child's projected
 /// turns: every tool call it made (with its result) and its thinking / text /
 /// tool activity in arrival order. `None` when the child did nothing yet.
-fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> Option<AgentExecutionStats> {
+pub fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> Option<AgentExecutionStats> {
     // Bounds the card, not the child: a long-running sub-agent can make
     // hundreds of calls, and the full transcript is one click away.
     const MAX_CHILD_TEXT: usize = 4_000;
@@ -1670,7 +1669,7 @@ impl AgentParser for AntigravityParser {
 /// request whole (tens of KB each, several times the steps), and the listing
 /// wants only the session's model, so it reads just the latest row naming one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrajectoryRead {
+pub enum TrajectoryRead {
     /// The listing: only the step the session's model is read off is given
     /// its model — the same one [`TrajectoryRead::Full`] gives it.
     Summary,
@@ -1683,7 +1682,7 @@ enum TrajectoryRead {
 /// error — for the states that are normal rather than broken: the 0-byte DB a
 /// brand-new session starts as (no `steps` table yet), a file the ACP server
 /// currently holds, or a payload that fails to decode.
-fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> (Vec<Step>, Option<u64>) {
+pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> (Vec<Step>, Option<u64>) {
     let Some(conn) = open_trajectory(db_path) else {
         return (Vec::new(), None);
     };
@@ -1709,7 +1708,7 @@ fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> (Vec<Step>, Option<
 /// (the standalone server's `model_info`) reads none. `false` when that step
 /// is left without a model: the session's model is then an earlier step's,
 /// if any, which only the full read finds.
-fn backfill_last_step_model(steps: &mut [Step], conn: &Connection) -> bool {
+pub fn backfill_last_step_model(steps: &mut [Step], conn: &Connection) -> bool {
     let Some(metadata) = steps
         .iter_mut()
         .rev()
@@ -1749,7 +1748,7 @@ fn backfill_last_step_model(steps: &mut [Step], conn: &Connection) -> bool {
 /// the latest row of that call — where the read stops, a few rows from the end
 /// — else the latest of that execution, else the latest of that enum (a scan
 /// to the start only when the call has no row).
-fn read_call_model(conn: &Connection, execution: &str, model: i32) -> Option<String> {
+pub fn read_call_model(conn: &Connection, execution: &str, model: i32) -> Option<String> {
     let mut stmt = conn
         .prepare("SELECT data FROM gen_metadata ORDER BY idx DESC")
         .ok()?;
@@ -1790,16 +1789,16 @@ fn read_call_model(conn: &Connection, execution: &str, model: i32) -> Option<Str
 /// enum can be a placeholder that names a different model after a switch.
 /// Later rows win, so a key reused across a switch reads as the newer model.
 #[derive(Default)]
-struct GenModels {
-    by_call: HashMap<(String, i32), String>,
-    by_execution: HashMap<String, String>,
-    by_enum: HashMap<i32, String>,
+pub struct GenModels {
+    pub by_call: HashMap<(String, i32), String>,
+    pub by_execution: HashMap<String, String>,
+    pub by_enum: HashMap<i32, String>,
 }
 
 /// Read every `gen_metadata` row that names its model. A missing table (the
 /// standalone server's older stores) or an undecodable row just yields fewer
 /// entries — the model is display data, never a reason to drop the session.
-fn read_gen_models(conn: &Connection) -> GenModels {
+pub fn read_gen_models(conn: &Connection) -> GenModels {
     let mut models = GenModels::default();
     let Ok(mut stmt) = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx") else {
         return models;
@@ -1839,7 +1838,7 @@ fn read_gen_models(conn: &Connection) -> GenModels {
 /// step) the name `gen_metadata` recorded for it — by its execution and model
 /// enum together, then by either alone. Only steps with a `generator_model` qualify, which
 /// is exactly the set the standalone server stamped `model_info` on.
-fn backfill_step_models(steps: &mut [Step], models: &GenModels) {
+pub fn backfill_step_models(steps: &mut [Step], models: &GenModels) {
     if models.by_enum.is_empty() && models.by_execution.is_empty() {
         return;
     }
@@ -1872,7 +1871,7 @@ fn backfill_step_models(steps: &mut [Step], models: &GenModels) {
     }
 }
 
-fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>) {
+pub fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>) {
     let Ok(mut stmt) = conn.prepare("SELECT idx, step_payload FROM steps ORDER BY idx") else {
         return (Vec::new(), None);
     };
@@ -1902,7 +1901,7 @@ fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>) {
             // One unreadable step must not sink the conversation; the rest of
             // the trajectory still renders.
             Err(err) => {
-                tracing::debug!(
+                tracing::debug!(target: "codeg_lib::parsers::antigravity",
                     "[antigravity] skipping undecodable step in {}: {err}",
                     db_path.display()
                 );
@@ -1912,7 +1911,7 @@ fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>) {
     (steps, watermark)
 }
 
-fn open_trajectory(db_path: &Path) -> Option<Connection> {
+pub fn open_trajectory(db_path: &Path) -> Option<Connection> {
     // A brand-new session's DB is pre-created at 0 bytes before the harness
     // writes the schema. Opening it read-only succeeds and then fails on the
     // query; skipping it here keeps the debug log honest.
@@ -1935,7 +1934,7 @@ fn open_trajectory(db_path: &Path) -> Option<Connection> {
     })
 }
 
-fn try_open_trajectory(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
+pub fn try_open_trajectory(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
     let conn = Connection::open_with_flags(db_path, flags).ok()?;
     // The server may hold the trajectory open while codeg lists sessions; give
     // reads a short grace period rather than failing on a transient lock.
@@ -1951,7 +1950,7 @@ fn try_open_trajectory(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
 /// fallback to the Gemini home (which is what the server's own `session/list`
 /// substitutes): an unknown cwd must read as unknown here, not as a folder the
 /// user never worked in.
-fn read_sidecar_cwd(meta_path: &Path) -> Option<String> {
+pub fn read_sidecar_cwd(meta_path: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(meta_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     value
@@ -1975,26 +1974,26 @@ fn read_sidecar_cwd(meta_path: &Path) -> Option<String> {
 /// whose first URI is the same folder; the CLI's values also match
 /// `conversation_summaries.workspace_uris`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct TrajectoryMetadata {
+pub struct TrajectoryMetadata {
     #[prost(message, optional, tag = "1")]
-    workspaces: Option<TrajectoryWorkspaces>,
+    pub workspaces: Option<TrajectoryWorkspaces>,
     /// The conversation that launched this one with `invoke_subagent`; empty
     /// for a conversation the user started (1.5.20: a sub-agent's own
     /// trajectory sits beside its parent's in `conversations/`).
     #[prost(string, tag = "5")]
-    parent_conversation_id: String,
+    pub parent_conversation_id: String,
     #[prost(string, repeated, tag = "7")]
-    workspace_uris: Vec<String>,
+    pub workspace_uris: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct TrajectoryWorkspaces {
+pub struct TrajectoryWorkspaces {
     #[prost(string, tag = "1")]
-    primary_uri: String,
+    pub primary_uri: String,
 }
 
 /// A CLI session's own record of itself, from its trajectory `.db`.
-fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
+pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
     let conn = open_trajectory(db_path)?;
     let data: Vec<u8> = conn
         .query_row(
@@ -2008,7 +2007,7 @@ fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
 
 impl TrajectoryMetadata {
     /// The workspace folder the session ran in.
-    fn cwd(&self) -> Option<String> {
+    pub fn cwd(&self) -> Option<String> {
         self.workspace_uris
             .iter()
             .take(1)
@@ -2017,7 +2016,7 @@ impl TrajectoryMetadata {
     }
 
     /// The conversation that launched this one, when it is a sub-agent's.
-    fn parent(&self) -> Option<String> {
+    pub fn parent(&self) -> Option<String> {
         let parent = self.parent_conversation_id.trim();
         crate::parsers::is_safe_subagent_id(parent).then(|| parent.to_string())
     }
@@ -2025,7 +2024,7 @@ impl TrajectoryMetadata {
 
 /// 打开 CLI 的 `conversation_summaries.db`（表为 `conversation_summaries`，
 /// 不存在轨迹库的 `steps` 表，不能复用 `try_open_trajectory`）。
-fn open_summary_db(summary_db: &Path) -> Option<Connection> {
+pub fn open_summary_db(summary_db: &Path) -> Option<Connection> {
     if !summary_db.is_file() || std::fs::metadata(summary_db).ok()?.len() == 0 {
         return None;
     }
@@ -2041,7 +2040,7 @@ fn open_summary_db(summary_db: &Path) -> Option<Connection> {
     })
 }
 
-fn try_open_summary_db(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
+pub fn try_open_summary_db(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
     let conn = Connection::open_with_flags(db_path, flags).ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
     conn.prepare("SELECT 1 FROM conversation_summaries LIMIT 1")
@@ -2052,16 +2051,16 @@ fn try_open_summary_db(db_path: &Path, flags: OpenFlags) -> Option<Connection> {
 /// What `list_conversations` reads from `conversation_summaries.db` up front,
 /// over one connection, instead of opening it once per session.
 #[derive(Default)]
-struct SummaryIndex {
+pub struct SummaryIndex {
     /// Each session's primary workspace folder.
-    cwds: HashMap<String, String>,
+    pub cwds: HashMap<String, String>,
     /// Each session's own title ([`read_summary_title`]).
-    titles: HashMap<String, String>,
+    pub titles: HashMap<String, String>,
 }
 
 /// 批量加载 `conversation_summaries.db` 中所有会话的首个工作区路径和标题，供
 /// `list_conversations` 复用单次连接。两列分开查询：一列读不到不影响另一列。
-fn load_summary_index(summary_db: &Path) -> SummaryIndex {
+pub fn load_summary_index(summary_db: &Path) -> SummaryIndex {
     let Some(conn) = open_summary_db(summary_db) else {
         return SummaryIndex::default();
     };
@@ -2071,7 +2070,7 @@ fn load_summary_index(summary_db: &Path) -> SummaryIndex {
     }
 }
 
-fn load_summary_cwds(conn: &Connection) -> HashMap<String, String> {
+pub fn load_summary_cwds(conn: &Connection) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
         "SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE workspace_uris != ''",
@@ -2095,7 +2094,7 @@ fn load_summary_cwds(conn: &Connection) -> HashMap<String, String> {
 /// `workspace_uris` is a JSON array of `file://` URIs (the CLI's own
 /// `session/list` reads the same column); the first entry is the session's
 /// primary folder.
-fn read_summary_cwd(summary_db: &Path, conversation_id: &str) -> Option<String> {
+pub fn read_summary_cwd(summary_db: &Path, conversation_id: &str) -> Option<String> {
     let conn = open_summary_db(summary_db)?;
     let raw: String = conn
         .query_row(
@@ -2107,7 +2106,7 @@ fn read_summary_cwd(summary_db: &Path, conversation_id: &str) -> Option<String> 
     parse_primary_workspace_uri(&raw)
 }
 
-fn load_summary_titles(conn: &Connection) -> HashMap<String, String> {
+pub fn load_summary_titles(conn: &Connection) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(mut stmt) =
         conn.prepare("SELECT conversation_id, title FROM conversation_summaries WHERE title != ''")
@@ -2133,7 +2132,7 @@ fn load_summary_titles(conn: &Connection) -> HashMap<String, String> {
 /// which codeg writes to the row at once, so the history parser has to read
 /// it too: titling the session by its first prompt instead had every detail
 /// fetch write that prompt back over the generated name (issue #1375).
-fn read_summary_title(summary_db: &Path, conversation_id: &str) -> Option<String> {
+pub fn read_summary_title(summary_db: &Path, conversation_id: &str) -> Option<String> {
     let conn = open_summary_db(summary_db)?;
     let raw: String = conn
         .query_row(
@@ -2147,24 +2146,24 @@ fn read_summary_title(summary_db: &Path, conversation_id: &str) -> Option<String
 
 /// `<cli>/conversation_summaries.db` beside the `<cli>/conversations/<id>.db`
 /// transcript at `db_path`.
-fn summary_db_beside(db_path: &Path) -> Option<PathBuf> {
+pub fn summary_db_beside(db_path: &Path) -> Option<PathBuf> {
     Some(db_path.parent()?.parent()?.join(SUMMARY_DB_NAME))
 }
 
 /// A stored title as codeg shows it: normalized the way the wire copy is
 /// (`acp::session_title::wire_title`), so the two producers write one string.
-fn summary_title(raw: &str) -> Option<String> {
+pub fn summary_title(raw: &str) -> Option<String> {
     crate::acp::session_title::native_title_from_session_info(Some(raw))
 }
 
-fn parse_primary_workspace_uri(raw: &str) -> Option<String> {
+pub fn parse_primary_workspace_uri(raw: &str) -> Option<String> {
     let uris: Vec<String> = serde_json::from_str(raw).ok()?;
     uris.into_iter().find_map(|uri| file_uri_to_path(&uri))
 }
 
 /// 将 CLI 记录的 `file://` URI（含 `file://localhost/...`、百分号编码、
 /// Windows 盘符 `file:///C:/...`）转为本地文件系统路径。
-fn file_uri_to_path(uri: &str) -> Option<String> {
+pub fn file_uri_to_path(uri: &str) -> Option<String> {
     let parsed = url::Url::parse(uri).ok()?;
     if parsed.scheme() != "file" {
         return None;
@@ -2180,65 +2179,65 @@ fn file_uri_to_path(uri: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 #[derive(Default, Clone)]
-struct SessionParse {
-    watermark: Option<u64>,
-    turns: Vec<MessageTurn>,
-    cwd: Option<String>,
+pub struct SessionParse {
+    pub watermark: Option<u64>,
+    pub turns: Vec<MessageTurn>,
+    pub cwd: Option<String>,
     /// First user prompt, already truncated for use as the title when the CLI
     /// has not named the session ([`Self::agent_title`]).
-    first_user_text: Option<String>,
+    pub first_user_text: Option<String>,
     /// The CLI's own title for the session (`conversation_summaries.title`).
-    agent_title: Option<String>,
+    pub agent_title: Option<String>,
     /// Latest `metadata.model_info` name.
-    model: Option<String>,
+    pub model: Option<String>,
     /// The latest single step's input side (`input + cache_read`) — the
     /// context-window occupancy. NOT the per-turn sum (see `get_conversation`).
-    last_step_input_side: Option<u64>,
-    first_ts: Option<DateTime<Utc>>,
-    last_ts: Option<DateTime<Utc>>,
+    pub last_step_input_side: Option<u64>,
+    pub first_ts: Option<DateTime<Utc>>,
+    pub last_ts: Option<DateTime<Utc>>,
     /// User prompts + assistant text messages: the list view's activity count.
-    message_count: u32,
+    pub message_count: u32,
     /// Spend no turn carries: `(when, usage)` — steps of a turn that rendered
     /// nothing, and a failing step's own call.
-    spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
+    pub spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
     /// The conversation that launched this one, when it is a sub-agent's.
-    parent_conversation_id: Option<String>,
+    pub parent_conversation_id: Option<String>,
     /// Every `invoke_subagent` call whose child is known, in launch order.
-    subagent_launches: Vec<SubagentLaunch>,
+    pub subagent_launches: Vec<SubagentLaunch>,
 }
 
 /// One `invoke_subagent` call and the child conversation it created.
 #[derive(Clone, Debug)]
-struct SubagentLaunch {
-    call_id: String,
-    child_id: String,
-    type_name: Option<String>,
+pub struct SubagentLaunch {
+    pub call_id: String,
+    pub child_id: String,
+    pub type_name: Option<String>,
 }
 
 /// Accumulator for the assistant turn currently being built.
 #[derive(Default)]
-struct PendingAssistant {
-    blocks: Vec<ContentBlock>,
-    usage: TurnUsage,
-    has_usage: bool,
-    model: Option<String>,
-    first_ts: Option<DateTime<Utc>>,
-    last_ts: Option<DateTime<Utc>>,
+pub struct PendingAssistant {
+    pub blocks: Vec<ContentBlock>,
+    pub usage: TurnUsage,
+    pub has_usage: bool,
+    pub model: Option<String>,
+    pub first_ts: Option<DateTime<Utc>>,
+    pub last_ts: Option<DateTime<Utc>>,
 }
 
 impl PendingAssistant {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
 
     /// The usage of a turn being dropped for having nothing to show: its steps
     /// were billed all the same.
-    fn unshown_spend(&self) -> Option<(Option<DateTime<Utc>>, TurnUsage)> {
+    pub fn unshown_spend(&self) -> Option<(Option<DateTime<Utc>>, TurnUsage)> {
         (self.is_empty() && self.has_usage)
             .then(|| (self.last_ts.or(self.first_ts), self.usage.clone()))
     }
 
-    fn finish(&mut self, id: String, fallback_ts: DateTime<Utc>) -> MessageTurn {
+    pub fn finish(&mut self, id: String, fallback_ts: DateTime<Utc>) -> MessageTurn {
         let timestamp = self.first_ts.unwrap_or(fallback_ts);
         MessageTurn {
             id,
@@ -2259,21 +2258,21 @@ impl PendingAssistant {
 /// the fallback for steps the metadata does not carry it on. ONE definition,
 /// used both by the projection loop and by the `resolved` sweep it depends on —
 /// two walkers that disagreed would settle a call that does get answered.
-fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
+pub fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
     step.metadata
         .as_ref()
         .and_then(|m| m.tool_call.as_ref())
         .or_else(|| step.mcp_tool.as_ref().and_then(|t| t.tool_call.as_ref()))
 }
 
-fn project_steps(steps: &[Step]) -> SessionParse {
+pub fn project_steps(steps: &[Step]) -> SessionParse {
     project_steps_in(steps, None)
 }
 
 /// Project a trajectory into turns. `parent` is the conversation that launched
 /// this one when it is a sub-agent's: the task that parent sent it (an
 /// `agent_message` from the parent) is then the child's user turn.
-fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
+pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
     let mut parsed = SessionParse::default();
     let mut pending = PendingAssistant::default();
     // Every sub-agent this trajectory launched, by the `invoke_subagent` call
@@ -2667,7 +2666,7 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
 /// matches the generic table. Matched on the lowercased prefix, because the
 /// trajectory may name the model by its id (`claude-opus-4-6-thinking`) or by
 /// its display name (`Claude Opus 4.6 (Thinking)`).
-fn agy_context_window(model: Option<&str>) -> Option<u64> {
+pub fn agy_context_window(model: Option<&str>) -> Option<u64> {
     let normalized = model?.trim().to_ascii_lowercase();
     if normalized.starts_with("claude") {
         return Some(250_000);
@@ -2678,7 +2677,7 @@ fn agy_context_window(model: Option<&str>) -> Option<u64> {
     infer_context_window_max_tokens(model)
 }
 
-fn display_model_name(info: &ModelInfo) -> Option<String> {
+pub fn display_model_name(info: &ModelInfo) -> Option<String> {
     [&info.model_name, &info.display_name]
         .into_iter()
         .find(|s| !s.trim().is_empty())
@@ -2688,11 +2687,11 @@ fn display_model_name(info: &ModelInfo) -> Option<String> {
 /// The sentinel name the SDK gives EVERY MCP call — the real tool identity
 /// lives inside the arguments envelope, not in the call's `name`. Mirrors
 /// `acp_server/tools.py::MCP_DISPATCH_TOOL_NAME`.
-const MCP_DISPATCH_TOOL_NAME: &str = "call_mcp_tool";
+pub const MCP_DISPATCH_TOOL_NAME: &str = "call_mcp_tool";
 
 /// Keys the server scans, in order, for a human sentence describing an MCP call
 /// (`unwrap_mcp_tool_call`'s `prompt_keys`).
-const MCP_PROMPT_KEYS: [&str; 5] = [
+pub const MCP_PROMPT_KEYS: [&str; 5] = [
     "prompt",
     "Description",
     "description",
@@ -2722,7 +2721,7 @@ const MCP_PROMPT_KEYS: [&str; 5] = [
 /// `None` means "not an MCP envelope" — every native tool, plus any envelope
 /// missing `ToolName` or whose `Arguments` is not an object, which is exactly
 /// upstream's own no-op condition.
-fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
+pub fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
     let parsed: serde_json::Value = serde_json::from_str(call.arguments_json.trim()).ok()?;
     let envelope = parsed.as_object()?;
     // Upstream's guard is `if not mcp_tool`, which a whitespace-only string
@@ -2786,29 +2785,29 @@ fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
 }
 
 /// Antigravity's native sub-agent launcher.
-pub(crate) const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
 /// The opening of agy's launch receipt (`Created the following subagent:\n{…}`,
 /// once its clock lines are off). The live path gives a launch this as its
 /// output — agy sends none — and the Agent card reads it, like Claude Code's
 /// "Async agent launched successfully", as a sub-agent running in the
 /// background (`isAsyncLaunchAckText`, `src/lib/background-agent.ts`).
-pub(crate) const SUBAGENT_LAUNCH_ACK: &str = "Created the following subagent:";
+pub const SUBAGENT_LAUNCH_ACK: &str = "Created the following subagent:";
 
 /// The tool name a sub-agent launch is shown under — the name every Agent card
 /// path (`tool-call-normalization`, the activity timeline, the background-task
 /// lookup) already keys on, as the Grok and OpenCode parsers rename theirs.
-const SUBAGENT_DISPLAY_TOOL_NAME: &str = "Agent";
+pub const SUBAGENT_DISPLAY_TOOL_NAME: &str = "Agent";
 
 /// `ToolUse.meta` key naming the child conversation an `invoke_subagent` call
 /// created: `{"antigravitySubagent": {"childSessionId": "<id>"}}`. The Agent
 /// card opens that conversation's transcript from it
 /// (`use-agent-call-model.ts::parseChildSessionId`); the live path stamps the
 /// same key (`acp::connection`).
-pub(crate) const SUBAGENT_META_KEY: &str = "antigravitySubagent";
+pub const SUBAGENT_META_KEY: &str = "antigravitySubagent";
 
 /// The `meta` value for [`SUBAGENT_META_KEY`].
-pub(crate) fn subagent_meta(child_id: &str) -> serde_json::Value {
+pub fn subagent_meta(child_id: &str) -> serde_json::Value {
     serde_json::json!({ "childSessionId": child_id })
 }
 
@@ -2820,7 +2819,7 @@ pub(crate) fn subagent_meta(child_id: &str) -> serde_json::Value {
 /// with a lifecycle of its own. The live watcher
 /// (`background::Reader`) settles the same card with the same report, so a card
 /// flipped live and one re-read from disk agree.
-pub(crate) fn subagent_lifecycle_marker(child_id: &str, report: Option<&str>) -> String {
+pub fn subagent_lifecycle_marker(child_id: &str, report: Option<&str>) -> String {
     let payload = serde_json::json!({
         "task_id": child_id,
         "status": report.map(|_| "completed"),
@@ -2832,7 +2831,7 @@ pub(crate) fn subagent_lifecycle_marker(child_id: &str, report: Option<&str>) ->
 
 /// What a child reported, as its launch card shows it: every message it sent
 /// the parent, in order, capped like any tool output.
-pub(crate) fn subagent_report<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Option<String> {
+pub fn subagent_report<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Option<String> {
     non_empty_capped(bodies.into_iter().collect::<Vec<_>>().join("\n\n---\n\n"))
 }
 
@@ -2841,7 +2840,7 @@ pub(crate) fn subagent_report<'a>(bodies: impl IntoIterator<Item = &'a str>) -> 
 /// (a short title the model gives it) its description, `Prompt` its task.
 /// `Model` is kept as the card's model chip. `None` for anything that is not
 /// that shape, so an unrelated tool is never reshaped.
-pub(crate) fn canonical_subagent_input(
+pub fn canonical_subagent_input(
     input: &serde_json::Value,
 ) -> Option<serde_json::Value> {
     let object = input.as_object()?;
@@ -2885,7 +2884,7 @@ pub(crate) fn canonical_subagent_input(
 /// `new_string` pair, joined with the line live diffs put between two hunks
 /// of one file (`acp::connection::HUNK_SEPARATOR`), so the Edit card draws
 /// every replacement with the elision marked between them.
-pub(crate) fn canonical_file_tool_input(
+pub fn canonical_file_tool_input(
     name: &str,
     input: &serde_json::Value,
 ) -> Option<serde_json::Value> {
@@ -2934,7 +2933,7 @@ pub(crate) fn canonical_file_tool_input(
 /// `edit_file`'s `Edits` as one old/new pair (see
 /// [`canonical_file_tool_input`]). `None` unless it is a non-empty list whose
 /// every entry has a string `Target` and `Replacement`.
-fn joined_edit_hunks(edits: &serde_json::Value) -> Option<(String, String)> {
+pub fn joined_edit_hunks(edits: &serde_json::Value) -> Option<(String, String)> {
     let hunks = edits.as_array().filter(|hunks| !hunks.is_empty())?;
     let (mut old, mut new) = (String::new(), String::new());
     for (i, hunk) in hunks.iter().enumerate() {
@@ -2957,7 +2956,7 @@ fn joined_edit_hunks(edits: &serde_json::Value) -> Option<(String, String)> {
 
 /// Name the child on the launch's `ToolUse`, wherever in `blocks` it is.
 /// `false` when the launch's card is not among them.
-fn stamp_subagent_meta(blocks: &mut [ContentBlock], call_id: &str, child_id: &str) -> bool {
+pub fn stamp_subagent_meta(blocks: &mut [ContentBlock], call_id: &str, child_id: &str) -> bool {
     for block in blocks.iter_mut().rev() {
         if let ContentBlock::ToolUse {
             tool_use_id: Some(id),
@@ -2979,7 +2978,7 @@ fn stamp_subagent_meta(blocks: &mut [ContentBlock], call_id: &str, child_id: &st
     false
 }
 
-fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
+pub fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
     let raw_input =
         || (!call.arguments_json.trim().is_empty()).then(|| call.arguments_json.clone());
     let parsed_input = || serde_json::from_str::<serde_json::Value>(call.arguments_json.trim()).ok();
@@ -3019,7 +3018,7 @@ fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
     }
 }
 
-fn user_input_text(input: &UserInput) -> Option<String> {
+pub fn user_input_text(input: &UserInput) -> Option<String> {
     if !input.query.trim().is_empty() {
         return Some(input.query.clone());
     }
@@ -3040,14 +3039,14 @@ fn user_input_text(input: &UserInput) -> Option<String> {
     (!input.user_response.trim().is_empty()).then(|| input.user_response.clone())
 }
 
-struct StepOutcome {
-    output: Option<String>,
-    is_error: bool,
+pub struct StepOutcome {
+    pub output: Option<String>,
+    pub is_error: bool,
 }
 
 /// Render one tool step's result, or `None` when the step carries no body this
 /// parser understands and no error worth showing.
-fn step_outcome(step: &Step) -> Option<StepOutcome> {
+pub fn step_outcome(step: &Step) -> Option<StepOutcome> {
     let status_error = step.status == STEP_STATUS_ERROR;
     let step_error = step.error.as_ref().and_then(ErrorDetails::best_message);
 
@@ -3294,7 +3293,7 @@ fn step_outcome(step: &Step) -> Option<StepOutcome> {
 /// card they bury the one line that matters (`OK`, the file, the answer). Only
 /// a leading run of exactly those lines goes — the same words further down are
 /// the tool's own output.
-pub(crate) fn strip_tool_timing_header(text: &str) -> &str {
+pub fn strip_tool_timing_header(text: &str) -> &str {
     // `2026-11-30T09:58:39+08:00`: only a line whose value reads as that
     // clock is the harness's — a command can print "Created At: …" itself.
     let is_clock = |value: &str| {
@@ -3325,7 +3324,7 @@ pub(crate) fn strip_tool_timing_header(text: &str) -> &str {
 /// JSON dump of a string the reader wants verbatim. Anything else — a richer
 /// object, an array, a bare scalar — is passed through as-is rather than
 /// guessed at.
-fn harness_response_text(response_json: &str) -> String {
+pub fn harness_response_text(response_json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(response_json)
         .ok()
         .as_ref()
@@ -3335,14 +3334,14 @@ fn harness_response_text(response_json: &str) -> String {
         .unwrap_or_else(|| response_json.to_string())
 }
 
-fn first_non_empty<const N: usize>(candidates: [&str; N]) -> Option<String> {
+pub fn first_non_empty<const N: usize>(candidates: [&str; N]) -> Option<String> {
     candidates
         .into_iter()
         .find(|s| !s.trim().is_empty())
         .map(str::to_string)
 }
 
-fn non_empty_capped(body: String) -> Option<String> {
+pub fn non_empty_capped(body: String) -> Option<String> {
     let trimmed = body.trim_end();
     (!trimmed.trim().is_empty()).then(|| truncate_str(trimmed, TOOL_OUTPUT_CAP))
 }

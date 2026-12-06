@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 /// v1.1.4) — still accepted by 1.2+ as an alias. The default
 /// `SessionState.goal_control_method` until an adapter advertises the
 /// provider-neutral `_meta.goal.controlMethod` at initialize.
-pub(crate) const LEGACY_GOAL_CONTROL_METHOD: &str = "_codex/session/goal_control";
+pub const LEGACY_GOAL_CONTROL_METHOD: &str = "_codex/session/goal_control";
 
 /// The action vocabulary the legacy method accepts. Resolved into
 /// `SessionState.goal_actions` at initialize when the adapter advertises no
@@ -32,7 +32,7 @@ pub(crate) const LEGACY_GOAL_CONTROL_METHOD: &str = "_codex/session/goal_control
 /// today's Pause/Clear affordances. NOT a construction-time default: until
 /// initialize lands the vocabulary is `None` (unknown), because a client that
 /// reads the snapshot during the handshake latches whatever it finds.
-pub(crate) const LEGACY_GOAL_ACTIONS: [&str; 2] = ["pause", "clear"];
+pub const LEGACY_GOAL_ACTIONS: [&str; 2] = ["pause", "clear"];
 
 /// A Codex goal object mapped to codeg's canonical synthetic goal marker.
 ///
@@ -44,7 +44,7 @@ pub(crate) const LEGACY_GOAL_ACTIONS: [&str; 2] = ["pause", "clear"];
 /// tool name, input and output), so live and history render identically. The id
 /// is assigned per-occurrence at the call site (see `goal_tool_call_id`), not
 /// carried on the marker.
-pub(crate) struct CodexGoalMarker {
+pub struct CodexGoalMarker {
     /// Canonical tool name — `"create_goal"` (active / opening) or
     /// `"update_goal"` (any terminal / non-active status, or a cleared goal).
     pub tool_name: &'static str,
@@ -74,14 +74,14 @@ pub(crate) struct CodexGoalMarker {
 /// objective (`/goal "X"` … clear … `/goal "X"` again) must get DIFFERENT ids or
 /// the second would merge into the first's card. The paired history
 /// `ToolUse`/`ToolResult` still pass the same `occurrence` so they correlate.
-pub(crate) fn goal_tool_call_id(occurrence: u64) -> String {
+pub fn goal_tool_call_id(occurrence: u64) -> String {
     format!("codex-goal-{occurrence}")
 }
 
 /// Map a Codex `goal` sub-object
 /// (`{objective, status, tokenBudget, tokensUsed?, timeUsedSeconds?}`) into a
 /// synthetic goal marker. Returns `None` when it lacks a usable objective.
-pub(crate) fn goal_marker(goal: &Value) -> Option<CodexGoalMarker> {
+pub fn goal_marker(goal: &Value) -> Option<CodexGoalMarker> {
     let objective = goal.get("objective").and_then(Value::as_str)?.trim();
     if objective.is_empty() {
         return None;
@@ -144,7 +144,7 @@ pub(crate) fn goal_marker(goal: &Value) -> Option<CodexGoalMarker> {
 ///   not emit a duplicate close card.
 /// - `goal:null` closes the currently-open run by objective (and forgets it);
 ///   with no open run it is a no-op (avoids a blank standalone card).
-pub(crate) fn next_goal_marker(
+pub fn next_goal_marker(
     open_goal: &mut Option<String>,
     goal: &Value,
 ) -> Option<CodexGoalMarker> {
@@ -180,7 +180,7 @@ fn cleared_marker(objective: &str) -> CodexGoalMarker {
 /// hyphens. Insert `_` before each interior uppercase letter and lowercase it;
 /// collapse runs of whitespace/hyphens to a single `_` (defensive — matches the
 /// legacy `"budget limited"` spelling codex-acp used to emit as text).
-pub(crate) fn normalize_goal_status(status: &str) -> String {
+pub fn normalize_goal_status(status: &str) -> String {
     let mut out = String::with_capacity(status.len() + 2);
     for (i, ch) in status.trim().chars().enumerate() {
         if ch.is_ascii_uppercase() {

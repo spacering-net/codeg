@@ -6,7 +6,7 @@ pub mod canvas;
 pub mod chat_channel;
 pub mod conversation;
 pub mod folder;
-pub mod message;
+pub use codeg_history::models::message;
 pub mod model_provider;
 pub mod personal_agent;
 pub mod personal_agent_bots;

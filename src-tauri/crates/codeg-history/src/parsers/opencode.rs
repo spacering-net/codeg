@@ -1076,12 +1076,12 @@ impl AgentParser for OpenCodeParser {
     }
 }
 
-pub(crate) fn resolve_opencode_base_dir() -> PathBuf {
+pub fn resolve_opencode_base_dir() -> PathBuf {
     resolve_opencode_base_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The database file a release build of OpenCode keeps in its data dir.
-pub(crate) const OPENCODE_DB_FILE: &str = "opencode.db";
+pub const OPENCODE_DB_FILE: &str = "opencode.db";
 
 /// The database the OpenCode launched with `env` keeps its sessions in:
 /// `$OPENCODE_DB` — taken from the data dir when relative — else
@@ -1089,7 +1089,7 @@ pub(crate) const OPENCODE_DB_FILE: &str = "opencode.db";
 /// nothing on disk (`cli/src/database-path.ts`, 2.2.0). Builds from a
 /// non-release channel name theirs `opencode-<channel>.db`; codeg runs
 /// release builds, so that name is not looked for.
-pub(crate) fn resolve_opencode_db_path_for_env(env: &AgentEnv) -> Option<PathBuf> {
+pub fn resolve_opencode_db_path_for_env(env: &AgentEnv) -> Option<PathBuf> {
     let data_dir = resolve_opencode_base_dir_for_env(env);
     match env.var_os("OPENCODE_DB").filter(|name| !name.is_empty()) {
         Some(name) if name == ":memory:" => None,
@@ -1100,7 +1100,7 @@ pub(crate) fn resolve_opencode_db_path_for_env(env: &AgentEnv) -> Option<PathBuf
 }
 
 /// The data dir of the OpenCode launched with `env`: `<XDG_DATA_HOME>/opencode`.
-pub(crate) fn resolve_opencode_base_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_opencode_base_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_xdg_data_home(env.var_os("XDG_DATA_HOME"), dirs::home_dir())
         .map(|xdg_data_home| xdg_data_home.join("opencode"))
         .unwrap_or_else(|| PathBuf::from("opencode"))
@@ -1654,7 +1654,7 @@ fn first_hunk_start_line(diff: &str) -> Option<u64> {
 /// name three ways and appends a base-directory blurb plus a sampled
 /// `<skill_files>` listing — a wall of boilerplate in front of every skill
 /// load. Returns the input unchanged when the envelope is absent.
-pub(crate) fn unwrap_skill_content(raw: &str) -> String {
+pub fn unwrap_skill_content(raw: &str) -> String {
     let Some(open_end) = raw.find("<skill_content").and_then(|start| {
         raw[start..]
             .find('>')
@@ -1969,7 +1969,7 @@ fn tool_content_text(state: Option<&serde_json::Value>) -> Option<String> {
 /// both halves hand the Read card the identical payload and a reload no longer
 /// changes how a finished `read` renders. `metadata.display` is unique to the
 /// `read` tool, which is what makes it safe to key on the shape alone.
-pub(crate) fn structure_read_output(metadata: Option<&serde_json::Value>) -> Option<String> {
+pub fn structure_read_output(metadata: Option<&serde_json::Value>) -> Option<String> {
     let display = metadata?.get("display")?;
     match display.get("type").and_then(|v| v.as_str())? {
         "file" => {
@@ -2014,7 +2014,7 @@ pub(crate) fn structure_read_output(metadata: Option<&serde_json::Value>) -> Opt
 ///
 /// Shared with the live path (`acp::connection::opencode_live_tool_output`),
 /// which receives the same text as the completion frame's content.
-pub(crate) fn structure_read_output_text(text: &str) -> Option<String> {
+pub fn structure_read_output_text(text: &str) -> Option<String> {
     let mut lines = text.split('\n');
     let header = lines.next()?.trim_end_matches('\r');
     if header.starts_with("Read directory ") {
@@ -3486,7 +3486,7 @@ fn v2_shell_blocks(id: &str, shell: &serde_json::Value) -> Option<Vec<ContentBlo
 /// state="…" description="…">…</background-result>`
 /// (`core/src/session/background-result.ts`). Anything else, such as a
 /// background launch's notice, is returned as-is.
-pub(crate) fn extract_subagent_result(raw: &str) -> String {
+pub fn extract_subagent_result(raw: &str) -> String {
     if raw.contains("<task_result>") {
         return extract_task_result_content(raw);
     }

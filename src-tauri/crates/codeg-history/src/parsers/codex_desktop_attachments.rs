@@ -103,7 +103,7 @@ struct Envelope<'a> {
 /// `resource_link`), so it shows as a file badge with a chip under the bubble,
 /// the same as a file attached in codeg's own composer. The links share one
 /// line; the request follows on the next.
-pub(crate) fn rewrite(text: &str) -> Option<String> {
+pub fn rewrite(text: &str) -> Option<String> {
     let envelope = decode(text)?;
     let links: Vec<String> = envelope
         .attachments

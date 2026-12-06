@@ -24,12 +24,12 @@ const CURSOR_TOOL_INPUT_CAP: usize = 8_000;
 /// `CURSOR_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cursor`, else `~/.cursor`.
 /// The CLI's chat store (`chats/`) and `cli-config.json` live under this path;
 /// the user-level `mcp.json` does NOT (the CLI hardcodes `~/.cursor/mcp.json`).
-pub(crate) fn resolve_cursor_config_dir() -> PathBuf {
+pub fn resolve_cursor_config_dir() -> PathBuf {
     resolve_cursor_config_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The config home of the Cursor CLI launched with `env`.
-pub(crate) fn resolve_cursor_config_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_cursor_config_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_cursor_config_from(
         env.var_os("CURSOR_CONFIG_DIR"),
         env.var_os("XDG_CONFIG_HOME"),
@@ -114,7 +114,7 @@ impl CursorParser {
         Self {
             chats_dir: config_dir.join("chats"),
             acp_sessions_dir: config_dir.join("acp-sessions"),
-            turn_timings_root: crate::paths::codeg_turn_timings_root(),
+            turn_timings_root: codeg_base::paths::codeg_turn_timings_root(),
         }
     }
 

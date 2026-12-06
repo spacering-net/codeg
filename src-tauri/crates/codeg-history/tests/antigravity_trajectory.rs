@@ -27,8 +27,8 @@
 
 use std::path::PathBuf;
 
-use codeg_lib::models::{ContentBlock, TurnRole};
-use codeg_lib::parsers::{antigravity::AntigravityParser, AgentParser};
+use codeg_history::models::{ContentBlock, TurnRole};
+use codeg_history::parsers::{antigravity::AntigravityParser, AgentParser};
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

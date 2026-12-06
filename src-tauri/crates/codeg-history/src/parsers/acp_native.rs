@@ -54,7 +54,7 @@ use crate::acp::connection::{
 };
 use crate::acp::types::PromptInputBlock;
 use crate::acp_transcript::{self, EntryKind, Transcript, TranscriptEntry};
-use crate::models::agent::AgentType;
+use codeg_protocol::models::agent::AgentType;
 use crate::models::conversation::{ConversationDetail, ConversationSummary, SessionStats};
 use crate::models::message::{ContentBlock, ImageData, MessageTurn, TurnRole, TurnUsage};
 use crate::parsers::{
@@ -75,7 +75,7 @@ impl AcpNativeParser {
     pub fn for_env(agent_type: AgentType, env: &AgentEnv) -> Self {
         Self {
             agent_type,
-            root: crate::paths::codeg_acp_transcripts_root(),
+            root: codeg_base::paths::codeg_acp_transcripts_root(),
             trae_sessions: crate::acp::trae::uses_trae_rollouts(agent_type)
                 .then(|| crate::acp::trae::resolve_trae_sessions_dir_for_env(env)),
         }
@@ -586,7 +586,7 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                     // understands. The raw line stays on disk (it is the ACP
                     // wire format, not an internal type), so a later build can
                     // still read it; skipping is the honest degradation.
-                    tracing::debug!("[acp-native] skipping unparsable session update");
+                    tracing::debug!(target: "codeg_lib::parsers::acp_native", "[acp-native] skipping unparsable session update");
                     continue;
                 };
                 apply_update(

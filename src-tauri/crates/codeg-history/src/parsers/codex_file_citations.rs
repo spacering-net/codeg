@@ -60,7 +60,7 @@ const PATH_KEY: &[u16] = &[b'p' as u16, b'a' as u16, b't' as u16, b'h' as u16];
 /// relative paths resolved against `cwd` — the adapter's
 /// `renderFileCitations`. Borrowed back unchanged when the text names no
 /// citation at all, which is nearly always.
-pub(crate) fn render_file_citations<'a>(text: &'a str, cwd: &str) -> Cow<'a, str> {
+pub fn render_file_citations<'a>(text: &'a str, cwd: &str) -> Cow<'a, str> {
     render_with(text, cwd, PathRules::host())
 }
 
@@ -492,11 +492,11 @@ mod posix {
         unit == SLASH
     }
 
-    pub(super) fn is_absolute(path: &[u16]) -> bool {
+    pub fn is_absolute(path: &[u16]) -> bool {
         path.first() == Some(&SLASH)
     }
 
-    pub(super) fn join(parts: &[&[u16]]) -> Vec<u16> {
+    pub fn join(parts: &[&[u16]]) -> Vec<u16> {
         let mut joined: Vec<u16> = Vec::new();
         for part in parts.iter().filter(|part| !part.is_empty()) {
             if !joined.is_empty() {
@@ -510,7 +510,7 @@ mod posix {
         normalize(&joined)
     }
 
-    pub(super) fn normalize(path: &[u16]) -> Vec<u16> {
+    pub fn normalize(path: &[u16]) -> Vec<u16> {
         if path.is_empty() {
             return vec![DOT];
         }
@@ -603,7 +603,7 @@ mod win32 {
         text.encode_utf16().collect()
     }
 
-    pub(super) fn is_absolute(path: &[u16]) -> bool {
+    pub fn is_absolute(path: &[u16]) -> bool {
         let Some(&code) = path.first() else {
             return false;
         };
@@ -611,7 +611,7 @@ mod win32 {
             || (path.len() > 2 && is_ascii_alpha(code) && path[1] == COLON && is_separator(path[2]))
     }
 
-    pub(super) fn join(parts: &[&[u16]]) -> Vec<u16> {
+    pub fn join(parts: &[&[u16]]) -> Vec<u16> {
         let parts: Vec<&[u16]> = parts
             .iter()
             .copied()
@@ -674,7 +674,7 @@ mod win32 {
         normalize(&joined)
     }
 
-    pub(super) fn normalize(path: &[u16]) -> Vec<u16> {
+    pub fn normalize(path: &[u16]) -> Vec<u16> {
         let len = path.len();
         if len == 0 {
             return vec![DOT];

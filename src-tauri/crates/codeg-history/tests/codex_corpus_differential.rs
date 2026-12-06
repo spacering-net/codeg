@@ -12,7 +12,7 @@
 //! ```sh
 //! CODEG_CODEX_CORPUS_DIR=~/.codex/sessions \
 //! CODEG_CODEX_CORPUS_OUT=/tmp/codex-digest-branch.txt \
-//!   cargo test --features test-utils --test codex_corpus_differential -- --ignored --nocapture
+//!   cargo test -p codeg-history --features test-utils --test codex_corpus_differential -- --ignored --nocapture
 //! # then repeat on the base revision and `diff` the two digests
 //! ```
 //!
@@ -25,9 +25,9 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use codeg_lib::models::AgentType;
-use codeg_lib::parsers::codex::CodexParser;
-use codeg_lib::parsers::AgentParser;
+use codeg_history::models::AgentType;
+use codeg_history::parsers::codex::CodexParser;
+use codeg_history::parsers::AgentParser;
 
 fn rollouts_in(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

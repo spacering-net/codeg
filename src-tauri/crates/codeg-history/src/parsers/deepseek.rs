@@ -40,12 +40,12 @@ fn resolve_dsh_home_from(dsh_home_env: Option<OsString>, home_dir: Option<PathBu
 /// The DeepSeek Harness home (`DSH_HOME`, default `~/.dsh`) — the root of the
 /// skills store, the credentials document, and (unless relocated) the session
 /// logs.
-pub(crate) fn resolve_dsh_home_dir() -> PathBuf {
+pub fn resolve_dsh_home_dir() -> PathBuf {
     resolve_dsh_home_dir_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_dsh_home_dir`] for the harness launched with `env`.
-pub(crate) fn resolve_dsh_home_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_dsh_home_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_dsh_home_from(env.var_os("DSH_HOME"), dirs::home_dir())
 }
 
@@ -53,7 +53,7 @@ pub(crate) fn resolve_dsh_home_dir_for_env(env: &AgentEnv) -> PathBuf {
 /// `DSH_AGENTS_HOME` wins, else `~/.agents`. Its `skills/` subdirectory is the
 /// same store Codex, pi, Cursor and OpenCode read, so a skill linked there is
 /// visible to DeepSeek too.
-pub(crate) fn resolve_dsh_agents_home_dir() -> PathBuf {
+pub fn resolve_dsh_agents_home_dir() -> PathBuf {
     resolve_dsh_agents_home_from(std::env::var_os("DSH_AGENTS_HOME"), dirs::home_dir())
 }
 
@@ -70,12 +70,12 @@ fn resolve_dsh_agents_home_from(
 /// Resolve the session-log root the way deepseek-acp's `sessionsRoot` does:
 /// `DEEPSEEK_ACP_SESSIONS_ROOT` wins, else `$DSH_HOME/sessions`, else
 /// `~/.dsh/sessions`.
-pub(crate) fn resolve_deepseek_sessions_root() -> PathBuf {
+pub fn resolve_deepseek_sessions_root() -> PathBuf {
     resolve_deepseek_sessions_root_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_deepseek_sessions_root`] for the harness launched with `env`.
-pub(crate) fn resolve_deepseek_sessions_root_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_deepseek_sessions_root_for_env(env: &AgentEnv) -> PathBuf {
     resolve_deepseek_sessions_root_from(
         env.var_os("DEEPSEEK_ACP_SESSIONS_ROOT"),
         env.var_os("DSH_HOME"),
@@ -100,12 +100,12 @@ fn resolve_deepseek_sessions_root_from(
 /// Deliberately NOT derived from the sessions root:
 /// `DEEPSEEK_ACP_SESSIONS_ROOT` relocates the logs alone, so a deployment that
 /// uses it keeps its attachments under `$DSH_HOME` all the same.
-pub(crate) fn resolve_deepseek_attachments_root() -> PathBuf {
+pub fn resolve_deepseek_attachments_root() -> PathBuf {
     resolve_deepseek_attachments_root_for_env(&AgentEnv::inherited())
 }
 
 /// [`resolve_deepseek_attachments_root`] for the harness launched with `env`.
-pub(crate) fn resolve_deepseek_attachments_root_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_deepseek_attachments_root_for_env(env: &AgentEnv) -> PathBuf {
     resolve_dsh_home_dir_for_env(env)
         .join("attachments")
         .join("v1")
@@ -503,7 +503,7 @@ where
         // and keeping what arrived would silently select a retained
         // predecessor whenever the successor is the entry that never came.
         let Ok((name, path)) = entry else {
-            tracing::warn!(
+            tracing::warn!(target: "codeg_lib::parsers::deepseek",
                 "DeepSeek session {}: listing failed part way through; \
                  refusing to pick a generation from a partial listing",
                 session_dir.display()
@@ -529,7 +529,7 @@ where
     }
     match (best_zstd, best_raw) {
         (Some((_, zstd)), Some((_, raw))) => {
-            tracing::warn!(
+            tracing::warn!(target: "codeg_lib::parsers::deepseek",
                 "DeepSeek session {} holds both encodings; reading {} and ignoring {}",
                 session_dir.display(),
                 zstd.display(),

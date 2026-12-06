@@ -65,12 +65,12 @@ const GROK_SUBAGENT_PREVIEW_CAP: usize = 500;
 /// Resolve Grok's data home, honoring `GROK_HOME`, else `~/.grok` (mirrors the
 /// CLI's own `GROK_HOME` override). The transcript store lives under the
 /// `sessions/` subdirectory of this path.
-pub(crate) fn resolve_grok_home_dir() -> PathBuf {
+pub fn resolve_grok_home_dir() -> PathBuf {
     resolve_grok_home_dir_for_env(&AgentEnv::inherited())
 }
 
 /// The data home of the Grok launched with `env`.
-pub(crate) fn resolve_grok_home_dir_for_env(env: &AgentEnv) -> PathBuf {
+pub fn resolve_grok_home_dir_for_env(env: &AgentEnv) -> PathBuf {
     resolve_grok_home_from(env.var_os("GROK_HOME"), dirs::home_dir())
 }
 
@@ -101,7 +101,7 @@ fn resolve_grok_home_from(grok_home_env: Option<OsString>, home_dir: Option<Path
 /// Shared with the live path (`acp::connection::grok_current_model_context_window`)
 /// so a session's ring reads the same denominator whether it comes from the wire
 /// or from re-parsed history.
-pub(crate) fn grok_catalog_context_window(home: &Path, model: &str) -> Option<u64> {
+pub fn grok_catalog_context_window(home: &Path, model: &str) -> Option<u64> {
     let read = |name: &str| fs::read_to_string(home.join(name)).ok();
     read("models_cache.json")
         .and_then(|raw| grok_context_window_from_models_cache(&raw, model))
@@ -1439,7 +1439,7 @@ fn grok_mcp_input_preview(input: &Value) -> Option<String> {
 /// an already-small value returns on the first pass unchanged.
 /// `pub(crate)`: the DeepSeek parser bounds its oversized tool arguments with
 /// the same valid-JSON guarantee (`deepseek_tool_input_preview`).
-pub(crate) fn cap_json_to_budget(value: &Value, budget: usize) -> Option<String> {
+pub fn cap_json_to_budget(value: &Value, budget: usize) -> Option<String> {
     let mut per_string = budget;
     loop {
         let serialized = serde_json::to_string(&cap_json_string_values(value, per_string)).ok()?;
@@ -1473,7 +1473,7 @@ pub(crate) fn cap_json_to_budget(value: &Value, budget: usize) -> Option<String>
 ///
 /// Shared with the live path (`acp::connection::grok_live_tool_output`) so both
 /// hand the frontend a byte-identical string.
-pub(crate) fn grok_task_output_envelope(raw_output: &Value) -> Option<String> {
+pub fn grok_task_output_envelope(raw_output: &Value) -> Option<String> {
     if !matches!(
         raw_output.get("type").and_then(Value::as_str),
         Some("TaskOutput") | Some("SubagentCompleted")
@@ -1797,7 +1797,7 @@ fn subagent_id_from_ack(output: &str) -> Option<String> {
 /// `subagent_finished` settle (`acp::connection`) so a card flipped live and
 /// one re-parsed from disk render identically. `output` is capped here so both
 /// callers stay bounded.
-pub(crate) fn grok_background_subagent_marker(
+pub fn grok_background_subagent_marker(
     subagent_id: &str,
     status: Option<&str>,
     output: Option<&str>,

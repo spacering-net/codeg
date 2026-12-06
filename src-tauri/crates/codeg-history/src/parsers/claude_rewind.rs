@@ -165,7 +165,7 @@ impl Node<'_> {
 /// id>/`, beside the session's `subagents/`). `None` when there is no file or
 /// it does not parse — which is also how claude-agent-acp treats a point it
 /// cannot use for reading, bar the load it then fails.
-pub(crate) fn pending_rewind_drop(path: &Path) -> Option<String> {
+pub fn pending_rewind_drop(path: &Path) -> Option<String> {
     let marker = path.with_extension("").join("rewind.json");
     let raw = std::fs::read(marker).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
@@ -179,7 +179,7 @@ pub(crate) fn pending_rewind_drop(path: &Path) -> Option<String> {
 
 /// Which of `lines` belong to a rewound branch. `None` when nothing does —
 /// the overwhelmingly common case, which then costs one light scan.
-pub(crate) fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<bool>> {
+pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<bool>> {
     let mut nodes: Vec<Option<Node<'_>>> = Vec::with_capacity(lines.len());
     for line in lines {
         nodes.push(parse_node(line));

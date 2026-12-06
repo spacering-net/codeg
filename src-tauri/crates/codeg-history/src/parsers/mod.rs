@@ -427,7 +427,7 @@ pub trait AgentParser {
 /// Whether the file at `path` holds `needle` on one of its lines, read line by
 /// line so a long transcript is never held whole. `None` when it cannot be
 /// read.
-pub(crate) fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
+pub fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
     use std::io::BufRead;
     let file = std::fs::File::open(path).ok()?;
     for line in std::io::BufReader::new(file).split(b'\n') {
@@ -460,7 +460,7 @@ pub fn build_agent_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn Agen
     build_agent_parser_with_text(agent_type, env, codex::CodexText::Display)
 }
 
-pub(crate) fn build_agent_parser_with_text(
+pub fn build_agent_parser_with_text(
     agent_type: AgentType,
     env: &AgentEnv,
     text: codex::CodexText,
@@ -504,7 +504,7 @@ pub(crate) fn build_agent_parser_with_text(
 /// A parser wrapped the way [`build_agent_parser`] wraps every one, for tests
 /// that build their parser over a fixture directory.
 #[cfg(test)]
-pub(crate) fn sanitized(inner: impl AgentParser + 'static) -> Box<dyn AgentParser> {
+pub fn sanitized(inner: impl AgentParser + 'static) -> Box<dyn AgentParser> {
     Box::new(RouteSanitized(Box::new(inner)))
 }
 
@@ -697,12 +697,12 @@ const SUBAGENT_DIR_MAX_DEPTH: usize = 8;
 /// workflow from counting twice: Claude Code links the resuming session's
 /// `subagents/workflows/<runId>` to the directory the run started in, whose
 /// own session already counts it.
-pub(crate) fn subagent_transcript_paths(session_path: &Path) -> Vec<PathBuf> {
+pub fn subagent_transcript_paths(session_path: &Path) -> Vec<PathBuf> {
     subagent_transcripts_in(&session_path.with_extension("").join("subagents"))
 }
 
 /// [`subagent_transcript_paths`] for a `subagents/` directory named directly.
-pub(crate) fn subagent_transcripts_in(subagents_dir: &Path) -> Vec<PathBuf> {
+pub fn subagent_transcripts_in(subagents_dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -745,7 +745,7 @@ pub(crate) fn subagent_transcripts_in(subagents_dir: &Path) -> Vec<PathBuf> {
 ///
 /// Returns whether a turn took it; see [`add_unplaced_usage_to_total`] for
 /// what to do with spend that found none.
-pub(crate) fn add_usage_to_turn_current_at(
+pub fn add_usage_to_turn_current_at(
     turns: &mut [MessageTurn],
     at: Option<DateTime<Utc>>,
     extra: &TurnUsage,
@@ -798,7 +798,7 @@ fn sum_usage(a: &TurnUsage, b: &TurnUsage) -> TurnUsage {
 /// summary, say — leaves [`add_usage_to_turn_current_at`] nowhere to put it,
 /// and with no turn carrying usage, the session total is exactly what
 /// `commands::token_usage::facts_from_detail` records instead.
-pub(crate) fn add_unplaced_usage_to_total(
+pub fn add_unplaced_usage_to_total(
     stats: Option<SessionStats>,
     unplaced: &TurnUsage,
 ) -> Option<SessionStats> {
@@ -1069,7 +1069,7 @@ pub fn user_turn_block_from_wire(item: &serde_json::Value) -> Option<ContentBloc
 /// `syncTurnMetadata`'s alignment of live replies with parsed ones, the
 /// window's history baseline — counts assistant turns only, so a failure the
 /// live view and the transcript disagree about can never shift those.
-pub(crate) fn turn_error_message(
+pub fn turn_error_message(
     id: String,
     message: &str,
     timestamp: DateTime<Utc>,
@@ -1096,7 +1096,7 @@ pub(crate) fn turn_error_message(
 /// How many of `turns` are somebody's message: all but a failed turn's line
 /// ([`turn_error_message`]), which reports a failure rather than saying
 /// anything — the list summaries never counted its record either.
-pub(crate) fn message_turn_count(turns: &[MessageTurn]) -> u32 {
+pub fn message_turn_count(turns: &[MessageTurn]) -> u32 {
     turns
         .iter()
         .filter(|turn| {
@@ -1549,7 +1549,7 @@ pub fn with_reported_context_percent(
 /// are the adapters' reserved vocabulary. The frontend twin is
 /// `COMPACTION_SUMMARY_META_KEY` in `src/lib/context-compaction.ts`, which shows
 /// a compaction call's output as its summary only under this claim.
-pub(crate) const COMPACTION_SUMMARY_META_KEY: &str = "codeg.compactionSummary";
+pub const COMPACTION_SUMMARY_META_KEY: &str = "codeg.compactionSummary";
 
 /// Hand a synthesized compaction divider — the `_meta.contextCompaction`
 /// ToolUse and its paired ToolResult that every parser emits for a compaction —
@@ -1559,7 +1559,7 @@ pub(crate) const COMPACTION_SUMMARY_META_KEY: &str = "codeg.compactionSummary";
 ///
 /// Returns `false`, touching nothing, unless `blocks` is such a pair still
 /// waiting for its summary; a divider takes exactly one.
-pub(crate) fn attach_compaction_summary(blocks: &mut [ContentBlock], summary: String) -> bool {
+pub fn attach_compaction_summary(blocks: &mut [ContentBlock], summary: String) -> bool {
     let [ContentBlock::ToolUse {
         meta: Some(serde_json::Value::Object(meta)),
         ..

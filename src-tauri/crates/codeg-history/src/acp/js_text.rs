@@ -6,7 +6,7 @@
 /// JavaScript's `\s`, which is also what `String.prototype.trim` strips: its
 /// WhiteSpace and LineTerminator characters. Not `char::is_whitespace`, which
 /// adds U+0085 and leaves out U+FEFF.
-pub(crate) fn is_js_whitespace(c: char) -> bool {
+pub fn is_js_whitespace(c: char) -> bool {
     // U+2000..=U+200A are the typographic spaces (en quad through hair space).
     matches!(c, '\u{2000}'..='\u{200A}')
         || matches!(
@@ -28,7 +28,7 @@ pub(crate) fn is_js_whitespace(c: char) -> bool {
 }
 
 /// JavaScript's `s.trim().length === 0`.
-pub(crate) fn is_js_blank(s: &str) -> bool {
+pub fn is_js_blank(s: &str) -> bool {
     s.chars().all(is_js_whitespace)
 }
 
