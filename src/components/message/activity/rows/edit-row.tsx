@@ -12,6 +12,7 @@ import {
 } from "@/components/diff/unified-diff-preview"
 import { useSyncedScroll } from "@/components/diff/use-synced-scroll"
 import { FilePathLink } from "@/components/ai-elements/link-safety"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { editDiffText } from "@/lib/activity/edit"
 import { splitPathForDisplay } from "@/lib/activity/format"
 import { useDiffViewMode } from "@/lib/diff-view-mode-prefs"
@@ -126,16 +127,17 @@ export const EditRow = memo(function EditRow({ step }: { step: ToolStep }) {
       )}
     >
       <span className="flex min-w-0 items-baseline gap-2">
-        <span
+        <ShimmerText
+          active={live}
           className={cn(
             "shrink-0 font-medium",
-            live ? "activity-shimmer" : "text-activity-secondary"
+            !live && "text-activity-secondary"
           )}
         >
           {single || files.length === 0
             ? verb
             : t("row.editedFiles", { count: files.length })}
-        </span>
+        </ShimmerText>
         {single ? (
           <>
             <PathLabel path={displayPath ?? single.path} />

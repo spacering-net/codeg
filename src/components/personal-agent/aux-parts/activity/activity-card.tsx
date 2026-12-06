@@ -49,6 +49,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 
+import { formatDate } from "@/lib/date-format"
 import { cn } from "@/lib/utils"
 
 import { PillAsWord, type PillTone } from "../kit/status-pill"
@@ -336,7 +337,7 @@ function FullTime({
   const locale = useLocale()
   const date = at ? new Date(at) : null
   if (!date || Number.isNaN(date.getTime())) return children
-  const full = date.toLocaleString(locale, {
+  const full = formatDate(date, locale, {
     dateStyle: "medium",
     timeStyle: "short",
   })

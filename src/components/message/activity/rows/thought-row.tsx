@@ -4,6 +4,7 @@ import { memo, useMemo } from "react"
 import { useTranslations } from "next-intl"
 
 import { ReasoningMarkdown } from "@/components/ai-elements/reasoning"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { thoughtBodyWithoutTitle } from "@/lib/activity/thought"
 import type { ActivityStep } from "@/lib/activity/types"
 import { cn } from "@/lib/utils"
@@ -67,14 +68,15 @@ export const ThoughtRow = memo(function ThoughtRow({
       )}
     >
       <span className="flex min-w-0 items-baseline gap-2">
-        <span
+        <ShimmerText
+          active={step.streaming}
           className={cn(
             "shrink-0 font-medium",
-            step.streaming ? "activity-shimmer" : "text-activity-secondary"
+            !step.streaming && "text-activity-secondary"
           )}
         >
           {step.streaming ? t("row.thinking") : t("row.thought")}
-        </span>
+        </ShimmerText>
         {step.title ? (
           <span className="min-w-0 truncate text-activity-secondary" dir="auto">
             {step.title}

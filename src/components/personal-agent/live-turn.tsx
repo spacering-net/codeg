@@ -12,14 +12,23 @@
  * events and pushes the step it is on (`replyView`).
  */
 
-import { useEffect, useMemo } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react"
 import { toast } from "sonner"
 
 import { AskQuestionCard } from "@/components/chat/ask-question-card"
 import { PermissionDialog } from "@/components/chat/permission-dialog"
 import { PlanApprovalCard } from "@/components/chat/plan-approval-card"
-import { useConnectionStateById } from "@/components/message/live-transcript-view"
-import { useAcpActions } from "@/contexts/acp-connections-context"
+import {
+  useAcpActions,
+  useConnectionStore,
+  type ConnectionState,
+} from "@/contexts/acp-connections-context"
 import { useBotId } from "@/contexts/personal-agent-context"
 import {
   personalAgentAnswerPlan,
@@ -56,6 +65,45 @@ export function usePersonalAgentAttachment(
   }, [connectionId, agentType, attachDelegationChild, detachDelegationChild])
 }
 
+type Prompts = Pick<
+  ConnectionState,
+  "pendingPermission" | "pendingAskQuestion" | "pendingPlanApproval"
+>
+
+/** The prompts connection `connectionId` is parked on (`null`: no such
+ *  connection), held as one object until one of them changes: its every
+ *  event — each few words of a reply — changes the connection, and drew the
+ *  prompts again each time. */
+function usePendingPrompts(connectionId: string): Prompts | null {
+  const store = useConnectionStore()
+  const held = useRef<Prompts | null>(null)
+  const subscribe = useCallback(
+    (onChange: () => void) => store.subscribeKey(connectionId, onChange),
+    [store, connectionId]
+  )
+  const read = useCallback((): Prompts | null => {
+    const conn = store.getConnection(connectionId)
+    if (!conn) return null
+    const last = held.current
+    if (
+      last &&
+      last.pendingPermission === conn.pendingPermission &&
+      last.pendingAskQuestion === conn.pendingAskQuestion &&
+      last.pendingPlanApproval === conn.pendingPlanApproval
+    ) {
+      return last
+    }
+    const next = {
+      pendingPermission: conn.pendingPermission,
+      pendingAskQuestion: conn.pendingAskQuestion,
+      pendingPlanApproval: conn.pendingPlanApproval,
+    }
+    held.current = next
+    return next
+  }, [store, connectionId])
+  return useSyncExternalStore(subscribe, read, read)
+}
+
 /** The prompt the agent is parked on, answered through the personal agent so
  *  the timeline keeps the answer. */
 export function BlockingPrompts({
@@ -69,7 +117,7 @@ export function BlockingPrompts({
    *  only one the timeline has not recorded is drawn here. */
   questionsShown?: ReadonlySet<string>
 }) {
-  const conn = useConnectionStateById(connectionId)
+  const conn = usePendingPrompts(connectionId)
   const botId = useBotId()
   const { rowsById } = usePageScope()
   // One the owner ignored as it stands, by its row: folded away.

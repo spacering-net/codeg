@@ -2599,38 +2599,126 @@
 }
 
 /* Muted text with a highlight in the theme's colour sweeping across it, for
-   the live label of a running step. */
+   the live label of a running step (`ShimmerText` / `ShimmerLight`).
+
+   Moved by transforms only, so the compositor runs it and nothing in the page
+   is restyled or repainted while a step runs. A gradient swept across
+   `background-clip: text` cannot be composited: it restyled and repainted
+   the label every frame (one label, ~85 ms of CPU a second in WKWebView).
+
+   The label keeps its text, in the muted colour. Over it, a copy in the
+   accent colour (the light's `::before`, generated from `data-text`, so the
+   page holds the words once) is seen through a band of a mask. The light
+   slides across, its copy slides back by as much: the copy stays on the
+   label, only the band moves.
+
+   Geometry, as the gradient had it (W = the label's width): a band 0.5W wide
+   fading out from a peak in its middle, the peak going from -0.25W to 1.25W
+   in a turn. Light and copy are both the label's box — the band is the
+   mask's 25%–75%, the light goes -75% → 75%, the copy 75% → -75%. They are
+   the same box on purpose: WebKit resolves a percentage translate against
+   the box's pixel-snapped size, and a light half as wide as its copy went
+   84px against the copy's -85.5px — the copy slid off the label as the
+   light crossed it. Physical `left`: the light runs left to right in either
+   direction, as the gradient did.
+
+   The label must have no inline padding (the copy starts at its padding
+   edge), be as wide as its words (the light crosses the whole box: one
+   stretched across a row lit its words for a sixth of the turn and empty
+   space the rest) and, to be cut with an ellipsis, be the box that
+   truncates. */
 .activity-shimmer {
-  background-image: linear-gradient(
-    90deg,
-    var(--muted-foreground) 0%,
-    var(--muted-foreground) 40%,
-    var(--activity-accent) 50%,
-    var(--muted-foreground) 60%,
-    var(--muted-foreground) 100%
-  );
-  background-size: 250% 100%;
-  background-position: 100% 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: activity-shimmer 1.6s linear infinite;
+  position: relative;
+  color: var(--muted-foreground);
+  /* Holds the light in, adding nothing scrollable to the page. Of the ways
+     to clip, the one that changes nothing else: `overflow: clip` puts an
+     inline-block's baseline at its bottom edge in WebKit (the line jumps
+     2px), `contain: paint` makes the label a layer that Chrome blurs at a
+     fractional x, and `clip-path` leaves the light widening a scroll box. */
+  overflow-x: clip;
 }
 
-@keyframes activity-shimmer {
+/* A box to hold the light — a flex item is one already; this is for a label
+   in running text. Layered, so a display utility on the label still wins. */
+@layer components {
+  span.activity-shimmer {
+    display: inline-block;
+    max-width: 100%;
+  }
+}
+
+.activity-shimmer-light {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  overflow: hidden;
+  /* On to the copy: a truncated label's copy ends in the same ellipsis. */
+  text-overflow: inherit;
+  pointer-events: none;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 25%,
+    #000 50%,
+    transparent 75%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent 25%,
+    #000 50%,
+    transparent 75%
+  );
+  /* Where a turn starts, the band off the label: where it rests when the
+     chat's animations are off (`[data-chat-animations="off"]`). */
+  transform: translateX(-75%);
+  animation: activity-shimmer-light 1.6s linear infinite;
+}
+
+.activity-shimmer-light::before {
+  content: attr(data-text);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  overflow: hidden;
+  white-space: inherit;
+  text-overflow: inherit;
+  color: var(--activity-accent);
+  transform: translateX(75%);
+  animation: activity-shimmer-copy 1.6s linear infinite;
+}
+
+@keyframes activity-shimmer-light {
   from {
-    background-position: 100% 0;
+    transform: translateX(-75%);
   }
   to {
-    background-position: 0% 0;
+    transform: translateX(75%);
   }
+}
+
+@keyframes activity-shimmer-copy {
+  from {
+    transform: translateX(75%);
+  }
+  to {
+    transform: translateX(-75%);
+  }
+}
+
+/* Held off the label (`ShimmerLight still`): the chat's animations are off
+   for a label the chat's motion scope does not reach. */
+.activity-shimmer-light[data-still],
+.activity-shimmer-light[data-still]::before {
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .activity-shimmer {
-    animation: none;
-    background: none;
-    color: var(--muted-foreground);
+  .activity-shimmer-light {
+    display: none;
   }
 }
 
@@ -2808,9 +2896,10 @@
   }
 }
 
-/* The prose being written (`MarkdownText`), as it arrives: every character
-   Streamdown wraps for it (`[data-sd-animate]`) fades in, a chunk's
-   characters one after another (`--sd-delay`), and a block that is not words
+/* The prose being written (`MarkdownText`), as it arrives: every word (in
+   Chinese and Japanese, every character) Streamdown wraps for it
+   (`[data-sd-animate]`) fades in, a chunk's words one after another
+   (`--sd-delay`), and a block that is not words
    — a code block, a table, a rule, an image — fades in whole. A transition
    from the starting style rather than Streamdown's keyframes, which its next
    render re-times to nothing mid-fade; and a starting style applies only to
@@ -2898,9 +2987,10 @@
    commits and, finding `none`, unmounts synchronously — the same path it takes
    without any exit animation. `.animate-spin` is deliberately kept: a spinner is
    the only "still working" cue left once the pulse and shimmer are gone, and
-   rotation is not the slow fade this switch is about. JS-driven motion (Shimmer,
-   smooth stick-to-bottom scrolling) reads the same setting via
-   `useChatAnimationsEnabled`. */
+   rotation is not the slow fade this switch is about. A running label's
+   shimmer (`ShimmerText`) stops with the rest and rests with its light off
+   the label. JS-driven motion (smooth stick-to-bottom scrolling) reads the
+   same setting via `useChatAnimationsEnabled`. */
 [data-chat-animations="off"] .chat-motion-scope *:not(.animate-spin),
 [data-chat-animations="off"] .chat-motion-scope *:not(.animate-spin)::before,
 [data-chat-animations="off"] .chat-motion-scope *:not(.animate-spin)::after {

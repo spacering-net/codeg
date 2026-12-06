@@ -894,6 +894,14 @@ pub struct SessionState {
     /// attachment hydration so a steered note cannot ride into the next turn.
     pub turns_completed: u64,
 
+    /// The turn (its `turns_completed`) the last
+    /// [`crate::acp::connection::ConnectionCommand::CancelTurn`] actually
+    /// stopped, written by the loop as it takes the command — before that
+    /// turn's end is applied. A cancel dropped because its turn was already
+    /// over never writes it, so a `cancelled` end matching it was that
+    /// cancel's doing. Not serialized: backend-internal.
+    pub cancel_applied_for_turn: Option<u64>,
+
     /// Auto-preview work scheduled by `apply_event` for the files the running
     /// turn's tool calls name (see `crate::agent_turn_files`). `apply_event`
     /// runs under the session lock and never touches the filesystem; the
@@ -1118,6 +1126,7 @@ impl SessionState {
             turn_in_flight: false,
             agent_initiated_turn: false,
             turns_completed: 0,
+            cancel_applied_for_turn: None,
             turn_file_jobs: Vec::new(),
             last_turn_ended_abnormally: false,
             config_stale: false,

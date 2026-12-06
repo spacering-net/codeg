@@ -24,6 +24,7 @@ import { useTranslations } from "next-intl"
 
 import { MessageResponse } from "@/components/ai-elements/message"
 import { useSharedNow } from "@/components/message/activity/use-live-elapsed"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import { cleanTitle } from "@/lib/activity/progress"
@@ -131,14 +132,16 @@ function StepLine({ step, live }: { step: StepInfo; live: boolean }) {
           : "text-muted-foreground"
       )}
     >
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          live && (thinking || !step.awaiting) && "activity-shimmer"
-        )}
-        title={label}
-      >
-        {label}
+      {/* The label as wide as its words, in the room it fills: a running
+          label's light crosses its box. */}
+      <span className="flex min-w-0 flex-1">
+        <ShimmerText
+          active={live && (thinking || !step.awaiting)}
+          className="min-w-0 truncate"
+          title={label}
+        >
+          {label}
+        </ShimmerText>
       </span>
       {elapsed ? (
         <span className="shrink-0 text-xs tabular-nums">{elapsed}</span>

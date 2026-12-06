@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
+import { Profiler } from "react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -47,7 +48,6 @@ vi.mock("@/contexts/personal-agent-context", () => ({
     botId: 1,
     snapshot: pa.snapshot,
     dispatchById: new Map(),
-    liveReplies: new Map(),
     rows: [],
   }),
   usePrefetchAssistant: () => () => {},
@@ -409,6 +409,54 @@ describe("the roster", () => {
       ).toBe("working")
     )
     expect(screen.getByText("Running the tests")).toBeTruthy()
+  })
+
+  it("is drawn again by the clock only when what it shows changes", async () => {
+    // A command run for 6 s: "Running a few commands" until it has run
+    // 10 s, then "Waiting for the result". The ticks between say the same
+    // (its time is days back: no minute turning over in between).
+    const running = (patch: Partial<BotLive> = {}) =>
+      live(2, {
+        work: "busy",
+        face: "working",
+        updated_at: iso(0),
+        expires_at: iso(600_000),
+        last_activity_at: iso(-3 * 86_400_000),
+        activity: {
+          step: {
+            n: 1,
+            kind: "execute",
+            started_at: iso(-6_000),
+            status: "in_progress",
+          },
+        },
+        ...patch,
+      })
+    api.personalAgentBots.mockResolvedValue([
+      entry(1, "Nova"),
+      { ...entry(2, "Dev"), live: running() },
+    ])
+    let commits = 0
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW })
+    wrap(
+      <Profiler id="roster" onRender={() => (commits += 1)}>
+        <PersonalAgentRoster variant="sidebar" readOnly={false} />
+      </Profiler>
+    )
+    await screen.findByText("Running a few commands")
+    const before = commits
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(commits).toBe(before)
+    act(() => {
+      vi.advanceTimersByTime(3_000)
+    })
+    await screen.findByText("Waiting for the result")
+    expect(commits).toBeGreaterThan(before)
   })
 
   it("arranges one from its menu, and lists the hidden ones only when the filter asks for them", async () => {

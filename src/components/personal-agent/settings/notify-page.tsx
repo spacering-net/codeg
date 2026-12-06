@@ -20,7 +20,7 @@ import { toErrorMessage } from "@/lib/app-error"
 import type { PersonalAgentInfo, RosterAct } from "@/lib/types"
 import {
   usePersonalAgentRoster,
-  useRoster,
+  useRosterHold,
 } from "@/stores/personal-agent-roster-store"
 
 export function NotifyPage({
@@ -31,11 +31,11 @@ export function NotifyPage({
   disabled: boolean
 }) {
   const tn = useTranslations("PersonalAgent.settings.notifyPage")
-  useRoster()
-  const entry = usePersonalAgentRoster((s) =>
-    s.entries?.find((e) => e.id === agent.id)
+  useRosterHold()
+  // Its flags only: not redrawn with each of its states.
+  const flags = usePersonalAgentRoster(
+    (s) => s.entries?.find((e) => e.id === agent.id)?.roster
   )
-  const flags = entry?.roster
   const worker = agent.kind === "worker"
   const act = (a: RosterAct) => {
     void personalAgentRosterAct(agent.id, a).catch((e) =>

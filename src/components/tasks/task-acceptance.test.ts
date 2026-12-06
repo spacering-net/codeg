@@ -475,6 +475,7 @@ describe("the acceptance a review-only pull-request task offers", () => {
     onEdit: () => {},
     onSchedule: () => {},
     onStopBackgroundWait: () => {},
+    onGuide: () => {},
   }
   const primary = (t: WorkTask): string | null =>
     buildTaskActions(t, (key) => key, handlers).primary?.label ?? null
@@ -563,6 +564,7 @@ function actions(t: WorkTask, folderProvider?: ForgeProviderId | null) {
     onEdit: handler("edit"),
     onSchedule: handler("schedule"),
     onStopBackgroundWait: handler("stopBackgroundWait"),
+    onGuide: handler("guide"),
   }
   const { primary, companion, secondaries } = buildTaskActions(
     t,
@@ -634,7 +636,7 @@ describe("the actions a task awaiting input offers", () => {
   it("keeps stopping the task as a secondary, named as such", () => {
     const waiting = actions(task({ status: "awaiting_input" }))
     // The primary already opens the session viewer — no second button for it.
-    expect(waiting.secondaries).toEqual(["actionCancelTask"])
+    expect(waiting.secondaries).toEqual(["actionGuide", "actionCancelTask"])
     expect(waiting.click("actionCancelTask")).toEqual(["cancel"])
   })
 
@@ -644,18 +646,38 @@ describe("the actions a task awaiting input offers", () => {
     )
     expect(orphan.primary).toBe("actionCancel")
     expect(orphan.primaryHint).toBeNull()
-    expect(orphan.secondaries).toEqual([])
+    expect(orphan.secondaries).toEqual(["actionGuide"])
     expect(orphan.click("actionCancel")).toEqual(["cancel"])
   })
 
   it("leaves a running task's cancel and session viewer as they were", () => {
     // Nothing is asked of the user while the agent works: stopping it is the
     // one decision there is, and watching it stays a secondary.
-    for (const status of ["queued", "preparing", "running"] as const) {
+    for (const status of ["queued", "preparing"] as const) {
       const live = actions(task({ status }))
       expect(live.primary).toBe("actionCancel")
       expect(live.secondaries).toEqual(["actionViewSession"])
     }
+  })
+
+  it("offers guidance to an agent that is running, and only then", () => {
+    // A correction for the live agent, sent into its own session — no longer
+    // a cancel and a re-queue with a note. A task that has not started yet
+    // has no session to send it into.
+    const running = actions(task({ status: "running" }))
+    expect(running.primary).toBe("actionCancel")
+    expect(running.secondaries).toEqual(["actionGuide", "actionViewSession"])
+    expect(running.click("actionGuide")).toEqual(["guide"])
+    expect(
+      actions(task({ status: "awaiting_input" })).click("actionGuide")
+    ).toEqual(["guide"])
+    for (const status of ["queued", "preparing", "review", "failed"] as const) {
+      expect(actions(task({ status })).secondaries).not.toContain("actionGuide")
+    }
+    expect(
+      actions(task({ status: "running", archived_at: "2026-08-01T00:00:00Z" }))
+        .secondaries
+    ).not.toContain("actionGuide")
   })
 })
 
@@ -668,6 +690,7 @@ describe("the actions a task held for its background work offers", () => {
     const held = actions(task({ status: "running", background_wait: wait }))
     expect(held.primary).toBe("actionCancel")
     expect(held.secondaries).toEqual([
+      "actionGuide",
       "actionStopBackgroundWait",
       "actionViewSession",
     ])
@@ -683,6 +706,7 @@ describe("the actions a task held for its background work offers", () => {
 
   it("is not offered when nothing is being waited for", () => {
     expect(actions(task({ status: "running" })).secondaries).toEqual([
+      "actionGuide",
       "actionViewSession",
     ])
   })
@@ -734,8 +758,10 @@ describe("the actions a deferred task offers", () => {
         task({ files_changed: 3, merge_queued: queued("2026-08-01T00:30:00Z") })
       ).secondaries
     ).toEqual(["actionUnqueueMerge", "actionViewSession"])
-    // Waiting on a question: the agent is live — answer or cancel, not park.
+    // Waiting on a question: the agent is live — answer, guide or cancel,
+    // not park.
     expect(actions(task({ status: "awaiting_input" })).secondaries).toEqual([
+      "actionGuide",
       "actionCancelTask",
     ])
     // Archived: one way back, which is unarchiving.

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/instant-collapsible"
 import { normalizeToolName } from "@/lib/tool-call-normalization"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { ShimmerText } from "@/components/ui/shimmer-text"
 import { cn } from "@/lib/utils"
 import { unwrapWholeFence } from "@/lib/fenced-text"
 import { PauseIcon, XIcon } from "lucide-react"
@@ -314,13 +315,12 @@ function GoalCard({
         )}
         aria-label={headerText}
       >
-        <span className="min-w-0 truncate font-medium">
-          {isRunning ? (
-            <span className="activity-shimmer">{headerText}</span>
-          ) : (
-            headerText
-          )}
-        </span>
+        <ShimmerText
+          active={isRunning}
+          className="min-w-0 truncate font-medium"
+        >
+          {headerText}
+        </ShimmerText>
         {tokenSummary && (
           <span className="shrink-0 text-muted-foreground/60">
             {tokenSummary}

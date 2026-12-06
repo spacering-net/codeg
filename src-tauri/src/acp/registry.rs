@@ -220,9 +220,9 @@ impl AcpAgentMeta {
 /// The Antigravity CLI release codeg installs and pins.
 ///
 /// Google publishes the CLI as one self-contained binary per target under a
-/// plain release tag (`1.5.22`), which is exactly the shape the binary cache
+/// plain release tag (`1.5.25`), which is exactly the shape the binary cache
 /// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
-const ANTIGRAVITY_CLI_VERSION: &str = "1.5.22";
+const ANTIGRAVITY_CLI_VERSION: &str = "1.5.25";
 
 /// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
 /// `current_platform()` can name.
@@ -241,33 +241,33 @@ const ANTIGRAVITY_CLI_VERSION: &str = "1.5.22";
 const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
     PlatformBinary {
         platform: "darwin-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_mac_arm64.tar.gz",
-        sha256: Some("41c133a87705e7ac33c5cb79f180c57ab1749468874fc11d1517f4e2b5f7e3ef"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("e9ed99d5c5fda4dd3e426382e1b4d89965f52bfedea5883f9539225cb3f408c7"),
     },
     PlatformBinary {
         platform: "darwin-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_mac_x64.tar.gz",
-        sha256: Some("f370a68c102cc68f315c460b7e88770323e252787f20719c783d8ee954bc07de"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_mac_x64.tar.gz",
+        sha256: Some("bd2b65c41a0d5790f162de3b47b5769612d2919a264ef0115aa7eada95fe4782"),
     },
     PlatformBinary {
         platform: "linux-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_linux_arm64.tar.gz",
-        sha256: Some("e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("b0b2245872d8d1663d62567ecb8c58138c92597aca8ebaabcdfa30b03bfb9115"),
     },
     PlatformBinary {
         platform: "linux-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_linux_x64.tar.gz",
-        sha256: Some("20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_linux_x64.tar.gz",
+        sha256: Some("1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210"),
     },
     PlatformBinary {
         platform: "windows-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_windows_arm64.zip",
-        sha256: Some("c279c920d7b479db400748850d4f6f34c5503c63038f976ba4062d77e5fce388"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_arm64.zip",
+        sha256: Some("70267399fe65711c07d066fb6bd350ec9703d5b4226c06566bf08be32f8db4b0"),
     },
     PlatformBinary {
         platform: "windows-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_windows_x64.zip",
-        sha256: Some("0cf0b4e1fe23341d55aee23cd8df46120b88c37dc7cef340e7debfe3764262af"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_x64.zip",
+        sha256: Some("de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093"),
     },
 ];
 
@@ -3977,9 +3977,39 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     `server:skill`, which reach the `/` menu by name. It no longer
             //     streams the result a foreground fork inherits for its own
             //     launch, which codeg's guard for it (see (kkkk)) never sees.
+            //
+            // 0.115.0 (2026-12-04) keeps the Claude Agent SDK 0.3.333, ACP SDK
+            // 2.12.0 and `engines.node` ">=22"; only the adapter changed.
+            // Measured over stdio with codeg's client capabilities against a
+            // local fake Anthropic API, 0.114.0 and 0.115.0 side by side:
+            // `session/new`, two prompts, `session/load` in a fresh process
+            // and a prompt after it answer alike, and the #1719 refusals of a
+            // skipped settings file (on new and on load) are unchanged.
+            //   * #1760 links a `compact_boundary` whose `logicalParentUuid`
+            //     Claude Code listed but never wrote to
+            //     `compactMetadata.preservedSegment.tailUuid` when that comes
+            //     earlier in the file (`recordParentUuid`), for `session/load`,
+            //     `_session/read` and rewind alike. 0.114.0 started the loaded
+            //     history at such a boundary, and its rewind followed the
+            //     missing link as well. codeg reads the whole file itself, so
+            //     only its rewind pass walks that edge:
+            //     `parsers::claude_rewind` now follows the same link, so a
+            //     rewound branch takes such a compaction with it there too.
+            //   * #1746 answers `_providers/models` (`{candidateModels}` →
+            //     `{knownModels, knownCandidates}`) by starting Claude Code for
+            //     its model rows. It is advertised to AIR clients only
+            //     (`knownModels`), yet answers codeg's client too (measured);
+            //     codeg lists the models the adapter sends with the session
+            //     and does not call it.
+            //   * #1754, #1747, #1736 and #1761–#1764 are `_session/read`
+            //     (lazy subagent reads, the order of parallel tool calls,
+            //     quiet re-reads) and the native subagent load replay, which
+            //     needs `subagents` or AIR `nativeSubagentSessions`. codeg
+            //     declares neither and reads transcripts itself, so none of
+            //     them reaches it.
             distribution: AgentDistribution::Npx {
-                version: "0.114.0",
-                package: "@agentclientprotocol/claude-agent-acp@0.114.0",
+                version: "0.115.0",
+                package: "@agentclientprotocol/claude-agent-acp@0.115.0",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -6041,13 +6071,13 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             description: "The open source coding agent",
             // OpenCode 2. 2.2.0 (2026-10-27) is the first 2.x release on
             // GitHub, and the ACP registry's `opencode` entry moved to it the
-            // same day. This pin is 2.4.3 (2026-11-29), which the registry
-            // entry names too, with the same sha256s; GitHub's "latest" still
-            // marks 1.19.6 (2026-11-17). The archives keep the 1.x names and
-            // layout, a single `opencode` / `opencode.exe` at the root, and the
-            // darwin binaries carry the Developer ID signature 1.18.34
-            // introduced: 2.4.3's darwin-arm64 and darwin-x64 pass `codesign
-            // --verify --strict`.
+            // same day. This pin is 2.4.5 (2026-12-04), which the registry
+            // entry names too, with the same sha256s; GitHub's "latest" marks
+            // it as well (it still marked 1.19.6 when 2.4.3 was pinned). The
+            // archives keep the 1.x names and layout, a single `opencode` /
+            // `opencode.exe` at the root, and the darwin binaries carry the
+            // Developer ID signature 1.18.34 introduced: 2.4.5's darwin-arm64
+            // and darwin-x64 pass `codesign --verify --strict`.
             //
             // codeg no longer runs 1.x (`opencode_launch` refuses it). 2.x
             // reads only `opencode.json` / `opencode.jsonc` and normalizes the
@@ -6415,40 +6445,86 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // after the session's location shuts down; and Code Mode lists a
             // `Bun.file` / `Bun.Glob` / `Bun.write` call as `read` / `glob` /
             // `write` where it said `Bun`, which codeg shows as given.
+            //
+            // 2.4.5 (2026-12-04) follows 2.4.4 (2026-12-03), and both are
+            // covered here. Measured over stdio with codeg's client
+            // capabilities against 2.4.3: `initialize` (`protocolVersion: 1`),
+            // the model, effort and mode values, the slash commands, the
+            // scripted tool turn and its permission options, a rejection,
+            // Stop, `/compact`, the shell results, the error texts codeg
+            // classifies, the credential calls, an automation run, webfetch's
+            // "Always allow", a Stop before the model's first byte and a Code
+            // Mode image job match, the stored token counts are the same, and
+            // a stdio MCP server handed over on `session/new` (codeg-mcp too)
+            // still reaches the model. The ACP bridge changed in one place: a
+            // permission request OpenCode could not save as a rule leaves out
+            // "Always allow" (every request measured still offered it). Five
+            // migrations (70 in all) add `blob_v2` and a `session_inbox`
+            // column and replace `session_v2`'s parent index with one on
+            // `parent_id` and `time_updated`; the session tables keep their
+            // columns, `session/load` reads the other version's database in
+            // both directions, and 2.4.3 opens a migrated one without a
+            // warning. What reached codeg:
+            //   * With no `model` configured, a new session starts on the
+            //     model the latest session anywhere ran on, where 2.4.3 took
+            //     the provider's default (measured: after one session ran
+            //     `other-model`, the next `session/new` reported it as the
+            //     current value), and a session keeps the model it last ran
+            //     on. codeg shows the value OpenCode reports.
+            //   * A command that prints nothing and exits 0 now reads `(no
+            //     output, exit code 0)` (2.4.3: `(no output)`), live and in the
+            //     database; a failing one keeps `(no output)` and `Exit code:
+            //     N`. A call's `cwd` is now taken as its `workdir`.
+            //   * A session run in the global config directory now reads the
+            //     `.claude`, `.agents` and `.opencode` folders inside it, still
+            //     none above it (measured), which `opencode_skills` mirrors.
+            //   * Code Mode's catalog lists only pinned tools, and no MCP tool
+            //     is pinned: codeg-mcp shows as `<name> (4 tools, none shown)`
+            //     (2.4.3 listed one), so the model finds its tools with
+            //     `search` first.
+            // Read in the source, not run: a dropped MCP server stays listed
+            // and reconnects on the next call, and a new session starts from
+            // a listing saved in `kv` for 30 days, keyed by the server's
+            // command line, so codeg-mcp's per-launch arguments add a row per
+            // launch (4 after one measured run); the new `cancel` tool, which
+            // ends background work with no `<background-result>`, exists only
+            // under the `full_codemode` flag; a shell result's `outputPath` is
+            // now `fullOutputPath`, which codeg does not read; and each
+            // model's recommended API from models.dev is now the default.
             distribution: AgentDistribution::Binary {
-                version: "2.4.3",
+                version: "2.4.5",
                 cmd: "opencode",
                 args: &["acp"],
                 env: &[],
                 platforms: &[
                     PlatformBinary {
                         platform: "darwin-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.3/opencode-darwin-arm64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-darwin-arm64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "darwin-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.3/opencode-darwin-x64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-darwin-x64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "linux-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.3/opencode-linux-arm64.tar.gz",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-arm64.tar.gz",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "linux-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.3/opencode-linux-x64.tar.gz",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-x64.tar.gz",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "windows-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.3/opencode-windows-arm64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-windows-arm64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "windows-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.3/opencode-windows-x64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-windows-x64.zip",
                         sha256: None,
                     },
                 ],
@@ -6848,8 +6924,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //
             // Two behaviours around a Stop, the same in 2.171.0, 2.177.0, 2.177.1,
             // 2.179.0, 2.179.2, 2.179.3, 2.180.0, 2.181.0, 2.182.0, 2.183.0,
-            // 2.184.0, 2.185.0, 2.186.0, 2.187.0, 2.188.0 and 2.188.1, need
-            // codeg's help.
+            // 2.184.0, 2.185.0, 2.186.0, 2.187.0, 2.188.0, 2.188.1 and 2.189.0,
+            // need codeg's help.
             // CodeBuddy answers a `session/prompt` that starts within 500 ms of a
             // `session/cancel` it took mid-turn with `cancelled`, without running
             // the prompt or keeping it in its history, so codeg holds the first
@@ -7303,9 +7379,61 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // and both kinds of compaction included) with the same replay, the
             // headless bundle still has no auto-update scheduler, and an
             // install without optional dependencies still runs whole turns.
+            //
+            // 2.189.0 changes `bin/codebuddy` only to send `--cron-run-task`
+            // (or `CODEBUDDY_CRON_TASK_RUNNER=1`) to the headless bundle, so
+            // `--acp` still runs `dist/codebuddy-headless.js`; the inlined ACP
+            // SDK module (1.9.0, 32 MiB line limit) and the modules it loads
+            // are the same code once minified names are normalized, and the 33
+            // MiB line still stalls stdin. `package.json` changes its version
+            // and the sandbox-cli pins (5.14.0-beta.5 to beta.9). `initialize`
+            // and `session/new` answer as 2.188.1 does (`protocolVersion: 1`),
+            // the models (default `default-model`), modes, `thought_level`,
+            // `sandbox`, `multitask` and the `context_window` selector a
+            // long-context model brings keep their values, and no
+            // `sessionUpdate` kind or `session/*` method came or went. Each
+            // `model` option now carries the `_meta` its `models` entry has,
+            // which codeg does not read, and the command list adds
+            // `/context-window` and `/tool-mode` (`/agent-mode` is now its
+            // alias). A custom skill typed as `/name args` is no longer
+            // expanded into the prompt: the user record keeps only its
+            // `<command-message>` / `<command-name>` / `<command-args>` tags,
+            // which `parsers::codebuddy` folds back to the command as before,
+            // and the model gets a `<skill>` reference and loads the skill with
+            // a `Skill` tool call, which codeg shows as a tool card, live and
+            // in history (no permission asked in the default mode). A streamed
+            // model reply that is a JSON error body now rejects the
+            // `session/prompt` with -32603 and the provider's message, as an
+            // HTTP error does, where 2.188.1 answered `cancelled` and said
+            // nothing. The daily cleanup no longer deletes session transcripts,
+            // even with `CODEBUDDY_SESSION_HISTORY_CLEANUP` set (a 60-day-old
+            // session 2.188.1 deleted survived); only `codebuddy cleanup` does.
+            // With no model picked, the `usage_update` 2.188.1 sent at the
+            // first prompt is now skipped like the later ones. A session with
+            // the sandbox on can also send
+            // `_codebuddy.ai/sandboxApproval/committed` `{sessionId, grant}`,
+            // which that session's router ignores (not triggered). Otherwise
+            // the recorded turns (text, Read, Write/Edit, a Write after a
+            // partial Read, Bash, a sub-agent, MCP Allow and Reject, a Stop
+            // with and without a pending permission, images, a refusal,
+            // `/init`, `/compact` and automatic compaction, HTTP 400 and 500
+            // failures) and their transcripts match 2.188.1 apart from ids and
+            // timing. The barrier still answers a prompt sent within 500 ms of
+            // a cancelled answer `cancelled` (one sent 600 ms after ran), and
+            // after a Stop that caught a permission request the next prompt
+            // still answers `cancelled` with `finishReason: "stop"`. A stdio
+            // server named `codeg-mcp` keeps `mcp__codeg-mcp__<tool>`, its
+            // tools reach the model, and each call still asks once, for
+            // `DeferExecuteTool`. Of three Stops during a sub-agent, the
+            // cancelled prompt was answered after 38 ms, 36 ms and, behind the
+            // background summary request, 12.1 s. 2.189.0 loads a 2.188.1
+            // session (images and both kinds of compaction included) with the
+            // same replay, the headless bundle still has no auto-update
+            // scheduler, and an install without optional dependencies still
+            // runs whole turns.
             distribution: AgentDistribution::Npx {
-                version: "2.188.1",
-                package: "@tencent-ai/codebuddy-code@2.188.1",
+                version: "2.189.0",
+                package: "@tencent-ai/codebuddy-code@2.189.0",
                 cmd: "codebuddy",
                 args: &["--acp"],
                 env: &[],
@@ -8135,9 +8263,72 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // 2.8.0 wrote. An approved plan review still settles `ExitPlanMode`
             // `completed` and a dismissed one `failed` with `isError`, so the
             // workaround stays.
+            //
+            // 2.9.0 is a minor release, and the mandated check passes verbatim:
+            // `acpMcpServersToConfigRecord` still gives an entry without `type`
+            // `{transport: "stdio", …, environment_id: "local"}` from
+            // `newSession`, `loadSession` and `resumeSession`, and the "does
+            // not declare a runtime identity" throw is still absent.
+            // `engines.node` (`>=22.19.0`), `bin`, the postinstall and the
+            // runtime dependencies are unchanged. 10 of the 25
+            // `packages/acp-server` modules changed, and a live A/B against a
+            // fresh 2.8.1 matched on `initialize` (`protocolVersion: 1`),
+            // `session/new` (the model, thinking and mode values for all four
+            // block shapes, the 14 slash commands), text, Bash, MCP, question,
+            // Edit, Skill, deny-rule and plan turns, a turn cancelled mid-tool,
+            // the session-lock texts and codes, and 2.9.0 loads and resumes a
+            // session 2.8.1 wrote. An approved plan review still settles
+            // `ExitPlanMode` `completed` and a dismissed one `failed` with
+            // `isError`, so the workaround stays.
+            //
+            // What reaches codeg:
+            //
+            // - A failed turn answers `session/prompt` with -32603, the
+            //   provider's own message and `data.code` (`provider.rate_limit`,
+            //   `provider.api_error`, …) where 2.8.1 answered `end_turn` with
+            //   no text; an auth failure is still `AuthRequired`. codeg keeps
+            //   such a rejection turn-scoped.
+            // - Each model request Kimi retries is reported, as a `notice` when
+            //   the client declares `session.notices` and otherwise as reply
+            //   text ("Model request failed; retrying (attempt N) · …") that
+            //   never reaches `wire.jsonl`, so codeg declares it
+            //   (`build_client_capabilities`) and shows each such notice as
+            //   the retry banner (`connection::kimi_retry_event`); Kimi sends
+            //   no other notice.
+            // - A turn Kimi starts itself (a background task's notification, a
+            //   blocking Stop hook's continuation, a cron job) now streams over
+            //   ACP outside any prompt, ending with a `usage_update`, and a
+            //   `session/prompt` sent while it runs answers -32600
+            //   `turn.agent_busy`; 2.8.1 accepted that prompt, answered
+            //   `end_turn` at once and ran it after the other turn.
+            //   `session/cancel` does not stop such a turn. With `WaitFor` now
+            //   off unless `KIMI_CODE_EXPERIMENTAL_WAIT_FOR=1`, a background
+            //   task's result always comes back this way. codeg shows such a
+            //   turn as one the agent started (`connection::kimi_idle_frame`)
+            //   and sends a prompt Kimi refused for it again once it has ended
+            //   (`connection::resend_after_kimi_turn`).
+            // - The first model request waits only 2 s for MCP servers
+            //   (`KIMI_MCP_STARTUP_WAIT_MS`, `[mcp] startup_wait_ms`), not the
+            //   30 s startup timeout: a stdio server handed over on
+            //   `session/new` that answered `initialize` after 3 s reached the
+            //   model on 2.8.1 and never on 2.9.0. For a model with
+            //   `dynamically_loaded_tools`, MCP tools are deferred by default
+            //   and announced in a reminder for `select_tools`.
+            // - `session/request_permission` for a command adds the command and
+            //   "Working directory\n<cwd>" ahead of Kimi's own sentence, plus
+            //   `locations`; an approved plan pushes `current_mode_update`
+            //   back to `default`; a tool without a terminal streams its
+            //   output as content-only `tool_call_update`s; and the Auto and
+            //   YOLO descriptions were reworded (the permission modes behind
+            //   them are unchanged).
+            // - A session started inside a git repository or worktree is filed
+            //   under the repository's root (`wd_<root>_…`);
+            //   `session_index.jsonl` still names the session's own `workDir`
+            //   and adds `projectRoot`, and `wire.jsonl` adds `tools.settled`
+            //   and `tool.call.callIndex`, none of which the parser reads.
             distribution: AgentDistribution::Npx {
-                version: "2.8.1",
-                package: "@moonshot-ai/kimi-code@2.8.1",
+                version: "2.9.0",
+                package: "@moonshot-ai/kimi-code@2.9.0",
                 cmd: "kimi",
                 args: &["acp"],
                 env: &[],
@@ -8213,10 +8404,10 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // commands/acp.rs).
             // Public mirrors (e.g. registry.npmmirror.com, a common CN default)
             // lag behind this package and are incomplete: re-checked for the
-            // 1.0.98 bump, its `latest` there is still 0.1.4, which predates
-            // the `grok agent stdio` ACP subcommand. It does serve 1.0.97 and
-            // 1.0.98 now (and the six platform packages at 1.0.98) but not
-            // 1.0.99, so a pin may still resolve only on registry.npmjs.org.
+            // 1.0.104 bump, its `latest` there is still 0.1.4, which predates
+            // the `grok agent stdio` ACP subcommand. It does serve 1.0.104 now
+            // (and the six platform packages at 1.0.104) but not 1.0.105, so a
+            // pin may still resolve only on registry.npmjs.org.
             //
             // Both concerns are handled by codeg's shared `npm install -g` path
             // (`install_npm_global_package_streaming` in commands/acp.rs), which
@@ -8298,11 +8489,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `structuredContent`, as codeg-mcp's do, reaches the model as the
             // text followed by the structured JSON (seen on 1.0.70 and 1.0.77).
             // All six `@xai-official/grok-<os>-<arch>` optional deps are
-            // published at 1.0.98 — they are OPTIONAL, so a platform that lags
+            // published at 1.0.104 — they are OPTIONAL, so a platform that lags
             // would fail only for that platform's users, at run time, in the
             // trampoline. The pin tracks `dist-tags.latest`, NOT the highest
-            // version number, since `alpha` often runs ahead of it; 1.0.98 is
-            // `latest` while `alpha` is 1.0.100.
+            // version number, since `alpha` often runs ahead of it; 1.0.104 is
+            // `latest` while `alpha` is 1.0.105.
             //
             // The 1.0.78–1.0.89 patches change little here: re-probed live
             // against 1.0.89 with 1.0.77 as the A/B, set up as above, the npm
@@ -8327,7 +8518,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `synthesize_grok_config_options` now reads instead of falling back
             // to the first row. One whose model a fetched xAI model list no
             // longer offers is still switched to the default with that notice
-            // and a `selected` row (1.0.89, 1.0.92, 1.0.97 and 1.0.98 alike).
+            // and a `selected` row (1.0.89, 1.0.92, 1.0.97, 1.0.98 and 1.0.104
+            // alike).
             //
             // The 1.0.90–1.0.92 patches change nothing here: re-probed live
             // against 1.0.92 with a fresh 1.0.89 as the A/B, set up as above,
@@ -8402,6 +8594,31 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // repeated root flag (1.0.97 rejected a second `--no-auto-update`
             // or `--permission-mode`); codeg passes each once.
             //
+            // The 1.0.99–1.0.104 patches change nothing here (x.ai's changelog
+            // for 1.0.104 lists 1.0.99–1.0.103 with its own, so those five
+            // never reached `latest`; most entries are TUI, headless or "Grok
+            // Build 2.0" fixes): re-probed live against 1.0.104 with a fresh
+            // 1.0.98 as the A/B, set up as above, the npm wrapper differs only
+            // in its version pins and the postinstall's console lines,
+            // `initialize` answers the same (`protocolVersion: 1`),
+            // `session/new` offers the same model and effort ids, slash
+            // commands and permission option ids, the model is offered the
+            // same tools, and text, shell, permission (default, auto, plan,
+            // bypassPermissions), ask-question, exit-plan, edit, cancel,
+            // background sub-agent and wire stdio MCP turns give the same
+            // frames once normalized; the plan-mode `modes` and the
+            // saved-model cases above answer the same, `agent stdio --help` and
+            // the root flags are unchanged, a session 1.0.98 wrote loads and
+            // resumes on 1.0.104, the session files are unchanged, and so are
+            // the error texts codeg matches. A prompt's text, `resource_link`,
+            // image and `resource` blocks land in `updates.jsonl` and replay on
+            // `session/load` in the order they were sent on both versions, so
+            // 1.0.99's fix to that order does not reach `parsers::grok`. One
+            // difference codeg does not read: `_x.ai/mcp/servers_updated`,
+            // which lists the servers grok loads from config files (a stdio
+            // server in `~/.cursor/mcp.json` starts on both versions), now
+            // shows their `args` and `env` values as `[redacted]`.
+            //
             // Since 1.0.64 a `[model.<id>]` table without a `context_window`
             // takes the window of another table that sends the same model,
             // where it used to get 200,000; `parsers::grok` reads `config.toml`
@@ -8449,14 +8666,14 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // not read it, and a frame without the field is never parked, so
             // where it lands changes nothing.
             distribution: AgentDistribution::Npx {
-                version: "1.0.98",
-                package: "@xai-official/grok@1.0.98",
+                version: "1.0.104",
+                package: "@xai-official/grok@1.0.104",
                 cmd: "grok",
                 // Only the ACP subcommand lives here. Grok's ROOT-level launch
                 // flags (`--no-auto-update` always, `--permission-mode <value>`
                 // only for a non-default permission mode) MUST precede this
                 // subcommand — `grok agent stdio` itself rejects them (re-verified
-                // against 1.0.98: it still only accepts --debug/--debug-file/
+                // against 1.0.104: it still only accepts --debug/--debug-file/
                 // --leader-socket) — so `build_agent` inserts them ahead of these
                 // args rather than appending after. Since 1.0.3 `grok --help` no
                 // longer LISTS `--no-auto-update`, but it is still accepted:
@@ -8467,7 +8684,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
                 // auto/dontAsk/bypassPermissions/plan).
                 args: &["agent", "stdio"],
                 env: &[],
-                // `@xai-official/grok@1.0.98` declares `engines.node: ">=20"`;
+                // `@xai-official/grok@1.0.104` declares `engines.node: ">=20"`;
                 // surface that in preflight so Node 18 isn't silently accepted.
                 node_required: Some("20.0.0"),
             },
@@ -9427,9 +9644,56 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `autoCompact.threshold`, and once stderr breaks the bridge logs
             // only to its diary (0.100.2). Not measured: whether the official
             // CLI starts a forwarded stdio MCP server.
+            //
+            // Bridge 0.105.0, after 0.102.0 to 0.104.0 (2026-12-03 to
+            // 2026-12-05), changes `package.json` only in its version.
+            // Installed fresh on 2026-12-05, 0.101.0 and 0.105.0 resolve the
+            // same dependencies (ACP SDK 2.12.0, `zcode-acp-martty`
+            // 0.3.1-zcode.2), and the runtime selection, the CLI lookup
+            // (`backend/resolve.js`), the postinstall and `src/i18n.ts` are
+            // byte-identical; `initialize` still answers `protocolVersion: 1`.
+            // Against the stand-in backend given codeg's env and capabilities,
+            // the scenarios measured for 0.101.0 give all three channels the
+            // same frames apart from random ids and the tool names below, and
+            // each version resumes (`session/resume`) and prompts the sessions
+            // the other wrote. What moved, all in 0.102.0:
+            //   * Every `tool_call` (live, replayed by `session/load`, and the
+            //     card before a permission request) and the request's
+            //     `toolCall` now carry the ACP `name`, which codeg does not
+            //     read (`AcpEvent::ToolCall` keeps no name); the tool still
+            //     rides `_meta.claudeCode.toolName` as before.
+            //   * When the backend's canonical name differs from the one a
+            //     card opened with (a streamed `bash` started as `Bash`), or a
+            //     card opened unnamed and the turn's history names it, the
+            //     bridge sends a `tool_call_update` carrying only `name`, which
+            //     changes nothing in codeg, and the call's later updates carry
+            //     the canonical name in `_meta.claudeCode.toolName` where
+            //     0.101.0 repeated the first one. An unnamed card now carries
+            //     no `_meta` instead of the tool name `unknown`; its title
+            //     still reads `unknown: …`.
+            //   * A failed or backend-cancelled turn with such a card reads the
+            //     backend's `session/messages` once more, for names only,
+            //     before the failure notice, which stays the turn's last reply
+            //     chunk for `zcode_stop_reason`.
+            // Read in the source: V1 `subagent_update`, child-session replay
+            // and `plan_update` / `plan_removed` go only to a client that
+            // advertises `clientCapabilities.subagents` or `plan` (0.103.0),
+            // and question forms only to one that advertises
+            // `elicitation.form` (0.102.0). codeg advertises none of them to
+            // ZCode, so it keeps the `[background]` cards, the legacy `plan`
+            // and a `session/request_permission` per question. The catalog
+            // probe also accepts the desktop's 4.1.2 `zcode.cjs` (0.102.0).
+            // The rest runs only in the hub, the remote endpoint, the V2 face
+            // or a bridge started on another engine: the V4 queue drain after
+            // a compaction (0.103.1); a generic V2-only ACP relay that
+            // `server --backend <kind>` or `ZCODE_ACP_BACKEND` runs for
+            // Antigravity or a custom agent instead of ZCode (0.104.0), where
+            // codeg passes neither; and the hub's Antigravity quota section,
+            // read by running `agy -p /usage` (0.105.0). Not measured: whether
+            // the official CLI starts a forwarded stdio MCP server.
             distribution: AgentDistribution::Npx {
-                version: "0.101.0",
-                package: "zcode-acp-server@0.101.0",
+                version: "0.105.0",
+                package: "zcode-acp-server@0.105.0",
                 cmd: "zcode-acp-server",
                 args: &["server"],
                 env: &[],
@@ -9959,10 +10223,10 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // inline JSON's quotes on the way to the CLI — and spawns the real
             // CLI directly (see `acp::qoder`). An option `qoder --acp` does
             // not know makes it exit, but each release tried from 1.1.0 to
-            // 1.1.104 (1.1.0, 1.1.30, 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83,
+            // 1.1.106 (1.1.0, 1.1.30, 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83,
             // 1.1.84, 1.1.86, 1.1.87, 1.1.88, 1.1.89, 1.1.91, 1.1.98, 1.1.100,
-            // 1.1.103, 1.1.104) takes the flag, and 1.1.30 and 1.1.64 open
-            // sessions with it as without it.
+            // 1.1.103, 1.1.104, 1.1.105, 1.1.106) takes the flag, and 1.1.30
+            // and 1.1.64 open sessions with it as without it.
             //
             // 1.1.86 follows 1.1.85, which codeg skipped. Both change only the
             // two bundles and the version strings: `postinstall.cjs`, the npm
@@ -10240,6 +10504,56 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // Without a Qoder login no session opens, so no model turn was run
             // live.
             //
+            // 1.1.106 follows 1.1.105, which codeg skipped (audited
+            // 2026-12-05). Both change the bundles (`qodercli.js`, the two
+            // worker runtimes and `pdf-process.mjs`, whose log 1.1.105 starts
+            // rotating at 50 MiB) and the version strings; `postinstall.cjs`,
+            // the npm dispatcher, `bundle/codemode-worker.mjs`, qoder-security
+            // 0.9.6, the PDFium wasm, `engines.node`, the `bin` map, the
+            // dependencies and the macOS and Linux ripgrep binaries are
+            // unchanged (the Windows `rg.exe` again differs only in its
+            // signature). With minified names stripped, the ACP agent class
+            // (67 members) and the 300 KB of ACP code before it are unchanged
+            // in 1.1.106 and differ in 1.1.105 only in how a stopped Monitor
+            // task is ended; the `QODER_ENABLE_AGENT_SESSIONS` resolver
+            // (`function th(){return"0"!==process.env[gce]}`, `gce =
+            // ko("ENABLE_AGENT_SESSIONS")`), the token gate, the lazy-load
+            // gate, the `mcp__<server>__<tool>` naming, the `_meta.quota`
+            // tally, the text Qoder records for a stopped call, the
+            // config-dir resolution and the transcript record types read the
+            // same. One change reaches codeg-mcp. From 1.1.105 Qoder keeps
+            // the stdio MCP server it probed with `server/discover` for the
+            // `initialize` that follows a "method not found", so codeg-mcp
+            // runs once per session again (1.1.91 to 1.1.104 started it
+            // twice), and it ends a server by signalling its process tree
+            // (SIGTERM, then SIGKILL) instead of closing its stdin, through a
+            // detached `node --eval` helper that also kills the servers when
+            // Qoder itself dies and then exits. codeg-mcp therefore no longer
+            // sees stdin close, but codeg ends Qoder's whole process tree on
+            // disconnect, helper included, as before, and its
+            // `cancel_by_parent` cascade settles delegations either way.
+            // Compaction now first records the messages it has not yet
+            // written (the changelog's lost tool results on resume),
+            // background-task status attachments are written between turns,
+            // and project AGENTS.md and rules files are injected only up to a
+            // cap (24 KiB a file and 32 KiB in all; 8 and 16 KiB for rules;
+            // the global AGENTS.md codeg edits is not capped), all of which
+            // `parsers::qoder` reads as before. The rest stays away from codeg:
+            // stream errors prefixed in English instead of Chinese, a proxy
+            // 403 retry fix, Monitor capped at 30 minutes, musl installer
+            // packages, plugin MCP servers shared across sessions, and a fix
+            // for requests with thinking off. Launched as codeg launches them,
+            // 1.1.105 and 1.1.106 answer `initialize` exactly like 1.1.104
+            // (`protocolVersion: 1`), take `--settings`, refuse `session/new`
+            // and `session/list` with the same "Authentication required" (and
+            // "Not logged in" under `--fake-responses`), start the stdio MCP
+            // server handed over on `session/new` and log `lazy=false` with
+            // the flag; 1.1.106 also still exits on an option it does not
+            // know, logs `lazy=true` without the flag and keeps its config dir
+            // where 1.1.104 does under `QODER_CONFIG_DIR`, `QODER_CLI_HOME`,
+            // `QODER_CONFIG_DIR_NAME` and `GEMINI_CLI_HOME`. Without a Qoder
+            // login no session opens, so no model turn was run live.
+            //
             // `QODER_EXPOSE_TOKEN_USAGE` turns OFF qoder's own token-count
             // redaction, and without it every qoder session reports zero tokens
             // everywhere codeg can see. The CLI passes each response's usage
@@ -10264,8 +10578,9 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // 1.1.84, `Ri` / `QJA` in 1.1.86, `wi` / `bJA` in 1.1.87, `yi` /
             // `w9A` in 1.1.88, `yi` / `k9A` in 1.1.89, `xo` / `vtn` in
             // 1.1.91, `fo` / `ijt` in 1.1.98, `yo` / `Zjt` in 1.1.100, `ko` /
-            // `K8t` in 1.1.103 and `ko` / `e1t` in 1.1.104 (the minified names
-            // change every build), so grepping the bundle for
+            // `K8t` in 1.1.103, `ko` / `e1t` in 1.1.104, `ko` / `U1t` in
+            // 1.1.105 and `ko` / `A4t` in 1.1.106 (the minified names change
+            // every build), so grepping the bundle for
             // the full literal returns nothing — grep the bare suffix instead,
             // the same trap `parsers::qoder` documents for the config-dir vars.
             //
@@ -10273,8 +10588,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `runtime_env` override it, so a user who wants the redaction back
             // sets `QODER_EXPOSE_TOKEN_USAGE=0` in the agent's env settings.
             distribution: AgentDistribution::Npx {
-                version: "1.1.104",
-                package: "@qoder-ai/qodercli@1.1.104",
+                version: "1.1.106",
+                package: "@qoder-ai/qodercli@1.1.106",
                 cmd: "qoder",
                 // The launch adds `--settings` after these (see 1.1.84 above).
                 args: &["--acp"],
@@ -10307,10 +10622,10 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.5.22 (the pin below): `agentInfo =
-            // {name: "Antigravity ACP Server", version: "1.5.22"}`,
+            // Verified handshake against 1.5.25 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.5.25"}`,
             // `loadSession`, `sessionCapabilities`
-            // list/resume/close/additionalDirectories, image +
+            // list/resume/close/additionalDirectories/fork, image +
             // embeddedContext prompts, MCP http+sse, `auth.logout`, the same
             // four auth methods as the standalone server, and the standard
             // `model` / `thought_level` / `mode` configOptions.
@@ -10379,6 +10694,68 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `AGY_CLI_DISABLE_AUTO_UPDATE` are unchanged. Release notes
             // otherwise: an `agy usage` subcommand, PowerShell 5.1 guidance,
             // sub-agent, hook and memory fixes.
+            //
+            // 1.5.25 (1.5.23 and 1.5.24 skipped), A/B against 1.5.22 on
+            // darwin-aarch64 (isolated HOME, a local fake Gemini / OpenAI
+            // gateway, no Google account). `initialize` gains
+            // `sessionCapabilities.fork` (1.5.23) and
+            // `_meta.antigravity.autoReview: true` (1.5.25); `agy acp --help`,
+            // `session/new` (configOptions, modes, models, the eleven slash
+            // commands), the `--login` prompt text, the unauthenticated
+            // `-32000`, a cancel mid-command and mid-reply and an
+            // `ask_question` turn send the same frames. The fork turns
+            // `supports_fork` on by itself. Driven the way codeg drives it
+            // (`session/fork` naming no MCP servers, `session/resume` of the
+            // child with them, `session/close` of the parent, a prompt on the
+            // child) it works: the child's model calls carry codeg-mcp's tools,
+            // its trajectory holds the parent's steps and then its own, a fresh
+            // process `session/load`s parent and child each with its own
+            // history, and the child's `trajectory_metadata_blob` has no field
+            // 5, so the parser does not take it for a sub-agent (the link is a
+            // `parent_references` row it does not read). The request takes no
+            // fork point: every fork is of the whole conversation, so "fork
+            // from here" on an earlier reply forks at the tail. In
+            // `accept-edits` the `tool_call_update` that settles each
+            // permission, and the `request_permission` tool call, carry
+            // `_meta.antigravity.autoReview` (`decision` approved / escalated,
+            // `mode`, and a `trigger` on escalations other than protected
+            // paths); codeg reads none of it. From 1.5.24, `default` and
+            // `accept-edits` ask before reading or writing a protected
+            // workspace path (measured on `.env`, which 1.5.22 read unasked in
+            // both and wrote unasked in `accept-edits`);
+            // `--dangerously-skip-permissions` still asks nothing. An unknown
+            // `sessionId` on `session/prompt`, `set_model`, `set_mode`,
+            // `set_config_option` and `session/fork` now answers `-32002`
+            // "Session not found" (was `-32602`, same text), terminal for a
+            // prompt either way. `run_command` results no longer open with the
+            // harness's `Created At` / `Completed At` lines, live or on disk;
+            // `strip_tool_timing_header` still cleans older steps. 1.5.24
+            // imports a standalone `agy_acp_server` session by itself:
+            // `session/list` includes `antigravity-acp/conversations`, and
+            // `session/load` of such an id copies it into
+            // `antigravity-cli/conversations` under the same id (its
+            // `agency_tool_call` steps rewritten to the generic arm, field 140,
+            // which the parser reads; the workspace backfilled into
+            // `trajectory_metadata_blob`), leaves the original untouched and
+            // drops a marker in `antigravity-cli/legacy_imported/`. A copy
+            // `migrate_legacy_session_to_cli` already made is left
+            // byte-for-byte as is, so that migration stays for older CLIs. A
+            // scripted turn with an MCP server handed over on `session/new`
+            // (read_file, run_command, write_file, edit_file single and multi,
+            // the MCP tool, update_steps, invoke_subagent, then `/compact`)
+            // otherwise sent the same frames and wrote the same step types and
+            // field paths (`CHECKPOINT` on field 30, the sub-agent beside its
+            // parent), and each release `session/load`s the other's sessions
+            // with the same replay. The gateway path (`AGY_LLM_GATEWAY_MODELS`
+            // grouping, base id + `reasoning_effort` for the seven
+            // split-verified models, the cached auth-method routing, loopback
+            // past a dead proxy), the MCP tool budget (26 of 60 ~2 KB tools
+            // kept by both) and the updater behind
+            // `AGY_CLI_DISABLE_AUTO_UPDATE` are unchanged. Release notes
+            // otherwise: `/theme`, a system-proxy fallback when no
+            // `HTTP(S)_PROXY` is set (loopback and `NO_PROXY` still bypass it),
+            // `CLI_GRAPHICS` renamed `AGY_CLI_GRAPHICS` (codeg sets neither),
+            // hook, Remote Control and swarm fixes.
             //
             // AUTH IS THE CLI'S. Unlike the standalone server, `agy acp` does
             // not read `<GEMINI_HOME>/antigravity-acp/settings.json`;
@@ -10863,9 +11240,50 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `amazon/ergo-1.0` and drops nothing. Starting without an account
             // (`withoutAccount` in `config.json`) is the terminal UI's: `acp`
             // still asks for a login or `COMMAND_CODE_API_KEY`.
+            //
+            // 1.95.0 changes in `package.json` only its version, still
+            // without install scripts. Installed fresh on 2026-12-05, 1.94.0
+            // and 1.95.0 resolve the same dependency versions, and `acp` is
+            // still on the updater's skip list. `initialize`
+            // (`protocolVersion: 1`) and the signed-out `session/new` answer
+            // as 1.94.0 did apart from the version. The same zero-cost turns,
+            // MCP servers from `mcp.json` and from `session/new` included,
+            // match 1.94.0 frame for frame apart from the changes below, still
+            // without an `fs/*` or `terminal/*` request, and so do the modes,
+            // each model's `effort` values, the skill roots, what an untrusted
+            // folder leaves off and the session files; a `session/load` of a
+            // 1.94.0 session in 1.95.0 replays it identically. Command Code now
+            // loads Agent Plugins: each folder with a `plugin.json` under
+            // `~/.commandcode/plugins` (where `command-code plugins` installs
+            // them) or `~/.agents/plugins` adds the skills in its `skills/` and
+            // the servers in its `mcp.json`, in every folder, trusted or not.
+            // Its skills join the command list and the model's skills like any
+            // other, its servers reach the model as
+            // `mcp__<plugin>_<server>__<tool>`, and the permission request for
+            // one of their tools is titled "<tool name> from Agent Plugin
+            // <plugin>" while the tool call keeps the bare name. codeg's MCP
+            // and skills settings list neither; plugins stay Command Code's.
+            // A shell command that writes to both streams now returns
+            // "stdout:\n…\nstderr:\n…" where 1.94.0 joined the two
+            // unlabelled; a failure's result still opens with "Exit code: N".
+            // Messaging between sessions keeps its two tools but leaves the
+            // command list (no `/peers`), its off switch is now
+            // `CMD_SESSION_MESSAGES=0` (`CMD_PEERS` is no longer read), and a
+            // session codeg runs still sends but never receives. The `model`
+            // option gains `minimax/minimax-m4`,
+            // `thinkingmachines/inkling-2-small`, `recursive/flint-v1.1:free`,
+            // `reflection/beam-contributor:free` and
+            // `subquadratic/subq-savant-1.4`, and drops
+            // `recursive/flint-v1.0:free`, which the catalog now hides:
+            // selecting it fails with "Unknown model". On SIGINT, SIGTERM or
+            // SIGHUP, `acp` now stops the session and its stdio MCP servers
+            // before it exits (within 5 s; SIGTERM exits 143), where 1.94.0
+            // died at once. Either way no MCP server outlived it, and closing
+            // its input still ends both cleanly. The CLI's calls to Command
+            // Code's service move from `/alpha` to `/v1`; codeg makes none.
             distribution: AgentDistribution::Npx {
-                version: "1.94.0",
-                package: "command-code@1.94.0",
+                version: "1.95.0",
+                package: "command-code@1.95.0",
                 cmd: "command-code",
                 args: &["acp"],
                 env: &[],
@@ -10972,7 +11390,7 @@ mod tests {
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
         assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
-        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.22");
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.25");
         match meta.distribution {
             AgentDistribution::Binary {
                 version,
@@ -11123,7 +11541,7 @@ mod tests {
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
         // Antigravity is too, now that Google names its archives after the
-        // release tag (`.../download/1.5.22/agy_cli_windows_x64.zip`).
+        // release tag (`.../download/1.5.25/agy_cli_windows_x64.zip`).
         assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());
@@ -11430,8 +11848,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.114.0",
-            "@agentclientprotocol/claude-agent-acp@0.114.0",
+            "0.115.0",
+            "@agentclientprotocol/claude-agent-acp@0.115.0",
             Some("22.0.0"),
         );
         assert_npx_version(
@@ -11458,16 +11876,16 @@ mod tests {
         );
         assert_npx_version(
             AgentType::CodeBuddy,
-            "2.188.1",
-            "@tencent-ai/codebuddy-code@2.188.1",
+            "2.189.0",
+            "@tencent-ai/codebuddy-code@2.189.0",
             Some("22.0.0"),
         );
         // Kimi Code must never land on 0.37.0–0.38.0: every session in that
         // range dies on the codeg-mcp stdio entry (see the registry entry).
         assert_npx_version(
             AgentType::KimiCode,
-            "2.8.1",
-            "@moonshot-ai/kimi-code@2.8.1",
+            "2.9.0",
+            "@moonshot-ai/kimi-code@2.9.0",
             Some("22.19.0"),
         );
         assert_npx_version(
@@ -11479,8 +11897,8 @@ mod tests {
         assert_npx_version(AgentType::Pi, "0.0.35", "pi-acp@0.0.35", Some("22.0.0"));
         assert_npx_version(
             AgentType::Grok,
-            "1.0.98",
-            "@xai-official/grok@1.0.98",
+            "1.0.104",
+            "@xai-official/grok@1.0.104",
             Some("20.0.0"),
         );
         assert_npx_version(
@@ -11491,17 +11909,17 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Qoder,
-            "1.1.104",
-            "@qoder-ai/qodercli@1.1.104",
+            "1.1.106",
+            "@qoder-ai/qodercli@1.1.106",
             Some("20.0.0"),
         );
         assert_npx_version(
             AgentType::CommandCode,
-            "1.94.0",
-            "command-code@1.94.0",
+            "1.95.0",
+            "command-code@1.95.0",
             Some("22.0.0"),
         );
-        assert_binary_version(AgentType::OpenCode, "2.4.3", "/releases/download/v2.4.3/");
+        assert_binary_version(AgentType::OpenCode, "2.4.5", "/releases/download/v2.4.5/");
         // Hermes rides the community npm bridge (upstream retired its PyPI
         // channel at 0.19.0; see the registry entry). The npm package version
         // tracks the upstream version 1:1, and the pin must stay EXACT — the

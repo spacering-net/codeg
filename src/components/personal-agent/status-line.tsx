@@ -49,6 +49,7 @@ import { BotAvatar } from "./bot-avatar"
 import { StopButton } from "./message-actions"
 import { viewOf } from "./roster-order"
 import { useOpenWork, workTargetOf } from "./shared"
+import { ShimmerLight } from "@/components/ui/shimmer-text"
 
 /** A vague step shows after this. */
 export const VAGUE_DELAY_MS = 1500
@@ -329,6 +330,7 @@ export function StatusLine({
             )}
           >
             {text ?? ""}
+            {text && !lingering ? <ShimmerLight text={text} /> : null}
           </span>
           {text == null && !lingering ? (
             <span

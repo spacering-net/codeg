@@ -30,6 +30,11 @@
 //! A dropped prompt takes its whole subtree with it — every record descending
 //! from it through `parentUuid`, or through `logicalParentUuid` across a
 //! compaction (the adapter's `withoutRewoundBranch` uses the same two edges).
+//! Claude Code can write a `compact_boundary` whose `logicalParentUuid` names
+//! a message it never wrote; such a boundary follows
+//! `compactMetadata.preservedSegment.tailUuid` instead when that record comes
+//! earlier in the file, as claude-agent-acp 0.115.0's `recordParentUuid`
+//! (#1760) links it for load, rewind and resume alike.
 //! Records without a uuid (`last-prompt`, `queue-operation`, cost and mode
 //! bookkeeping) are kept: none of them is conversation.
 
@@ -53,6 +58,12 @@ struct BranchRecord<'a> {
     logical_parent_uuid: Option<Cow<'a, str>>,
     #[serde(rename = "type", borrow, default)]
     kind: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    subtype: Option<Cow<'a, str>>,
+    /// Only on a `compact_boundary`, which is rare; kept as a value so an odd
+    /// shape there never costs the record its place in the branch pass.
+    #[serde(rename = "compactMetadata", default)]
+    compact_metadata: Option<serde_json::Value>,
     #[serde(rename = "isSidechain", default)]
     is_sidechain: Option<bool>,
     #[serde(rename = "isMeta", default)]
@@ -122,7 +133,31 @@ struct Node<'a> {
     uuid: Cow<'a, str>,
     parent: Option<Cow<'a, str>>,
     logical_parent: Option<Cow<'a, str>>,
+    /// `compactMetadata.preservedSegment.tailUuid` of a `compact_boundary`.
+    preserved_tail: Option<String>,
     is_prompt: bool,
+}
+
+impl Node<'_> {
+    /// The record this one follows across a compaction, besides `parentUuid`:
+    /// its `logicalParentUuid`, or — for a boundary with no `parentUuid` whose
+    /// logical parent is not in the file — the last preserved message, when
+    /// that comes before the boundary. A fork's boundary is the first record
+    /// and its preserved messages follow it: it keeps its logical parent.
+    /// claude-agent-acp's `recordParentUuid` (0.115.0, #1760).
+    fn logical_edge<'n>(&'n self, positions: &HashMap<&str, usize>) -> Option<&'n str> {
+        let logical = self.logical_parent.as_deref()?;
+        if self.parent.is_some() || positions.contains_key(logical) {
+            return Some(logical);
+        }
+        let Some(tail) = self.preserved_tail.as_deref() else {
+            return Some(logical);
+        };
+        match (positions.get(tail), positions.get(self.uuid.as_ref())) {
+            (Some(tail_at), Some(at)) if tail_at < at => Some(tail),
+            _ => Some(logical),
+        }
+    }
 }
 
 /// The prompt `rewind.json` says was dropped, for the transcript at `path`
@@ -150,6 +185,13 @@ pub(crate) fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Optio
         nodes.push(parse_node(line));
     }
 
+    // The last line of each uuid, as the adapter's `recordPositions`.
+    let positions: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_ref(), idx)))
+        .collect();
+
     // Children in file order, by the edge that defines siblings (`parentUuid`)
     // and by both edges for the subtree walk.
     let mut siblings: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -160,7 +202,7 @@ pub(crate) fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Optio
             siblings.entry(parent).or_default().push(idx);
             descendants.entry(parent).or_default().push(idx);
         }
-        if let Some(parent) = node.logical_parent.as_deref() {
+        if let Some(parent) = node.logical_edge(&positions) {
             if node.parent.as_deref() != Some(parent) {
                 descendants.entry(parent).or_default().push(idx);
             }
@@ -241,10 +283,24 @@ fn parse_node(line: &str) -> Option<Node<'_>> {
             .message
             .and_then(|m| m.content)
             .is_some_and(|shape| shape.0);
+    let preserved_tail = (record.kind.as_deref() == Some("system")
+        && record.subtype.as_deref() == Some("compact_boundary"))
+    .then(|| {
+        record
+            .compact_metadata
+            .as_ref()?
+            .get("preservedSegment")?
+            .get("tailUuid")?
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    })
+    .flatten();
     Some(Node {
         uuid,
         parent: record.parent_uuid.filter(|p| !p.is_empty()),
         logical_parent: record.logical_parent_uuid.filter(|p| !p.is_empty()),
+        preserved_tail,
         is_prompt,
     })
 }
@@ -423,6 +479,74 @@ mod tests {
             user("u3", Some("a1"), "edited second"),
         ];
         assert_eq!(dropped(&lines, None), vec![2, 3, 4, 5]);
+    }
+
+    /// A boundary whose `logicalParentUuid` Claude Code never wrote follows the
+    /// last preserved message (claude-agent-acp 0.115.0, #1760): a rewind
+    /// behind it takes the compaction and what grew from it.
+    fn boundary(uuid: &str, logical: &str, tail: Option<&str>) -> String {
+        let mut record = json!({"type": "system", "subtype": "compact_boundary", "uuid": uuid,
+                                "parentUuid": null, "logicalParentUuid": logical,
+                                "compactMetadata": {"trigger": "auto"}});
+        if let Some(tail) = tail {
+            record["compactMetadata"]["preservedSegment"] =
+                json!({"headUuid": "u2", "anchorUuid": "u2", "tailUuid": tail});
+        }
+        record.to_string()
+    }
+
+    fn compact_summary(uuid: &str, parent: &str) -> String {
+        json!({"type": "user", "uuid": uuid, "parentUuid": parent, "isCompactSummary": true,
+               "message": {"role": "user", "content": "summary"}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_boundary_with_an_unwritten_parent_follows_the_preserved_tail() {
+        let lines = vec![
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "second"),
+            assistant("a2", "u2"),
+            boundary("cb", "never-written", Some("a2")),
+            compact_summary("cs", "cb"),
+            user("u3", Some("cs"), "third"),
+            user("u4", Some("a1"), "edited second"),
+        ];
+        assert_eq!(dropped(&lines, None), vec![2, 3, 4, 5, 6]);
+        // The pending marker walks the same edge.
+        assert_eq!(dropped(&lines[..7], Some("u2")), vec![2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_boundary_keeps_its_unwritten_parent_without_an_earlier_tail() {
+        // No tail in the file, or the tail only after the boundary (a fork's
+        // first record): nothing links the compaction to the dropped prompt.
+        for tail in [None, Some("gone"), Some("u9")] {
+            let lines = vec![
+                user("u1", None, "first"),
+                assistant("a1", "u1"),
+                user("u2", Some("a1"), "second"),
+                assistant("a2", "u2"),
+                boundary("cb", "never-written", tail),
+                compact_summary("cs", "cb"),
+                user("u9", Some("cs"), "third"),
+            ];
+            assert_eq!(dropped(&lines, Some("u2")), vec![2, 3], "tail {tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_boundary_whose_parent_is_written_ignores_the_tail() {
+        let lines = vec![
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "second"),
+            assistant("a2", "u2"),
+            boundary("cb", "a1", Some("a2")),
+            compact_summary("cs", "cb"),
+        ];
+        assert_eq!(dropped(&lines, Some("u2")), vec![2, 3]);
     }
 
     #[test]

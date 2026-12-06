@@ -262,6 +262,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
 
   useEffect(() => {
     if (!folderId) return
+    let disposed = false
     let unlisten: (() => void) | null = null
     subscribe<GitCommitSucceededEventPayload>(
       "folder://git-commit-succeeded",
@@ -281,18 +282,22 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       }
     )
       .then((fn) => {
-        unlisten = fn
+        // Gone before the listener was in: let go of it now.
+        if (disposed) fn()
+        else unlisten = fn
       })
       .catch((err) => {
         console.error("[BranchDropdown] failed to listen commit event:", err)
       })
     return () => {
+      disposed = true
       unlisten?.()
     }
   }, [folderId, refresh, t])
 
   useEffect(() => {
     if (!folderId) return
+    let disposed = false
     let unlisten: (() => void) | null = null
     subscribe<GitPushSucceededEventPayload>(
       "folder://git-push-succeeded",
@@ -315,12 +320,15 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       }
     )
       .then((fn) => {
-        unlisten = fn
+        // Gone before the listener was in: let go of it now.
+        if (disposed) fn()
+        else unlisten = fn
       })
       .catch((err) => {
         console.error("[BranchDropdown] failed to listen push event:", err)
       })
     return () => {
+      disposed = true
       unlisten?.()
     }
   }, [folderId, refresh, t])

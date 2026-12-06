@@ -29,11 +29,18 @@ pub fn configure_std_command(command: &mut Command) -> &mut Command {
     command
 }
 
+/// A command for `program`, with no standard input unless the caller sets
+/// one: codeg's own stdin is never meant for a child, and inheriting it is
+/// not harmless — on Windows the spawn duplicates whatever handle the process
+/// was started with, and a stale one there (a GUI app launched with a handle
+/// it never really got) fails every spawn with "The handle is invalid"
+/// (os error 6). `tokio`'s `output()` keeps stdin inherited, unlike std's.
 pub fn std_command<S>(program: S) -> Command
 where
     S: AsRef<OsStr>,
 {
     let mut command = Command::new(normalized_program(program));
+    command.stdin(std::process::Stdio::null());
     configure_std_command(&mut command);
     command
 }
@@ -125,11 +132,13 @@ where
     program.as_ref().to_os_string()
 }
 
+/// [`std_command`] for tokio: no standard input unless the caller sets one.
 pub fn tokio_command<S>(program: S) -> tokio::process::Command
 where
     S: AsRef<OsStr>,
 {
     let mut command = tokio::process::Command::new(normalized_program(program));
+    command.stdin(std::process::Stdio::null());
     configure_tokio_command(&mut command);
     command
 }

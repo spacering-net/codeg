@@ -20,9 +20,12 @@
 //! **Pushing.** Whatever changes an assistant's records or its sessions
 //! touches it ([`EngineHost::touch`]); a touched assistant's state is pushed
 //! on `personal-agent://bots` at most every 250 ms, and every 10 s while it
-//! is busy, changed or not. A busy state expires 30 s after it was pushed:
-//! a page that stops hearing shows it at rest, not working for ever
-//! (principle 14).
+//! is busy, changed or not. A state that says what the last one sent said
+//! (its times apart) is not sent again until that repush is due: a reply
+//! streaming touches its assistant with every word, and the pages drew the
+//! same state anew four times a second. A busy state expires 30 s after it
+//! was pushed: a page that stops hearing shows it at rest, not working for
+//! ever (principle 14).
 //!
 //! A process that does not run the assistants reads the database only: the
 //! work and the attention, never the activity (`activity_known`).
@@ -58,6 +61,10 @@ use crate::web::event_bridge::emit_event;
 const PUSH_GAP: Duration = Duration::from_millis(250);
 /// A busy assistant is pushed again this often, changed or not.
 pub(super) const BUSY_REPUSH: Duration = Duration::from_secs(10);
+/// A state the same as the last one sent goes out again after this long: the
+/// busy repush, which comes every [`BUSY_REPUSH`] from its own clock, finds
+/// it due (a page's busy state then never goes 30 s unrenewed).
+const RESEND_SAME: Duration = Duration::from_secs(5);
 /// A busy state not renewed for this long is stale.
 const BUSY_TTL_SECS: i64 = 30;
 /// A turn or a piece of work just done shows on the face this long.
@@ -95,6 +102,9 @@ struct HubState {
     /// Tests: pushes computed, and the most computed at once.
     #[cfg(test)]
     pub(super) test_pushes: usize,
+    /// Tests: states sent.
+    #[cfg(test)]
+    test_sent: usize,
     #[cfg(test)]
     test_in_flight: usize,
     #[cfg(test)]
@@ -109,8 +119,10 @@ struct Slot {
     running: bool,
     /// Something changed while it was computed.
     dirty: bool,
-    /// When the last push went out.
+    /// When the last push was computed.
     last_push: Option<Instant>,
+    /// The last state sent, and when: one that says the same is held back.
+    sent: Option<(BotLive, Instant)>,
     /// The last push said busy.
     busy: bool,
     /// A face shown for a while, and till when.
@@ -144,6 +156,12 @@ impl LiveHub {
     pub(super) fn test_counts(&self) -> (usize, usize) {
         let h = self.lock();
         (h.test_pushes, h.test_max_in_flight)
+    }
+
+    /// Tests: states sent (computed and not held back as the same).
+    #[cfg(test)]
+    pub(super) fn test_sent(&self) -> usize {
+        self.lock().test_sent
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HubState> {
@@ -1094,15 +1112,31 @@ impl EngineHost {
         // What waits on the owner now: what is new reaches them (1.13).
         self.reach_needs(&row, &needs).await;
         let busy = live.work == WorkState::Busy;
-        emit_event(
-            &self.emitter,
-            PERSONAL_AGENT_BOTS_EVENT,
-            BotsChange::Live {
-                bot_id: bot,
-                live: Box::new(live),
-            },
-        );
-        // The gap is from what went out.
+        let send = self.live.lock().slots.get(&bot).is_none_or(|s| match &s.sent {
+            Some((last, at)) => !same_but_times(last, &live) || at.elapsed() >= RESEND_SAME,
+            None => true,
+        });
+        if send {
+            {
+                let mut h = self.live.lock();
+                if let Some(s) = h.slots.get_mut(&bot) {
+                    s.sent = Some((live.clone(), Instant::now()));
+                }
+                #[cfg(test)]
+                {
+                    h.test_sent += 1;
+                }
+            }
+            emit_event(
+                &self.emitter,
+                PERSONAL_AGENT_BOTS_EVENT,
+                BotsChange::Live {
+                    bot_id: bot,
+                    live: Box::new(live),
+                },
+            );
+        }
+        // The gap is from what was computed.
         if let Some(s) = self.live.lock().slots.get_mut(&bot) {
             s.busy = busy;
             s.last_push = Some(Instant::now());
@@ -1123,6 +1157,16 @@ impl EngineHost {
             self.touch(bot);
         }
     }
+}
+
+/// Whether two states say the same, their times apart (when each was made,
+/// and when a busy one goes stale).
+fn same_but_times(a: &BotLive, b: &BotLive) -> bool {
+    BotLive {
+        updated_at: b.updated_at,
+        expires_at: b.expires_at,
+        ..a.clone()
+    } == *b
 }
 
 /// How long a group's name may be.

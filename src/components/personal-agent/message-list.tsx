@@ -819,10 +819,9 @@ export function MessageList({
   )
   const rowsById = scope.rowsById
 
-  // The OverlayScrollbars viewport: it initializes a few frames after
-  // mount, so everything that scrolls waits for it. The list keeps the view
-  // still itself as rows above it change size (virtua): the browser's own
-  // anchoring would move it twice.
+  // The scrollport, once mounted: everything that scrolls waits for it. The
+  // list keeps the view still itself as rows above it change size (virtua):
+  // the browser's own anchoring would move it twice.
   const scrollRef = useRef<HTMLElement | null>(null)
   const [scrollReady, setScrollReady] = useState(false)
   const onViewport = useCallback((el: HTMLElement | null) => {
@@ -871,8 +870,10 @@ export function MessageList({
   const keepPlace = useCallback(() => {
     const held = keepAt.current
     const root = scrollRef.current
-    if (!held || !root) return
-    if (performance.now() > held.until) {
+    if (!held) return
+    // The list went (the page left): nothing to keep in place, and the frames
+    // asking for it each frame stop with it rather than run on for good.
+    if (!root || performance.now() > held.until) {
       keepAt.current = null
       return
     }
@@ -1021,9 +1022,25 @@ export function MessageList({
     // The reader's own input, on the list or its bar: what scrolls next is
     // theirs.
     const frame = frameRef.current
+    // A press held on the list counts as the reader's input until let go:
+    // dragging the scrollbar's thumb sends the page no moves (WebKit), and a
+    // thumb held a while before it moved scrolled with no input heard since.
+    let pressed = false
     const input = (e: Event) => {
       if (e.type === "pointermove" && (e as PointerEvent).buttons === 0) return
+      if (e.type === "pointerdown") pressed = true
       userAt.current = performance.now()
+    }
+    const release = (e: Event) => {
+      if (!pressed) return
+      // A move with no button down: let go where the page did not hear it.
+      if (e.type === "pointermove" && (e as PointerEvent).buttons !== 0) return
+      pressed = false
+      userAt.current = performance.now()
+    }
+    const releases = ["pointerup", "pointercancel", "pointermove"] as const
+    for (const type of releases) {
+      window.addEventListener(type, release, { passive: true, capture: true })
     }
     const inputs = [
       "wheel",
@@ -1046,7 +1063,8 @@ export function MessageList({
     content.addEventListener("click", toggled, { capture: true })
     const onScroll = () => {
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-      const user = performance.now() - userAt.current < USER_SCROLL_MS
+      const user =
+        pressed || performance.now() - userAt.current < USER_SCROLL_MS
       // The reader moved on: the place kept for them, or the message they
       // jumped to, is theirs to leave.
       if (keepAt.current && userAt.current > keepAt.current.since) {
@@ -1081,6 +1099,9 @@ export function MessageList({
       content.removeEventListener("click", toggled, { capture: true })
       for (const type of inputs) {
         frame?.removeEventListener(type, input, { capture: true })
+      }
+      for (const type of releases) {
+        window.removeEventListener(type, release, { capture: true })
       }
     }
   }, [scrollReady, toEnd, keepPlace, holdJump])
@@ -1687,10 +1708,14 @@ export function MessageList({
             data-pa-pill="bottom"
           />
         ) : null}
-        <ScrollArea
-          className="min-h-0 flex-1"
-          onViewportRef={onViewport}
-          defer={false}
+        {/* The browser's own scrollport, as the conversations' transcript
+            has: OverlayScrollbars read the list's size and styles on each
+            change inside it — a style and layout pass forced for each few
+            words a reply streams in. */}
+        <div
+          ref={onViewport}
+          data-pa-scrollport
+          className="scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none]"
         >
           <div
             ref={contentRef}
@@ -1780,7 +1805,7 @@ export function MessageList({
               </div>
             ) : null}
           </div>
-        </ScrollArea>
+        </div>
       </div>
       <PreviewDialog
         rowId={preview}

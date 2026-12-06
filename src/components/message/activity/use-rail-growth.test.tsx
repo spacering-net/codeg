@@ -94,7 +94,7 @@ describe("useRailGrowth", () => {
       })
       return [
         { animationName: "activity-rail-grow", effect: effect(this) },
-        { animationName: "activity-shimmer", effect: effect(this) },
+        { animationName: "activity-shimmer-light", effect: effect(this) },
         { animationName: "activity-rail-grow", effect: effect(document.body) },
       ]
     }
@@ -225,7 +225,7 @@ describe("useRailGrowth", () => {
     })
 
     // An animation of the row's own content leaves its marks.
-    grown("c", "activity-shimmer")
+    grown("c", "activity-shimmer-light")
     expect(await marks(view.container)).toEqual({
       a: "",
       b: "extend",

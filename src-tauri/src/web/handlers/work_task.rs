@@ -91,6 +91,20 @@ pub struct ReturnParams {
     pub blocks: Vec<serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuideParams {
+    pub id: i32,
+    pub text: String,
+    /// Out-of-band attachments (images, pasted bytes) as raw prompt blocks.
+    #[serde(default)]
+    pub blocks: Vec<serde_json::Value>,
+    /// Guidance only: the run the user wrote it for — a task run again since
+    /// is refused. Absent: whatever run is live.
+    #[serde(default)]
+    pub expect_run_seq: Option<i32>,
+}
+
 /// A restart (retry / requeue) that may carry a note for the next run. `note`
 /// defaults, so a body of just `{ "id": 1 }` still deserializes.
 #[derive(Deserialize)]
@@ -430,6 +444,30 @@ pub async fn work_task_stop_background_wait(
     Json(params): Json<IdParams>,
 ) -> Result<Json<()>, AppCommandError> {
     core::work_task_stop_background_wait_core(params.id)
+        .await
+        .map_err(AppCommandError::from)?;
+    Ok(Json(()))
+}
+
+/// How the guidance was delivered: `steered` | `new_turn`.
+pub async fn work_task_guide(
+    Json(params): Json<GuideParams>,
+) -> Result<Json<crate::work_task::GuideDelivery>, AppCommandError> {
+    let delivery = core::work_task_guide_core(
+        params.id,
+        params.text,
+        params.blocks,
+        params.expect_run_seq,
+    )
+    .await
+        .map_err(AppCommandError::from)?;
+    Ok(Json(delivery))
+}
+
+pub async fn work_task_add_note(
+    Json(params): Json<GuideParams>,
+) -> Result<Json<()>, AppCommandError> {
+    core::work_task_add_note_core(params.id, params.text, params.blocks)
         .await
         .map_err(AppCommandError::from)?;
     Ok(Json(()))
