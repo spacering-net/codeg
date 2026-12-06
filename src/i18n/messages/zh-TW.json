@@ -10066,6 +10066,10 @@
     }
   },
   "Browser": {
+    "panel": {
+      "title": "瀏覽器",
+      "close": "關閉頁面"
+    },
     "toolbar": {
       "back": "上一頁",
       "forward": "下一頁",

@@ -10066,6 +10066,10 @@
     }
   },
   "Browser": {
+    "panel": {
+      "title": "브라우저",
+      "close": "페이지 닫기"
+    },
     "toolbar": {
       "back": "뒤로",
       "forward": "앞으로",

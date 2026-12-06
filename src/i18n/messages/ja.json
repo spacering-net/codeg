@@ -10066,6 +10066,10 @@
     }
   },
   "Browser": {
+    "panel": {
+      "title": "ブラウザー",
+      "close": "ページを閉じる"
+    },
     "toolbar": {
       "back": "戻る",
       "forward": "進む",

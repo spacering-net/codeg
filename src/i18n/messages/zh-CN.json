@@ -10066,6 +10066,10 @@
     }
   },
   "Browser": {
+    "panel": {
+      "title": "浏览器",
+      "close": "关闭页面"
+    },
     "toolbar": {
       "back": "后退",
       "forward": "前进",

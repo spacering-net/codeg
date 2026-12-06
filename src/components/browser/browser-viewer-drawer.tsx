@@ -1,6 +1,5 @@
 "use client"
 
-import { useEffect, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { PanelRightOpen } from "lucide-react"
 
@@ -12,20 +11,12 @@ import {
   SIDE_PANEL_CONTENT_CLASS,
 } from "@/components/ui/drawer"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
-import {
-  useWorkspaceActions,
-  useWorkspaceFileTabs,
-} from "@/contexts/workspace-context"
+import { useWorkspaceActions } from "@/contexts/workspace-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
-import { normalizeUrlForDedupe } from "@/lib/browser/browser-url"
-import {
-  DEFAULT_BROWSER_PROFILE_ID,
-  browserProfileExists,
-  useBrowserPrefs,
-} from "@/lib/browser/browser-prefs"
 
 import { NativeSurfaceBesideRoute } from "./browser-surface-host"
 import { BrowserTabView } from "./browser-tab-view"
+import { useBrowserPageTab } from "./use-browser-page-tab"
 
 /**
  * The built-in browser inside the transcript's side panel — where an http(s)
@@ -34,34 +25,6 @@ import { BrowserTabView } from "./browser-tab-view"
  * opens (or re-uses) the tab record without activating the file column, shows
  * its view here, and "open in workspace" leads back to the column.
  */
-
-// Which workspace record each mounted drawer body opened (see
-// `BrowserViewerBody`): keyed by the body instance, so two drawers on one
-// page cannot redirect each other, and forgotten when the body unmounts.
-// Module-level because the value is written from an effect and read while
-// rendering, which neither state nor a ref may do here. `null` = the open
-// was refused (no record); absent = not resolved yet.
-const openedTabs = new Map<number, string | null>()
-const openedListeners = new Set<() => void>()
-let nextBodyKey = 0
-
-function subscribeOpened(listener: () => void): () => void {
-  openedListeners.add(listener)
-  return () => {
-    openedListeners.delete(listener)
-  }
-}
-
-function rememberOpened(key: number, id: string | null): void {
-  if (openedTabs.has(key) && openedTabs.get(key) === id) return
-  openedTabs.set(key, id)
-  for (const listener of [...openedListeners]) listener()
-}
-
-function forgetOpened(key: number): void {
-  if (!openedTabs.delete(key)) return
-  for (const listener of [...openedListeners]) listener()
-}
 
 export function BrowserViewerDrawer({
   url,
@@ -116,59 +79,9 @@ function BrowserViewerBody({
   onOpenChange: (open: boolean) => void
 }) {
   const t = useTranslations("Browser.drawer")
-  const { openBrowserTab, switchFileTab } = useWorkspaceActions()
-  const { fileTabs: visibleFileTabs, allFileTabs } = useWorkspaceFileTabs()
-  const fileTabs = allFileTabs ?? visibleFileTabs
+  const { switchFileTab } = useWorkspaceActions()
   const route = useOptionalWorkbenchRoute()
-
-  // Open (or re-use) the workspace tab without activating the file column,
-  // and remember WHICH record that was: the same page can be open in two
-  // profiles, and the one to show is the one this drawer asked for, whatever
-  // the preference says later. The id lives in a small store outside React
-  // (an effect may not set state, and a ref may not be read while
-  // rendering), under a key of this body's own; a new URL resolves anew, and
-  // the entry goes with the body.
-  const [bodyKey] = useState(() => {
-    nextBodyKey += 1
-    return nextBodyKey
-  })
-  useEffect(() => {
-    rememberOpened(
-      bodyKey,
-      openBrowserTab(url, { activate: false, ...(remote ? { remote } : {}) })
-    )
-  }, [bodyKey, openBrowserTab, remote, url])
-  useEffect(() => () => forgetOpened(bodyKey), [bodyKey])
-  const opened = useSyncExternalStore(
-    subscribeOpened,
-    () =>
-      openedTabs.has(bodyKey) ? (openedTabs.get(bodyKey) ?? null) : undefined,
-    () => undefined
-  )
-
-  // Only BEFORE the open has resolved (first paint) is the record found the
-  // way `openBrowserTab` itself resolves an address with no opener: by URL
-  // in the profile new tabs use. Once resolved, it is that record or nothing
-  // — never a tab of another profile, not even after the record closes.
-  const prefs = useBrowserPrefs()
-  const wantedProfile =
-    !remote && browserProfileExists(prefs, prefs.newTabProfile)
-      ? prefs.newTabProfile
-      : DEFAULT_BROWSER_PROFILE_ID
-  const wanted = normalizeUrlForDedupe(url)
-  const tab =
-    opened === undefined
-      ? fileTabs.find(
-          (it) =>
-            it.kind === "browser" &&
-            it.browser.profile === wantedProfile &&
-            (it.browser.remote === true) === remote &&
-            normalizeUrlForDedupe(it.browser.initialUrl) === wanted
-        )
-      : opened
-        ? fileTabs.find((it) => it.id === opened)
-        : undefined
-  const tabId = tab?.id ?? null
+  const { tab, tabId } = useBrowserPageTab(url, remote)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -190,7 +103,7 @@ function BrowserViewerBody({
         ) : null}
       </div>
       <div className="min-h-0 flex-1">
-        {tab?.kind === "browser" ? (
+        {tab ? (
           // Over whatever route is up: the page shows here even when the
           // file column it would otherwise live in is hidden under a
           // full-page route.

@@ -47,6 +47,7 @@ import {
 
 import { ActivityTab } from "./aux-parts/activity/activity-tab"
 import { AuxHead } from "./aux-parts/aux-head"
+import { PersonalAgentBrowserPanel } from "./aux-parts/browser/browser-panel"
 import { OutputTab } from "./aux-parts/output/output-tab"
 import { StatsTab } from "./aux-parts/stats/stats-tab"
 import { useWork } from "./aux-parts/use-work"
@@ -65,8 +66,14 @@ export function PersonalAgentAuxPanel({
 }) {
   const t = useTranslations("PersonalAgent.aux")
   const tabs = useTranslations("PersonalAgent.detail.tabs")
+  const browserT = useTranslations("Browser.panel")
   const tab = usePersonalAgentUi((s) => s.auxTab)
   const setTab = usePersonalAgentUi((s) => s.setAuxTab)
+  const browserUrl = usePersonalAgentUi((s) => s.browserUrl)
+  // The browser is a tab only while it holds a page: closed, the tab goes and
+  // the panel falls back to the activity rather than an empty one.
+  const shown = browserUrl ? TABS.concat("browser") : TABS
+  const value = tab === "browser" && !browserUrl ? "activity" : tab
   const work = useWork()
   const { botId, itemVersion, dispatchVersion, routineVersion } =
     usePersonalAgent()
@@ -100,7 +107,7 @@ export function PersonalAgentAuxPanel({
       className="@container/aux flex h-full min-h-0 flex-col overflow-hidden"
     >
       <Tabs
-        value={tab}
+        value={value}
         onValueChange={(v) => setTab(v as AuxTab)}
         className="flex h-full min-h-0 flex-col gap-0"
       >
@@ -108,8 +115,9 @@ export function PersonalAgentAuxPanel({
           {/* shadcn's own tabs, the width of the panel: a word too long
               for a narrow one gives way at its end. */}
           <TabsList aria-label={t("title")} className="w-full">
-            {TABS.map((value) => {
-              const label = tabs(value)
+            {shown.map((value) => {
+              const label =
+                value === "browser" ? browserT("title") : tabs(value)
               // What waits on the owner is in their activity: counted
               // there, for a pointer and a screen reader too.
               const count = value === "activity" ? waiting : 0
@@ -156,6 +164,11 @@ export function PersonalAgentAuxPanel({
         <TabsContent value="stats" className="mt-0 min-h-0 flex-1">
           <StatsTab snapshot={snapshot} />
         </TabsContent>
+        {browserUrl ? (
+          <TabsContent value="browser" className="mt-0 min-h-0 flex-1">
+            <PersonalAgentBrowserPanel key={browserUrl} url={browserUrl} />
+          </TabsContent>
+        ) : null}
       </Tabs>
     </aside>
   )
