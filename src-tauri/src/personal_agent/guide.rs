@@ -394,7 +394,8 @@ impl PersonalAgentEngine {
         let (native, info, asking) = {
             let s = state.read().await;
             (
-                s.native_steering_available,
+                s.native_steering
+                    .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send),
                 s.agent_info.clone(),
                 s.pending_permission.is_some(),
             )
