@@ -6,6 +6,8 @@ import {
   useCallback,
   type CSSProperties,
   type FocusEvent,
+  type MouseEvent,
+  type PointerEvent,
 } from "react"
 import {
   AtSign,
@@ -31,6 +33,7 @@ import { useTranslations } from "next-intl"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { useTabStore } from "@/contexts/tab-context"
 import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
+import { beginSessionDrag, sessionDragSourceRef } from "@/lib/session-drag"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -323,14 +326,21 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isCheck = conversation.kind === "check"
   const branch = useBranchChip(isSubsession ? null : conversation.git_branch)
 
-  const handleClick = useCallback(() => {
-    onSelect(conversation.id, conversation.agent_type, conversation.folder_id)
-  }, [
-    onSelect,
-    conversation.id,
-    conversation.agent_type,
-    conversation.folder_id,
-  ])
+  const handleClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      // The drag-capable press leaves focus in the previous editor. On an
+      // actual click, focus the row so Enter won't submit that editor's draft.
+      if (
+        event.detail > 0 &&
+        event.target instanceof Element &&
+        event.target.closest("[data-session-drag-source]")
+      ) {
+        event.currentTarget.focus({ preventScroll: true })
+      }
+      onSelect(conversation.id, conversation.agent_type, conversation.folder_id)
+    },
+    [onSelect, conversation.id, conversation.agent_type, conversation.folder_id]
+  )
 
   const handleDblClick = useCallback(() => {
     onDoubleClick?.(
@@ -344,6 +354,21 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
     conversation.agent_type,
     conversation.folder_id,
   ])
+
+  const handleDragPointerDown = useCallback(
+    (event: PointerEvent<HTMLSpanElement>) => {
+      // macOS Control-click opens the context menu.
+      if (event.ctrlKey) return
+      beginSessionDrag({
+        conversation,
+        press: event,
+        label:
+          formatConversationTitle(conversation.title) ||
+          t("untitledConversation"),
+      })
+    },
+    [conversation, t]
+  )
 
   // Snapshotted on open instead of subscribed: one card renders per visible
   // sidebar row, so a live `useTabStore` selector here would add a store
@@ -538,6 +563,9 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     first: its basis is zero, so the chips take their width
                     before it takes the rest. */}
                     <span
+                      data-session-drag-source={conversation.id}
+                      ref={sessionDragSourceRef}
+                      onPointerDown={handleDragPointerDown}
                       className={cn(
                         "relative min-w-0 max-w-max flex-1 truncate text-[0.875rem] font-normal",
                         isOpenInTab && "text-primary"

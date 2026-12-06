@@ -3687,6 +3687,7 @@
         "liveFeedback": "ライブフィードバック",
         "liveFeedbackDisabledHint": "エージェントの作業中に送信できます",
         "dropFilesToAttach": "ファイルをドロップして添付",
+        "dropSessionToReference": "離してセッションを参照",
         "loadingSettings": "設定を読み込み中...",
         "loadingMode": "モードを読み込み中...",
         "modeLabel": "モード",

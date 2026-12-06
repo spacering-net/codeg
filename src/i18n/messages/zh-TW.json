@@ -3687,6 +3687,7 @@
         "liveFeedback": "即時回饋",
         "liveFeedbackDisabledHint": "智能體工作時可傳送",
         "dropFilesToAttach": "拖曳檔案到此處附加",
+        "dropSessionToReference": "放開以引用工作階段",
         "loadingSettings": "正在載入設定...",
         "loadingMode": "正在載入模式...",
         "modeLabel": "模式",

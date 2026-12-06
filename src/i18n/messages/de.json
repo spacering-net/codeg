@@ -3687,6 +3687,7 @@
         "liveFeedback": "Live-Feedback",
         "liveFeedbackDisabledHint": "Verfügbar, während der Agent arbeitet",
         "dropFilesToAttach": "Dateien zum Anhängen ablegen",
+        "dropSessionToReference": "Loslassen, um die Sitzung zu referenzieren",
         "loadingSettings": "Einstellungen werden geladen...",
         "loadingMode": "Modus wird geladen...",
         "modeLabel": "Modus",

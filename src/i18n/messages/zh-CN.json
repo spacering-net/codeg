@@ -3689,6 +3689,7 @@
         "liveFeedback": "实时反馈",
         "liveFeedbackDisabledHint": "智能体工作时可发送",
         "dropFilesToAttach": "拖拽文件到此处附加",
+        "dropSessionToReference": "松开以引用会话",
         "loadingSettings": "正在加载设置...",
         "loadingMode": "正在加载模式...",
         "modeLabel": "模式",
