@@ -9,7 +9,8 @@ use crate::acp::types::{
     BACKGROUND_TASK_DESCRIPTION_MAX_CHARS,
 };
 use crate::parsers::truncate_str;
-use crate::web::event_bridge::{emit_with_state, EventEmitter};
+use crate::acp::emit::emit_with_state;
+use crate::web::event_bridge::EventEmitter;
 use chrono::{DateTime, Utc};
 use prost::Message as _;
 use rusqlite::{Connection, OptionalExtension};

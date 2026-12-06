@@ -15,7 +15,7 @@ use codeg_lib::acp::types::{AcpEvent, EventEnvelope};
 use codeg_lib::app_state::AppState;
 use codeg_lib::db::test_helpers::fresh_in_memory_db;
 use codeg_lib::models::agent::AgentType;
-use codeg_lib::web::event_bridge::emit_with_state;
+use codeg_lib::acp::emit::emit_with_state;
 use codeg_lib::web::router::build_router;
 use codeg_lib::web::shutdown::ShutdownSignal;
 use serde_json::{json, Value};

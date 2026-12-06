@@ -84,7 +84,8 @@ use crate::parsers::claude::{
     BACKGROUND_RESULT_MAX_CHARS, CONTEXT_CONTINUATION_PREFIX,
 };
 use crate::parsers::truncate_str;
-use crate::web::event_bridge::{emit_with_state, EventEmitter};
+use crate::acp::emit::emit_with_state;
+use crate::web::event_bridge::EventEmitter;
 
 /// Poll cadence while background work is outstanding or the transcript moved
 /// recently — tight enough that a completed task surfaces within a beat.

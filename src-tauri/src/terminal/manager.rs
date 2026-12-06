@@ -12,7 +12,7 @@ use super::shell_flavor::ShellFamily;
 use super::types::{TerminalEvent, TerminalInfo, TerminalSnapshot};
 use crate::browser::service_url::ServiceScanner;
 use crate::browser::services::ServiceWatch;
-use crate::browser::types::ServiceSource;
+use codeg_protocol::browser::types::ServiceSource;
 use crate::web::event_bridge::EventEmitter;
 
 /// How much recent PTY output a terminal keeps for re-attaching viewers. Sized
@@ -1795,7 +1795,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]
     async fn a_server_announced_in_a_terminal_reaches_the_frontend() {
-        use crate::browser::types::SERVICE_DETECTED_EVENT;
+        use codeg_protocol::browser::types::SERVICE_DETECTED_EVENT;
         use crate::web::event_bridge::WebEventBroadcaster;
         use std::time::Duration;
 

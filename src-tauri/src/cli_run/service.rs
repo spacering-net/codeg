@@ -1820,7 +1820,7 @@ impl CliRunService {
                             .claim_turn_status(turn.seq, TurnStatusWriter::CliFallback);
                     }
                     // The connection was spawned with this emitter.
-                    crate::web::event_bridge::emit_with_state(
+                    crate::acp::emit::emit_with_state(
                         state,
                         &self.emitter,
                         AcpEvent::ConversationStatusChanged {
@@ -3172,7 +3172,8 @@ mod tests {
     use crate::acp::types::{SessionConfigSelectInfo, SessionConfigSelectOptionInfo};
     use crate::acp::EventBusMetrics;
     use crate::db::test_helpers;
-    use crate::web::event_bridge::{emit_with_state, WebEventBroadcaster};
+    use crate::acp::emit::emit_with_state;
+    use crate::web::event_bridge::WebEventBroadcaster;
 
     type SetterAnswer = dyn Fn(&ConnectionCommand) -> Result<SetterOutcome, String> + Send + Sync;
 

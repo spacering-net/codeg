@@ -29,7 +29,8 @@ use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, tool_approval_service};
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
-use crate::web::event_bridge::{emit_with_state, EventEmitter};
+use crate::acp::emit::emit_with_state;
+use crate::web::event_bridge::EventEmitter;
 use tokio::sync::RwLock;
 
 /// Per-connection worker queue depth. Sized for the **filtered** event set

@@ -1,0 +1,129 @@
+# Which future crate each module of src/ goes to (phase 3 of the workspace
+# split, .docs/rust-workspace-phase3-plan.md). Read by check-layering.py;
+# deleted once the crates exist and Cargo enforces the direction itself.
+#
+# `@crate NAME DEP…` lists a crate and the crates it depends on directly
+# (transitively closed by the script); `*` marks the root package.
+# `MODULE::PATH CRATE`: the longest matching prefix wins; a module no line
+# matches stays in the root package. Lines can name a single file.
+# `@allow FROM TO`: code in module FROM may name module TO (a wave-1
+# stand-in for a re-export the wave-2 facade provides; keep them few).
+
+@crate codeg-core
+@crate codeg-acp codeg-core
+@crate codeg-work codeg-acp
+@crate codeg-harness codeg-acp
+@crate codeg-personal-agent codeg-work
+@crate codeg *
+
+# ---- codeg-core: data, services, event plumbing, ACP data types
+app_error codeg-core
+db codeg-core
+folder_links codeg-core
+git_credential codeg-core
+git_repo codeg-core
+keyring_store codeg-core
+logging codeg-core
+models codeg-core
+network codeg-core
+office_watch codeg-core
+parsers codeg-core
+process_tree codeg-core
+runtime_lock codeg-core
+workspace_transfer codeg-core
+web::event_bridge codeg-core
+web::upload_limit codeg-core
+acp::binary_lookup codeg-core
+acp::codex_model_catalog codeg-core
+acp::custom_registry codeg-core
+acp::delegation::link codeg-core
+acp::error codeg-core
+acp::feedback codeg-core
+acp::generation_paths codeg-core
+acp::internal_bus codeg-core
+acp::pending_permission codeg-core
+acp::plan_approval codeg-core
+acp::provider_models codeg-core
+acp::registry codeg-core
+acp::reply_step codeg-core
+acp::reported_usage codeg-core
+acp::trae codeg-core
+acp::types codeg-core
+chat_channel::types codeg-core
+commands::backup::managed_sections codeg-core
+commands::config_sync::source_device codeg-core
+commands::conversation_ops codeg-core
+commands::folders codeg-core
+commands::logging codeg-core
+commands::notification codeg-core
+commands::officecli codeg-core
+commands::system_settings_store codeg-core
+commands::token_usage codeg-core
+commands::worktree_convergence codeg-core
+forge::target codeg-core
+personal_agent::clock codeg-core
+personal_agent::due codeg-core
+personal_agent::gist codeg-core
+personal_agent::labels codeg-core
+personal_agent::ownership codeg-core
+
+# ---- codeg-acp: agent connections and the runtime around them
+acp codeg-acp
+agent_turn_files codeg-acp
+cli_run codeg-acp
+computer codeg-acp
+terminal codeg-acp
+text_generation codeg-acp
+parsers::antigravity codeg-acp
+browser::service_source codeg-acp
+browser::service_url codeg-acp
+browser::services codeg-acp
+commands::acp codeg-acp
+commands::codex_catalog codeg-acp
+commands::mcp codeg-acp
+commands::mcp_engine codeg-acp
+commands::model_provider codeg-acp
+commands::opencode_credentials codeg-acp
+commands::terminal codeg-acp
+
+# ---- codeg-work: board tasks, forges, commit messages
+commit_message codeg-work
+forge codeg-work
+work_task codeg-work
+commands::forge codeg-work
+commands::work_task codeg-work
+
+# ---- codeg-harness: harness catalog, skills, SpaceRing account
+harness codeg-harness
+skills codeg-harness
+srn codeg-harness
+commands::agent_skills codeg-harness
+commands::custom_skills codeg-harness
+commands::experts codeg-harness
+commands::generative_ui codeg-harness
+commands::harness codeg-harness
+commands::harness_mcp codeg-harness
+commands::harness_plugins codeg-harness
+commands::harness_skills codeg-harness
+commands::harness_updates codeg-harness
+commands::office_tools codeg-harness
+commands::science codeg-harness
+
+# ---- codeg-personal-agent
+personal_agent codeg-personal-agent
+commands::personal_agent codeg-personal-agent
+
+# ---- stays in the root package (inside modules mapped above)
+cli_run::agent_install codeg
+cli_run::automations codeg
+cli_run::http codeg
+cli_run::listener codeg
+cli_run::service codeg
+cli_run::worktree codeg
+srn::desktop codeg
+srn::web codeg
+db::bootstrap codeg
+
+# The root package's `db` facade re-exports its own `init_database` (the one
+# that applies a pending backup restore first) over core's `db::*`.
+@allow db db::bootstrap

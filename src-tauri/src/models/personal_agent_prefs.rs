@@ -2852,7 +2852,7 @@ mod tests {
     #[test]
     fn prefs_update_names_every_preference() {
         let tools: Value =
-            serde_json::from_str(crate::acp::delegation::companion::TOOL_SCHEMA_JSON).unwrap();
+            serde_json::from_str(codeg_mcp::companion::TOOL_SCHEMA_JSON).unwrap();
         let text = tools
             .as_array()
             .unwrap()

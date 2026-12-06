@@ -13,7 +13,7 @@ use super::agent::AgentType;
 use super::assistant::{AssistantAgentConfig, AssistantLabelSnapshot};
 use super::personal_agent_bots::BotAvatar;
 use super::system::AppLocale;
-use crate::acp::delegation::types::AgentDelegationDefaults;
+use codeg_protocol::acp::delegation::types::AgentDelegationDefaults;
 use crate::db::entities::personal_agent_batch::BatchKind;
 use crate::db::entities::personal_agent_check::{FactCheckState, FactVerdict};
 use crate::db::entities::personal_agent_dispatch::{DispatchMode, DispatchState};

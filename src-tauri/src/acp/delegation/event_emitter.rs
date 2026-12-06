@@ -37,7 +37,7 @@ use crate::acp::delegation::types::AssistantRef;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, DelegationResultSummary};
 use crate::models::AgentType;
-use crate::web::event_bridge::emit_with_state;
+use crate::acp::emit::emit_with_state;
 
 /// Capability the broker uses to publish `AcpEvent::DelegationCompleted`
 /// against the parent connection's event stream.

@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
-use crate::acp::delegation::types::AgentDelegationDefaults;
+use codeg_protocol::acp::delegation::types::AgentDelegationDefaults;
 
 pub use codeg_protocol::models::assistant::*;
 

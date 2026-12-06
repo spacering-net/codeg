@@ -51,7 +51,8 @@ use tokio::sync::RwLock;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::AcpEvent;
 use crate::models::agent::AgentType;
-use crate::web::event_bridge::{emit_with_state, EventEmitter};
+use crate::acp::emit::emit_with_state;
+use crate::web::event_bridge::EventEmitter;
 
 /// The name pi-acp (0.0.35+) gives a session it created after its first
 /// prompt, so the live path can leave it out.

@@ -934,7 +934,7 @@ pub enum AcpEvent {
     /// backend parks a one-shot per `question_id` waiting for the answer.
     QuestionRequest {
         question_id: String,
-        questions: Vec<crate::acp::question::QuestionSpec>,
+        questions: Vec<codeg_protocol::acp::question::QuestionSpec>,
     },
     /// A previously-pending question was answered (from any client) or canceled
     /// (the tool call was aborted / the connection drained). Clients clear the
@@ -2443,7 +2443,7 @@ mod envelope_tests {
             blob: None,
         };
         let read_back = prompt_block_from_wire(
-            &serde_json::to_value(crate::acp::connection::map_prompt_blocks(vec![block.clone()]))
+            &serde_json::to_value(codeg_history::acp::connection::map_prompt_blocks(vec![block.clone()]))
                 .expect("serializes")[0],
         )
         .expect("renderable");
@@ -2560,7 +2560,7 @@ mod envelope_tests {
                 description: None,
             },
         ];
-        let wire = serde_json::to_value(crate::acp::connection::map_prompt_blocks(sent.clone()))
+        let wire = serde_json::to_value(codeg_history::acp::connection::map_prompt_blocks(sent.clone()))
             .expect("wire blocks serialize");
         let read: Vec<PromptInputBlock> = wire
             .as_array()

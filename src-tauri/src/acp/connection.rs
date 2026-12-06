@@ -74,9 +74,8 @@ use crate::logging::throttle::LeadingEdgeThrottle;
 use crate::models::agent::AgentType;
 use crate::network::proxy;
 use crate::parsers::COMPACTION_SUMMARY_META_KEY;
-use crate::web::event_bridge::{
-    emit_with_state, emit_with_state_built, emit_with_state_gated, EventEmitter,
-};
+use crate::acp::emit::{emit_with_state, emit_with_state_built, emit_with_state_gated};
+use crate::web::event_bridge::EventEmitter;
 
 #[cfg(test)]
 #[path = "connection_message_boundaries_tests.rs"]
@@ -8971,7 +8970,7 @@ async fn run_connection(
             .with_service_watch(Some(crate::browser::services::ServiceWatch::new(
                 emitter.clone(),
                 state.read().await.owner_window_label.clone(),
-                crate::browser::types::ServiceSource::Agent,
+                codeg_protocol::browser::types::ServiceSource::Agent,
             ))),
     );
     let cwd_string = cwd.to_string_lossy().to_string();
