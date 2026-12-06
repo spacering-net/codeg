@@ -2766,7 +2766,7 @@ pub async fn spawn_agent_connection(
     agent_type: AgentType,
     working_dir: Option<String>,
     session_id: Option<String>,
-    runtime_env: BTreeMap<String, String>,
+    mut runtime_env: BTreeMap<String, String>,
     owner_window_label: String,
     emitter: EventEmitter,
     connections: Arc<tokio::sync::Mutex<HashMap<String, AgentConnection>>>,
@@ -2777,6 +2777,25 @@ pub async fn spawn_agent_connection(
     seed: SpawnSeed,
     selection: Option<Arc<crate::acp::selection::SelectionPersister>>,
 ) -> Result<tokio::sync::oneshot::Receiver<()>, AcpError> {
+    let plugin_env = match emitter.host_plugins() {
+        Some(plugins) => plugins
+            .agent_launch_environment(agent_type, working_dir.as_deref(), session_id.as_deref())
+            .await
+            .map_err(|error| AcpError::SpawnFailed(error.to_string()))?,
+        None => BTreeMap::new(),
+    };
+    let configured_env = (!plugin_env.is_empty()).then(|| runtime_env.clone());
+    for (key, value) in plugin_env {
+        if cfg!(windows)
+            && runtime_env
+                .keys()
+                .any(|existing| existing.eq_ignore_ascii_case(&key))
+        {
+            continue;
+        }
+        runtime_env.entry(key).or_insert(value);
+    }
+
     // Use the same cwd for launch settings, the subprocess and session/new.
     let launch_cwd = resolve_working_dir(working_dir.as_deref());
     // Create the authoritative session state up front. Subsequent emit_with_state
@@ -3013,12 +3032,12 @@ pub async fn spawn_agent_connection(
     let cleanup_connection_id = connection_id.clone();
     let state_clone = Arc::clone(&session_state);
 
-    // Canonical config fingerprint of what this process is launching with.
-    // Derived from the same `runtime_env` we hand the agent (minus per-launch
-    // volatile keys) plus the agent's native config file content, so a later
-    // settings save can be compared against it to detect a stale running session.
-    let config_fingerprint =
-        crate::commands::acp::fingerprint_config(agent_type, &runtime_env);
+    // Settings recompute this fingerprint from the configured environment.
+    // Plugin additions are scoped to this launch.
+    let config_fingerprint = crate::commands::acp::fingerprint_config(
+        agent_type,
+        configured_env.as_ref().unwrap_or(&runtime_env),
+    );
 
     // Insert the entry BEFORE spawning the background task so that a
     // fast-failing `run_connection` can never remove it before it was
@@ -3121,6 +3140,7 @@ pub async fn spawn_agent_connection(
                 .await;
         }
 
+        let failed = result.is_err();
         if let Err(e) = result {
             let code = e.code().map(String::from);
             emit_with_state(
@@ -3162,6 +3182,8 @@ pub async fn spawn_agent_connection(
             },
         )
         .await;
+        let session = state_clone.read().await;
+        crate::host_plugins::lifecycle::observe_agent_close(&emitter_clone, &session, failed);
                 // Connection loop ended; `block_on` returns and `_cleanup`
                 // (bound at the top of the thread body) drops next, removing
                 // the manager map entry — same as on a panic unwind.
