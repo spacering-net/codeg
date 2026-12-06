@@ -501,8 +501,20 @@ export function BotFacePicker({
             <TooltipPrimitive.Content
               side="bottom"
               sideOffset={6}
+              // Marked for the face: the pointer on it is still over the
+              // face's host (`useFaceHover`), though it sits in a portal.
               data-pa-face-hint
-              className="z-50 rounded-xl border border-border/70 bg-popover px-3 py-1 text-sm text-popover-foreground shadow-md duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0"
+              // Pressed, the same as the face — on the press, not the click:
+              // the press takes the focus off the face, which closes a hint
+              // it opened before the click could land. Its default kept from
+              // taking the focus from the bubble that opens with it.
+              onPointerDown={(e) => {
+                if (disabled || e.button > 0) return
+                e.preventDefault()
+                setHint(false)
+                setOpen(true)
+              }}
+              className="z-50 cursor-pointer rounded-xl border border-border/70 bg-popover px-3 py-1 text-sm text-popover-foreground shadow-md duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=delayed-open]:animate-in data-[state=delayed-open]:fade-in-0"
             >
               {t("edit")}
             </TooltipPrimitive.Content>

@@ -391,8 +391,10 @@ function PictureAvatar({
  *  a row or a tile marked `data-pa-face-host`: whether it is there, and how
  *  many times it came over (each a perk of the body); where it is goes to
  *  `aim` once a frame at most — from the face's middle, in its sizes (at
- *  least 60px), `null` once it leaves. A touch is not a pointer that
- *  hovers. */
+ *  least 60px), `null` once it leaves. Its own hint (`data-pa-face-hint`,
+ *  in a portal) counts as the host: the pointer gone from the host onto it
+ *  has not left, nor come over again once back. A touch is not a pointer
+ *  that hovers. */
 function useFaceHover(
   ref: RefObject<HTMLElement | null>,
   on: boolean,
@@ -417,6 +419,9 @@ function useFaceHover(
         (at.y - (r.top + r.height / 2)) / unit,
       ])
     }
+    let inside = false
+    const onHint = (node: EventTarget | null) =>
+      node instanceof Element && node.closest("[data-pa-face-hint]") != null
     const move = (e: PointerEvent) => {
       if (e.pointerType === "touch") return
       at = { x: e.clientX, y: e.clientY }
@@ -424,24 +429,57 @@ function useFaceHover(
     }
     const enter = (e: PointerEvent) => {
       if (e.pointerType === "touch") return
-      setOver(true)
-      setPerks((n) => n + 1)
+      back()
+      if (!inside) {
+        inside = true
+        setOver(true)
+        setPerks((n) => n + 1)
+      }
       move(e)
     }
     const leave = () => {
+      back()
+      inside = false
       at = null
       if (frame) cancelAnimationFrame(frame)
       frame = 0
       setOver(false)
       aim(null)
     }
+    // Off the host onto its hint: followed there, from the document, until
+    // it is back on the host or gone from both.
+    // `pointerover` too: the hint gone from under a still pointer (pressed,
+    // the editor's bubble in its place) — the browser's hover moving on to
+    // what is under it now says where the pointer is.
+    const watched = ["pointermove", "pointerover", "pointerout"] as const
+    const away = (e: PointerEvent) => {
+      if (e.type === "pointerout") {
+        // Out of the window from the hint.
+        if (e.relatedTarget == null) leave()
+        return
+      }
+      if (host.contains(e.target as Node)) return
+      if (onHint(e.target)) move(e)
+      else leave()
+    }
+    function back() {
+      for (const type of watched) document.removeEventListener(type, away)
+    }
+    const off = (e: PointerEvent) => {
+      if (inside && onHint(e.relatedTarget)) {
+        for (const type of watched) document.addEventListener(type, away)
+        return
+      }
+      leave()
+    }
     host.addEventListener("pointerenter", enter)
     host.addEventListener("pointermove", move)
-    host.addEventListener("pointerleave", leave)
+    host.addEventListener("pointerleave", off)
     return () => {
       host.removeEventListener("pointerenter", enter)
       host.removeEventListener("pointermove", move)
-      host.removeEventListener("pointerleave", leave)
+      host.removeEventListener("pointerleave", off)
+      back()
       if (frame) cancelAnimationFrame(frame)
       setOver(false)
       aim(null)

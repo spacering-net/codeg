@@ -358,6 +358,81 @@ describe("the pointer over a face", () => {
     expect(el.hasAttribute("data-hover")).toBe(false)
   })
 
+  it("follows it onto its hint and back, without a perk on return", () => {
+    const { container } = render(
+      <div data-pa-face-host>
+        <BotAvatar avatar={face} name="Dev" size={28} look="idle" />
+      </div>
+    )
+    // The hint, as a tooltip's: in a portal, outside the host.
+    const hint = document.createElement("div")
+    hint.setAttribute("data-pa-face-hint", "")
+    hint.textContent = "Edit avatar"
+    document.body.appendChild(hint)
+    const host = container.querySelector("[data-pa-face-host]")!
+    const el = root(container)
+    boxed(el)
+    const send = (
+      type: string,
+      target: EventTarget,
+      relatedTarget: EventTarget | null,
+      clientX = 0,
+      clientY = 0
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: type !== "pointerenter" && type !== "pointerleave",
+        clientX,
+        clientY,
+        relatedTarget,
+      })
+      Object.defineProperty(event, "pointerType", { value: "mouse" })
+      act(() => {
+        target.dispatchEvent(event)
+      })
+    }
+    try {
+      send("pointerenter", host, null, 114, 114)
+      frames(10)
+      expect(el.getAttribute("data-perk")).toBe("a")
+      // Off the host onto the hint: still over, and it looks down at it.
+      send("pointerleave", host, hint)
+      expect(el.hasAttribute("data-hover")).toBe(true)
+      send("pointermove", hint, null, 114, 300)
+      frames(10)
+      const down = art(el).innerHTML
+      send("pointermove", hint, null, 114, -300)
+      frames(10)
+      expect(art(el).innerHTML).not.toBe(down)
+      // Back on the host: no second perk.
+      send("pointerenter", host, hint, 114, 130)
+      frames(2)
+      expect(el.getAttribute("data-perk")).toBe("a")
+      expect(el.hasAttribute("data-hover")).toBe(true)
+      // Onto the hint again, then out of the window from it: gone.
+      send("pointerleave", host, hint)
+      send("pointerout", hint, null)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+      // Onto the hint, then somewhere else on the page: gone too.
+      send("pointerenter", host, null, 114, 114)
+      expect(el.getAttribute("data-perk")).toBe("b")
+      send("pointerleave", host, hint)
+      send("pointermove", document.body, null, 500, 500)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+      // Onto the hint, which goes from under the still pointer: the hover
+      // moving on to what is there now says it is gone.
+      send("pointerenter", host, null, 114, 114)
+      send("pointerleave", host, hint)
+      send("pointerover", document.body, null, 114, 140)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+      // Off the host elsewhere: gone at once.
+      send("pointerenter", host, null, 114, 114)
+      send("pointerleave", host, document.body)
+      expect(el.hasAttribute("data-hover")).toBe(false)
+    } finally {
+      hint.remove()
+    }
+  })
+
   it("turns to it where WebKit never sees a group inside an SVG on screen", () => {
     // WebKit's IntersectionObserver: an element inside an SVG (the `<g>` a
     // face is drawn into) has an empty box and never intersects; the `<svg>`
