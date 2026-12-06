@@ -10,6 +10,8 @@ export type ShortcutActionId =
   | "open_settings"
   | "close_current_tab"
   | "reopen_last_closed_tab"
+  | "open_browser_tab"
+  | "focus_address_bar"
   | "close_all_file_tabs"
   | "next_tab"
   | "prev_tab"
@@ -78,6 +80,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: "reopen_last_closed_tab",
+  },
+  {
+    id: "open_browser_tab",
+  },
+  {
+    id: "focus_address_bar",
   },
   {
     id: "close_all_file_tabs",
@@ -213,6 +221,10 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   open_settings: "mod+,",
   close_current_tab: "mod+w",
   reopen_last_closed_tab: "mod+shift+t",
+  // `mod+b` is the sidebar and `mod+t` a new terminal tab; these two are the
+  // browser's own, unused anywhere else in the app.
+  open_browser_tab: "mod+shift+b",
+  focus_address_bar: "mod+l",
   close_all_file_tabs: "mod+shift+w",
   next_tab: "mod+tab",
   prev_tab: "mod+shift+tab",

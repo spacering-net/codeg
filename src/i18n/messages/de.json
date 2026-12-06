@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "Assistenten durchschalten",
         "description": "Auf der Assistentenseite: zwischen den zuletzt geöffneten Assistenten wechseln"
+      },
+      "open_browser_tab": {
+        "title": "Browser-Tab öffnen",
+        "description": "Öffnet einen leeren Browser-Tab mit bereitem Adressfeld."
+      },
+      "focus_address_bar": {
+        "title": "Adressleiste fokussieren",
+        "description": "Setzt den Cursor in das Adressfeld der geöffneten Seite."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "Tippen, um Konversationen zu suchen",
       "typeToSearchFiles": "Tippen, um Dateien oder Verzeichnisse zu suchen",
       "noResults": "Keine Ergebnisse gefunden.",
-      "untitledConversation": "Unbenannte Konversation"
+      "untitledConversation": "Unbenannte Konversation",
+      "openInBrowser": "„{url}“ im Browser öffnen"
     },
     "folderTitleBar": {
       "showSidebar": "Seitenleiste anzeigen",

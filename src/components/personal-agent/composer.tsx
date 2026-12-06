@@ -57,6 +57,8 @@ import {
   stripEmbeddedReferences,
 } from "@/components/chat/composer/reference-uri"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
+import { assistantComposerHandoffId } from "@/components/chat/composer/composer-browser-menu"
+import { usePageHandoffAttachment } from "@/components/chat/composer/use-page-handoff-attachment"
 import type { InputAttachment } from "@/components/chat/message-input-attachments"
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
@@ -233,6 +235,19 @@ export function PersonalAgentComposer({
     promptCapabilities: ASSUMED_PROMPT_CAPABILITIES,
     defaultPath: agent.workdir,
     logLabel: "PersonalAgentComposer",
+  })
+
+  // The built-in browser's "send to chat", the same one the conversation's box
+  // takes: an element the person picked, a picture of the page, or what it
+  // printed lands here, in the box that asked for it. The address is this
+  // assistant's, so a page handed to a conversation (or to another assistant's
+  // box) is left alone.
+  const handoffId = assistantComposerHandoffId(agent)
+  usePageHandoffAttachment({
+    composerId: handoffId,
+    attach,
+    editorRef,
+    embeddedContext: ASSUMED_PROMPT_CAPABILITIES.embedded_context,
   })
 
   // Its attachments kept as they change — not before the kept ones are back
@@ -678,6 +693,7 @@ export function PersonalAgentComposer({
                   attachOnly
                   disabled={readOnly || busy}
                   attachments={attach}
+                  browserTarget={{ id: handoffId }}
                   // `border-0`: the button's transparent border would clip
                   // the fill a pixel short of the send button's on each side.
                   triggerClassName={cn(
