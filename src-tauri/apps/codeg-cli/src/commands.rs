@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::time::Instant;
 
-use crate::cli_run::wire::{AgentEntry, AssistantEntry, RuntimeKind, Subtype};
+use codeg_protocol::cli_run::wire::{AgentEntry, AssistantEntry, RuntimeKind, Subtype};
 
 use super::args::{GlobalArgs, ListArgs, OpenArgs, OutputFormat};
 use super::connect::{self, Candidate, CandidateState, Env, Level};

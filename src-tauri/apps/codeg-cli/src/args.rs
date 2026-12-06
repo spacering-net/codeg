@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::cli_run::PermissionPolicy;
+use codeg_protocol::cli_run::policy::PermissionPolicy;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -601,7 +601,7 @@ fn parse_worktree_name(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Ok(String::new());
     }
-    crate::cli_run::worktree::check_name(raw).map(|()| raw.to_string())
+    codeg_protocol::cli_run::worktree::check_name(raw).map(|()| raw.to_string())
 }
 
 fn parse_config(raw: &str) -> Result<(String, String), String> {

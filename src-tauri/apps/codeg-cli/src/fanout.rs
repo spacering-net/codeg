@@ -22,9 +22,9 @@ use serde_json::json;
 use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
 
-use crate::cli_run::wire::{CancelReason, EventBody, RunEvent};
-use crate::cli_run::worktree::MAX_NAME;
-use crate::cli_run::PermissionPolicy;
+use codeg_protocol::cli_run::wire::{CancelReason, EventBody, RunEvent};
+use codeg_protocol::cli_run::worktree::MAX_NAME;
+use codeg_protocol::cli_run::policy::PermissionPolicy;
 
 use super::args::{GlobalArgs, OutputFormat, RunArgs, Target};
 use super::connect::Env;
@@ -494,7 +494,7 @@ pub fn output_for(path: &Path, index: usize, label: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli_run::wire::Subtype;
+    use codeg_protocol::cli_run::wire::Subtype;
 
     #[test]
     fn every_target_writes_a_file_of_its_own() {
@@ -530,7 +530,7 @@ mod tests {
             RunEvent::new(
                 3,
                 Some("r".into()),
-                EventBody::Result(Box::new(crate::cli_run::wire::RunResult {
+                EventBody::Result(Box::new(codeg_protocol::cli_run::wire::RunResult {
                     subtype: Subtype::Success,
                     is_error: false,
                     result: Some("Done.".into()),
@@ -568,7 +568,7 @@ mod tests {
         let event = RunEvent::new(
             3,
             Some("r".into()),
-            EventBody::Result(Box::new(crate::cli_run::wire::RunResult {
+            EventBody::Result(Box::new(codeg_protocol::cli_run::wire::RunResult {
                 subtype: Subtype::Success,
                 is_error: false,
                 result: None,

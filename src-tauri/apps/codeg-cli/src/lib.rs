@@ -22,7 +22,7 @@ mod stdin;
 
 use std::process::ExitCode;
 
-use crate::cli_run::wire::{ErrorBody, ErrorInfo, Subtype};
+use codeg_protocol::cli_run::wire::{ErrorBody, ErrorInfo, Subtype};
 
 pub use args::Cli;
 

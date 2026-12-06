@@ -15,13 +15,13 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
-use crate::cli_run::output_schema::check_shape;
-use crate::cli_run::service::MAX_PROMPT_BYTES;
-use crate::cli_run::wire::{
+use codeg_protocol::cli_run::output_schema::check_shape;
+use codeg_protocol::cli_run::service::MAX_PROMPT_BYTES;
+use codeg_protocol::cli_run::wire::{
     capability, CancelReason, ErrorInfo, EventBody, EventsRequest, EventsResponse, PromptBlock,
     ReserveResponse, RunEvent, StartRequest, StartResponse, Subtype,
 };
-use crate::cli_run::PermissionPolicy;
+use codeg_protocol::cli_run::policy::PermissionPolicy;
 
 use super::args::{GlobalArgs, RunArgs, Target};
 use super::connect::{self, Connection, Env};
@@ -493,7 +493,7 @@ async fn read_result(
     out: &Arc<Output>,
     run_id: &str,
 ) -> Result<RunEvent, Failure> {
-    let got: crate::cli_run::wire::GetResponse = conn
+    let got: codeg_protocol::cli_run::wire::GetResponse = conn
         .post(
             "cli_run_get",
             &json!({ "runId": run_id }),
@@ -572,7 +572,7 @@ pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
         .unwrap_or_else(|| "output".into());
     let tmp = dir.join(format!(
         ".{name}.tmp-{}",
-        crate::cli_run::hello::random_hex(4)
+        codeg_protocol::cli_run::hello::random_hex(4)
     ));
     let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
@@ -672,8 +672,8 @@ fn incompatible(conn: &Connection, capability: &str, what: &str) -> Failure {
              Nothing was sent.",
             conn.source,
             match conn.hello.runtime {
-                crate::cli_run::wire::RuntimeKind::Desktop => "desktop",
-                crate::cli_run::wire::RuntimeKind::Server => "server",
+                codeg_protocol::cli_run::wire::RuntimeKind::Desktop => "desktop",
+                codeg_protocol::cli_run::wire::RuntimeKind::Server => "server",
             },
             conn.hello.version
         ),
@@ -687,14 +687,14 @@ fn incompatible(conn: &Connection, capability: &str, what: &str) -> Failure {
 /// capability check reports as such.
 fn open_refusal(
     remote: bool,
-    runtime: crate::cli_run::wire::RuntimeKind,
+    runtime: codeg_protocol::cli_run::wire::RuntimeKind,
     source: &str,
 ) -> Option<Failure> {
     let why = if remote {
         "--open opens the conversation in this computer's desktop app; it does not go with \
          --url"
             .to_string()
-    } else if runtime != crate::cli_run::wire::RuntimeKind::Desktop {
+    } else if runtime != codeg_protocol::cli_run::wire::RuntimeKind::Desktop {
         format!("--open needs the desktop app; {source} is a codeg-server")
     } else {
         return None;
@@ -869,7 +869,7 @@ impl Signals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli_run::wire::RunResult;
+    use codeg_protocol::cli_run::wire::RunResult;
 
     #[test]
     fn a_local_workspace_is_made_absolute_as_written() {
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn open_goes_with_this_computers_desktop_only() {
-        use crate::cli_run::wire::RuntimeKind;
+        use codeg_protocol::cli_run::wire::RuntimeKind;
         assert!(open_refusal(false, RuntimeKind::Desktop, "f").is_none());
         for (remote, runtime) in [
             (false, RuntimeKind::Server),

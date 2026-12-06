@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::time::Instant;
 
-use crate::cli_run::wire::{
+use codeg_protocol::cli_run::wire::{
     capability, AgentInstallGetRequest, AgentInstallRequest, AgentInstallState, AutomationEntry,
     AutomationRunGetRequest, AutomationRunRequest, AutomationRunState, Subtype,
     STILL_RUNNING_EXIT_CODE,
@@ -155,7 +155,7 @@ async fn install_inner(
             let error = state
                 .error
                 .clone()
-                .unwrap_or_else(|| crate::cli_run::wire::ErrorInfo {
+                .unwrap_or_else(|| codeg_protocol::cli_run::wire::ErrorInfo {
                     code: "install_failed".into(),
                     message: format!("{} could not be installed", state.agent),
                     next_steps: Vec::new(),
