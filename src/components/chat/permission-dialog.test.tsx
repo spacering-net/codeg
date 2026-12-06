@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { PermissionDialog } from "./permission-dialog"
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import type { PendingPermission } from "@/contexts/acp-connections-context"
 
 // MessageResponse (Streamdown) pulls in async Shiki highlighting + the
@@ -573,5 +574,58 @@ describe("PermissionDialog", () => {
     )
     expect(screen.queryByText(/Something new/)).toBeNull()
     expect(screen.getByText("Allow once")).toBeInTheDocument()
+  })
+
+  it("shows a prominent human-review fallback badge when requireHuman is true and hides it otherwise", () => {
+    const onRespond = vi.fn()
+    const normalPermission: PendingPermission = {
+      request_id: "req-normal",
+      tool_call: { title: "ls", kind: "execute" },
+      options: baseOptions,
+    }
+    const { rerender } = renderWithIntl(
+      <PermissionDialog permission={normalPermission} onRespond={onRespond} />
+    )
+    expect(
+      document.querySelector('[data-slot="permission-require-human-badge"]')
+    ).toBeNull()
+
+    const fallbackPermission: PendingPermission = {
+      request_id: "req-fallback",
+      tool_call: { title: "rm -rf tmp", kind: "delete" },
+      options: baseOptions,
+      requireHuman: true,
+    }
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PermissionDialog
+          permission={fallbackPermission}
+          onRespond={onRespond}
+        />
+      </NextIntlClientProvider>
+    )
+    const badgeEn = document.querySelector(
+      '[data-slot="permission-require-human-badge"]'
+    )
+    expect(badgeEn).not.toBeNull()
+    expect(badgeEn).toHaveTextContent("Human review required (policy fallback)")
+
+    // Also verify zh-CN localization and that approval buttons stay interactive.
+    rerender(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <PermissionDialog
+          permission={fallbackPermission}
+          onRespond={onRespond}
+        />
+      </NextIntlClientProvider>
+    )
+    const badgeZh = document.querySelector(
+      '[data-slot="permission-require-human-badge"]'
+    )
+    expect(badgeZh).not.toBeNull()
+    expect(badgeZh).toHaveTextContent("需人工确认（策略回退）")
+
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }))
+    expect(onRespond).toHaveBeenCalledWith("req-fallback", "reject")
   })
 })
