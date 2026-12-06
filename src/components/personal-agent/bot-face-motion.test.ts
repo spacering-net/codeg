@@ -99,7 +99,9 @@ describe("holding a face still while the window is out of sight", () => {
       expect(el.getAttribute("data-hidden")).toBe("")
     } finally {
       if (original) Object.defineProperty(document, "visibilityState", original)
-      else delete (document as unknown as { visibilityState?: string }).visibilityState
+      else
+        delete (document as unknown as { visibilityState?: string })
+          .visibilityState
       stop()
     }
   })
