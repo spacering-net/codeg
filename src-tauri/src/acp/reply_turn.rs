@@ -1128,6 +1128,7 @@ mod tests {
             }),
             options: Vec::new(),
             queued: 0,
+            require_human: false,
         }
     }
 

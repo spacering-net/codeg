@@ -68,6 +68,10 @@ use crate::acp::types::{
     SessionConfigSelectOptionInfo, SessionFailureRecord, SessionModeInfo, SessionModeStateInfo,
     SessionNotice, ToolApprovalInfo, ToolCallImageInfo, UserMessageBlock,
 };
+use crate::host_plugins::lifecycle::{
+    PermissionHookAction, PermissionHookOutcome, PermissionHookRequest, SessionHookScope,
+    SessionPermissionHooks,
+};
 use crate::logging::throttle::LeadingEdgeThrottle;
 use crate::models::agent::AgentType;
 use crate::network::proxy;
@@ -2766,7 +2770,7 @@ pub async fn spawn_agent_connection(
     agent_type: AgentType,
     working_dir: Option<String>,
     session_id: Option<String>,
-    runtime_env: BTreeMap<String, String>,
+    mut runtime_env: BTreeMap<String, String>,
     owner_window_label: String,
     emitter: EventEmitter,
     connections: Arc<tokio::sync::Mutex<HashMap<String, AgentConnection>>>,
@@ -2777,6 +2781,25 @@ pub async fn spawn_agent_connection(
     seed: SpawnSeed,
     selection: Option<Arc<crate::acp::selection::SelectionPersister>>,
 ) -> Result<tokio::sync::oneshot::Receiver<()>, AcpError> {
+    let plugin_env = match emitter.host_plugins() {
+        Some(plugins) => plugins
+            .agent_launch_environment(agent_type, working_dir.as_deref(), session_id.as_deref())
+            .await
+            .map_err(|error| AcpError::SpawnFailed(error.to_string()))?,
+        None => BTreeMap::new(),
+    };
+    let configured_env = (!plugin_env.is_empty()).then(|| runtime_env.clone());
+    for (key, value) in plugin_env {
+        if cfg!(windows)
+            && runtime_env
+                .keys()
+                .any(|existing| existing.eq_ignore_ascii_case(&key))
+        {
+            continue;
+        }
+        runtime_env.entry(key).or_insert(value);
+    }
+
     // Use the same cwd for launch settings, the subprocess and session/new.
     let launch_cwd = resolve_working_dir(working_dir.as_deref());
     // Create the authoritative session state up front. Subsequent emit_with_state
@@ -3013,12 +3036,12 @@ pub async fn spawn_agent_connection(
     let cleanup_connection_id = connection_id.clone();
     let state_clone = Arc::clone(&session_state);
 
-    // Canonical config fingerprint of what this process is launching with.
-    // Derived from the same `runtime_env` we hand the agent (minus per-launch
-    // volatile keys) plus the agent's native config file content, so a later
-    // settings save can be compared against it to detect a stale running session.
-    let config_fingerprint =
-        crate::commands::acp::fingerprint_config(agent_type, &runtime_env);
+    // Settings recompute this fingerprint from the configured environment.
+    // Plugin additions are scoped to this launch.
+    let config_fingerprint = crate::commands::acp::fingerprint_config(
+        agent_type,
+        configured_env.as_ref().unwrap_or(&runtime_env),
+    );
 
     // Insert the entry BEFORE spawning the background task so that a
     // fast-failing `run_connection` can never remove it before it was
@@ -3121,6 +3144,7 @@ pub async fn spawn_agent_connection(
                 .await;
         }
 
+        let failed = result.is_err();
         if let Err(e) = result {
             let code = e.code().map(String::from);
             emit_with_state(
@@ -3162,6 +3186,8 @@ pub async fn spawn_agent_connection(
             },
         )
         .await;
+        let session = state_clone.read().await;
+        crate::host_plugins::lifecycle::observe_agent_close(&emitter_clone, &session, failed);
                 // Connection loop ended; `block_on` returns and `_cleanup`
                 // (bound at the top of the thread body) drops next, removing
                 // the manager map entry — same as on a panic unwind.
@@ -3208,6 +3234,7 @@ impl PermissionReply {
 /// A parked permission-card responder, as [`PermissionQueue`] holds it.
 struct PendingPermission {
     reply: PermissionReply,
+    require_human: bool,
     /// The request's `$/cancel_request` marker, shared with its watcher: the
     /// queue reads it so it never promotes a card the agent already withdrew.
     withdrawn: RequestCancellation,
@@ -3278,6 +3305,7 @@ impl PermissionResponder for PendingPermission {
 /// entry is a move, not a rebuild.
 struct QueuedPermission {
     request_id: String,
+    require_human: bool,
     tool_call: serde_json::Value,
     options: Vec<PermissionOptionInfo>,
 }
@@ -3312,6 +3340,23 @@ struct PermissionDecision {
     tool_call_id: String,
     option_kind: String,
     option_name: String,
+}
+
+impl PermissionDecision {
+    fn from_option(
+        tool_call_id: String,
+        options: &[PermissionOptionInfo],
+        option_id: &str,
+    ) -> Option<Self> {
+        let option = options
+            .iter()
+            .find(|option| option.option_id == option_id)?;
+        (!tool_call_id.is_empty()).then(|| Self {
+            tool_call_id,
+            option_kind: option.kind.clone(),
+            option_name: option.name.clone(),
+        })
+    }
 }
 
 /// Where a card stood when it left [`PermissionQueue`].
@@ -3394,6 +3439,11 @@ struct PermissionQueue<R = PendingPermission> {
     /// Dropping the sender is the signal; the bridged task then cancels its
     /// question and answers the agent `Cancelled`.
     detached: Vec<oneshot::Sender<()>>,
+    /// An awaited policy can be running before its card enters the queue.
+    /// Invalidate those requests too when the turn is stopped or completed.
+    policy_epoch: CancellationToken,
+    /// Tool calls gated by a policy currently evaluating, for Stop cleanup.
+    policy_tool_calls: BTreeMap<String, String>,
 }
 
 // Hand-written rather than derived: `#[derive(Default)]` would demand
@@ -3405,6 +3455,8 @@ impl<R> Default for PermissionQueue<R> {
             showing: None,
             waiting: VecDeque::new(),
             detached: Vec::new(),
+            policy_epoch: CancellationToken::new(),
+            policy_tool_calls: BTreeMap::new(),
         }
     }
 }
@@ -3444,16 +3496,8 @@ impl<R: PermissionResponder> PermissionQueue<R> {
                 decision: None,
             };
         };
-        let decision = parked
-            .options
-            .iter()
-            .find(|o| o.option_id == option_id)
-            .filter(|_| !parked.tool_call_id.is_empty())
-            .map(|o| PermissionDecision {
-                tool_call_id: parked.tool_call_id.clone(),
-                option_kind: o.kind.clone(),
-                option_name: o.name.clone(),
-            });
+        let decision =
+            PermissionDecision::from_option(parked.tool_call_id, &parked.options, &option_id);
         parked.responder.respond_selected(option_id);
         ResolvedPermission {
             answered: true,
@@ -3539,6 +3583,8 @@ impl<R: PermissionResponder> PermissionQueue<R> {
         }
         self.waiting.clear();
         self.detached.clear();
+        std::mem::take(&mut self.policy_epoch).cancel();
+        self.policy_tool_calls.clear();
         self.showing.take()
     }
 
@@ -3557,8 +3603,8 @@ impl<R: PermissionResponder> PermissionQueue<R> {
     }
 
     /// The tool calls the parked cards ask about: the one on screen first,
-    /// then the waiting ones in order, each once. A card that names no tool
-    /// call adds nothing.
+    /// then the waiting ones in order and the ones still evaluating policy.
+    /// A call appears only once, and missing call IDs are skipped.
     fn parked_tool_call_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
         for request_id in self
@@ -3570,6 +3616,11 @@ impl<R: PermissionResponder> PermissionQueue<R> {
                 if !parked.tool_call_id.is_empty() && !ids.contains(&parked.tool_call_id) {
                     ids.push(parked.tool_call_id.clone());
                 }
+            }
+        }
+        for tool_call_id in self.policy_tool_calls.values() {
+            if !tool_call_id.is_empty() && !ids.contains(tool_call_id) {
+                ids.push(tool_call_id.clone());
             }
         }
         ids
@@ -3610,23 +3661,71 @@ async fn admit_permission(
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     reply: PermissionReply,
-    card: QueuedPermission,
+    mut card: QueuedPermission,
+    policy: Option<(CancellationToken, PermissionHookOutcome)>,
 ) {
     let cancellation = reply.cancellation();
     let (settled_tx, settled_rx) = oneshot::channel();
     let request_id = card.request_id.clone();
-    admit_card(
-        perms,
-        state,
-        emitter,
-        PendingPermission {
-            reply,
-            withdrawn: cancellation.clone(),
-            _settled: settled_tx,
-        },
-        card,
-    )
-    .await;
+    let mut responder = PendingPermission {
+        reply,
+        require_human: false,
+        withdrawn: cancellation.clone(),
+        _settled: settled_tx,
+    };
+    let mut queue = perms.lock().await;
+    if let Some((epoch, policy)) = policy {
+        queue.policy_tool_calls.remove(&request_id);
+        if epoch.is_cancelled() || cancellation.is_cancelled() {
+            responder.respond_cancelled();
+            return;
+        }
+        let outcome = match policy {
+            PermissionHookOutcome::Decided(policy) if !policy.is_current() => {
+                PermissionHookOutcome::RequireHuman(
+                    "Permission policies changed before resolution".into(),
+                )
+            }
+            outcome => outcome,
+        };
+        if let PermissionHookOutcome::Decided(policy) = outcome {
+            let (option_id, decision) = match policy.action {
+                PermissionHookAction::Select { option_id } => {
+                    let tool_call_id =
+                        crate::acp::session_state::extract_tool_call_id(&card.tool_call);
+                    let decision =
+                        PermissionDecision::from_option(tool_call_id, &card.options, &option_id);
+                    responder.respond_selected(option_id.clone());
+                    (Some(option_id), decision)
+                }
+                PermissionHookAction::Cancel {} => {
+                    responder.respond_cancelled();
+                    (None, None)
+                }
+            };
+            tracing::info!(%request_id, plugin_id = %policy.plugin_id, "Host plugin settled ACP permission");
+            publish_permission_resolution(
+                state,
+                emitter,
+                request_id,
+                option_id,
+                PermissionAnswerOrigin::HostPlugin {
+                    plugin_id: policy.plugin_id,
+                },
+                decision,
+                chrono::Utc::now(),
+            )
+            .await;
+            return;
+        }
+        if let PermissionHookOutcome::RequireHuman(reason) = outcome {
+            tracing::warn!(%request_id, %reason, "Permission requires a human decision");
+            card.require_human = true;
+            responder.require_human = true;
+        }
+    }
+    admit_card(&mut queue, state, emitter, responder, card).await;
+    drop(queue);
     watch_permission_withdrawal(
         cx,
         cancellation,
@@ -3638,16 +3737,14 @@ async fn admit_permission(
     );
 }
 
-/// The queue half of [`admit_permission`]: admit, then publish the card or the
-/// new queue depth while still holding the lock.
+/// Publish the card or updated queue depth while holding the permission queue lock.
 async fn admit_card(
-    perms: &PendingPermissions,
+    queue: &mut PermissionQueue,
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     responder: PendingPermission,
     card: QueuedPermission,
 ) {
-    let mut queue = perms.lock().await;
     let scope = permission_log_scope(state).await;
     let request_id = card.request_id.clone();
     match queue.admit(responder, card) {
@@ -3666,6 +3763,7 @@ async fn admit_card(
                     request_id: card.request_id,
                     tool_call: card.tool_call,
                     options: card.options,
+                    require_human: card.require_human,
                     queued: 0,
                 },
             )
@@ -3709,6 +3807,15 @@ async fn resolve_permission(
     origin: PermissionAnswerOrigin,
 ) {
     let mut queue = perms.lock().await;
+    if !origin.is_human()
+        && queue
+            .responders
+            .get(&request_id)
+            .is_some_and(|parked| parked.responder.require_human)
+    {
+        tracing::warn!(%request_id, source = origin.kind(), "Rejected an automatic permission answer");
+        return;
+    }
     let resolved = queue.resolve(&request_id, option_id.clone());
     if !resolved.answered {
         return;
@@ -3724,15 +3831,35 @@ async fn resolve_permission(
         let depth = queue.waiting_len();
         publish_promoted(state, emitter, &scope, &request_id, card, depth).await;
     }
-    // Only an answer that took effect gets here (a stale or duplicate one
-    // returned above), so this option and origin are the effective ones.
+    publish_permission_resolution(
+        state,
+        emitter,
+        request_id,
+        Some(option_id),
+        origin,
+        resolved.decision,
+        decided_at,
+    )
+    .await;
+}
+
+async fn publish_permission_resolution(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    request_id: String,
+    option_id: Option<String>,
+    origin: PermissionAnswerOrigin,
+    decision: Option<PermissionDecision>,
+    decided_at: chrono::DateTime<chrono::Utc>,
+) {
+    let origin = origin.for_event();
     let origin_kind = origin.kind();
     emit_with_state(
         state,
         emitter,
         AcpEvent::PermissionResolved {
             request_id,
-            option_id: Some(option_id.clone()),
+            option_id: option_id.clone(),
             origin: Some(origin),
         },
     )
@@ -3745,14 +3872,14 @@ async fn resolve_permission(
     // yet, though: a cancel before the adapter acts on the answer keeps the
     // old query. Its replacement's first report says it happened
     // (`clear_context_restarted`).
-    {
+    if let Some(option_id) = option_id {
         let mut state = state.write().await;
         if state.remote_control.is_some() && clear_context_plan_option(state.agent_type, &option_id)
         {
             state.clear_context_restart_pending = true;
         }
     }
-    if let Some(decision) = resolved.decision {
+    if let Some(decision) = decision {
         emit_with_state(
             state,
             emitter,
@@ -3823,6 +3950,7 @@ async fn publish_promoted(
             request_id: card.request_id,
             tool_call: card.tool_call,
             options: card.options,
+            require_human: card.require_human,
             // Unlike a fresh admit this can be non-zero: promotion happens
             // with the rest of the queue still behind it.
             queued: depth as u32,
@@ -8500,6 +8628,7 @@ struct CompanionFeatureFlags {
     /// `submit_result`: per-spawn too, for the root of a `codeg-cli` run given
     /// `--output-schema`.
     result: bool,
+    plugin_tools: bool,
     /// `create_automation`, gated by the chat-authoring setting.
     automations: bool,
     /// `create_work_task`, gated by the chat-authoring setting.
@@ -8550,6 +8679,9 @@ fn companion_features_arg(flags: CompanionFeatureFlags) -> Option<String> {
     if flags.result {
         features.push("result");
     }
+    if flags.plugin_tools {
+        features.push("plugin_tools");
+    }
     if flags.automations {
         features.push("automations");
     }
@@ -8598,7 +8730,7 @@ struct CompanionInjection {
 
 /// The tool groups a launch carries whatever the settings say, for who
 /// launched it. Named fields, as in [`CompanionFeatureFlags`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Default)]
 struct LaunchGroups {
     /// `task_progress` / `task_complete`: a task-engine launch.
     tasks: bool,
@@ -8608,6 +8740,7 @@ struct LaunchGroups {
     /// delegation or board-authoring ones: it hands work out only through its
     /// own dispatch tool, which the runtime (not this connection) owns.
     personal_agent: bool,
+    plugin_tools: Option<crate::host_plugins::model_tools::ModelToolOffers>,
 }
 
 async fn inject_codeg_mcp(
@@ -8697,6 +8830,7 @@ where
         sessions: injection.sessions.is_enabled().await,
         tasks: groups.tasks,
         result: groups.result,
+        plugin_tools: groups.plugin_tools.is_some(),
         automations: authoring.automations_enabled && !groups.personal_agent,
         taskboard: authoring.work_tasks_enabled && !groups.personal_agent,
         personal_agent: groups.personal_agent,
@@ -8742,13 +8876,14 @@ where
     let token = uuid::Uuid::new_v4().to_string();
     injection
         .tokens
-        .register(
+        .register_with_plugin_tools(
             token.clone(),
             crate::acp::delegation::listener::TokenEntry {
                 parent_connection_id: parent_connection_id.to_string(),
                 working_dir: working_dir.to_path_buf(),
                 agent_hosts_tools: !host_tools.hosts_channels(),
             },
+            groups.plugin_tools,
         )
         .await;
     let mut server = McpServerStdio::new("codeg-mcp", binary_path.clone());
@@ -9761,12 +9896,17 @@ async fn run_connection(
                     // Task-engine launches (owner label "work_task") carry the
                     // task_progress / task_complete tool group; the root of a
                     // `codeg-cli` run given `--output-schema`, submit_result.
+                    let plugin_tools = match emitter.host_plugins() {
+                        Some(host) => crate::host_plugins::model_tools::ModelToolOffers::new(&host).await,
+                        None => None,
+                    };
                     let groups = {
                         let s = state.read().await;
                         LaunchGroups {
                             tasks: s.owner_window_label == "work_task",
                             result: s.cli_output_schema.is_some(),
                             personal_agent: s.personal_agent,
+                            plugin_tools,
                         }
                     };
                     inject_codeg_mcp(
@@ -11897,7 +12037,7 @@ async fn handle_elicitation_request(
                     meta: None,
                 })
                 .collect();
-            admit_permission(
+            admit_permission_with_policy(
                 cx,
                 perms,
                 state,
@@ -11910,6 +12050,11 @@ async fn handle_elicitation_request(
                     request_id,
                     tool_call,
                     options,
+                    require_human: false,
+                },
+                PermissionPolicyInput {
+                    tool_kind: Some(agent_client_protocol::schema::v1::ToolKind::Execute),
+                    raw_input: Some(raw),
                 },
             )
             .await;
@@ -12299,7 +12444,8 @@ async fn handle_permission_request(
 
     hoist_request_permission_meta(&mut tool_call_value, req.meta.as_ref());
 
-    admit_permission(
+    let tool = req.tool_call.fields;
+    admit_permission_with_policy(
         cx,
         perms,
         state,
@@ -12309,9 +12455,67 @@ async fn handle_permission_request(
             request_id,
             tool_call: tool_call_value,
             options,
+            require_human: false,
+        },
+        PermissionPolicyInput {
+            tool_kind: tool.kind,
+            raw_input: tool.raw_input,
         },
     )
     .await;
+}
+
+struct PermissionPolicyInput {
+    tool_kind: Option<agent_client_protocol::schema::v1::ToolKind>,
+    raw_input: Option<serde_json::Value>,
+}
+
+async fn admit_permission_with_policy(
+    cx: &ConnectionTo<Agent>,
+    perms: &PendingPermissions,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    reply: PermissionReply,
+    card: QueuedPermission,
+    input: PermissionPolicyInput,
+) {
+    let Some(hooks) = SessionPermissionHooks::for_emitter(emitter) else {
+        admit_permission(cx, perms, state, emitter, reply, card, None).await;
+        return;
+    };
+    // The dispatch loop must remain available for withdrawals and cancellation.
+    let epoch = {
+        let mut queue = perms.lock().await;
+        queue.policy_tool_calls.insert(
+            card.request_id.clone(),
+            crate::acp::session_state::extract_tool_call_id(&card.tool_call),
+        );
+        queue.policy_epoch.clone()
+    };
+    let scope = SessionHookScope::from(&*state.read().await);
+    let request_id = card.request_id.clone();
+    let (policy_cx, policy_perms, policy_state, policy_emitter) =
+        (cx.clone(), perms.clone(), state.clone(), emitter.clone());
+    if let Err(error) = cx.spawn(async move {
+        let cancellation = reply.cancellation();
+        let policy = tokio::select! {
+            biased;
+            () = epoch.cancelled() => PermissionHookOutcome::Abstain,
+            () = cancellation.cancelled() => PermissionHookOutcome::Abstain,
+            outcome = hooks.decide(scope, PermissionHookRequest {
+                request_id: &card.request_id,
+                title: card.tool_call.get("title").and_then(serde_json::Value::as_str).unwrap_or_default(),
+                tool_kind: input.tool_kind.as_ref(),
+                raw_input: input.raw_input.as_ref(),
+                options: &card.options,
+            }) => outcome,
+        };
+        admit_permission(&policy_cx, &policy_perms, &policy_state, &policy_emitter, reply, card, Some((epoch, policy))).await;
+        Ok(())
+    }) {
+        perms.lock().await.policy_tool_calls.remove(&request_id);
+        tracing::debug!(%error, "ACP connection closed before permission policy could start");
+    }
 }
 
 fn respond_terminal_request<T: agent_client_protocol::JsonRpcResponse>(
@@ -30048,6 +30252,7 @@ mod tests {
                 withdrawn,
             },
             QueuedPermission {
+                require_human: false,
                 request_id: id.to_string(),
                 tool_call: serde_json::json!({ "toolCallId": id }),
                 options: vec![],
@@ -30190,6 +30395,7 @@ mod tests {
                     withdrawn: Default::default(),
                 },
                 QueuedPermission {
+                    require_human: false,
                     request_id: id.into(),
                     tool_call,
                     options: options.clone(),
@@ -30366,6 +30572,7 @@ mod tests {
                 withdrawn: Default::default(),
             },
             QueuedPermission {
+                require_human: false,
                 request_id: request_id.to_string(),
                 tool_call,
                 options: vec![],
@@ -30652,6 +30859,355 @@ mod tests {
         }
         let (_parked, settled_rx) = oneshot::channel::<()>();
         assert!(withdrawn_while_parked(settled_rx, std::future::ready(())).await);
+    }
+
+    #[tokio::test]
+    async fn permission_policy_failures_require_human_even_when_auto_approval_is_attempted() {
+        use crate::host_plugins::lifecycle::tests::{install_session_guard, SESSION_GUARD_ID};
+        use agent_client_protocol::schema::v1::{
+            PermissionOption, ToolCallUpdate, ToolCallUpdateFields,
+        };
+        use agent_client_protocol::Channel;
+
+        const ABSTAIN: &str = "return undefined;";
+        let cases = [
+            (None, true, Some("deny")),
+            (Some(ABSTAIN), true, Some("allow")),
+            (None, false, None),
+            (
+                Some("return { action: 'select', optionId: 'mismatch' }"),
+                true,
+                Some("allow"),
+            ),
+            (
+                Some("return { action: 'cancel', optionId: 'allow' }"),
+                true,
+                Some("allow"),
+            ),
+            (Some("return NaN"), true, Some("allow")),
+            (
+                Some("throw new Error('plugin diagnostic')"),
+                true,
+                Some("allow"),
+            ),
+            (Some("while (true) {}"), true, Some("allow")),
+            (
+                Some("return {action: 'select', optionId: 'always'}"),
+                true,
+                Some("allow"),
+            ),
+            (
+                Some("return {action: 'select', optionId: 'allow'}"),
+                true,
+                Some("allow"),
+            ),
+        ];
+        for (policy_code, offers_denial, selected) in cases {
+            let abstain = policy_code == Some(ABSTAIN);
+            let data = tempfile::tempdir().unwrap();
+            let db = crate::db::test_helpers::fresh_in_memory_db().await;
+            let app = crate::app_state::AppState::new_for_test(db, data.path().into());
+            if !abstain {
+                install_session_guard(&app.host_plugins, SESSION_GUARD_ID, None).await;
+            }
+            if let Some(result) = policy_code {
+                let code = format!("export function handle() {{ {result} }}");
+                install_session_guard(&app.host_plugins, "a.invalid-policy", Some(&code)).await;
+            }
+            // Assert the permission input contract before the policy handles it.
+            install_session_guard(
+                &app.host_plugins,
+                "a.check-policy-input",
+                Some(
+                    r#"
+                export async function handle(_, input) {
+                    const { conversationId, folderId, agentType, requestId, title, toolKind,
+                            rawInputPreview, rawInputTruncated, options, ...rest } = input
+                    if (conversationId !== 29 || folderId !== 17 || !agentType || !requestId ||
+                        title !== 'Delete item' || toolKind !== 'delete' ||
+                        rawInputPreview !== '"' + 'a'.repeat(4094) || !rawInputTruncated || Object.keys(rest).length ||
+                        options.some(({ optionId, name, kind, ...rest }) =>
+                            !optionId || !name || !kind || Object.keys(rest).length)) {
+                        throw new Error('unexpected permission hook input')
+                    }
+                }
+            "#,
+                ),
+            )
+            .await;
+
+            let connection_id = "conn-session-guard";
+            let mut commands = app
+                .connection_manager
+                .insert_test_connection_live(
+                    connection_id,
+                    AgentType::ClaudeCode,
+                    None,
+                    app.emitter.clone(),
+                )
+                .await;
+            let state = app
+                .connection_manager
+                .get_state(connection_id)
+                .await
+                .unwrap();
+            {
+                let mut session = state.write().await;
+                session.conversation_id = Some(29);
+                session.folder_id = Some(17);
+            }
+            let perms = PendingPermissions::default();
+            let mut events = app.acp_event_bus.subscribe();
+            let (client_end, agent_end) = Channel::duplex();
+            let agent = tokio::spawn(Agent.builder().connect_with(
+                agent_end,
+                async move |cx: ConnectionTo<Client>| {
+                    let mut options = vec![
+                        PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                        PermissionOption::new(
+                            "always",
+                            "Always",
+                            PermissionOptionKind::AllowAlways,
+                        ),
+                    ];
+                    if offers_denial {
+                        options.push(PermissionOption::new(
+                            "deny",
+                            "Deny",
+                            PermissionOptionKind::RejectOnce,
+                        ));
+                    }
+                    cx.send_request_to(
+                        Client,
+                        RequestPermissionRequest::new(
+                            SessionId::new("session-guard"),
+                            ToolCallUpdate::new(
+                                "guard-tool",
+                                ToolCallUpdateFields::new()
+                                    .title("Delete item")
+                                    .kind(ToolKind::Delete)
+                                    .raw_input(serde_json::json!(format!(
+                                        "{}界",
+                                        "a".repeat(4094)
+                                    ))),
+                            ),
+                            options,
+                        ),
+                    )
+                    .block_task()
+                    .await
+                },
+            ));
+            let client = tokio::spawn({
+                let state = state.clone();
+                let perms = perms.clone();
+                let emitter = app.emitter.clone();
+                Client
+                    .builder()
+                    .on_receive_request(
+                        async move |req: RequestPermissionRequest,
+                                    responder: Responder<RequestPermissionResponse>,
+                                    cx: ConnectionTo<Agent>| {
+                            handle_permission_request(
+                                &cx,
+                                &state,
+                                &emitter,
+                                &perms,
+                                "/tmp",
+                                AgentType::ClaudeCode,
+                                req,
+                                responder,
+                            )
+                            .await;
+                            Ok(())
+                        },
+                        on_receive_request!(),
+                    )
+                    .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                        std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                    })
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let first = events.recv().await.unwrap();
+                use crate::chat_channel::session_event_subscriber::auto_approve_tests::dispatch_auto_approving_chat;
+                let (resolved, expected_origin) = if abstain {
+                    assert!(matches!(first.payload, AcpEvent::PermissionRequest { require_human: false, .. }));
+                    assert!(serde_json::to_value(&first.payload).unwrap().get("requireHuman").is_none());
+                    let Some(ConnectionCommand::RespondPermission { request_id, option_id, origin }) = dispatch_auto_approving_chat(&first.payload).await else {
+                        panic!("chat should auto-approve after all policies abstain");
+                    };
+                    assert_eq!(option_id, "allow");
+                    assert_eq!(origin, PermissionAnswerOrigin::ChatChannelAutoApprove);
+                    resolve_permission(&perms, &state, &app.emitter, request_id, option_id, origin).await;
+                    (events.recv().await.unwrap(), PermissionAnswerOrigin::ChatChannel)
+                } else if policy_code.is_some() {
+                    let AcpEvent::PermissionRequest { request_id, require_human: true, .. } = &first.payload else {
+                        panic!("failed policy must fall back to manual approval: {:?}", first.payload);
+                    };
+                    assert!(!agent.is_finished());
+                    assert_eq!(serde_json::to_value(&first.payload).unwrap()["requireHuman"], true);
+                    assert!(dispatch_auto_approving_chat(&first.payload).await.is_none());
+                    let manager = &app.connection_manager;
+                    let automated = PermissionAnswerOrigin::ChatChannelAutoApprove;
+                    assert!(matches!(manager.respond_permission_from(connection_id, request_id, "allow", automated.clone()).await,
+                        Err(AcpError::PermissionRequiresHuman)));
+                    assert!(commands.try_recv().is_err());
+                    resolve_permission(&perms, &state, &app.emitter, request_id.clone(), "allow".into(), automated).await;
+                    assert!(events.try_recv().is_err());
+                    assert!(!agent.is_finished());
+                    manager.respond_permission_from(connection_id, request_id, "allow", PermissionAnswerOrigin::User).await.unwrap();
+                    let ConnectionCommand::RespondPermission { request_id, option_id, origin } = commands.recv().await.unwrap() else {
+                        panic!("expected a human response command");
+                    };
+                    resolve_permission(&perms, &state, &app.emitter, request_id, option_id, origin).await;
+                    (events.recv().await.unwrap(), PermissionAnswerOrigin::User)
+                } else {
+                    (first, PermissionAnswerOrigin::HostPlugin { plugin_id: SESSION_GUARD_ID.into() })
+                };
+                assert!(matches!(&resolved.payload, AcpEvent::PermissionResolved { option_id, origin: Some(origin), .. }
+                    if option_id.as_deref() == selected && origin == &expected_origin));
+                if selected.is_some() {
+                    let tool_event = events.recv().await.unwrap();
+                    assert!(matches!(&tool_event.payload, AcpEvent::ToolApproval { approval }
+                        if approval.tool_call_id == "guard-tool" && approval.origin == expected_origin.kind()));
+                }
+                let response = agent.await.unwrap().unwrap();
+                match (response.outcome, selected) {
+                    (RequestPermissionOutcome::Selected(option), Some(expected)) => assert_eq!(option.option_id.to_string(), expected),
+                    (RequestPermissionOutcome::Cancelled, None) => {}
+                    (outcome, _) => panic!("unexpected ACP response: {outcome:?}"),
+                }
+                assert!(perms.lock().await.showing.is_none());
+            }).await.unwrap();
+            client.abort();
+        }
+    }
+
+    #[test]
+    fn draining_permissions_cancels_awaited_policies_only_for_the_current_epoch() {
+        let (mut queue, _) = stub_queue();
+        let previous = queue.policy_epoch.clone();
+        queue
+            .policy_tool_calls
+            .insert("policy-request".into(), "gated-tool".into());
+        let reports = stopped_call_reports(AgentType::Qoder, &queue);
+        assert!(
+            matches!(reports.as_slice(), [AcpEvent::ToolCallUpdate { tool_call_id, .. }] if tool_call_id == "gated-tool")
+        );
+        assert!(queue.drain().is_none());
+        assert!(queue.policy_tool_calls.is_empty());
+        assert!(previous.is_cancelled());
+        assert!(!queue.policy_epoch.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn awaited_permission_policy_is_cancelled_with_the_request_or_turn_epoch() {
+        use crate::host_plugins::lifecycle::tests::{install_session_guard, SESSION_GUARD_ID};
+        use agent_client_protocol::schema::v1::{
+            PermissionOption, ToolCallUpdate, ToolCallUpdateFields,
+        };
+        use agent_client_protocol::Channel;
+        use tokio::sync::Notify;
+
+        for withdraw in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let db = crate::db::test_helpers::fresh_in_memory_db().await;
+            let app = crate::app_state::AppState::new_for_test(db, data.path().into());
+            install_session_guard(
+                &app.host_plugins,
+                SESSION_GUARD_ID,
+                Some("export function handle() { while (true) {} }"),
+            )
+            .await;
+            let state = Arc::new(RwLock::new(SessionState::new(
+                "conn-test".into(),
+                AgentType::ClaudeCode,
+                None,
+                "win".into(),
+                None,
+            )));
+            let perms = PendingPermissions::default();
+            let admitted = Arc::new(Notify::new());
+            let (client_end, agent_end) = Channel::duplex();
+            let agent = tokio::spawn({
+                let admitted = admitted.clone();
+                Agent
+                    .builder()
+                    .connect_with(agent_end, async move |cx: ConnectionTo<Client>| {
+                        let request = cx.send_request_to(
+                            Client,
+                            RequestPermissionRequest::new(
+                                SessionId::new("fixture"),
+                                ToolCallUpdate::new(
+                                    "call-policy",
+                                    ToolCallUpdateFields::new().title("Bash"),
+                                ),
+                                vec![PermissionOption::new(
+                                    "allow",
+                                    "Allow",
+                                    PermissionOptionKind::AllowOnce,
+                                )],
+                            ),
+                        );
+                        if withdraw {
+                            admitted.notified().await;
+                            request.cancel()?;
+                        }
+                        request.block_task().await
+                    })
+            });
+            let client = tokio::spawn({
+                let state = state.clone();
+                let perms = perms.clone();
+                let admitted = admitted.clone();
+                let emitter = app.emitter.clone();
+                Client
+                    .builder()
+                    .on_receive_request(
+                        async move |req: RequestPermissionRequest,
+                                    responder: Responder<RequestPermissionResponse>,
+                                    cx: ConnectionTo<Agent>| {
+                            handle_permission_request(
+                                &cx,
+                                &state,
+                                &emitter,
+                                &perms,
+                                "/tmp",
+                                AgentType::ClaudeCode,
+                                req,
+                                responder,
+                            )
+                            .await;
+                            admitted.notify_one();
+                            Ok(())
+                        },
+                        on_receive_request!(),
+                    )
+                    .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                        std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                    })
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                if !withdraw {
+                    admitted.notified().await;
+                    let mut queue = perms.lock().await;
+                    assert_eq!(queue.policy_tool_calls.len(), 1);
+                    queue.drain();
+                }
+                let response = agent.await.unwrap().unwrap();
+                assert!(matches!(
+                    response.outcome,
+                    RequestPermissionOutcome::Cancelled
+                ));
+                let queue = perms.lock().await;
+                assert!(queue.showing.is_none());
+                assert!(queue.policy_tool_calls.is_empty());
+                assert!(state.read().await.pending_permission.is_none());
+            })
+            .await
+            .unwrap();
+            client.abort();
+        }
     }
 
     /// The withdrawal path end to end, over the real runtime: the agent raises
@@ -50798,9 +51354,8 @@ mod tests {
             "cli-root",
             std::path::Path::new("/tmp"),
             LaunchGroups {
-                tasks: false,
                 result: true,
-                personal_agent: false,
+                ..Default::default()
             },
             HostToolsPolicy::Agent,
             || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
@@ -51035,6 +51590,7 @@ mod tests {
                 sessions: true,
                 tasks: true,
                 result: true,
+                plugin_tools: true,
                 automations: true,
                 taskboard: true,
                 personal_agent: true,
@@ -51045,7 +51601,7 @@ mod tests {
                 computer_clipboard: true,
             }),
             Some(
-                "delegation,feedback,ask,sessions,tasks,result,automations,taskboard,\
+                "delegation,feedback,ask,sessions,tasks,result,plugin_tools,automations,taskboard,\
                  personal_agent,browser,browser_eval,computer,computer_launch,computer_clipboard"
                     .to_string()
             )
@@ -57418,6 +57974,124 @@ mod tests {
         async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}
 
         async fn cancel_questions_by_parent(&self, _parent_connection_id: &str) {}
+    }
+
+    #[tokio::test]
+    async fn codex_elicitation_approval_permission_fails_closed() {
+        use crate::host_plugins::lifecycle::tests::{install_session_guard, SESSION_GUARD_ID};
+        use agent_client_protocol::Channel;
+
+        let data = tempfile::tempdir().unwrap();
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let app = crate::app_state::AppState::new_for_test(db, data.path().into());
+        install_session_guard(
+            &app.host_plugins,
+            SESSION_GUARD_ID,
+            Some("export function handle() { throw new Error('approval policy unavailable'); }"),
+        )
+        .await;
+        let connection_id = "codex-policy";
+        let _commands = app
+            .connection_manager
+            .insert_test_connection_live(connection_id, AgentType::Codex, None, app.emitter.clone())
+            .await;
+        let state = app
+            .connection_manager
+            .get_state(connection_id)
+            .await
+            .unwrap();
+        let perms = PendingPermissions::default();
+        let mut events = app.acp_event_bus.subscribe();
+        let (client_end, agent_end) = Channel::duplex();
+        let agent = tokio::spawn(Agent.builder().connect_with(agent_end, async move |cx: ConnectionTo<Client>| {
+            cx.send_request_to(Client, CodexElicitationRequest(serde_json::json!({
+                "mode": "form", "sessionId": "fixture", "toolCallId": "mcp-call",
+                "message": "Allow tool call?",
+                "requestedSchema": {"type": "object", "properties": {
+                    "persist": {"type": "string", "oneOf": [{"const": "once", "title": "Allow once"}]}
+                }, "required": ["persist"]},
+                "_meta": {"codex_approval_kind": "mcp_tool_call"}
+            }))).block_task().await
+        }));
+        let client = tokio::spawn({
+            let state = state.clone();
+            let perms = perms.clone();
+            let emitter = app.emitter.clone();
+            Client
+                .builder()
+                .on_receive_request(
+                    async move |request: CodexElicitationRequest,
+                                responder: Responder<serde_json::Value>,
+                                cx: ConnectionTo<Agent>| {
+                        handle_elicitation_request(
+                            &cx,
+                            &None,
+                            &perms,
+                            &state,
+                            &emitter,
+                            connection_id,
+                            request,
+                            responder,
+                        )
+                        .await;
+                        Ok(())
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let event = events.recv().await.unwrap();
+            let AcpEvent::PermissionRequest {
+                request_id,
+                options,
+                require_human: true,
+                ..
+            } = &event.payload
+            else {
+                panic!(
+                    "expected a human-only Codex approval, received {:?}",
+                    event.payload
+                );
+            };
+            let option = PermissionOptionInfo::allow_once_in(options)
+                .unwrap()
+                .option_id
+                .clone();
+            let automatic = PermissionAnswerOrigin::ChatChannelAutoApprove;
+            assert!(matches!(
+                app.connection_manager
+                    .respond_permission_from(connection_id, request_id, &option, automatic.clone())
+                    .await,
+                Err(AcpError::PermissionRequiresHuman)
+            ));
+            resolve_permission(
+                &perms,
+                &state,
+                &app.emitter,
+                request_id.clone(),
+                option.clone(),
+                automatic,
+            )
+            .await;
+            assert!(!agent.is_finished());
+            resolve_permission(
+                &perms,
+                &state,
+                &app.emitter,
+                request_id.clone(),
+                option,
+                PermissionAnswerOrigin::User,
+            )
+            .await;
+            let reply = agent.await.unwrap().unwrap();
+            assert_eq!(reply["action"], "accept");
+        })
+        .await
+        .unwrap();
+        client.abort();
     }
 
     /// Drive one form `elicitation/create` from `agent_type` through
