@@ -43,6 +43,7 @@ import {
   fitsWorkBudget,
 } from "@/components/extensions/declarative-panel/budget"
 import {
+  findForbiddenExpressionPath,
   findForbiddenKey,
   findForbiddenSpecPath,
   findForbiddenValue,
@@ -87,6 +88,9 @@ export interface PanelStore extends StateStore {
   /** Take the process's current spec and state (the store's `PanelView`).
    *  The same pair again is a no-op. */
   load(spec: PanelSpec | null | undefined, state: PanelState): void
+  /** `set`, answering whether the write was taken (a refused one raises
+   *  the notice). */
+  trySet(path: string, value: unknown): boolean
   /** Replace the whole state (a request's `resultPath` of `""`), checked
    *  like any write. Answers whether it was taken. */
   replace(next: Record<string, unknown>): boolean
@@ -278,13 +282,13 @@ export function createPanelStore(
   /** Apply writes in order, each counted before the next works on it (a
    *  write that stretches an array would make the next copy it in full);
    *  all or nothing. json-render's own no-op detection (`===`) and
-   *  immutable writes. */
-  const write = (entries: [string, unknown][]): void => {
+   *  immutable writes. Answers whether the writes were taken. */
+  const write = (entries: [string, unknown][]): boolean => {
     for (const [path, value] of entries) {
       const refused = forbiddenWrite(path, value)
       if (refused !== null) {
         refuse({ kind: "forbidden", at: refused })
-        return
+        return false
       }
     }
     let next = snapshot
@@ -293,10 +297,19 @@ export function createPanelStore(
       next = immutableSetByPath(next, path, value)
       if (!fits(next)) {
         refuse({ kind: "overBudget" })
-        return
+        return false
       }
     }
+    if (next === snapshot) return true
+    // A plain string written into an object's `$state` field makes an
+    // expression of what was data: the state as it would be is checked.
+    const madeForbidden = findForbiddenExpressionPath(next)
+    if (madeForbidden !== null) {
+      refuse({ kind: "forbidden", at: madeForbidden })
+      return false
+    }
     commit(next)
+    return true
   }
 
   const load = (
@@ -354,14 +367,18 @@ export function createPanelStore(
   const store: PanelStore = {
     get: (path) =>
       forbiddenSegmentOf(path) === null ? getByPath(snapshot, path) : undefined,
-    set: (path, value) => write([[path, value]]),
-    update: (updates) =>
+    set: (path, value) => {
+      write([[path, value]])
+    },
+    trySet: (path, value) => write([[path, value]]),
+    update: (updates) => {
       write(
         Object.keys(updates).map((path): [string, unknown] => [
           path,
           updates[path],
         ])
-      ),
+      )
+    },
     getSnapshot: () => snapshot,
     getServerSnapshot: () => snapshot,
     subscribe: (listener) => {

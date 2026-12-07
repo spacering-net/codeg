@@ -25,6 +25,7 @@
 
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -46,6 +47,7 @@ import {
   type ComponentRenderProps,
   type ComponentRenderer,
   type EventHandle,
+  type Spec,
 } from "@json-render/react"
 
 import {
@@ -159,6 +161,15 @@ function discarded(): Promise<void> {
   return new Promise<void>(() => {})
 }
 
+/** The action's result was refused by the store, which said why (its
+ *  notice): a failure without a toast. */
+class PanelActionRefused extends Error {
+  constructor() {
+    super("refused")
+    this.name = "PanelActionRefused"
+  }
+}
+
 /** Thrown inside an action that turns out not to be wanted; the action
  *  ends {@link discarded}. */
 class PanelActionDiscarded extends Error {
@@ -198,26 +209,32 @@ export default function DeclarativePanelRenderer({
 
   const tabActive = useAuxTabActive(view.key)
   const onScreen = placement === "page" || tabActive
-  const run = usePanelActions({
+  const actions = usePanelActions({
     store,
     panelKey: view.key,
     instance: extension.instance,
     context,
+    spec: status.spec,
     onScreen,
   })
-  const runRef = useRef(run)
+  const actionsRef = useRef(actions)
   // A layout effect: every layout effect runs before any passive one, so a
   // child's `watch` never acts on the panel as it was a render ago.
   useLayoutEffect(() => {
-    runRef.current = run
+    actionsRef.current = actions
   })
+  const isRunning = useCallback(
+    (name: string, params: Params) =>
+      actionsRef.current.isRunning(name, params),
+    []
+  )
   const handlers = useMemo(
     () =>
       Object.fromEntries(
         HOST_ACTION_NAMES.map(
           (name): [string, (params: Params) => Promise<void>] => [
             name,
-            (params: Params) => runRef.current(name, params ?? {}),
+            (params: Params) => actionsRef.current.run(name, params ?? {}),
           ]
         )
       ),
@@ -242,7 +259,7 @@ export default function DeclarativePanelRenderer({
           <ValidationProvider>
             <ActionProvider handlers={handlers}>
               <Renderer spec={status.spec} registry={registry} />
-              <PanelConfirmation />
+              <PanelConfirmation isRunning={isRunning} />
             </ActionProvider>
           </ValidationProvider>
         </VisibilityProvider>
@@ -256,7 +273,17 @@ interface PanelActionsInput {
   panelKey: ExtensionPanelRenderProps["view"]["key"]
   instance: ExtensionPanelRenderProps["extension"]["instance"]
   context: PanelContext | null
+  /** The spec on screen: the actions running belong to it. */
+  spec: Spec | null
   onScreen: boolean
+}
+
+interface PanelActions {
+  /** Run one of Codeg's actions. Rejects when it did not do what it was
+   *  asked (after saying so); never settles when it is not to happen. */
+  run: (name: HostActionName, params: Params) => Promise<void>
+  /** Whether the same action with the same params is running now. */
+  isRunning: (name: string, params: Params) => boolean
 }
 
 function sameContext(a: PanelContext | null, b: PanelContext | null): boolean {
@@ -270,21 +297,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-/** The one place a panel's host action runs. Rejects when the action did
- *  not do what it was asked (after saying so). */
+/** The one place a panel's host action runs. */
 function usePanelActions({
   store,
   panelKey,
   instance,
   context,
+  spec,
   onScreen,
-}: PanelActionsInput): (name: HostActionName, params: Params) => Promise<void> {
+}: PanelActionsInput): PanelActions {
   const t = useTranslations("extensions.U5")
   const route = useOptionalWorkbenchRoute()
   const { openTab, openNewConversationTab } = useTabActions()
   // The actions running now, by what they were asked: the same one again
-  // (a second click, the same selection) waits for nothing.
-  const inFlight = useRef(new Set<string>())
+  // (a second click, the same selection) waits for nothing. One set per
+  // spec: a new spec's actions are its own, whatever an old one still waits
+  // for.
+  const inFlight = useRef({ spec, keys: new Set<string>() })
+  useLayoutEffect(() => {
+    if (inFlight.current.spec !== spec) {
+      inFlight.current = { spec, keys: new Set<string>() }
+    }
+  }, [spec])
   // The window's context as it is now, for a request that comes back later.
   const contextRef = useRef(context)
   useLayoutEffect(() => {
@@ -305,31 +339,38 @@ function usePanelActions({
       throw invalid()
     }
     const sentSpec = store.getStatus().spec
-    const outcome = await panelRequest({
-      key: panelKey,
-      name,
-      input: params.input,
-      context,
-    })
-    // The answer — and whatever the binding does after it — belongs to the
-    // folder, conversation and spec it was asked for: after any of them
-    // changed, all of it is dropped.
-    if (
+    // The answer — and whatever the binding does after it, `onSuccess` or
+    // `onError` — belongs to the folder, conversation and spec it was asked
+    // for: after any of them changed, all of it is dropped, a failure too.
+    const stale = () =>
       !sameContext(contextRef.current, context) ||
       store.getStatus().spec !== sentSpec
-    ) {
-      throw new PanelActionDiscarded()
+    let outcome: Awaited<ReturnType<typeof panelRequest>>
+    try {
+      outcome = await panelRequest({
+        key: panelKey,
+        name,
+        input: params.input,
+        context,
+      })
+    } catch (error) {
+      if (stale()) throw new PanelActionDiscarded()
+      throw error
     }
+    if (stale()) throw new PanelActionDiscarded()
     const value = unwrapCallOutcome(outcome)
     if (resultPath === undefined) return
-    // Through the store: the same path guard and budget as any write (a
-    // refused one shows its notice). The pointer `""` is the whole state.
-    if (resultPath === "") {
-      if (!isRecord(value)) throw invalid()
-      store.replace(value)
-      return
+    // Through the store: the same path guard and budget as any write. The
+    // pointer `""` is the whole state. A refused write has shown its
+    // notice; the binding goes on as a failure.
+    const taken =
+      resultPath === ""
+        ? isRecord(value) && store.replace(value)
+        : store.trySet(resultPath, value === undefined ? null : value)
+    if (!taken) {
+      if (resultPath === "" && !isRecord(value)) throw invalid()
+      throw new PanelActionRefused()
     }
-    store.set(resultPath, value === undefined ? null : value)
   }
 
   const openConversation = async (params: Params) => {
@@ -408,6 +449,7 @@ function usePanelActions({
   }
 
   const report = (error: unknown) => {
+    if (error instanceof PanelActionRefused) return
     if (error instanceof PanelActionError) {
       if (error.tone === "info") toast.info(error.message)
       else toast.error(error.message)
@@ -417,12 +459,14 @@ function usePanelActions({
     toast.error(t("action.failed"), { description: toErrorMessage(error) })
   }
 
-  return async (name, params) => {
+  const run = async (name: HostActionName, params: Params): Promise<void> => {
     // A hidden tab stays mounted; no click comes from there.
     if (!onScreen) return discarded()
     const key = actionKey(name, params, context)
-    if (inFlight.current.has(key)) return discarded()
-    inFlight.current.add(key)
+    // The set of the spec this runs for, kept: it is the one to clear.
+    const running = inFlight.current.keys
+    if (running.has(key)) return discarded()
+    running.add(key)
     try {
       switch (name) {
         case HOST_ACTION.request:
@@ -447,9 +491,14 @@ function usePanelActions({
       // event, which ends it quietly (`settle`).
       throw error
     } finally {
-      inFlight.current.delete(key)
+      running.delete(key)
     }
   }
+
+  const isRunning = (name: string, params: Params): boolean =>
+    inFlight.current.keys.has(actionKey(name, params, context))
+
+  return { run, isRunning }
 }
 
 function ProblemNote({ problem }: { problem: PanelProblem }) {
@@ -518,14 +567,29 @@ function NoticeBar({
 }
 
 /** json-render's confirmation (an action bound with `confirm`), drawn as
- *  Codeg draws one: the library's own dialog has no theme. */
-function PanelConfirmation() {
+ *  Codeg draws one: the library's own dialog has no theme. The library asks
+ *  before it calls the action, so a second press of one still running would
+ *  ask again: that confirmation is cancelled unseen. */
+function PanelConfirmation({
+  isRunning,
+}: {
+  isRunning: (name: string, params: Params) => boolean
+}) {
   const t = useTranslations("extensions.U5")
   const { pendingConfirmation, confirm, cancel } = useActions()
   const asked = pendingConfirmation?.action.confirm
+  const duplicate =
+    pendingConfirmation != null &&
+    isRunning(
+      pendingConfirmation.action.action,
+      pendingConfirmation.action.params
+    )
+  useEffect(() => {
+    if (duplicate) cancel()
+  }, [duplicate, cancel])
   return (
     <AlertDialog
-      open={asked != null}
+      open={asked != null && !duplicate}
       onOpenChange={(open) => {
         if (!open) cancel()
       }}
