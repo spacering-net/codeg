@@ -799,9 +799,13 @@ describe("extensions store: recovery", () => {
     }
   })
 
-  it("ignores an incomplete catch-up the live stream has overtaken", async () => {
+  it("asks again from its seq when the live stream overtook an incomplete catch-up", async () => {
     store().setEnabled(true)
     backend.answer(SNAPSHOT_COMMAND, snapshot(3, [ext("acme.a", "a1")]))
+    backend.answer(
+      DELTAS_COMMAND,
+      batch([delta(5, "acme.a", statusChange("a1", "five"))])
+    )
     const pending = backend.defer(DELTAS_COMMAND)
     const read = store().fetchSnapshot()
     await waitFor(() => expect(pending.called).toBe(true))
@@ -811,9 +815,15 @@ describe("extensions store: recovery", () => {
     await read
     await settle()
 
-    expect(store().seq).toBe(4)
-    expect(statusText("acme.a")).toBe("four")
+    // No snapshot read: the stretch up to 4 came live, the rest by asking
+    // again from there.
     expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
+    expect(backend.lastCall(DELTAS_COMMAND)?.args).toEqual({
+      generation: GEN,
+      after: 4,
+    })
+    expect(store().seq).toBe(5)
+    expect(statusText("acme.a")).toBe("five")
   })
 
   it("clears everything and turns the switch off when the backend says extensions are off", async () => {
@@ -825,9 +835,10 @@ describe("extensions store: recovery", () => {
     await settle()
 
     // The broadcast turning it off was missed; the next read hears it.
-    backend.answer("get_experimental_settings", { extensions: false })
     backend.fail(SNAPSHOT_COMMAND, extensionsDisabledError())
-    act(() => backend.reconnect())
+    await act(async () => {
+      await store().fetchSnapshot()
+    })
     await waitFor(() => expect(store().phase).toBe("off"))
     await settle()
 
@@ -839,11 +850,37 @@ describe("extensions store: recovery", () => {
     expect(backend.listenerCount(CHANGED)).toBe(0)
     expect(backend.listenerCount(DELTA)).toBe(0)
 
-    // Nothing more goes out.
+    // Nothing more goes out, not even on a reconnect.
+    backend.answer("get_experimental_settings", { extensions: false })
     const sent = extensionCommands().length
     act(() => backend.reconnect())
     await settle()
     expect(extensionCommands()).toHaveLength(sent)
+  })
+
+  it("reads again instead of turning off when the switch came back on during the read", async () => {
+    backend.answer(SNAPSHOT_COMMAND, snapshot(2, [ext("acme.a", "a1")]))
+    backend.answer(DELTAS_COMMAND, batch([]))
+    act(() => primeExtensionsEnabled(true))
+    renderHook(() => useExtensionsSync())
+    await waitFor(() => expect(store().phase).toBe("ready"))
+    await settle()
+
+    const pending = backend.defer(SNAPSHOT_COMMAND)
+    const read = store().fetchSnapshot()
+    // Off and on again: only the "on" broadcast is heard, and before the
+    // answer from while it was off.
+    act(() => backend.emit(SWITCH_EVENT, { extensions: true }))
+    backend.answer(SNAPSHOT_COMMAND, snapshot(3, [ext("acme.a", "a1")]))
+    pending.reject(extensionsDisabledError())
+    await act(async () => {
+      await read
+    })
+
+    await waitFor(() => expect(store().seq).toBe(3))
+    expect(store().enabled).toBe(true)
+    expect(getExtensionsEnabled()).toBe(true)
+    expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(3)
   })
 })
 

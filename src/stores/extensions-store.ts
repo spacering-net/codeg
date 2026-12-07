@@ -29,6 +29,7 @@ import {
   getContributions,
   onContributionDelta,
   onContributionsChanged,
+  onExperimentalSettingsChanged,
 } from "@/lib/extensions/api"
 import {
   extErrorOf,
@@ -185,6 +186,10 @@ let rolloverStreak = 0
 let recoveryTimer: ReturnType<typeof setTimeout> | null = null
 const RECOVERY_FIRST_DELAY_MS = 1000
 const RECOVERY_MAX_DELAY_MS = 30_000
+/** Bumped by every experimental-settings broadcast heard while the sync is
+ *  on (never reset): a "not enabled" answer to a read sent before one may
+ *  predate the switch being turned on again. */
+let switchEpoch = 0
 
 function cancelRecovery(): void {
   if (recoveryTimer !== null) clearTimeout(recoveryTimer)
@@ -249,13 +254,17 @@ function recover(): void {
   }, delay)
 }
 
-/** The backend says its switch is off (this window missed the broadcast):
- *  hold nothing, void every read, and turn this window's switch off, which
- *  stops the sync; the backend's next broadcast (or a reconnect's read)
- *  turns it on again. */
-function turnOffForBackend(): void {
+/** The backend says its switch is off. When a settings broadcast was heard
+ *  after the read went out (`epoch` is older), the answer may predate the
+ *  switch being turned on again: answer `false` and let the caller read
+ *  again. Otherwise this window missed the broadcast: hold nothing, void
+ *  every read, and turn this window's switch off, which stops the sync; the
+ *  backend's next broadcast (or a reconnect's read) turns it on again. */
+function turnOffForBackend(epoch: number): boolean {
+  if (epoch !== switchEpoch) return false
   resetExtensionsStore()
   primeExtensionsEnabled(false)
+  return true
 }
 
 /** Put a fold in the state; an `enabled` or `reloaded` delta in it means
@@ -442,8 +451,12 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
   fetchSnapshot: async () => {
     if (!get().enabled) return
     const request = newRequest()
-    // This read covers whatever a spaced-out one was waiting for.
+    const epoch = switchEpoch
+    // This read covers whatever a spaced-out read or a catch-up still in
+    // flight was for: both are void now.
     cancelRecovery()
+    catchUpRequest = 0
+    catchUpAgain = false
     heldDeltas = []
     set({ request, phase: "loading" })
     const current = () => get().request === request
@@ -458,7 +471,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
         return
       }
       if (isExtensionsDisabledError(error)) {
-        turnOffForBackend()
+        if (!turnOffForBackend(epoch)) void get().fetchSnapshot()
         return
       }
       console.error("[Extensions] snapshot read failed:", error)
@@ -590,6 +603,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     const { enabled, generation, seq, request } = get()
     if (!enabled || generation === null || request !== 0) return
     const token = newRequest()
+    const epoch = switchEpoch
     catchUpRequest = token
     catchUpAgain = false
     let batch: ContributionDeltas
@@ -600,7 +614,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       catchUpRequest = 0
       catchUpAgain = false
       if (isExtensionsDisabledError(error)) {
-        turnOffForBackend()
+        if (!turnOffForBackend(epoch)) await get().catchUp()
         return
       }
       console.error("[Extensions] delta read failed:", error)
@@ -618,12 +632,20 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     ) {
       return
     }
-    // The buffer no longer reaching back to where this read started does
-    // not matter once the live stream has moved this window past that point
-    // in order: nothing is missing, the answer no longer applies.
-    const overtaken =
-      !batch.complete && batch.generation === generation && state.seq > seq
-    if (!overtaken) state.applyDeltas(batch)
+    if (!batch.complete && batch.generation === generation && state.seq > seq) {
+      // The live stream has moved this window past where this read started,
+      // which covers that stretch but says nothing about what came after:
+      // ask again from here, once; a rollover again means falling behind,
+      // recovered like any other.
+      if (rolloverStreak === 0) {
+        rolloverStreak = 1
+        await get().catchUp()
+      } else {
+        recover()
+      }
+      return
+    }
+    state.applyDeltas(batch)
     if (again) await get().catchUp()
   },
 
@@ -658,7 +680,7 @@ export function useExtensionsSync(): void {
     useExtensionsStore.getState().setEnabled(enabled)
     if (!enabled) return
     let disposed = false
-    /** Both subscriptions settled: before that the first read is still to
+    /** The subscriptions settled: before that the first read is still to
      *  come and covers any signal or reconnect. */
     let subscribed = false
     const unsubscribers: (() => void)[] = []
@@ -686,6 +708,12 @@ export function useExtensionsSync(): void {
             useExtensionsStore.getState().applyDelta(delta)
           }),
           "extensions://delta"
+        ),
+        keep(
+          onExperimentalSettingsChanged(() => {
+            switchEpoch += 1
+          }),
+          "experimental-settings://changed"
         ),
       ])
       if (disposed) return
