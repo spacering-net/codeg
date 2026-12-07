@@ -13,7 +13,7 @@
 //! gets no explicit entries, but one inherited from a parent directory that
 //! carries inheritable entries is not looked at by [`verify_private`].
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -27,41 +27,73 @@ const DIR_MODE: u32 = 0o700;
 
 pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
     DirBuilder::new().mode(DIR_MODE).create(path)?;
+    // Trailing `/` and `/.` make the kernel resolve the last component as a
+    // directory, i.e. follow a link swapped in there despite `O_NOFOLLOW`
+    // (and let macOS `rmdir` remove the link's target). Every step after
+    // `mkdir` uses the path without them.
+    let (path, _) = strip_trailing_dir_marks(path);
     if let Err(error) = set_exact_dir_mode(path) {
-        // Nothing was put inside yet: take the half-made directory back.
+        // Nothing was put inside yet: take the half-made directory back
+        // (`rmdir` removes only an empty directory, never a link's target).
         let _ = fs::remove_dir(path);
         return Err(error.into());
     }
     Ok(())
 }
 
-/// Sets the directory just created at `path` to exactly `0700` through a
-/// descriptor that does not follow a link swapped in at `path`.
-///
-/// Trailing `/` and `/.` are dropped first: they make the kernel resolve the
-/// last component as a directory, i.e. follow a link there despite
-/// `O_NOFOLLOW`.
+/// Sets the directory just created at `path` (no trailing marks) to exactly
+/// `0700` through a descriptor that does not follow a link swapped in at
+/// `path`, and that only opens a directory (a file swapped in is refused).
+/// Never by path: a path can name something else by the time the mode is
+/// applied.
 ///
 /// A umask that takes the owner's own read bit (say `0o477`, which leaves
-/// `mkdir` at `0300`) makes the read-only open fail. Then
-/// [`set_mode_without_read`] opens the entry with a descriptor that needs no
-/// read access (still no-follow and directory-only, so a link or a file
-/// swapped in at `path` is refused) and sets the mode on that same
-/// descriptor. Never by path: a path can name something else by the time the
-/// mode is applied.
+/// `mkdir` at `0300`) makes the read-only open fail; then
+/// [`set_mode_without_read`] opens it with a descriptor that needs no read
+/// access.
 fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
-    let (path, _) = strip_trailing_dir_marks(path);
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(path);
-    match opened {
-        Ok(dir) => dir.set_permissions(Permissions::from_mode(DIR_MODE)),
+    match open_dir_nofollow(path, libc::O_RDONLY) {
+        Ok(dir) => set_dir_mode(&dir),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             set_mode_without_read(path)
         }
         Err(error) => Err(error),
     }
+}
+
+/// Opens `path` with `access | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC` through
+/// `open(2)` itself: `OpenOptions::custom_flags` drops the access-mode bits,
+/// and musl counts `O_PATH` among them.
+fn open_dir_nofollow(path: &Path, access: libc::c_int) -> io::Result<File> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} contains a NUL byte", path.display()),
+        )
+    })?;
+    // SAFETY: `c_path` is NUL-terminated and outlives the call.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            access | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `open` just returned this descriptor; nothing else owns it.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// `fchmod(0700)` on a descriptor just opened with `O_DIRECTORY`, after
+/// checking it is one.
+fn set_dir_mode(dir: &File) -> io::Result<()> {
+    if !dir.metadata()?.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+    dir.set_permissions(Permissions::from_mode(DIR_MODE))
 }
 
 /// Linux: an `O_PATH` descriptor needs no permission on the directory itself
@@ -74,10 +106,7 @@ fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
 fn set_mode_without_read(path: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(path)?;
+    let dir = open_dir_nofollow(path, libc::O_PATH)?;
     if !dir.metadata()?.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
@@ -88,19 +117,60 @@ fn set_mode_without_read(path: &Path) -> io::Result<()> {
 }
 
 /// macOS: `O_SEARCH` opens a directory for search only, which a `0300`
-/// directory still allows its owner; `fchmod` takes that descriptor. A umask
-/// that also takes the owner's search bit makes the open fail and the caller
-/// removes the directory.
+/// directory (umask `0o477`) still allows its owner; `fchmod` takes that
+/// descriptor. Under a umask that also takes the owner's search bit (`0o577`
+/// leaves `0200`, `0o777` leaves `0000`) no descriptor can be had at all;
+/// then the empty directory is removed and made again by `/bin/mkdir` running
+/// with umask `077`, so it is `0700` from its first moment, and its mode is
+/// checked through a descriptor as above.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn set_mode_without_read(path: &Path) -> io::Result<()> {
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?;
-    if !dir.metadata()?.is_dir() {
-        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    match open_dir_nofollow(path, libc::O_SEARCH) {
+        Ok(dir) => set_dir_mode(&dir),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            remake_with_private_umask(path)?;
+            set_dir_mode(&open_dir_nofollow(path, libc::O_RDONLY)?)
+        }
+        Err(error) => Err(error),
     }
-    dir.set_permissions(Permissions::from_mode(DIR_MODE))
+}
+
+/// Removes the empty directory at `path` (`rmdir` refuses a link or a file
+/// swapped in there) and creates it again in a child process whose umask is
+/// `077`: the umask is per process, and changing Codeg's own would race its
+/// other threads. A link or anything else that appears at `path` in between
+/// makes `mkdir` fail (it never follows a link).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn remake_with_private_umask(path: &Path) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    fs::remove_dir(path)?;
+    let mut mkdir = Command::new("/bin/mkdir");
+    mkdir
+        .arg("--")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // SAFETY: only `umask`, which is async-signal-safe, runs between `fork`
+    // and `exec`.
+    unsafe {
+        mkdir.pre_exec(|| {
+            libc::umask(0o077);
+            Ok(())
+        });
+    }
+    let output = mkdir.output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "/bin/mkdir {} failed ({}): {}",
+            path.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 /// Other Unixes: no descriptor without read access is used here, so a umask
