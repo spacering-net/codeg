@@ -227,6 +227,9 @@ async fn get_packument(
     package: &str,
     cancel: &CancellationToken,
 ) -> Result<Value, SourceError> {
+    // The name is appended to the base as text: a base without a host (or
+    // with credentials) could turn the name into the request's host.
+    validate_registry_url(&config.url).map_err(|message| SourceError::InvalidSpec { message })?;
     let url = packument_url(&config.url, package);
     fetch::get_json(
         &url,
@@ -503,6 +506,7 @@ impl NpmRegistryProvider for DbNpmRegistry {
             .await
             .map_err(|message| CredentialError::Unreadable { message })?;
         let url = settings.effective_url(&self.overrides);
+        validate_registry_url(&url).map_err(|message| CredentialError::Unreadable { message })?;
         let token = read_token(&url)
             .await
             .map_err(|message| CredentialError::Unreadable { message })?;
@@ -556,18 +560,25 @@ pub async fn view(ctx: &Arc<ExtensionsCtx>) -> Result<NpmRegistryView, InstallEr
 /// `/`, no credentials (the token has its own field), no query or fragment
 /// (the package name is appended to it).
 fn check_registry_url(url: &str) -> Result<String, InstallError> {
-    let invalid = |why: &str| InstallError::InvalidRequest {
-        message: format!("the npm registry must be an http(s) URL: {why}"),
-    };
+    validate_registry_url(url).map_err(|message| InstallError::InvalidRequest { message })?;
+    Ok(url.trim_end_matches('/').to_owned())
+}
+
+/// Why `url` cannot be a registry base (`None`: it can): `http(s)://` with a
+/// host, no credentials, no query or fragment. Checked for every registry
+/// in effect, the test override and an injected one included, before its
+/// token is read or written or a package name is appended to it. The
+/// message never echoes the URL (it may hold a credential).
+fn validate_registry_url(url: &str) -> Result<(), String> {
+    let invalid = |why: &str| format!("the npm registry must be an http(s) URL: {why}");
     let parsed = Url::parse(url).map_err(|error| invalid(&error.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(invalid(&format!("{}: is not supported", parsed.scheme())));
     }
-    if parsed.host_str().is_none() {
+    if parsed.host_str().is_none_or(str::is_empty) {
         return Err(invalid("it has no host"));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        // Never echoed: the URL holds a credential.
         return Err(invalid(
             "it must not carry credentials; set the registry's token instead",
         ));
@@ -575,7 +586,7 @@ fn check_registry_url(url: &str) -> Result<String, InstallError> {
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(invalid("it must not have a query or a fragment"));
     }
-    Ok(url.trim_end_matches('/').to_owned())
+    Ok(())
 }
 
 async fn set_registry_in(db: &DatabaseConnection, url: Option<String>) -> Result<(), InstallError> {
@@ -623,18 +634,30 @@ async fn set_token_in(
     token: Option<SecretValue>,
 ) -> Result<(), InstallError> {
     let url = load_settings(db).await?.effective_url(overrides);
+    validate_registry_url(&url).map_err(|message| InstallError::InvalidRequest { message })?;
     let account = npm_registry_token_account(&url);
     let value = token
         .map(|token| token.expose().trim().to_owned())
         .filter(|token| !token.is_empty());
     let stored = value.is_some();
-    let result = match value {
-        Some(value) => secret_blocking(move || secret_store::set(&account, &value)).await,
-        None => secret_blocking(move || secret_store::delete(&account)).await,
-    };
-    result.map_err(|error| InstallError::Storage {
-        message: format!("cannot store the token of the npm registry {url}: {error}"),
-    })?;
+    // The server's store (`tokens.json`) is rewritten whole by
+    // `set_secret`/`delete_secret`, which read an unreadable file as empty:
+    // read it the checked way first and refuse, rather than replace every
+    // other credential in it with this one.
+    let result = secret_blocking(move || Ok(write_token(&account, value.as_deref()))).await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(SecretFailure::Unreadable(message))) | Err(message) => {
+            return Err(InstallError::Credential(CredentialError::Unreadable {
+                message,
+            }))
+        }
+        Ok(Err(SecretFailure::Write(error))) => {
+            return Err(InstallError::Storage {
+                message: format!("cannot store the token of the npm registry {url}: {error}"),
+            })
+        }
+    }
     tracing::info!(
         target: "codeg_lib::extensions::sources",
         registry = %url,
@@ -650,6 +673,8 @@ async fn view_in(
 ) -> Result<NpmRegistryView, InstallError> {
     let settings = load_settings(db).await?;
     let effective_url = settings.effective_url(overrides);
+    validate_registry_url(&effective_url)
+        .map_err(|message| InstallError::InvalidRequest { message })?;
     let token_set = read_token(&effective_url)
         .await
         .map_err(|message| InstallError::Credential(CredentialError::Unreadable { message }))?
@@ -669,6 +694,25 @@ async fn read_token(registry_url: &str) -> Result<Option<SecretValue>, String> {
     Ok(stored
         .filter(|token| !token.trim().is_empty())
         .map(SecretValue::new))
+}
+
+/// How a token write failed inside its blocking task.
+enum SecretFailure {
+    /// The store could not be read first (nothing was written).
+    Unreadable(String),
+    /// The write itself failed.
+    Write(String),
+}
+
+/// Stores (`Some`) or removes the token under `account`, after reading the
+/// store the checked way. Blocking: called through [`secret_blocking`].
+fn write_token(account: &str, value: Option<&str>) -> Result<(), SecretFailure> {
+    secret_store::get(account).map_err(SecretFailure::Unreadable)?;
+    let written = match value {
+        Some(value) => secret_store::set(account, value),
+        None => secret_store::delete(account),
+    };
+    written.map_err(SecretFailure::Write)
 }
 
 /// Runs a blocking secret store call off the async threads (the keychain
@@ -1469,12 +1513,69 @@ mod tests {
         assert_eq!(view.url.as_deref(), Some(mirror));
         assert_eq!(view.effective_url, fake);
         assert!(!view.token_set);
-        let config = DbNpmRegistry::new(db.clone(), overrides)
+        let config = DbNpmRegistry::new(db.clone(), overrides.clone())
             .registry()
             .await
             .expect("registry");
         assert_eq!(config.url, fake);
         assert!(config.token.is_none());
+        // A token set under the override is the override's, not the mirror's.
+        set_token_in(
+            &db,
+            &overrides,
+            Some(SecretValue::new("npm_override_token")),
+        )
+        .await
+        .expect("set override token");
+        assert!(view_in(&db, &overrides).await.expect("view").token_set);
+        let config = DbNpmRegistry::new(db.clone(), none.clone())
+            .registry()
+            .await
+            .expect("registry");
+        assert_eq!(
+            config.token.as_ref().map(SecretValue::expose),
+            Some("npm_round_trip_token")
+        );
+        set_token_in(&db, &overrides, None)
+            .await
+            .expect("clear override token");
+        assert!(!view_in(&db, &overrides).await.expect("view").token_set);
+        assert!(view_in(&db, &none).await.expect("view").token_set);
+
+        // An override that is not a usable registry base is refused before
+        // any token is read or written.
+        let unusable = SourceOverrides::from_lookup(|name| {
+            (name == NPM_REGISTRY_ENV).then(|| "https://me:pw@npm.example".to_owned())
+        });
+        assert_eq!(
+            unusable.npm_registry.as_deref(),
+            Some("https://me:pw@npm.example")
+        );
+        let outcome = DbNpmRegistry::new(db.clone(), unusable.clone())
+            .registry()
+            .await;
+        assert!(
+            matches!(outcome, Err(CredentialError::Unreadable { .. })),
+            "{outcome:?}"
+        );
+        let outcome = view_in(&db, &unusable).await;
+        assert!(
+            matches!(outcome, Err(InstallError::InvalidRequest { .. })),
+            "{outcome:?}"
+        );
+        let outcome = set_token_in(&db, &unusable, Some(SecretValue::new("x"))).await;
+        assert!(
+            matches!(outcome, Err(InstallError::InvalidRequest { .. })),
+            "{outcome:?}"
+        );
+        let source = NpmSource::new(Arc::new(FakeNpmRegistry::new("https://", None)));
+        let outcome = source
+            .resolve(&spec("@acme/board", NpmSelector::default()), &ctx())
+            .await;
+        assert!(
+            matches!(outcome, Err(SourceError::InvalidSpec { .. })),
+            "{outcome:?}"
+        );
 
         // Clearing the token, then the registry.
         set_token_in(&db, &none, None).await.expect("clear token");
@@ -1523,7 +1624,20 @@ mod tests {
             .registry()
             .await;
         let view = view_in(&db, &none).await;
+        // A write refuses too, instead of replacing an unreadable store.
+        let write = set_token_in(&db, &none, Some(SecretValue::new("npm_unwritten_token"))).await;
+        let clear = set_token_in(&db, &none, None).await;
         secret_store::set_unreadable(&account, false);
+
+        for outcome in [&write, &clear] {
+            assert!(
+                matches!(
+                    outcome,
+                    Err(InstallError::Credential(CredentialError::Unreadable { .. }))
+                ),
+                "{outcome:?}"
+            );
+        }
 
         assert!(
             matches!(outcome, Err(CredentialError::Unreadable { .. })),
