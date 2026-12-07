@@ -447,16 +447,21 @@ fn json_size<T: serde::Serialize + ?Sized>(value: &T) -> usize {
 /// Drops `message`'s last blocks until its JSON takes at most `budget` bytes
 /// (or it has none left), marking it `truncated`; its new size.
 fn fit_message(message: &mut ConversationMessage, budget: usize) -> usize {
+    if json_size(message) <= budget {
+        return json_size(message);
+    }
+    // CCR(M1-2): set first, so the size below counts the marker.
+    message.truncated = true;
     let mut size = json_size(message);
     while size > budget {
         let Some(block) = message.blocks.pop() else {
             break;
         };
-        size = size.saturating_sub(json_size(&block) + 1);
-        // CCR(M1-2)
-        message.truncated = true;
+        // The block and, unless it was the only one, its separating comma.
+        let separator = usize::from(!message.blocks.is_empty());
+        size = size.saturating_sub(json_size(&block) + separator);
     }
-    size
+    json_size(message)
 }
 
 // ---------------------------------------------------------------------------
@@ -953,6 +958,8 @@ async fn find_bound_connection(
     {
         return Some(conn_id);
     }
+    // Scanned again with both fields in one read: the first prompt may link
+    // the row between the lookup above and this read.
     for info in manager.list_connections().await {
         let Some(state) = manager.get_state(&info.id).await else {
             continue;
@@ -960,8 +967,8 @@ async fn find_bound_connection(
         let bound = {
             let state = state.read().await;
             !state.selection_finalized
-                && state.conversation_id.is_none()
-                && state.selection_conversation_id == Some(conversation_id)
+                && state.conversation_id.or(state.selection_conversation_id)
+                    == Some(conversation_id)
         };
         if bound {
             return Some(info.id);
