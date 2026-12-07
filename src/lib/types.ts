@@ -1,3 +1,5 @@
+import type { InstanceId, Origin } from "@/lib/extensions/types.gen"
+
 /** The built-in agents codeg ships hand-written support for. */
 export type BuiltinAgentType =
   | "claude_code"
@@ -1633,6 +1635,9 @@ export type PermissionAnswerOrigin =
   | { kind: "assistant"; bot_id: number }
   /** The owner answering such a plan approval on an assistant's page. */
   | { kind: "assistant_page" }
+  /** An extension's permission hook or `permissions/respond` (only while the
+   *  "Experimental: Extensions" switch is on). */
+  | { kind: "extension"; instance: InstanceId }
 
 /** Who answered a question or a plan approval (Rust `AnswerOrigin`). */
 export type AnswerOrigin =
@@ -5893,6 +5898,8 @@ export type AcpEvent =
       // The frontend reducer has no case for it — it is consumed backend-side.
       type: "user_prompt_sent"
       text_preview: string
+      /** Present only on a prompt an extension sent through the host API. */
+      origin?: Origin
     }
   | {
       type: "session_started"
@@ -6226,6 +6233,9 @@ export type AcpEvent =
       type: "user_message"
       message_id: string
       blocks: UserMessageBlock[]
+      /** Present only on a prompt an extension sent through the host API;
+       *  absent means "not an extension". */
+      origin?: Origin
     }
   /**
    * The user submitted a live-feedback note while the agent is mid-turn (the
@@ -6484,6 +6494,66 @@ export interface FeedbackItem {
    *  words about an image. Backend-projected by `user_blocks_from_prompt`
    *  after hydration, the same shape `user_message` broadcasts. */
   blocks?: UserMessageBlock[] | null
+}
+
+/** An opaque one-time prompt admission handle (Rust `PromptHandle`). Only the
+ *  backend mints one; send it back as `acp_prompt`'s `promptHandle`. */
+export type PromptHandle = string
+
+/** The visible copy of an admitted prompt (Rust `PromptDisplayCopy`). */
+export interface PromptDisplayCopy {
+  text: string
+  blocks: UserMessageBlock[]
+}
+
+/** A prompt or note that was admitted but not consumed (Rust
+ *  `PromptReroute`). `handle: null`: nothing was admitted — resend the
+ *  caller's own draft, as before extensions. */
+export interface PromptReroute {
+  handle: PromptHandle | null
+  display: PromptDisplayCopy
+}
+
+/** An extension refused a prompt (Rust `PromptDenial`). Nothing changed. */
+export interface PromptDenial {
+  reason: string
+  /** The refusing extension's instance id. */
+  extension?: InstanceId | null
+}
+
+/** What `acp_prompt` answers (Rust `PromptSendOutcome`). With the
+ *  "Experimental: Extensions" switch off only `admitted` occurs. */
+export type PromptSendOutcome =
+  | { kind: "admitted"; conversationId: number | null }
+  | ({ kind: "rerouted" } & PromptReroute)
+  | ({ kind: "denied" } & PromptDenial)
+
+/** What `submit_session_feedback` answers (Rust `FeedbackSubmitOutcome`).
+ *  `rerouted` stands for every case that used to fail with `NoActiveTurn`. */
+export type FeedbackSubmitOutcome =
+  | { kind: "submitted"; item: FeedbackItem }
+  | ({ kind: "rerouted" } & PromptReroute)
+  | ({ kind: "denied" } & PromptDenial)
+
+/** What `acp_respond_permission` and `personal_agent_respond_permission`
+ *  answer (Rust `PermissionSettlement`). Only `settled` means the answer took
+ *  effect; `invalidState` keeps the request open (an extension's answer that
+ *  may not settle it — never a person's). */
+export type PermissionSettlement =
+  | { kind: "settled" }
+  | { kind: "invalidState"; reason: string }
+  | { kind: "notFound" }
+
+/** `prompt_rewritten` on the connection event stream: an extension rewrote a
+ *  prompt; the optimistic copy with `message_id` shows `display` instead.
+ *  Not a member of `AcpEvent` yet — the conversation view adds it with its
+ *  handling (X3). */
+export interface PromptRewrittenEvent {
+  type: "prompt_rewritten"
+  message_id: string
+  display: PromptDisplayCopy
+  send_id: string
+  extensions: InstanceId[]
 }
 
 /** Snapshot of the most recent ACP runtime error. */

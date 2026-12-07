@@ -1057,7 +1057,12 @@ fn copy_durable(src: &Path, dst: &Path) -> std::io::Result<()> {
     // handle `File::open` would give — that would break every
     // cross-filesystem move on Windows, not just the durability of one.
     let mut input = std::fs::File::open(src)?;
-    let mut out = std::fs::File::create(dst)?;
+    // An extension's private data is created owner-only from the start
+    // (`super::extensions`); every other file as it always was.
+    let mut out = match super::extensions::create_copied_file(src, dst)? {
+        Some(file) => file,
+        None => std::fs::File::create(dst)?,
+    };
     std::io::copy(&mut input, &mut out)?;
     // Carry the source's mode across, as `fs::copy` would have. BEFORE the
     // flush, so the fsync covers it and the change cannot be lost to a crash —

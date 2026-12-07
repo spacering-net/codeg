@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "frame/request",
+  "params": {
+    "name": "moveIssue",
+    "input": {
+      "key": "PROJ-123",
+      "to": "Done"
+    }
+  }
+}

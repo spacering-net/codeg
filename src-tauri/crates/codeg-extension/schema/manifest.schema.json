@@ -1,0 +1,1563 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "Manifest format. This Codeg reads `1`."
+    },
+    "id": {
+      "$ref": "#/$defs/ExtensionId",
+      "description": "The extension's identity, `<publisher>.<name>`."
+    },
+    "version": {
+      "$ref": "#/$defs/PackageVersion",
+      "description": "The package version (SemVer 2.0)."
+    },
+    "codeg": {
+      "$ref": "#/$defs/VersionRange",
+      "description": "The Codeg versions this extension works with, e.g. `>=0.53.0`."
+    },
+    "api": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "The host API major version the extension is written against. This\nCodeg serves `1`."
+    },
+    "title": {
+      "$ref": "#/$defs/LocalizedText",
+      "description": "Display name."
+    },
+    "description": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "One-line description."
+    },
+    "icon": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IconRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "An image in the package (`media/icon.png`) or a Lucide icon name."
+    },
+    "runtime": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The extension's own process. Without it the extension is declarative."
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/Capability"
+      },
+      "description": "What the extension may do through Codeg."
+    },
+    "contributes": {
+      "$ref": "#/$defs/Contributes",
+      "description": "What the extension adds to Codeg."
+    },
+    "recommends": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Recommendation"
+      },
+      "description": "Other Harness items to suggest after installing (never installed\nautomatically)."
+    }
+  },
+  "required": [
+    "format",
+    "id",
+    "version",
+    "codeg",
+    "api",
+    "title"
+  ],
+  "description": "The extension manifest, `codeg-extension.json`.\n\nEvery user-visible string is `{locale: text}`. An extension without\n`runtime` is declarative: it runs no process.",
+  "title": "Manifest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "AgentContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Agent id, unique in this extension: letters, digits, `.`, `_`, `-`,\nnot starting with `.`. Codeg names the agent\n`ext~<extension id>~<id>`, at most 64 characters in all."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name."
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Version label for display. What runs is pinned by `distribution`."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One-line description."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An image in the package or a Lucide icon name."
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Source repository URL (registry metadata, display only)."
+        },
+        "website": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Website URL (registry metadata, display only)."
+        },
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Authors (registry metadata, display only)."
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "License (registry metadata, display only)."
+        },
+        "distribution": {
+          "$ref": "#/$defs/AgentDistribution",
+          "description": "How the agent is obtained and started."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "distribution"
+      ],
+      "description": "An agent, in the ACP registry's entry format, with exactly one\ndistribution. Its distribution is part of what the user consents to."
+    },
+    "AgentDistribution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "npx": {
+              "$ref": "#/$defs/NpxDistribution"
+            }
+          },
+          "required": [
+            "npx"
+          ],
+          "additionalProperties": false,
+          "description": "An npm package at an exact version, run by its `bin` entry."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "uvx": {
+              "$ref": "#/$defs/UvxDistribution"
+            }
+          },
+          "required": [
+            "uvx"
+          ],
+          "additionalProperties": false,
+          "description": "A Python package at an exact version, run with uv."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "binary": {
+              "type": "object",
+              "properties": {
+                "darwin-aarch64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "darwin-x86_64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "linux-aarch64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "linux-x86_64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "windows-aarch64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "windows-x86_64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "binary"
+          ],
+          "additionalProperties": false,
+          "description": "A downloaded archive per platform, checked against its SHA-256."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bundled": {
+              "$ref": "#/$defs/BundledDistribution"
+            }
+          },
+          "required": [
+            "bundled"
+          ],
+          "additionalProperties": false,
+          "description": "Files in this package."
+        }
+      ],
+      "description": "How an agent is obtained: exactly one of `npx`, `uvx`, `binary`,\n`bundled`."
+    },
+    "AutomationIsolation": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "worktree",
+          "description": "A fresh worktree for each run (the default)."
+        },
+        {
+          "type": "string",
+          "const": "shared",
+          "description": "The folder itself, shared by every run."
+        }
+      ],
+      "description": "Where an automation runs (templates and the `automations/*` host API)."
+    },
+    "AutomationTemplateContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the gallery."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the automation does."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An image in the package or a Lucide icon name."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The prompt the automation sends."
+        },
+        "trigger": {
+          "$ref": "#/$defs/AutomationTrigger",
+          "description": "How it starts."
+        },
+        "cron": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Five-field cron expression; required for `schedule`."
+        },
+        "isolation": {
+          "$ref": "#/$defs/AutomationIsolation",
+          "description": "Where it runs: `worktree` (default) or `shared`.",
+          "default": "worktree"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "prompt",
+        "trigger"
+      ],
+      "description": "A template in the automation gallery: opens the automation editor\nprefilled, never saves by itself."
+    },
+    "AutomationTrigger": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "schedule",
+          "description": "On a cron schedule (`cron` is required)."
+        },
+        {
+          "type": "string",
+          "const": "manual",
+          "description": "Only when run by hand."
+        }
+      ],
+      "description": "How an automation starts (templates and the `automations/*` host API)."
+    },
+    "BinaryArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "type": "string",
+          "description": "Download URL of the archive."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "SHA-256 of the archive, 64 hex digits. Required: the download is\nchecked before it is unpacked, and a cached copy before it is reused."
+        },
+        "cmd": {
+          "type": "string",
+          "description": "The executable inside the archive, e.g. `./agent`."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        }
+      },
+      "required": [
+        "archive",
+        "sha256",
+        "cmd"
+      ],
+      "description": "One platform's archive of `distribution.binary`."
+    },
+    "BundledDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A script in the package, run with the Node.js Codeg found."
+        },
+        "binary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "darwin-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "darwin-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            }
+          },
+          "description": "An executable in the package for each platform."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        }
+      },
+      "description": "`distribution.bundled`: the agent ships in this package. Exactly one of\n`node` and `binary`."
+    },
+    "Capability": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "conversations:read",
+          "description": "`conversations:read`: list conversations, read one and its messages."
+        },
+        {
+          "type": "string",
+          "const": "conversations:write",
+          "description": "`conversations:write`: create conversations, send prompts, cancel."
+        },
+        {
+          "type": "string",
+          "const": "permissions:respond",
+          "description": "`permissions:respond`: answer permission requests, by hook or by\n`permissions/respond`."
+        },
+        {
+          "type": "string",
+          "const": "folders:read",
+          "description": "`folders:read`: list folders, read one, git status and head."
+        },
+        {
+          "type": "string",
+          "const": "tasks:read",
+          "description": "`tasks:read`: list and read board tasks."
+        },
+        {
+          "type": "string",
+          "const": "tasks:write",
+          "description": "`tasks:write`: create, start, cancel tasks and add notes."
+        },
+        {
+          "type": "string",
+          "const": "automations:read",
+          "description": "`automations:read`: list automations."
+        },
+        {
+          "type": "string",
+          "const": "automations:write",
+          "description": "`automations:write`: create automations and run them now."
+        },
+        {
+          "type": "string",
+          "const": "notify",
+          "description": "`notify`: system notifications, toasts and IM channel messages."
+        },
+        {
+          "type": "string",
+          "const": "agents:read",
+          "description": "`agents:read`: list installed agents and their models."
+        },
+        {
+          "type": "string",
+          "const": "usage:read",
+          "description": "`usage:read`: token usage summaries."
+        },
+        {
+          "type": "string",
+          "const": "hooks:session",
+          "description": "`hooks:session`: handle the `session.open.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:prompt",
+          "description": "`hooks:prompt`: handle the `prompt.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:permission",
+          "description": "`hooks:permission`: handle the `permission.request` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:hostTool",
+          "description": "`hooks:hostTool`: handle the `hostTool.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "events:session",
+          "description": "`events:session`: `session.started`, `session.closed`, `session.error`."
+        },
+        {
+          "type": "string",
+          "const": "events:turn",
+          "description": "`events:turn`: `turn.completed`."
+        },
+        {
+          "type": "string",
+          "const": "events:tool",
+          "description": "`events:tool`: `tool.called`, `tool.updated`."
+        },
+        {
+          "type": "string",
+          "const": "events:permission",
+          "description": "`events:permission`: `permission.requested`, `permission.resolved`."
+        },
+        {
+          "type": "string",
+          "const": "events:task",
+          "description": "`events:task`: `task.changed`."
+        },
+        {
+          "type": "string",
+          "const": "events:automation",
+          "description": "`events:automation`: `automation.run.started`, `automation.run.finished`."
+        },
+        {
+          "type": "string",
+          "const": "events:git",
+          "description": "`events:git`: `git.committed`, `git.pushed`."
+        },
+        {
+          "type": "string",
+          "const": "events:conversation",
+          "description": "`events:conversation`: `conversation.changed`."
+        }
+      ],
+      "description": "What an extension declares it will do through Codeg. The host API only\nserves calls the granted capabilities cover.\n\nThree groups: host API capabilities (`conversations:read`, …), hook\ncapabilities (`hooks:*`, one per hook event) and event capabilities\n(`events:*`, each covering one or more events)."
+    },
+    "CommandContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Command id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the command palette."
+        },
+        "keybinding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Keybinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keyboard shortcut, e.g. `Mod+Shift+L`. Codeg's own shortcuts win a\nconflict."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A command the user runs from the command palette or a shortcut; the\nextension's process handles it."
+    },
+    "Contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Settings, with a form generated from their schema."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolContribution"
+          },
+          "description": "Methods of the extension's process offered to agents as tools.\nNeeds `runtime`."
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommandContribution"
+          },
+          "description": "Commands for the command palette, optionally with a shortcut.\nNeeds `runtime`."
+        },
+        "panels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PanelContribution"
+          },
+          "description": "Panels in the workspace side bar and as full pages."
+        },
+        "statusBar": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatusBarContribution"
+          },
+          "description": "Status bar items (at most 3). Needs `runtime`."
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookContribution"
+          },
+          "description": "Hooks the extension handles. Each needs its `hooks:*` capability and\n`runtime`."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventName"
+          },
+          "description": "Events the extension subscribes to. Each needs its `events:*`\ncapability and `runtime`."
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpServerContribution"
+          },
+          "description": "MCP servers in the package, offered to agents."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentContribution"
+          },
+          "description": "Agents, in the ACP registry's entry format."
+        },
+        "themes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThemeContribution"
+          },
+          "description": "Interface themes."
+        },
+        "terminalThemes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TerminalThemeContribution"
+          },
+          "description": "Terminal color schemes."
+        },
+        "quickMessages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuickMessageContribution"
+          },
+          "description": "Quick messages for the message input."
+        },
+        "automationTemplates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationTemplateContribution"
+          },
+          "description": "Templates in the automation template gallery."
+        }
+      },
+      "description": "Everything an extension contributes. Every key is optional."
+    },
+    "ContributionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Id of a contribution, unique within its kind in this manifest."
+    },
+    "EventName": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session.started",
+          "description": "`session.started`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "session.closed",
+          "description": "`session.closed`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "session.error",
+          "description": "`session.error`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "turn.completed",
+          "description": "`turn.completed`. Needs `events:turn`."
+        },
+        {
+          "type": "string",
+          "const": "tool.called",
+          "description": "`tool.called`. Needs `events:tool`."
+        },
+        {
+          "type": "string",
+          "const": "tool.updated",
+          "description": "`tool.updated`. Needs `events:tool`."
+        },
+        {
+          "type": "string",
+          "const": "permission.requested",
+          "description": "`permission.requested`. Needs `events:permission`."
+        },
+        {
+          "type": "string",
+          "const": "permission.resolved",
+          "description": "`permission.resolved`. Needs `events:permission`."
+        },
+        {
+          "type": "string",
+          "const": "task.changed",
+          "description": "`task.changed`. Needs `events:task`."
+        },
+        {
+          "type": "string",
+          "const": "automation.run.started",
+          "description": "`automation.run.started`. Needs `events:automation`."
+        },
+        {
+          "type": "string",
+          "const": "automation.run.finished",
+          "description": "`automation.run.finished`. Needs `events:automation`."
+        },
+        {
+          "type": "string",
+          "const": "git.committed",
+          "description": "`git.committed`. Needs `events:git`."
+        },
+        {
+          "type": "string",
+          "const": "git.pushed",
+          "description": "`git.pushed`. Needs `events:git`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.changed",
+          "description": "`conversation.changed`. Needs `events:conversation`."
+        }
+      ],
+      "description": "Something that happened in Codeg, delivered to subscribed extensions after\nthe fact: best effort, never replayed. An extension lists the events it\nwants under `contributes.events` and needs the matching `events:*`\ncapability for each."
+    },
+    "ExtensionId": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens."
+    },
+    "HookContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/HookEvent",
+          "description": "Which hook."
+        },
+        "onError": {
+          "$ref": "#/$defs/HookOnError",
+          "description": "What a failure means: `pass` (default) or `deny`.",
+          "default": "pass"
+        },
+        "timeoutMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Time limit in milliseconds, at most 10000. Default 3000."
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "description": "A hook the extension handles."
+    },
+    "HookEvent": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session.open.before",
+          "description": "`session.open.before`: before an agent process is launched for a\nsession. Needs `hooks:session`."
+        },
+        {
+          "type": "string",
+          "const": "prompt.before",
+          "description": "`prompt.before`: before a prompt is sent to the agent, including one\nthe user typed. Needs `hooks:prompt`."
+        },
+        {
+          "type": "string",
+          "const": "permission.request",
+          "description": "`permission.request`: when an agent asks for permission. Needs\n`hooks:permission`."
+        },
+        {
+          "type": "string",
+          "const": "hostTool.before",
+          "description": "`hostTool.before`: before Codeg writes a file or opens a terminal on an\nagent's behalf. Needs `hooks:hostTool`."
+        }
+      ],
+      "description": "A point where Codeg asks extensions before it acts. An extension declares\nthe hooks it handles under `contributes.hooks` and needs the matching\n`hooks:*` capability for each."
+    },
+    "HookOnError": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "pass",
+          "description": "Carry on as if the extension had not answered (the default)."
+        },
+        {
+          "type": "string",
+          "const": "deny",
+          "description": "Deny the action."
+        }
+      ],
+      "description": "What happens when the extension's hook fails, times out or answers\nsomething invalid."
+    },
+    "IconRef": {
+      "type": "string",
+      "minLength": 1,
+      "description": "An image file in the package (`media/icon.png`; png, jpg, jpeg, webp, gif or svg) or a Lucide icon name (`layout-dashboard`)."
+    },
+    "Keybinding": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A keyboard shortcut such as `Mod+Shift+L`: modifiers (`Mod`, `Alt`, `Shift`) and one key joined by `+`. `Mod` is ⌘ on macOS and Ctrl elsewhere; Mod or Alt is required."
+    },
+    "LocalizedText": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string"
+      },
+      "propertyNames": {
+        "pattern": "^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8})*$"
+      },
+      "description": "Text by locale, e.g. {\"en\": \"Board\", \"zh-CN\": \"看板\"}. Shown in the current language, else `en`, else the first entry."
+    },
+    "McpAgents": {
+      "description": "`\"all\"` (the default), or the wire ids of the agents that get this server.",
+      "anyOf": [
+        {
+          "const": "all"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      ]
+    },
+    "McpCommand": {
+      "type": "string",
+      "minLength": 1,
+      "description": "`node` to run a script with Codeg's Node.js (put the script in `args`), or the path of an executable in the package."
+    },
+    "McpServerContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Server id, unique in this extension."
+        },
+        "command": {
+          "$ref": "#/$defs/McpCommand",
+          "description": "`node`, or an executable in the package."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments, passed as written. The working directory is the installed\npackage's root, so a relative path like `mcp/server.js` names a\npackage file."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables. A value may contain `${setting:<key>}`, which\nis replaced by that setting's value (secrets included)."
+        },
+        "agents": {
+          "$ref": "#/$defs/McpAgents",
+          "description": "Which agents get the server.",
+          "default": "all"
+        }
+      },
+      "required": [
+        "id",
+        "command"
+      ],
+      "description": "An MCP server in the package. Codeg starts it for each session that gets\nit; the agent talks to it through Codeg's launcher. Its command, arguments\nand environment variable names are part of what the user consents to."
+    },
+    "NpxDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "The package with an exact version: `@scope/adapter@1.2.3`. Ranges,\ndist-tags and git addresses are refused. Only the top-level package is\npinned; npm resolves its dependencies."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        },
+        "cmd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which of the package's `bin` entries to run, when it has several."
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "description": "`distribution.npx`."
+    },
+    "PackagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "A file in the package: a relative path with `/` separators, no `.` or `..` segments, usable as a file name on every platform."
+    },
+    "PackageVersion": {
+      "type": "string",
+      "description": "A semantic version (SemVer 2.0), e.g. `1.2.0` or `2.0.0-beta.1`."
+    },
+    "PanelContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Panel id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Tab and page title."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tab and navigation icon."
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PanelPlacement"
+          },
+          "description": "Where the panel can appear: `workspace`, `page`, or both."
+        },
+        "nav": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelNav"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Adds a sidebar navigation row for the page. Needs the `page`\nplacement; at most one panel per extension."
+        },
+        "ui": {
+          "$ref": "#/$defs/PanelUi",
+          "description": "How the panel is drawn."
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The panel's file: a json-render spec (`.json`) for `declarative`, an\nHTML file under `ui/` for `frame`. A declarative panel without one gets\nits spec from the process."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "placements",
+        "ui"
+      ],
+      "description": "A panel."
+    },
+    "PanelNav": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "badge": {
+          "type": "boolean",
+          "description": "Whether the process may show a count badge on the row\n(`ui/navBadge`). Needs `runtime`."
+        }
+      },
+      "description": "A row in the sidebar's navigation block that opens the panel's page."
+    },
+    "PanelPlacement": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "A tab of the workspace side panel."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "A full page."
+        }
+      ],
+      "description": "Where a panel can appear."
+    },
+    "PanelUi": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "declarative",
+          "description": "A json-render spec: from `entry`, or pushed by the process."
+        },
+        {
+          "type": "string",
+          "const": "frame",
+          "description": "A sandboxed iframe: `entry` is a self-contained HTML file under `ui/`."
+        }
+      ],
+      "description": "How a panel is drawn."
+    },
+    "QuickMessageContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the list."
+        },
+        "content": {
+          "type": "string",
+          "description": "The text put into the input."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "content"
+      ],
+      "description": "A quick message for the message input."
+    },
+    "Recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "The item's Harness reference, `<publisher>/<name>`."
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "description": "A suggested Harness item: `{ \"ref\": \"<publisher>/<name>\" }`."
+    },
+    "RuntimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node.js: the required versions, e.g. `>=20`. Comes with `main`."
+        },
+        "main": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node.js: the bundled entry script, e.g. `dist/index.js`."
+        },
+        "binary": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "darwin-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "darwin-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            }
+          },
+          "description": "Native: the executable for each platform."
+        }
+      },
+      "description": "The extension's own process: a Node.js entry, or one native binary per\nplatform.\n\nOn the wire it is `{ \"node\": \">=20\", \"main\": \"dist/index.js\" }` or\n`{ \"binary\": { \"darwin-aarch64\": \"bin/darwin-aarch64/ext\", … } }`."
+    },
+    "SettingField": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SettingKey",
+          "description": "The setting's key: 1 to 128 of `A-Z a-z 0-9 _ . -`."
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType",
+          "description": "The value's type."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Label in the form."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Help text under the field."
+        },
+        "placeholder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Placeholder of an empty input."
+        },
+        "default": {
+          "description": "The value when none is stored. Not allowed on secret fields."
+        },
+        "enum": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": true,
+          "description": "The only values allowed, shown as a choice."
+        },
+        "enumTitles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/LocalizedText"
+          },
+          "description": "Labels for the `enum` values, one per value, same order."
+        },
+        "secret": {
+          "type": "boolean",
+          "description": "A secret string: stored in the system keychain (or an owner-only file\non a server), never shown again, never migrated, never given to the\nprocess in migrate mode."
+        },
+        "multiline": {
+          "type": "boolean",
+          "description": "A string edited in a multi-line box."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "The extension cannot run until this setting has a value."
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Smallest allowed number (number and integer fields)."
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Largest allowed number (number and integer fields)."
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "title"
+      ],
+      "description": "One setting."
+    },
+    "SettingKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "description": "A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`."
+    },
+    "SettingType": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "string",
+          "description": "A JSON string."
+        },
+        {
+          "type": "string",
+          "const": "number",
+          "description": "Any JSON number."
+        },
+        {
+          "type": "string",
+          "const": "integer",
+          "description": "A whole number."
+        },
+        {
+          "type": "string",
+          "const": "boolean",
+          "description": "`true` or `false`."
+        }
+      ],
+      "description": "The type of a setting's value."
+    },
+    "SettingsSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the settings' shape, a positive integer. Raise it when\nstored settings would no longer fit."
+        },
+        "migrate": {
+          "type": "boolean",
+          "description": "Whether the process migrates settings from an older `version`\n(`settings/migrate`) when they no longer validate."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingField"
+          },
+          "description": "The fields, in the order the form shows them.",
+          "default": []
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "The extension's settings: a versioned list of fields."
+    },
+    "StatusBarAlignment": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "left",
+          "description": "The left side."
+        },
+        {
+          "type": "string",
+          "const": "right",
+          "description": "The right side (the default)."
+        }
+      ],
+      "description": "Which side of the status bar an item sits on."
+    },
+    "StatusBarContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Item id, unique in this extension."
+        },
+        "alignment": {
+          "$ref": "#/$defs/StatusBarAlignment",
+          "description": "Which side it sits on.",
+          "default": "right"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "A status bar item; the process sets its text, icon, tone, tooltip and\ncommand with `ui/statusBar`."
+    },
+    "TerminalColors": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "foreground",
+          "background",
+          "cursor",
+          "cursorAccent",
+          "selectionBackground",
+          "selectionForeground",
+          "selectionInactiveBackground",
+          "scrollbarSliderBackground",
+          "scrollbarSliderHoverBackground",
+          "scrollbarSliderActiveBackground",
+          "overviewRulerBorder",
+          "black",
+          "red",
+          "green",
+          "yellow",
+          "blue",
+          "magenta",
+          "cyan",
+          "white",
+          "brightBlack",
+          "brightRed",
+          "brightGreen",
+          "brightYellow",
+          "brightBlue",
+          "brightMagenta",
+          "brightCyan",
+          "brightWhite"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+      },
+      "description": "xterm theme colors as hex: #rgb, #rrggbb or #rrggbbaa."
+    },
+    "TerminalThemeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Scheme id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the terminal color setting."
+        },
+        "light": {
+          "$ref": "#/$defs/TerminalColors",
+          "description": "Colors in light mode."
+        },
+        "dark": {
+          "$ref": "#/$defs/TerminalColors",
+          "description": "Colors in dark mode."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A terminal color scheme for light mode, dark mode, or both."
+    },
+    "ThemeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Theme id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the theme picker."
+        },
+        "light": {
+          "$ref": "#/$defs/ThemeTokens",
+          "description": "Values in light mode."
+        },
+        "dark": {
+          "$ref": "#/$defs/ThemeTokens",
+          "description": "Values in dark mode."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "An interface theme: token values for light mode, dark mode, or both."
+    },
+    "ThemeTokens": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "primary",
+          "primary-foreground",
+          "background",
+          "foreground",
+          "accent",
+          "border",
+          "sidebar",
+          "radius",
+          "card",
+          "card-foreground",
+          "popover",
+          "popover-foreground",
+          "secondary",
+          "secondary-foreground",
+          "muted",
+          "muted-foreground",
+          "accent-foreground",
+          "destructive",
+          "input",
+          "ring",
+          "chart-1",
+          "chart-2",
+          "chart-3",
+          "chart-4",
+          "chart-5",
+          "sidebar-foreground",
+          "sidebar-primary",
+          "sidebar-primary-foreground",
+          "sidebar-accent",
+          "sidebar-accent-foreground",
+          "sidebar-border",
+          "sidebar-ring"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "description": "Theme token values. `radius` is a length like `0.625rem`; every other token is a color: #rgb, #rrggbb, #rrggbbaa, or rgb(), hsl(), oklch() holding only numbers, %, deg, spaces and /."
+    },
+    "ToolContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Tool id, unique in this extension. The agent sees\n`ext_<name>__<id>`."
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "What the tool does, written for the model."
+        },
+        "input": {
+          "description": "JSON Schema of the input: an object schema (`\"type\": \"object\"`)."
+        },
+        "output": {
+          "description": "JSON Schema of the structured output: an object schema."
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "input"
+      ],
+      "description": "A method of the extension's process offered to agents as a tool (through\nCodeg's own MCP companion). Its description and schemas are part of what\nthe user consents to."
+    },
+    "UvxDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "The package with an exact version: `fast-agent-acp==0.9.24`."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        },
+        "cmd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which of the package's console scripts to run."
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "description": "`distribution.uvx`."
+    },
+    "VersionRange": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A version requirement such as `>=0.53.0` or `>=1.2, <2`: comparators joined by commas."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "panel/request",
+  "params": {
+    "panel": "issue",
+    "name": "refresh",
+    "input": {
+      "key": "PROJ-123"
+    },
+    "context": {
+      "folderId": "3"
+    }
+  }
+}

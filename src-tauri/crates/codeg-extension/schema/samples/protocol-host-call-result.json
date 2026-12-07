@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "kind": "sent",
+    "messageId": "m-12-8"
+  }
+}

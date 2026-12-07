@@ -31,6 +31,10 @@ pub enum Kind {
     /// only. Nothing installs one yet: every install path refuses it as of
     /// another kind.
     Plugin,
+    /// A Codeg extension (`codeg-extension.json`): installed only by
+    /// `harness::extensions`, from the item's hosted package. Every other
+    /// install path refuses it as an item of another kind.
+    Extension,
     #[serde(other)]
     Unknown,
 }
@@ -195,6 +199,11 @@ pub struct InstallInfo {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginInfo>,
+    /// Extensions only: the manifest id the item is bound to, the tree hash
+    /// approval is bound to, the grants and consent fingerprint SRN
+    /// computed. Not part of `stateSha256` (plan deltas D22).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<codeg_extension::install::SrnExtensionInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages: Option<Vec<PinnedPackage>>,
     #[serde(default)]
@@ -507,6 +516,11 @@ pub struct VersionState {
     /// which one may now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginState>,
+    /// Extensions only: this revision's consent fingerprint and whether a
+    /// maintainer approved it; part of `stateSha256` (plan deltas D22). A
+    /// field missing reads as the strictest (no fingerprint, not approved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<codeg_extension::install::SrnExtensionState>,
     /// SHA-256 of the fields above as the API wrote them. Equal on two
     /// answers means nothing a person agreed to has changed in between.
     /// Compare it; do not recompute it from this struct.
@@ -597,6 +611,10 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Kind>(json!("plugin")).unwrap(),
             Kind::Plugin
+        );
+        assert_eq!(
+            serde_json::from_value::<Kind>(json!("extension")).unwrap(),
+            Kind::Extension
         );
         assert_eq!(
             serde_json::from_value::<AutorunType>(json!("daemon")).unwrap(),

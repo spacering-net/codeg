@@ -1,0 +1,10 @@
+{
+  "generation": "7f3c9a",
+  "seq": 46,
+  "instance": "acme.guard",
+  "change": {
+    "kind": "activation",
+    "change": "invalidated",
+    "reason": "disabled"
+  }
+}

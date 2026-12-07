@@ -1,0 +1,7 @@
+{
+  "jsonrpc": "2.0",
+  "method": "$/cancelRequest",
+  "params": {
+    "id": 7
+  }
+}

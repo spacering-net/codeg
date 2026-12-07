@@ -1,0 +1,259 @@
+{
+  "format": 1,
+  "id": "acme.linear-board",
+  "version": "1.2.0",
+  "codeg": ">=0.53.0",
+  "api": 1,
+  "title": {
+    "en": "Linear board",
+    "zh-CN": "Linear 看板"
+  },
+  "description": {
+    "en": "Your Linear issues next to your agents.",
+    "zh-CN": "在智能体旁边处理 Linear 问题。"
+  },
+  "icon": "media/icon.png",
+  "runtime": {
+    "node": ">=20",
+    "main": "dist/index.js"
+  },
+  "capabilities": [
+    "conversations:read",
+    "conversations:write",
+    "events:task",
+    "events:turn",
+    "hooks:permission",
+    "hooks:prompt",
+    "notify",
+    "tasks:write"
+  ],
+  "contributes": {
+    "settings": {
+      "version": 2,
+      "migrate": true,
+      "fields": [
+        {
+          "key": "token",
+          "type": "string",
+          "title": {
+            "en": "API token",
+            "zh-CN": "API 令牌"
+          },
+          "description": {
+            "en": "A personal Linear API key."
+          },
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "team",
+          "type": "string",
+          "title": {
+            "en": "Team"
+          },
+          "default": "a",
+          "enum": [
+            "a",
+            "b"
+          ],
+          "enumTitles": [
+            {
+              "en": "Team A"
+            },
+            {
+              "en": "Team B"
+            }
+          ]
+        },
+        {
+          "key": "limit",
+          "type": "integer",
+          "title": {
+            "en": "Max issues"
+          },
+          "default": 20,
+          "min": 1,
+          "max": 100
+        },
+        {
+          "key": "notes",
+          "type": "string",
+          "title": {
+            "en": "Notes"
+          },
+          "placeholder": {
+            "en": "Anything the agent should know"
+          },
+          "multiline": true
+        }
+      ]
+    },
+    "tools": [
+      {
+        "id": "search-issues",
+        "description": {
+          "en": "Search Linear issues by text."
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "issues": {
+              "type": "array"
+            }
+          }
+        }
+      }
+    ],
+    "commands": [
+      {
+        "id": "sync",
+        "title": {
+          "en": "Sync issues"
+        },
+        "keybinding": "Mod+Shift+L"
+      }
+    ],
+    "panels": [
+      {
+        "id": "board",
+        "title": {
+          "en": "Board"
+        },
+        "icon": "layout-dashboard",
+        "placements": [
+          "workspace",
+          "page"
+        ],
+        "nav": {
+          "badge": true
+        },
+        "ui": "declarative",
+        "entry": "panels/board.json"
+      },
+      {
+        "id": "chart",
+        "title": {
+          "en": "Chart"
+        },
+        "placements": [
+          "page"
+        ],
+        "ui": "frame",
+        "entry": "ui/chart.html"
+      }
+    ],
+    "statusBar": [
+      {
+        "id": "my-issues",
+        "alignment": "right"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "permission.request",
+        "onError": "pass"
+      },
+      {
+        "event": "prompt.before",
+        "onError": "pass",
+        "timeoutMs": 3000
+      }
+    ],
+    "events": [
+      "turn.completed",
+      "task.changed"
+    ],
+    "mcp": [
+      {
+        "id": "linear",
+        "command": "node",
+        "args": [
+          "mcp/server.js"
+        ],
+        "env": {
+          "LINEAR_TOKEN": "${setting:token}"
+        },
+        "agents": "all"
+      }
+    ],
+    "agents": [
+      {
+        "id": "helper",
+        "name": "Linear helper",
+        "version": "1.2.3",
+        "distribution": {
+          "npx": {
+            "package": "@acme/linear-helper-acp@1.2.3",
+            "args": [
+              "--acp"
+            ]
+          }
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "linear",
+        "title": {
+          "en": "Linear"
+        },
+        "light": {
+          "primary": "oklch(0.55 0.2 260)"
+        },
+        "dark": {
+          "background": "#1b1d2b",
+          "primary": "oklch(0.7 0.15 260)"
+        }
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "linear",
+        "title": {
+          "en": "Linear"
+        },
+        "dark": {
+          "background": "#1b1d2b",
+          "foreground": "#e5e7eb"
+        }
+      }
+    ],
+    "quickMessages": [
+      {
+        "id": "triage",
+        "title": {
+          "en": "Triage"
+        },
+        "content": "Triage the open Linear issues assigned to me."
+      }
+    ],
+    "automationTemplates": [
+      {
+        "id": "weekly-triage",
+        "title": {
+          "en": "Weekly triage"
+        },
+        "prompt": "Triage this week's Linear issues.",
+        "trigger": "schedule",
+        "cron": "0 9 * * 1",
+        "isolation": "worktree"
+      }
+    ]
+  },
+  "recommends": [
+    {
+      "ref": "obra/superpowers"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "append": [
+      {
+        "text": "PROJ-123: Login fails on Safari 17 when the session cookie expires.",
+        "visible": false
+      }
+    ]
+  }
+}

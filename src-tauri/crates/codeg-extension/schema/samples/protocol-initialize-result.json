@@ -1,0 +1,41 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "handlers": {
+      "commands": [
+        "sync"
+      ],
+      "panels": [
+        "board",
+        "issue"
+      ],
+      "hooks": [
+        "prompt.before"
+      ],
+      "events": [
+        "turn.completed"
+      ],
+      "tools": [
+        "search-issues"
+      ]
+    },
+    "statusBar": [
+      {
+        "id": "assigned",
+        "text": "3",
+        "icon": "ticket",
+        "tone": "attention",
+        "command": {
+          "id": "open-board"
+        }
+      }
+    ],
+    "navBadges": [
+      {
+        "panel": "board",
+        "count": 3
+      }
+    ]
+  }
+}

@@ -11,6 +11,7 @@
 mod args;
 mod commands;
 mod connect;
+mod extension;
 mod fanout;
 mod follow;
 mod manage;
@@ -191,6 +192,7 @@ fn output_format(cli: &Cli) -> args::OutputFormat {
         Some(Command::Assistants(l)) | Some(Command::Status(l)) => json(l.json),
         Some(Command::Open(o)) => json(o.json),
         Some(Command::Cancel(c)) => json(c.json),
+        Some(Command::Extension(e)) => json(e.action.json()),
     }
 }
 
@@ -217,5 +219,6 @@ async fn dispatch(cli: Cli, env: connect::Env) -> i32 {
         Some(args::Command::Automations(automations)) => {
             manage::automations(&cli.global, &automations, &env).await
         }
+        Some(args::Command::Extension(ext)) => extension::dispatch(&cli.global, ext, &env).await,
     }
 }

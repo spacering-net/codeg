@@ -1,0 +1,3525 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codeg extension host API",
+  "description": "Every method an extension can call on Codeg (`x-codeg-methods`), with the schemas of its params and result. Params are always an object; results are always an object. Ids are strings, times are Unix epoch milliseconds, lists are paged with an opaque `cursor`.",
+  "x-codeg-api": {
+    "major": 1,
+    "minor": 0
+  },
+  "x-codeg-methods": [
+    {
+      "name": "conversations/list",
+      "kind": "request",
+      "summary": "Lists conversations, most recently updated first, a page at a time.",
+      "capability": "conversations:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ListConversationsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ConversationList"
+      }
+    },
+    {
+      "name": "conversations/get",
+      "kind": "request",
+      "summary": "Reads one conversation.",
+      "capability": "conversations:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/GetConversationParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Conversation"
+      }
+    },
+    {
+      "name": "conversations/messages",
+      "kind": "request",
+      "summary": "Reads a conversation's messages, newest page first.",
+      "capability": "conversations:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ListMessagesParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MessageList"
+      }
+    },
+    {
+      "name": "conversations/create",
+      "kind": "request",
+      "summary": "Creates a conversation in a workspace folder, without sending anything yet.",
+      "capability": "conversations:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/CreateConversationParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CreateConversationResult"
+      }
+    },
+    {
+      "name": "conversations/sendPrompt",
+      "kind": "request",
+      "summary": "Sends a prompt to a conversation's agent, starting its session if needed.",
+      "capability": "conversations:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/SendPromptParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SendPromptResult"
+      }
+    },
+    {
+      "name": "conversations/cancel",
+      "kind": "request",
+      "summary": "Cancels the turn a conversation's agent is running.",
+      "capability": "conversations:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/CancelConversationParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CancelConversationResult"
+      }
+    },
+    {
+      "name": "permissions/respond",
+      "kind": "request",
+      "summary": "Answers a pending permission request, under the same rules as the permission hook.",
+      "capability": "permissions:respond",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/RespondPermissionParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RespondPermissionResult"
+      }
+    },
+    {
+      "name": "folders/list",
+      "kind": "request",
+      "summary": "Lists the workspace folders open in Codeg.",
+      "capability": "folders:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ListFoldersParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FolderList"
+      }
+    },
+    {
+      "name": "folders/get",
+      "kind": "request",
+      "summary": "Reads one workspace folder.",
+      "capability": "folders:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/GetFolderParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Folder"
+      }
+    },
+    {
+      "name": "git/status",
+      "kind": "request",
+      "summary": "Lists the changed and untracked files of a folder's git work tree.",
+      "capability": "folders:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/GitStatusParams"
+      },
+      "result": {
+        "$ref": "#/$defs/GitStatusResult"
+      }
+    },
+    {
+      "name": "git/head",
+      "kind": "request",
+      "summary": "Reads a folder's git HEAD: the current branch, or the detached commit.",
+      "capability": "folders:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/GitHeadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/GitHead"
+      }
+    },
+    {
+      "name": "tasks/list",
+      "kind": "request",
+      "summary": "Lists board tasks, a page at a time.",
+      "capability": "tasks:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ListTasksParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TaskList"
+      }
+    },
+    {
+      "name": "tasks/get",
+      "kind": "request",
+      "summary": "Reads one board task.",
+      "capability": "tasks:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/GetTaskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Task"
+      }
+    },
+    {
+      "name": "tasks/create",
+      "kind": "request",
+      "summary": "Creates a board task in the to-do column.",
+      "capability": "tasks:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/CreateTaskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Task"
+      }
+    },
+    {
+      "name": "tasks/start",
+      "kind": "request",
+      "summary": "Queues a to-do task to run.",
+      "capability": "tasks:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/StartTaskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "tasks/cancel",
+      "kind": "request",
+      "summary": "Cancels a queued or running task.",
+      "capability": "tasks:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/CancelTaskParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "tasks/addNote",
+      "kind": "request",
+      "summary": "Adds a note for the next run of a task waiting to run again.",
+      "capability": "tasks:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/AddTaskNoteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "automations/list",
+      "kind": "request",
+      "summary": "Lists automations.",
+      "capability": "automations:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ListAutomationsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AutomationList"
+      }
+    },
+    {
+      "name": "automations/create",
+      "kind": "request",
+      "summary": "Creates an automation that sends a prompt on a schedule or when run by hand.",
+      "capability": "automations:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/CreateAutomationParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Automation"
+      }
+    },
+    {
+      "name": "automations/runNow",
+      "kind": "request",
+      "summary": "Runs an automation now, outside its schedule.",
+      "capability": "automations:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/RunAutomationParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RunAutomationResult"
+      }
+    },
+    {
+      "name": "notify/system",
+      "kind": "request",
+      "summary": "Shows a desktop notification (a toast on a server backend).",
+      "capability": "notify",
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/SystemNotificationParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "notify/toast",
+      "kind": "request",
+      "summary": "Shows a toast in the Codeg windows.",
+      "capability": "notify",
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ToastParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "notify/channel",
+      "kind": "request",
+      "summary": "Sends a message to one of the user's configured IM channels.",
+      "capability": "notify",
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ChannelMessageParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "ui/openPanel",
+      "kind": "request",
+      "summary": "Opens one of the extension's panels in the Codeg windows.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/OpenPanelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "ui/panelPost",
+      "kind": "notification",
+      "summary": "Replaces a declarative panel's spec and/or writes into its state.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/PanelPost"
+      }
+    },
+    {
+      "name": "ui/statusBar",
+      "kind": "notification",
+      "summary": "Sets one of the extension's status bar items.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/StatusBarItemUpdate"
+      }
+    },
+    {
+      "name": "ui/navBadge",
+      "kind": "notification",
+      "summary": "Sets the count badge of the extension's sidebar navigation entry.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/NavBadgeUpdate"
+      }
+    },
+    {
+      "name": "storage/get",
+      "kind": "request",
+      "summary": "Reads a value from the extension's key-value storage.",
+      "capability": null,
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/StorageGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/StorageGetResult"
+      }
+    },
+    {
+      "name": "storage/set",
+      "kind": "request",
+      "summary": "Writes a value to the extension's key-value storage.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/StorageSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "storage/delete",
+      "kind": "request",
+      "summary": "Deletes a value from the extension's key-value storage.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/StorageDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DeleteResult"
+      }
+    },
+    {
+      "name": "storage/keys",
+      "kind": "request",
+      "summary": "Lists the keys of the extension's key-value storage.",
+      "capability": null,
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/StorageKeysParams"
+      },
+      "result": {
+        "$ref": "#/$defs/StorageKeysResult"
+      }
+    },
+    {
+      "name": "settings/get",
+      "kind": "request",
+      "summary": "Reads the extension's settings, as the user set them in its settings form.",
+      "capability": null,
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": true,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/SettingsGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SettingsValues"
+      }
+    },
+    {
+      "name": "secrets/get",
+      "kind": "request",
+      "summary": "Reads a secret from the extension's secret store.",
+      "capability": null,
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/SecretGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SecretGetResult"
+      }
+    },
+    {
+      "name": "secrets/set",
+      "kind": "request",
+      "summary": "Writes a secret to the extension's secret store.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/SecretSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "secrets/delete",
+      "kind": "request",
+      "summary": "Deletes a secret from the extension's secret store.",
+      "capability": null,
+      "sideEffects": true,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/SecretDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DeleteResult"
+      }
+    },
+    {
+      "name": "agents/list",
+      "kind": "request",
+      "summary": "Lists the agents Codeg can run, with the models it knows for them.",
+      "capability": "agents:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/ListAgentsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentList"
+      }
+    },
+    {
+      "name": "usage/summary",
+      "kind": "request",
+      "summary": "Sums the token usage recorded in a time range.",
+      "capability": "usage:read",
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process",
+        "frame"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/UsageSummaryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/UsageSummary"
+      }
+    },
+    {
+      "name": "log",
+      "kind": "notification",
+      "summary": "Writes a line to the extension's log (also kept by Codeg's own log).",
+      "capability": null,
+      "sideEffects": false,
+      "allowedInHook": true,
+      "allowedInMigration": true,
+      "surfaces": [
+        "process"
+      ],
+      "since": 0,
+      "params": {
+        "$ref": "#/$defs/LogParams"
+      }
+    }
+  ],
+  "x-codeg-errors": [
+    {
+      "code": -32700,
+      "name": "parse_error"
+    },
+    {
+      "code": -32600,
+      "name": "invalid_request"
+    },
+    {
+      "code": -32601,
+      "name": "method_not_found"
+    },
+    {
+      "code": -32602,
+      "name": "invalid_params"
+    },
+    {
+      "code": -32603,
+      "name": "internal_error"
+    },
+    {
+      "code": -32001,
+      "name": "capability_denied"
+    },
+    {
+      "code": -32002,
+      "name": "not_found"
+    },
+    {
+      "code": -32003,
+      "name": "conflict"
+    },
+    {
+      "code": -32004,
+      "name": "unavailable"
+    },
+    {
+      "code": -32005,
+      "name": "timeout"
+    },
+    {
+      "code": -32006,
+      "name": "rate_limited"
+    },
+    {
+      "code": -32007,
+      "name": "invalid_state"
+    }
+  ],
+  "$defs": {
+    "AddTaskNoteParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The task's id."
+        },
+        "text": {
+          "type": "string",
+          "description": "The note."
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "description": "Params of `tasks/addNote`: a note for the next run of a task waiting to\nrun again (to do, or queued). The next run gives it to the agent."
+    },
+    "AgentList": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentSummary"
+          },
+          "description": "The agents, in the order the user arranged them."
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "Result of `agents/list`."
+    },
+    "AgentModel": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The model's id, as `conversations/create` takes it."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its display name."
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "A model an agent offers."
+    },
+    "AgentSummary": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, as `conversations/create` takes it: `claude_code`,\n`codex`, … or `custom:<id>`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its display name."
+        },
+        "available": {
+          "type": "boolean",
+          "description": "Whether it is installed and can be started now."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the user has it enabled."
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The installed version, when known."
+        },
+        "extension": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an agent an extension provides, that extension."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentModel"
+          },
+          "description": "The models Codeg knows the agent offers (from its sessions so far);\nempty when it has not seen any yet."
+        }
+      },
+      "required": [
+        "agent",
+        "name",
+        "available",
+        "enabled",
+        "models"
+      ],
+      "description": "An agent Codeg can run."
+    },
+    "Automation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The automation's id."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether its schedule is active."
+        },
+        "trigger": {
+          "$ref": "#/$defs/AutomationTrigger",
+          "description": "How it is triggered."
+        },
+        "cron": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its cron expression (trigger `schedule`)."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "The IANA time zone its cron expression is read in."
+        },
+        "nextRunAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it runs next (Unix epoch milliseconds), when scheduled."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent each run uses."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder each run works in."
+        },
+        "isolation": {
+          "$ref": "#/$defs/AutomationIsolation",
+          "description": "Whether each run gets its own git worktree."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch runs start from, when set."
+        },
+        "lastRunAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it last ran (Unix epoch milliseconds)."
+        },
+        "lastRunStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationRunStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How its last run ended, or `running`."
+        },
+        "lastRunConversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation of its last run."
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was created (Unix epoch milliseconds)."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it last changed (Unix epoch milliseconds)."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "trigger",
+        "timezone",
+        "agent",
+        "isolation",
+        "createdAt",
+        "updatedAt"
+      ],
+      "description": "An automation."
+    },
+    "AutomationIsolation": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "worktree",
+          "description": "A fresh worktree for each run (the default)."
+        },
+        {
+          "type": "string",
+          "const": "shared",
+          "description": "The folder itself, shared by every run."
+        }
+      ],
+      "description": "Where an automation runs (templates and the `automations/*` host API)."
+    },
+    "AutomationList": {
+      "type": "object",
+      "properties": {
+        "automations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Automation"
+          },
+          "description": "The automations."
+        }
+      },
+      "required": [
+        "automations"
+      ],
+      "description": "Result of `automations/list`."
+    },
+    "AutomationRunStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "running",
+          "description": "Still running."
+        },
+        {
+          "type": "string",
+          "const": "succeeded",
+          "description": "The turn ended normally."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "It failed to start, or its turn failed."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "It was cancelled."
+        },
+        {
+          "type": "string",
+          "const": "skipped",
+          "description": "It did not run: the previous run was still going."
+        }
+      ],
+      "description": "How an automation run stands or ended."
+    },
+    "AutomationSchedule": {
+      "type": "object",
+      "properties": {
+        "cron": {
+          "type": "string",
+          "description": "A five-field cron expression, e.g. `0 9 * * 1-5`."
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The IANA time zone it is read in; omitted = the backend's."
+        }
+      },
+      "required": [
+        "cron"
+      ],
+      "description": "When a scheduled automation runs."
+    },
+    "AutomationTrigger": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "schedule",
+          "description": "On a cron schedule (`cron` is required)."
+        },
+        {
+          "type": "string",
+          "const": "manual",
+          "description": "Only when run by hand."
+        }
+      ],
+      "description": "How an automation starts (templates and the `automations/*` host API)."
+    },
+    "CancelConversationParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The conversation's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `conversations/cancel`."
+    },
+    "CancelConversationResult": {
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "description": "`true` when a running turn was cancelled; `false` when none was\nrunning."
+        }
+      },
+      "required": [
+        "cancelled"
+      ],
+      "description": "Result of `conversations/cancel`."
+    },
+    "CancelTaskParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The task's id."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why, shown on the task."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `tasks/cancel`."
+    },
+    "ChannelMessageParams": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The message, at most 4000 characters.",
+          "maxLength": 4000
+        },
+        "channelId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The channel to send to; omitted = every channel the user enabled."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "Params of `notify/channel`."
+    },
+    "CommandRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The command's `id` in the manifest."
+        },
+        "args": {
+          "description": "Arguments passed to `command/invoke`."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "One of the extension's commands, with arguments."
+    },
+    "Conversation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "folderId": {
+          "type": "string",
+          "description": "The workspace folder it belongs to."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its title, once it has one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id: `claude_code`, `codex`, … or `custom:<id>` for custom\nand extension agents."
+        },
+        "status": {
+          "$ref": "#/$defs/ConversationStatus",
+          "description": "Where it stands."
+        },
+        "kind": {
+          "$ref": "#/$defs/ConversationKind",
+          "description": "What kind of conversation it is."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model it last ran with, when known."
+        },
+        "gitBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The git branch it started on, when the folder is a repository."
+        },
+        "messageCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many messages it has."
+        },
+        "parentId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation it is nested under (a delegated sub-session, or a\nquestion asked about another conversation)."
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was created (Unix epoch milliseconds)."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it last changed (Unix epoch milliseconds)."
+        }
+      },
+      "required": [
+        "id",
+        "folderId",
+        "agent",
+        "status",
+        "kind",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ],
+      "description": "A conversation: one session with one agent, in one workspace folder."
+    },
+    "ConversationKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "regular",
+          "description": "An ordinary conversation in a workspace folder."
+        },
+        {
+          "type": "string",
+          "const": "chat",
+          "description": "A conversation outside any project (the sidebar's chat section)."
+        },
+        {
+          "type": "string",
+          "const": "delegate",
+          "description": "A sub-session another agent delegated work to."
+        },
+        {
+          "type": "string",
+          "const": "personal",
+          "description": "A session of the personal assistant."
+        },
+        {
+          "type": "string",
+          "const": "ask",
+          "description": "A question asked about a selection of another conversation."
+        },
+        {
+          "type": "string",
+          "const": "check",
+          "description": "The personal assistant checking a message of another conversation."
+        },
+        {
+          "type": "string",
+          "const": "loop",
+          "description": "A loop-engineering session."
+        }
+      ],
+      "description": "What kind of conversation it is."
+    },
+    "ConversationList": {
+      "type": "object",
+      "properties": {
+        "conversations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Conversation"
+          },
+          "description": "The conversations, most recently updated first."
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Pass it as `cursor` for the next page; absent on the last page."
+        }
+      },
+      "required": [
+        "conversations"
+      ],
+      "description": "One page of `conversations/list`."
+    },
+    "ConversationMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The message's id within the conversation."
+        },
+        "role": {
+          "$ref": "#/$defs/MessageRole",
+          "description": "Who it is from."
+        },
+        "timestamp": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it started (Unix epoch milliseconds)."
+        },
+        "completedAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it finished, when known (Unix epoch milliseconds)."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model that wrote it (assistant messages)."
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its token usage, when the agent reported it."
+        },
+        "durationMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "How long it took to generate, in milliseconds, when known."
+        },
+        "text": {
+          "type": "string",
+          "description": "Its text blocks joined with a blank line: the quickest way to read\nwhat was said."
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageBlock"
+          },
+          "description": "Its content, block by block."
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "timestamp",
+        "text",
+        "blocks"
+      ],
+      "description": "One message (a turn) of a conversation."
+    },
+    "ConversationStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "inProgress",
+          "description": "The agent is working on a turn."
+        },
+        {
+          "type": "string",
+          "const": "pendingReview",
+          "description": "The agent finished; the user has not looked at the result yet."
+        },
+        {
+          "type": "string",
+          "const": "completed",
+          "description": "Done."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "Cancelled."
+        }
+      ],
+      "description": "Where a conversation stands."
+    },
+    "CreateAutomationParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Its name."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The prompt each run sends."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent each run uses."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder each run works in."
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Run on this schedule; omitted = run only by hand."
+        },
+        "isolation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationIsolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where runs work; omitted = `worktree`, a fresh git worktree per run\n(the folder must be a git repository; use `shared` otherwise)."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch runs start from; omitted = the folder's current branch."
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the schedule starts active; omitted = `true`."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model, as the agent names it; omitted = the default."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent mode; omitted = the default."
+        }
+      },
+      "required": [
+        "name",
+        "prompt",
+        "agent"
+      ],
+      "description": "Params of `automations/create`."
+    },
+    "CreateConversationParams": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The workspace folder to create it in."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id: `claude_code`, `codex`, … or `custom:<id>` (see\n`agents/list`)."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model to run, as the agent names it; omitted = the agent's\ndefault."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent mode to run in (e.g. `plan`); omitted = the agent's default."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A title; omitted = Codeg titles it from the first prompt."
+        }
+      },
+      "required": [
+        "folderId",
+        "agent"
+      ],
+      "description": "Params of `conversations/create`."
+    },
+    "CreateConversationResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The new conversation's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Result of `conversations/create`."
+    },
+    "CreateTaskParams": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The workspace folder (a git repository) the task works in."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Its work order: the prompt the agent gets."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent to run it with; omitted = the folder's task settings."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model, as the agent names it; omitted = the default."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent mode; omitted = the default."
+        },
+        "baseBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch its worktree starts from and its work lands on; omitted =\nwhatever the folder has checked out when the task starts."
+        }
+      },
+      "required": [
+        "folderId",
+        "title",
+        "prompt"
+      ],
+      "description": "Params of `tasks/create`. The task lands in the to-do column; call\n`tasks/start` to run it."
+    },
+    "DeleteResult": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean",
+          "description": "`true` when the entry existed and is gone now; `false` when there was\nnothing to delete."
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "description": "Whether a delete found something to delete."
+    },
+    "EmptyResult": {
+      "type": "object",
+      "description": "Success, with nothing more to say: `{}`."
+    },
+    "Folder": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The folder's id."
+        },
+        "name": {
+          "type": "string",
+          "description": "The directory's name."
+        },
+        "path": {
+          "type": "string",
+          "description": "The directory's absolute path."
+        },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The display name the user gave it, when set."
+        },
+        "gitBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The git branch Codeg last saw checked out; use `git/head` for the\ncurrent one."
+        },
+        "parentId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For a worktree folder, the folder of the repository it was created\nfrom."
+        },
+        "defaultAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent new conversations in it use by default, when set."
+        },
+        "lastOpenedAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was last opened (Unix epoch milliseconds)."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path",
+        "lastOpenedAt"
+      ],
+      "description": "A workspace folder: a directory on the machine Codeg's backend runs on."
+    },
+    "FolderList": {
+      "type": "object",
+      "properties": {
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Folder"
+          },
+          "description": "The open folders, in the sidebar's order. Worktree folders follow the\nrepository they were created from."
+        }
+      },
+      "required": [
+        "folders"
+      ],
+      "description": "Result of `folders/list`."
+    },
+    "GetConversationParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The conversation's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `conversations/get`."
+    },
+    "GetFolderParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The folder's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `folders/get`."
+    },
+    "GetTaskParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The task's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `tasks/get`."
+    },
+    "GitHead": {
+      "type": "object",
+      "properties": {
+        "isRepo": {
+          "type": "boolean",
+          "description": "Whether the folder is a git work tree."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The checked-out branch (also right after `git init`, before the first\ncommit); absent when detached or not a repository."
+        },
+        "detached": {
+          "type": "boolean",
+          "description": "Whether HEAD points at a commit rather than a branch."
+        },
+        "shortSha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The short hash of the detached commit, when there is one."
+        }
+      },
+      "required": [
+        "isRepo",
+        "detached"
+      ],
+      "description": "Result of `git/head`: what the folder's work tree has checked out."
+    },
+    "GitHeadParams": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The folder's id."
+        }
+      },
+      "required": [
+        "folderId"
+      ],
+      "description": "Params of `git/head`."
+    },
+    "GitStatusEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file's path, relative to the work tree's root."
+        },
+        "status": {
+          "type": "string",
+          "description": "git's two-letter porcelain status with surrounding spaces trimmed:\n`M`, `A`, `D`, `R`, `??`, `MM`, `AM`, …"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "description": "One changed or untracked file."
+    },
+    "GitStatusParams": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The folder's id."
+        }
+      },
+      "required": [
+        "folderId"
+      ],
+      "description": "Params of `git/status`."
+    },
+    "GitStatusResult": {
+      "type": "object",
+      "properties": {
+        "isRepo": {
+          "type": "boolean",
+          "description": "Whether the folder is a git work tree. When `false`, `entries` is\nempty."
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitStatusEntry"
+          },
+          "description": "The changed and untracked files."
+        }
+      },
+      "required": [
+        "isRepo",
+        "entries"
+      ],
+      "description": "Result of `git/status`."
+    },
+    "InstanceId": {
+      "type": "string",
+      "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
+    },
+    "ListAgentsParams": {
+      "type": "object",
+      "properties": {
+        "includeDisabled": {
+          "type": "boolean",
+          "description": "Also list agents the user disabled (default: no)."
+        }
+      },
+      "description": "Params of `agents/list`."
+    },
+    "ListAutomationsParams": {
+      "type": "object",
+      "description": "Params of `automations/list`. No filters yet: send `{}`."
+    },
+    "ListConversationsParams": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only conversations of this workspace folder."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1,
+          "description": "Page size, 1 to 200 (default 50).",
+          "maximum": 200
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `nextCursor` of the previous page; omit for the first page."
+        }
+      },
+      "description": "Params of `conversations/list`."
+    },
+    "ListFoldersParams": {
+      "type": "object",
+      "description": "Params of `folders/list`. No filters yet: send `{}`."
+    },
+    "ListMessagesParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1,
+          "description": "Page size, 1 to 200 (default 50).",
+          "maximum": 200
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `nextCursor` of the previous page; omit for the newest page."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `conversations/messages`."
+    },
+    "ListTasksParams": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only the tasks of this workspace folder."
+        },
+        "includeArchived": {
+          "type": "boolean",
+          "description": "Also list archived tasks (default: no)."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1,
+          "description": "Page size, 1 to 200 (default 50).",
+          "maximum": 200
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `nextCursor` of the previous page; omit for the first page."
+        }
+      },
+      "description": "Params of `tasks/list`."
+    },
+    "LogLevel": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Something failed."
+        },
+        {
+          "type": "string",
+          "const": "warn",
+          "description": "Something looks wrong."
+        },
+        {
+          "type": "string",
+          "const": "info",
+          "description": "Normal operation."
+        },
+        {
+          "type": "string",
+          "const": "debug",
+          "description": "Detail for debugging."
+        },
+        {
+          "type": "string",
+          "const": "trace",
+          "description": "Even more detail."
+        }
+      ],
+      "description": "The severity of a log line."
+    },
+    "LogParams": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "description": "How severe."
+        },
+        "message": {
+          "type": "string",
+          "description": "The message, cut to 16 KB."
+        },
+        "data": {
+          "description": "Structured detail, logged as JSON next to the message."
+        }
+      },
+      "required": [
+        "level",
+        "message"
+      ],
+      "description": "Params of the `log` notification."
+    },
+    "MessageBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "The text."
+            },
+            "kind": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Text."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "The reasoning text."
+            },
+            "kind": {
+              "type": "string",
+              "const": "thinking"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "The agent's reasoning."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mimeType": {
+              "type": "string",
+              "description": "The image's MIME type."
+            },
+            "uri": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Where it came from, when it has a URI."
+            },
+            "kind": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "kind",
+            "mimeType"
+          ],
+          "description": "An image. Its bytes are not included."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolUseId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The agent's id for the call."
+            },
+            "toolName": {
+              "type": "string",
+              "description": "The tool's name."
+            },
+            "inputPreview": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The call's input, as text, cut to 16 KB."
+            },
+            "status": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The call's status as the agent recorded it (`pending`,\n`in_progress`, `completed`, `failed`); absent when unknown."
+            },
+            "kind": {
+              "type": "string",
+              "const": "toolUse"
+            }
+          },
+          "required": [
+            "kind",
+            "toolName"
+          ],
+          "description": "A tool call the agent made."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "toolUseId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The id of the call it answers."
+            },
+            "outputPreview": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The output, as text, cut to 16 KB."
+            },
+            "isError": {
+              "type": "boolean",
+              "description": "Whether the tool failed."
+            },
+            "exitCode": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "description": "The exit code of the command it ran, when recorded."
+            },
+            "kind": {
+              "type": "string",
+              "const": "toolResult"
+            }
+          },
+          "required": [
+            "kind",
+            "isError"
+          ],
+          "description": "The result of a tool call."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "The error message."
+            },
+            "kind": {
+              "type": "string",
+              "const": "error"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "description": "The turn failed; the agent's own words."
+        }
+      ],
+      "description": "One block of a message."
+    },
+    "MessageList": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConversationMessage"
+          },
+          "description": "The messages, oldest first."
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Pass it as `cursor` for the older messages; absent when there are no\nolder ones."
+        }
+      },
+      "required": [
+        "messages"
+      ],
+      "description": "One page of `conversations/messages`.\n\nWithout a cursor the page holds the newest messages; each `nextCursor`\nreaches further back. Within a page the messages are oldest first. The host\nmay return fewer than `limit` messages to keep the response under the\nprotocol's 4 MB message limit; follow `nextCursor` for the rest."
+    },
+    "MessageRole": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "user",
+          "description": "The user (or whoever sent the prompt on their behalf)."
+        },
+        {
+          "type": "string",
+          "const": "assistant",
+          "description": "The agent."
+        },
+        {
+          "type": "string",
+          "const": "system",
+          "description": "Codeg or the agent reporting something about the session, e.g. a\nfailed turn."
+        }
+      ],
+      "description": "Who a message is from."
+    },
+    "NavBadgeTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "attention",
+          "description": "The accent color on a light background (like the to-do count)."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Red on a light background (like the failed automations count)."
+        }
+      ],
+      "description": "The color of a navigation badge."
+    },
+    "NavBadgeUpdate": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The count; `0` or omitted hides the badge."
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NavBadgeTone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The color; omitted = `attention`."
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "description": "Params of `ui/navBadge`: set the count badge of the sidebar navigation\nrow of a panel that declares `nav: {badge: true}`."
+    },
+    "NotifyTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "conversationId": {
+              "type": "string",
+              "description": "The conversation's id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "conversation"
+            }
+          },
+          "required": [
+            "kind",
+            "conversationId"
+          ],
+          "description": "A conversation."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "taskId": {
+              "type": "string",
+              "description": "The task's id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "task"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId"
+          ],
+          "description": "A board task."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "panel": {
+              "type": "string",
+              "description": "The panel's `id` in the manifest."
+            },
+            "kind": {
+              "type": "string",
+              "const": "panel"
+            }
+          },
+          "required": [
+            "kind",
+            "panel"
+          ],
+          "description": "One of this extension's panels."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "An `http` or `https` URL."
+            },
+            "kind": {
+              "type": "string",
+              "const": "url"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "description": "A web page, in the system browser."
+        }
+      ],
+      "description": "Something a notification or toast opens in Codeg."
+    },
+    "OpenPanelParams": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to open it (one of its placements); omitted = its first one."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For the `workspace` placement: the folder whose side panel shows it;\nomitted = the folder the window shows."
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "description": "Params of `ui/openPanel`."
+    },
+    "PanelPlacement": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "A tab of the workspace side panel."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "A full page."
+        }
+      ],
+      "description": "Where a panel can appear."
+    },
+    "PanelPost": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest (a `declarative` panel)."
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A whole new json-render spec, at most 256 KB."
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelStatePatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Writes into the panel's state."
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "description": "Params of `ui/panelPost`: replace a declarative panel's spec, write into\nits state, or both (the spec first, then the state patch)."
+    },
+    "PanelSpec": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "The key of the root element."
+        },
+        "elements": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The elements by key: `{type, props, children?, slots?, visible?, on?,\nrepeat?, watch?}` as json-render defines them."
+        },
+        "state": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The initial state the elements read and write."
+        }
+      },
+      "required": [
+        "root",
+        "elements"
+      ],
+      "description": "A json-render spec: a flat map of elements and the key of the root one,\noptionally with an initial state."
+    },
+    "PanelStatePatch": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Writes into a panel's state: each key is a JSON Pointer into the state\n(`/issues`, `/filter/status`, `/rows/0`), each value what to put there.\nThe pointer `\"\"` replaces the whole state (its value must be an object).\n\nWrites are applied in the byte order of their pointers, so a parent is\nwritten before its children. Missing objects on the way are created; an\narray is addressed by index, and the index equal to its length (or `-`)\nappends. `null` is stored as `null` (to remove a key, write its parent).\nNo pointer may pass through `__proto__`, `constructor` or `prototype`,\nand no written value may contain a `__proto__` key."
+    },
+    "PermissionDecision": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "allow_once",
+          "description": "Allow this one call."
+        },
+        {
+          "type": "string",
+          "const": "allow_always",
+          "description": "Allow this call and remember it."
+        },
+        {
+          "type": "string",
+          "const": "reject_once",
+          "description": "Reject this one call."
+        },
+        {
+          "type": "string",
+          "const": "reject_always",
+          "description": "Reject this call and remember it."
+        },
+        {
+          "type": "string",
+          "const": "ask",
+          "description": "No opinion: let the user decide."
+        }
+      ],
+      "description": "An answer to a permission request: from a `permission.request` handler,\nor the `decision` of `permissions/respond`.\n\nThe host picks the one option of this request with the matching kind;\nwhen there is none, or more than one, the user is asked instead."
+    },
+    "RespondPermissionParams": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "description": "The request's id, from the `permission.requested` event or the\n`permission.request` hook."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation the request belongs to, when known; lets Codeg find\nthe request without searching every session."
+        },
+        "decision": {
+          "$ref": "#/$defs/PermissionDecision",
+          "description": "The answer."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why, for the user; shown with a rejection."
+        }
+      },
+      "required": [
+        "requestId",
+        "decision"
+      ],
+      "description": "Params of `permissions/respond`.\n\nErrors: `not_found` when no such request is pending; `invalid_state` when\nthe answer cannot take effect now (the switch is off, an explicit policy\nowns the session, an allow on a request that cannot be allowed by an\nextension, or no single option matches the decision); `invalid_params` for\n`ask`, which answers nothing."
+    },
+    "RespondPermissionResult": {
+      "type": "object",
+      "properties": {
+        "optionId": {
+          "type": "string",
+          "description": "The option of the request the decision was answered with."
+        }
+      },
+      "required": [
+        "optionId"
+      ],
+      "description": "Result of `permissions/respond`: the answer took effect."
+    },
+    "RunAutomationParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The automation's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `automations/runNow`."
+    },
+    "RunAutomationResult": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "description": "The run's id, as `automation.run.started` and\n`automation.run.finished` report it."
+        }
+      },
+      "required": [
+        "runId"
+      ],
+      "description": "Result of `automations/runNow`: the run started."
+    },
+    "SecretDeleteParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SettingKey",
+          "description": "The key."
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "description": "Params of `secrets/delete`."
+    },
+    "SecretGetParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SettingKey",
+          "description": "The key: 1 to 128 characters of `A-Z a-z 0-9 _ . -`."
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "description": "Params of `secrets/get`."
+    },
+    "SecretGetResult": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The secret, when one is stored under the key."
+        }
+      },
+      "description": "Result of `secrets/get`."
+    },
+    "SecretSetParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SettingKey",
+          "description": "The key: 1 to 128 characters of `A-Z a-z 0-9 _ . -`."
+        },
+        "value": {
+          "type": "string",
+          "description": "The secret, at most 2048 bytes of UTF-8."
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "description": "Params of `secrets/set`."
+    },
+    "SendPromptAttachment": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mimeType": {
+              "type": "string",
+              "description": "Its MIME type, e.g. `image/png`."
+            },
+            "data": {
+              "type": "string",
+              "description": "Its bytes, base64-encoded."
+            },
+            "kind": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "kind",
+            "mimeType",
+            "data"
+          ],
+          "description": "An image."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Absolute, or relative to the conversation's folder."
+            },
+            "kind": {
+              "type": "string",
+              "const": "file"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "description": "A file on the machine Codeg's backend runs on, sent as a link the\nagent reads itself."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "A name for it, e.g. `issue-123.md`."
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
+            },
+            "kind": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "text"
+          ],
+          "description": "Text sent along as a named resource."
+        }
+      ],
+      "description": "An attachment sent with a prompt."
+    },
+    "SendPromptParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "text": {
+          "type": "string",
+          "description": "The prompt's text."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SendPromptAttachment"
+          },
+          "description": "Attachments, in order."
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "description": "Params of `conversations/sendPrompt`.\n\nThe prompt goes through every extension's `prompt.before` hook (the\nsender's own included) like any other prompt. It fails with\n`invalid_state` while a turn is running: wait for `turn.completed`."
+    },
+    "SendPromptResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The id of the user message it became, when known."
+            },
+            "kind": {
+              "type": "string",
+              "const": "sent"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The prompt went to the agent; `turn.completed` reports the end of the\nturn."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "description": "The reason the hook gave."
+            },
+            "extension": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InstanceId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The extension that refused."
+            },
+            "kind": {
+              "type": "string",
+              "const": "denied"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "description": "An extension's `prompt.before` hook refused it. Nothing was sent."
+        }
+      ],
+      "description": "Result of `conversations/sendPrompt`."
+    },
+    "SettingKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "description": "A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`."
+    },
+    "SettingsGetParams": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/SettingKey"
+          },
+          "description": "Only these keys; omitted = every setting."
+        }
+      },
+      "description": "Params of `settings/get`."
+    },
+    "SettingsValues": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Values by setting key. A setting without a value and without a default\nis absent."
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "description": "The extension's settings: the result of `settings/get`, and the params of\nthe `settings/changed` notification."
+    },
+    "StartTaskParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The task's id."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `tasks/start`."
+    },
+    "StatusBarItemUpdate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The item's `id` in the manifest."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text, at most 64 characters."
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A Lucide icon name shown before the text, e.g. `bug`."
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusBarTone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The color; omitted = `neutral`."
+        },
+        "tooltip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shown on hover, at most 512 characters."
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The extension command a click runs."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Hide the item (until the next update)."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `ui/statusBar`: set one of the status bar items the manifest\ndeclares (`contributes.statusBar`). Each call replaces the item's whole\nstate."
+    },
+    "StatusBarTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "neutral",
+          "description": "The status bar's own color."
+        },
+        {
+          "type": "string",
+          "const": "attention",
+          "description": "The accent color: something to look at."
+        },
+        {
+          "type": "string",
+          "const": "success",
+          "description": "Green."
+        },
+        {
+          "type": "string",
+          "const": "warning",
+          "description": "Amber."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Red."
+        }
+      ],
+      "description": "The color of a status bar item."
+    },
+    "StorageDeleteParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The key.",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "description": "Params of `storage/delete`."
+    },
+    "StorageGetParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The key: 1 to 256 bytes, no control characters.",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "description": "Params of `storage/get`."
+    },
+    "StorageGetResult": {
+      "type": "object",
+      "properties": {
+        "found": {
+          "type": "boolean",
+          "description": "Whether the key has a value."
+        },
+        "value": {
+          "description": "The value, when found."
+        }
+      },
+      "required": [
+        "found"
+      ],
+      "description": "Result of `storage/get`."
+    },
+    "StorageKeysParams": {
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only keys starting with this prefix."
+        }
+      },
+      "description": "Params of `storage/keys`."
+    },
+    "StorageKeysResult": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The keys, sorted."
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "description": "Result of `storage/keys`."
+    },
+    "StorageSetParams": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The key: 1 to 256 bytes, no control characters.",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "value": {
+          "description": "Any JSON value, at most 256 KB as JSON text."
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "description": "Params of `storage/set`. Fails with `invalid_params` when the value is\nlarger than 256 KB, and with `rate_limited` when it would take the\nextension's storage past 5 MB."
+    },
+    "SystemNotificationParams": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The title, at most 200 characters.",
+          "maxLength": 200
+        },
+        "body": {
+          "type": "string",
+          "description": "The body, at most 4000 characters.",
+          "maxLength": 4000
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifyTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What clicking it opens, where the platform reports clicks."
+        }
+      },
+      "required": [
+        "title",
+        "body"
+      ],
+      "description": "Params of `notify/system`."
+    },
+    "Task": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The task's id."
+        },
+        "folderId": {
+          "type": "string",
+          "description": "The workspace folder it belongs to."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Its work order, as text."
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus",
+          "description": "Where it stands."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent that runs (or ran) it, when one is configured."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation of its current run."
+        },
+        "worktreeFolderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder of its worktree, once created."
+        },
+        "baseBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch its worktree started from."
+        },
+        "workBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch its work is on."
+        },
+        "failureReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it failed (status `failed`)."
+        },
+        "resultSummary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent's summary of the result, once it finished a run."
+        },
+        "filesChanged": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Files changed by its work."
+        },
+        "additions": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Lines added by its work."
+        },
+        "deletions": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Lines removed by its work."
+        },
+        "scheduledAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it is planned to start (Unix epoch milliseconds)."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether it is archived."
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was created (Unix epoch milliseconds)."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it last changed (Unix epoch milliseconds)."
+        },
+        "startedAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When its current run started (Unix epoch milliseconds)."
+        },
+        "finishedAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it finished (Unix epoch milliseconds)."
+        }
+      },
+      "required": [
+        "id",
+        "folderId",
+        "title",
+        "prompt",
+        "status",
+        "archived",
+        "createdAt",
+        "updatedAt"
+      ],
+      "description": "A board task: a work order an agent runs in its own git worktree."
+    },
+    "TaskList": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "description": "The tasks, in the board's order."
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Pass it as `cursor` for the next page; absent on the last page."
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "description": "One page of `tasks/list`."
+    },
+    "TaskStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "todo",
+          "description": "Waiting in the to-do column."
+        },
+        {
+          "type": "string",
+          "const": "queued",
+          "description": "Claimed, waiting for a free slot."
+        },
+        {
+          "type": "string",
+          "const": "preparing",
+          "description": "Setting up: worktree, the folder's init command, starting the agent."
+        },
+        {
+          "type": "string",
+          "const": "running",
+          "description": "The agent is working."
+        },
+        {
+          "type": "string",
+          "const": "awaitingInput",
+          "description": "The agent waits for an answer (a question, a permission, a plan)."
+        },
+        {
+          "type": "string",
+          "const": "review",
+          "description": "The agent finished; waiting for the user to accept, return or drop\nit."
+        },
+        {
+          "type": "string",
+          "const": "merging",
+          "description": "Its work is being merged."
+        },
+        {
+          "type": "string",
+          "const": "done",
+          "description": "Done."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "Failed."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "Cancelled; it can be queued again."
+        }
+      ],
+      "description": "Where a board task stands."
+    },
+    "ToastParams": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "The message, at most 4000 characters.",
+          "maxLength": 4000
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A title above it, at most 200 characters.",
+          "maxLength": 200
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToastTone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its tone; omitted = `info`."
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifyTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its action button opens."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "Params of `notify/toast`."
+    },
+    "ToastTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "info",
+          "description": "Neutral information."
+        },
+        {
+          "type": "string",
+          "const": "success",
+          "description": "Something worked."
+        },
+        {
+          "type": "string",
+          "const": "warning",
+          "description": "Something needs attention."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Something failed."
+        }
+      ],
+      "description": "The tone of a toast."
+    },
+    "TokenUsage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens."
+        },
+        "outputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "cacheCreationTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens written to the prompt cache."
+        },
+        "cacheReadTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens read from the prompt cache."
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cacheCreationTokens",
+        "cacheReadTokens"
+      ],
+      "description": "Token counts of one model call or one turn, as the agent reported them."
+    },
+    "UsageBreakdown": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The agent's id or the model's name."
+        },
+        "label": {
+          "type": "string",
+          "description": "A display name for it."
+        },
+        "totals": {
+          "$ref": "#/$defs/UsageTotals",
+          "description": "Its totals."
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "totals"
+      ],
+      "description": "The totals of one agent or one model."
+    },
+    "UsageRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "Start, inclusive (Unix epoch milliseconds); omitted = from the first\nrecorded turn."
+        },
+        "end": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "End, exclusive (Unix epoch milliseconds); omitted = up to now."
+        }
+      },
+      "description": "A time range. Either end may be left open."
+    },
+    "UsageSummary": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/UsageRange",
+          "description": "The range actually summed (open ends resolved)."
+        },
+        "totals": {
+          "$ref": "#/$defs/UsageTotals",
+          "description": "The totals."
+        },
+        "byAgent": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageBreakdown"
+          },
+          "description": "The totals per agent, largest first."
+        },
+        "byModel": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageBreakdown"
+          },
+          "description": "The totals per model, largest first."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Whether the range held more records than one query sums: the numbers\nthen cover only the start of the range."
+        }
+      },
+      "required": [
+        "range",
+        "totals",
+        "byAgent",
+        "byModel",
+        "truncated"
+      ],
+      "description": "Result of `usage/summary`."
+    },
+    "UsageSummaryParams": {
+      "type": "object",
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/UsageRange",
+          "description": "The time range; `{}` = everything recorded."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this workspace folder (and the worktree folders created under\nit)."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this agent."
+        }
+      },
+      "required": [
+        "range"
+      ],
+      "description": "Params of `usage/summary`."
+    },
+    "UsageTotals": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens."
+        },
+        "outputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "cacheCreationTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens written to the prompt cache."
+        },
+        "cacheReadTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens read from the prompt cache."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "All of the above."
+        },
+        "turnCount": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Model calls counted."
+        },
+        "conversationCount": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Conversations they belong to."
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cacheCreationTokens",
+        "cacheReadTokens",
+        "totalTokens",
+        "turnCount",
+        "conversationCount"
+      ],
+      "description": "Token totals."
+    }
+  }
+}

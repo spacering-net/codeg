@@ -1018,6 +1018,18 @@ pub(crate) async fn do_start_web_server_tauri(
             .state::<crate::update::AppUpdateStateHandle>()
             .inner()
             .clone(),
+        // The desktop's own switch, so a flip over HTTP moves the one the
+        // extension host follows.
+        extensions_switch: app
+            .state::<crate::commands::experimental::ExtensionsSwitch>()
+            .inner()
+            .clone(),
+        // The desktop's own extension host (built in `setup` before the web
+        // service can start), so both transports drive the same one.
+        extensions: app
+            .state::<Arc<crate::extensions::ExtensionHost>>()
+            .inner()
+            .clone(),
     });
 
     // See do_start_web_server_with_state for rationale on the reset.

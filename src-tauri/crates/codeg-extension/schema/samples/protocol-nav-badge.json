@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "method": "ui/navBadge",
+  "params": {
+    "panel": "board",
+    "count": 5,
+    "tone": "error"
+  }
+}

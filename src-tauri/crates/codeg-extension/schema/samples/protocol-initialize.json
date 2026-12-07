@@ -1,0 +1,33 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "api": {
+      "major": 1,
+      "minor": 0
+    },
+    "codegVersion": "0.53.0",
+    "extension": {
+      "id": "acme.jira",
+      "instance": "acme.jira",
+      "activation": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+      "name": "Jira",
+      "version": "1.2.0",
+      "dataDir": "/home/me/.local/share/codeg/extensions/data/acme.jira"
+    },
+    "grantedCapabilities": [
+      "conversations:read",
+      "conversations:write",
+      "hooks:prompt",
+      "events:turn"
+    ],
+    "settings": {
+      "baseUrl": "https://acme.atlassian.net",
+      "token": "jira-api-token"
+    },
+    "locale": "en",
+    "platform": "linux-x86_64",
+    "mode": "normal"
+  }
+}

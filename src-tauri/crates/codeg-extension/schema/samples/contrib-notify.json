@@ -1,0 +1,11 @@
+{
+  "instance": "acme.sentry",
+  "kind": "toast",
+  "message": "3 new errors in the last hour",
+  "title": "Sentry",
+  "tone": "warning",
+  "open": {
+    "kind": "panel",
+    "panel": "errors"
+  }
+}

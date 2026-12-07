@@ -118,14 +118,16 @@ jobs:
           - mode: crates
             # Every other workspace member: the crates split out below the
             # app's middle layer (`crates/codeg-{base,protocol,db-schema,
-            # history}`) and the programs `codeg-mcp`, `codeg-cli` and
+            # history}`), the extension contract (`crates/codeg-extension`)
+            # and the programs `codeg-mcp`, `codeg-cli` and
             # `codeg-computer-helper` (`apps/`). None of them reaches the
             # Tauri runtime, so no system libraries are needed, and the
             # Windows cell runs these tests too. `codeg-history/test-utils`
             # is the parser scaffolding (`with_base_dir`) its snapshot tests
-            # use.
-            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils"
-            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils"
+            # use; `codeg-extension/test-utils` opens the contract's doubles
+            # (`codeg_extension::testing`) to its integration tests.
+            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils,codeg-extension/test-utils"
+            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils,codeg-extension/test-utils"
     steps:
       - uses: actions/checkout@v4
 

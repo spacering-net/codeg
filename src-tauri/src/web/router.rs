@@ -131,6 +131,10 @@ pub fn build_router_with_srn(
             post(handlers::feedback::submit_session_feedback),
         )
         .route(
+            "/exchange_session_feedback_handle",
+            post(handlers::feedback::exchange_session_feedback_handle),
+        )
+        .route(
             "/get_question_settings",
             post(handlers::question::get_question_settings),
         )
@@ -2538,6 +2542,151 @@ pub fn build_router_with_srn(
         .route(
             "/cli_access_set_enabled",
             post(handlers::cli_access::cli_access_set_enabled),
+        )
+        // ─── Experimental settings ───
+        .route(
+            "/get_experimental_settings",
+            post(handlers::experimental::get_experimental_settings),
+        )
+        .route(
+            "/set_experimental_feature",
+            post(handlers::experimental::set_experimental_feature),
+        )
+        // ─── Extensions ───
+        // Every one answers "not enabled" while "Experimental: Extensions" is
+        // off. The CLI's `extension` commands and the MCP relay are not here:
+        // they are served on the loopback listener only (`cli_run::listener`).
+        .route(
+            "/extensions_contributions",
+            post(handlers::extensions::extensions_contributions),
+        )
+        .route(
+            "/extensions_contribution_deltas",
+            post(handlers::extensions::extensions_contribution_deltas),
+        )
+        .route(
+            "/extensions_panel_request",
+            post(handlers::extensions::extensions_panel_request),
+        )
+        .route(
+            "/extensions_command_invoke",
+            post(handlers::extensions::extensions_command_invoke),
+        )
+        .route(
+            "/extensions_frame_open",
+            post(handlers::extensions::extensions_frame_open),
+        )
+        .route(
+            "/extensions_frame_call",
+            post(handlers::extensions::extensions_frame_call),
+        )
+        .route(
+            "/extensions_frame_close",
+            post(handlers::extensions::extensions_frame_close),
+        )
+        .route(
+            "/extensions_list",
+            post(handlers::extensions::extensions_list),
+        )
+        .route(
+            "/extensions_get",
+            post(handlers::extensions::extensions_get),
+        )
+        .route(
+            "/extensions_parse_source",
+            post(handlers::extensions::extensions_parse_source),
+        )
+        .route(
+            "/extensions_preview_install",
+            post(handlers::extensions::extensions_preview_install),
+        )
+        .route(
+            "/extensions_preview_update",
+            post(handlers::extensions::extensions_preview_update),
+        )
+        .route(
+            "/extensions_confirm_install",
+            post(handlers::extensions::extensions_confirm_install),
+        )
+        .route(
+            "/extensions_discard_preview",
+            post(handlers::extensions::extensions_discard_preview),
+        )
+        .route(
+            "/extensions_set_enabled",
+            post(handlers::extensions::extensions_set_enabled),
+        )
+        .route(
+            "/extensions_uninstall",
+            post(handlers::extensions::extensions_uninstall),
+        )
+        .route(
+            "/extensions_restart",
+            post(handlers::extensions::extensions_restart),
+        )
+        .route(
+            "/extensions_check_updates",
+            post(handlers::extensions::extensions_check_updates),
+        )
+        .route(
+            "/extensions_logs",
+            post(handlers::extensions::extensions_logs),
+        )
+        .route(
+            "/extensions_settings_get",
+            post(handlers::extensions::extensions_settings_get),
+        )
+        .route(
+            "/extensions_settings_save",
+            post(handlers::extensions::extensions_settings_save),
+        )
+        .route(
+            "/extensions_settings_reset",
+            post(handlers::extensions::extensions_settings_reset),
+        )
+        .route(
+            "/extensions_settings_set_secret",
+            post(handlers::extensions::extensions_settings_set_secret),
+        )
+        .route(
+            "/extensions_set_auto_answer_permissions",
+            post(handlers::extensions::extensions_set_auto_answer_permissions),
+        )
+        .route(
+            "/extensions_sources_get",
+            post(handlers::extensions::extensions_sources_get),
+        )
+        .route(
+            "/extensions_index_add",
+            post(handlers::extensions::extensions_index_add),
+        )
+        .route(
+            "/extensions_index_remove",
+            post(handlers::extensions::extensions_index_remove),
+        )
+        .route(
+            "/extensions_index_refresh",
+            post(handlers::extensions::extensions_index_refresh),
+        )
+        .route(
+            "/extensions_index_entries",
+            post(handlers::extensions::extensions_index_entries),
+        )
+        .route(
+            "/extensions_npm_set_registry",
+            post(handlers::extensions::extensions_npm_set_registry),
+        )
+        .route(
+            "/extensions_npm_set_token",
+            post(handlers::extensions::extensions_npm_set_token),
+        )
+        .route(
+            "/extensions_dev_link",
+            post(handlers::extensions::extensions_dev_link),
+        )
+        .route(
+            "/extensions_dev_unlink",
+            post(handlers::extensions::extensions_dev_unlink),
         )
         // `codeg-cli` against this runtime with the main token (how CI reaches
         // a remote server); the loopback listener serves the same handlers.

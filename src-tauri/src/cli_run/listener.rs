@@ -2,7 +2,10 @@
 //! machine, and the discovery file that points them at it.
 //!
 //! - Binds `127.0.0.1:0` and serves `/api/health` and `/api/cli_*` only — no
-//!   web UI, no other API, no CORS.
+//!   web UI, no other API, no CORS. Once an extension host is attached, also
+//!   the CLI's `extension` commands (`/api/cli_ext_*`, token-guarded like the
+//!   rest) and the extensions' MCP relay (`/ext/mcp-relay/…`, which checks a
+//!   launch credential of its own).
 //! - Authenticates with a token minted per launch, never stored in the
 //!   database, published only in the private discovery file.
 //! - Accepts only `Host: 127.0.0.1:<port>` / `localhost:<port>`, so a web page
@@ -57,6 +60,10 @@ struct Running {
 pub struct CliAccess {
     service: Arc<CliRunService>,
     data_dir: PathBuf,
+    /// The extension host whose loopback routes the listener serves from its
+    /// next start on ([`CliAccess::attach_extensions`]). Unset — in tests and
+    /// in a runtime that built none — it serves what it always did.
+    extensions: std::sync::OnceLock<Arc<crate::extensions::ExtensionHost>>,
     running: Mutex<Option<Running>>,
     last_error: std::sync::Mutex<Option<String>>,
     /// Held across a setting's change and the start or stop it causes, and by
@@ -73,6 +80,7 @@ impl CliAccess {
         Arc::new(Self {
             service,
             data_dir,
+            extensions: std::sync::OnceLock::new(),
             running: Mutex::new(None),
             last_error: std::sync::Mutex::new(None),
             transition: Mutex::new(()),
@@ -83,6 +91,15 @@ impl CliAccess {
     /// This process's discovery file.
     pub fn endpoint_file(&self) -> PathBuf {
         discovery::file_for(&self.data_dir, std::process::id())
+    }
+
+    /// Hands the listener the extension host whose routes it serves: the
+    /// CLI's `extension` commands among the token-guarded routes, the MCP
+    /// relay beside them. Both startup points call it once, before
+    /// [`CliAccess::start_if_enabled`]; a listener already running takes the
+    /// routes at its next start. A second call is ignored.
+    pub fn attach_extensions(&self, host: Arc<crate::extensions::ExtensionHost>) {
+        let _ = self.extensions.set(host);
     }
 
     /// Start, unless the setting turns it off. Failures are logged and kept
@@ -136,7 +153,12 @@ impl CliAccess {
         }
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let token = super::hello::random_hex(32);
-        let router = loopback_router(Arc::clone(&self.service), token.clone(), port);
+        let router = loopback_router(
+            Arc::clone(&self.service),
+            token.clone(),
+            port,
+            self.extensions.get(),
+        );
 
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
@@ -253,26 +275,46 @@ pub async fn access_enabled(db: &sea_orm::DatabaseConnection) -> bool {
 }
 
 /// The loopback router: health, hello, and the token-guarded CLI routes, all
-/// behind the `Host` check.
-pub fn loopback_router(service: Arc<CliRunService>, token: String, port: u16) -> Router {
+/// behind the `Host` check — with `extensions`, also the CLI's `extension`
+/// commands (guarded with the others) and the extensions' MCP relay (outside
+/// `/api` and the token guard: a launcher proves itself with its launch
+/// credential, which the relay checks).
+///
+/// Neither extension route group goes through `cli_run::http::routes`, which
+/// the main web router serves too (plan deltas D58), and each carries its own
+/// state: this router has no `AppState`.
+pub fn loopback_router(
+    service: Arc<CliRunService>,
+    token: String,
+    port: u16,
+    extensions: Option<&Arc<crate::extensions::ExtensionHost>>,
+) -> Router {
     let hello = HelloKey {
         token: token.clone(),
         port: Some(port),
     };
-    let guarded = routes(Arc::clone(&service)).layer(middleware::from_fn(move |req, next| {
+    let mut cli_routes = routes(Arc::clone(&service));
+    if let Some(host) = extensions {
+        cli_routes = cli_routes.merge(super::extensions::routes(Arc::clone(host)));
+    }
+    let guarded = cli_routes.layer(middleware::from_fn(move |req, next| {
         crate::web::auth::require_token(req, next, token.clone())
     }));
-    Router::new()
-        .nest(
-            "/api",
-            Router::new()
-                .route("/health", post(health))
-                .merge(public_routes(service, hello))
-                .merge(guarded),
-        )
-        .layer(middleware::from_fn(move |req: Request, next: Next| {
-            check_host(req, next, port)
-        }))
+    let mut router = Router::new().nest(
+        "/api",
+        Router::new()
+            .route("/health", post(health))
+            .merge(public_routes(service, hello))
+            .merge(guarded),
+    );
+    if let Some(host) = extensions {
+        router = router.merge(crate::extensions::mcp_relay::relay_routes(Arc::clone(
+            host.mcp_relay(),
+        )));
+    }
+    router.layer(middleware::from_fn(move |req: Request, next: Next| {
+        check_host(req, next, port)
+    }))
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -436,5 +478,26 @@ mod tests {
         assert!(status.enabled && !status.running);
         assert!(status.error.is_some());
         assert!(!access.endpoint_file().exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "P1: pending"]
+    async fn cli_access_off_keeps_the_mcp_relay_route_available() {
+        // Extensions on and an extension host attached: with "Allow
+        // command-line access" switched off (at launch, and again by a toggle
+        // while running) the listener still runs on the same port, and
+        // `GET /ext/mcp-relay/<serverId>` with `Upgrade: codeg-ext-mcp` and a
+        // launch credential issued before the toggle still upgrades (101). A
+        // wrong or revoked credential is refused without a 101.
+    }
+
+    #[tokio::test]
+    #[ignore = "P1: pending"]
+    async fn cli_access_off_refuses_every_other_loopback_route() {
+        // Same setup, access off: every token-guarded route — `cli_run_*`,
+        // `cli_ext_*` — and `cli_hello` are refused even with the right CLI
+        // token, and no discovery file is published; switched back on, they
+        // answer again. With extensions off the listener behaves as it does
+        // today (`the_loopback_listener_proves_itself_and_guards_its_routes`).
     }
 }

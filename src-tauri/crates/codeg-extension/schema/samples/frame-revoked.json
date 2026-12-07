@@ -1,0 +1,7 @@
+{
+  "jsonrpc": "2.0",
+  "method": "frame/revoked",
+  "params": {
+    "reason": "deactivated"
+  }
+}

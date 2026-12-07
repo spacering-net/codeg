@@ -31,11 +31,19 @@ pub use state::{new_handle as new_update_state_handle, AppUpdateState, AppUpdate
 /// responding and exiting only to be killed mid-operation. `restart_now` never
 /// returns, so the guard dies with the process — there is no path that leaks
 /// the lock and wedges future operations.
-pub fn schedule_restart(hold: tokio::sync::OwnedMutexGuard<()>) {
+///
+/// `extensions` is shut down right before: a re-exec keeps this process's
+/// children (they would be orphaned extension processes under the new image),
+/// and an exit for the supervisor runs no destructor.
+pub fn schedule_restart(
+    hold: tokio::sync::OwnedMutexGuard<()>,
+    extensions: std::sync::Arc<crate::extensions::ExtensionHost>,
+) {
     tokio::spawn(async move {
         // Give axum a moment to write the response body to the client.
         tokio::time::sleep(Duration::from_millis(400)).await;
         let _hold = hold;
+        extensions.shutdown().await;
         restart_now();
     });
 }

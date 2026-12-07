@@ -1,0 +1,14 @@
+{
+  "generation": "7f3c9a",
+  "seq": 45,
+  "instance": "dev:acme.jira",
+  "change": {
+    "kind": "activation",
+    "change": "reloaded",
+    "activation": "a2",
+    "revision": {
+      "kind": "dev",
+      "linkGeneration": 3
+    }
+  }
+}

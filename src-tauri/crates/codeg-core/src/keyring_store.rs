@@ -313,6 +313,62 @@ pub fn delete_secret(name: &str) -> Result<(), String> {
     write_tokens(&tokens)
 }
 
+// ── Secrets under a service of their own ──
+// Extensions keep their settings secrets under the keyring service
+// `codeg-ext-settings` and their own `secrets/*` under `codeg-ext`, account
+// `<instance>:<key>` (extensions plan §8.2, plan deltas D27). Desktop only:
+// a server keeps them in owner-only files of the extension's data directory,
+// never in `tokens.json`, so there these answer that the keyring is not
+// used. Blocking (the keychain may prompt): call them off the async threads.
+
+/// What the server builds answer: they have no OS keyring.
+#[cfg(not(feature = "tauri-runtime"))]
+const NO_KEYRING: &str = "the OS keyring is not used by codeg-server";
+
+/// Writes `value` under `account` of the keyring `service`.
+#[cfg(feature = "tauri-runtime")]
+pub fn set_secret_in(service: &str, account: &str, value: &str) -> Result<(), String> {
+    // NOT_IMPLEMENTED(I0)
+    let _ = (service, account, value);
+    Err("not implemented (I0)".to_string())
+}
+
+/// The value under `account` of `service`: `Ok(None)` when there is none,
+/// `Err` when the keyring would not answer (never read as "none", see
+/// [`get_secret`]).
+#[cfg(feature = "tauri-runtime")]
+pub fn get_secret_in(service: &str, account: &str) -> Result<Option<String>, String> {
+    // NOT_IMPLEMENTED(I0)
+    let _ = (service, account);
+    Err("not implemented (I0)".to_string())
+}
+
+/// Deletes `account` of `service`; an absent entry is a success.
+#[cfg(feature = "tauri-runtime")]
+pub fn delete_secret_in(service: &str, account: &str) -> Result<(), String> {
+    // NOT_IMPLEMENTED(I0)
+    let _ = (service, account);
+    Err("not implemented (I0)".to_string())
+}
+
+#[cfg(not(feature = "tauri-runtime"))]
+pub fn set_secret_in(service: &str, account: &str, value: &str) -> Result<(), String> {
+    let _ = (service, account, value);
+    Err(NO_KEYRING.to_string())
+}
+
+#[cfg(not(feature = "tauri-runtime"))]
+pub fn get_secret_in(service: &str, account: &str) -> Result<Option<String>, String> {
+    let _ = (service, account);
+    Err(NO_KEYRING.to_string())
+}
+
+#[cfg(not(feature = "tauri-runtime"))]
+pub fn delete_secret_in(service: &str, account: &str) -> Result<(), String> {
+    let _ = (service, account);
+    Err(NO_KEYRING.to_string())
+}
+
 #[cfg(all(test, not(feature = "tauri-runtime")))]
 mod tests {
     use super::*;

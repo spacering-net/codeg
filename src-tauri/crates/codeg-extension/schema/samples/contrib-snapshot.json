@@ -1,0 +1,146 @@
+{
+  "generation": "7f3c9a",
+  "seq": 41,
+  "etag": "c4ca4238a0b92382",
+  "activations": [
+    {
+      "instance": "acme.jira",
+      "activation": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+      "revision": {
+        "kind": "installed",
+        "contentSha256": "9f2c00000000000000000000000000000000000000000000000000000000a1b2"
+      }
+    }
+  ],
+  "extensions": [
+    {
+      "instance": "acme.jira",
+      "activation": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+      "revision": {
+        "kind": "installed",
+        "contentSha256": "9f2c00000000000000000000000000000000000000000000000000000000a1b2"
+      },
+      "version": "1.2.0",
+      "title": {
+        "en": "Jira",
+        "zh-CN": "Jira 看板"
+      },
+      "icon": "media/icon.png",
+      "media": {
+        "media/icon.png": "data:image/png;base64,iVBORw0KGgo="
+      },
+      "themes": [],
+      "terminalThemes": [],
+      "quickMessages": [
+        {
+          "id": "triage",
+          "title": {
+            "en": "Triage my issues"
+          },
+          "content": "Triage the Jira issues assigned to me"
+        }
+      ],
+      "automationTemplates": [],
+      "commands": [
+        {
+          "id": "sync",
+          "title": {
+            "en": "Sync Jira issues"
+          },
+          "keybinding": "Mod+Shift+J"
+        }
+      ],
+      "settings": {
+        "version": 1,
+        "fields": [
+          {
+            "key": "baseUrl",
+            "type": "string",
+            "title": {
+              "en": "Jira URL"
+            }
+          },
+          {
+            "key": "token",
+            "type": "string",
+            "title": {
+              "en": "API token"
+            },
+            "secret": true,
+            "required": true
+          }
+        ]
+      },
+      "panels": [
+        {
+          "key": "ext:acme.jira:board",
+          "panel": {
+            "id": "board",
+            "title": {
+              "en": "Jira board"
+            },
+            "icon": "layout-dashboard",
+            "placements": [
+              "page"
+            ],
+            "nav": {
+              "badge": true
+            },
+            "ui": "frame",
+            "entry": "ui/board.html"
+          }
+        },
+        {
+          "key": "ext:acme.jira:issue",
+          "panel": {
+            "id": "issue",
+            "title": {
+              "en": "Issue"
+            },
+            "placements": [
+              "workspace"
+            ],
+            "ui": "declarative"
+          },
+          "spec": {
+            "root": "card",
+            "elements": {
+              "card": {
+                "type": "Card",
+                "props": {
+                  "title": "PROJ-123"
+                }
+              }
+            },
+            "state": {
+              "status": "Open"
+            }
+          },
+          "state": {
+            "status": "In Progress"
+          }
+        }
+      ],
+      "statusBar": [
+        {
+          "id": "assigned",
+          "alignment": "right",
+          "text": "3",
+          "icon": "ticket",
+          "tone": "attention",
+          "command": {
+            "id": "open-board"
+          },
+          "hidden": false
+        }
+      ],
+      "navBadges": [
+        {
+          "panel": "board",
+          "count": 3,
+          "tone": "attention"
+        }
+      ]
+    }
+  ]
+}

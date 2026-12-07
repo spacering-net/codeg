@@ -9,6 +9,15 @@ use codeg_lib::web::{
     WebServerState,
 };
 
+/// This process's extension host and the runtime it runs on, for the stdin
+/// watchdog's exit: a plain thread, spawned before either exists, that ends
+/// the process without returning through `async_main`. Set once the host is
+/// built.
+static EXTENSIONS_AT_EXIT: std::sync::OnceLock<(
+    Arc<codeg_lib::extensions::ExtensionHost>,
+    tokio::runtime::Handle,
+)> = std::sync::OnceLock::new();
+
 fn main() -> ExitCode {
     // Capture our own executable path before anything can rename it (an
     // in-place upgrade swaps the binary mid-run; `current_exe()` would then
@@ -199,6 +208,10 @@ fn main() -> ExitCode {
             let mut stdin = std::io::stdin();
             let mut sink = [0u8; 256];
             while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+            // The extensions' processes end with this one (at once when none ran).
+            if let Some((host, runtime)) = EXTENSIONS_AT_EXIT.get() {
+                runtime.block_on(host.shutdown());
+            }
             // No CLI may find this process once it is gone, and its broker
             // socket goes with it: `exit` runs no destructor to remove either.
             let _ = std::fs::remove_file(&endpoint);
@@ -321,6 +334,12 @@ async fn async_main(
     // config at build time, so this must run before the first one is constructed.
     codeg_lib::init_proxy_from_db(&db.conn).await;
 
+    // "Experimental: Extensions", read once (mirrors lib.rs setup): the
+    // extension host built below follows this switch, and only
+    // `set_experimental_feature` moves it from here on.
+    let extensions_switch =
+        codeg_lib::commands::experimental::ExtensionsSwitch::load(&db.conn).await;
+
     // Reclaim orphaned chat scratch dirs (pre-send drafts that never bound to a
     // conversation, plus dirs left behind by deleted chat conversations).
     // Background, non-blocking; failures are logged but non-fatal.
@@ -363,6 +382,27 @@ async fn async_main(
         codeg_lib::cli_run::wire::RuntimeKind::Server,
     );
     let cli_access = codeg_lib::cli_run::listener::CliAccess::new(cli_runs.clone(), data_dir.clone());
+    // The extension system (mirrors lib.rs setup), dormant while the switch is
+    // off: built before anything that could launch an agent or answer a
+    // command, its bridges into the lower crates installed first, its loopback
+    // routes handed to the listener before it starts; started further down.
+    let terminal_manager = codeg_lib::app_state::default_terminal_manager();
+    let chat_channel_manager = codeg_lib::app_state::default_chat_channel_manager();
+    let extensions = codeg_lib::extensions::ExtensionHost::new(
+        codeg_lib::extensions::HostServices::new(
+            &db,
+            emitter.clone(),
+            acp_event_bus.clone(),
+            &connection_manager,
+            &chat_channel_manager,
+            &terminal_manager,
+            data_dir.clone(),
+        ),
+        extensions_switch.clone(),
+    );
+    extensions.install_process_bridges(None);
+    cli_access.attach_extensions(extensions.clone());
+    let _ = EXTENSIONS_AT_EXIT.set((extensions.clone(), tokio::runtime::Handle::current()));
     let (
         delegation_broker,
         delegation_tokens,
@@ -384,13 +424,13 @@ async fn async_main(
     let state = Arc::new(AppState {
         db,
         connection_manager,
-        terminal_manager: codeg_lib::app_state::default_terminal_manager(),
+        terminal_manager,
         event_broadcaster: broadcaster,
         acp_event_bus: acp_event_bus.clone(),
         emitter,
         data_dir,
         web_server_state: WebServerState::new(),
-        chat_channel_manager: codeg_lib::app_state::default_chat_channel_manager(),
+        chat_channel_manager,
         workspace_transfer: Arc::new(
             codeg_lib::workspace_transfer::WorkspaceTransferManager::new_from_env(),
         ),
@@ -409,6 +449,8 @@ async fn async_main(
         update_state: codeg_lib::app_state::default_update_state(),
         cli_runs,
         cli_access,
+        extensions_switch: extensions_switch.clone(),
+        extensions,
     });
     state
         .connection_manager
@@ -819,6 +861,19 @@ async fn async_main(
     // point stops it again (the serve error path and the end of `main`).
     state.cli_access.start_if_enabled(&state.db.conn).await;
 
+    // Extensions start (a pending backup restore was applied before the
+    // database opened): replay the cleanup log, play back stop intents,
+    // activate what is enabled — nothing while the switch is off. Never fatal.
+    // Every return after this point shuts them down again.
+    {
+        let host = state.extensions.clone();
+        tokio::spawn(async move {
+            if let Err(error) = host.start().await {
+                tracing::warn!("[extensions] startup: {error}");
+            }
+        });
+    }
+
     let local_addr = listener.local_addr().ok();
     let actual_port = local_addr.map(|a| a.port()).unwrap_or(port);
     // `CODEG_HOST` may be `localhost` or a bracketed IPv6 (`[::1]`); advertise
@@ -863,10 +918,13 @@ async fn async_main(
     if let Err(e) = axum::serve(listener, router).await {
         tracing::error!("[SERVER] Server error: {}", e);
         state.cli_access.stop().await;
+        state.extensions.shutdown().await;
         return ExitCode::from(1);
     }
     // No CLI may find this process once it is gone.
     state.cli_access.stop().await;
+    // Then the extensions' processes (plan §5; at once when none ran).
+    state.extensions.shutdown().await;
     // Graceful shutdown: release any live office watch preview servers
     // (kill_on_drop is the backstop, but this frees their ports promptly).
     codeg_lib::office_watch::stop_all_office_watches();

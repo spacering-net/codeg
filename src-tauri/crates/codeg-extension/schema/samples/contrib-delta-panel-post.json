@@ -1,0 +1,17 @@
+{
+  "generation": "7f3c9a",
+  "seq": 42,
+  "instance": "acme.jira",
+  "change": {
+    "kind": "panelPost",
+    "activation": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+    "revision": {
+      "kind": "installed",
+      "contentSha256": "9f2c00000000000000000000000000000000000000000000000000000000a1b2"
+    },
+    "panel": "issue",
+    "state": {
+      "status": "In Progress"
+    }
+  }
+}
