@@ -28,6 +28,9 @@
 //!   that makes each of those survive a crash (step H3);
 //! - [`plugins`] — plugins: so far the `/config` switch for installing
 //!   them natively, per host; nothing installs one yet;
+//! - [`extensions`] — extensions (category `extension`): installing from
+//!   SRN, npm, GitHub, a directory, an archive URL or an index, the
+//!   records, state switches, the guard and settings of extensions;
 //! - [`updates`] — the update check: what `/resolve` says of what was
 //!   installed, asked daily in the background and kept in the cache; it
 //!   only tells (step H6). It builds on [`Harness`] and adds no HTTP client
@@ -38,11 +41,16 @@ pub mod catalog;
 // The SRN account API (`srn::client`) shares the client's rules and pieces.
 pub mod client;
 pub mod error;
+pub mod extensions;
 pub mod mcp;
 pub mod origin;
 pub mod plugins;
 pub mod resolve;
 pub mod skills;
+/// The Harness catalog stand-in for tests in this and other crates
+/// (plan deltas D19).
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_support;
 pub mod types;
 pub mod updates;
 

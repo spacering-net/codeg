@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "{{id}}",
+  "version": "0.1.0",
+  "codeg": ">=0.53.0",
+  "api": 1,
+  "title": { "en": "{{title}}" },
+  "runtime": { "node": ">=20", "main": "dist/index.js" },
+  "contributes": {
+    "panels": [
+      {
+        "id": "main",
+        "title": { "en": "{{title}}" },
+        "placements": ["workspace"],
+        "ui": "declarative",
+        "entry": "panels/main.json"
+      }
+    ]
+  }
+}
