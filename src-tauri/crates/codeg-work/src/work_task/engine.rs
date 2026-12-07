@@ -5822,6 +5822,7 @@ impl TaskEngine {
                         folder_id: task.worktree_folder_id,
                         path: wt_path.to_string(),
                         files: 0,
+                        commit: None,
                     },
                 );
             }
@@ -6089,6 +6090,7 @@ impl TaskEngine {
                 remote: ctx.owner_repo.to_string(),
                 branch: Some(work_branch.to_string()),
                 commits: 0,
+                commit: Some(expected_head.to_string()),
             },
         );
 
@@ -6292,6 +6294,7 @@ impl TaskEngine {
                     remote: target.push_repo.clone(),
                     branch: Some(remote_branch.clone()),
                     commits: 0,
+                    commit: Some(expected_head.to_string()),
                 },
             );
 

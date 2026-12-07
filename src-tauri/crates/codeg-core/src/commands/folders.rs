@@ -2085,6 +2085,7 @@ pub async fn git_push_core(
             }
         },
         commits: pushed_commits,
+        commit: None,
     });
 
     if let Some(folder_id) = folder_id {
@@ -2967,6 +2968,7 @@ pub async fn git_commit_core(
             folder_id,
             path: path.to_string(),
             files: committed_files,
+            commit: None,
         },
     );
 
@@ -9063,6 +9065,7 @@ branch refs/heads/main";
                 folder_id: Some(3),
                 path: path.to_string(),
                 files: 1,
+                commit: None,
             }]
         );
 
@@ -9084,6 +9087,7 @@ branch refs/heads/main";
                 folder_id: None,
                 path: path.to_string(),
                 files: 1,
+                commit: None,
             }]
         );
     }
@@ -9147,6 +9151,7 @@ branch refs/heads/main";
                 remote: "origin".to_string(),
                 branch: Some("main".to_string()),
                 commits: result.pushed_commits,
+                commit: None,
             }]
         );
     }

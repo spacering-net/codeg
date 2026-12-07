@@ -401,13 +401,17 @@ impl EventProjection {
                 folder_id,
                 path,
                 files,
+                commit,
             } => {
                 let folder_id = match folder_id {
                     Some(id) => Some(id),
                     None => self.folder_at(&path).await,
                 };
                 let branch = current_branch(&path).await;
-                let commit = git_stdout(&path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await;
+                let commit = match commit {
+                    Some(commit) => Some(commit),
+                    None => git_stdout(&path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await,
+                };
                 let files = if files == 0 {
                     match &commit {
                         Some(commit) => count_commit_files(&path, commit).await.unwrap_or(0),
@@ -430,6 +434,7 @@ impl EventProjection {
                 remote,
                 branch,
                 commits,
+                commit,
             } => {
                 let folder_id = match folder_id {
                     Some(id) => Some(id),
@@ -439,12 +444,15 @@ impl EventProjection {
                     Some(branch) => Some(branch),
                     None => current_branch(&path).await,
                 };
-                let commit = match &branch {
-                    Some(branch) => {
+                let commit = match (commit, &branch) {
+                    (Some(commit), _) => Some(commit),
+                    (None, Some(branch)) => {
                         let rev = format!("refs/heads/{branch}^{{commit}}");
                         git_stdout(&path, &["rev-parse", "--verify", "--quiet", rev.as_str()]).await
                     }
-                    None => git_stdout(&path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await,
+                    (None, None) => {
+                        git_stdout(&path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await
+                    }
                 };
                 Some(ExtensionEvent::GitPushed(GitPushedEvent {
                     folder_id: folder_id.map(|id| id.to_string()),

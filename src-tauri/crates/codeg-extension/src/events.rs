@@ -571,6 +571,9 @@ pub enum BackendEvent {
         path: String,
         /// How many files the commit changed.
         files: usize,
+        /// The new commit's hash, when the emitter has it at hand; the sink
+        /// reads `HEAD` otherwise.
+        commit: Option<String>,
     },
     /// Codeg pushed a branch (`git.pushed`).
     GitPushed {
@@ -584,6 +587,10 @@ pub enum BackendEvent {
         branch: Option<String>,
         /// How many commits were pushed (estimated before the push).
         commits: usize,
+        /// The commit pushed, when the emitter knows it (a delivery pushes a
+        /// snapshot, not the branch head); the sink reads the branch
+        /// otherwise.
+        commit: Option<String>,
     },
     /// A conversation row was created, changed or deleted
     /// (`conversation.changed`). Emitted next to every
@@ -988,6 +995,7 @@ mod tests {
             remote: "origin".to_owned(),
             branch: None,
             commits: 2,
+            commit: None,
         };
         assert_eq!(event.event_name(), EventName::GitPushed);
         assert_eq!(
@@ -1056,6 +1064,7 @@ mod tests {
                 folder_id: None,
                 path: "/a".to_owned(),
                 files: 1,
+                commit: None,
             });
             assert_eq!(inner.events().len(), 1);
         }
@@ -1063,6 +1072,7 @@ mod tests {
             folder_id: None,
             path: "/b".to_owned(),
             files: 1,
+            commit: None,
         });
         let events = outer.events();
         assert_eq!(events.len(), 1);
