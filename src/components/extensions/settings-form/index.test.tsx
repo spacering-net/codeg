@@ -320,7 +320,7 @@ describe("extension settings form", () => {
   it("saves the non-secret values with the target it read", async () => {
     const saved = settingsView({
       target: { kind: "installed", record: 8 },
-      values: { site: "https://new.acme.dev" },
+      values: { site: "https://new.acme.dev", jobs: "", notify: false },
     })
     backend.answer(
       "extensions_settings_get",
@@ -350,6 +350,9 @@ describe("extension settings form", () => {
       values: { site: "https://new.acme.dev", jobs: "", notify: false },
     })
     expect(backend.callsTo("extensions_settings_set_secret")).toHaveLength(0)
+    // The form now shows what the save returned.
+    expect(screen.getByRole("textbox", { name: /^Jobs/ })).toHaveValue("")
+    expect(screen.getByRole("switch", { name: /^Notify/ })).not.toBeChecked()
   })
 
   it("rereads when the save is refused because the settings changed", async () => {
