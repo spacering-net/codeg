@@ -136,6 +136,71 @@ pub struct PanelSpec {
     pub state: Option<Map<String, Value>>,
 }
 
+/// One of Codeg's actions a declarative panel's element can bind
+/// (`on: {press: {action: "codeg.openUrl", params: {url: …}}}`), next to
+/// json-render's own (`setState`, …). The names and params are the SDK's
+/// `HostAction` (`@codeg/extension/spec`). Params may read `$state` or
+/// `$item`; Codeg checks them after they are resolved. An action that is not
+/// one of these is left to json-render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum PanelHostAction {
+    /// `{name, input?, resultPath?}`: sends the process a `panel/request`
+    /// named `name` with `input`; the result is written into the panel's
+    /// state at `resultPath` (a JSON Pointer) when given.
+    #[serde(rename = "codeg.request")]
+    Request,
+    /// `{conversationId}`: opens a conversation.
+    #[serde(rename = "codeg.openConversation")]
+    OpenConversation,
+    /// `{folderId}`: opens a workspace folder.
+    #[serde(rename = "codeg.openFolder")]
+    OpenFolder,
+    /// `{taskId}`: opens a board task.
+    #[serde(rename = "codeg.openTask")]
+    OpenTask,
+    /// `{text, conversationId?}`: fills a message box (default: the current
+    /// conversation's); never sends.
+    #[serde(rename = "codeg.draftMessage")]
+    DraftMessage,
+    /// `{url}`: opens an `http(s)`, `mailto` or `tel` URL outside Codeg.
+    #[serde(rename = "codeg.openUrl")]
+    OpenUrl,
+    /// `{text}`: copies text to the clipboard.
+    #[serde(rename = "codeg.copy")]
+    Copy,
+}
+
+impl PanelHostAction {
+    /// Every action, in the SDK's order.
+    pub const ALL: [PanelHostAction; 7] = [
+        PanelHostAction::Request,
+        PanelHostAction::OpenConversation,
+        PanelHostAction::OpenFolder,
+        PanelHostAction::OpenTask,
+        PanelHostAction::DraftMessage,
+        PanelHostAction::OpenUrl,
+        PanelHostAction::Copy,
+    ];
+
+    /// The name an `action` binding uses, e.g. `codeg.openUrl`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            PanelHostAction::Request => "codeg.request",
+            PanelHostAction::OpenConversation => "codeg.openConversation",
+            PanelHostAction::OpenFolder => "codeg.openFolder",
+            PanelHostAction::OpenTask => "codeg.openTask",
+            PanelHostAction::DraftMessage => "codeg.draftMessage",
+            PanelHostAction::OpenUrl => "codeg.openUrl",
+            PanelHostAction::Copy => "codeg.copy",
+        }
+    }
+
+    /// The action named `name`, if it is one of Codeg's.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.name() == name)
+    }
+}
+
 /// Writes into a panel's state: each key is a JSON Pointer into the state
 /// (`/issues`, `/filter/status`, `/rows/0`), each value what to put there.
 /// The pointer `""` replaces the whole state (its value must be an object).
@@ -855,6 +920,39 @@ fn array_index(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn contrib_panel_host_action_names_match_the_sdk() {
+        // `@codeg/extension/spec`'s `HostAction`, in order (deltas D76).
+        let sdk = [
+            "codeg.request",
+            "codeg.openConversation",
+            "codeg.openFolder",
+            "codeg.openTask",
+            "codeg.draftMessage",
+            "codeg.openUrl",
+            "codeg.copy",
+        ];
+        let names: Vec<&str> = PanelHostAction::ALL
+            .iter()
+            .map(|action| action.name())
+            .collect();
+        assert_eq!(names, sdk);
+        for action in PanelHostAction::ALL {
+            assert_eq!(
+                serde_json::to_value(action).expect("serialize"),
+                json!(action.name())
+            );
+            assert_eq!(
+                serde_json::from_value::<PanelHostAction>(json!(action.name()))
+                    .expect("deserialize"),
+                action
+            );
+            assert_eq!(PanelHostAction::from_name(action.name()), Some(action));
+        }
+        assert_eq!(PanelHostAction::from_name("setState"), None);
+        assert_eq!(PanelHostAction::from_name("codeg.openurl"), None);
+    }
 
     fn state(value: Value) -> Map<String, Value> {
         match value {
