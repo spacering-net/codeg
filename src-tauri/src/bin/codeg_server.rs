@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use codeg_lib::app_state::AppState;
@@ -11,6 +12,16 @@ use codeg_lib::web::{
     addresses_for_bind, advertise_host, find_static_dir_standalone, resolve_persisted_server_token,
     WebServerState,
 };
+
+/// Where the process is between startup and the hand-over to the shutdown
+/// path (see `async_main`): [`STARTING`] until `async_main` reaches it
+/// ([`SERVING`]), or [`EXITING`] once the standalone stdin watchdog ended the
+/// process during startup. Each side moves it out of `STARTING` with one
+/// compare-and-swap, so exactly one of them owns the exit.
+static PHASE: AtomicU8 = AtomicU8::new(STARTING);
+const STARTING: u8 = 0;
+const SERVING: u8 = 1;
+const EXITING: u8 = 2;
 
 fn main() -> ExitCode {
     // Capture our own executable path before anything can rename it (an
@@ -192,19 +203,39 @@ fn main() -> ExitCode {
         }
     };
 
-    // Every way this server is asked to end fires this one trigger, and
-    // `async_main` then takes the one shutdown path (plan §5, deltas D54).
+    // Once the server is about to serve, every way it is asked to end fires
+    // this one trigger, and `async_main` then takes the one shutdown path
+    // (plan §5, deltas D54). Before that, an exit ends the process at once,
+    // as it always did: startup may wait on the network or a lock far longer
+    // than a container's stop grace.
     let exit = ExitTrigger::new();
     // A `codeg-cli --standalone` server ends with the codeg-cli that started
     // it: its stdin closes when that process is gone, a crash included.
     if std::env::var(codeg_lib::runtime_lock::EXIT_ON_STDIN_EOF_ENV).is_ok_and(|v| v == "1") {
         let trigger = exit.clone();
+        let endpoint =
+            codeg_lib::cli_run::discovery::file_for(&resolved_data_dir, std::process::id());
         std::thread::spawn(move || {
             use std::io::Read;
             let mut stdin = std::io::stdin();
             let mut sink = [0u8; 256];
             while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
-            trigger.trigger(ExitCause::StdinClosed);
+            if PHASE
+                .compare_exchange(STARTING, EXITING, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                trigger.trigger(ExitCause::StdinClosed);
+                return;
+            }
+            // Still starting: nothing the shutdown path ends has started yet
+            // (CLI access and the extensions start at the hand-over). The
+            // files `exit` would leave behind go first.
+            let _ = std::fs::remove_file(&endpoint);
+            #[cfg(unix)]
+            let _ = std::fs::remove_file(
+                codeg_lib::acp::delegation::listener::default_socket_path(&std::env::temp_dir()),
+            );
+            std::process::exit(0);
         });
     }
 
@@ -221,11 +252,6 @@ async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
     exit: ExitTrigger,
 ) -> ExitCode {
-    // SIGTERM / SIGINT (Windows: Ctrl+C, console close, logoff, shutdown)
-    // fire the trigger instead of ending the process on the spot. Installed
-    // before anything starts; the task ends once the trigger fires.
-    let _signals = listen_for_exit_signals(exit.clone());
-
     // The personal agent's hooks into the ACP layer and the board.
     // Process-wide and stateless until the agent's host is built, so first,
     // before anything could call through them.
@@ -444,29 +470,6 @@ async fn async_main(
         extensions_switch: extensions_switch.clone(),
         extensions,
     });
-    // Until the server is about to serve, an exit request is taken here, at
-    // once, through the same shutdown path: the rest of startup may wait on
-    // the network (an IM channel's first contact) far longer than a
-    // container's stop grace, while what it already started (an IM channel
-    // can launch agents) must still be ended. Handed over to the serve loop
-    // below; one that fired before `state` existed is taken here too (the
-    // trigger keeps it).
-    let (serving_tx, serving_rx) = tokio::sync::oneshot::channel::<()>();
-    let startup_exit = {
-        let exit = exit.clone();
-        let state = Arc::clone(&state);
-        tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                cause = exit.fired() => {
-                    tracing::info!("[SERVER] stopping during startup ({cause:?})");
-                    finish_server(&state).await;
-                    std::process::exit(0);
-                }
-                _ = serving_rx => {}
-            }
-        })
-    };
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());
@@ -872,11 +875,20 @@ async fn async_main(
         );
     }
 
-    // From here on the serve loop below takes an exit request (one that comes
-    // meanwhile is kept by the trigger). When the startup watcher took one
-    // already, it ends the process and this await never returns.
-    let _ = serving_tx.send(());
-    let _ = startup_exit.await;
+    // The hand-over: from here on SIGTERM / SIGINT (Windows: Ctrl+C, console
+    // close, logoff, shutdown) and a closed standalone stdin fire the trigger
+    // instead of ending the process on the spot, and the serve loop below
+    // takes it (one that comes before the loop is kept by the trigger). The
+    // listeners are in place when this returns; the task ends once the
+    // trigger fires.
+    let _signals = listen_for_exit_signals(exit.clone());
+    if PHASE
+        .compare_exchange(STARTING, SERVING, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // The stdin watchdog is ending the process; start nothing more.
+        std::future::pending::<()>().await;
+    }
 
     // Command-line access, unless the setting is off. Every return after this
     // point stops it again (the serve error path and the end of `main`).
@@ -961,8 +973,7 @@ async fn async_main(
 }
 
 /// The server's one shutdown path once its [`ExitTrigger`] fired (plan §5,
-/// deltas D54), from the serve loop or, during startup, from the startup
-/// watcher.
+/// deltas D54).
 async fn finish_server(state: &Arc<AppState>) {
     // Open WebSocket handlers end with the server.
     state.web_server_state.shutdown_signal().trigger();
