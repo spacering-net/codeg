@@ -20,6 +20,7 @@ import {
   Map as MapIcon,
   Menu,
   MessagesSquare,
+  Puzzle,
   SquarePen,
   Zap,
   type LucideIcon,
@@ -38,6 +39,14 @@ import {
   type SidebarConversationListHandle,
 } from "@/components/conversations/sidebar-conversation-list"
 import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import {
+  ExtensionNavBadge,
+  ExtensionNavVisibilityItems,
+  useExtensionNavRows,
+  useOpenExtensionPage,
+  useShownExtensionPage,
+} from "@/components/extensions/nav-rows"
 import { LabelWithHint } from "@/components/layout/label-with-hint"
 import { Button } from "@/components/ui/button"
 import {
@@ -62,6 +71,7 @@ import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { isDesktop } from "@/lib/platform"
 import { leftChromeReserve } from "@/lib/window-chrome"
 import {
+  isExtensionNavItemVisible,
   isNavItemVisible,
   loadNavItemVisibility,
   loadTagFilter,
@@ -80,8 +90,10 @@ import {
   saveShowWorktrees,
   saveSortMode,
   saveSectionOrder,
+  withExtensionNavItem,
   DEFAULT_SECTION_ORDER,
   SIDEBAR_NAV_ITEM_IDS,
+  type ExtensionNavItemKey,
   type SidebarNavItemId,
   type SidebarNavItemVisibility,
   type SidebarSectionId,
@@ -212,6 +224,11 @@ export function Sidebar() {
   const { zoomLevel } = useZoomLevel()
   const { shortcuts } = useShortcutSettings()
   const isMobile = useIsMobile()
+  // Extension pages' rows (plan §8.2): after the built-in ones, by extension
+  // id; none while extensions are off.
+  const extensionNavRows = useExtensionNavRows()
+  const openExtensionPage = useOpenExtensionPage()
+  const shownExtensionPage = useShownExtensionPage()
   const listRef = useRef<SidebarConversationListHandle>(null)
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
@@ -314,6 +331,17 @@ export function Sidebar() {
     (id: SidebarNavItemId, visible: boolean) => {
       setNavItems((prev) => {
         const next = { ...prev, [id]: visible }
+        saveNavItemVisibility(next)
+        return next
+      })
+    },
+    []
+  )
+
+  const handleSetExtensionNavItem = useCallback(
+    (key: ExtensionNavItemKey, visible: boolean) => {
+      setNavItems((prev) => {
+        const next = withExtensionNavItem(prev, key, visible)
         saveNavItemVisibility(next)
         return next
       })
@@ -565,6 +593,12 @@ export function Sidebar() {
                       </DropdownMenuCheckboxItem>
                     )
                   })}
+                  {/* The extension pages' rows: under their own heading,
+                      kept while the extension is away. */}
+                  <ExtensionNavVisibilityItems
+                    visibility={navItems}
+                    onChange={handleSetExtensionNavItem}
+                  />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSeparator />
@@ -729,6 +763,39 @@ export function Sidebar() {
               ) : null
             }
           />
+        )}
+        {/* Extension pages, after the built-in routes, one per extension by
+            id. The icon is the panel's own (a packaged image or a lucide
+            name), in the glyph's slot; the extension name follows the
+            title in grey unless the two are the same. */}
+        {extensionNavRows.map((row) =>
+          isExtensionNavItemVisible(navItems, row.key) ? (
+            <SidebarNavButton
+              key={row.key}
+              icon={Puzzle}
+              leading={
+                <ExtensionIcon
+                  icon={row.icon}
+                  extension={row.extension}
+                  fallback={Puzzle}
+                  className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
+                />
+              }
+              label={row.title}
+              hint={row.hint ?? undefined}
+              active={shownExtensionPage === row.key}
+              onClick={() => openExtensionPage(row.key)}
+              trailing={
+                row.badge ? (
+                  <ExtensionNavBadge
+                    count={row.badge.count}
+                    tone={row.badge.tone}
+                    className="ml-auto"
+                  />
+                ) : null
+              }
+            />
+          ) : null
         )}
       </div>
 

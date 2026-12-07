@@ -1,0 +1,51 @@
+"use client"
+
+/**
+ * Small pieces every extension mount point shares (plan §8.2).
+ *
+ * - {@link useExtensionUiEnabled}: whether the mount points show anything.
+ *   It reads the extensions store's mirror of the "Experimental: Extensions"
+ *   switch (`enabled`, kept by `ExtensionsSync`) rather than the switch
+ *   itself, so a mount point never starts a backend read of its own: the
+ *   sync reads the switch once per window, and the store holds no
+ *   contributions while it is off.
+ * - {@link useExtensionName}: an extension's name as the mount points show
+ *   it, in the current language; a development link says so.
+ */
+
+import { useCallback } from "react"
+import { useTranslations } from "next-intl"
+
+import { extensionIdOf, isDevInstance } from "@/lib/extensions/ids"
+import { useExtensionText } from "@/lib/extensions/text"
+import type { ExtensionContributions } from "@/lib/extensions/types.gen"
+import { useExtensionsStore } from "@/stores/extensions-store"
+
+/** Whether extension mount points render (and subscribe) at all. */
+export function useExtensionUiEnabled(): boolean {
+  return useExtensionsStore((state) => state.enabled)
+}
+
+/** What {@link useExtensionName} reads of an extension. */
+export type ExtensionNameSource = Pick<
+  ExtensionContributions,
+  "instance" | "title"
+>
+
+/**
+ * The resolver of an extension's display name: its title in the current
+ * language (its id when it has none), marked as a development link for a
+ * `dev:` instance. Extension text: render it as text only.
+ */
+export function useExtensionName(): (extension: ExtensionNameSource) => string {
+  const text = useExtensionText()
+  const t = useTranslations("extensions.U3")
+  return useCallback(
+    (extension: ExtensionNameSource) => {
+      const name =
+        text(extension.title).trim() || extensionIdOf(extension.instance)
+      return isDevInstance(extension.instance) ? t("devName", { name }) : name
+    },
+    [text, t]
+  )
+}

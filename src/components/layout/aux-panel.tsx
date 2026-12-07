@@ -1,6 +1,12 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react"
 import {
   CircleDot,
   Folder,
@@ -8,6 +14,7 @@ import {
   GitCommit,
   GitPullRequestArrow,
   ListTodo,
+  Puzzle,
   ReceiptText,
   Zap,
   type LucideIcon,
@@ -16,6 +23,7 @@ import { useTranslations } from "next-intl"
 import {
   useAuxPanelContext,
   type AuxPanelTab,
+  type AuxTabKey,
 } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useActiveProjectFolderId } from "@/hooks/use-active-project-folder"
@@ -24,12 +32,26 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
 import { useTabReselect } from "@/hooks/use-tab-reselect"
 import { useZoomLevel } from "@/hooks/use-appearance"
-import { useAuxTabOrder, type AuxTabOrder } from "@/lib/aux-panel-tab-order"
+import {
+  isAuxPanelTab,
+  isExtensionAuxTab,
+  useAuxTabOrder,
+  visibleAuxTabOrder,
+  type AuxTabOrder,
+} from "@/lib/aux-panel-tab-order"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
+import {
+  useExtensionAuxTabs,
+  type ExtensionAuxTab,
+} from "@/components/extensions/aux-tabs"
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import { ExtensionPanelHost } from "@/components/extensions/panel-host"
+import { useExtensionPanelContext } from "@/components/extensions/panel-context"
+import type { PanelContext } from "@/lib/extensions/types.gen"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
@@ -49,6 +71,12 @@ const LAZY_TABS: AuxPanelTab[] = [
   "issues",
   "pull_requests",
 ]
+
+/** Mounted on first view and kept: the built-in work tabs, and every
+ *  extension tab (its panel may hold a live iframe). */
+function isLazyTab(tab: AuxTabKey): boolean {
+  return isExtensionAuxTab(tab) || LAZY_TABS.includes(tab)
+}
 
 // Icon for every aux tab. The desktop rail and the mobile tab row both map the
 // stored order (see `aux-panel-tab-order.ts`) over these, so the two surfaces
@@ -82,25 +110,32 @@ const FOLDER_TAB_LABEL_KEY: Record<
 /** What the tab switchers list while the folder tabs are hidden. */
 const SESSION_DETAILS_ONLY: AuxTabOrder = ["session_details"]
 
+const NO_EXTENSION_TABS: ReadonlySet<string> = new Set()
+
 /**
  * Decide which aux-panel tabs are available and which to actually show.
  *
  * The folder-scoped tabs (files/changes/commits, and the project's automations,
  * tasks, issues and pull requests) only make sense with a real folder
  * workspace open, so chat sessions and the folderless state collapse to just
- * the Session Details tab. `effectiveTab` keeps the rendered selection
- * valid even when the stored `activeTab` is a now-hidden folder tab, avoiding a
- * one-frame flash before the reconciling effect corrects the stored value.
+ * the Session Details tab. The extensions' tabs follow the same rule (plan
+ * deltas D53). `effectiveTab` keeps the rendered selection valid even when the
+ * stored `activeTab` is a now-hidden folder tab, or an extension tab whose
+ * extension is gone (`extensionTabs` lists the ones contributed now),
+ * avoiding a one-frame flash before the reconciling effect corrects the
+ * stored value.
  */
 export function resolveAuxTabView(
-  activeTab: AuxPanelTab,
+  activeTab: AuxTabKey,
   activeFolderId: number | null,
-  isChatMode: boolean
-): { showFolderTabs: boolean; effectiveTab: AuxPanelTab } {
+  isChatMode: boolean,
+  extensionTabs: ReadonlySet<string> = NO_EXTENSION_TABS
+): { showFolderTabs: boolean; effectiveTab: AuxTabKey } {
   const showFolderTabs = activeFolderId != null && !isChatMode
+  const available = isAuxPanelTab(activeTab) || extensionTabs.has(activeTab)
   return {
     showFolderTabs,
-    effectiveTab: showFolderTabs ? activeTab : "session_details",
+    effectiveTab: showFolderTabs && available ? activeTab : "session_details",
   }
 }
 
@@ -117,14 +152,29 @@ export function AuxPanel() {
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
   const tabOrder = useAuxTabOrder()
-  const [mountedTabs, setMountedTabs] = useState<Set<AuxPanelTab>>(
-    () => new Set(LAZY_TABS.filter((tab) => tab === activeTab))
+  const extensionTabs = useExtensionAuxTabs()
+  const panelContext = useExtensionPanelContext()
+  const extensionTabByKey = useMemo(
+    () => new Map(extensionTabs.map((tab) => [tab.key, tab] as const)),
+    [extensionTabs]
+  )
+  const extensionTabKeys = useMemo(
+    () => extensionTabs.map((tab) => tab.key),
+    [extensionTabs]
+  )
+  const extensionTabSet = useMemo(
+    () => new Set<string>(extensionTabKeys),
+    [extensionTabKeys]
+  )
+  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<string>>(
+    () => new Set<string>(isLazyTab(activeTab) ? [activeTab] : [])
   )
 
   const { showFolderTabs, effectiveTab } = resolveAuxTabView(
     activeTab,
     activeFolderId,
-    isChatMode
+    isChatMode,
+    extensionTabSet
   )
   // GitLab calls them merge requests, GitHub and Gitea pull requests: the tab
   // is named for the forge the project's remote is on, as the repository
@@ -135,26 +185,25 @@ export function AuxPanel() {
   )
 
   // Ensure the shown tab is mounted (covers both user clicks and programmatic changes)
-  if (
-    isOpen &&
-    LAZY_TABS.includes(effectiveTab) &&
-    !mountedTabs.has(effectiveTab)
-  ) {
+  if (isOpen && isLazyTab(effectiveTab) && !mountedTabs.has(effectiveTab)) {
     setMountedTabs((prev) => new Set(prev).add(effectiveTab))
   }
 
   // Reconcile the stored selection when folder tabs disappear (e.g. entering a
-  // chat session), so other consumers of `activeTab` stay in sync with what's
-  // shown. Done in an effect — never a render-time setState on the provider.
+  // chat session) or the extension tab it names is no longer contributed, so
+  // other consumers of `activeTab` stay in sync with what's shown. Done in an
+  // effect — never a render-time setState on the provider.
   useEffect(() => {
-    if (!showFolderTabs && activeTab !== "session_details") {
+    if (effectiveTab !== activeTab) {
       setActiveTab("session_details")
     }
-  }, [showFolderTabs, activeTab, setActiveTab])
+  }, [effectiveTab, activeTab, setActiveTab])
 
   const handleTabValueChange = useCallback(
     (value: string) => {
-      setActiveTab(value as AuxPanelTab)
+      if (isAuxPanelTab(value) || isExtensionAuxTab(value)) {
+        setActiveTab(value)
+      }
     },
     [setActiveTab]
   )
@@ -171,7 +220,8 @@ export function AuxPanel() {
   const rightReserve = rightChromeReserve(winLinuxControls, zoomLevel)
 
   const tabLabel = useCallback(
-    (tab: AuxPanelTab) => {
+    (tab: AuxTabKey) => {
+      if (!isAuxPanelTab(tab)) return extensionTabByKey.get(tab)?.label ?? ""
       switch (tab) {
         case "session_details":
           return tDetails("menuLabel")
@@ -191,10 +241,49 @@ export function AuxPanel() {
           return t(FOLDER_TAB_LABEL_KEY[tab])
       }
     },
-    [t, tDetails, tAutomations, tTasks, tForge, forgeProvider]
+    [
+      t,
+      tDetails,
+      tAutomations,
+      tTasks,
+      tForge,
+      forgeProvider,
+      extensionTabByKey,
+    ]
   )
 
-  const shownTabs = showFolderTabs ? tabOrder : SESSION_DETAILS_ONLY
+  // The built-in tabs' glyphs, or the image / lucide name an extension's
+  // panel declares.
+  const tabIcon = useCallback(
+    (tab: AuxTabKey, className: string): ReactNode => {
+      if (isAuxPanelTab(tab)) {
+        const Icon = TAB_ICONS[tab]
+        return <Icon className={className} />
+      }
+      const extensionTab = extensionTabByKey.get(tab)
+      if (!extensionTab) return <Puzzle className={className} />
+      return (
+        <ExtensionIcon
+          icon={extensionTab.icon}
+          extension={extensionTab.extension}
+          fallback={Puzzle}
+          className={className}
+        />
+      )
+    },
+    [extensionTabByKey]
+  )
+
+  // Extension tabs show only while their extension contributes them; one
+  // that is away keeps its slot in the stored order (see
+  // `aux-panel-tab-order.ts`).
+  const shownTabs = useMemo(
+    () =>
+      showFolderTabs
+        ? visibleAuxTabOrder(tabOrder, extensionTabKeys)
+        : SESSION_DETAILS_ONLY,
+    [showFolderTabs, tabOrder, extensionTabKeys]
+  )
 
   if (!isOpen) return null
 
@@ -260,6 +349,14 @@ export function AuxPanel() {
           <ForgeAuxTab auxTab="pull_requests" forgeTab="prs" />
         ) : null}
       </TabsContent>
+      {extensionTabs.map((tab) => (
+        <ExtensionAuxTabContent
+          key={tab.key}
+          tab={tab}
+          mounted={mountedTabs.has(tab.key)}
+          context={panelContext}
+        />
+      ))}
     </>
   )
 
@@ -297,6 +394,7 @@ export function AuxPanel() {
                   key={tab}
                   tab={tab}
                   label={tabLabel(tab)}
+                  icon={tabIcon(tab, "h-3.5 w-3.5")}
                   selected={tab === effectiveTab}
                   onReselect={closePanel}
                 />
@@ -338,7 +436,7 @@ export function AuxPanel() {
               <AuxPanelTabRail
                 tabs={shownTabs}
                 visible={showFolderTabs}
-                icons={TAB_ICONS}
+                iconOf={tabIcon}
                 labelOf={tabLabel}
                 activeTab={effectiveTab}
                 onReselect={closePanel}
@@ -356,19 +454,49 @@ export function AuxPanel() {
 function MobileAuxTabTrigger({
   tab,
   label,
+  icon,
   selected,
   onReselect,
 }: {
-  tab: AuxPanelTab
+  tab: AuxTabKey
   label: string
+  icon: ReactNode
   selected: boolean
   onReselect: () => void
 }) {
   const { triggerProps } = useTabReselect(selected, onReselect)
-  const Icon = TAB_ICONS[tab]
   return (
     <TabsTrigger value={tab} title={label} aria-label={label} {...triggerProps}>
-      <Icon className="h-3.5 w-3.5" />
+      {icon}
     </TabsTrigger>
+  )
+}
+
+/** An extension's tab body: its panel, mounted on first view like the
+ *  built-in work tabs, and kept while the extension contributes it. */
+function ExtensionAuxTabContent({
+  tab,
+  mounted,
+  context,
+}: {
+  tab: ExtensionAuxTab
+  mounted: boolean
+  context: PanelContext
+}) {
+  return (
+    <TabsContent
+      value={tab.key}
+      forceMount
+      className="mt-0 flex-1 min-h-0 overflow-hidden"
+    >
+      {mounted ? (
+        <ExtensionPanelHost
+          panelKey={tab.key}
+          placement="workspace"
+          context={context}
+          className="h-full min-h-0"
+        />
+      ) : null}
+    </TabsContent>
   )
 }

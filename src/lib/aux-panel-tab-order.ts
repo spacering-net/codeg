@@ -11,9 +11,20 @@
  * parsed copy and refreshes it from the native `storage` event, so a reorder
  * made in one workspace window shows up in every other one at once instead of
  * being undone by the next window to write.
+ *
+ * Extensions add tabs of their own (`ext:<instance>:<panel>`, plan §8.2,
+ * deltas D47). Their keys are kept in the stored order like the built-in
+ * tabs, and kept while the extension is away (disabled, reloading, or
+ * installed on another backend this device also opens), so its place is
+ * still there when it comes back. What the rail shows is the stored order
+ * filtered to the extension tabs present now ({@link visibleAuxTabOrder});
+ * a reorder made on that view is written back around the absent ones
+ * ({@link mergeAuxTabOrder}).
  */
 
 import { useSyncExternalStore } from "react"
+
+import { isExtensionKey } from "@/lib/extensions/ids"
 
 const ORDER_KEY = "workspace:right-sidebar-tab-order"
 
@@ -38,10 +49,18 @@ export const AUX_PANEL_TABS = [
   "pull_requests",
 ] as const
 
+/** A built-in tab. */
 export type AuxPanelTab = (typeof AUX_PANEL_TABS)[number]
 
-/** Every tab exactly once, top to bottom. */
-export type AuxTabOrder = readonly AuxPanelTab[]
+/** An extension's tab: its panel key, `ext:<instance>:<panel>`. */
+export type ExtensionAuxTab = `ext:${string}`
+
+/** Any tab: built-in or an extension's. */
+export type AuxTabKey = AuxPanelTab | ExtensionAuxTab
+
+/** Every built-in tab exactly once, plus the extension tabs placed so far
+ *  (present or not), top to bottom. */
+export type AuxTabOrder = readonly AuxTabKey[]
 
 export const DEFAULT_AUX_TAB_ORDER: AuxTabOrder = AUX_PANEL_TABS
 
@@ -52,12 +71,24 @@ export function isAuxPanelTab(value: unknown): value is AuxPanelTab {
   )
 }
 
+/** Whether `value` is a well-formed extension tab key. */
+export function isExtensionAuxTab(value: unknown): value is ExtensionAuxTab {
+  return typeof value === "string" && isExtensionKey(value)
+}
+
+/** Whether `value` is a tab key, built-in or an extension's. */
+export function isAuxTabKey(value: unknown): value is AuxTabKey {
+  return isAuxPanelTab(value) || isExtensionAuxTab(value)
+}
+
 /**
  * Coerce a stored (or about-to-be-stored) value into a full permutation of
- * {@link AUX_PANEL_TABS}, whatever came in:
+ * {@link AUX_PANEL_TABS} plus the extension tabs it places, whatever came in:
  *
  * - anything but an array reads as the built-in order;
- * - unknown entries and repeats are dropped (first occurrence wins);
+ * - unknown entries and repeats are dropped (first occurrence wins); an
+ *   extension tab (`ext:<instance>:<panel>`) is kept where it is, whether its
+ *   extension is around or not;
  * - a tab the value doesn't list (one added after it was written) goes right
  *   after the nearest tab before it in the built-in order that the value does
  *   list, or first when there is none — so a new tab lands beside its
@@ -65,10 +96,10 @@ export function isAuxPanelTab(value: unknown): value is AuxPanelTab {
  */
 export function parseAuxTabOrder(raw: unknown): AuxTabOrder {
   if (!Array.isArray(raw)) return DEFAULT_AUX_TAB_ORDER
-  const seen = new Set<AuxPanelTab>()
-  const order: AuxPanelTab[] = []
+  const seen = new Set<AuxTabKey>()
+  const order: AuxTabKey[] = []
   for (const entry of raw) {
-    if (!isAuxPanelTab(entry) || seen.has(entry)) continue
+    if (!isAuxTabKey(entry) || seen.has(entry)) continue
     seen.add(entry)
     order.push(entry)
   }
@@ -95,13 +126,67 @@ export function sameAuxTabOrder(a: AuxTabOrder, b: AuxTabOrder): boolean {
 }
 
 /**
+ * What the rail shows of `order`: every built-in tab, and the extension tabs
+ * among `extensionTabs` (the ones contributed now) — in the stored order,
+ * then the ones the order has not placed yet, last, in the order given. An
+ * extension tab the order holds but `extensionTabs` lacks keeps its slot in
+ * `order` and is just not shown. Hands back `order` itself when it holds no
+ * extension tab and none is to be added.
+ */
+export function visibleAuxTabOrder(
+  order: AuxTabOrder,
+  extensionTabs: readonly string[]
+): AuxTabOrder {
+  if (extensionTabs.length === 0 && order.every(isAuxPanelTab)) return order
+  const present = new Set<string>(extensionTabs)
+  const shown: AuxTabKey[] = []
+  const seen = new Set<string>()
+  for (const tab of order) {
+    if (!isAuxPanelTab(tab) && !present.has(tab)) continue
+    shown.push(tab)
+    seen.add(tab)
+  }
+  for (const tab of extensionTabs) {
+    if (seen.has(tab) || !isExtensionAuxTab(tab)) continue
+    shown.push(tab)
+    seen.add(tab)
+  }
+  return shown
+}
+
+/**
+ * Write `shown` (a reordered {@link visibleAuxTabOrder} view) back into the
+ * full `stored` order: the slots of the shown tabs take them in their new
+ * order, the tabs not shown (absent extensions) stay in their slots, and a
+ * shown tab the stored order has no slot for yet goes last.
+ */
+export function mergeAuxTabOrder(
+  stored: AuxTabOrder,
+  shown: AuxTabOrder
+): AuxTabOrder {
+  const shownSet = new Set<AuxTabKey>(shown)
+  const merged: AuxTabKey[] = []
+  let next = 0
+  for (const tab of stored) {
+    if (!shownSet.has(tab)) {
+      merged.push(tab)
+    } else if (next < shown.length) {
+      merged.push(shown[next])
+      next += 1
+    }
+  }
+  for (; next < shown.length; next += 1) merged.push(shown[next])
+  return parseAuxTabOrder(merged)
+}
+
+/**
  * Move `tab` by `delta` slots (negative = up). A move that would fall off
  * either end — or names a tab that isn't in the order — returns the SAME array,
  * so a clamped nudge neither re-renders the rail nor rewrites storage.
  */
 export function moveAuxTab(
   order: AuxTabOrder,
-  tab: AuxPanelTab,
+  tab: AuxTabKey,
   delta: number
 ): AuxTabOrder {
   const from = order.indexOf(tab)

@@ -58,6 +58,7 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
+import { ExtensionQuickActionRows } from "@/components/extensions/nav-rows"
 import { UserRoundStar } from "@/components/icons/user-round-star"
 import { LabelWithHint } from "@/components/layout/label-with-hint"
 import {
@@ -275,6 +276,10 @@ export function QuickActionsItems({ actions }: { actions: QuickActions }) {
         }
         onSelect={() => setRoute("harness")}
       />
+      {/* The extension pages the sidebar lists (plan §8.2), with the same
+          badges and grey extension names: reachable here even when hidden
+          in the sidebar. Nothing while extensions are off. */}
+      <ExtensionQuickActionRows />
 
       {/* No Search row: it now has a permanent button in the window's
           top-left chrome (`LeftEdgeChrome`, and `FolderTitleBar` on mobile),
