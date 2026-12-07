@@ -26,7 +26,7 @@ use codeg_extension::install::{
 use codeg_extension::manifest::{HostCompat, PackageRules, MANIFEST_FILE_NAME};
 use codeg_extension::tree_hash::ExecutableBits;
 use codeg_extension::unpack::{
-    common_top_dir, list_archive_entries, unpack_archive_file, ArchiveFormat, UnpackOptions,
+    list_archive_entries, unpack_archive_file, ArchiveFormat, UnpackOptions,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -213,14 +213,20 @@ fn unpack_and_inspect(
 }
 
 /// Whether the package root is the archive's one top directory: the
-/// manifest is not at the top, every entry is inside one directory, and the
-/// manifest is directly in it (an archive made by zipping a folder).
+/// manifest is not at the top, every entry is that directory or inside it,
+/// and the manifest is directly in it (an archive made by zipping a
+/// folder).
+///
+/// Names are compared by their first segment, not by a trailing `/`: a tar
+/// may write a directory entry without one (`tar::Builder::append_dir`
+/// does). A one-segment entry named like the top directory is therefore
+/// taken for it; were it a file, the strip would leave it out.
 fn wrapped_in_top_dir(names: &[String]) -> bool {
-    let slashed: Vec<String> = names.iter().map(|name| name.replace('\\', "/")).collect();
-    let normalized: Vec<String> = slashed
+    let normalized: Vec<String> = names
         .iter()
         .map(|name| {
-            name.split('/')
+            name.replace('\\', "/")
+                .split('/')
                 .filter(|segment| !segment.is_empty() && *segment != ".")
                 .collect::<Vec<_>>()
                 .join("/")
@@ -229,7 +235,16 @@ fn wrapped_in_top_dir(names: &[String]) -> bool {
     if normalized.iter().any(|name| name == MANIFEST_FILE_NAME) {
         return false;
     }
-    match common_top_dir(slashed.iter().map(String::as_str)) {
+    let mut top: Option<&str> = None;
+    for name in normalized.iter().filter(|name| !name.is_empty()) {
+        let first = name.split('/').next().unwrap_or(name.as_str());
+        match top {
+            Some(seen) if seen != first => return false,
+            Some(_) => {}
+            None => top = Some(first),
+        }
+    }
+    match top {
         Some(top) => {
             let wanted = format!("{top}/{MANIFEST_FILE_NAME}");
             normalized.iter().any(|name| *name == wanted)
@@ -299,6 +314,37 @@ mod tests {
             builder
                 .append_link(&mut header, name, target)
                 .expect("append link");
+        }
+        builder
+            .into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gzip")
+    }
+
+    /// A tar.gz whose directories are entries without a trailing `/` (as
+    /// `tar::Builder::append_dir` writes them), then the files.
+    // assumes the tar dev-dependency (cards-A report)
+    fn tgz_with_dirs(dirs: &[&str], files: &[(&str, &[u8])]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for dir in dirs {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            builder
+                .append_data(&mut header, dir, std::io::empty())
+                .expect("append dir");
+        }
+        for (name, bytes) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, name, *bytes)
+                .expect("append file");
         }
         builder
             .into_inner()
@@ -444,7 +490,7 @@ mod tests {
         on_loopback(async {
             let manifest = manifest_bytes("acme.board");
             let base = tempfile::tempdir().expect("tempdir");
-            for evil in ["../evil", "/abs-evil"] {
+            for evil in ["../evil", "/abs-evil", "__MACOSX/../../evil"] {
                 let pwned: &[u8] = b"pwned";
                 let bytes = zip_of(&[("codeg-extension.json", manifest.as_slice()), (evil, pwned)]);
                 let server = TestServer::serving(bytes).await;
@@ -523,6 +569,21 @@ mod tests {
                 assert!(!staged.root.join("acme-board-1.0.0").exists());
                 assert!(staged.root.join("panels/main.json").is_file());
             }
+            // Directory entries without a trailing `/` still make a wrapper.
+            let dirs_server = TestServer::serving(tgz_with_dirs(
+                &["acme-board-1.0.0", "acme-board-1.0.0/panels"],
+                &files,
+            ))
+            .await;
+            let from_dirs = install(
+                &dirs_server.url("/board.tgz"),
+                None,
+                &staging_in(&base.path().join("dirs")),
+            )
+            .await
+            .expect("tgz with directory entries");
+            assert_eq!(from_dirs.content_sha256, from_zip.content_sha256);
+            assert!(from_dirs.root.join("codeg-extension.json").is_file());
             // An archive without a wrapper directory unpacks as it is.
             let flat = install(
                 &flat_server.url("/flat.zip"),
@@ -584,8 +645,17 @@ mod tests {
                 ],
                 &["__MACOSX/"],
             );
+            // A regular file named `__MACOSX` is package content.
+            let file = macos_zip(
+                &[
+                    ("codeg-extension.json", manifest.as_slice()),
+                    ("README.md", readme),
+                    ("__MACOSX", fork),
+                ],
+                &[],
+            );
             let base = tempfile::tempdir().expect("tempdir");
-            for (label, bytes) in [("wrapped", wrapped), ("flat", flat)] {
+            for (label, bytes) in [("wrapped", wrapped), ("flat", flat), ("file", file)] {
                 let server = TestServer::serving(bytes).await;
                 let staging = staging_in(&base.path().join(label));
                 let staged = install(&server.url("/Archive.zip"), None, &staging)
@@ -597,7 +667,12 @@ mod tests {
                     "{label}"
                 );
                 assert!(staged.root.join("README.md").is_file(), "{label}");
-                assert!(!staged.root.join("__MACOSX").exists(), "{label}");
+                assert_eq!(
+                    staged.root.join("__MACOSX").is_file(),
+                    label == "file",
+                    "{label}"
+                );
+                assert!(!staged.root.join("__MACOSX").is_dir(), "{label}");
                 assert!(!staged.root.join("acme-board").exists(), "{label}");
                 // The tree hash covers what landed, `._kept` included.
                 assert_eq!(

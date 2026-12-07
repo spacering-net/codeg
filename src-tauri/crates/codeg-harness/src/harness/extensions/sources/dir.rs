@@ -281,7 +281,8 @@ mod tests {
             .resolve(&dir_spec(&src), &ctx)
             .await
             .expect("resolve");
-        let canonical = std::fs::canonicalize(&src).expect("canonical");
+        let canonical =
+            crate::paths::simplify_verbatim_path(&std::fs::canonicalize(&src).expect("canonical"));
         assert_eq!(
             resolved,
             ResolvedSource::Dir {

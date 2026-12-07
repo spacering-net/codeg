@@ -314,18 +314,27 @@ fn archive_error(error: impl std::fmt::Display) -> UnpackError {
 /// and extended attributes; not part of any package (deltas D88).
 const MACOS_ZIP_METADATA_DIR: &str = "__MACOSX";
 
-/// Whether a zip entry name is the top-level `__MACOSX/` folder or inside
-/// it (`\` read as a separator, empty and `.` segments ignored, as
-/// `Extractor::map` does). An absolute name is left to `map` to refuse.
-fn is_macos_zip_metadata(raw: &str) -> bool {
+/// Whether a zip entry is the top-level `__MACOSX/` directory or inside it
+/// (`\` read as a separator, empty and `.` segments ignored, as
+/// `Extractor::map` does). A regular file named `__MACOSX` is not; an
+/// absolute name or one with a `..` segment is left to `map` to refuse.
+fn is_macos_zip_metadata(raw: &str, is_dir: bool) -> bool {
     let raw = raw.replace('\\', "/");
     if raw.starts_with('/') {
         return false;
     }
-    let first = raw
+    let segments: Vec<&str> = raw
         .split('/')
-        .find(|segment| !segment.is_empty() && *segment != ".");
-    first == Some(MACOS_ZIP_METADATA_DIR)
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    if segments.contains(&"..") {
+        return false;
+    }
+    match segments.as_slice() {
+        [first] => is_dir && *first == MACOS_ZIP_METADATA_DIR,
+        [first, ..] => *first == MACOS_ZIP_METADATA_DIR,
+        [] => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,7 +818,7 @@ pub fn unpack_zip<R: Read + Seek>(
         let mut file = archive.by_index(index).map_err(archive_error)?;
         let raw = file.name().to_owned();
         let is_dir = file.is_dir();
-        if is_macos_zip_metadata(&raw) {
+        if is_macos_zip_metadata(&raw, is_dir) {
             if !is_dir {
                 extractor.report.skipped += 1;
             }
@@ -901,7 +910,7 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
             let mut zip = zip::ZipArchive::new(reader).map_err(archive_error)?;
             for index in 0..zip.len() {
                 let entry = zip.by_index(index).map_err(archive_error)?;
-                if is_macos_zip_metadata(entry.name()) {
+                if is_macos_zip_metadata(entry.name(), entry.is_dir()) {
                     continue;
                 }
                 names.push(entry.name().replace('\\', "/"));

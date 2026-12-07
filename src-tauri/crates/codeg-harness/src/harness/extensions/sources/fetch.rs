@@ -457,10 +457,13 @@ pub async fn download(
     let mut file = tokio::fs::File::create(&partial)
         .await
         .map_err(io_at(&partial))?;
-    let received = within(
-        request.total_timeout,
-        receive(&request, &url, &mut file, cancel),
-    )
+    // The total timeout covers the request, the body and getting it onto
+    // the disk.
+    let received = within(request.total_timeout, async {
+        let downloaded = receive(&request, &url, &mut file, cancel).await?;
+        persist(&mut file, &partial).await?;
+        Ok::<Downloaded, SourceError>(downloaded)
+    })
     .await
     .unwrap_or_else(|| {
         Err(SourceError::Network {
@@ -472,10 +475,11 @@ pub async fn download(
         })
     });
     let outcome = match received {
-        Ok(downloaded) => persist(&mut file, &partial).await.map(|()| downloaded),
-        Err(error) => Err(error),
-    };
-    let outcome = match outcome {
+        // A cancel that came while the file was being synced still wins.
+        Ok(_) if cancel.is_cancelled() => {
+            drop(file);
+            Err(SourceError::Cancelled)
+        }
         Ok(downloaded) => {
             // Closed before the rename (Windows renames open files poorly).
             drop(file);
@@ -589,7 +593,11 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {
-    let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|d| u8::try_from(d).ok());
+    let digit = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
     text.as_bytes()
         .chunks(2)
         .map(|pair| match pair {
