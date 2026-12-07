@@ -1,0 +1,256 @@
+/**
+ * The host side of an iframe panel's port (plan §8.4 "桥接"), as plain
+ * logic: the hello check, `frame/ready`, forwarding the frame's requests to
+ * `extensions_frame_call`, `frame/context` pushes, `frame/resize`, and
+ * revocation. The wire is `codeg_extension::frame` (Rust) and
+ * `schema/samples/frame-*.json`; the other half is the SDK's
+ * `@codeg/extension/frame`.
+ *
+ * Messages on the port are JSON-RPC 2.0 objects (structured clone, not
+ * text). The frame is untrusted: everything it sends is checked before use,
+ * and its identity is never taken from what it sends: the backend binds the
+ * frame id to the panel and activation it registered.
+ */
+
+import { toErrorMessage } from "@/lib/app-error"
+import { EXT_ERROR_CODES, extErrorOf } from "@/lib/extensions/errors"
+import type {
+  ApiVersion,
+  CallOutcome,
+  ExtError,
+  FrameContext,
+  FrameReadyParams,
+  FrameRevokeReason,
+  PanelContext,
+  PanelPlacement,
+} from "@/lib/extensions/types.gen"
+
+/** `codeg_extension::frame::FRAME_PROTOCOL_VERSION`. */
+export const FRAME_PROTOCOL_VERSION = 1
+
+/** `codeg_extension::frame::FRAME_HELLO_TYPE`. */
+export const FRAME_HELLO_TYPE = "codeg-frame-hello"
+
+/** `codeg_extension::frame::FRAME_READY` (host → frame). */
+export const FRAME_READY = "frame/ready"
+
+/** `codeg_extension::frame::FRAME_CONTEXT` (host → frame). */
+export const FRAME_CONTEXT = "frame/context"
+
+/** `codeg_extension::frame::FRAME_REVOKED` (host → frame). */
+export const FRAME_REVOKED = "frame/revoked"
+
+/** `codeg_extension::frame::FRAME_REQUEST` (frame → host, request). */
+export const FRAME_REQUEST = "frame/request"
+
+/** `codeg_extension::frame::FRAME_RESIZE` (frame → host, notification). */
+export const FRAME_RESIZE = "frame/resize"
+
+/** `codeg_extension::frame::MAX_FRAME_HEIGHT`, in CSS pixels. */
+export const MAX_FRAME_HEIGHT = 10_000
+
+/** The shortest height a frame is given, in CSS pixels. */
+export const MIN_FRAME_HEIGHT = 48
+
+/**
+ * The tallest height each placement allows. The side panel is narrow and
+ * scrolls; a page may grow to the protocol's limit.
+ */
+export const PANEL_MAX_HEIGHT: Record<PanelPlacement, number> = {
+  workspace: 4_000,
+  page: MAX_FRAME_HEIGHT,
+}
+
+/**
+ * The host API version for `frame/ready`: `codeg_extension::api::API_MAJOR`
+ * and `API_MINOR`. The generated types carry no constants, so this is kept
+ * by hand; keep it equal to the Rust constants (or take it from
+ * `FrameDocument` once the backend sends it).
+ */
+export const FRAME_API_VERSION: ApiVersion = { major: 1, minor: 0 }
+
+const JSONRPC = "2.0"
+
+type RpcId = string | number
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+/**
+ * Whether `data` is the hello `codeg_extension::frame::FrameWindowMessage`
+ * of this bridge version carrying `credential`.
+ */
+export function isFrameHello(data: unknown, credential: string): boolean {
+  return (
+    isObject(data) &&
+    data.type === FRAME_HELLO_TYPE &&
+    data.version === FRAME_PROTOCOL_VERSION &&
+    typeof data.credential === "string" &&
+    credential !== "" &&
+    data.credential === credential
+  )
+}
+
+/**
+ * A requested height clamped to `[MIN_FRAME_HEIGHT, min(MAX_FRAME_HEIGHT,
+ * panelMax)]`; `null` for anything that is not a finite number.
+ */
+export function clampFrameHeight(
+  height: unknown,
+  panelMax: number
+): number | null {
+  if (typeof height !== "number" || !Number.isFinite(height)) return null
+  const max = Math.max(
+    MIN_FRAME_HEIGHT,
+    Math.min(MAX_FRAME_HEIGHT, Math.floor(panelMax))
+  )
+  return Math.min(max, Math.max(MIN_FRAME_HEIGHT, Math.ceil(height)))
+}
+
+/** How a forwarded call reaches the backend (`callFrame` in `api.ts`). */
+export type FrameCall = (args: {
+  frameId: string
+  method: string
+  params?: unknown
+  context?: PanelContext | null
+}) => Promise<CallOutcome>
+
+export interface FrameBridgeOptions {
+  /** The host's end of the frame's `MessageChannel`. */
+  port: MessagePort
+  /** What `frame/ready` carries. */
+  ready: FrameReadyParams
+  /** The panel context sent with each call, read when the call is made. */
+  panelContext: () => PanelContext | null
+  /** Forwards one of the frame's requests. */
+  call: FrameCall
+  /** The frame asked for a height (unclamped, a finite number). */
+  onResize: (height: number) => void
+}
+
+/** The error a command failure (not the extension's) answers with. */
+function commandFailure(error: unknown): ExtError {
+  return (
+    extErrorOf(error) ?? {
+      code: EXT_ERROR_CODES.unavailable,
+      message: toErrorMessage(error),
+    }
+  )
+}
+
+/**
+ * One accepted port. Create it once the hello passed, then `start()`;
+ * `revoke()` ends it for good (idempotent).
+ */
+export class FrameBridge {
+  private readonly options: FrameBridgeOptions
+  private revokedFlag = false
+  private lastContext: string
+  private readonly listener = (event: MessageEvent) => {
+    this.receive(event.data)
+  }
+
+  constructor(options: FrameBridgeOptions) {
+    this.options = options
+    this.lastContext = JSON.stringify(options.ready.context)
+  }
+
+  /** Whether the port was revoked. */
+  get revoked(): boolean {
+    return this.revokedFlag
+  }
+
+  /** Listens on the port and sends `frame/ready`. */
+  start(): void {
+    if (this.revokedFlag) return
+    this.options.port.addEventListener("message", this.listener)
+    this.options.port.start()
+    this.notify(FRAME_READY, this.options.ready)
+  }
+
+  /**
+   * Sends `frame/context` when `context` differs from what the frame has
+   * (the one in `frame/ready` or the last push).
+   */
+  pushContext(context: FrameContext): void {
+    if (this.revokedFlag) return
+    const text = JSON.stringify(context)
+    if (text === this.lastContext) return
+    this.lastContext = text
+    this.notify(FRAME_CONTEXT, context)
+  }
+
+  /**
+   * Sends `frame/revoked` and closes the port. Answers still in flight are
+   * dropped when they arrive.
+   */
+  revoke(reason: FrameRevokeReason): void {
+    if (this.revokedFlag) return
+    this.notify(FRAME_REVOKED, { reason })
+    this.revokedFlag = true
+    this.options.port.removeEventListener("message", this.listener)
+    try {
+      this.options.port.close()
+    } catch {
+      // Already closed on the other side.
+    }
+  }
+
+  private notify(method: string, params: unknown): void {
+    this.post({ jsonrpc: JSONRPC, method, params })
+  }
+
+  private post(message: Record<string, unknown>): void {
+    if (this.revokedFlag) return
+    try {
+      this.options.port.postMessage(message)
+    } catch {
+      // The frame is gone; the next revoke or unmount cleans up.
+    }
+  }
+
+  private receive(data: unknown): void {
+    if (this.revokedFlag || !isObject(data)) return
+    const { method, id } = data
+    // The host sends no requests, so a message without a method (a
+    // response) has nothing to match.
+    if (typeof method !== "string") return
+    if (id === undefined || id === null) {
+      if (method === FRAME_RESIZE && isObject(data.params)) {
+        const height = data.params.height
+        if (typeof height === "number" && Number.isFinite(height)) {
+          this.options.onResize(height)
+        }
+      }
+      // Other notifications (`$/cancelRequest` included) need nothing.
+      return
+    }
+    if (typeof id !== "string" && typeof id !== "number") return
+    void this.forward(id, method, data.params)
+  }
+
+  private async forward(
+    id: RpcId,
+    method: string,
+    params: unknown
+  ): Promise<void> {
+    let answer: Record<string, unknown>
+    try {
+      const outcome = await this.options.call({
+        frameId: this.options.ready.frameId,
+        method,
+        params,
+        context: this.options.panelContext(),
+      })
+      answer =
+        outcome.kind === "ok"
+          ? { jsonrpc: JSONRPC, id, result: outcome.value ?? null }
+          : { jsonrpc: JSONRPC, id, error: outcome.error }
+    } catch (error) {
+      answer = { jsonrpc: JSONRPC, id, error: commandFailure(error) }
+    }
+    // A late answer after revocation is dropped (`post` checks).
+    this.post(answer)
+  }
+}

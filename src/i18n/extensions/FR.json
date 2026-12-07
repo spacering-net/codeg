@@ -1,12 +1,102 @@
 {
-  "en": {},
-  "zh-CN": {},
-  "zh-TW": {},
-  "ja": {},
-  "ko": {},
-  "es": {},
-  "de": {},
-  "fr": {},
-  "pt": {},
-  "ar": {}
+  "en": {
+    "loading": "Loading panel…",
+    "loadFailed": "Could not load this panel",
+    "retry": "Try again",
+    "revoked": "This panel was closed because the extension was disabled, updated or reloaded.",
+    "openInBrowser": {
+      "title": "Open this workspace in a browser",
+      "description": "On Windows, the desktop window cannot show this extension panel for a remote workspace yet. Open the workspace in a browser to use it."
+    }
+  },
+  "zh-CN": {
+    "loading": "正在加载面板…",
+    "loadFailed": "无法加载此面板",
+    "retry": "重试",
+    "revoked": "扩展已停用、更新或重新加载，此面板已关闭。",
+    "openInBrowser": {
+      "title": "请在浏览器里打开此工作区",
+      "description": "在 Windows 上，桌面窗口暂时无法为远端工作区显示这个扩展面板。请在浏览器里打开此工作区来使用它。"
+    }
+  },
+  "zh-TW": {
+    "loading": "正在載入面板…",
+    "loadFailed": "無法載入此面板",
+    "retry": "重試",
+    "revoked": "擴充已停用、更新或重新載入，此面板已關閉。",
+    "openInBrowser": {
+      "title": "請在瀏覽器中開啟此工作區",
+      "description": "在 Windows 上，桌面視窗暫時無法為遠端工作區顯示這個擴充面板。請在瀏覽器中開啟此工作區來使用它。"
+    }
+  },
+  "ja": {
+    "loading": "パネルを読み込んでいます…",
+    "loadFailed": "このパネルを読み込めませんでした",
+    "retry": "再試行",
+    "revoked": "拡張機能が無効化、更新、または再読み込みされたため、このパネルは閉じられました。",
+    "openInBrowser": {
+      "title": "このワークスペースをブラウザで開いてください",
+      "description": "Windows では、リモートワークスペースのこの拡張機能パネルをデスクトップウィンドウでまだ表示できません。ブラウザでワークスペースを開いて使用してください。"
+    }
+  },
+  "ko": {
+    "loading": "패널을 불러오는 중…",
+    "loadFailed": "이 패널을 불러올 수 없습니다",
+    "retry": "다시 시도",
+    "revoked": "확장이 비활성화, 업데이트 또는 다시 로드되어 이 패널이 닫혔습니다.",
+    "openInBrowser": {
+      "title": "이 워크스페이스를 브라우저에서 여세요",
+      "description": "Windows에서는 데스크톱 창이 원격 워크스페이스의 이 확장 패널을 아직 표시할 수 없습니다. 워크스페이스를 브라우저에서 열어 사용하세요."
+    }
+  },
+  "es": {
+    "loading": "Cargando panel…",
+    "loadFailed": "No se pudo cargar este panel",
+    "retry": "Reintentar",
+    "revoked": "Este panel se cerró porque la extensión se desactivó, se actualizó o se recargó.",
+    "openInBrowser": {
+      "title": "Abre este espacio de trabajo en un navegador",
+      "description": "En Windows, la ventana de escritorio todavía no puede mostrar este panel de extensión para un espacio de trabajo remoto. Abre el espacio de trabajo en un navegador para usarlo."
+    }
+  },
+  "de": {
+    "loading": "Panel wird geladen…",
+    "loadFailed": "Dieses Panel konnte nicht geladen werden",
+    "retry": "Erneut versuchen",
+    "revoked": "Dieses Panel wurde geschlossen, weil die Erweiterung deaktiviert, aktualisiert oder neu geladen wurde.",
+    "openInBrowser": {
+      "title": "Diesen Arbeitsbereich im Browser öffnen",
+      "description": "Unter Windows kann das Desktopfenster dieses Erweiterungspanel für einen Remote-Arbeitsbereich noch nicht anzeigen. Öffne den Arbeitsbereich im Browser, um es zu verwenden."
+    }
+  },
+  "fr": {
+    "loading": "Chargement du panneau…",
+    "loadFailed": "Impossible de charger ce panneau",
+    "retry": "Réessayer",
+    "revoked": "Ce panneau a été fermé, car l’extension a été désactivée, mise à jour ou rechargée.",
+    "openInBrowser": {
+      "title": "Ouvrez cet espace de travail dans un navigateur",
+      "description": "Sous Windows, la fenêtre de bureau ne peut pas encore afficher ce panneau d’extension pour un espace de travail distant. Ouvrez l’espace de travail dans un navigateur pour l’utiliser."
+    }
+  },
+  "pt": {
+    "loading": "Carregando painel…",
+    "loadFailed": "Não foi possível carregar este painel",
+    "retry": "Tentar novamente",
+    "revoked": "Este painel foi fechado porque a extensão foi desativada, atualizada ou recarregada.",
+    "openInBrowser": {
+      "title": "Abra este espaço de trabalho em um navegador",
+      "description": "No Windows, a janela da área de trabalho ainda não consegue mostrar este painel de extensão para um espaço de trabalho remoto. Abra o espaço de trabalho em um navegador para usá-lo."
+    }
+  },
+  "ar": {
+    "loading": "جارٍ تحميل اللوحة…",
+    "loadFailed": "تعذّر تحميل هذه اللوحة",
+    "retry": "إعادة المحاولة",
+    "revoked": "أُغلقت هذه اللوحة لأن الإضافة عُطّلت أو حُدّثت أو أُعيد تحميلها.",
+    "openInBrowser": {
+      "title": "افتح مساحة العمل هذه في متصفح",
+      "description": "على Windows، لا يمكن لنافذة سطح المكتب بعدُ عرض لوحة الإضافة هذه لمساحة عمل بعيدة. افتح مساحة العمل في متصفح لاستخدامها."
+    }
+  }
 }
