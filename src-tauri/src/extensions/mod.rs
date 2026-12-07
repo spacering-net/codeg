@@ -77,8 +77,7 @@ use codeg_extension::runtime::{
 use codeg_extension::settings::SettingsAccess;
 use codeg_extension::ExtError;
 use codeg_harness::harness::extensions::{
-    default_secret_backend, harness_from_env, ExtensionInstaller, InstallerDeps, Sources,
-    StandardSources,
+    harness_from_env, ExtensionInstaller, InstallerDeps, Sources, StandardSources,
 };
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -404,6 +403,7 @@ impl ExtensionHost {
             contributions: Arc::clone(&contributions),
             auto_answer: Arc::clone(&auto_answer),
             logs: Arc::clone(&log_sink),
+            installer: Arc::clone(&installer),
         });
         let mcp_relay = McpRelay::new(McpRelayDeps {
             switch: switch.clone(),
@@ -885,7 +885,16 @@ fn build_installer(
         lifecycle,
         sources,
         git_credentials,
-        secrets: default_secret_backend(&services.layout),
+        // Tests never reach the system keyring: the server backend over the
+        // test's temporary data directory (CCR M3-1).
+        #[cfg(test)]
+        secrets: Arc::new(
+            codeg_harness::harness::extensions::secrets_index::FileSecrets::new(
+                services.layout.clone(),
+            ),
+        ),
+        #[cfg(not(test))]
+        secrets: codeg_harness::harness::extensions::default_secret_backend(&services.layout),
         overrides,
         host: HostCompat::current(),
     })
