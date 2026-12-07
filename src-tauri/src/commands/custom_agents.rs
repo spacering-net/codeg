@@ -65,7 +65,10 @@ fn info_from_def(def: &CustomAgentDef) -> CustomAgentInfo {
     // arg/env/platform slices it interns (see `custom_registry::build_meta`).
     let problem = custom_registry::validate(def).err().map(|e| e.to_string());
     CustomAgentInfo {
-        agent_type: AgentType::custom(&def.registry_id)
+        // `user_custom`, not `custom`: a row in the `ext~` namespace reserved
+        // for extension agents is an invalid row here, never that agent's
+        // identity (`acp_list_custom_agents_core` does not list one at all).
+        agent_type: AgentType::user_custom(&def.registry_id)
             // An unparseable id cannot reach the database (`upsert` validates),
             // so this is unreachable in practice; degrade rather than panic.
             .unwrap_or(AgentType::Custom("")),
@@ -90,7 +93,15 @@ pub async fn acp_list_custom_agents_core(db: &AppDatabase) -> Result<Vec<CustomA
     let defs = custom_agent_service::list_defs(&db.conn)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
-    Ok(defs.iter().map(info_from_def).collect())
+    Ok(defs
+        .iter()
+        // A stored row under the id format reserved for extension agents
+        // (`ext~…`) is not a definition of the user's: nothing here can have
+        // written it (`upsert` refuses the id), and listing it would put an
+        // extension agent's identity on a row the user can edit and delete.
+        .filter(|def| !crate::models::agent::is_reserved_extension_agent_id(&def.registry_id))
+        .map(info_from_def)
+        .collect())
 }
 
 pub async fn acp_save_custom_agent_core(
@@ -138,8 +149,10 @@ pub async fn acp_delete_custom_agent_core(
         .map_err(|e| AcpError::protocol(e.to_string()))?;
 
     // Conversations keep their `custom:<id>` rows either way; dropping the
-    // transcripts is what actually loses history, so it is opt-in.
-    if delete_transcripts {
+    // transcripts is what actually loses history, so it is opt-in. Never for
+    // a row under the id format reserved for extension agents: that directory
+    // holds the extension agent's conversations, not this row's.
+    if delete_transcripts && !crate::models::agent::is_reserved_extension_agent_id(&registry_id) {
         if let Err(e) = crate::acp_transcript::remove_agent_transcripts_in(
             &crate::paths::codeg_acp_transcripts_root(),
             &registry_id,

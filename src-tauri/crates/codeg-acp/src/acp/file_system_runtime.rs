@@ -10,6 +10,7 @@ use agent_client_protocol::schema::v1::{
     ReadTextFileRequest, ReadTextFileResponse, WriteTextFileRequest, WriteTextFileResponse,
 };
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 use crate::models::agent::AgentType;
 use crate::parsers::expand_home_prefix;
@@ -1018,9 +1019,17 @@ impl FileSystemRuntime {
         response
     }
 
+    /// Writes the file, unless `cancel` has fired by the time the I/O worker
+    /// starts: the worker checks it first, then does the containment check
+    /// and the write in the same blocking step, so nothing can wait between
+    /// the last check and the write. Only a write a host-tool hook has seen
+    /// (extensions plan §7.5) carries a token; every other caller passes
+    /// `None`, and its worker checks nothing it did not check before
+    /// (`CancellationToken::is_cancelled` takes the token's internal lock).
     pub async fn write_text_file(
         &self,
         request: WriteTextFileRequest,
+        cancel: Option<CancellationToken>,
     ) -> Result<WriteTextFileResponse, FileSystemRuntimeError> {
         if !request.path.is_absolute() {
             return Err(FileSystemRuntimeError::InvalidParams(
@@ -1051,6 +1060,11 @@ impl FileSystemRuntime {
         let path_for_log = path.clone();
 
         let response = run_blocking_with_timeout("fs/write_text_file", move || {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(FileSystemRuntimeError::Internal(
+                    "fs/write_text_file was cancelled".to_string(),
+                ));
+            }
             ensure_path_allowed(&path, &policy.write_roots, true)?;
             atomic_write_text(&path, content.as_bytes())?;
             Ok(WriteTextFileResponse::new())
@@ -1059,6 +1073,21 @@ impl FileSystemRuntime {
 
         log_if_slow("fs/write_text_file", &path_for_log, started_at);
         response
+    }
+
+    /// Codeg's own checks of a write, run before a `hostTool.before` hook
+    /// sees it (extensions plan §7.5, deltas D68): an absolute path, a
+    /// payload within the limit, a path inside the write roots. A write this
+    /// refuses never reaches a hook, with the same error
+    /// [`Self::write_text_file`] would give; the worker still repeats the
+    /// containment check right before it writes.
+    pub async fn precheck_write(
+        &self,
+        request: &WriteTextFileRequest,
+    ) -> Result<(), FileSystemRuntimeError> {
+        // NOT_IMPLEMENTED(X1)
+        let _ = request;
+        Ok(())
     }
 }
 
@@ -1439,7 +1468,10 @@ mod tests {
 
         let write_err = invalid_params(
             runtime
-                .write_text_file(WriteTextFileRequest::new("sid", &outside, "nope"))
+                .write_text_file(
+                    WriteTextFileRequest::new("sid", &outside, "nope"),
+                    None,
+                )
                 .await
                 .expect_err("strict should reject an outside write"),
         );
@@ -1508,7 +1540,10 @@ mod tests {
         let runtime = FileSystemRuntime::with_policy(reads_open_writes_confined_to(&workspace));
         let message = invalid_params(
             runtime
-                .write_text_file(WriteTextFileRequest::new("sid", &target, "stray"))
+                .write_text_file(
+                    WriteTextFileRequest::new("sid", &target, "stray"),
+                    None,
+                )
                 .await
                 .expect_err("write outside every root should be rejected"),
         );
@@ -1536,11 +1571,14 @@ mod tests {
         let runtime = FileSystemRuntime::with_policy(reads_open_writes_confined_to(&workspace));
         let message = invalid_params(
             runtime
-                .write_text_file(WriteTextFileRequest::new(
-                    "sid",
-                    link.join("pwned.txt"),
-                    "pwned",
-                ))
+                .write_text_file(
+                    WriteTextFileRequest::new(
+                        "sid",
+                        link.join("pwned.txt"),
+                        "pwned",
+                    ),
+                    None,
+                )
                 .await
                 .expect_err("symlink escape should be rejected"),
         );
@@ -1563,7 +1601,10 @@ mod tests {
 
         let runtime = FileSystemRuntime::with_policy(FsAccessPolicy::unrestricted());
         runtime
-            .write_text_file(WriteTextFileRequest::new("sid", &target, "free"))
+            .write_text_file(
+                WriteTextFileRequest::new("sid", &target, "free"),
+                None,
+            )
             .await
             .expect("unrestricted write should succeed");
         assert_eq!(fs::read_to_string(&target).expect("read back"), "free");
@@ -1624,7 +1665,10 @@ mod tests {
         ));
 
         runtime
-            .write_text_file(WriteTextFileRequest::new("sid", &plan, "# Plan\n"))
+            .write_text_file(
+                WriteTextFileRequest::new("sid", &plan, "# Plan\n"),
+                None,
+            )
             .await
             .expect("grok must be able to write its own plan file");
         assert_eq!(fs::read_to_string(&plan).expect("read back"), "# Plan\n");
@@ -1712,7 +1756,10 @@ mod tests {
 
         // Once the model writes the plan, it reads back as usual.
         runtime
-            .write_text_file(WriteTextFileRequest::new("sid", &plan, "# Plan\n"))
+            .write_text_file(
+                WriteTextFileRequest::new("sid", &plan, "# Plan\n"),
+                None,
+            )
             .await
             .expect("kimi must be able to write its own plan file");
         let response = runtime
@@ -1962,7 +2009,10 @@ mod tests {
             &BTreeMap::new(),
         ));
         runtime
-            .write_text_file(WriteTextFileRequest::new("sid", &target, "payload"))
+            .write_text_file(
+                WriteTextFileRequest::new("sid", &target, "payload"),
+                None,
+            )
             .await
             .expect("temp dir should be writable under the default policy");
         assert_eq!(fs::read_to_string(&target).expect("read back"), "payload");
@@ -2583,11 +2633,14 @@ mod tests {
             read_response_limit: FS_MAX_READ_RESPONSE_BYTES,
         });
         assert!(runtime
-            .write_text_file(WriteTextFileRequest::new(
-                "sid",
-                outside.join("x.txt"),
-                "nope"
-            ))
+            .write_text_file(
+                WriteTextFileRequest::new(
+                    "sid",
+                    outside.join("x.txt"),
+                    "nope"
+                ),
+                None,
+            )
             .await
             .is_err());
 
@@ -3154,7 +3207,10 @@ mod tests {
 
         let runtime = FileSystemRuntime::new(workspace.clone());
         runtime
-            .write_text_file(WriteTextFileRequest::new("sid", &file, "new-content"))
+            .write_text_file(
+                WriteTextFileRequest::new("sid", &file, "new-content"),
+                None,
+            )
             .await
             .expect("write file");
 

@@ -460,6 +460,162 @@ mod imp {
     }
 }
 
+// ── Owned process trees ─────────────────────────────────────────────────
+//
+// `hold` and `kill_tree` above end a tree by walking it after the fact, which
+// on Unix cannot find an orphan that was re-parented away. A process Codeg
+// starts for an extension (its runtime, an MCP server it declared, an agent it
+// contributes) is instead started inside a group Codeg owns from the first
+// instruction on, and ended as that group (extensions plan §5).
+
+/// Why [`spawn_owned`] could not start a process.
+#[derive(Debug, thiserror::Error)]
+pub enum SpawnOwnedError {
+    /// The operating system refused to start the program.
+    #[error("failed to start the process: {0}")]
+    Spawn(#[source] std::io::Error),
+    /// The program started, but could not be put under its own process group
+    /// (Unix) or Job Object (Windows). It has been ended again: a process
+    /// Codeg cannot end as a whole is not handed out.
+    #[error("failed to give the process its own process group or job: {0}")]
+    Group(#[source] std::io::Error),
+    #[error(transparent)]
+    Ext(#[from] codeg_extension::ExtError),
+}
+
+/// Starts `command` as the root of a process tree Codeg owns, and hands back
+/// the root with its three standard streams piped.
+///
+/// - **Unix**: the child is made the leader of a new process group
+///   (`setpgid(0, 0)` before `exec`), so everything it starts, orphans
+///   included, stays in a group [`OwnedGroup::kill`] ends with one `killpg`.
+/// - **Windows**: the child is put in a fresh Job Object created with
+///   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, before it can start anything of its
+///   own. The job handle lives in the [`OwnedGroup`]; when the last clone of it
+///   is dropped (Codeg exiting included) the system ends the whole job.
+///
+/// What the command had set for stdin, stdout and stderr is replaced by pipes,
+/// and `kill_on_drop` is set, so dropping the [`OwnedChild`] without waiting
+/// still ends the root. Environment, arguments and working directory are the
+/// caller's: an extension's runtime gets the whitelisted environment of §5 from
+/// its caller, not from here.
+///
+/// Synchronous on purpose: it is called inside
+/// `codeg_extension::gate::RevocationGate::commit`'s effect, where nothing may
+/// wait. It must run within a Tokio runtime (the pipes and the child's reaper
+/// are registered with it). It neither takes nor needs any lock.
+pub fn spawn_owned(command: ::tokio::process::Command) -> Result<OwnedChild, SpawnOwnedError> {
+    // NOT_IMPLEMENTED(R1)
+    drop(command);
+    Err(codeg_extension::ExtError::not_implemented("R1").into())
+}
+
+/// A process started by [`spawn_owned`]: the root of an owned tree.
+///
+/// The pipes are public fields, like `tokio::process::Child`'s, so a transport
+/// can take them by value. [`Self::wait`] reaps the root only; the rest of the
+/// tree is ended through [`Self::group`].
+pub struct OwnedChild {
+    pub stdin: Option<::tokio::process::ChildStdin>,
+    pub stdout: Option<::tokio::process::ChildStdout>,
+    pub stderr: Option<::tokio::process::ChildStderr>,
+    child: ::tokio::process::Child,
+    group: OwnedGroup,
+}
+
+impl OwnedChild {
+    /// The root's process id, while it has not been reaped.
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    /// A handle that ends the whole tree. Cheap to clone, `Send + Sync`: take
+    /// one before moving the child into the task that waits on it, so a stop
+    /// path elsewhere can end the tree while that task keeps waiting.
+    pub fn group(&self) -> OwnedGroup {
+        self.group.clone()
+    }
+
+    /// Waits for the root to exit and reaps it. Cancel-safe.
+    pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait().await
+    }
+
+    /// The root's exit status if it has exited, without waiting.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// The root as a plain `tokio::process::Child`, with the pipes still held
+    /// here put back on it, and the group handle. For code that already owns
+    /// a `Child` the usual way (an ACP agent's `ChildGuard`): it keeps doing
+    /// so, and ends the tree through the [`OwnedGroup`].
+    pub fn into_child(mut self) -> (::tokio::process::Child, OwnedGroup) {
+        self.child.stdin = self.stdin.take();
+        self.child.stdout = self.stdout.take();
+        self.child.stderr = self.stderr.take();
+        (self.child, self.group)
+    }
+
+    /// Ends the tree in order: [`OwnedGroup::terminate`], up to `grace` for
+    /// the root to exit, then [`OwnedGroup::kill`] and a final wait. Returns
+    /// the root's exit status. The caller sends any protocol-level `shutdown`
+    /// first; this is only the process side (§5: 2 s after `shutdown`, the
+    /// whole group or job is ended).
+    pub async fn shutdown(
+        self,
+        grace: std::time::Duration,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        // NOT_IMPLEMENTED(R1)
+        let _ = grace;
+        drop(self);
+        Err(std::io::Error::other(
+            codeg_extension::ExtError::not_implemented("R1"),
+        ))
+    }
+}
+
+/// The whole tree of an [`OwnedChild`], as something any task can end.
+///
+/// Registered with the revocation gate as the "in flight" entry of a spawn,
+/// and in the shutdown registry, so revoking an activation or quitting Codeg
+/// ends every process the activation started, wherever the [`OwnedChild`]
+/// itself is being waited on. Neither method blocks or awaits; both are safe
+/// under a lock, including the gate's write lock.
+#[derive(Clone)]
+pub struct OwnedGroup {
+    /// The root's process id; on Unix also the process group id. (R1 adds
+    /// the shared Windows job handle beside it; the fields are private.)
+    root_pid: u32,
+}
+
+impl OwnedGroup {
+    /// The root's process id (on Unix, the group id), for logs.
+    pub fn root_pid(&self) -> u32 {
+        self.root_pid
+    }
+
+    /// Asks the whole tree to stop: `SIGTERM` to the group on Unix. Windows
+    /// has no polite signal for a job, so there it is [`Self::kill`]. A group
+    /// that has already exited is not an error.
+    pub fn terminate(&self) -> std::io::Result<()> {
+        // NOT_IMPLEMENTED(R1)
+        Err(std::io::Error::other(
+            codeg_extension::ExtError::not_implemented("R1"),
+        ))
+    }
+
+    /// Ends the whole tree now: `SIGKILL` to the group on Unix,
+    /// `TerminateJobObject` on Windows. A group that has already exited is not
+    /// an error.
+    pub fn kill(&self) -> std::io::Result<()> {
+        // NOT_IMPLEMENTED(R1)
+        Err(std::io::Error::other(
+            codeg_extension::ExtError::not_implemented("R1"),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -642,5 +798,57 @@ mod tests {
             matches!(output, kill_tree::Output::Killed { process_id, .. } if *process_id == ping)
         });
         assert!(killed, "{outputs:?}");
+    }
+
+    // ── spawn_owned (R1) ──
+
+    #[test]
+    #[ignore = "R1: pending"]
+    fn spawn_owned_pipes_all_three_streams() {
+        // A child that echoes stdin to stdout and writes a line to stderr:
+        // the three `OwnedChild` pipes are `Some` even when the command had
+        // set `Stdio::null()` for them, and carry the bytes both ways.
+    }
+
+    #[test]
+    #[ignore = "R1: pending"]
+    fn spawn_owned_kill_ends_an_orphaned_grandchild() {
+        // The root starts a grandchild and exits, leaving it re-parented (on
+        // Unix to init/launchd). `OwnedGroup::kill` still ends it: it is in
+        // the root's process group (Unix) or job (Windows). Walk-based
+        // `kill_tree` cannot find it — that is the case this API exists for.
+    }
+
+    #[test]
+    #[ignore = "R1: pending"]
+    fn spawn_owned_group_handle_ends_the_tree_from_another_task() {
+        // One task owns the `OwnedChild` and waits on it; another holds only
+        // a cloned `OwnedGroup` and calls `kill`. The waiting task's `wait`
+        // returns, and no process of the tree is left.
+    }
+
+    #[test]
+    #[ignore = "R1: pending"]
+    fn spawn_owned_shutdown_escalates_after_the_grace_period() {
+        // A root that ignores SIGTERM (Unix) is still gone once
+        // `shutdown(grace)` returns, no later than about `grace` plus the
+        // kill; one that exits on SIGTERM is not killed.
+    }
+
+    #[test]
+    #[ignore = "R1: pending"]
+    fn spawn_owned_terminate_and_kill_tolerate_an_exited_group() {
+        // After the whole tree has exited and been reaped, `terminate` and
+        // `kill` return `Ok(())` and signal nothing (no stray `killpg` on a
+        // reused id).
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "R1: pending"]
+    fn spawn_owned_dropping_the_last_group_handle_ends_the_job() {
+        // With every `OwnedGroup` clone and the `OwnedChild` dropped, the job
+        // handle closes and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ends the
+        // whole tree — what happens to extension processes when Codeg exits.
     }
 }

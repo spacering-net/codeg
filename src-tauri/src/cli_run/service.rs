@@ -177,6 +177,7 @@ impl AgentLauncher for ManagerLauncher {
     ) -> Result<String, CliError> {
         self.manager
             .spawn_cli_root(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent,
                 Some(working_dir),
                 env,
@@ -1951,9 +1952,13 @@ impl CliRunService {
                     );
                 }
                 drop(inner);
+                // Not waiting for the settlement: this runs on the run's
+                // event loop, and nothing here depends on the outcome (the
+                // result records the answer that took effect from
+                // `PermissionResolved`).
                 let _ = self
                     .manager
-                    .respond_permission_from(conn, request_id, &option_id, origin)
+                    .submit_permission_answer(conn, request_id, &option_id, origin)
                     .await;
             }
             PermissionDecision::AnswerThenFail { option_id } => {
@@ -1985,9 +1990,10 @@ impl CliRunService {
                 }
                 drop(inner);
                 if let Some(option_id) = option_id {
+                    // As above: handed over, not waited for.
                     let _ = self
                         .manager
-                        .respond_permission_from(conn, request_id, &option_id, origin)
+                        .submit_permission_answer(conn, request_id, &option_id, origin)
                         .await;
                 }
                 if !settled && !waits {
@@ -2034,7 +2040,11 @@ impl CliRunService {
         };
         let decided_by = match origin {
             None => DecidedBy::Withdrawn,
-            Some(PermissionAnswerOrigin::CliPolicy { .. }) => DecidedBy::Policy,
+            // An extension answers only requests under no explicit policy, so
+            // a run's never sees one; were it to, it was no person's answer.
+            Some(
+                PermissionAnswerOrigin::CliPolicy { .. } | PermissionAnswerOrigin::Extension { .. },
+            ) => DecidedBy::Policy,
             Some(
                 PermissionAnswerOrigin::User
                 | PermissionAnswerOrigin::ChatChannel
@@ -3216,6 +3226,7 @@ mod tests {
                 request_id,
                 option_id,
                 origin,
+                ..
             } => format!("respond:{request_id}:{option_id}:{origin:?}"),
             ConnectionCommand::SetConfigOption {
                 config_id,

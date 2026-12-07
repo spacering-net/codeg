@@ -876,9 +876,11 @@ pub fn version_probe_of(registry_id: &str) -> Option<&'static str> {
         .and_then(|e| e.version_probe)
 }
 
-/// True when `registry_id` currently resolves to launch metadata.
+/// True when `registry_id` currently resolves to launch metadata: a
+/// registered definition, or an agent an active extension contributes
+/// ([`crate::acp::registry::extension_agent_meta`]).
 pub fn is_registered(registry_id: &str) -> bool {
-    get(registry_id).is_some()
+    get(registry_id).is_some() || crate::acp::registry::extension_agent_meta(registry_id).is_some()
 }
 
 /// Placeholder metadata for a custom agent id that is NOT registered — either

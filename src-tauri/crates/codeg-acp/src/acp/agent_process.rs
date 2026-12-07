@@ -248,6 +248,10 @@ pub struct AcpAgent {
     current_dir: Option<PathBuf>,
     spawn_callback: Option<Arc<dyn Fn(u32) + Send + Sync + 'static>>,
     exit_callback: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    /// Set for an agent an extension contributes: its spawn goes through the
+    /// revocation gate (`ext_agent::spawn_agent_child`). `None` for every
+    /// other agent, which spawns exactly as before.
+    extension_spawn: Option<crate::acp::ext_agent::ExtensionAgentSpawn>,
 }
 
 impl std::fmt::Debug for AcpAgent {
@@ -264,6 +268,7 @@ impl std::fmt::Debug for AcpAgent {
                 &self.spawn_callback.as_ref().map(|_| "..."),
             )
             .field("exit_callback", &self.exit_callback.as_ref().map(|_| "..."))
+            .field("extension_spawn", &self.extension_spawn.is_some())
             .finish()
     }
 }
@@ -277,7 +282,19 @@ impl AcpAgent {
             current_dir: None,
             spawn_callback: None,
             exit_callback: None,
+            extension_spawn: None,
         }
+    }
+
+    /// Mark this agent as one an extension contributes: the process is
+    /// spawned inside the revocation gate, checked against and registered
+    /// under the contributing activation (extensions plan §3.3).
+    pub fn with_extension_spawn(
+        mut self,
+        spawn: crate::acp::ext_agent::ExtensionAgentSpawn,
+    ) -> Self {
+        self.extension_spawn = Some(spawn);
+        self
     }
 
     /// Add a debug callback that will be invoked for each line sent/received.
@@ -434,7 +451,11 @@ impl AcpAgent {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
 
-                let mut child = cmd.spawn().map_err(agent_client_protocol::Error::into_internal_error)?;
+                // Extension seam (§3.3): an extension's agent is spawned inside
+                // the revocation gate; any other agent, as it always was.
+                let mut child =
+                    crate::acp::ext_agent::spawn_agent_child(self.extension_spawn.as_ref(), cmd)
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
 
                 let child_stdin = child
                     .stdin
@@ -883,6 +904,7 @@ impl AcpAgent {
             current_dir: None,
             spawn_callback: None,
             exit_callback: None,
+            extension_spawn: None,
         })
     }
 }

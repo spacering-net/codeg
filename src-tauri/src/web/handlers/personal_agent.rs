@@ -1093,9 +1093,11 @@ pub struct RespondPermissionParams {
 
 pub async fn personal_agent_respond_permission(
     Json(params): Json<RespondPermissionParams>,
-) -> Result<Json<()>, AppCommandError> {
-    pa::personal_agent_respond_permission_core(params.bot_id, params.request_id, params.option_id).await?;
-    Ok(Json(()))
+) -> Result<Json<crate::acp::ext_permission::PermissionSettlement>, AppCommandError> {
+    let settlement =
+        pa::personal_agent_respond_permission_core(params.bot_id, params.request_id, params.option_id)
+            .await?;
+    Ok(Json(settlement))
 }
 
 #[derive(Deserialize)]

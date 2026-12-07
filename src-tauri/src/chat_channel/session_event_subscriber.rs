@@ -544,8 +544,12 @@ async fn handle_acp_envelope(
                 };
                 if let Some(oid) = auto_option {
                     drop(guard);
+                    // Hand the answer over without waiting for it to settle:
+                    // this loop serves every bridged connection, and the
+                    // answering one may be busy awaiting an agent RPC.
+                    // Nothing here depends on the outcome.
                     let _ = conn_mgr
-                        .respond_permission_from(
+                        .submit_permission_answer(
                             connection_id,
                             request_id,
                             &oid,
@@ -2284,6 +2288,7 @@ mod auto_approve_tests {
                 request_id,
                 option_id,
                 origin,
+                reply: _,
             }) => {
                 assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
                 assert_eq!(request_id, "req-1");
@@ -2311,6 +2316,8 @@ mod auto_approve_tests {
         let db = test_helpers::fresh_in_memory_db().await;
         let (bridge, conn_mgr, mut rx) = auto_approving_session(&db).await;
 
+        // The auto-approve hands its answer over without waiting for a
+        // settlement, so nothing has to play the connection here.
         request_permission(
             &db,
             &bridge,

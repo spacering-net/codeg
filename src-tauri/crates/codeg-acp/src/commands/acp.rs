@@ -783,6 +783,11 @@ fn system_agent_is_user_managed(name: &str, install_url: &str) -> AcpError {
 /// For Binary agents: checks platform support and that the binary is
 /// already cached locally.
 pub async fn verify_agent_installed(agent_type: AgentType) -> Result<(), AcpError> {
+    // Extension seam (§3.3, D2): an extension's agent is ready when its
+    // declaration can be prepared, not when a command is found.
+    if agent_type.is_extension_agent() {
+        return crate::acp::ext_agent::verify_extension_agent(agent_type).await;
+    }
     let meta = registry::get_agent_meta(agent_type);
     match meta.distribution {
         registry::AgentDistribution::Npx { cmd, .. } => {
@@ -12593,6 +12598,7 @@ pub async fn spawn_and_bind_conversation_selection(
     .await;
     let connection_id = manager
         .spawn_agent(
+            crate::acp::ext_launch::LaunchPurpose::Session,
             agent_type,
             working_dir,
             session_id,
@@ -13040,7 +13046,7 @@ pub async fn acp_respond_permission(
     request_id: String,
     option_id: String,
     manager: State<'_, ConnectionManager>,
-) -> Result<(), AcpError> {
+) -> Result<crate::acp::ext_permission::PermissionSettlement, AcpError> {
     manager
         .respond_permission(&connection_id, &request_id, &option_id)
         .await
@@ -13619,6 +13625,11 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
             // `.agents/skills` store.
             skills_capable: skill_storage_spec(agent_type).is_some(),
         });
+    }
+    // Extension seam (§3.3): the agents active extensions contribute, which
+    // the custom registry never holds; none while extensions are off.
+    if crate::acp::ext_agent::lists_extension_agents() {
+        crate::acp::ext_agent::merge_extension_agents(db, &mut agents).await?;
     }
 
     agents.sort_by(|a, b| {

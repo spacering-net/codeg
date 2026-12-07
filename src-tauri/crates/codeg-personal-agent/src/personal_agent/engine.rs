@@ -1960,7 +1960,14 @@ impl PersonalAgentEngine {
         Ok(outcome)
     }
 
-    pub async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<(), String> {
+    /// Answers a permission card on the assistant's page, and says how it
+    /// settled (`ConnectionManager::respond_permission`): the page clears the
+    /// card only when it settled, or when the resolution event arrives.
+    pub async fn respond_permission(
+        &self,
+        request_id: &str,
+        option_id: &str,
+    ) -> Result<crate::acp::ext_permission::PermissionSettlement, String> {
         if let Some(source) = self.mirror_source(TimelineKind::Permission, request_id).await {
             return Box::pin(source.respond_permission(request_id, option_id)).await;
         }
@@ -2815,6 +2822,7 @@ impl PersonalAgentEngine {
         let outcome = self
             .manager
             .spawn_personal_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(workdir.to_string_lossy().to_string()),
                 None,
@@ -2901,6 +2909,7 @@ impl PersonalAgentEngine {
         let outcome = self
             .manager
             .spawn_personal_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(workdir.to_string_lossy().to_string()),
                 Some(session_id.to_string()),

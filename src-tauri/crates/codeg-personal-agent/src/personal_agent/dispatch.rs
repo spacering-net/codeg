@@ -1851,6 +1851,7 @@ impl PersonalAgentEngine {
         let conn_id = self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(cwd),
                 None,
@@ -4181,6 +4182,7 @@ impl PersonalAgentEngine {
                 no_real_agent_in_tests()?;
                 self.manager
                     .spawn_agent(
+                        crate::acp::ext_launch::LaunchPurpose::Session,
                         work.agent_type,
                         Some(folder.path.clone()),
                         Some(session_id),

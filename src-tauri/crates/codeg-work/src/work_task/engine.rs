@@ -1749,6 +1749,7 @@ impl TaskEngine {
         let conn_id = match self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(wt.path.clone()),
                 resume_session_id.clone(),
@@ -1780,6 +1781,7 @@ impl TaskEngine {
                 // `resume_selection` resolved).
                 self.manager
                     .spawn_agent(
+                        crate::acp::ext_launch::LaunchPurpose::Session,
                         agent_type,
                         Some(wt.path.clone()),
                         None,

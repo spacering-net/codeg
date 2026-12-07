@@ -736,6 +736,46 @@ impl DelegationListener {
                     outcome: Value::Null,
                 }
             }
+            // Extension seam (§7.7): the launch's extension tools, as bound to
+            // its token at injection. Always answered; empty for an unknown
+            // token or a caller whose agent hosts its own tools.
+            BrokerMessage::ListExtensionTools(req) => {
+                let list = crate::acp::ext_tools::list_launch_tools(&self.tokens, req).await;
+                BrokerResponse {
+                    outcome: serde_json::to_value(&list).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+                    })?,
+                }
+            }
+            // Extension seam (§7.7): one extension tool call (up to 30 s),
+            // raced against peer-close as `Status` is: a companion that
+            // cancels and drops the socket cancels the call.
+            BrokerMessage::CallExtensionTool(req) => {
+                let call_fut = crate::acp::ext_tools::call_launch_tool(
+                    &self.tokens,
+                    self.parent_lookup.as_ref(),
+                    req,
+                );
+                tokio::pin!(call_fut);
+                let mut probe = [0u8; 1];
+                let outcome = tokio::select! {
+                    biased;
+                    outcome = &mut call_fut => outcome,
+                    _ = conn.read(&mut probe) => return Ok(()),
+                };
+                BrokerResponse {
+                    outcome: serde_json::to_value(&outcome).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+                    })?,
+                }
+            }
+            // Extension seam (§7.7): cancel a call by its handle; a null ack.
+            BrokerMessage::CancelExtensionTool(req) => {
+                crate::acp::ext_tools::cancel_launch_tool(&self.tokens, req).await;
+                BrokerResponse {
+                    outcome: Value::Null,
+                }
+            }
         };
         write_frame(conn, &resp).await?;
         Ok(())

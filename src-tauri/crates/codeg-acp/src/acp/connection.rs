@@ -193,7 +193,7 @@ pub fn is_launch_only_key(key: &str) -> bool {
 /// [`crate::acp::scratch_dir`], or `None` when isolation is off, is not applied
 /// to this agent on this platform, or the directory could not be created (then
 /// the child inherits the ambient temp dir, exactly as it did before).
-fn merge_agent_env(
+pub(crate) fn merge_agent_env(
     env: &[(&'static str, &'static str)],
     runtime_env: &BTreeMap<String, String>,
     scratch: Option<&Path>,
@@ -1191,12 +1191,18 @@ pub enum ConnectionCommand {
         /// Who is answering; reported on `PermissionResolved` when this answer
         /// is the one that takes effect.
         origin: PermissionAnswerOrigin,
+        /// How the answer settled (`ConnectionManager::respond_permission_from`
+        /// waits on it). Both loops answer it; never dropped unanswered.
+        reply: tokio::sync::oneshot::Sender<crate::acp::ext_permission::PermissionSettlement>,
     },
     Fork {
         /// Fork at a chosen message instead of the tail. `None` keeps the
         /// tail-fork the fork-send composer has always done; see
         /// [`crate::acp::fork::ForkPoint`] for how each agent resolves it.
         fork_point: Option<crate::acp::fork::ForkPoint>,
+        /// The fork's own `session.open.before` result (`ext_launch`), run by
+        /// the manager before queueing; neutral while extensions are off.
+        extensions: crate::acp::ext_launch::LaunchExtensions,
         reply:
             tokio::sync::oneshot::Sender<Result<crate::acp::types::ForkProtocolResult, AcpError>>,
     },
@@ -2060,7 +2066,7 @@ async fn record_hydrated_update(
 /// level. The buffer is what a silent-`EndTurn` diagnosis reads from — see
 /// [`crate::acp::stderr_tail`]. stdin/stdout are NEVER buffered: they carry
 /// JSON-RPC traffic including prompt text and file contents.
-fn agent_debug_callback(
+pub(crate) fn agent_debug_callback(
     agent_name: String,
     stderr_tail: Arc<StderrTail>,
     stdio_debug_enabled: bool,
@@ -2146,6 +2152,20 @@ async fn build_agent(
     scratch: Option<&Path>,
     prompt_suggestions: bool,
 ) -> Result<(AcpAgent, crate::acp::reported_usage::PromptUsageMode), AcpError> {
+    // Extension seam (§3.3): an extension's agent starts from the command its
+    // declaration was prepared into (`ext_agent`), never through the registry
+    // lookups and the PATH / cache fallbacks below.
+    if agent_type.is_extension_agent() {
+        return crate::acp::ext_agent::build_extension_agent(
+            agent_type,
+            runtime_env,
+            cwd,
+            stderr_tail,
+            scratch,
+            prompt_suggestions,
+        )
+        .await;
+    }
     // A conversation can outlive the custom-agent definition it was started
     // with (the user deleted it in settings). `get_agent_meta` cannot report
     // that — it is infallible — so it hands back a placeholder with an empty
@@ -2752,6 +2772,9 @@ pub struct SpawnSeed {
     pub cli_root: Option<crate::cli_run::RootSeed>,
     /// The personal agent's own connection.
     pub personal_agent: bool,
+    /// The extensions' part of this launch (`ext_launch`): why it is started,
+    /// and what `session.open.before` decided. `Default`: none.
+    pub launch: crate::acp::ext_launch::LaunchExtensions,
 }
 
 /// Spawn an ACP agent process and run the connection loop in a background task.
@@ -2918,7 +2941,9 @@ pub async fn spawn_agent_connection(
     let scratch = crate::acp::scratch_dir::create(agent_type);
     let (agent, prompt_usage_mode) = match build_agent(
         agent_type,
-        &runtime_env,
+        // Extension seam (§7.2, D7): the launch's extension env reaches the
+        // process here; the config fingerprint below stays on `runtime_env`.
+        &crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch),
         &launch_cwd,
         &stderr_tail,
         scratch.as_ref().map(|s| s.path()),
@@ -3051,6 +3076,7 @@ pub async fn spawn_agent_connection(
     // process exit; no JoinHandle is awaited), so a thread is behaviorally
     // equivalent to the previous task.
     let connection_rt = tokio::runtime::Handle::current();
+    let launch = seed.launch;
     // RAII guard built OUTSIDE the thread body and moved in: on a normal exit
     // or panic unwind its Drop removes the manager map entry, AND if the thread
     // fails to spawn the dropped closure runs the same Drop — so the entry is
@@ -3087,6 +3113,7 @@ pub async fn spawn_agent_connection(
             claude_projects_dir,
             mcp_env,
             stderr_tail,
+            launch,
         )
         .await;
 
@@ -3109,6 +3136,8 @@ pub async fn spawn_agent_connection(
             };
             if let Some(tok) = token {
                 inj.tokens.revoke(&tok).await;
+                // Extension seam (§7.7): the launch's tool bindings go with it.
+                crate::acp::ext_tools::release_launch_tools(&tok);
             }
             inj.broker.cancel_by_parent(&conn_id).await;
             // Reclaim a parked `ask_user_question` instead of waiting for the
@@ -3223,8 +3252,11 @@ struct PendingPermission {
 /// the ACP runtime's `Responder` has private fields and no public constructor, so a real
 /// [`PendingPermission`] cannot be built outside a live ACP connection.
 trait PermissionResponder {
-    /// Resolve with the user's chosen option id.
-    fn respond_selected(self, option_id: String);
+    /// Resolve with the user's chosen option id. `true` when the answer was
+    /// handed to the connection's outgoing queue; `false` when the
+    /// connection could not take it (it is going down), so the agent never
+    /// gets this answer.
+    fn respond_selected(self, option_id: String) -> bool;
     /// Resolve as cancelled — the turn ended / connection tore down before the
     /// user chose, or the agent withdrew the request.
     fn respond_cancelled(self);
@@ -3234,12 +3266,12 @@ trait PermissionResponder {
 }
 
 impl PermissionResponder for PendingPermission {
-    fn respond_selected(self, option_id: String) {
-        match self.reply {
+    fn respond_selected(self, option_id: String) -> bool {
+        let sent = match self.reply {
             PermissionReply::Acp(responder) => {
                 let outcome =
                     RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id));
-                let _ = responder.respond(RequestPermissionResponse::new(outcome));
+                responder.respond(RequestPermissionResponse::new(outcome))
             }
             PermissionReply::CodexElicitation {
                 responder,
@@ -3248,7 +3280,16 @@ impl PermissionResponder for PendingPermission {
                 let response = crate::acp::question::build_elicitation_approval_response(
                     &approval, &option_id,
                 );
-                let _ = responder.respond(serde_json::to_value(response).unwrap_or_default());
+                responder.respond(serde_json::to_value(response).unwrap_or_default())
+            }
+        };
+        match sent {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(target: "codeg_lib::acp::connection",
+                    "[ACP] permission answer could not be sent to the agent: {e}"
+                );
+                false
             }
         }
     }
@@ -3296,8 +3337,14 @@ struct Parked<R> {
 /// What [`PermissionQueue::resolve`] decided.
 struct ResolvedPermission {
     /// `false` when `request_id` was not ours (already answered, drained, or a
-    /// stale client) — the caller must then emit nothing at all.
+    /// stale client), or when the agent had already withdrawn it — the caller
+    /// must then emit nothing at all.
     answered: bool,
+    /// Whether the answer was handed to the connection for the agent
+    /// ([`PermissionResponder::respond_selected`]). `false` with `answered`
+    /// means the card left the queue but the agent never got this answer:
+    /// the caller retires the card and reports no settlement.
+    delivered: bool,
     /// The card promoted onto the screen by this answer, if any.
     next: Option<QueuedPermission>,
     /// What the answer decided about the card's tool call. `None` when the card
@@ -3437,13 +3484,30 @@ impl<R: PermissionResponder> PermissionQueue<R> {
     /// Unknown / already-answered ids are an idempotent no-op (`answered:
     /// false`) — two clients racing the same card must not double-respond to a
     /// responder that has already been consumed.
+    ///
+    /// So is a request the agent has already withdrawn (`$/cancel_request`)
+    /// while its watcher has not retired the card yet: answering it would be
+    /// a "selected" nobody waits for, reported as having taken effect. The
+    /// card is left exactly where it stands, so its watcher retires it and
+    /// promotes the next card in FIFO order, as if this answer had come a
+    /// moment later. Checked under this same lock, before the responder is
+    /// claimed.
     fn resolve(&mut self, request_id: &str, option_id: String) -> ResolvedPermission {
+        let unanswered = ResolvedPermission {
+            answered: false,
+            delivered: false,
+            next: None,
+            decision: None,
+        };
+        if self
+            .responders
+            .get(request_id)
+            .is_some_and(|parked| parked.responder.is_withdrawn())
+        {
+            return unanswered;
+        }
         let Some((parked, departure)) = self.take(request_id) else {
-            return ResolvedPermission {
-                answered: false,
-                next: None,
-                decision: None,
-            };
+            return unanswered;
         };
         let decision = parked
             .options
@@ -3455,9 +3519,10 @@ impl<R: PermissionResponder> PermissionQueue<R> {
                 option_kind: o.kind.clone(),
                 option_name: o.name.clone(),
             });
-        parked.responder.respond_selected(option_id);
+        let delivered = parked.responder.respond_selected(option_id);
         ResolvedPermission {
             answered: true,
+            delivered,
             next: match departure {
                 Departure::Shown { next } => next,
                 Departure::Queued => None,
@@ -3613,6 +3678,13 @@ async fn admit_permission(
     reply: PermissionReply,
     card: QueuedPermission,
 ) {
+    // Extension seam (§7.4): with a `permission.request` hook active, the
+    // request is admitted as "an extension is deciding" and the chain runs on
+    // a connection task. `None` while no extension hook is installed.
+    if let Some(chain) = crate::acp::ext_permission::permission_hook_chain() {
+        // NOT_IMPLEMENTED(X1): admit for the chain; until then, as ever.
+        drop(chain);
+    }
     let cancellation = reply.cancellation();
     let (settled_tx, settled_rx) = oneshot::channel();
     let request_id = card.request_id.clone();
@@ -3701,6 +3773,8 @@ async fn admit_card(
 /// it. It also keeps a work task's outstanding-request set from transiently
 /// emptying, which would otherwise flip the row `awaiting_input → running →
 /// awaiting_input` on every single approval.
+///
+/// Returns how the answer settled, for the `RespondPermission` reply.
 async fn resolve_permission(
     perms: &PendingPermissions,
     state: &Arc<RwLock<SessionState>>,
@@ -3708,11 +3782,42 @@ async fn resolve_permission(
     request_id: String,
     option_id: String,
     origin: PermissionAnswerOrigin,
-) {
+) -> crate::acp::ext_permission::PermissionSettlement {
     let mut queue = perms.lock().await;
+    // Extension seam (§7.4): an answer that may not settle this request is
+    // refused in the critical section that would claim its responder.
+    let offered = queue.responders.get(&request_id).map(|parked| parked.options.as_slice());
+    if let Some(reason) = crate::acp::ext_permission::refused_answer(&origin, &option_id, offered) {
+        return crate::acp::ext_permission::PermissionSettlement::InvalidState { reason };
+    }
     let resolved = queue.resolve(&request_id, option_id.clone());
     if !resolved.answered {
-        return;
+        return crate::acp::ext_permission::PermissionSettlement::NotFound;
+    }
+    if !resolved.delivered {
+        // The card left the queue, but the agent never got this answer (the
+        // connection is going down). Retire it the way a withdrawal does —
+        // promoted card first, then a `PermissionResolved` naming no answer —
+        // and record no approval: nothing took effect.
+        let scope = permission_log_scope(state).await;
+        tracing::warn!(target: "codeg_lib::acp::connection",
+            "[ACP] permission {request_id} answer not delivered {scope}"
+        );
+        if let Some(card) = resolved.next {
+            let depth = queue.waiting_len();
+            publish_promoted(state, emitter, &scope, &request_id, card, depth).await;
+        }
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::PermissionResolved {
+                request_id,
+                option_id: None,
+                origin: None,
+            },
+        )
+        .await;
+        return crate::acp::ext_permission::PermissionSettlement::NotFound;
     }
     let decided_at = chrono::Utc::now();
     // Pairs with the `shown` line: a watchdog reading only the raise side can't
@@ -3769,6 +3874,7 @@ async fn resolve_permission(
         )
         .await;
     }
+    crate::acp::ext_permission::PermissionSettlement::Settled
 }
 
 /// A Claude query replaced for a plan approved with a fresh context: the
@@ -8609,6 +8715,9 @@ struct LaunchGroups {
     /// delegation or board-authoring ones: it hands work out only through its
     /// own dispatch tool, which the runtime (not this connection) owns.
     personal_agent: bool,
+    /// The agent, when extension tools may be offered: a session launch
+    /// (extensions plan §7.7). Whether there are any is `ext_tools`'s answer.
+    extension_tools: Option<AgentType>,
 }
 
 async fn inject_codeg_mcp(
@@ -8719,11 +8828,19 @@ where
         computer_clipboard: injection.computer.is_served()
             && injection.computer.is_clipboard_enabled().await,
     };
+    // Extension seam (§7.7, D18): this launch's extension tools — none unless
+    // `groups.extension_tools`, none where the agent hosts its own tools. With
+    // some, codeg-mcp is injected for them even when no other group is on.
+    let extension_tools =
+        crate::acp::ext_tools::launch_tools(groups.extension_tools, host_tools);
     // `None` (no feature enabled) short-circuits BEFORE the binary lookup, the
     // token registration and the server append: there is no companion to launch,
     // and looking for a binary we would never use would also emit the "binary
     // not found" warning below for a connection that asked for nothing.
-    let features_arg = companion_features_arg(flags)?;
+    let features_arg = crate::acp::ext_tools::companion_features(
+        companion_features_arg(flags),
+        &extension_tools,
+    )?;
     let Some(binary_path) = locate_binary() else {
         tracing::warn!(target: "codeg_lib::acp::connection", 
             "[delegation][WARN] codeg-mcp companion binary not found (checked CODEG_MCP_BIN, \
@@ -8752,6 +8869,9 @@ where
             },
         )
         .await;
+    // Extension seam (§7.7): the broker resolves this launch's extension tool
+    // calls by its token, against the snapshot taken above.
+    crate::acp::ext_tools::bind_launch_tools(&token, extension_tools);
     let mut server = McpServerStdio::new("codeg-mcp", binary_path.clone());
     let mut args = vec![
         "--parent-connection-id".to_string(),
@@ -8948,6 +9068,9 @@ async fn run_connection(
     // callback installed by `build_agent`. Read only when a turn ends without
     // agent output, to attach evidence to the synthesized error.
     stderr_tail: Arc<StderrTail>,
+    // The extensions' part of this launch (`ext_launch`); neutral when they
+    // had none.
+    launch: crate::acp::ext_launch::LaunchExtensions,
 ) -> Result<(), AcpError> {
     let pending_perms: PendingPermissions =
         Arc::new(tokio::sync::Mutex::new(PermissionQueue::default()));
@@ -8994,6 +9117,9 @@ async fn run_connection(
         );
     }
     let file_system_runtime = Arc::new(FileSystemRuntime::with_policy(fs_policy));
+    // Extension seam (§7.5, D68): the order this connection's host-tool calls
+    // run in once a `hostTool.before` hook answers them from a task.
+    let host_tool_queue = crate::acp::ext_host_tool::HostToolQueue::default();
 
     let conn_id = connection_id.clone();
     let emitter_clone = emitter.clone();
@@ -9180,13 +9306,32 @@ async fn run_connection(
         .on_receive_request(
             {
                 let runtime = file_system_runtime.clone();
+                let host_tool_state = Arc::clone(&state);
+                let host_tool_queue = host_tool_queue.clone();
                 async move |req: WriteTextFileRequest,
                             responder: Responder<WriteTextFileResponse>,
-                            _cx: ConnectionTo<Agent>| {
+                            cx: ConnectionTo<Agent>| {
                     if !host_tools.hosts_channels() {
                         return refuse_unadvertised_channel(responder, "fs/write_text_file");
                     }
-                    respond_file_system_request(responder, runtime.write_text_file(req).await)?;
+                    // Extension seam (§7.5): with a `hostTool.before` hook
+                    // active, the write is answered from a connection task,
+                    // after the chain; never awaited on this dispatch loop.
+                    if crate::acp::ext_host_tool::hooks_host_tools() {
+                        return crate::acp::ext_host_tool::dispatch_write(
+                            &cx,
+                            &host_tool_queue,
+                            &host_tool_state,
+                            agent_type,
+                            runtime.clone(),
+                            req,
+                            responder,
+                        );
+                    }
+                    respond_file_system_request(
+                        responder,
+                        runtime.write_text_file(req, None).await,
+                    )?;
                     Ok(())
                 }
             },
@@ -9195,11 +9340,25 @@ async fn run_connection(
         .on_receive_request(
             {
                 let runtime = terminal_runtime.clone();
+                let host_tool_state = Arc::clone(&state);
+                let host_tool_queue = host_tool_queue.clone();
                 async move |req: CreateTerminalRequest,
                             responder: Responder<CreateTerminalResponse>,
-                            _cx: ConnectionTo<Agent>| {
+                            cx: ConnectionTo<Agent>| {
                     if !host_tools.hosts_channels() {
                         return refuse_unadvertised_channel(responder, "terminal/create");
+                    }
+                    // Extension seam (§7.5): as for `fs/write_text_file`.
+                    if crate::acp::ext_host_tool::hooks_host_tools() {
+                        return crate::acp::ext_host_tool::dispatch_terminal(
+                            &cx,
+                            &host_tool_queue,
+                            &host_tool_state,
+                            agent_type,
+                            runtime.clone(),
+                            req,
+                            responder,
+                        );
                     }
                     respond_terminal_request(responder, runtime.create_terminal(req).await)?;
                     Ok(())
@@ -9713,7 +9872,15 @@ async fn run_connection(
                     mcp_caps.http,
                     mcp_caps.sse,
                 );
-                load_mcp_servers_for_agent_with_env(agent_type, &mcp_env)
+                let mut servers = load_mcp_servers_for_agent_with_env(agent_type, &mcp_env);
+                // Extension seam (§7.2): the launch's extension MCP servers join
+                // the user's BEFORE the transport filter below, inside the same
+                // gates codeg-mcp's injection passes (one-shot and
+                // `supports_mcp` above, Pi and Cline's wire delivery here).
+                if agent_delivers_wire_mcp(agent_type) {
+                    crate::acp::ext_launch::merge_mcp_servers(&mut servers, &launch);
+                }
+                servers
                     .into_iter()
                     .filter(|s| match s {
                         McpServer::Stdio(_) => true,
@@ -9768,6 +9935,9 @@ async fn run_connection(
                             tasks: s.owner_window_label == "work_task",
                             result: s.cli_output_schema.is_some(),
                             personal_agent: s.personal_agent,
+                            extension_tools: launch
+                                .offers_extension_tools()
+                                .then_some(agent_type),
                         }
                     };
                     inject_codeg_mcp(
@@ -9830,6 +10000,11 @@ async fn run_connection(
                     s.feedback_tool_available = false;
                     s.result_tool_available = false;
                 }
+            }
+            // Extension seam (§7.2): where the launch's instructions go — the
+            // session requests' `systemPrompt`, or the first prompt's frame.
+            if launch.has_instructions() {
+                crate::acp::ext_launch::deliver_instructions(&state, &launch).await;
             }
 
             // Emit fork support capability
@@ -17224,11 +17399,13 @@ async fn run_conversation_loop(
                                     request_id,
                                     option_id,
                                     origin,
+                                    reply,
                                 }) => {
-                                    resolve_permission(
+                                    let settlement = resolve_permission(
                                         perms, state, emitter, request_id, option_id, origin,
                                     )
                                     .await;
+                                    let _ = reply.send(settlement);
                                 }
                                 Some(ConnectionCommand::SetMode { mode_id, reply }) => {
                                     let req = SetSessionModeRequest::new(sid.clone(), mode_id.clone());
@@ -17668,8 +17845,11 @@ async fn run_conversation_loop(
                 request_id,
                 option_id,
                 origin,
+                reply,
             }) => {
-                resolve_permission(perms, state, emitter, request_id, option_id, origin).await;
+                let settlement =
+                    resolve_permission(perms, state, emitter, request_id, option_id, origin).await;
+                let _ = reply.send(settlement);
             }
             Some(ConnectionCommand::SetMode { mode_id, reply }) => {
                 let outcome = match set_session_mode(session, state, emitter, mode_id.clone()).await
@@ -17880,7 +18060,11 @@ async fn run_conversation_loop(
                     cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
                 }
             }
-            Some(ConnectionCommand::Fork { fork_point, reply }) => {
+            Some(ConnectionCommand::Fork {
+                fork_point,
+                extensions,
+                reply,
+            }) => {
                 if !supports_fork {
                     let _ = reply.send(Err(AcpError::protocol(
                         "This agent does not support session/fork".to_string(),
@@ -17911,12 +18095,16 @@ async fn run_conversation_loop(
                 // handshake (see `SessionState::grok_catalog_broadcast`).
                 state.write().await.grok_catalog_broadcast = None;
                 let claude = state.read().await.claude_session_options();
+                // Extension seam (§7.2): the fork's own result adjusts the
+                // servers its `session/fork` carries.
+                let fork_mcp_servers =
+                    crate::acp::ext_launch::fork_mcp_servers(mcp_servers, &extensions);
                 let result = crate::acp::fork::fork_session(
                     &cx,
                     &sid,
                     agent_type,
                     cwd,
-                    mcp_servers,
+                    &fork_mcp_servers,
                     &claude,
                     fork_point.as_ref(),
                 )
@@ -29377,11 +29565,12 @@ mod tests {
     }
 
     impl PermissionResponder for StubResponder {
-        fn respond_selected(self, _option_id: String) {
+        fn respond_selected(self, _option_id: String) -> bool {
             self.log
                 .lock()
                 .unwrap()
                 .push((self.request_id, StubSettled::Selected));
+            true
         }
 
         fn respond_cancelled(self) {
@@ -30000,6 +30189,39 @@ mod tests {
         );
     }
 
+    /// An answer racing a withdrawal its watcher has not retired yet: the
+    /// agent already took the request back, so the answer must not claim the
+    /// responder or report success (a false `Settled` would let an IM
+    /// `/approve always` turn auto-approve on). The card stays where it is,
+    /// FIFO intact, for its watcher to retire.
+    #[test]
+    fn permission_queue_refuses_an_answer_to_a_withdrawn_card() {
+        let (mut q, log) = stub_queue();
+        let a_withdrawn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        admit_stub_with_marker(&mut q, &log, "a", Arc::clone(&a_withdrawn));
+        admit_stub(&mut q, &log, "b");
+        a_withdrawn.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let out = q.resolve("a", "allow".into());
+        assert!(!out.answered);
+        assert!(!out.delivered);
+        assert!(out.next.is_none());
+        assert_eq!(out.decision, None);
+        assert_eq!(q.showing.as_deref(), Some("a"), "the screen is untouched");
+        assert_eq!(q.waiting_len(), 1);
+        assert!(log.lock().unwrap().is_empty(), "nothing was answered");
+
+        // Its watcher then retires it and promotes `b`, as for any withdrawal.
+        let Some(Departure::Shown { next }) = q.withdraw("a") else {
+            panic!("`a` was the card on screen");
+        };
+        assert_eq!(next.map(|c| c.request_id).as_deref(), Some("b"));
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec![("a".to_string(), StubSettled::Cancelled)]
+        );
+    }
+
     #[test]
     fn permission_queue_withdrawal_after_an_answer_is_a_no_op() {
         // The race a withdrawal loses whenever the user clicked first.
@@ -30426,7 +30648,7 @@ mod tests {
         let policy = PermissionAnswerOrigin::CliPolicy {
             run_id: "run-1".to_string(),
         };
-        resolve_permission(
+        let first = resolve_permission(
             &perms,
             &state,
             &EventEmitter::Noop,
@@ -30435,8 +30657,9 @@ mod tests {
             policy.clone(),
         )
         .await;
-        // The same option again, from a person: a no-op.
-        resolve_permission(
+        assert_eq!(first, crate::acp::ext_permission::PermissionSettlement::Settled);
+        // The same option again, from a person: a no-op, and told so.
+        let second = resolve_permission(
             &perms,
             &state,
             &EventEmitter::Noop,
@@ -30445,6 +30668,7 @@ mod tests {
             PermissionAnswerOrigin::User,
         )
         .await;
+        assert_eq!(second, crate::acp::ext_permission::PermissionSettlement::NotFound);
 
         let response = tokio::time::timeout(std::time::Duration::from_secs(5), agent)
             .await
@@ -40207,6 +40431,7 @@ mod tests {
                         cwd.join("claude-projects"),
                         crate::parsers::AgentEnv::inherited(),
                         Arc::new(StderrTail::new()),
+                        crate::acp::ext_launch::LaunchExtensions::default(),
                     ));
                     let _ = ended_tx.send(ended);
                 })
@@ -50175,6 +50400,7 @@ mod tests {
                 tasks: false,
                 result: true,
                 personal_agent: false,
+                extension_tools: None,
             },
             HostToolsPolicy::Agent,
             || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
@@ -52436,6 +52662,7 @@ mod tests {
         codex
             .send(ConnectionCommand::Fork {
                 fork_point: None,
+                extensions: Default::default(),
                 reply,
             })
             .await;
@@ -52811,6 +53038,7 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         grok.send(ConnectionCommand::Fork {
             fork_point: None,
+            extensions: Default::default(),
             reply,
         })
         .await;
@@ -53262,6 +53490,7 @@ mod tests {
         let (reply, answer) = oneshot::channel();
         grok.send(ConnectionCommand::Fork {
             fork_point: None,
+            extensions: Default::default(),
             reply,
         })
         .await;
@@ -54125,6 +54354,7 @@ mod tests {
             self.cmd_tx
                 .send(ConnectionCommand::Fork {
                     fork_point: None,
+                    extensions: Default::default(),
                     reply,
                 })
                 .await
