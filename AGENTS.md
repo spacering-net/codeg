@@ -86,7 +86,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 **跨包的 async 入口**：release 构建里 async 函数体在每个 await 它的包里都要重编一遍（连带它 await 的整条链），根包因此曾重编中间层近一半的 async 代码。中间层里被根包（命令胶水、web handler、启动流程）直接 await 的 async 函数加 `#[codeg_macros::boxed_async]`（`crates/codeg-macros`）：签名不变，函数体装箱后只在本包编译，代价是每次调用一次分配。写在 `fn` 那一行正上方（`tauri::command`、`#[instrument]` 等在它上面）；泛型函数不适用。新加这类入口时照做。
 
-**版本**：发版改 `src-tauri/Cargo.toml` 的 `[workspace.package]` 里的 `version`（所有成员继承，`Cargo.lock` 里各成员的版本行随之更新），同时改 `tauri.conf.json`、`package.json`。`release.yml` 可手动触发（`workflow_dispatch`）做发版演练：按 `tauri.conf.json` 的版本构建全部产物并作为 workflow artifact 上传，不建 release、不推镜像。
+**版本**：发版改 `src-tauri/Cargo.toml` 的 `[workspace.package]` 里的 `version`（所有成员继承），同时改 `tauri.conf.json`、`package.json`，再在 `src-tauri/` 下跑 `cargo update --workspace --offline`（不编译），把 `Cargo.lock` 里所有成员的版本行一起更新。别对 `Cargo.lock` 按版本号全局替换：有第三方包（`windows` 等）恰好同号。锁文件没跟上时 Test 的 crates 格（`--locked`）会失败，发版构建本身不受影响。`release.yml` 可手动触发（`workflow_dispatch`）做发版演练：按 `tauri.conf.json` 的版本构建全部产物并作为 workflow artifact 上传，不建 release、不推镜像。
 
 ### 共享核心
 
