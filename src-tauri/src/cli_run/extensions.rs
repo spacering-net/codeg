@@ -1177,6 +1177,18 @@ mod tests {
             }]
         );
 
+        // Another consent (tried first: a successful confirm consumes the
+        // preview in the real installer).
+        let other = ConsentSha256::from_bytes([9; 32]);
+        let (status, body) = send(
+            &server,
+            route::INSTALL_CONFIRM,
+            json!({ "previewId": LIVE_PREVIEW, "consent": other }),
+        )
+        .await;
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["error"]["code"], error_code::CONSENT_MISMATCH);
+
         // Step 2 with the preview's consent: installed.
         let (status, body) = send(
             &server,
@@ -1191,17 +1203,6 @@ mod tests {
         let installed: InstallConfirmResponse = serde_json::from_value(body).unwrap();
         assert_eq!(installed.id, board());
         assert!(installed.enabled);
-
-        // Another consent.
-        let other = ConsentSha256::from_bytes([9; 32]);
-        let (status, body) = send(
-            &server,
-            route::INSTALL_CONFIRM,
-            json!({ "previewId": LIVE_PREVIEW, "consent": other }),
-        )
-        .await;
-        assert_eq!(status, 422, "{body}");
-        assert_eq!(body["error"]["code"], error_code::CONSENT_MISMATCH);
 
         // An expired preview.
         let (status, body) = send(
@@ -1328,13 +1329,13 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("http://127.0.0.1:{port}{}", url_path(route::LIST));
 
-        let without = client.send(&url).json(&json!({})).send().await.unwrap();
+        let without = client.post(&url).json(&json!({})).send().await.unwrap();
         assert_eq!(without.status().as_u16(), 401);
 
         // With the token the request reaches these routes, which answer for
         // the switch (off: no real installer runs here).
         let with = client
-            .send(&url)
+            .post(&url)
             .bearer_auth(&token)
             .json(&json!({}))
             .send()
