@@ -1055,9 +1055,7 @@ impl Coordinator {
     /// follows (`retry_pending`, `gave_up`) happen under one lock, so no
     /// `ensure_running` sees the slot empty without the outcome.
     fn handle_exit(&self, activation: &ActivationRef, serial: u64, exit: ProcessExit) {
-        if self.retire_running(activation, Some(serial), &exit) {
-            self.deps.observer.detached(activation);
-        }
+        self.retire_running(activation, Some(serial), &exit);
     }
 
     /// Decides what follows an unplanned end of `activation`'s process when
@@ -1072,9 +1070,12 @@ impl Coordinator {
     /// of `activation`'s running slot (a no-op returning `false` when it is
     /// not the one there: stopped on purpose, an older process, or counted
     /// already); then records what follows `exit` ([`exit_outcome`]). Then,
-    /// outside the lock, tells the clients and logs or schedules the restart.
-    /// Returns whether it took the process out (or, without a serial,
-    /// whether the activation is current).
+    /// outside the lock: tells the observer the process is gone (when it
+    /// took one out; before any restart is scheduled, so a replacement's
+    /// handshake is never followed by this process's detach), tells the
+    /// clients, and logs or schedules the restart. Returns whether it took
+    /// the process out (or, without a serial, whether the activation is
+    /// current).
     fn retire_running(
         &self,
         activation: &ActivationRef,
@@ -1106,6 +1107,9 @@ impl Coordinator {
             }
             exit_outcome(entry, closing, exit)
         };
+        if serial.is_some() {
+            self.deps.observer.detached(activation);
+        }
         self.emit_changed(&activation.instance);
         match next {
             ExitNext::Idle => {}
@@ -1704,9 +1708,7 @@ impl Coordinator {
     /// already (the exit notice got there first and counted it): every exit
     /// is counted once.
     fn charge_stale_exit(&self, activation: &ActivationRef, serial: u64, exit: &ProcessExit) {
-        if self.retire_running(activation, Some(serial), exit) {
-            self.deps.observer.detached(activation);
-        }
+        self.retire_running(activation, Some(serial), exit);
     }
 
     async fn run_migration_inner(
