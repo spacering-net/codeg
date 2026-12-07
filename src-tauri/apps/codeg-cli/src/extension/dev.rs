@@ -35,7 +35,7 @@ pub async fn run(global: &GlobalArgs, args: &DevArgs, env: &Env) -> Result<i32, 
     let path = runtime_path(&args.dir, client.conn.remote)?;
     let (yes, json) = (args.yes, args.json);
     let linked = link(&client, path, |preview| {
-        print_preview(preview, json);
+        print_preview(preview, json, yes);
         ask_consent(preview, yes)
     })
     .await?;
@@ -205,9 +205,10 @@ fn write_linked(linked: &Linked, json: bool, out: &mut dyn Write) {
     }
 }
 
-/// Follows the instance's log until `interrupt` fires, then unlinks it
-/// (a failure to unlink is only noted) and ends with the signal's exit
-/// code. A failure while following ends the command and leaves the link.
+/// Follows the instance's log until `interrupt` fires, then unlinks it and
+/// ends with the signal's exit code; the final message says what the
+/// runtime answered (unlinked, no longer linked, or could not unlink). A
+/// failure while following ends the command and leaves the link.
 async fn follow_then_unlink<F>(
     client: &HostClient,
     instance: &InstanceId,
@@ -223,21 +224,15 @@ where
     let request = DevUnlinkRequest {
         id: instance.extension_id().clone(),
     };
-    match client.dev_unlink(&request).await {
-        Ok(answer) if answer.unlinked => {}
-        Ok(_) => text_line(err, &format!("codeg-cli: {instance} was no longer linked")),
+    let outcome = match client.dev_unlink(&request).await {
+        Ok(answer) if answer.unlinked => format!("unlinked {instance}"),
+        Ok(_) => format!("{instance} was no longer linked"),
         Err(failure) => {
             let message = &failure.message;
-            text_line(
-                err,
-                &format!("codeg-cli: could not unlink {instance}: {message}"),
-            );
+            format!("could not unlink {instance} ({message}); it may still be linked")
         }
-    }
-    Err(Failure::interrupted(
-        code,
-        format!("interrupted: unlinked {instance}"),
-    ))
+    };
+    Err(Failure::interrupted(code, format!("interrupted: {outcome}")))
 }
 
 #[cfg(test)]
@@ -289,7 +284,7 @@ mod tests {
 
         let mut shown: Vec<u8> = Vec::new();
         let linked = link(&client, "/work/board".to_string(), |preview| {
-            write_preview(preview, false, "en", &mut std::io::sink(), &mut shown);
+            write_preview(preview, false, false, "en", &mut std::io::sink(), &mut shown);
             ask_consent_with(
                 preview,
                 true,
@@ -401,6 +396,7 @@ mod tests {
             .await
             .expect_err("interrupted");
         assert_eq!(failure.exit_code(), 130);
+        assert_eq!(failure.message, "interrupted: unlinked dev:acme.board");
 
         let text = out.text();
         let starting = text.find("starting");
@@ -418,6 +414,43 @@ mod tests {
         let last = server.requests().last().map(|request| request.path.clone());
         assert_eq!(last.as_deref(), Some("/api/cli_ext_dev_unlink"));
         assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+    }
+
+    #[tokio::test]
+    async fn dev_reports_the_unlink_as_the_runtime_answered() {
+        let instance: InstanceId = "dev:acme.board".parse().expect("valid instance");
+        for (reply, expected) in [
+            (
+                FakeReply::ok(DevUnlinkResponse { unlinked: false }),
+                "interrupted: dev:acme.board was no longer linked",
+            ),
+            (
+                FakeReply::error(500, "internal", "the runtime is busy"),
+                "interrupted: could not unlink dev:acme.board",
+            ),
+        ] {
+            let server = FakeCliServer::start().expect("start the fake runtime");
+            server.reply_always(
+                route::LOGS,
+                FakeReply::ok(sample_answer(Vec::new(), 0, false)),
+            );
+            server.reply(route::DEV_UNLINK, reply);
+            let client = fake_client(&server).await;
+            let mut out: Vec<u8> = Vec::new();
+            let mut err: Vec<u8> = Vec::new();
+            let failure =
+                follow_then_unlink(&client, &instance, false, &mut out, &mut err, async { 143 })
+                    .await
+                    .expect_err("interrupted");
+            assert_eq!(failure.exit_code(), 143);
+            assert!(
+                failure.message.starts_with(expected),
+                "{expected:?}: {}",
+                failure.message
+            );
+            assert!(!failure.message.contains("unlinked"), "{}", failure.message);
+            assert_eq!(server.bodies(route::DEV_UNLINK).len(), 1);
+        }
     }
 
     #[tokio::test]

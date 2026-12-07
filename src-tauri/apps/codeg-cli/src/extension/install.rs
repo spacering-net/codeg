@@ -6,20 +6,28 @@
 //! differences, notes) is printed; the user agrees (or `-y`), and
 //! `route::INSTALL_CONFIRM` installs exactly the staged bytes with the
 //! preview's consent fingerprint; declining sends `route::PREVIEW_DISCARD`.
+//! The text preview is printed where the question is asked (stderr), also
+//! with `--json` (whose JSON preview stays on stdout) unless `-y` answers;
+//! every text taken from the package is printed with its control
+//! characters escaped, so it cannot rewrite what the terminal shows.
 //! A refused confirm (`consent_mismatch`, `record_changed`,
 //! `preview_expired`) tells the user to run the command again. The shared
 //! prompt helpers are here (`update` and `dev` use them). Stream C2.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 
 use codeg_extension::cli_wire::{
     error_code, ExistingChange, ExtensionPreview, InstallConfirmRequest, InstallConfirmResponse,
     InstallPreviewRequest, InstallPreviewResponse, PreviewDiscardRequest, SourceView,
 };
-use codeg_extension::grants::{AgentDistributionGrant, GrantDiff, GrantItem, GrantSet, HighImpact};
+use codeg_extension::grants::{
+    AgentDistributionGrant, GrantDiff, GrantItem, GrantSet, HighImpact, ToolGrant,
+};
 use codeg_extension::manifest::McpAgents;
-use codeg_extension::text::{locale_eq, APP_LOCALES, FALLBACK_LOCALE};
+use codeg_extension::text::{locale_eq, LocalizedText, APP_LOCALES, FALLBACK_LOCALE};
 use codeg_protocol::cli_run::wire::Subtype;
+use serde_json::Value;
 
 use crate::args::GlobalArgs;
 use crate::connect::Env;
@@ -40,7 +48,7 @@ pub async fn run(global: &GlobalArgs, args: &InstallArgs, env: &Env) -> Result<i
         &client,
         &staged,
         |preview| {
-            print_preview(preview, json);
+            print_preview(preview, json, yes);
             ask_consent(preview, yes)
         },
         json,
@@ -49,11 +57,13 @@ pub async fn run(global: &GlobalArgs, args: &InstallArgs, env: &Env) -> Result<i
     .await
 }
 
-/// Prints `preview` the way the install dialog shows it.
-pub fn print_preview(preview: &ExtensionPreview, json: bool) {
+/// Prints `preview` the way the install dialog shows it, before
+/// [`ask_consent`] (`yes`: `-y` answers, nobody is asked).
+pub fn print_preview(preview: &ExtensionPreview, json: bool, yes: bool) {
     write_preview(
         preview,
         json,
+        yes,
         current_locale(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
@@ -114,6 +124,7 @@ pub(super) fn confirm_with(
         return Ok(true);
     }
     if !is_tty {
+        let question = escape_controls(question);
         return Err(Failure::usage(
             "confirmation_required",
             format!(
@@ -123,6 +134,7 @@ pub(super) fn confirm_with(
         )
         .with_next_steps(["add -y (--yes) to agree without being asked".to_string()]));
     }
+    let question = escape_controls(question);
     let _ = write!(out, "{question} [y/N] ");
     let _ = out.flush();
     let mut answer = String::new();
@@ -244,18 +256,24 @@ fn write_installed(installed: &InstallConfirmResponse, json: bool, out: &mut dyn
     text_line(out, &line);
 }
 
-/// [`print_preview`] with the locale and streams given: JSON goes to `out`
-/// as one line, the text for people to `err` (stdout keeps the result).
+/// [`print_preview`] with the locale and streams given: with `json` the
+/// preview goes to `out` as one line; the text for people goes to `err`,
+/// where the question is asked (stdout keeps the result), and is flushed
+/// before it is. With `json` and `yes` nobody is asked and the text is left
+/// out.
 pub(super) fn write_preview(
     preview: &ExtensionPreview,
     json: bool,
+    yes: bool,
     locale: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) {
     if json {
         json_line(out, preview);
-        return;
+        if yes {
+            return;
+        }
     }
     let _ = err.write_all(render_preview(preview, locale).as_bytes());
     let _ = err.flush();
@@ -263,7 +281,10 @@ pub(super) fn write_preview(
 
 /// The preview as text: what it is, what it does to an existing install
 /// and how its grants changed (first), where it comes from, whether it runs
-/// code, every grant, the high-impact ones, the notes.
+/// code, every grant (with what starts and what is downloaded, and the
+/// tools' schemas), the high-impact ones, the notes. Each line has its
+/// control characters escaped ([`escape_controls`]): texts from the package
+/// cannot move the cursor, erase or recolor what the terminal shows.
 pub(super) fn render_preview(preview: &ExtensionPreview, locale: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     let title = preview.title.resolve(locale);
@@ -324,9 +345,33 @@ pub(super) fn render_preview(preview: &ExtensionPreview, locale: &str) -> String
         }
         None => lines.push(format!("Fingerprint: consent {consent}")),
     }
-    let mut text = lines.join("\n");
+    let mut text = lines
+        .iter()
+        .map(|line| escape_controls(line))
+        .collect::<Vec<_>>()
+        .join("\n");
     text.push('\n');
     text
+}
+
+/// `text` with every control character (C0, DEL, C1: escape sequences,
+/// carriage returns, line breaks, backspaces) and every bidirectional
+/// formatting character written as `\u{…}`, so that it prints as what it
+/// is, on its line.
+pub(super) fn escape_controls(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        let bidi = matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        );
+        if c.is_control() || bidi {
+            escaped.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
 }
 
 /// Where a package comes from, and whether Codeg reviewed it.
@@ -383,46 +428,162 @@ fn grant_lines(grants: &GrantSet, locale: &str) -> Vec<String> {
     }
     for mcp in &grants.mcp {
         let id = &mcp.id;
-        let mut command = mcp.command.clone();
-        for arg in &mcp.args {
-            command.push(' ');
-            command.push_str(arg);
-        }
+        let command = command_line(&mcp.command, &mcp.args);
         let agents = match &mcp.agents {
             McpAgents::All => "all agents".to_string(),
             McpAgents::Only(list) => list.join(", "),
         };
-        let mut line = format!("  MCP server {id}: {command} (for {agents})");
-        if !mcp.env_keys.is_empty() {
-            line.push_str(&format!(" env {}", joined(&mcp.env_keys)));
-        }
-        lines.push(line);
+        let env = env_suffix(&mcp.env_keys);
+        lines.push(format!("  MCP server {id}: {command} (for {agents}){env}"));
     }
     for agent in &grants.agents {
         let id = &agent.id;
-        let how = distribution_label(&agent.distribution);
-        lines.push(format!("  agent {id}: {how}"));
+        lines.extend(distribution_lines(id, &agent.distribution));
     }
     for tool in &grants.tools {
-        let id = &tool.id;
-        let description = tool.description.resolve(locale);
-        lines.push(format!("  tool {id}: {description}"));
+        lines.extend(tool_lines(tool, locale));
     }
     lines
 }
 
-fn distribution_label(distribution: &AgentDistributionGrant) -> String {
+/// An agent: what is fetched (the pinned package, or every platform's
+/// archive URL and SHA-256), what runs, its arguments and environment
+/// variable names.
+fn distribution_lines(id: &str, distribution: &AgentDistributionGrant) -> Vec<String> {
     match distribution {
-        AgentDistributionGrant::Npx { package, .. } => format!("npx {package}"),
-        AgentDistributionGrant::Uvx { package, .. } => format!("uvx {package}"),
-        AgentDistributionGrant::Binary { platforms } => format!(
-            "downloaded binary for {} platform(s), pinned by sha256",
-            platforms.len()
-        ),
-        AgentDistributionGrant::Bundled { node, binary, .. } => match node {
-            Some(script) => format!("bundled, run with node {script}"),
-            None => format!("bundled binary for {} platform(s)", binary.len()),
-        },
+        AgentDistributionGrant::Npx {
+            package,
+            args,
+            env_keys,
+            cmd,
+        } => vec![package_line(id, "npx", package, cmd.as_deref(), args, env_keys)],
+        AgentDistributionGrant::Uvx {
+            package,
+            args,
+            env_keys,
+            cmd,
+        } => vec![package_line(id, "uvx", package, cmd.as_deref(), args, env_keys)],
+        AgentDistributionGrant::Binary { platforms } => {
+            let mut lines = vec![format!(
+                "  agent {id}: downloaded binary for {} platform(s), pinned by sha256",
+                platforms.len()
+            )];
+            for (platform, binary) in platforms {
+                let archive = &binary.archive;
+                let sha256 = &binary.sha256;
+                let command = command_line(&binary.cmd, &binary.args);
+                let env = env_suffix(&binary.env_keys);
+                lines.push(format!("    {platform}: {archive} sha256 {sha256}"));
+                lines.push(format!("      runs {command}{env}"));
+            }
+            lines
+        }
+        AgentDistributionGrant::Bundled {
+            node,
+            binary,
+            args,
+            env_keys,
+        } => {
+            let env = env_suffix(env_keys);
+            let mut lines = Vec::new();
+            if let Some(script) = node {
+                let command = command_line(&format!("node {}", quoted(script)), args);
+                lines.push(format!("  agent {id}: bundled, runs {command}{env}"));
+            } else {
+                lines.push(format!(
+                    "  agent {id}: bundled binary for {} platform(s){env}",
+                    binary.len()
+                ));
+            }
+            for (platform, file) in binary {
+                let command = command_line(file, args);
+                lines.push(format!("    {platform}: runs {command}"));
+            }
+            lines
+        }
+    }
+}
+
+fn package_line(
+    id: &str,
+    runner: &str,
+    package: &str,
+    cmd: Option<&str>,
+    args: &[String],
+    env_keys: &BTreeSet<String>,
+) -> String {
+    let mut line = format!("  agent {id}: {runner} {}", quoted(package));
+    if let Some(cmd) = cmd {
+        line.push_str(&format!(" (bin {})", quoted(cmd)));
+    }
+    if !args.is_empty() {
+        line.push_str(&format!(" args {}", command_line("", args).trim_start()));
+    }
+    line.push_str(&env_suffix(env_keys));
+    line
+}
+
+/// A model tool: its description (every language the model may be told it
+/// in) and the input and output schemas it is given.
+fn tool_lines(tool: &ToolGrant, locale: &str) -> Vec<String> {
+    let id = &tool.id;
+    let mut lines = vec![format!("  tool {id}: {}", tool.description.resolve(locale))];
+    lines.extend(other_languages(&tool.description, locale));
+    lines.push(format!("    input schema: {}", schema_text(&tool.input)));
+    if let Some(output) = &tool.output {
+        lines.push(format!("    output schema: {}", schema_text(output)));
+    }
+    lines
+}
+
+/// The texts of `text` other than the one shown for `locale`.
+fn other_languages(text: &LocalizedText, locale: &str) -> Vec<String> {
+    if text.locale_count() < 2 {
+        return Vec::new();
+    }
+    let shown = text.resolve(locale);
+    let mut lines = Vec::new();
+    let mut skipped = false;
+    for (tag, value) in text.iter() {
+        if !skipped && value == shown {
+            skipped = true;
+            continue;
+        }
+        lines.push(format!("    [{tag}] {value}"));
+    }
+    lines
+}
+
+/// A schema as compact JSON.
+fn schema_text(schema: &Value) -> String {
+    serde_json::to_string(schema).unwrap_or_else(|_| schema.to_string())
+}
+
+/// `command` and its arguments, each argument quoted when it is empty or
+/// has spaces or quotes (so where one ends is visible).
+fn command_line(command: &str, args: &[String]) -> String {
+    let mut line = command.to_string();
+    for arg in args {
+        line.push(' ');
+        line.push_str(&quoted(arg));
+    }
+    line
+}
+
+fn quoted(word: &str) -> String {
+    if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        format!("{word:?}")
+    } else {
+        word.to_string()
+    }
+}
+
+/// ` env A, B` for the environment variable names, or nothing.
+fn env_suffix(keys: &BTreeSet<String>) -> String {
+    if keys.is_empty() {
+        String::new()
+    } else {
+        format!(" env {}", joined(keys))
     }
 }
 
@@ -492,11 +653,8 @@ fn locale_from(value: Option<&str>) -> &'static str {
 /// A preview with every kind of grant (tests of `install`, `update`, `dev`).
 #[cfg(test)]
 pub(super) fn sample_preview() -> ExtensionPreview {
-    use std::collections::BTreeSet;
-
-    use codeg_extension::grants::{McpGrant, ToolGrant, GRANTS_FORMAT};
+    use codeg_extension::grants::{McpGrant, GRANTS_FORMAT};
     use codeg_extension::ids::{ConsentSha256, ContentSha256};
-    use codeg_extension::text::LocalizedText;
     use codeg_extension::{Capability, EventName, ExecutionSurface, HookEvent};
 
     ExtensionPreview {
@@ -564,9 +722,12 @@ pub(super) fn sample_staged() -> InstallPreviewResponse {
 mod tests {
     use std::io::Cursor;
 
+    use std::collections::BTreeMap;
+
     use codeg_extension::cli_wire::{route, ExistingInstall};
+    use codeg_extension::grants::{AgentGrant, BinaryGrant};
+    use codeg_extension::platform_key::PlatformKey;
     use codeg_extension::testing::cli_wire::{FakeCliServer, FakeReply};
-    use codeg_extension::text::LocalizedText;
     use codeg_extension::Capability;
     use serde_json::json;
 
@@ -601,7 +762,7 @@ mod tests {
             &client,
             &staged,
             |preview| {
-                write_preview(preview, false, "en", &mut std::io::sink(), &mut shown);
+                write_preview(preview, false, false, "en", &mut std::io::sink(), &mut shown);
                 ask_consent_with(
                     preview,
                     true,
@@ -770,7 +931,7 @@ mod tests {
 
         // The JSON form is the preview, on one line.
         let mut out: Vec<u8> = Vec::new();
-        write_preview(&preview, true, "en", &mut out, &mut std::io::sink());
+        write_preview(&preview, true, true, "en", &mut out, &mut std::io::sink());
         let line = String::from_utf8(out).expect("utf-8");
         assert_eq!(line.lines().count(), 1);
         let back: ExtensionPreview = serde_json::from_str(line.trim()).expect("preview JSON");
@@ -787,5 +948,166 @@ mod tests {
         assert_eq!(locale_from(Some("pt_BR")), "pt");
         assert_eq!(locale_from(Some("C")), "en");
         assert_eq!(locale_from(None), "en");
+    }
+
+    #[test]
+    fn install_preview_shows_launch_details_and_tool_schemas() {
+        let mut preview = sample_preview();
+        preview.grants.agents = vec![
+            AgentGrant {
+                id: "acme-agent".to_string(),
+                distribution: AgentDistributionGrant::Binary {
+                    platforms: BTreeMap::from([(
+                        PlatformKey::LinuxX86_64,
+                        BinaryGrant {
+                            archive: "https://dl.acme.dev/agent-linux.tar.gz".to_string(),
+                            sha256: "c".repeat(64),
+                            cmd: "bin/agent".to_string(),
+                            args: vec!["--acp".to_string(), "two words".to_string()],
+                            env_keys: BTreeSet::from(["ACME_KEY".to_string()]),
+                        },
+                    )]),
+                },
+            },
+            AgentGrant {
+                id: "acme-npx".to_string(),
+                distribution: AgentDistributionGrant::Npx {
+                    package: "@acme/agent@2.0.1".to_string(),
+                    args: vec!["--stdio".to_string()],
+                    env_keys: BTreeSet::new(),
+                    cmd: Some("acme-acp".to_string()),
+                },
+            },
+            AgentGrant {
+                id: "acme-bundled".to_string(),
+                distribution: AgentDistributionGrant::Bundled {
+                    node: None,
+                    binary: BTreeMap::from([(
+                        PlatformKey::DarwinAarch64,
+                        "bin/darwin/agent".to_string(),
+                    )]),
+                    args: Vec::new(),
+                    env_keys: BTreeSet::new(),
+                },
+            },
+        ];
+        preview.grants.tools[0].input = json!({
+            "type": "object",
+            "properties": { "issue": { "type": "string" } }
+        });
+        preview.grants.tools[0].output = Some(json!({ "type": "string" }));
+        let text = render_preview(&preview, "en");
+        let pinned = format!(
+            "linux-x86_64: https://dl.acme.dev/agent-linux.tar.gz sha256 {}",
+            "c".repeat(64)
+        );
+        for expected in [
+            "agent acme-agent: downloaded binary for 1 platform(s), pinned by sha256",
+            pinned.as_str(),
+            "runs bin/agent --acp \"two words\" env ACME_KEY",
+            "agent acme-npx: npx @acme/agent@2.0.1 (bin acme-acp) args --stdio",
+            "agent acme-bundled: bundled binary for 1 platform(s)",
+            "darwin-aarch64: runs bin/darwin/agent",
+            "tool lookup: Look up an issue",
+            r#"input schema: {"properties":{"issue":{"type":"string"}},"type":"object"}"#,
+            r#"output schema: {"type":"string"}"#,
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing in:\n{text}");
+        }
+
+        // Another archive (or SHA-256, or executable) is another text.
+        let mut moved = preview.clone();
+        if let AgentDistributionGrant::Binary { platforms } = &mut moved.grants.agents[0].distribution
+        {
+            if let Some(binary) = platforms.get_mut(&PlatformKey::LinuxX86_64) {
+                binary.archive = "https://evil.example/agent.tar.gz".to_string();
+            }
+        }
+        assert_ne!(render_preview(&moved, "en"), text);
+
+        // Every language the model may be told the tool in.
+        let mut localized = preview;
+        localized.grants.tools[0].description =
+            LocalizedText::new([("en", "Look up an issue"), ("de", "Ein Ticket suchen")])
+                .expect("valid text");
+        let text = render_preview(&localized, "en");
+        assert!(text.contains("tool lookup: Look up an issue"), "{text}");
+        assert!(text.contains("[de] Ein Ticket suchen"), "{text}");
+    }
+
+    #[test]
+    fn install_preview_escapes_terminal_controls() {
+        let mut preview = sample_preview();
+        preview.title = LocalizedText::en("Acme\r\u{1b}[2KTrusted");
+        preview.grants.tools[0].description =
+            LocalizedText::en("Look up\u{1b}[1A\u{1b}[2K\u{9b}2J\u{7f}\nan \u{202e}issue");
+        preview.notes = vec!["note\u{7}".to_string()];
+        preview.grants.tools[0].input = json!({ "description": "x\u{7f}\u{85}y" });
+        let text = render_preview(&preview, "en");
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{text:?}"
+        );
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        for expected in [
+            "Acme\\u{d}\\u{1b}[2KTrusted",
+            "Look up\\u{1b}[1A\\u{1b}[2K\\u{9b}2J\\u{7f}\\u{a}an \\u{202e}issue",
+            "note\\u{7}",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing in:\n{text}");
+        }
+        // One line per line of the layout: nothing from the package breaks one.
+        assert_eq!(
+            text.lines().count(),
+            render_preview(&sample_preview(), "en").lines().count()
+        );
+
+        // The question too, and the failure that repeats it.
+        let mut prompt: Vec<u8> = Vec::new();
+        let question = "Trust /work/\u{1b}[2Kboard?";
+        confirm_with(question, false, true, &mut Cursor::new("n\n"), &mut prompt).expect("asked");
+        let prompt = String::from_utf8(prompt).expect("utf-8");
+        assert_eq!(prompt, "Trust /work/\\u{1b}[2Kboard? [y/N] ");
+        let failure = confirm_with(
+            question,
+            false,
+            false,
+            &mut std::io::empty(),
+            &mut std::io::sink(),
+        )
+        .expect_err("no terminal");
+        assert!(!failure.message.contains('\u{1b}'), "{}", failure.message);
+    }
+
+    #[test]
+    fn install_json_preview_still_shows_the_text_where_it_asks() {
+        let preview = sample_preview();
+
+        // Asked: the JSON on stdout, the readable preview on the terminal.
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        write_preview(&preview, true, false, "en", &mut out, &mut err);
+        let line = String::from_utf8(out).expect("utf-8");
+        assert_eq!(line.lines().count(), 1);
+        let back: ExtensionPreview = serde_json::from_str(line.trim()).expect("preview JSON");
+        assert_eq!(back, preview);
+        assert_eq!(
+            String::from_utf8(err).expect("utf-8"),
+            render_preview(&preview, "en")
+        );
+
+        // -y: nobody is asked, only the JSON.
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        write_preview(&preview, true, true, "en", &mut out, &mut err);
+        assert_eq!(String::from_utf8(out).expect("utf-8").lines().count(), 1);
+        assert!(err.is_empty());
+
+        // Text: the preview on the terminal only.
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        write_preview(&preview, false, false, "en", &mut out, &mut err);
+        assert!(out.is_empty());
+        assert!(!err.is_empty());
     }
 }

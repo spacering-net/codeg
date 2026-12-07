@@ -10,10 +10,14 @@
 //! 2. connects to the descriptor's loopback endpoint (no proxy, never the
 //!    discovery files) and sends `McpLaunchDescriptor::request_head`;
 //!    anything but `101` ends it with the status's meaning (410: the
-//!    extension was disabled or updated, start a new session);
+//!    extension was disabled or updated, start a new session), and so does
+//!    a `101` without `Connection: Upgrade` and `Upgrade: codeg-ext-mcp`;
 //! 3. relays bytes both ways — stdin → socket, socket → stdout — until
-//!    either side closes; then exits (a stdin reader blocked on a pipe is
-//!    left to `shutdown_background`, as `main` does).
+//!    either side closes; the socket is read on its own, so Codeg closing
+//!    it is seen even while the agent does not read its stdout; what is
+//!    still queued for the agent then gets [`DRAIN_TIMEOUT`]; then exits (a
+//!    stdin reader or stdout writer blocked on a pipe is left to
+//!    `shutdown_background`, as `main` does).
 //!
 //! Never writes anything but relayed bytes to stdout. Tested against
 //! `schema/mcp-relay.fixture.json` and `codeg_extension::testing::mcp`'s fake
@@ -25,7 +29,7 @@ use std::time::Duration;
 use codeg_extension::mcp_launch::{
     McpLaunchDescriptor, McpLaunchError, MCP_LAUNCH_ENV, RELAY_STATUS_BAD_REQUEST,
     RELAY_STATUS_FORBIDDEN, RELAY_STATUS_GONE, RELAY_STATUS_NOT_FOUND, RELAY_STATUS_SWITCHING,
-    RELAY_STATUS_UNAUTHORIZED, RELAY_STATUS_UNAVAILABLE,
+    RELAY_STATUS_UNAUTHORIZED, RELAY_STATUS_UNAVAILABLE, RELAY_UPGRADE,
 };
 use codeg_protocol::cli_run::wire::Subtype;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -42,6 +46,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Bytes copied at a time in each direction.
 const RELAY_BUFFER_BYTES: usize = 64 * 1024;
+
+/// How long the agent gets, once the relay ended, to take what is still
+/// queued for its stdout (and Codeg to take the write shutdown).
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Most bytes from Codeg held for an agent that does not read its stdout;
+/// past it the agent is taken to be stuck and the relay ends.
+const MAX_PENDING_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Runs the launcher; `Ok` carries the exit code.
 pub async fn run() -> Result<i32, Failure> {
@@ -107,9 +119,9 @@ async fn exchange(
     };
     let mut stream = TcpStream::connect(address).await.map_err(lost)?;
     stream.write_all(head.as_bytes()).await.map_err(lost)?;
-    let answer = read_response_head(&mut stream).await?;
-    let Some(status) = status_of(&answer) else {
-        let line = String::from_utf8_lossy(&answer);
+    let raw = read_response_head(&mut stream).await?;
+    let Some(answer) = parse_answer(&raw) else {
+        let line = String::from_utf8_lossy(&raw);
         let line = line.lines().next().unwrap_or_default();
         return Err(Failure::new(
             Subtype::ErrorDuringExecution,
@@ -117,11 +129,21 @@ async fn exchange(
             format!("Codeg's MCP relay at {address} answered with something unexpected: {line:?}"),
         ));
     };
-    if status == RELAY_STATUS_SWITCHING {
-        Ok(stream)
-    } else {
-        Err(rejected(descriptor, status))
+    if answer.status != RELAY_STATUS_SWITCHING {
+        return Err(rejected(descriptor, answer.status));
     }
+    if !answer.switches_to_relay {
+        return Err(Failure::new(
+            Subtype::ErrorDuringExecution,
+            "relay_bad_answer",
+            format!(
+                "Codeg's MCP relay at {address} answered 101 without switching to \
+                 {RELAY_UPGRADE} (`HTTP/1.1`, `Connection: Upgrade` and `Upgrade: \
+                 {RELAY_UPGRADE}` are required); nothing was relayed"
+            ),
+        ));
+    }
+    Ok(stream)
 }
 
 /// The answer's head, up to and including its empty line, read one byte at
@@ -159,15 +181,65 @@ where
     Ok(head)
 }
 
-/// The status code of an `HTTP/1.x NNN …` status line.
-fn status_of(head: &[u8]) -> Option<u16> {
+/// What the launcher reads from the handshake's answer.
+#[derive(Debug, PartialEq, Eq)]
+struct AnswerHead {
+    /// The three-digit status.
+    status: u16,
+    /// `HTTP/1.1`, a `Connection` header with the `upgrade` token and the
+    /// `Upgrade` header(s) naming exactly [`RELAY_UPGRADE`] (names and
+    /// tokens case-insensitive, as HTTP has them), every header line well
+    /// formed: only then is the connection the relay's pipe.
+    switches_to_relay: bool,
+}
+
+/// Parses an answer head (`HTTP/1.x NNN …` status line, then headers);
+/// `None` when the status line is not one.
+fn parse_answer(head: &[u8]) -> Option<AnswerHead> {
     let text = std::str::from_utf8(head).ok()?;
-    let line = text.split("\r\n").next()?;
-    let mut parts = line.splitn(3, ' ');
-    if !parts.next()?.starts_with("HTTP/1.") {
+    let mut lines = text.split("\r\n");
+    let mut parts = lines.next()?.splitn(3, ' ');
+    let version = parts.next()?;
+    if !version.starts_with("HTTP/1.") {
         return None;
     }
-    parts.next()?.parse().ok()
+    let code = parts.next()?;
+    if code.len() != 3 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let status: u16 = code.parse().ok()?;
+    let mut well_formed = true;
+    let mut connection_upgrade = false;
+    let mut protocols: Vec<&str> = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            well_formed = false;
+            continue;
+        };
+        if name.eq_ignore_ascii_case("connection") {
+            connection_upgrade |= value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+        } else if name.eq_ignore_ascii_case("upgrade") {
+            protocols.extend(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|token| !token.is_empty()),
+            );
+        }
+    }
+    let switches_to_relay = well_formed
+        && version == "HTTP/1.1"
+        && connection_upgrade
+        && matches!(protocols.as_slice(), [only] if only.eq_ignore_ascii_case(RELAY_UPGRADE));
+    Some(AnswerHead {
+        status,
+        switches_to_relay,
+    })
 }
 
 /// What a refused handshake means for the person reading the agent's log.
@@ -215,14 +287,32 @@ fn rejected(descriptor: &McpLaunchDescriptor, status: u16) -> Failure {
 /// Step 3: copies stdin to `stream` and `stream` to stdout until either
 /// side ends.
 pub async fn relay(stream: TcpStream) -> Result<(), Failure> {
-    relay_with(stream, tokio::io::stdin(), tokio::io::stdout()).await
+    relay_with(
+        stream,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        DRAIN_TIMEOUT,
+    )
+    .await
 }
 
-/// [`relay`] with the agent's side given. Ends when either direction ends:
-/// `input` closed (the agent is done; Codeg is told by a write shutdown) or
-/// the socket closed (Codeg ended the server). A reader still blocked on
-/// the process's stdin is left to `main`'s `shutdown_background`.
-async fn relay_with<I, O>(stream: TcpStream, mut input: I, mut output: O) -> Result<(), Failure>
+/// [`relay`] with the agent's side and the drain time given. Ends when
+/// either direction ends: `input` closed (the agent is done; Codeg is told
+/// by a write shutdown) or the socket closed (Codeg ended the server).
+///
+/// The socket is read independently of writing to `output`: what Codeg
+/// sends is queued (up to [`MAX_PENDING_OUTPUT_BYTES`]) while `output`
+/// takes it, so an agent that keeps its stdin open but stops reading its
+/// stdout does not hide Codeg closing the socket. Once the relay ended,
+/// the queue gets `drain` to be written and flushed. A reader or writer
+/// still blocked on the process's stdin or stdout is left to `main`'s
+/// `shutdown_background`.
+async fn relay_with<I, O>(
+    stream: TcpStream,
+    mut input: I,
+    mut output: O,
+    drain: Duration,
+) -> Result<(), Failure>
 where
     I: AsyncRead + Unpin,
     O: AsyncWrite + Unpin,
@@ -230,21 +320,91 @@ where
     let (mut from_codeg, mut to_codeg) = stream.into_split();
     let upstream = async {
         let copied = pipe(&mut input, &mut to_codeg).await;
-        let _ = to_codeg.shutdown().await;
+        let _ = tokio::time::timeout(drain, to_codeg.shutdown()).await;
         copied
     };
-    let downstream = pipe(&mut from_codeg, &mut output);
-    let ended = tokio::select! {
-        copied = upstream => copied,
-        copied = downstream => copied,
+    tokio::pin!(upstream);
+    let mut chunk = vec![0u8; RELAY_BUFFER_BYTES];
+    // Read from Codeg, not yet written to `output`.
+    let mut pending: Vec<u8> = Vec::new();
+    // Written to `output` and not flushed since.
+    let mut unflushed = false;
+    // Every branch's future is cancel-safe (a write that did not complete
+    // wrote nothing; a read that did not complete read nothing).
+    let ended: std::io::Result<()> = loop {
+        tokio::select! {
+            copied = &mut upstream => break copied.map(|_| ()),
+            read = from_codeg.read(&mut chunk) => match read {
+                Ok(0) => break Ok(()),
+                Ok(read) => {
+                    if pending.len() + read > MAX_PENDING_OUTPUT_BYTES {
+                        let mib = MAX_PENDING_OUTPUT_BYTES / (1024 * 1024);
+                        return Err(stalled(format!(
+                            "the agent stopped reading the MCP server's output (more than \
+                             {mib} MiB waiting); the relay was ended"
+                        )));
+                    }
+                    pending.extend_from_slice(&chunk[..read]);
+                }
+                Err(error) => break Err(error),
+            },
+            step = deliver(&mut output, &pending), if !pending.is_empty() || unflushed => {
+                match step {
+                    Ok(0) => unflushed = false,
+                    Ok(written) => {
+                        pending.drain(..written);
+                        unflushed = true;
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
+        }
     };
-    ended.map(|_| ()).map_err(|error| {
-        Failure::new(
-            Subtype::ErrorDuringExecution,
-            "relay_broken",
-            format!("the MCP relay broke: {error}"),
-        )
+    let waiting = pending.len();
+    let drained = tokio::time::timeout(drain, async {
+        output.write_all(&pending).await?;
+        output.flush().await
     })
+    .await;
+    ended.map_err(broken)?;
+    match drained {
+        Ok(result) => result.map_err(broken),
+        Err(_) => {
+            let millis = drain.as_millis();
+            Err(stalled(format!(
+                "the MCP relay ended, but the agent did not take the last {waiting} byte(s) of \
+                 the server's output within {millis} ms"
+            )))
+        }
+    }
+}
+
+/// One step towards `output`: writes some of `pending`, or flushes when
+/// nothing is pending. `Ok(0)` means flushed; otherwise the bytes written.
+async fn deliver<O>(output: &mut O, pending: &[u8]) -> std::io::Result<usize>
+where
+    O: AsyncWrite + Unpin,
+{
+    if pending.is_empty() {
+        output.flush().await?;
+        return Ok(0);
+    }
+    match output.write(pending).await? {
+        0 => Err(std::io::ErrorKind::WriteZero.into()),
+        written => Ok(written),
+    }
+}
+
+fn broken(error: std::io::Error) -> Failure {
+    Failure::new(
+        Subtype::ErrorDuringExecution,
+        "relay_broken",
+        format!("the MCP relay broke: {error}"),
+    )
+}
+
+fn stalled(message: String) -> Failure {
+    Failure::new(Subtype::ErrorDuringExecution, "relay_stalled", message)
 }
 
 /// Copies until `reader` ends, flushing after every chunk (an MCP message
@@ -283,6 +443,9 @@ mod tests {
     const FIXTURE: &str =
         include_str!("../../../../crates/codeg-extension/schema/mcp-relay.fixture.json");
 
+    /// The drain time in tests: short, so a stalled agent ends them quickly.
+    const TEST_DRAIN: Duration = Duration::from_millis(200);
+
     fn fixture() -> Value {
         serde_json::from_str(FIXTURE).expect("the relay fixture")
     }
@@ -306,7 +469,7 @@ mod tests {
         O: AsyncWrite + Unpin,
     {
         let stream = handshake(descriptor).await?;
-        relay_with(stream, input, output).await
+        relay_with(stream, input, output, TEST_DRAIN).await
     }
 
     async fn read_request_head(socket: &mut TcpStream) -> String {
@@ -491,7 +654,12 @@ mod tests {
         let stream = handshake(&issued).await.expect("switched");
         let (mut agent_writes, launcher_stdin) = tokio::io::duplex(4096);
         let (launcher_stdout, mut agent_reads) = tokio::io::duplex(4096);
-        let relaying = tokio::spawn(relay_with(stream, launcher_stdin, launcher_stdout));
+        let relaying = tokio::spawn(relay_with(
+            stream,
+            launcher_stdin,
+            launcher_stdout,
+            TEST_DRAIN,
+        ));
         let line = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n";
         agent_writes.write_all(line).await.expect("write");
         let mut echoed = vec![0u8; line.len()];
@@ -523,7 +691,12 @@ mod tests {
         let stream = handshake(&descriptor).await.expect("switched");
         let (mut agent_writes, launcher_stdin) = tokio::io::duplex(4096);
         let (launcher_stdout, mut agent_reads) = tokio::io::duplex(4096);
-        let relaying = tokio::spawn(relay_with(stream, launcher_stdin, launcher_stdout));
+        let relaying = tokio::spawn(relay_with(
+            stream,
+            launcher_stdin,
+            launcher_stdout,
+            TEST_DRAIN,
+        ));
         let mut early = [0u8; 6];
         agent_reads
             .read_exact(&mut early)
@@ -540,6 +713,72 @@ mod tests {
             .expect("the relay task")
             .expect("ended by Codeg");
         drop(agent_writes);
+    }
+
+    #[tokio::test]
+    async fn mcp_launch_refuses_an_incomplete_upgrade() {
+        // A 101 is relayed only with HTTP/1.1, `Connection: Upgrade` and
+        // `Upgrade: codeg-ext-mcp` (alone); anything else ends before a
+        // byte is relayed.
+        for answer in [
+            "HTTP/1.1 101 Switching Protocols\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: keep-alive\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp, websocket\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nUpgrade: h2c\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nbroken\r\n\r\n",
+            "HTTP/1.0 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 1010 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+        ] {
+            let (port, runtime) = answering(answer.as_bytes().to_vec()).await;
+            let descriptor = McpLaunchDescriptor::new(port, "cred", &server_ref("sentry"));
+            let failure = handshake(&descriptor).await.expect_err(answer);
+            assert_eq!(failure.code, "relay_bad_answer", "{answer:?}");
+            runtime.await.expect("runtime");
+        }
+
+        // Header names and tokens are case-insensitive, and Connection may
+        // carry more tokens.
+        let answer = "HTTP/1.1 101 Switching Protocols\r\nconnection: keep-alive, upgrade\r\n\
+                      UPGRADE: Codeg-Ext-Mcp\r\n\r\n";
+        let (port, runtime) = answering(answer.as_bytes().to_vec()).await;
+        let descriptor = McpLaunchDescriptor::new(port, "cred", &server_ref("sentry"));
+        handshake(&descriptor).await.expect("switched");
+        runtime.await.expect("runtime");
+    }
+
+    #[tokio::test]
+    async fn mcp_launch_ends_when_codeg_closes_while_the_agent_does_not_read() {
+        // The agent keeps stdin open and never reads stdout; Codeg sends
+        // more than the pipe holds and closes. The relay sees the close,
+        // gives the queue its drain time and ends.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let runtime = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _head = read_request_head(&mut socket).await;
+            let answer = response_head(RELAY_STATUS_SWITCHING);
+            socket.write_all(answer.as_bytes()).await.expect("answer");
+            socket
+                .write_all(&vec![b'x'; 256 * 1024])
+                .await
+                .expect("output");
+        });
+        let descriptor = McpLaunchDescriptor::new(port, "cred", &server_ref("sentry"));
+        let stream = handshake(&descriptor).await.expect("switched");
+        let (_agent_writes, launcher_stdin) = tokio::io::duplex(64);
+        let (launcher_stdout, _agent_reads) = tokio::io::duplex(64);
+        let ended = tokio::time::timeout(
+            Duration::from_secs(20),
+            relay_with(stream, launcher_stdin, launcher_stdout, TEST_DRAIN),
+        )
+        .await
+        .expect("the relay ends although the agent reads nothing");
+        let failure = ended.expect_err("the output was not taken");
+        assert_eq!(failure.code, "relay_stalled");
+        runtime.await.expect("runtime");
     }
 
     #[tokio::test]

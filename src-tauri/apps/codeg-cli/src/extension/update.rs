@@ -29,7 +29,7 @@ pub async fn run(global: &GlobalArgs, args: &UpdateArgs, env: &Env) -> Result<i3
         &id,
         &answer,
         |preview| {
-            print_preview(preview, json);
+            print_preview(preview, json, yes);
             ask_consent(preview, yes)
         },
         json,
@@ -160,7 +160,7 @@ mod tests {
             &id,
             &answer,
             |preview| {
-                write_preview(preview, false, "en", &mut std::io::sink(), &mut shown);
+                write_preview(preview, false, false, "en", &mut std::io::sink(), &mut shown);
                 ask_consent_with(preview, true, false, &mut std::io::empty(), &mut prompt)
             },
             false,
