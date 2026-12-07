@@ -176,7 +176,13 @@ describe("useSessionFeedback", () => {
       await result.current.submit("late note")
     })
 
-    expect(onResendAsPrompt).toHaveBeenCalledWith("late note")
+    expect(onResendAsPrompt).toHaveBeenCalledWith({
+      handle: null,
+      display: {
+        text: "late note",
+        blocks: [{ type: "text", text: "late note" }],
+      },
+    })
     expect(result.current.dialogOpen).toBe(false)
     expect(toast.info).toHaveBeenCalled()
   })
@@ -449,7 +455,13 @@ describe("useSessionFeedback", () => {
 
     act(() => result.current.resendNote("n1"))
 
-    expect(onResendAsPrompt).toHaveBeenCalledWith("use pnpm")
+    expect(onResendAsPrompt).toHaveBeenCalledWith({
+      handle: null,
+      display: {
+        text: "use pnpm",
+        blocks: [{ type: "text", text: "use pnpm" }],
+      },
+    })
     expect(onResendAsPrompt).toHaveBeenCalledTimes(1)
     expect(result.current.showList).toBe(false)
   })

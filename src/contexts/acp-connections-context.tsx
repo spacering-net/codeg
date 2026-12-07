@@ -37,7 +37,7 @@ import {
 import {
   acpConnect,
   acpGetAgentStatus,
-  acpPrompt,
+  acpPromptOutcome,
   acpSetMode,
   acpSetConfigOption,
   acpSetComposerMode,
@@ -96,6 +96,7 @@ import type {
   SessionModeStateInfo,
   SessionUsageUpdateInfo,
   PromptCapabilitiesInfo,
+  PromptHandle,
   PromptInputBlock,
   RemoteControlInfo,
   ToolApprovalInfo,
@@ -137,7 +138,11 @@ import {
   type AcpErrorLevel,
 } from "@/lib/acp-error-presentation"
 import { dismissNotification, notify, type NotifyAction } from "@/lib/notify"
-import { PermissionAnswerRefusedError } from "@/lib/extensions/acp-compat"
+import {
+  admittedOrThrow,
+  PermissionAnswerRefusedError,
+  promptSendArgs,
+} from "@/lib/extensions/acp-compat"
 import type { SnapshotPatch } from "@/lib/snapshot-denormalize"
 import {
   appendLiveToolRawOutput,
@@ -3811,6 +3816,9 @@ export interface AcpActionsValue {
       conversationId?: number | null
       clientMessageId?: string | null
       rewind?: PromptRewindTarget | null
+      /** A held prompt (plan §7.3): the backend sends what it holds for this
+       *  handle; `blocks` are not sent. Never with `rewind`. */
+      promptHandle?: PromptHandle | null
     }
   ): Promise<boolean>
   setMode(contextKey: string, modeId: string): Promise<void>
@@ -8824,6 +8832,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         conversationId?: number | null
         clientMessageId?: string | null
         rewind?: PromptRewindTarget | null
+        promptHandle?: PromptHandle | null
       }
     ) => {
       // Cut-off taken synchronously: only the setters already in flight.
@@ -8844,13 +8853,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       lastActivityRef.current.set(contextKey, Date.now())
       try {
-        await acpPrompt(
-          conn.connectionId,
-          blocks,
-          opts?.folderId ?? null,
-          opts?.conversationId ?? null,
-          opts?.clientMessageId ?? null,
-          opts?.rewind ?? null
+        // `acpPrompt`'s contract (rejections included), plus the held prompt
+        // a rerouted send carries (`heldPromptOf`) and a handle to send.
+        const send = promptSendArgs(blocks, opts)
+        admittedOrThrow(
+          await acpPromptOutcome(conn.connectionId, send.blocks, send.options)
         )
       } catch (e) {
         // Same reasoning as `cancel`: the backend disowning this id proves the
