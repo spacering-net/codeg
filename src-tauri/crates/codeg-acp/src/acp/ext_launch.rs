@@ -421,7 +421,8 @@ pub(crate) fn append_extension_servers(
 /// The instructions of a launch, as they are delivered: in `systemPrompt`
 /// (append mode, one text block per extension) for an agent that advertises
 /// `sessionCapabilities.systemPrompt`, otherwise as extension-context frames
-/// (one per extension) for the first prompt.
+/// for the first prompt — one per extension, or more when its instructions
+/// together are larger than a frame carries ([`frame_bodies`]).
 #[derive(Debug, Default)]
 pub struct InstructionsDelivery {
     /// What every session request of the connection (or of the fork and its
@@ -429,13 +430,17 @@ pub struct InstructionsDelivery {
     pub system_prompt: Option<SystemPrompt>,
     /// The frames that ride the first prompt.
     pub frames: Vec<PromptInputBlock>,
-    /// Extensions whose instructions could not be put in a frame.
+    /// Extensions some of whose instructions could not be put in a frame.
     pub undelivered: Vec<InstanceId>,
 }
 
+/// What separates two instructions of one extension in a body.
+const INSTRUCTION_SEPARATOR: &str = "\n\n";
+
 /// How `instructions` reach the agent (see [`InstructionsDelivery`]). The
 /// body of each extension is its instructions in chain order, separated by
-/// blank lines.
+/// blank lines; as frames, split between instructions so that no body is
+/// over `MAX_EXTENSION_CONTEXT_BODY_BYTES`.
 pub fn instructions_delivery(
     instructions: &[ExtensionText],
     supports_system_prompt: bool,
@@ -445,33 +450,69 @@ pub fn instructions_delivery(
     if supports_system_prompt {
         let content: Vec<ContentBlock> = groups
             .into_iter()
-            .map(|(_, body)| ContentBlock::from(body))
+            .map(|(_, parts)| ContentBlock::from(parts.join(INSTRUCTION_SEPARATOR)))
             .collect();
         if !content.is_empty() {
             delivery.system_prompt = Some(SystemPrompt::new(content));
         }
         return delivery;
     }
-    for (instance, body) in groups {
-        match codeg_history::acp::agent_mentions::render_extension_context_frame(
-            &instance.to_string(),
-            &body,
+    for (instance, parts) in groups {
+        let mut undelivered = false;
+        for body in frame_bodies(
+            &parts,
+            codeg_history::acp::agent_mentions::MAX_EXTENSION_CONTEXT_BODY_BYTES,
         ) {
-            Some(text) => delivery.frames.push(PromptInputBlock::Text { text }),
-            None => {
-                tracing::warn!(target: "codeg_lib::extensions::hooks",
-                    "[ext] the instructions of {instance} do not fit an extension-context frame \
-                     ({} bytes); not delivered",
-                    body.len()
-                );
-                delivery.undelivered.push(instance);
+            match codeg_history::acp::agent_mentions::render_extension_context_frame(
+                &instance.to_string(),
+                &body,
+            ) {
+                Some(text) => delivery.frames.push(PromptInputBlock::Text { text }),
+                None => {
+                    tracing::warn!(target: "codeg_lib::extensions::hooks",
+                        "[ext] an instruction of {instance} does not fit an extension-context \
+                         frame ({} bytes); not delivered",
+                        body.len()
+                    );
+                    undelivered = true;
+                }
             }
+        }
+        if undelivered {
+            delivery.undelivered.push(instance);
         }
     }
     delivery
 }
 
-fn group_by_instance(instructions: &[ExtensionText]) -> Vec<(InstanceId, String)> {
+/// The bodies of the frames that carry `parts` (one extension's
+/// instructions, in order): as few as possible, each at most `limit` bytes,
+/// split only between instructions — never inside one — and joined with a
+/// blank line within a body. An instruction is at most 8 KiB
+/// (`MAX_INSTRUCTION_BYTES`), so every body fits a 32 KiB frame; one that
+/// alone is over `limit` gets a body of its own, which the frame then
+/// refuses.
+pub fn frame_bodies(parts: &[&str], limit: usize) -> Vec<String> {
+    let mut bodies = Vec::new();
+    let mut current = String::new();
+    for part in parts {
+        if !current.is_empty() && current.len() + INSTRUCTION_SEPARATOR.len() + part.len() > limit {
+            bodies.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str(INSTRUCTION_SEPARATOR);
+        }
+        current.push_str(part);
+    }
+    if !current.is_empty() {
+        bodies.push(current);
+    }
+    bodies
+}
+
+/// Each extension's non-blank instructions, in chain order, extensions in
+/// the order they first appear.
+fn group_by_instance(instructions: &[ExtensionText]) -> Vec<(InstanceId, Vec<&str>)> {
     let mut groups: Vec<(InstanceId, Vec<&str>)> = Vec::new();
     for entry in instructions {
         if entry.text.trim().is_empty() {
@@ -486,9 +527,6 @@ fn group_by_instance(instructions: &[ExtensionText]) -> Vec<(InstanceId, String)
         }
     }
     groups
-        .into_iter()
-        .map(|(instance, parts)| (instance, parts.join("\n\n")))
-        .collect()
 }
 
 /// Seam, `run_connection`, in the handshake, before the session requests:
@@ -1600,6 +1638,28 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn ext_launch_instructions_split_into_frames_that_fit() {
+        // Four 8 KiB instructions of one extension: 32 KiB, within what the
+        // chain accepts, but over a frame once joined — two frames, split
+        // between instructions, nothing lost.
+        let parts: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|c| c.repeat(codeg_extension::hooks::MAX_INSTRUCTION_BYTES))
+            .collect();
+        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let limit = codeg_history::acp::agent_mentions::MAX_EXTENSION_CONTEXT_BODY_BYTES;
+        let bodies = frame_bodies(&refs, limit);
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies.iter().all(|body| body.len() <= limit));
+        assert_eq!(
+            bodies.join(INSTRUCTION_SEPARATOR),
+            refs.join(INSTRUCTION_SEPARATOR)
+        );
+        assert_eq!(frame_bodies(&["x", "y"], limit), ["x\n\ny"]);
+        assert!(frame_bodies(&[], limit).is_empty());
     }
 
     #[tokio::test]
