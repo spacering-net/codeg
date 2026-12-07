@@ -105,8 +105,37 @@ export function isBlank(value: unknown): boolean {
   return value === undefined || value === null || value === ""
 }
 
-function hasOwn(object: Record<string, unknown>, key: string): boolean {
+function hasOwn(object: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(object, key)
+}
+
+/**
+ * An empty map keyed by setting keys. Keys may be any of
+ * `[A-Za-z0-9_.-]{1,128}`, `__proto__` and `constructor` included, so these
+ * maps have no prototype: writing `__proto__` stores an entry and reading
+ * `toString` finds nothing.
+ */
+export function keyedRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>
+}
+
+/** `record[key]` when `record` has its own entry `key`, else `undefined`. */
+export function ownEntry<T>(
+  record: Record<string, T>,
+  key: string
+): T | undefined {
+  return hasOwn(record, key) ? record[key] : undefined
+}
+
+function withEntry<T>(
+  record: Record<string, T>,
+  key: string,
+  value: T
+): Record<string, T> {
+  const next = keyedRecord<T>()
+  for (const name of Object.keys(record)) next[name] = record[name]
+  next[key] = value
+  return next
 }
 
 /** The edit state showing `value` (`undefined`: nothing stored, no default). */
@@ -135,8 +164,8 @@ export function draftFromValue(
 /** The form as `view` holds it: stored values, else the declared defaults. */
 export function initialDraft(view: SettingsView): FormDraft {
   const values = (view.values ?? {}) as Record<string, unknown>
-  const drafts: Record<string, FieldDraft> = {}
-  const explicit: Record<string, boolean> = {}
+  const drafts = keyedRecord<FieldDraft>()
+  const explicit = keyedRecord<boolean>()
   for (const field of schemaFields(view.schema)) {
     if (field.secret) continue
     const stored = hasOwn(values, field.key)
@@ -156,8 +185,8 @@ export function editDraft(
   draft: FieldDraft
 ): FormDraft {
   return {
-    drafts: { ...form.drafts, [key]: draft },
-    explicit: { ...form.explicit, [key]: true },
+    drafts: withEntry(form.drafts, key, draft),
+    explicit: withEntry(form.explicit, key, true),
   }
 }
 
@@ -216,7 +245,14 @@ function draftValue(
       if (!Number.isInteger(index) || index < 0 || index >= options.length) {
         return { value: undefined }
       }
-      return { value: options[index] }
+      const chosen = options[index]
+      // The manifest does not tie `enum` to `min`/`max`; the backend checks
+      // both, so a listed number outside the range is refused here too.
+      if (typeof chosen === "number") {
+        const outOfRange = rangeProblem(field, chosen)
+        if (outOfRange) return { problem: outOfRange }
+      }
+      return { value: chosen }
     }
     case "text": {
       if (field.type === "number" || field.type === "integer") {
@@ -242,17 +278,17 @@ export function buildValues(
   schema: SettingsSchema | null | undefined,
   form: FormDraft
 ): BuiltValues {
-  const values: Record<string, unknown> = {}
-  const errors: Record<string, FormProblem> = {}
+  const values = keyedRecord<unknown>()
+  const errors = keyedRecord<FormProblem>()
   for (const field of schemaFields(schema)) {
     if (field.secret) continue
     const key = field.key
-    const draft = form.drafts[key]
+    const draft = ownEntry(form.drafts, key)
     // A required switch without a default writes what it shows: "off" is a
     // value, and there is no other way to choose it.
     const showsItsValue =
       field.required && draft?.kind === "boolean" && !defaultFills(field)
-    if (!form.explicit[key] && !showsItsValue) {
+    if (ownEntry(form.explicit, key) !== true && !showsItsValue) {
       if (field.required && !defaultFills(field)) {
         errors[key] = { kind: "required" }
       }
@@ -276,9 +312,9 @@ export function buildValues(
         errors[key] = { kind: "required" }
         continue
       }
-      // Emptied on purpose: keep it empty instead of falling back to a
-      // non-empty default; without one, empty and unset are the same.
-      if (defaultFills(field)) values[key] = ""
+      // Stored empty, emptied on purpose, or an empty `enum` option: keep
+      // it empty (an absent key would mean "use the default" instead).
+      values[key] = ""
       continue
     }
     values[key] = value

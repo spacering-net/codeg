@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
 export interface SecretFieldProps {
@@ -30,6 +31,9 @@ export interface SecretFieldProps {
   description?: string
   placeholder?: string
   required: boolean
+  /** A multi-line secret (a key file, a certificate): typed into a text area
+   *  so line breaks survive. */
+  multiline: boolean
   /** Whether the backend holds a value. */
   isSet: boolean
   /** A write is in progress somewhere in the form. */
@@ -47,6 +51,7 @@ export function SecretField({
   description,
   placeholder,
   required,
+  multiline,
   isSet,
   disabled,
   problems,
@@ -125,6 +130,7 @@ export function SecretField({
           <SecretDialogContent
             title={title}
             placeholder={placeholder}
+            multiline={multiline}
             onSet={onSet}
             onDone={() => setDialogOpen(false)}
           />
@@ -137,11 +143,13 @@ export function SecretField({
 function SecretDialogContent({
   title,
   placeholder,
+  multiline,
   onSet,
   onDone,
 }: {
   title: string
   placeholder?: string
+  multiline: boolean
   onSet: (value: string) => Promise<string | null>
   onDone: () => void
 }) {
@@ -177,18 +185,36 @@ function SecretDialogContent({
         </DialogHeader>
         <div className="grid gap-2">
           <Label htmlFor={inputId}>{t("secret.inputLabel")}</Label>
-          <Input
-            id={inputId}
-            type="password"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            placeholder={placeholder}
-            value={value}
-            disabled={busy}
-            onChange={(event) => setValue(event.target.value)}
-          />
+          {multiline ? (
+            // Masked like a password box where the engine supports it
+            // (`-webkit-text-security`: WebKit and Chromium).
+            <Textarea
+              id={inputId}
+              rows={5}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder={placeholder}
+              value={value}
+              disabled={busy}
+              className="min-h-24 font-mono text-xs [-webkit-text-security:disc] md:text-xs"
+              onChange={(event) => setValue(event.target.value)}
+            />
+          ) : (
+            <Input
+              id={inputId}
+              type="password"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder={placeholder}
+              value={value}
+              disabled={busy}
+              onChange={(event) => setValue(event.target.value)}
+            />
+          )}
           {error && <p className="text-xs text-destructive">{error}</p>}
         </div>
         <DialogFooter>

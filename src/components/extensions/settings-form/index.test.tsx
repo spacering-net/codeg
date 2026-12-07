@@ -326,6 +326,8 @@ describe("extension settings form", () => {
       "extensions_settings_get",
       settingsView({
         target: { kind: "installed", record: 7 },
+        // A stored empty string stays stored (absent would mean "default").
+        values: { site: "https://ci.acme.dev", jobs: "" },
         setSecretKeys: ["token"],
       })
     )
@@ -345,7 +347,7 @@ describe("extension settings form", () => {
       target: { kind: "installed", record: 7 },
       // Untouched fields stay out (their defaults keep applying); the secret
       // never travels with the values.
-      values: { site: "https://new.acme.dev", notify: false },
+      values: { site: "https://new.acme.dev", jobs: "", notify: false },
     })
     expect(backend.callsTo("extensions_settings_set_secret")).toHaveLength(0)
   })
@@ -399,6 +401,8 @@ describe("extension settings form", () => {
       target: { kind: "installed", record: 4 },
       values: {},
       setSecretKeys: ["token"],
+      // `site` is required and has no default.
+      issues: [{ key: "site", problem: { kind: "required" } }],
     })
     backend.answer(
       "extensions_settings_get",
@@ -440,10 +444,11 @@ describe("extension settings form", () => {
         ],
       })
     )
+    // Still needs the secret, which a values save cannot set.
     const repaired = settingsView({
       target: { kind: "installed", record: 4 },
       values: { site: "x", limit: 5 },
-      setSecretKeys: ["token"],
+      issues: [{ key: "token", problem: { kind: "secretRequired" } }],
     })
     backend.answer("extensions_settings_save", repaired)
     const { onSaved } = renderForm()
@@ -476,8 +481,12 @@ describe("extension settings form", () => {
       limit: 5,
     })
     await waitFor(() =>
-      expect(screen.queryByText(m.repair.title)).not.toBeInTheDocument()
+      expect(
+        screen.queryByText(fill(m.problem.aboveMax, { max: "60" }))
+      ).not.toBeInTheDocument()
     )
+    expect(screen.queryByText(m.problem.notAllowed)).not.toBeInTheDocument()
+    expect(screen.getByText(m.repair.title)).toBeInTheDocument()
   })
 
   it("shows field titles and descriptions in the current language", async () => {

@@ -49,6 +49,8 @@ import {
   buildValues,
   editDraft,
   initialDraft,
+  keyedRecord,
+  ownEntry,
   schemaFields,
   valueText,
   type FieldDraft,
@@ -74,7 +76,11 @@ type Load =
 
 type Busy = "save" | "reset" | "secret" | null
 
-const EMPTY_DRAFT: FormDraft = { drafts: {}, explicit: {} }
+const EMPTY_DRAFT: FormDraft = {
+  drafts: keyedRecord<FieldDraft>(),
+  explicit: keyedRecord<boolean>(),
+}
+const NO_ERRORS = keyedRecord<FormProblem>()
 
 /** The readable text of a rejected command (the extension error's message
  *  when there is one, not its JSON). */
@@ -313,16 +319,20 @@ export function ExtensionSettingsForm({
   )
   const setSecretKeys = new Set(view.setSecretKeys ?? [])
   const clientErrors: Record<string, FormProblem> =
-    attempted && built ? built.errors : {}
+    attempted && built ? built.errors : NO_ERRORS
   const clientErrorCount = Object.keys(clientErrors).length
   const disabled = busy !== null
+  // Without fields there is nothing to write, unless the stored settings need
+  // repair (keys an empty schema no longer has): saving the empty set fixes
+  // them.
+  const canWrite = fields.length > 0 || issues.length > 0
 
   /** Backend issues of `key`, then the form's own problem, without repeats. */
   const problemsOf = (key: string): string[] => {
     const texts = issues
       .filter((issue) => issue.key === key)
       .map((issue) => problemText(issue.problem))
-    const own = clientErrors[key]
+    const own = ownEntry(clientErrors, key)
     if (own) texts.push(problemText(own))
     return [...new Set(texts)]
   }
@@ -372,6 +382,7 @@ export function ExtensionSettingsForm({
                   description={description}
                   placeholder={placeholder}
                   required={field.required === true}
+                  multiline={field.multiline === true}
                   isSet={setSecretKeys.has(field.key)}
                   disabled={disabled}
                   problems={problemsOf(field.key)}
@@ -388,7 +399,7 @@ export function ExtensionSettingsForm({
               <FieldRow
                 key={field.key}
                 field={field}
-                draft={form.drafts[field.key]}
+                draft={ownEntry(form.drafts, field.key)}
                 title={title}
                 description={description}
                 placeholder={placeholder}
@@ -409,7 +420,7 @@ export function ExtensionSettingsForm({
       )}
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-        {fields.length > 0 && (
+        {canWrite && (
           <Button
             type="button"
             variant="ghost"
@@ -435,7 +446,7 @@ export function ExtensionSettingsForm({
             {t("actions.cancel")}
           </Button>
         )}
-        {fields.length > 0 && (
+        {canWrite && (
           <Button
             type="button"
             size="sm"
