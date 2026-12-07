@@ -32,13 +32,30 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
     // (and let macOS `rmdir` remove the link's target). Every step after
     // `mkdir` uses the path without them.
     let (path, _) = strip_trailing_dir_marks(path);
-    if let Err(error) = set_exact_dir_mode(path) {
-        // Nothing was put inside yet: take the half-made directory back
-        // (`rmdir` removes only an empty directory, never a link's target).
-        let _ = fs::remove_dir(path);
+    if let Err(ModeFailure { error, ours }) = set_exact_dir_mode(path) {
+        if ours {
+            // Nothing was put inside yet: take the half-made directory back
+            // (`rmdir` removes only an empty directory, never a link's
+            // target).
+            let _ = fs::remove_dir(path);
+        }
         return Err(error.into());
     }
     Ok(())
+}
+
+/// Why the mode of a new directory could not be set, and whether what is at
+/// the path is still the directory this call made (then the caller removes
+/// it; otherwise it leaves alone what another caller may have made there).
+struct ModeFailure {
+    error: io::Error,
+    ours: bool,
+}
+
+impl From<io::Error> for ModeFailure {
+    fn from(error: io::Error) -> Self {
+        Self { error, ours: true }
+    }
 }
 
 /// Sets the directory just created at `path` (no trailing marks) to exactly
@@ -51,13 +68,13 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
 /// `mkdir` at `0300`) makes the read-only open fail; then
 /// [`set_mode_without_read`] opens it with a descriptor that needs no read
 /// access.
-fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
+fn set_exact_dir_mode(path: &Path) -> Result<(), ModeFailure> {
     match open_dir_nofollow(path, libc::O_RDONLY) {
-        Ok(dir) => set_dir_mode(&dir),
+        Ok(dir) => Ok(set_dir_mode(&dir)?),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             set_mode_without_read(path)
         }
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -103,71 +120,90 @@ fn set_dir_mode(dir: &File) -> io::Result<()> {
 /// `fchmodat(AT_SYMLINK_NOFOLLOW)`). Without `/proc` this fails and the
 /// caller removes the directory.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn set_mode_without_read(path: &Path) -> io::Result<()> {
+fn set_mode_without_read(path: &Path) -> Result<(), ModeFailure> {
     use std::os::fd::AsRawFd;
 
     let dir = open_dir_nofollow(path, libc::O_PATH)?;
     if !dir.metadata()?.is_dir() {
-        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR).into());
     }
     fs::set_permissions(
         format!("/proc/self/fd/{}", dir.as_raw_fd()),
         Permissions::from_mode(DIR_MODE),
-    )
+    )?;
+    Ok(())
 }
 
 /// macOS: `O_SEARCH` opens a directory for search only, which a `0300`
 /// directory (umask `0o477`) still allows its owner; `fchmod` takes that
 /// descriptor. Under a umask that also takes the owner's search bit (`0o577`
 /// leaves `0200`, `0o777` leaves `0000`) no descriptor can be had at all;
-/// then the empty directory is removed and made again by `/bin/mkdir` running
-/// with umask `077`, so it is `0700` from its first moment, and its mode is
-/// checked through a descriptor as above.
+/// then the empty directory is removed and made again in a child process
+/// whose umask is `077` ([`mkdir_with_private_umask`]), so it is `0700` from
+/// its first moment, and its mode is checked through a descriptor as above.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn set_mode_without_read(path: &Path) -> io::Result<()> {
+fn set_mode_without_read(path: &Path) -> Result<(), ModeFailure> {
     match open_dir_nofollow(path, libc::O_SEARCH) {
-        Ok(dir) => set_dir_mode(&dir),
+        Ok(dir) => Ok(set_dir_mode(&dir)?),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            remake_with_private_umask(path)?;
-            set_dir_mode(&open_dir_nofollow(path, libc::O_RDONLY)?)
+            // `rmdir` refuses a link or a file swapped in at `path`.
+            fs::remove_dir(path)?;
+            // Ours is gone: whatever is at `path` if this fails (say another
+            // caller's directory, `AlreadyExists`) is not ours to remove.
+            mkdir_with_private_umask(path).map_err(|error| ModeFailure {
+                error,
+                ours: false,
+            })?;
+            Ok(set_dir_mode(&open_dir_nofollow(path, libc::O_RDONLY)?)?)
         }
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 
-/// Removes the empty directory at `path` (`rmdir` refuses a link or a file
-/// swapped in there) and creates it again in a child process whose umask is
-/// `077`: the umask is per process, and changing Codeg's own would race its
-/// other threads. A link or anything else that appears at `path` in between
-/// makes `mkdir` fail (it never follows a link).
+/// `mkdir(path, 0700)` in a child process whose umask is `077`: the umask is
+/// per process, and changing Codeg's own would race its other threads. The
+/// child makes the directory between `fork` and `exec` and leaves with
+/// `_exit(0)`; a failed `mkdir` comes back as the spawn's error with its
+/// `errno` (an existing entry stays `AlreadyExists`). `mkdir` never follows a
+/// link at `path`.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn remake_with_private_umask(path: &Path) -> io::Result<()> {
+fn mkdir_with_private_umask(path: &Path) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    fs::remove_dir(path)?;
-    let mut mkdir = Command::new("/bin/mkdir");
-    mkdir
-        .arg("--")
-        .arg(path)
+    /// `DIR_MODE` as libc's `mode_t` (`u16` on macOS).
+    const DIR_MODE_T: libc::mode_t = 0o700;
+
+    // Allocated before the fork: the child must not allocate.
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} contains a NUL byte", path.display()),
+        )
+    })?;
+    // Never run: the child leaves from `pre_exec`.
+    let mut child = Command::new("/usr/bin/true");
+    child
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    // SAFETY: only `umask`, which is async-signal-safe, runs between `fork`
-    // and `exec`.
+        .stderr(Stdio::null());
+    // SAFETY: between `fork` and `exec` the child calls only `umask`,
+    // `mkdir` and `_exit` (all async-signal-safe) and builds an `io::Error`
+    // from `errno` (no allocation); `c_path` was allocated before the fork.
     unsafe {
-        mkdir.pre_exec(|| {
+        child.pre_exec(move || {
             libc::umask(0o077);
-            Ok(())
+            if libc::mkdir(c_path.as_ptr(), DIR_MODE_T) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::_exit(0)
         });
     }
-    let output = mkdir.output()?;
-    if !output.status.success() {
+    let status = child.status()?;
+    if !status.success() {
         return Err(io::Error::other(format!(
-            "/bin/mkdir {} failed ({}): {}",
-            path.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            "creating {} in a child process failed ({status})",
+            path.display()
         )));
     }
     Ok(())
@@ -182,14 +218,15 @@ fn remake_with_private_umask(path: &Path) -> io::Result<()> {
     target_os = "macos",
     target_os = "ios"
 )))]
-fn set_mode_without_read(path: &Path) -> io::Result<()> {
+fn set_mode_without_read(path: &Path) -> Result<(), ModeFailure> {
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
             "{} was created without owner read access (umask) and its mode cannot be set without following links here",
             path.display()
         ),
-    ))
+    )
+    .into())
 }
 
 pub(super) fn create_private_dir_all(path: &Path) -> Result<(), PlatformError> {
