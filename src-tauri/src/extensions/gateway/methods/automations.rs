@@ -264,10 +264,13 @@ async fn ensure_local_branch(path: &str, folder_id: i32, branch: &str) -> ExtRes
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(branch_query_failed(folder_id, stderr.trim()));
     }
+    // Raw bytes: a lossy decode could turn a ref's invalid byte into the
+    // U+FFFD a request spells.
     let wanted = format!("refs/heads/{branch}");
-    let found = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .any(|line| line == wanted);
+    let found = output.stdout.split(|byte| *byte == b'\n').any(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        line == wanted.as_bytes()
+    });
     if found {
         Ok(())
     } else {
