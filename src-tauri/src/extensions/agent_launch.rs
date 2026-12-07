@@ -192,8 +192,8 @@ impl PreparedAgentLaunch for AgentLauncher {
             return Err(unsupported_entry(
                 &entry.id,
                 format!(
-                    "Windows would start the sibling `.exe` of its executable {} in \
-                     its place",
+                    "Windows would not start its executable {} as named (a batch \
+                     file, or one with a sibling `.exe` started in its place)",
                     prepared.program.display()
                 ),
             ));
@@ -1049,7 +1049,7 @@ async fn supervise_tool(
 type KeepAlive = Vec<Arc<dyn std::any::Any + Send + Sync>>;
 
 fn keep_alive<T: Send + Sync + 'static>(value: &Arc<T>) -> Arc<dyn std::any::Any + Send + Sync> {
-    let kept: Arc<dyn std::any::Any + Send + Sync> = Arc::clone(value);
+    let kept: Arc<T> = Arc::clone(value);
     kept
 }
 
@@ -1629,23 +1629,70 @@ const ENTRY_REPLACING_NODE_OPTIONS: [&str; 19] = [
     "-h",
 ];
 
-/// Node options that take a value, which may also be written as the next
-/// word (`-r ./register.cjs`, `--import ./setup.mjs`).
-const VALUE_NODE_OPTIONS: [&str; 13] = [
-    "--require",
+/// Node's options that take a string or number value, which may also
+/// be written as the next word (`-r ./register.cjs`,
+/// `--redirect-warnings ./warnings.log`). Any other option taking a value
+/// must attach it with `=`: Codeg cannot tell a bare value from the word
+/// node would run instead of the script.
+const VALUE_NODE_OPTIONS: [&str; 49] = [
     "-r",
+    "-C",
+    "--require",
     "--import",
     "--loader",
     "--experimental-loader",
     "--env-file",
     "--env-file-if-exists",
     "--conditions",
-    "-C",
     "--input-type",
+    "--experimental-default-type",
+    "--experimental-config-file",
+    "--es-module-specifier-resolution",
     "--watch-path",
+    "--watch-kill-signal",
     "--inspect-port",
+    "--debug-port",
+    "--inspect-publish-uid",
     "--title",
+    "--redirect-warnings",
+    "--disable-warning",
+    "--unhandled-rejections",
+    "--dns-result-order",
+    "--diagnostic-dir",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--cpu-prof-dir",
+    "--cpu-prof-name",
+    "--cpu-prof-interval",
+    "--heap-prof-dir",
+    "--heap-prof-name",
+    "--heap-prof-interval",
+    "--heapsnapshot-signal",
+    "--heapsnapshot-near-heap-limit",
+    "--icu-data-dir",
+    "--openssl-config",
+    "--tls-cipher-list",
+    "--tls-keylog",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--max-http-header-size",
+    "--trace-event-categories",
+    "--trace-event-file-pattern",
+    "--use-largepages",
+    "--localstorage-file",
+    "--allow-fs-read",
+    "--allow-fs-write",
 ];
+
+/// An option's name as node reads it: `_` and `-` alike.
+fn node_option_spelling(name: &str) -> String {
+    match name.strip_prefix("--") {
+        Some(long) => format!("--{}", long.replace('_', "-")),
+        None => name.to_owned(),
+    }
+}
 
 /// The shebang's node options must leave the prepared script the program
 /// node runs: options only (`--name`, `--name=value`, or a known option and
@@ -1673,10 +1720,17 @@ fn check_node_options(options: &[&str]) -> Result<(), String> {
         if name == "--" {
             return Err(refused("which ends node's options"));
         }
-        if ENTRY_REPLACING_NODE_OPTIONS.contains(&name.as_str()) {
+        // Both `--<name>` and its negation `--no-<name>` of an
+        // entry-replacing option are refused (node expands some of them
+        // with an end-of-options marker of its own).
+        let spelled = node_option_spelling(&name);
+        let base = spelled
+            .strip_prefix("--no-")
+            .map_or_else(|| spelled.clone(), |rest| format!("--{rest}"));
+        if ENTRY_REPLACING_NODE_OPTIONS.contains(&base.as_str()) {
             return Err(refused("which would not run the script as the program"));
         }
-        if VALUE_NODE_OPTIONS.contains(&name.as_str()) {
+        if VALUE_NODE_OPTIONS.contains(&spelled.as_str()) {
             if !attached {
                 match words.next() {
                     Some(value) if !value.starts_with('-') => {}
@@ -1777,6 +1831,9 @@ fn node_range(manifest: &Manifest) -> Result<VersionRange, AgentLaunchError> {
 /// directories it lives in are the prepared ones, not written by anyone
 /// else while it starts).
 fn runs_literally(program: &Path) -> bool {
+    if cfg!(windows) && is_batch_file(program) {
+        return false;
+    }
     if !cfg!(windows)
         || program
             .extension()
@@ -1787,6 +1844,18 @@ fn runs_literally(program: &Path) -> bool {
     let mut sibling = program.as_os_str().to_owned();
     sibling.push(".exe");
     !Path::new(&sibling).exists()
+}
+
+/// Whether Windows would run `program` through `cmd.exe` (a `.bat` or
+/// `.cmd`, compared the way Windows compares names: case aside and trailing
+/// dots and spaces dropped). `cmd.exe` expands `%VAR%` in the path, so such
+/// an entry may not start the file that was checked.
+fn is_batch_file(program: &Path) -> bool {
+    let name = program.to_string_lossy();
+    let name = name
+        .trim_end_matches(|c: char| c == '.' || c == ' ')
+        .to_ascii_lowercase();
+    name.ends_with(".bat") || name.ends_with(".cmd")
 }
 
 fn path_arg(agent: &ExtensionAgentId, path: &Path) -> Result<String, AgentLaunchError> {
@@ -2394,6 +2463,8 @@ mod tests {
             "#!/usr/bin/env node --eval",
             "#!/usr/bin/env node --print=1",
             "#!/usr/bin/env node --prof-process",
+            "#!/usr/bin/env node --prof_process",
+            "#!/usr/bin/env node --no-prof-process",
             "#!/usr/bin/env node --require",
             "#!/usr/bin/env node -r --inspect",
             "#!/usr/bin/env node --",
@@ -2409,6 +2480,13 @@ mod tests {
             ok("#!/usr/bin/env -S node -r ./register.cjs --import ./x.mjs").node_args,
             ["-r", "./register.cjs", "--import", "./x.mjs"]
         );
+        assert_eq!(
+            ok("#!/usr/bin/env -S node --redirect-warnings ./w.log --no-warnings").node_args,
+            ["--redirect-warnings", "./w.log", "--no-warnings"]
+        );
+        assert!(is_batch_file(Path::new("C:/x/agent.CMD")));
+        assert!(is_batch_file(Path::new("C:/x/agent.bat. ")));
+        assert!(!is_batch_file(Path::new("C:/x/agent.com")));
         // A shebang cut off by the read is refused, not trusted.
         let mut long = b"#!/usr/bin/env node --a".to_vec();
         long.resize(ENTRY_HEAD_BYTES as usize, b'a');
