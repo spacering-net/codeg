@@ -48,7 +48,7 @@
 //! installer's startup, run later by the extension host, recovers the store,
 //! replays stop intents and the cleanup log, then activates.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -59,6 +59,7 @@ use codeg_extension::install::{BackupError, ExtensionsBackup, SnapshotEntryKind}
 use codeg_extension::layout::{ExtensionsLayout, DATA_DIR_NAME, DEV_DIR_NAME, INSTALLS_DIR_NAME};
 use codeg_extension::platform::{self, PlatformError};
 use codeg_extension::settings::SecretStore;
+use codeg_extension::tree_hash::{self, TreeEntry};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -105,13 +106,33 @@ const TREE_ROOT_NAMES: [&str; 3] = [
 /// extensions root itself; staging removes it once the links are back.
 const LINKS_ENTRY: &str = ".codeg-backup-links.json";
 
+/// The most a link list may take, written or read: far above what the
+/// installer allows (4096 links of at most 4096 bytes per package, D81) for
+/// a few extensions, and bounded so a crafted archive cannot make a restore
+/// read an arbitrary amount into memory.
+const MAX_LINK_LIST_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The [`LINKS_ENTRY`] file.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkList {
+    #[serde(default)]
+    links: Vec<PackedLink>,
+    /// Empty directories of the revisions, relative to the extensions root.
+    #[serde(default)]
+    empty_dirs: Vec<String>,
+}
+
 /// One symbolic link of an installed revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct PackedLink {
     /// Relative to the extensions root, `/`-separated.
     path: String,
-    /// The link's target text, as read.
+    /// The link's target text, `/`-separated (as the tree hash has it).
     target: String,
+    /// Whether it names a directory (Windows makes the two kinds apart).
+    #[serde(default)]
+    dir: bool,
 }
 
 /// Asks whether the volume of a path keeps ACLs
@@ -216,7 +237,7 @@ fn pack_with(
     // skip (a revision missing a file would fail its tree hash on restore).
     let keep_all = |_: &Path| false;
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut links: Vec<PackedLink> = Vec::new();
+    let mut links = LinkList::default();
     let mut packed = 0usize;
     for entry in &snapshot.entries {
         // One archive entry per file: a repeated entry, or one inside a
@@ -262,7 +283,7 @@ fn pack_with(
         }
         packed += 1;
     }
-    if !links.is_empty() {
+    if !links.links.is_empty() || !links.empty_dirs.is_empty() {
         add_links(builder, &links, cancel, progress)?;
     }
     drop(guard);
@@ -323,13 +344,14 @@ fn is_strictly_inside(path: &str, directory: &str) -> bool {
 }
 
 /// Appends the symbolic links below the listed directory `dir` (whose path
-/// relative to the extensions root is `prefix`) to `links`. Never follows
-/// one.
+/// relative to the extensions root is `prefix`), and its empty directories
+/// (a link may name one, and the archive keeps no directories), to `list`.
+/// Never follows a link.
 fn collect_links(
     dir: &Path,
     prefix: &str,
     cancel: &CancellationToken,
-    links: &mut Vec<PackedLink>,
+    list: &mut LinkList,
 ) -> Result<(), AppCommandError> {
     for item in walkdir::WalkDir::new(dir).follow_links(false) {
         if cancel.is_cancelled() {
@@ -338,41 +360,70 @@ fn collect_links(
         let item = item.map_err(|e| {
             AppCommandError::io_error("Failed to walk directory").with_detail(e.to_string())
         })?;
-        if item.depth() == 0 || !item.file_type().is_symlink() {
+        if item.depth() == 0 {
             continue;
         }
-        let Ok(rel) = item.path().strip_prefix(dir) else {
+        let file_type = item.file_type();
+        let is_link = file_type.is_symlink();
+        let is_empty_dir = file_type.is_dir()
+            && fs::read_dir(item.path())
+                .map_err(AppCommandError::io)?
+                .next()
+                .is_none();
+        if !is_link && !is_empty_dir {
             continue;
-        };
-        let target = fs::read_link(item.path()).map_err(AppCommandError::io)?;
-        let (Some(rel), Some(target)) = (rel.to_str(), target.to_str()) else {
+        }
+        let Some(rel) = item.path().strip_prefix(dir).ok().and_then(Path::to_str) else {
             tracing::warn!(
                 target: "codeg_lib::commands::backup::extensions",
-                "[BACKUP] skipping the link {} (not UTF-8)",
+                "[BACKUP] skipping {} (not UTF-8)",
                 item.path().display()
             );
             continue;
         };
-        links.push(PackedLink {
-            path: format!("{prefix}/{}", rel.replace('\\', "/")),
-            target: target.to_owned(),
+        let path = format!("{prefix}/{}", rel.replace('\\', "/"));
+        if is_empty_dir {
+            list.empty_dirs.push(path);
+            continue;
+        }
+        let target = fs::read_link(item.path()).map_err(AppCommandError::io)?;
+        let Some(target) = target.to_str() else {
+            tracing::warn!(
+                target: "codeg_lib::commands::backup::extensions",
+                "[BACKUP] skipping the link {} (target not UTF-8)",
+                item.path().display()
+            );
+            continue;
+        };
+        list.links.push(PackedLink {
+            path,
+            target: portable_link_text(target),
+            // What it names now (a link to a directory is made as one on
+            // Windows); a dangling link counts as a file link.
+            dir: fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir()),
         });
     }
     Ok(())
 }
 
-/// Adds the list of `links` to the archive as `extensions/<LINKS_ENTRY>`.
+/// Adds `list` to the archive as `extensions/<LINKS_ENTRY>`.
 fn add_links(
     builder: &mut ArchiveBuilder,
-    links: &[PackedLink],
+    list: &LinkList,
     cancel: &CancellationToken,
     progress: &mut ProgressFn<'_>,
 ) -> Result<(), AppCommandError> {
-    let json = serde_json::to_vec(links).map_err(|e| {
+    let json = serde_json::to_vec(list).map_err(|e| {
         AppCommandError::task_execution_failed("Serialize the extensions' links")
             .with_detail(e.to_string())
     })?;
-    // A few hundred bytes: the system temp directory is fine for it.
+    if json.len() as u64 > MAX_LINK_LIST_BYTES {
+        return Err(AppCommandError::task_execution_failed(
+            "The extensions hold too many links to back up",
+        )
+        .with_detail(format!("{} bytes of links", json.len())));
+    }
+    // Small (bounded above): the system temp directory is fine for it.
     let mut scratch = tempfile::NamedTempFile::new().map_err(AppCommandError::io)?;
     scratch.write_all(&json).map_err(AppCommandError::io)?;
     scratch.flush().map_err(AppCommandError::io)?;
@@ -384,72 +435,160 @@ fn add_links(
     )
 }
 
-/// Puts back, in a staged restore at `staging_root`, the links of the
-/// installed revisions the archive listed (`extensions/<LINKS_ENTRY>`), then
-/// removes the list. Nothing to do when the archive has none. Every link
-/// must sit inside a revision directory (`installs/<id>/<revision>/…`) and
-/// point inside it, as the installer requires of a package; any other is a
-/// corrupted archive.
+/// One revision's share of a link list, relative to the revision directory.
+#[derive(Default)]
+struct RevisionLinks {
+    /// (path, portable target, names a directory).
+    links: Vec<(String, String, bool)>,
+    empty_dirs: Vec<String>,
+}
+
+/// Puts back, in a staged restore at `staging_root`, the empty directories
+/// and links of the installed revisions the archive listed
+/// (`extensions/<LINKS_ENTRY>`), then removes the list. Nothing to do when
+/// the archive has none.
+///
+/// The whole list is checked before anything is created: every entry lies
+/// inside a revision directory (`installs/<id>/<revision>/…`), and each
+/// revision — its extracted files plus its links — passes the installer's
+/// package rules (`tree_hash::check_entries`: portable paths, nothing below
+/// a file or a link, every link resolving inside the package without
+/// passing through another link). So creating a directory or a link never
+/// goes through a link. Anything else is a corrupted archive.
 pub(crate) fn restore_links(staging_root: &Path) -> Result<(), AppCommandError> {
     let tree = staging_root.join(EXTENSIONS_SECTION_ID);
-    let list = tree.join(LINKS_ENTRY);
-    let bytes = match fs::read(&list) {
-        Ok(bytes) => bytes,
+    let list_path = tree.join(LINKS_ENTRY);
+    let size = match fs::symlink_metadata(&list_path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        Ok(_) => return Err(corrupted_error()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(AppCommandError::io(error)),
     };
-    let links: Vec<PackedLink> = serde_json::from_slice(&bytes).map_err(|_| corrupted_error())?;
-    for link in &links {
-        let Some(rel) = snapshot_rel_path(&link.path) else {
-            return Err(corrupted_error());
-        };
-        if !link_stays_inside_its_revision(&link.path, &link.target) {
-            return Err(corrupted_error());
-        }
-        let at = tree.join(&rel);
-        if let Some(parent) = at.parent() {
-            fs::create_dir_all(parent).map_err(AppCommandError::io)?;
-        }
-        create_link(&at, &link.target).map_err(AppCommandError::io)?;
+    if size > MAX_LINK_LIST_BYTES {
+        return Err(corrupted_error());
     }
-    fs::remove_file(&list).map_err(AppCommandError::io)?;
+    let bytes = fs::read(&list_path).map_err(AppCommandError::io)?;
+    let list: LinkList = serde_json::from_slice(&bytes).map_err(|_| corrupted_error())?;
+
+    let mut revisions: BTreeMap<String, RevisionLinks> = BTreeMap::new();
+    for link in &list.links {
+        let (revision, inner) = split_revision(&link.path).ok_or_else(corrupted_error)?;
+        revisions
+            .entry(revision)
+            .or_default()
+            .links
+            .push((inner, link.target.clone(), link.dir));
+    }
+    for dir in &list.empty_dirs {
+        let (revision, inner) = split_revision(dir).ok_or_else(corrupted_error)?;
+        revisions
+            .entry(revision)
+            .or_default()
+            .empty_dirs
+            .push(inner);
+    }
+    for (revision, found) in &revisions {
+        let revision_dir = tree.join(snapshot_rel_path(revision).ok_or_else(corrupted_error)?);
+        let mut entries = revision_files(&revision_dir)?;
+        entries.extend(
+            found
+                .links
+                .iter()
+                .map(|(path, target, _)| TreeEntry::Symlink {
+                    path: path.clone(),
+                    target: target.clone(),
+                }),
+        );
+        tree_hash::check_entries(&entries).map_err(|_| corrupted_error())?;
+        for dir in &found.empty_dirs {
+            let below_link = found.links.iter().any(|(link, _, _)| {
+                dir == link || is_strictly_inside(dir, link) || is_strictly_inside(link, dir)
+            });
+            if below_link || !tree_hash::is_package_path(dir) {
+                return Err(corrupted_error());
+            }
+        }
+    }
+    for (revision, found) in &revisions {
+        let revision_dir = tree.join(snapshot_rel_path(revision).ok_or_else(corrupted_error)?);
+        for dir in &found.empty_dirs {
+            let rel = snapshot_rel_path(dir).ok_or_else(corrupted_error)?;
+            fs::create_dir_all(revision_dir.join(rel)).map_err(AppCommandError::io)?;
+        }
+        for (path, target, is_dir) in &found.links {
+            let at = revision_dir.join(snapshot_rel_path(path).ok_or_else(corrupted_error)?);
+            if let Some(parent) = at.parent() {
+                fs::create_dir_all(parent).map_err(AppCommandError::io)?;
+            }
+            create_link(&at, target, *is_dir).map_err(AppCommandError::io)?;
+        }
+    }
+    fs::remove_file(&list_path).map_err(AppCommandError::io)?;
     Ok(())
 }
 
-/// Whether the link at `path` (`installs/<id>/<revision>/…`, relative to the
-/// extensions root) with `target` resolves, lexically, inside its revision
-/// directory.
-fn link_stays_inside_its_revision(path: &str, target: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    // installs / <id> / <revision> / … / <name>
-    if parts.len() < 4 || parts[0] != INSTALLS_DIR_NAME {
-        return false;
+/// `installs/<id>/<revision>/<rest>` as (`installs/<id>/<revision>`,
+/// `<rest>`), or `None` for any other path (or an unsafe one).
+fn split_revision(path: &str) -> Option<(String, String)> {
+    snapshot_rel_path(path)?;
+    let mut parts = path.splitn(4, '/');
+    let (installs, id, revision, rest) =
+        (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if installs != INSTALLS_DIR_NAME {
+        return None;
     }
-    if target.is_empty()
-        || target.starts_with('/')
-        || target.starts_with('\\')
-        || target.contains(':')
-    {
-        return false;
+    Some((format!("{installs}/{id}/{revision}"), rest.to_owned()))
+}
+
+/// The regular files extracted into a staged revision, as tree entries for
+/// the package rules (only their paths matter there). Anything else in it
+/// (the extraction writes files only) is a corrupted archive.
+fn revision_files(revision_dir: &Path) -> Result<Vec<TreeEntry>, AppCommandError> {
+    let mut entries = Vec::new();
+    if !revision_dir.is_dir() {
+        return Ok(entries);
     }
-    let mut depth = parts.len() - 4;
-    for part in target.split(['/', '\\']) {
-        match part {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(up) => depth = up,
-                None => return false,
-            },
-            _ => depth += 1,
+    for item in walkdir::WalkDir::new(revision_dir).follow_links(false) {
+        let item = item.map_err(|e| {
+            AppCommandError::io_error("Failed to walk directory").with_detail(e.to_string())
+        })?;
+        let file_type = item.file_type();
+        if file_type.is_dir() {
+            continue;
         }
+        if !file_type.is_file() {
+            return Err(corrupted_error());
+        }
+        let rel = item
+            .path()
+            .strip_prefix(revision_dir)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or_else(corrupted_error)?;
+        entries.push(TreeEntry::File {
+            path: rel.replace('\\', "/"),
+            sha256: [0u8; 32],
+            size: 0,
+            executable: false,
+        });
     }
-    true
+    Ok(entries)
+}
+
+/// A link's target in the archive's form: `/` separators (Windows reads
+/// them as `\`), as the tree hash records it.
+fn portable_link_text(target: &str) -> String {
+    if cfg!(windows) {
+        target.replace('\\', "/")
+    } else {
+        target.to_owned()
+    }
 }
 
 /// Copies the symbolic link `src` to `dst` as a link with the same target
-/// (a move of the extensions root across filesystems: a package's links are
-/// part of its revision). A leftover at `dst` from an interrupted copy goes
-/// first.
+/// and kind (a move of the extensions root across filesystems: a package's
+/// links are part of its revision). A leftover at `dst` from an interrupted
+/// copy goes first.
 pub(crate) fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
     let target = fs::read_link(src)?;
     let Some(target) = target.to_str() else {
@@ -458,25 +597,27 @@ pub(crate) fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
             format!("the link {} has a target that is not UTF-8", src.display()),
         ));
     };
+    // The kind from the source, whose target is in place.
+    let is_dir = fs::metadata(src).is_ok_and(|meta| meta.is_dir());
     if fs::symlink_metadata(dst).is_ok() && fs::remove_file(dst).is_err() {
         // A directory link on Windows goes with `remove_dir`.
         fs::remove_dir(dst)?;
     }
-    create_link(dst, target)
+    create_link(dst, &portable_link_text(target), is_dir)
 }
 
+/// Makes the link `at` → `target` (`/`-separated).
 #[cfg(unix)]
-fn create_link(at: &Path, target: &str) -> io::Result<()> {
+fn create_link(at: &Path, target: &str, _is_dir: bool) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
+/// Makes the link `at` → `target` (`/`-separated), as a directory link when
+/// it names a directory.
 #[cfg(windows)]
-fn create_link(at: &Path, target: &str) -> io::Result<()> {
+fn create_link(at: &Path, target: &str, is_dir: bool) -> io::Result<()> {
     let native = target.replace('/', "\\");
-    let to_dir = at
-        .parent()
-        .is_some_and(|parent| parent.join(&native).is_dir());
-    if to_dir {
+    if is_dir {
         std::os::windows::fs::symlink_dir(&native, at)
     } else {
         std::os::windows::fs::symlink_file(&native, at)
@@ -778,9 +919,15 @@ mod tests {
         fs::write(root.join(RECORDS_FILE_NAME), marker).expect("records");
         let revision = root.join("installs").join(ID).join(SHA);
         write_code_package(&revision, ID).expect("revision");
-        // A link inside the package (its tree hash covers it).
+        // Links inside the package (its tree hash covers them), one to an
+        // empty directory (the archive keeps no directories).
         #[cfg(unix)]
-        std::os::unix::fs::symlink("index.js", revision.join("dist/link.js")).expect("link");
+        {
+            std::os::unix::fs::symlink("index.js", revision.join("dist/link.js")).expect("link");
+            fs::create_dir_all(revision.join("empty")).expect("empty dir");
+            std::os::unix::fs::symlink("../empty", revision.join("dist/to-empty"))
+                .expect("dir link");
+        }
         let data = root.join("data").join(ID);
         fs::create_dir_all(&data).expect("data");
         fs::write(data.join("secrets.json"), b"{\"token\":\"s3cret\"}").expect("secrets");
@@ -1353,17 +1500,80 @@ mod tests {
                 fs::read_link(&link).expect("link"),
                 PathBuf::from("index.js")
             );
+            let to_empty = link.with_file_name("to-empty");
+            assert_eq!(
+                fs::read_link(&to_empty).expect("dir link"),
+                PathBuf::from("../empty")
+            );
+            assert!(to_empty.is_dir(), "the empty directory is back");
+            restore_links_refuses_what_a_package_may_not_hold();
         }
         assert!(!live_root.join(LINKS_ENTRY).exists());
-        // A listed link must stay inside its revision.
-        assert!(link_stays_inside_its_revision("installs/a/r/d/l", "../x"));
-        assert!(!link_stays_inside_its_revision("installs/a/r/l", "../x"));
-        assert!(!link_stays_inside_its_revision(
-            "installs/a/r/l",
-            "/etc/hosts"
-        ));
-        assert!(!link_stays_inside_its_revision("installs/a/r/l", "C:\\x"));
-        assert!(!link_stays_inside_its_revision("data/a/r/l", "x"));
+    }
+
+    /// A link list is checked whole, with the installer's package rules,
+    /// before anything is created.
+    #[cfg(unix)]
+    fn restore_links_refuses_what_a_package_may_not_hold() {
+        let check = |links: serde_json::Value, empty_dirs: serde_json::Value| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let revision = dir.path().join("extensions/installs/a/r");
+            fs::create_dir_all(revision.join("sub")).expect("revision");
+            fs::write(revision.join("sub/f.txt"), b"x").expect("file");
+            fs::write(
+                dir.path().join("extensions").join(LINKS_ENTRY),
+                serde_json::json!({ "links": links, "emptyDirs": empty_dirs }).to_string(),
+            )
+            .expect("list");
+            let result = restore_links(dir.path());
+            let created = fs::read_dir(&revision)
+                .expect("listing")
+                .flatten()
+                .any(|item| item.file_type().is_ok_and(|kind| kind.is_symlink()));
+            (result.is_ok(), created)
+        };
+        let link = |path: &str, target: &str| serde_json::json!({ "path": path, "target": target });
+        let none = serde_json::json!([]);
+        // Fine: a link to a file of the package.
+        assert_eq!(
+            check(
+                serde_json::json!([link("installs/a/r/l", "sub/f.txt")]),
+                none.clone()
+            ),
+            (true, true)
+        );
+        for links in [
+            // Leaves the revision.
+            serde_json::json!([link("installs/a/r/l", "../x")]),
+            serde_json::json!([link("installs/a/r/l", "/etc/hosts")]),
+            // Not inside a revision at all.
+            serde_json::json!([link("data/a/r/l", "x")]),
+            serde_json::json!([link("installs/a/l", "x")]),
+            // Through another link: `a` names the revision itself.
+            serde_json::json!([
+                link("installs/a/r/a", "."),
+                link("installs/a/r/b", "a/../x")
+            ]),
+            // Below another link.
+            serde_json::json!([
+                link("installs/a/r/a", "sub"),
+                link("installs/a/r/a/b", "f.txt")
+            ]),
+        ] {
+            assert_eq!(
+                check(links.clone(), none.clone()),
+                (false, false),
+                "{links}"
+            );
+        }
+        // An empty directory below a link.
+        assert_eq!(
+            check(
+                serde_json::json!([link("installs/a/r/a", "sub")]),
+                serde_json::json!(["installs/a/r/a/d"])
+            ),
+            (false, false)
+        );
     }
 
     #[test]
