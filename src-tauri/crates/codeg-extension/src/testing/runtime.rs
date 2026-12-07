@@ -418,6 +418,7 @@ struct FakeLifecycleState {
     runtimes: HashMap<ActivationRef, Arc<dyn RuntimeHandle>>,
     fakes: HashMap<ActivationRef, Arc<FakeRuntime>>,
     states: HashMap<InstanceId, RuntimeState>,
+    migrations: HashMap<ActivationRef, SwitchToken>,
 }
 
 /// An [`ExtensionLifecycle`] double.
@@ -525,6 +526,18 @@ impl FakeLifecycle {
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<LifecycleCall> {
         lock(&self.state).calls.clone()
+    }
+
+    /// Holds `activation` as a live migration run of the switch holding
+    /// `token` (what `run_migration` does while it runs), until
+    /// [`FakeLifecycle::end_migration`].
+    pub fn begin_migration(&self, activation: ActivationRef, token: SwitchToken) {
+        lock(&self.state).migrations.insert(activation, token);
+    }
+
+    /// Ends the migration run of `activation` (`run_migration` returned).
+    pub fn end_migration(&self, activation: &ActivationRef) {
+        lock(&self.state).migrations.remove(activation);
     }
 }
 
@@ -671,6 +684,14 @@ impl ExtensionLifecycle for FakeLifecycle {
             .get(instance)
             .cloned()
             .unwrap_or_default()
+    }
+
+    // Not recorded in `calls()`, like `runtime_state`.
+    fn migration_is_live(&self, activation: &ActivationRef) -> bool {
+        lock(&self.state)
+            .migrations
+            .get(activation)
+            .is_some_and(SwitchToken::is_valid)
     }
 }
 
