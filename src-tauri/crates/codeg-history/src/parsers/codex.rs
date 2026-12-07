@@ -8012,7 +8012,19 @@ fn decode_user_text(raw: &str) -> std::borrow::Cow<'_, str> {
 /// blocks go through this one function, so a record decodes the same on every
 /// path that compares or counts it.
 fn normalize_user_text(raw: &str) -> String {
-    strip_blocked_resource_mentions(&decode_user_text(raw))
+    let decoded = decode_user_text(raw);
+    let mut text = strip_blocked_resource_mentions(&decoded);
+    // The clean-up above strips every internal frame, the `send-ref v1` frame
+    // of a prompt an extension rewrote included — before the shared layer
+    // (`RouteSanitized`) can read its send id. Its bytes go back on the end,
+    // verbatim, for that layer to read and strip (plan §7.3).
+    if let Some(frame) = crate::acp::agent_mentions::first_send_ref_frame(&decoded) {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(frame);
+    }
+    text
 }
 
 fn strip_blocked_resource_mentions(input: &str) -> String {

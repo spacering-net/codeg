@@ -565,10 +565,12 @@ impl AgentParser for RouteSanitized {
             }
             // A prompt an extension rewrote carries its send id in a
             // `send-ref v1` frame (plan §7.3): read it BEFORE the strip below
-            // removes the frame — one per turn, the first one counts. What an
-            // agent gave back without the frames' exact bytes is taken out of
-            // the text afterwards, the hidden context into
-            // `extension_appended`.
+            // removes the frame — one per turn, the first one counts. An
+            // extension context the agent did not keep byte for byte with its
+            // separators (separators eaten, newlines reflowed, wording
+            // dropped) is listed in `extension_appended`, in the order it
+            // appears, and taken out of the text; one kept whole is stripped
+            // silently.
             let mut send_id = None;
             let mut appended = Vec::new();
             turn.blocks.retain_mut(|block| {
@@ -580,8 +582,9 @@ impl AgentParser for RouteSanitized {
                         .into_iter()
                         .next();
                 }
+                appended.extend(extension_contexts_not_kept(text));
                 let stripped = sanitize_text(text);
-                let degraded = take_degraded_frames(text, &mut send_id, &mut appended);
+                let degraded = take_degraded_frames(text, &mut send_id);
                 // Only a block that actually HELD a frame is eligible to go: an
                 // empty text block a parser produced for some other reason is
                 // left exactly as it was found.
@@ -638,29 +641,55 @@ fn sanitize_text(text: &mut String) -> bool {
     true
 }
 
-/// Take the extension frames an agent did not keep byte for byte out of a
-/// user turn's `text` (plan §7.3: an adapter that cannot keep the frame shows
-/// its text in history, marked "added by an extension"): each recognizable
-/// extension context goes to `appended`, in order; a recognizable send
-/// reference supplies `send_id` when the turn has none yet. Text that only
-/// looks like a frame is left alone — nothing is guessed. Reports whether
-/// anything was taken; the trailing trim then runs, as in [`sanitize_text`].
-fn take_degraded_frames(
-    text: &mut String,
-    send_id: &mut Option<String>,
-    appended: &mut Vec<crate::models::message::ExtensionAppendedText>,
-) -> bool {
+/// The extension contexts in a user turn's `text` (before any strip) that
+/// the agent did not keep exactly as sent, separators and all — plan §7.3: an
+/// adapter that cannot keep the frame shows its text in history, marked
+/// "added by an extension". In the order they appear. A frame whose
+/// separators survived is not listed (it is stripped silently); one whose
+/// separators were eaten or rewritten is, even when the body itself came back
+/// byte for byte. Text that only looks like a frame yields nothing — nothing
+/// is guessed.
+fn extension_contexts_not_kept(text: &str) -> Vec<crate::models::message::ExtensionAppendedText> {
+    use crate::acp::agent_mentions::{
+        degraded_extension_contexts_in, internal_frame_spans, ROUTE_FRAME_SEPARATOR,
+    };
+    let found = degraded_extension_contexts_in(text);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let kept: Vec<(usize, usize)> = internal_frame_spans(text)
+        .into_iter()
+        .filter(|&(start, _)| text[start..].starts_with(ROUTE_FRAME_SEPARATOR))
+        .collect();
+    found
+        .into_iter()
+        .filter(|(span, _)| {
+            !kept
+                .iter()
+                .any(|&(start, end)| span.start >= start && span.end <= end)
+        })
+        .map(|(_, frame)| crate::models::message::ExtensionAppendedText {
+            extension: frame.extension,
+            text: frame.body,
+        })
+        .collect()
+}
+
+/// Take the extension frames an agent did not keep byte for byte (and that
+/// the strict strip therefore left) out of a user turn's `text`: each
+/// recognizable extension context — already listed by
+/// [`extension_contexts_not_kept`] — and each recognizable send reference,
+/// which supplies `send_id` when the turn has none yet. Text that only looks
+/// like a frame is left alone. Reports whether anything was taken; the
+/// trailing trim then runs, as in [`sanitize_text`].
+fn take_degraded_frames(text: &mut String, send_id: &mut Option<String>) -> bool {
     let contexts = crate::acp::agent_mentions::degraded_extension_contexts_in(text);
     let refs = crate::acp::agent_mentions::degraded_send_refs_in(text);
     if contexts.is_empty() && refs.is_empty() {
         return false;
     }
     let mut spans = Vec::with_capacity(contexts.len() + refs.len());
-    for (span, frame) in contexts {
-        appended.push(crate::models::message::ExtensionAppendedText {
-            extension: frame.extension,
-            text: frame.body,
-        });
+    for (span, _) in contexts {
         spans.push(span);
     }
     for (span, id) in refs {
@@ -2672,12 +2701,21 @@ mod route_sanitizer_tests {
         assert_eq!(detail.turns.len(), 5);
         for turn in &detail.turns[..3] {
             assert_eq!(turn.send_id.as_deref(), Some("sr-0123abc"));
-            assert!(turn.extension_appended.is_empty(), "an intact frame is stripped silently");
             assert!(matches!(
                 turn.blocks.as_slice(),
                 [ContentBlock::Text { text }] if text.trim() == "fix the login"
             ));
         }
+        for turn in &detail.turns[..2] {
+            assert!(turn.extension_appended.is_empty(), "an intact frame is stripped silently");
+        }
+        // Its separators lost, the context is shown as added by an extension.
+        let appended: Vec<(&str, &str)> = detail.turns[2]
+            .extension_appended
+            .iter()
+            .map(|a| (a.extension.as_str(), a.text.as_str()))
+            .collect();
+        assert_eq!(appended, vec![("acme.board", "PROJ-1: Login fails")]);
         assert_eq!(detail.turns[3].send_id, None, "no frame, no send id");
         assert_eq!(detail.turns[4].send_id, None, "only user turns carry one");
     }

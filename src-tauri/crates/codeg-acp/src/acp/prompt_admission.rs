@@ -77,12 +77,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use codeg_extension::gate::{InFlightKind, RevocationGate};
+use codeg_extension::gate::{InFlightGuard, InFlightKind, RevocationGate};
 use codeg_extension::hooks::{
     ExtensionHooks, ExtensionText, HookAction, HookDeps, HookTraceEntry, PromptAttachment,
     PromptAttachmentKind, PromptBeforeInput, PromptHookResult, MAX_EXTENSION_CONTEXT_BYTES,
 };
-use codeg_extension::{ExtError, InstanceId};
+use codeg_extension::{ActivationRef, ExtError, InstanceId};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, DatabaseConnection,
     EntityTrait, QueryFilter, QueryOrder,
@@ -474,8 +474,9 @@ pub fn enabled() -> bool {
 //
 // Both are process-wide maps behind `std::sync::Mutex`es that are only ever
 // taken in synchronous code — never across an `.await`, never while another
-// lock of this module is held — and both sweep what outlived
-// `PROMPT_HANDLE_TTL` whenever they are written. Each keeps its size in an
+// lock of this module is held. The handles sweep what outlived
+// `PROMPT_HANDLE_TTL` whenever they are written; a note's admission lives as
+// long as the note (the turn's clear, the connection's end). Each keeps its size in an
 // atomic so the paths that run while extensions are off (a turn clearing its
 // notes, a connection going away) skip the lock entirely when nothing is kept.
 
@@ -493,7 +494,6 @@ struct KeptNote {
     admission: PromptAdmission,
     /// A re-admission refused the note: it is not handed to the agent.
     denied: bool,
-    kept_at: Instant,
 }
 
 static HANDLES: LazyLock<Mutex<HashMap<PromptHandle, KeptHandle>>> =
@@ -530,11 +530,16 @@ fn keep_handle(retained: RetainedPrompt, always_readmit: bool, now: Instant) -> 
     handle
 }
 
-/// Take what `handle` keeps for a send on `conversation_id` (the connection's
-/// bound row, or the row the send names). One-shot: a taken handle is gone. A
-/// handle bound to another conversation is left in place and refused.
+/// Take what `handle` keeps for a send on `conn_id` into `conversation_id`
+/// (the connection's bound row, or the row the send names). One-shot: a taken
+/// handle is gone. A handle is only good for the destination it was kept for:
+/// one bound to a conversation goes into that conversation and no other (a
+/// send that names none — a fresh row — is refused too); one with no
+/// conversation goes out on the connection that kept it. A refused handle is
+/// left in place.
 fn take_handle(
     handle: &PromptHandle,
+    conn_id: &str,
     conversation_id: Option<i32>,
     now: Instant,
 ) -> Result<KeptHandle, AdmissionError> {
@@ -548,6 +553,14 @@ fn take_handle(
             (Some(bound), Some(asked)) if bound != asked => Err(AdmissionError::HandleRejected(
                 format!("{handle} belongs to conversation {bound}, not {asked}"),
             )),
+            (Some(bound), None) => Err(AdmissionError::HandleRejected(format!(
+                "{handle} belongs to conversation {bound}"
+            ))),
+            (None, _) if kept.retained.conn_id != conn_id => {
+                Err(AdmissionError::HandleRejected(format!(
+                    "{handle} belongs to another connection"
+                )))
+            }
             _ => handles
                 .remove(handle)
                 .ok_or_else(|| AdmissionError::HandleRejected(format!("{handle} is unknown"))),
@@ -555,6 +568,54 @@ fn take_handle(
     };
     HANDLE_COUNT.store(handles.len(), Ordering::Relaxed);
     taken
+}
+
+/// A handle taken for one send, until the send settles: dropped without
+/// [`HandleReservation::consume`] — the send failed before it went out, or
+/// its caller went away mid-way (an HTTP client disconnecting) — it puts the
+/// handle back as it was, so the queued row stays sendable. Consumed once the
+/// prompt is enqueued, refused by an extension, or kept under a fresh handle.
+pub struct HandleReservation {
+    kept: Option<KeptHandle>,
+}
+
+impl HandleReservation {
+    /// The send went out, was refused, or was kept under another handle:
+    /// nothing is put back.
+    pub fn consume(&mut self) {
+        self.kept = None;
+    }
+
+    /// The conversation the handle is bound to, if any.
+    pub fn conversation_id(&self) -> Option<i32> {
+        self.kept
+            .as_ref()
+            .and_then(|kept| kept.retained.conversation_id)
+    }
+}
+
+impl Drop for HandleReservation {
+    fn drop(&mut self) {
+        if let Some(kept) = self.kept.take() {
+            keep_handle(kept.retained, kept.always_readmit, Instant::now());
+        }
+    }
+}
+
+impl std::fmt::Debug for HandleReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandleReservation")
+            .field("held", &self.kept.is_some())
+            .finish()
+    }
+}
+
+/// A send by handle, resolved: what to send, and the handle it came from —
+/// given back if the send does not go out.
+#[derive(Debug)]
+pub struct PreparedSend {
+    pub admission: PromptAdmission,
+    pub reservation: HandleReservation,
 }
 
 fn retain_prompt(
@@ -857,12 +918,12 @@ fn rewriting_instances(
     visible_appends: &[ExtensionText],
     deps: &HookDeps,
 ) -> Vec<InstanceId> {
-    let mut instances: Vec<InstanceId> = Vec::new();
-    let mut add = |instance: &InstanceId| {
+    fn add(instances: &mut Vec<InstanceId>, instance: &InstanceId) {
         if !instances.contains(instance) {
             instances.push(instance.clone());
         }
-    };
+    }
+    let mut instances: Vec<InstanceId> = Vec::new();
     for entry in trace {
         if matches!(
             entry.action,
@@ -870,17 +931,17 @@ fn rewriting_instances(
                 | HookAction::Appended { visible: true }
                 | HookAction::RemovedAttachments { .. }
         ) {
-            add(&entry.instance);
+            add(&mut instances, &entry.instance);
         }
     }
     if instances.is_empty() {
         for append in visible_appends {
-            add(&append.instance);
+            add(&mut instances, &append.instance);
         }
     }
     if instances.is_empty() {
         for activation in deps.iter() {
-            add(&activation.instance);
+            add(&mut instances, &activation.instance);
         }
     }
     instances
@@ -1114,16 +1175,18 @@ pub fn reroute_feedback(
 /// the activations stay here, keyed by the note's id, until the agent reads it
 /// or the turn's notes are cleared. Synchronous: called right after the gated
 /// emit that queued the note.
+///
+/// Kept for as long as the note is (no expiry): the next turn's clear
+/// ([`forget_pending_feedback`]) or the connection going away
+/// ([`forget_connection`]) drops it, so a note waiting unread for a resend
+/// always still has its original.
 pub fn retain_pending_feedback(conn_id: &str, feedback_id: &str, admission: PromptAdmission) {
-    let now = Instant::now();
     let mut notes = lock(&NOTES);
-    notes.retain(|_, kept| !expired(kept.kept_at, now));
     notes.insert(
         (conn_id.to_string(), feedback_id.to_string()),
         KeptNote {
             admission,
             denied: false,
-            kept_at: now,
         },
     );
     NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
@@ -1132,15 +1195,19 @@ pub fn retain_pending_feedback(conn_id: &str, feedback_id: &str, admission: Prom
 /// What a send by `handle` stands for (`acp_prompt` with `promptHandle`,
 /// `ConnectionManager::send_prompt_by_handle`): the kept admission when every
 /// activation it depends on is still current, else the kept original admitted
-/// again. Takes the handle: a second use is rejected. A handle bound to
-/// another conversation, unknown, used or expired is
-/// [`AdmissionError::HandleRejected`]. Runs where [`admit_prompt`] does.
+/// again — as a prompt, whatever it was first admitted as. Takes the handle
+/// under a [`HandleReservation`]: a second use is rejected, and the handle is
+/// put back if this future or the send after it is dropped before the prompt
+/// is enqueued. A handle bound to another destination (see `take_handle`),
+/// unknown, used or expired is [`AdmissionError::HandleRejected`]. Runs where
+/// [`admit_prompt`] does. A refusal comes back with its reservation for the
+/// caller to consume.
 pub async fn resolve_prompt_handle(
     manager: &ConnectionManager,
     conn_id: &str,
     conversation_id: Option<i32>,
     handle: &PromptHandle,
-) -> Result<AdmissionDecision, AdmissionError> {
+) -> Result<(AdmissionDecision, HandleReservation), AdmissionError> {
     let bound = match manager.get_state(conn_id).await {
         // The arm body is a temporary scope: the read guard ends here.
         Some(state) => state.read().await.conversation_id,
@@ -1150,19 +1217,24 @@ pub async fn resolve_prompt_handle(
             )))
         }
     };
-    let kept = take_handle(handle, bound.or(conversation_id), Instant::now())?;
+    let kept = take_handle(handle, conn_id, bound.or(conversation_id), Instant::now())?;
     let reuse = !kept.always_readmit
         && kept.retained.conn_id == conn_id
         && still_current(&kept.retained.admission);
-    if reuse {
-        return Ok(AdmissionDecision::Admit(kept.retained.admission));
-    }
-    let readmitted = readmit_on(manager, conn_id, &kept.retained).await;
-    if readmitted.is_err() {
-        // Not used: the queued row stays sendable.
-        keep_handle(kept.retained, kept.always_readmit, Instant::now());
-    }
-    readmitted
+    let reused = reuse.then(|| kept.retained.admission.clone());
+    let retained = kept.retained.clone();
+    let reservation = HandleReservation { kept: Some(kept) };
+    let decision = match reused {
+        Some(mut admission) => {
+            // Sent as a prompt now: a re-admission under the prompt lock asks
+            // the chain about a prompt, not the steer or note it once was.
+            admission.kind = PromptKind::Prompt;
+            AdmissionDecision::Admit(admission)
+        }
+        // A failure drops the reservation, which puts the handle back.
+        None => readmit_on(manager, conn_id, &retained).await?,
+    };
+    Ok((decision, reservation))
 }
 
 /// Exchange an unread feedback note for a one-shot prompt handle (plan §7.3
@@ -1191,6 +1263,23 @@ pub async fn exchange_feedback_handle(
         conversation_id: s.conversation_id,
         folder_id: s.folder_id,
     };
+    // The person's own note: its kept original when it was admitted. Read
+    // under the same session guard as the note itself — the next turn's clear
+    // drops both under the session's write guard — so the note and its
+    // original are seen together or not at all. Synchronous, no await.
+    let kept = if note.is_some() && NOTE_COUNT.load(Ordering::Relaxed) != 0 {
+        let notes = lock(&NOTES);
+        notes
+            .get(&(conn_id.to_string(), feedback_id.to_string()))
+            .map(|kept| {
+                (
+                    kept.admission.original.clone(),
+                    kept.admission.source.clone(),
+                )
+            })
+    } else {
+        None
+    };
     drop(s);
     let Some(note) = note else {
         return Err(AdmissionError::HandleRejected(format!(
@@ -1216,19 +1305,7 @@ pub async fn exchange_feedback_handle(
             display,
         });
     }
-    // The person's own note: its kept original when it was admitted, its
-    // text otherwise (queued while extensions were off).
-    let kept = {
-        let notes = lock(&NOTES);
-        notes
-            .get(&(conn_id.to_string(), feedback_id.to_string()))
-            .map(|kept| {
-                (
-                    kept.admission.original.clone(),
-                    kept.admission.source.clone(),
-                )
-            })
-    };
+    // Its text when nothing was kept (queued while extensions were off).
     let (original, source) = kept.unwrap_or_else(|| {
         (
             vec![PromptInputBlock::Text {
@@ -1396,6 +1473,39 @@ fn commit_in<T>(
     })
 }
 
+/// Register the use of `admission`'s result as in flight from now on, for a
+/// send that has to change state before its enqueue can be committed (an
+/// edited message's rewind): checked against the revocation gate once, here,
+/// before anything changes — a revoked activation is
+/// [`AdmissionError::Revoked`] with nothing done — and then held, so a
+/// revocation after this point waits (its drain) for the guard, dropped once
+/// the prompt is enqueued or the send gives up. `None` when there is nothing
+/// to hold (no admission, or no extension took part); the enqueue then uses
+/// [`commit_admitted`] as usual, which with a guard held it must not (the
+/// activation may be revoked by then, and the guard already stands for it).
+pub fn hold_admitted(
+    admission: Option<&PromptAdmission>,
+) -> Result<Option<InFlightGuard>, AdmissionError> {
+    let Some(admitted) = admission else {
+        return Ok(None);
+    };
+    if admitted.deps.is_empty() || !crate::acp::ext_bridge::is_installed() {
+        return Ok(None);
+    }
+    crate::acp::ext_bridge::current()
+        .gate
+        .commit(admitted.deps.as_slice(), InFlightKind::HookResult, |_| {
+            Ok::<(), ExtError>(())
+        })
+        .map(|committed| Some(committed.into_parts().1))
+        .map_err(|error| {
+            AdmissionError::Revoked(format!(
+                "{}; nothing was sent — send it again",
+                ExtError::from(error)
+            ))
+        })
+}
+
 /// The `prompt_rewritten` event for a send admitted as `admission`, echoed
 /// under `message_id` (the same id its `UserMessage` carries); `None` when no
 /// extension rewrote what the person sees.
@@ -1404,6 +1514,27 @@ pub fn rewrite_event(message_id: &str, admission: &PromptAdmission) -> Option<Ac
     Some(AcpEvent::PromptRewritten {
         message_id: message_id.to_string(),
         display: admission.display.clone(),
+        send_id: rewrite.send_id.clone(),
+        extensions: rewrite.extensions.clone(),
+    })
+}
+
+/// [`rewrite_event`] for a send whose `UserMessage` echoes `echo` — the
+/// approved blocks projected AFTER upload hydration, so an uploaded image
+/// carries its bytes: the approved copy that replaces the sender's optimistic
+/// one is exactly what every viewer's echo shows.
+pub fn rewrite_event_for_echo(
+    message_id: &str,
+    admission: &PromptAdmission,
+    echo: &[UserMessageBlock],
+) -> Option<AcpEvent> {
+    let rewrite = admission.rewrite.as_ref()?;
+    Some(AcpEvent::PromptRewritten {
+        message_id: message_id.to_string(),
+        display: PromptDisplayCopy {
+            text: admission.display.text.clone(),
+            blocks: echo.to_vec(),
+        },
         send_id: rewrite.send_id.clone(),
         extensions: rewrite.extensions.clone(),
     })
@@ -1467,28 +1598,113 @@ pub fn rewrite_record(
 /// [`retain_pending_feedback`] gets its wire payload, after its activations
 /// are checked — admitted again from the original when they changed. Notes
 /// with nothing kept go as they are. Same ids, same order: `_commit_ids` stay
-/// the note ids — except a note a re-admission refused, which is left out
-/// (it stays pending, unread, and the person can resend it). Call only when
-/// [`enabled`]; holds no lock across its awaits.
-pub async fn recheck_pending_feedback(
+/// the note ids — except a note a re-admission refused, or one whose
+/// extensions kept changing, which is left out (it stays pending, unread, and
+/// the person can resend it). Call only when [`enabled`]; holds no lock
+/// across its awaits.
+///
+/// The batch's activations are committed through the revocation gate as one
+/// in-flight use; the returned guard stands for the hand-over — hold it until
+/// the response is written, so a revocation either comes before the commit
+/// (the notes are admitted again) or waits for the write to finish.
+pub async fn recheck_pending_feedback_held(
     conn_id: &str,
     pending: Vec<PendingFeedback>,
-) -> Vec<PendingFeedback> {
+) -> (Vec<PendingFeedback>, Option<InFlightGuard>) {
     if !crate::acp::ext_bridge::is_installed() || NOTE_COUNT.load(Ordering::Relaxed) == 0 {
-        return pending;
+        return (pending, None);
     }
     let bridge = crate::acp::ext_bridge::current();
     let hooks = bridge.hooks.clone();
     let gate = bridge.gate.clone();
-    recheck_pending_feedback_with(hooks.as_ref(), &gate, conn_id, pending).await
+    recheck_and_hold_with(hooks.as_ref(), &gate, conn_id, pending).await
 }
 
+/// [`recheck_pending_feedback_held`] without the hand-over guard.
+pub async fn recheck_pending_feedback(
+    conn_id: &str,
+    pending: Vec<PendingFeedback>,
+) -> Vec<PendingFeedback> {
+    recheck_pending_feedback_held(conn_id, pending).await.0
+}
+
+/// The pending notes as the agent is handed them while extensions are off:
+/// a note admitted while they were on goes as the person wrote it — what an
+/// extension added to it (now switched off with the rest) is not handed
+/// over. Synchronous; takes no lock when nothing is kept.
+pub fn pending_feedback_originals(
+    conn_id: &str,
+    mut pending: Vec<PendingFeedback>,
+) -> Vec<PendingFeedback> {
+    if NOTE_COUNT.load(Ordering::Relaxed) == 0 {
+        return pending;
+    }
+    let notes = lock(&NOTES);
+    for note in &mut pending {
+        if let Some(kept) = notes.get(&(conn_id.to_string(), note.id.clone())) {
+            note.text = joined_text(&kept.admission.original);
+        }
+    }
+    pending
+}
+
+#[cfg(test)]
 async fn recheck_pending_feedback_with(
     hooks: &dyn ExtensionHooks,
     gate: &RevocationGate,
     conn_id: &str,
     pending: Vec<PendingFeedback>,
 ) -> Vec<PendingFeedback> {
+    recheck_and_hold_with(hooks, gate, conn_id, pending).await.0
+}
+
+async fn recheck_and_hold_with(
+    hooks: &dyn ExtensionHooks,
+    gate: &RevocationGate,
+    conn_id: &str,
+    pending: Vec<PendingFeedback>,
+) -> (Vec<PendingFeedback>, Option<InFlightGuard>) {
+    for _ in 0..=MAX_READMISSIONS {
+        let handed = recheck_once(hooks, gate, conn_id, pending.clone()).await;
+        let mut deps: Vec<ActivationRef> = Vec::new();
+        for (_, note_deps) in &handed {
+            deps.extend(note_deps.iter().cloned());
+        }
+        // One critical section for the whole batch: every activation the
+        // notes' payloads depend on is still current, and the hand-over is
+        // registered as in flight. Revoked meanwhile: the next round admits
+        // the affected notes again.
+        if let Ok(committed) = gate.commit(&deps, InFlightKind::HookResult, |_| {
+            Ok::<(), ExtError>(())
+        }) {
+            let (_, guard) = committed.into_parts();
+            let notes = handed.into_iter().map(|(note, _)| note).collect();
+            return (notes, Some(guard));
+        }
+    }
+    // The extensions kept changing: hand over only what depends on none of
+    // them; the rest stays pending for the agent's next check.
+    tracing::debug!(
+        target: "codeg_lib::extensions::hooks",
+        "[extensions] pulled notes' extensions kept changing; handing over only the untouched ones"
+    );
+    let handed = recheck_once(hooks, gate, conn_id, pending).await;
+    let notes = handed
+        .into_iter()
+        .filter(|(_, note_deps)| note_deps.is_empty())
+        .map(|(note, _)| note)
+        .collect();
+    (notes, None)
+}
+
+/// One pass over the batch: each kept note's wire payload (admitted again
+/// when an activation changed), with the activations it depends on.
+async fn recheck_once(
+    hooks: &dyn ExtensionHooks,
+    gate: &RevocationGate,
+    conn_id: &str,
+    pending: Vec<PendingFeedback>,
+) -> Vec<(PendingFeedback, HookDeps)> {
     let kept: Vec<Option<(PromptAdmission, bool)>> = {
         let notes = lock(&NOTES);
         pending
@@ -1503,7 +1719,7 @@ async fn recheck_pending_feedback_with(
     let mut handed = Vec::with_capacity(pending.len());
     for (mut note, kept) in pending.into_iter().zip(kept) {
         let Some((admission, denied)) = kept else {
-            handed.push(note);
+            handed.push((note, HookDeps::new()));
             continue;
         };
         if denied {
@@ -1511,7 +1727,7 @@ async fn recheck_pending_feedback_with(
         }
         if deps_current(gate, &admission.deps) {
             note.text = note_wire_text(&admission);
-            handed.push(note);
+            handed.push((note, admission.deps));
             continue;
         }
         let decision = admit_with(
@@ -1526,10 +1742,11 @@ async fn recheck_pending_feedback_with(
         match decision {
             AdmissionDecision::Admit(fresh) => {
                 note.text = note_wire_text(&fresh);
+                let deps = fresh.deps.clone();
                 if let Some(kept) = lock(&NOTES).get_mut(&key) {
                     kept.admission = fresh;
                 }
-                handed.push(note);
+                handed.push((note, deps));
             }
             AdmissionDecision::Deny(denial) => {
                 tracing::info!(
@@ -1699,10 +1916,9 @@ pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRew
             continue;
         };
         let paired = matches!(turn.role, TurnRole::User)
-            && records.iter().any(|record| {
-                record.send_id == send_id
-                    && record.rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn))
-            });
+            && records
+                .iter()
+                .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn));
         if !paired {
             turn.send_id = None;
         }
@@ -1737,14 +1953,50 @@ pub async fn pair_prompt_rewrites(
 }
 
 fn turn_visible_text(turn: &MessageTurn) -> String {
+    turn_visible_text_without(turn, &HashSet::new())
+}
+
+/// The turn's text blocks joined, leaving out the blocks equal to one of
+/// `skip`.
+fn turn_visible_text_without(turn: &MessageTurn, skip: &HashSet<String>) -> String {
     turn.blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text } if !skip.contains(text) => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Whether `record`'s hash agrees with `turn`'s visible text — the
+/// consistency check, never the lookup (that is the send id). The hash covers
+/// the prompt's text blocks; a transcript read back through the ACP-native
+/// projection also shows each resource the prompt carried as a text block (an
+/// attachment marker, an embedded context). Those blocks, projected from the
+/// record's own attachments, are left out for a second look before the turn
+/// is declared not to match.
+fn rewrite_matches_turn(record: &PromptRewriteRecord, turn: &MessageTurn) -> bool {
+    if record.rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn)) {
+        return true;
+    }
+    let Some(original) = record.original_blocks.as_ref() else {
+        return false;
+    };
+    let attachments: Vec<PromptInputBlock> = original
+        .iter()
+        .filter(|block| !matches!(block, PromptInputBlock::Text { .. }))
+        .cloned()
+        .collect();
+    let markers: HashSet<String> = crate::acp::user_blocks_from_prompt(&attachments)
+        .into_iter()
+        .filter_map(|block| match block {
+            UserMessageBlock::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    !markers.is_empty()
+        && record.rewritten_text_sha256 == sha256_hex(&turn_visible_text_without(turn, &markers))
 }
 
 #[cfg(test)]
@@ -2311,27 +2563,47 @@ mod tests {
         let mut admission = PromptAdmission::unchanged(&[text("queued")]);
         admission.source = PromptSource::user();
         let handle = retain_prompt(admission.clone(), "conn-x2-handle", Some(7), false);
-        let foreign = take_handle(&handle, Some(8), now);
+        let foreign = take_handle(&handle, "conn-x2-handle", Some(8), now);
         assert!(matches!(foreign, Err(AdmissionError::HandleRejected(_))));
-        let taken = take_handle(&handle, Some(7), now).expect("its own conversation");
+        // A send into a fresh row is not its conversation either.
+        let unnamed = take_handle(&handle, "conn-x2-other", None, now);
+        assert!(matches!(unnamed, Err(AdmissionError::HandleRejected(_))));
+        let taken =
+            take_handle(&handle, "conn-x2-other", Some(7), now).expect("its own conversation");
         assert_eq!(taken.retained.original, vec![text("queued")]);
         assert_eq!(taken.retained.kind, PromptKind::Prompt);
         assert!(matches!(
-            take_handle(&handle, Some(7), now),
+            take_handle(&handle, "conn-x2-handle", Some(7), now),
             Err(AdmissionError::HandleRejected(_))
         ));
+        // A handle with no conversation stays on its own connection.
+        let loose = retain_prompt(admission.clone(), "conn-x2-handle", None, false);
+        assert!(matches!(
+            take_handle(&loose, "conn-x2-other", None, now),
+            Err(AdmissionError::HandleRejected(_))
+        ));
+        assert!(take_handle(&loose, "conn-x2-handle", None, now).is_ok());
+        // Put back when the send it was taken for does not go out.
+        let reserved = retain_prompt(admission.clone(), "conn-x2-handle", Some(7), false);
+        let kept = take_handle(&reserved, "conn-x2-handle", Some(7), now).expect("taken");
+        drop(HandleReservation { kept: Some(kept) });
+        let kept = take_handle(&reserved, "conn-x2-handle", Some(7), now).expect("put back");
+        let mut used = HandleReservation { kept: Some(kept) };
+        used.consume();
+        drop(used);
+        assert!(take_handle(&reserved, "conn-x2-handle", Some(7), now).is_err());
         // Expired.
         let stale = retain_prompt(admission.clone(), "conn-x2-handle", Some(7), false);
         let later = now + PROMPT_HANDLE_TTL + Duration::from_secs(1);
         assert!(matches!(
-            take_handle(&stale, Some(7), later),
+            take_handle(&stale, "conn-x2-handle", Some(7), later),
             Err(AdmissionError::HandleRejected(_))
         ));
         // Released.
         let released = retain_prompt(admission, "conn-x2-handle", Some(7), false);
         release_prompt_handles(std::slice::from_ref(&released));
         assert!(matches!(
-            take_handle(&released, Some(7), Instant::now()),
+            take_handle(&released, "conn-x2-handle", Some(7), Instant::now()),
             Err(AdmissionError::HandleRejected(_))
         ));
         // An extension's prompt is never kept under a handle.

@@ -1016,9 +1016,7 @@ fn degraded_send_ref_at(text: &str, start: usize) -> Option<(usize, String)> {
 pub fn extension_contexts_in(text: &str) -> Vec<ExtensionContextFrame> {
     internal_frame_spans(text)
         .into_iter()
-        .filter_map(|(start, end)| {
-            parse_extension_context_body(text[start..end].trim_matches(ROUTE_FRAME_SEPARATOR))
-        })
+        .filter_map(|(start, end)| parse_frame_span(&text[start..end], parse_extension_context_body))
         .collect()
 }
 
@@ -1028,10 +1026,36 @@ pub fn extension_contexts_in(text: &str) -> Vec<ExtensionContextFrame> {
 pub fn send_ref_ids_in(text: &str) -> Vec<String> {
     internal_frame_spans(text)
         .into_iter()
-        .filter_map(|(start, end)| {
-            parse_send_ref_body(text[start..end].trim_matches(ROUTE_FRAME_SEPARATOR))
-        })
+        .filter_map(|(start, end)| parse_frame_span(&text[start..end], parse_send_ref_body))
         .collect()
+}
+
+/// The first send reference frame in `text`, as the bytes it occupies there
+/// (separators included when they survived) — for a parser that strips the
+/// frames itself before the shared layer reads the send id: it puts these
+/// bytes back after its own clean-up, so the send id still reaches the turn.
+pub fn first_send_ref_frame(text: &str) -> Option<&str> {
+    internal_frame_spans(text)
+        .into_iter()
+        .find(|&(start, end)| parse_frame_span(&text[start..end], parse_send_ref_body).is_some())
+        .map(|(start, end)| &text[start..end])
+}
+
+/// A frame span as [`internal_frame_spans`] found it, read by `parse`: its
+/// separators trimmed, and — for a separator-less body a trim cut one newline
+/// short at the end of the text, which the finders accept as the same body
+/// (`trimmed_frame_end`) — with that newline put back.
+fn parse_frame_span<T>(span: &str, parse: fn(&str) -> Option<T>) -> Option<T> {
+    let body = span.trim_matches(ROUTE_FRAME_SEPARATOR);
+    parse(body).or_else(|| {
+        if body.ends_with('\n') {
+            return None;
+        }
+        let mut restored = String::with_capacity(body.len() + 1);
+        restored.push_str(body);
+        restored.push('\n');
+        parse(&restored)
+    })
 }
 
 /// Every kind of internal frame codeg appends to an agent-bound prompt.
