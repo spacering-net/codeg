@@ -4024,7 +4024,9 @@
         "jumpToPreviousUserMessage": "Jump to user message",
         "showMore": "Show more",
         "showLess": "Show less",
-        "resizeWidth": "Drag to resize the chat width · double-click to reset"
+        "resizeWidth": "Drag to resize the chat width · double-click to reset",
+        "rollbackMessage": "Rollback to before this message",
+        "rollbackMessageBusy": "Wait for the current turn to finish before rolling back"
       },
       "liveTurnStats": {
         "elapsedHours": "{value}h",
@@ -4544,6 +4546,38 @@
       "proposedPlan": {
         "title": "Proposed plan",
         "planning": "Planning…"
+      },
+      "rollback": {
+        "title": "Rollback to before this message",
+        "description": "Restore conversation context and/or workspace files to the snapshot taken right before this message was sent.",
+        "targetMessage": "Target message",
+        "loadingPreview": "Inspecting checkpoint and workspace changes...",
+        "modeBoth": "Rollback conversation and workspace",
+        "modeBothDesc": "Truncate conversation history before this message and restore workspace files.",
+        "modeConversation": "Rollback conversation only",
+        "modeConversationDesc": "Truncate conversation history before this message without modifying workspace files.",
+        "modeWorkspace": "Rollback workspace only",
+        "modeWorkspaceDesc": "Restore workspace files to the pre-message snapshot while keeping conversation history.",
+        "affectedFilesTitle": "Workspace files to change ({count})",
+        "truncatedHint": "Showing first 200 files",
+        "noWorkspaceChanges": "Workspace already matches this checkpoint (no file changes).",
+        "fileRestore": "Restore",
+        "fileRevert": "Revert",
+        "fileDelete": "Delete",
+        "refillComposer": "Place original message text back into the input box",
+        "cancel": "Cancel",
+        "confirm": "Confirm rollback",
+        "rollingBack": "Rolling back...",
+        "busy": "Wait for the current turn to finish before rolling back.",
+        "successBoth": "Rolled back conversation and workspace ({count} file changes applied).",
+        "successConversation": "Rolled back conversation context.",
+        "successWorkspace": "Restored workspace files ({count} file changes applied).",
+        "failed": "Rollback failed: {error}",
+        "reasonNoCheckpoint": "No workspace checkpoint was recorded before this message.",
+        "reasonUnsupportedAgent": "This agent does not support rolling back mid-conversation turns (rolling back the first message or workspace only is still available).",
+        "reasonConnectionRequired": "Connect the session first to roll back this agent's conversation.",
+        "reasonMissingCursor": "This message is not synced with the agent transcript yet.",
+        "reasonNoSession": "No persisted agent session is linked to this conversation."
       }
     },
     "diffPreview": {

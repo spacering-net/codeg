@@ -99,7 +99,9 @@ import {
   Plus,
   RefreshCw,
   ListTodo,
+  Undo2,
 } from "lucide-react"
+import type { RollbackTargetInfo } from "./rollback-dialog"
 import { useCreateTaskFromMessage } from "./use-create-task-from-message"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -263,6 +265,12 @@ interface MessageListViewProps {
    * Like fork, a turn in flight greys the button out rather than hiding it.
    */
   onEditUserTurn?: (turnId: string, text: string) => Promise<boolean>
+  /**
+   * Roll back the conversation context and/or workspace files to the point
+   * immediately before a user message. Undefined hides the button (e.g.
+   * read-only viewers or unsaved drafts).
+   */
+  onRollbackUserTurn?: (target: RollbackTargetInfo) => void
   /**
    * The connection's work that can outlive a turn, for the "N running" chip
    * on the live activity row above the composer (see `LiveRunsChip`). Every
@@ -1332,6 +1340,27 @@ const UserMessageEditButton = memo(function UserMessageEditButton({
   )
 })
 
+const UserMessageRollbackButton = memo(function UserMessageRollbackButton({
+  disabled,
+  onClick,
+}: {
+  disabled: boolean
+  onClick: () => void
+}) {
+  const t = useTranslations("Folder.chat.messageList")
+  return (
+    <MessageAction
+      tooltip={disabled ? t("rollbackMessageBusy") : t("rollbackMessage")}
+      className="opacity-0 group-hover/user-msg:opacity-100 transition-opacity self-end"
+      onClick={disabled ? undefined : onClick}
+      aria-disabled={disabled || undefined}
+      size="icon-xs"
+    >
+      <Undo2 size={12} />
+    </MessageAction>
+  )
+})
+
 /**
  * The inline editor a sent message turns into. Enter sends (Shift+Enter is a
  * new line, and an IME composition is never cut short), Escape cancels. The
@@ -1456,6 +1485,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   onEditUserTurn,
   editable = false,
   editDisabled = false,
+  onRollbackUserTurn,
+  userTurnIndex = null,
 }: {
   group: ResolvedMessageGroup
   dimmed?: boolean
@@ -1479,10 +1510,18 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   checkKey?: string
   /** See `MessageListViewProps.onEditUserTurn`. */
   onEditUserTurn?: (turnId: string, text: string) => Promise<boolean>
+  /**
+   * Roll back the conversation context and/or workspace files to the point
+   * immediately before a user message. Undefined hides the button (e.g.
+   * read-only viewers or unsaved drafts).
+   */
+  onRollbackUserTurn?: (target: RollbackTargetInfo) => void
   /** Whether this user message can be edited (`isEditableUserTurn`). */
   editable?: boolean
   /** A turn is in flight: the edit button greys out. */
   editDisabled?: boolean
+  /** 0-based ordinal of this user message in the conversation timeline. */
+  userTurnIndex?: number | null
 }) {
   // A message the user has just sent rises into the thread. Decided once, as
   // it mounts on its way (`dimmed`): the virtual list bringing a stored one
@@ -1515,6 +1554,11 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   const editTurn =
     group.role === "user" && sourceTurns?.length ? sourceTurns[0] : null
   const canEdit = !!onEditUserTurn && editable && !dimmed && editTurn !== null
+  const canRollback =
+    !!onRollbackUserTurn &&
+    !dimmed &&
+    editTurn !== null &&
+    userTurnIndex !== null
 
   return (
     // Dimmed while the message is on its way (not yet stored); it brightens
@@ -1547,6 +1591,22 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
           />
         ) : group.role === "user" ? (
           <div className="group/user-msg flex w-fit ml-auto max-w-full items-start gap-1">
+            {canRollback && editTurn && onRollbackUserTurn ? (
+              <UserMessageRollbackButton
+                disabled={editDisabled}
+                onClick={() =>
+                  onRollbackUserTurn({
+                    turnId: editTurn.id,
+                    turnIndex: userTurnIndex!,
+                    agentMessageId: editTurn.agent_message_id ?? null,
+                    clientMessageId: editTurn.id,
+                    promptText: unescapeComposerText(
+                      extractTextFromParts(group.parts)
+                    ),
+                  })
+                }
+              />
+            ) : null}
             <UserMessageTaskButton parts={group.parts} />
             {canEdit ? (
               <UserMessageEditButton
@@ -1751,6 +1811,7 @@ export function MessageListView({
   onSaveNoteSelection,
   onForkFromTurn,
   onEditUserTurn,
+  onRollbackUserTurn,
   liveRuns = null,
 }: MessageListViewProps) {
   const t = useTranslations("Folder.chat.messageList")
@@ -2119,6 +2180,23 @@ export function MessageListView({
     )
   }, [onEditUserTurn, detail, timelineTurns])
 
+  const userTurnIndexById = useMemo(() => {
+    if (!onRollbackUserTurn) return null
+    // Guard against mis-indexing paged conversations whose head turns are not
+    // yet loaded: counting from 0 inside a tail window would map a mid-thread
+    // message to turn 0 and trigger a full-session clear.
+    if (isWindowedDetail(detail) && detail.turns_offset > 0) return null
+    const map = new Map<string, number>()
+    let idx = 0
+    for (const entry of timelineTurns) {
+      if (entry.turn.role === "user") {
+        map.set(entry.turn.id, idx)
+        idx += 1
+      }
+    }
+    return map
+  }, [onRollbackUserTurn, detail, timelineTurns])
+
   const renderThreadItem = useCallback(
     (item: ThreadRenderItem) => {
       switch (item.kind) {
@@ -2161,6 +2239,14 @@ export function MessageListView({
                   isEditableUserTurn(item.sourceTurns?.[0], firstUserTurnId)
                 }
                 editDisabled={forkBusy}
+                onRollbackUserTurn={onRollbackUserTurn}
+                userTurnIndex={
+                  item.group.role === "user" &&
+                  item.sourceTurns?.[0] &&
+                  userTurnIndexById
+                    ? (userTurnIndexById.get(item.sourceTurns[0].id) ?? null)
+                    : null
+                }
               />
             </div>
           )
@@ -2198,6 +2284,8 @@ export function MessageListView({
       forkBusy,
       onEditUserTurn,
       firstUserTurnId,
+      onRollbackUserTurn,
+      userTurnIndexById,
     ]
   )
 
