@@ -28,6 +28,7 @@ fn ensure_enabled(harness: &Harness) -> Result<(), AppCommandError> {
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_mcp_plan_core(
     db: &AppDatabase,
     harness: &Harness,
@@ -39,6 +40,7 @@ pub async fn harness_mcp_plan_core(
     mcp::plan(&local, harness, item_ref, revision).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_mcp_install_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -50,6 +52,7 @@ pub async fn harness_mcp_install_core(
     mcp::install(&local, harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_installed_core(
     db: &AppDatabase,
     data_dir: &std::path::Path,
@@ -113,6 +116,7 @@ pub async fn harness_installed_in(
     Ok(listed)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_mcp_uninstall_core(
     db: &AppDatabase,
     emitter: &EventEmitter,

@@ -364,6 +364,7 @@ fn inject_tool_approvals(turns: &mut [MessageTurn], approvals: &[ToolApprovalInf
 /// just read (`None` when no file matched). The live wrapper uses that title to
 /// backfill the DB row's title when the user hasn't locked it — reusing this
 /// already-happening per-turn parse rather than reading the file again.
+#[codeg_macros::boxed_async]
 pub async fn get_folder_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
@@ -737,6 +738,7 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 /// minting a second one — keeping the connection's cwd put across the lazy
 /// create. `None` mints a fresh dir (the send-before-dir-ready fallback).
 /// `create_dir_all` is idempotent, so re-ensuring an existing dir is harmless.
+#[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,

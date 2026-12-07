@@ -513,6 +513,7 @@ impl LocalBackend {
     /// Stop it met, which the helper's own bounds on a start keep under
     /// [`HALT_ANSWER_TIMEOUT`]. Only a helper gone wrong is not waited for
     /// past that.
+    #[codeg_macros::boxed_async]
     pub async fn close_now(&self) {
         let _closing = self.closing.lock().await;
         let connection = self.slot.lock().await.connection.clone();

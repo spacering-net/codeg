@@ -294,6 +294,7 @@ pub fn add_no_proxy_to_launch_env(
 /// alone, so docker `-e` and systemd `Environment=` keep working. Runtime
 /// disable through `update_system_proxy_settings` still clears env — that path
 /// is the user's explicit intent, not a default.
+#[codeg_macros::boxed_async]
 pub async fn init_proxy_from_db(conn: &DatabaseConnection) {
     match crate::commands::system_settings_store::load_system_proxy_settings(conn).await {
         Ok(settings) if settings.enabled => {

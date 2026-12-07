@@ -284,6 +284,7 @@ pub async fn get_run(
         .map(run_to_info))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create(
     conn: &DatabaseConnection,
     draft: AutomationDraft,
@@ -401,6 +402,7 @@ fn run_status_str(s: &AutomationRunStatus) -> &'static str {
 }
 
 /// True if the automation already has a run in flight (overlap guard).
+#[codeg_macros::boxed_async]
 pub async fn has_active_run(
     conn: &DatabaseConnection,
     automation_id: i32,
@@ -414,6 +416,7 @@ pub async fn has_active_run(
 }
 
 /// Insert a fresh `running` run row at launch.
+#[codeg_macros::boxed_async]
 pub async fn start_run(
     conn: &DatabaseConnection,
     automation_id: i32,
@@ -450,6 +453,7 @@ pub async fn start_run(
 }
 
 /// Record a fire suppressed because a prior run was still active (overlap skip).
+#[codeg_macros::boxed_async]
 pub async fn record_skipped_run(
     conn: &DatabaseConnection,
     automation_id: i32,
@@ -478,6 +482,7 @@ pub async fn record_skipped_run(
 
 /// Bind the produced conversation + live connection + worktree to a run after
 /// launch. Only sets the provided fields (None leaves the column unchanged).
+#[codeg_macros::boxed_async]
 pub async fn attach_run_runtime(
     conn: &DatabaseConnection,
     run_id: i32,
@@ -507,6 +512,7 @@ pub async fn attach_run_runtime(
 /// settle and the reconcile backstop can never double-settle. Denormalizes the
 /// outcome onto the parent automation and bumps `unseen_failures` on failure.
 /// Returns `true` if this call performed the settle, `false` if already settled.
+#[codeg_macros::boxed_async]
 pub async fn settle_run(
     conn: &DatabaseConnection,
     run_id: i32,
@@ -570,6 +576,7 @@ pub async fn settle_run(
 
 /// All currently-running runs — hydrates the completion index at boot and drives
 /// the reconcile sweep.
+#[codeg_macros::boxed_async]
 pub async fn list_active_runs(
     conn: &DatabaseConnection,
 ) -> Result<Vec<AutomationRunInfo>, DbError> {
@@ -607,6 +614,7 @@ pub async fn boot_reconcile_interrupted(conn: &DatabaseConnection) -> Result<u64
 
 /// Ids of enabled, scheduled automations whose next fire is due (`next_run_at <=
 /// now`). NULL `next_run_at` (disabled/manual/exhausted) is excluded.
+#[codeg_macros::boxed_async]
 pub async fn list_due(
     conn: &DatabaseConnection,
     now: DateTime<Utc>,
@@ -630,6 +638,7 @@ pub async fn list_due(
 /// `next_run_at` is recomputed forward from `now` (never replays every missed
 /// minute), so a process that was down across a slot catches up with a single
 /// fire, not a storm.
+#[codeg_macros::boxed_async]
 pub async fn claim_due(
     conn: &DatabaseConnection,
     automation_id: i32,

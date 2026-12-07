@@ -750,6 +750,7 @@ pub struct ForgeTaskLink {
 
 /// The folder's `origin` remote, parsed into forge coordinates. `None` when
 /// there is no origin or its URL is not a recognizable forge repo.
+#[codeg_macros::boxed_async]
 pub async fn folder_forge_remote_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -900,6 +901,7 @@ pub async fn forge_issue_detail_core(
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn forge_read_image_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -933,6 +935,7 @@ pub async fn forge_read_image_core(
 /// failed, or a search GitHub itself calls incomplete. A badge is decoration:
 /// losing one costs that badge and nothing else, not the other badge and
 /// certainly not the list, which reports its own failures with its own error.
+#[codeg_macros::boxed_async]
 pub async fn forge_tab_count_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -965,6 +968,7 @@ pub async fn forge_tab_count_core(
 /// from the folder's own remote, credentials from the resolved account. Both
 /// are validated before they reach a provider client: on GitLab the kind picks
 /// the collection, so a wrong one reads a real item that is not this one.
+#[codeg_macros::boxed_async]
 pub async fn forge_list_comments_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1019,6 +1023,7 @@ pub async fn comments_on(
 /// Not retried anywhere on the way down: a retried POST posts twice, and a
 /// thread other people are reading is the wrong place to be approximately
 /// once.
+#[codeg_macros::boxed_async]
 pub async fn forge_create_comment_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1061,6 +1066,7 @@ async fn comment_on(
 /// refused the write, and on GitHub a pull request that got merged in between
 /// comes back `merged` rather than `closed`. What the panel adopts is the
 /// forge's answer, which is the only version of the row that is true.
+#[codeg_macros::boxed_async]
 pub async fn forge_set_item_state_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1100,6 +1106,7 @@ async fn state_on(
 /// The repository is derived from the folder's own remote like every other
 /// forge write — there is no repository field on the draft, so a client cannot
 /// file an issue against somewhere else with this account's token.
+#[codeg_macros::boxed_async]
 pub async fn forge_create_issue_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1130,6 +1137,7 @@ pub async fn forge_create_issue_core(
 /// reader opens at most one, and folding two or three extra requests into every
 /// row would spend them on rows nobody looks at. Everything it costs is on the
 /// core quota, not GitHub search's thirty-a-minute one.
+#[codeg_macros::boxed_async]
 pub async fn forge_change_detail_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1178,6 +1186,7 @@ pub async fn forge_change_detail_at_core(
 /// never the list. Never an error for a forge that cannot answer: CNB (whose
 /// checks are not readable at all) and anything else come back unavailable,
 /// which draws nothing.
+#[codeg_macros::boxed_async]
 pub async fn forge_check_summaries_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1204,6 +1213,7 @@ pub async fn forge_check_summaries_core(
 /// fork's pipeline in the parent project, playing a manual job and approving a
 /// deployment are three different things), and Gitea's approve API is not in a
 /// released version yet.
+#[codeg_macros::boxed_async]
 pub async fn forge_approve_workflows_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1234,6 +1244,7 @@ pub async fn forge_approve_workflows_core(
 /// panel shows a scannable "what does this touch" rather than a diff. The
 /// contents are deliberately NOT carried — reviewing a diff is what the task
 /// worktree and the app's own diff view are for.
+#[codeg_macros::boxed_async]
 pub async fn forge_change_files_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1273,6 +1284,7 @@ pub async fn forge_change_files_core(
 /// the way (its absence is a real failure — that comment could not be posted
 /// either) and then dropped: [`forge::ForgeIdentity`] carries a name and a
 /// picture, nothing more.
+#[codeg_macros::boxed_async]
 pub async fn forge_identity_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1288,6 +1300,7 @@ pub async fn forge_identity_core(
 /// [`forge_change_detail_core`]: folding it in would spend a request on every
 /// change opened merely to read it. The panel asks once, and only when it is
 /// about to draw the merge button.
+#[codeg_macros::boxed_async]
 pub async fn forge_merge_options_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1322,6 +1335,7 @@ async fn options_on(
 /// `Ok(None)` means the merge SUCCEEDED and the row could not be read back.
 /// Distinguishing that from an error is the difference between "it landed, the
 /// list will catch up" and inviting somebody to merge the same change twice.
+#[codeg_macros::boxed_async]
 pub async fn forge_merge_change_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1497,6 +1511,7 @@ pub async fn merge_at(
 /// own command rather than a field on the list response: the labels change far
 /// more slowly than the list, so the frontend fetches them once per repository
 /// instead of on every page turn.
+#[codeg_macros::boxed_async]
 pub async fn forge_list_labels_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1537,6 +1552,7 @@ pub fn auto_scenario(configured: Option<&str>, is_pr: bool) -> &'static str {
         .unwrap_or(if is_pr { "review_fix" } else { "fix" })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_create_from_forge_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -1847,6 +1863,7 @@ async fn trigger_target(
     }))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_create_from_forge_issues_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -2102,6 +2119,7 @@ pub async fn forge_settings_set_core(
 /// and the next scan refills it. A process that does not run auto-processing
 /// (another codeg holds the task engine for this data directory) answers
 /// `available: false` rather than an error, so the settings dialog can say so.
+#[codeg_macros::boxed_async]
 pub async fn forge_auto_status_core(
     folder_id: i32,
 ) -> Result<forge::auto::ForgeAutoStatus, AppCommandError> {
@@ -2116,6 +2134,7 @@ pub async fn forge_auto_status_core(
 /// Scan one folder now, with the rules as SAVED, and hand back what the scan
 /// did. Waits for the scan: it is the settings dialog's "try it" button, and
 /// the report is the answer it is waiting for.
+#[codeg_macros::boxed_async]
 pub async fn forge_auto_scan_now_core(
     folder_id: i32,
 ) -> Result<forge::auto::ScanReport, AppCommandError> {
@@ -2130,6 +2149,7 @@ pub async fn forge_auto_scan_now_core(
         .await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_lookup_by_source_core(
     db: &AppDatabase,
     mut source_keys: Vec<String>,

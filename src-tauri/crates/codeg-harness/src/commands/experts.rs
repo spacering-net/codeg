@@ -443,6 +443,7 @@ fn supported_agents() -> Vec<AgentType> {
 /// `linked_to_codeg` when the agent sees the expert through any directory it
 /// reads.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn experts_list_all_install_statuses() -> Result<Vec<ExpertInstallStatus>, ExpertsError> {
     let ids = bundled_ids();
     let agents = supported_agents();
@@ -462,6 +463,7 @@ pub async fn experts_list_all_install_statuses() -> Result<Vec<ExpertInstallStat
 /// another agent sees (a link in a shared directory) fails with
 /// `acknowledgement_required`: that is done on the Harness page, which asks
 /// first (`skills_apply_links`).
+#[codeg_macros::boxed_async]
 pub async fn experts_apply_links_core(
     emitter: &EventEmitter,
     ops: Vec<LinkOp>,

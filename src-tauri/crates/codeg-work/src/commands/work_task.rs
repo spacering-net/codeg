@@ -56,6 +56,7 @@ fn nudge_merge_pump(folder_id: i32) {
 
 // ── shared business logic (both modes) ──────────────────────────────────────
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_list_core(
     db: &AppDatabase,
     folder_id: Option<i32>,
@@ -66,6 +67,7 @@ pub async fn work_task_list_core(
     Ok(infos)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_get_core(db: &AppDatabase, id: i32) -> Result<WorkTaskInfo, DbError> {
     let mut infos = vec![work_task_service::get(&db.conn, id).await?];
     annotate_worktree_missing(db, &mut infos).await?;
@@ -274,10 +276,12 @@ pub async fn work_task_events_core(
     work_task_service::list_events(&db.conn, task_id, limit).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_attention_count_core(db: &AppDatabase) -> Result<u64, DbError> {
     work_task_service::attention_count(&db.conn).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_create_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -293,6 +297,7 @@ pub async fn work_task_create_core(
     Ok(info)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_update_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -405,6 +410,7 @@ const DELETE_ATTEMPTS: usize = 4;
 /// with the row that knows about them gone. So the final `soft_delete` is
 /// guarded on the status we validated, and losing that guard sends us round
 /// again to cancel whatever claimed it.
+#[codeg_macros::boxed_async]
 pub async fn work_task_delete_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -489,11 +495,13 @@ pub async fn work_task_reorder_core(
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_start_core(id: i32) -> Result<(), DbError> {
     engine()?.start(id).await.map_err(DbError::Validation)
 }
 
 /// `folder_id: None` = the global sweep — every folder holding todos.
+#[codeg_macros::boxed_async]
 pub async fn work_task_start_all_core(folder_id: Option<i32>) -> Result<u32, DbError> {
     engine()?
         .start_all(folder_id)
@@ -504,6 +512,7 @@ pub async fn work_task_start_all_core(folder_id: Option<i32>) -> Result<u32, DbE
 /// failed → queued, optionally with a note explaining what to do differently.
 /// `blocks` carries whatever the note box attached out of band (images, pasted
 /// bytes) as raw prompt blocks.
+#[codeg_macros::boxed_async]
 pub async fn work_task_retry_core(
     id: i32,
     note: Option<String>,
@@ -520,6 +529,7 @@ pub async fn work_task_retry_core(
 /// explicitly. A cancel usually had a reason; the optional note carries it into
 /// the next run's prompt. `continue_session` picks whether that run resumes the
 /// canceled session or starts over in a new one (see `requeue_canceled`).
+#[codeg_macros::boxed_async]
 pub async fn work_task_requeue_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -556,6 +566,7 @@ pub async fn work_task_requeue_core(
 /// client sends the time the user picked, converted from its own zone);
 /// `None` clears the plan. Pure DB — the engine's schedule tick claims the task
 /// when its time comes, and the nudge below covers a time already in the past.
+#[codeg_macros::boxed_async]
 pub async fn work_task_schedule_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -588,6 +599,7 @@ pub async fn work_task_schedule_core(
 
 /// Follow up on a reviewed task. `intent` picks the wording the agent receives;
 /// absent means `revise`, the historical "returned with feedback" behaviour.
+#[codeg_macros::boxed_async]
 pub async fn work_task_return_core(
     id: i32,
     feedback: String,
@@ -635,6 +647,7 @@ pub async fn work_task_return_core(
 /// already happened as failed.
 /// `expect_run_seq`: the run the dialog asking showed — one run again since
 /// is left running (`None`: whatever runs now).
+#[codeg_macros::boxed_async]
 pub async fn work_task_cancel_core(
     id: i32,
     reason: Option<String>,
@@ -679,6 +692,7 @@ pub async fn work_task_stop_background_wait_core(id: i32) -> Result<(), DbError>
 ///
 /// `expect_run_seq`: the run the user wrote it for — a task run again since
 /// is refused, never guided with words meant for an earlier run.
+#[codeg_macros::boxed_async]
 pub async fn work_task_guide_core(
     id: i32,
     text: String,
@@ -699,6 +713,7 @@ pub async fn work_task_guide_core(
 /// queued) — guidance that found the run already over and the task
 /// re-queued. The next launch gives it to the agent after the note the task
 /// was re-queued with.
+#[codeg_macros::boxed_async]
 pub async fn work_task_add_note_core(
     id: i32,
     text: String,
@@ -722,6 +737,7 @@ pub async fn work_task_add_note_core(
 ///
 /// `expect_run_seq`: the run the dialog asking showed — a task run again
 /// since is refused (`None`: the run in review now).
+#[codeg_macros::boxed_async]
 pub async fn work_task_merge_core(
     id: i32,
     message: Option<String>,
@@ -791,6 +807,7 @@ pub async fn work_task_merge_unqueue_core(
 /// (or blank) opens the pull request with the fixed body every delivery had
 /// before the field existed.
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn work_task_deliver_pr_core(
     id: i32,
     pr_title: Option<String>,
@@ -823,6 +840,7 @@ pub async fn work_task_deliver_pr_core(
 /// Finish a reviewed task that has nothing to land (review → done, no merge),
 /// optionally removing its worktree. Refused when the worktree turns out to
 /// hold changes after all — that task belongs on the merge path.
+#[codeg_macros::boxed_async]
 pub async fn work_task_complete_core(id: i32, delete_worktree: bool) -> Result<(), DbError> {
     engine()?
         .complete_task(id, delete_worktree)
@@ -847,6 +865,7 @@ pub async fn work_task_complete_core(id: i32, delete_worktree: bool) -> Result<(
 /// an acceptance to the reply on screen: a task sent back and reviewed again
 /// meanwhile has a newer draft, and the answer is refused rather than letting
 /// the acceptance post a reply nobody read.
+#[codeg_macros::boxed_async]
 pub async fn work_task_set_writeback_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -888,6 +907,7 @@ pub async fn work_task_set_writeback_core(
 
 /// Archive / unarchive a terminal task (pure DB; no engine needed). Archived
 /// tasks leave the default board view and the attention badge.
+#[codeg_macros::boxed_async]
 pub async fn work_task_archive_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -913,6 +933,7 @@ pub async fn work_task_archive_core(
 /// bring it back to "needs you" (pure DB; no engine needed). A deferred task
 /// waits under Done and leaves the attention badge, but stays resumable as it
 /// was: its follow-up, retry or merge picks it back up and clears the mark.
+#[codeg_macros::boxed_async]
 pub async fn work_task_defer_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -955,6 +976,7 @@ pub async fn work_task_cleanup_core(id: i32) -> Result<(), DbError> {
 /// only committed work would be reviewing half the task.
 /// New files therefore render as `new file mode` hunks rather than as an empty
 /// diff — see [`crate::work_task::git::diff_patch_with_untracked`].
+#[codeg_macros::boxed_async]
 pub async fn work_task_diff_core(
     db: &AppDatabase,
     id: i32,
@@ -1020,6 +1042,7 @@ pub async fn work_task_uncommitted_files_core(
     crate::work_task::git::uncommitted_files(&wt.path).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_settings_get_core(
     db: &AppDatabase,
     folder_id: i32,
@@ -1046,6 +1069,7 @@ pub async fn work_task_settings_get_own_core(
     work_task_service::settings_get_own(&db.conn, folder_id).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_settings_set_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -1089,6 +1113,7 @@ pub async fn work_task_template_list_core(
     work_task_service::template_list(&db.conn).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn work_task_template_save_core(
     db: &AppDatabase,
     draft: WorkTaskTemplateDraft,

@@ -61,6 +61,7 @@ pub fn local_day_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
 }
 
 /// The owner's activity on local day `day`, with up to `max_titles` titles.
+#[codeg_macros::boxed_async]
 pub async fn day_activity(
     db: &DatabaseConnection,
     day: NaiveDate,

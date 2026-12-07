@@ -1283,6 +1283,7 @@ dependencies = [
  "codeg-core",
  "codeg-db-schema",
  "codeg-history",
+ "codeg-macros",
  "codeg-mcp",
  "codeg-protocol",
  "dirs 6.0.0",
@@ -1398,6 +1399,7 @@ dependencies = [
  "codeg-base",
  "codeg-db-schema",
  "codeg-history",
+ "codeg-macros",
  "codeg-mcp",
  "codeg-protocol",
  "cron",
@@ -1460,6 +1462,7 @@ dependencies = [
  "codeg-core",
  "codeg-db-schema",
  "codeg-history",
+ "codeg-macros",
  "codeg-mcp",
  "codeg-protocol",
  "dirs 6.0.0",
@@ -1530,6 +1533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeg-macros"
+version = "0.52.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.114",
+]
+
+[[package]]
 name = "codeg-mcp"
 version = "0.52.0"
 dependencies = [
@@ -1559,6 +1571,7 @@ dependencies = [
  "codeg-core",
  "codeg-db-schema",
  "codeg-history",
+ "codeg-macros",
  "codeg-mcp",
  "codeg-protocol",
  "codeg-work",
@@ -1618,6 +1631,7 @@ dependencies = [
  "codeg-core",
  "codeg-db-schema",
  "codeg-history",
+ "codeg-macros",
  "codeg-protocol",
  "dirs 6.0.0",
  "futures",

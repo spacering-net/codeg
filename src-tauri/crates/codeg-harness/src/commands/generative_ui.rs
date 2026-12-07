@@ -680,6 +680,7 @@ async fn load_legacy_switch(conn: &DatabaseConnection) -> Option<bool> {
 /// Run once at startup, before any command is served: a change made on the
 /// settings page must come after the move, never be undone by it. Problems
 /// are logged, never fatal.
+#[codeg_macros::boxed_async]
 pub async fn install_generative_ui_skill(conn: &DatabaseConnection) {
     let legacy_switch = load_legacy_switch(conn).await;
     let problems = GENERATIVE_UI.install(legacy_switch).await;
@@ -697,18 +698,21 @@ pub async fn install_generative_ui_skill(conn: &DatabaseConnection) {
 
 /// The skill's name, and whether a skill of the user's holds it.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn generative_ui_skill_info() -> Result<GenerativeUiSkillInfo, AppCommandError> {
     GENERATIVE_UI.skill_info().await
 }
 
 /// One state per agent with a skill store: the matrix in one round trip.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn generative_ui_list_all_install_statuses(
 ) -> Result<Vec<ExpertInstallStatus>, AppCommandError> {
     GENERATIVE_UI.statuses().await
 }
 
 /// Enable or disable the skill for a batch of agents; one result per op.
+#[codeg_macros::boxed_async]
 pub async fn generative_ui_apply_links_core(
     emitter: &EventEmitter,
     ops: Vec<LinkOp>,

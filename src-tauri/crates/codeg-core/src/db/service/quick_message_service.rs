@@ -29,6 +29,7 @@ pub async fn list(conn: &DatabaseConnection) -> Result<Vec<QuickMessageInfo>, Db
     Ok(rows.into_iter().map(to_info).collect())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create(
     conn: &DatabaseConnection,
     title: &str,
@@ -56,6 +57,7 @@ pub async fn create(
     Ok(to_info(model))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update(
     conn: &DatabaseConnection,
     id: i32,
@@ -85,6 +87,7 @@ pub async fn delete(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn reorder(conn: &DatabaseConnection, ids: Vec<i32>) -> Result<(), DbError> {
     if ids.is_empty() {
         return Ok(());

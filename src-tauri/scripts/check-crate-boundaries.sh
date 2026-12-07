@@ -53,7 +53,7 @@ check() {
   fi
 }
 
-for pkg in codeg-base codeg-protocol codeg-cli codeg-mcp codeg-computer-helper; do
+for pkg in codeg-base codeg-protocol codeg-macros codeg-cli codeg-mcp codeg-computer-helper; do
   check "$pkg" "$forbidden"
 done
 for pkg in codeg-db-schema codeg-history; do

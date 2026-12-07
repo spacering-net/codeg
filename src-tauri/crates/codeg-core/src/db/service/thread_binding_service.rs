@@ -31,6 +31,7 @@ pub async fn get_by_target(
         .await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_by_conversation(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -42,6 +43,7 @@ pub async fn list_by_conversation(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn upsert_for_target(
     conn: &DatabaseConnection,
     target: &ChannelMessageTarget,
@@ -95,6 +97,7 @@ pub async fn upsert_for_target(
     Ok(active.insert(conn).await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update_display_title(
     conn: &DatabaseConnection,
     id: i32,

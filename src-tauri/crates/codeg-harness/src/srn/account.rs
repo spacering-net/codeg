@@ -402,6 +402,7 @@ impl AccountService {
     /// Starts a sign-in: listens, creates the login request, opens the
     /// browser. Ends any sign-in already in progress. Answers the account
     /// as it is afterwards — `pending`, or whatever replaced it meanwhile.
+    #[codeg_macros::boxed_async]
     pub async fn sign_in(
         self: &Arc<Self>,
         language: PageLanguage,
@@ -773,6 +774,7 @@ impl AccountService {
     /// The online check, if `trigger` makes one due. Answers the account as
     /// it is afterwards. Fails only for a check the person asked for while
     /// SpaceRing's `Retry-After` has not passed (`rateLimited`).
+    #[codeg_macros::boxed_async]
     pub async fn check(
         self: &Arc<Self>,
         trigger: CheckTrigger,
@@ -998,6 +1000,7 @@ impl AccountService {
     /// nothing is signed out — and then SpaceRing is told. `expected_srn`,
     /// when given, is the account the person saw: another one signed in is
     /// `accountChanged`, and nothing happens.
+    #[codeg_macros::boxed_async]
     pub async fn sign_out(
         &self,
         expected_srn: Option<u64>,

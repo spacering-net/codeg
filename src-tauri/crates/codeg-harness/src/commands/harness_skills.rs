@@ -31,6 +31,7 @@ fn ensure_enabled(harness: &Harness) -> Result<(), AppCommandError> {
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_skill_plan_core(
     db: &AppDatabase,
     harness: &Harness,
@@ -43,6 +44,7 @@ pub async fn harness_skill_plan_core(
     skills::plan(&local, harness, item_ref, revision, agents).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_skill_install_core(
     emitter: &EventEmitter,
     harness: &Harness,
@@ -52,6 +54,7 @@ pub async fn harness_skill_install_core(
     skills::install(&Local::here(), harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_skill_uninstall_core(
     emitter: &EventEmitter,
     request: HarnessSkillUninstallRequest,

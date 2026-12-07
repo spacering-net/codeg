@@ -480,6 +480,7 @@ impl HoldResult {
 }
 
 /// Wait until the run held on `conn_id` can settle. See the module docs.
+#[codeg_macros::boxed_async]
 pub async fn wait_until_settled(
     manager: &ConnectionManager,
     conn_id: &str,

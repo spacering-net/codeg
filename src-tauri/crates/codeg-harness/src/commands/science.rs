@@ -328,6 +328,7 @@ fn supported_agents() -> Vec<AgentType> {
 /// is applied independently: a failing op records `ok: false` (with a code)
 /// and the batch continues. See `experts_apply_links_core` for what is
 /// refused here and done on the Harness page instead.
+#[codeg_macros::boxed_async]
 pub async fn science_apply_links_core(
     emitter: &EventEmitter,
     ops: Vec<LinkOp>,
@@ -371,6 +372,7 @@ pub async fn science_apply_links(
 /// One-shot snapshot of every (science skill, agent) link state — lets the
 /// matrix UI render the whole grid from a single round-trip.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn science_list_all_install_statuses() -> Result<Vec<ExpertInstallStatus>, ScienceError> {
     let ids = bundled_ids();
     let agents = supported_agents();

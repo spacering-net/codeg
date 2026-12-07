@@ -22,6 +22,7 @@ codeg-base = { path = "crates/codeg-base" }
 codeg-protocol = { path = "crates/codeg-protocol" }
 codeg-db-schema = { path = "crates/codeg-db-schema" }
 codeg-history = { path = "crates/codeg-history" }
+codeg-macros = { path = "crates/codeg-macros" }
 codeg-core = { path = "crates/codeg-core" }
 codeg-acp = { path = "crates/codeg-acp" }
 codeg-work = { path = "crates/codeg-work" }

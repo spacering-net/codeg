@@ -86,6 +86,7 @@ async fn resolve_bot(db: &AppDatabase, bot_id: Option<i32>) -> Result<i32, AppCo
 
 // ── reads ───────────────────────────────────────────────────────────────────
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_get_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -101,6 +102,7 @@ pub async fn personal_agent_get_core(
 /// row from `since_id` up to `before_id`, which a jump to an older message
 /// loads at once (none, `too_far`, when that is more than a range read
 /// takes).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_timeline_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -162,6 +164,7 @@ pub async fn personal_agent_timeline_updated_since_core(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_items_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -225,6 +228,7 @@ fn item_info(
 
 /// Dispatches, newest first: by `ids` when given (the cards a page shows),
 /// else the latest `limit` of `mode`.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_dispatches_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -377,6 +381,7 @@ pub async fn dispatch_infos(
     Ok(out)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_files_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -425,6 +430,7 @@ pub async fn personal_agent_files_core(
 
 /// The documents an assistant wrote in its working directory, newest
 /// first (the panel's "Output").
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_outputs_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -441,6 +447,7 @@ pub async fn personal_agent_outputs_core(
 }
 
 /// One of those documents, as text.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_output_read_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -464,6 +471,7 @@ pub async fn personal_agent_output_read_core(
 /// curve. Token
 /// figures come from the usage dashboard's synced table, so they are as fresh
 /// as its last sync.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_stats_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -650,6 +658,7 @@ pub async fn personal_agent_stats_core(
 /// owner arranged it and its live state (8.3) — what the roster, the
 /// settings' list of work assistants and the division read. Read-only; the
 /// live states change on `personal-agent://bots`.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_bots_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -677,6 +686,7 @@ pub async fn personal_agent_bots_core(
 
 /// The owner arranges an assistant on the roster (4.14): pin, group, hide,
 /// mute, mark unread, order the pinned ones, notifications on or off.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_roster_act_core(
     bot_id: i32,
     act: crate::models::personal_agent_roster::RosterAct,
@@ -687,6 +697,7 @@ pub async fn personal_agent_roster_act_core(
 
 /// The steps the brain's turn in flight went through, one short line each
 /// (the status line's list, 10.7). None when no turn runs here.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_turn_steps_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -703,6 +714,7 @@ pub async fn personal_agent_turn_steps_core(
 /// (morning) or a time (6.1). Handed-out work ends with the work itself.
 /// The panel's act comes with what takes it back (`undo`).
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_item_act_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -736,6 +748,7 @@ pub async fn personal_agent_item_act_core(
 /// The owner takes back what they just did to one of an assistant's
 /// matters on the panel (`undo`, the token the act gave): within ten
 /// minutes, and only while nothing changed since.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_item_undo_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -765,6 +778,7 @@ async fn item_info_now(
 /// long since the last key or pointer input in it. Whether the owner is in
 /// codeg after it. Every process takes it: it keeps its own windows, and
 /// writes the minute to the record when the owner keeps one.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_presence_core(
     db: &AppDatabase,
     beat: crate::personal_agent::presence::Beat,
@@ -775,6 +789,7 @@ pub async fn personal_agent_presence_core(
 /// "Today" (6.3, 1.14): what waits on the owner anywhere in codeg, what the
 /// assistants keep an eye on, the rest of the day, and what was done today —
 /// every assistant's, with the handed-out work the rows point at.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_today_core(
     db: &AppDatabase,
     manager: &crate::acp::manager::ConnectionManager,
@@ -789,6 +804,7 @@ pub async fn personal_agent_today_core(
 /// matters and its routines, merged — read from one snapshot of the
 /// database, and as a whole: a part that could not be read fails it all,
 /// and the page keeps what it had, rather than showing that part empty.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_activity_core(
     db: &AppDatabase,
     manager: &crate::acp::manager::ConnectionManager,
@@ -1030,6 +1046,7 @@ pub async fn notification_prefs_sync_core(
 /// of frames the menu bar shows (10.10). One not given is removed: the
 /// avatar has no such picture now (an emoji has no notification icon).
 /// Only where the assistants run.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_avatar_png_core(
     db: &AppDatabase,
     bot_id: i32,
@@ -1100,6 +1117,7 @@ pub async fn personal_agent_avatar_png_core(
 
 /// The "about you" page (13.5, 1.12): the owner's time zone, the record's
 /// switch, whether they are in codeg, and the hours codeg sees.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_profile_core(
     db: &AppDatabase,
 ) -> crate::personal_agent::presence::ProfileView {
@@ -1127,6 +1145,7 @@ pub enum ProfileOp {
 
 /// The owner changes their profile: their hours, a project not to mind,
 /// or clearing what codeg learned. Returns the page anew.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_profile_update_core(
     db: &AppDatabase,
     op: ProfileOp,
@@ -1174,6 +1193,7 @@ pub struct GradesView {
     pub cells: Vec<crate::personal_agent::profile::GradeCell>,
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_grades_core(db: &AppDatabase) -> GradesView {
     use crate::personal_agent::profile;
     let work = profile::graded_recent(db, crate::personal_agent::clock::now()).await;
@@ -1186,6 +1206,7 @@ pub async fn personal_agent_grades_core(db: &AppDatabase) -> GradesView {
 /// The page's search (8.2): what the time machine finds for `query`, as
 /// `history_search` finds it. Where this process keeps the index the
 /// sources are caught up first; elsewhere the index is read as it is.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_history_search_core(
     db: &AppDatabase,
     query: String,
@@ -1224,6 +1245,7 @@ pub async fn personal_agent_history_search_core(
 }
 
 /// How far the time machine's index is (About you).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_history_status_core(
     db: &AppDatabase,
 ) -> crate::personal_agent::history::HistoryStatus {
@@ -1247,6 +1269,7 @@ pub async fn personal_agent_history_rebuild_core(
 /// read: the dispatch's version, and its board task's run and version. A
 /// card that read it before it changed (another window followed it up
 /// meanwhile) is told `changed`, and nothing is stopped.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_dispatch_stop_core(
     bot_id: Option<i32>,
     dispatch_id: i32,
@@ -1284,6 +1307,7 @@ pub struct AskAnswerOutcome {
 /// the assistants page — the card of the assistant answering it, or its
 /// mirror. Through the same settle point as every answer: the first wins,
 /// and a late one is told whose did.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_ask_answer_core(
     db: &AppDatabase,
     ask_id: i32,
@@ -1366,6 +1390,7 @@ fn bot_summary(
 /// onto the primary's row, the assistant's own onto its row, each as a
 /// merge patch — two windows changing different items both keep theirs.
 /// Returns what changed, item by item.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_settings_patch_core(
     bot_id: Option<i32>,
     changes: Vec<crate::personal_agent::prefs::SettingChange>,
@@ -1377,6 +1402,7 @@ pub async fn personal_agent_settings_patch_core(
         .map_err(refused)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_save_core(
     bot_id: Option<i32>,
     draft: PersonalAgentDraft,
@@ -1390,6 +1416,7 @@ pub async fn personal_agent_save_core(
     Ok(saved)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_send_core(
     bot_id: Option<i32>,
     text: String,
@@ -1430,6 +1457,7 @@ pub async fn personal_agent_send_core(
 
 /// The owner pressed a button on one of the assistant's cards that acts
 /// without a message (9.2): the card keeps it.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_card_act_core(
     bot_id: Option<i32>,
     row_id: i32,
@@ -1455,6 +1483,7 @@ pub async fn personal_agent_card_act_core(
 
 /// The conversation's [Stop]: the turn, and what it set going that nobody
 /// started on yet (4.10).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_cancel_core(bot_id: Option<i32>) -> Result<(), AppCommandError> {
     engine(bot_id).await?.stop().await.map_err(refused)
 }
@@ -1462,6 +1491,7 @@ pub async fn personal_agent_cancel_core(bot_id: Option<i32>) -> Result<(), AppCo
 /// [Stop {name}'s turn] on the activity: the turn of batch `batch_id` only —
 /// one that ended already, or another begun since, is not stopped. Whether
 /// it was stopped.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_cancel_turn_core(
     bot_id: Option<i32>,
     batch_id: i32,
@@ -1474,6 +1504,7 @@ pub async fn personal_agent_cancel_turn_core(
 /// `expect_task_updated_at`, when it is one), or — no assistant handed it
 /// out — the owner's own failed task `task_id`; as the row read it
 /// (`expect_updated_at`, the version): one changed since is refused.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_work_retry_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -1524,6 +1555,7 @@ pub async fn personal_agent_work_retry_core(
 
 /// [Hand to {name}] on a failed row of the activity (6.5): the work's
 /// assistant asked by the owner to look into it, as the row read it.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_dispatch_hand_core(
     bot_id: Option<i32>,
     dispatch_id: i32,
@@ -1543,6 +1575,7 @@ pub async fn personal_agent_dispatch_hand_core(
 /// at `head_sha`, the head the row read. What came of it: `merging` (on its
 /// card), `failed`, `asked`, `refused`, `unread`, or `changed` (the head
 /// moved, or it cannot be merged now).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_pr_merge_core(
     bot_id: Option<i32>,
     watch_id: i32,
@@ -1562,6 +1595,7 @@ pub async fn personal_agent_pr_merge_core(
 /// matter `item_id` waits on, which its receiver ended its turn on without
 /// answering, asked again. Whether this press asked (`false`: asked a
 /// moment ago).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_message_nudge_core(
     bot_id: Option<i32>,
     item_id: i32,
@@ -1681,6 +1715,7 @@ pub struct HandIgnore {
 /// the row's own mark as well ([`crate::personal_agent::activity_view::dismiss_mark`]),
 /// for a row that waits on more than the card (its pull request unread):
 /// kept with the card's in one write, both or neither.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_notice_ignore_core(
     db: &AppDatabase,
     notice_id: i32,
@@ -1804,6 +1839,7 @@ pub async fn personal_agent_stop_all_core(bot_id: Option<i32>) -> Result<(), App
 
 /// A thread between assistants, as one of them sees it: refused for a
 /// thread the assistant is not on. Read-only, so a page anywhere reads it.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_thread_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -1873,14 +1909,17 @@ pub async fn personal_agent_thread_core(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_compact_core(bot_id: Option<i32>) -> Result<(), AppCommandError> {
     engine(bot_id).await?.compact_now().await.map_err(refused)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_new_session_core(bot_id: Option<i32>) -> Result<(), AppCommandError> {
     engine(bot_id).await?.new_session().await.map_err(refused)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_resume_auto_compact_core(bot_id: Option<i32>) -> Result<(), AppCommandError> {
     engine(bot_id).await?.resume_auto_compact().await.map_err(refused)
 }
@@ -1892,6 +1931,7 @@ pub async fn personal_agent_keepalive_core(bot_id: Option<i32>) -> Result<(), Ap
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_resend_core(
     bot_id: Option<i32>,
     row_id: i32,
@@ -1903,6 +1943,7 @@ pub async fn personal_agent_resend_core(
 /// The owner has seen the page up to row `up_to`. Not an act of the agent's,
 /// so a read-only page marks too: straight in the database, where the
 /// running process reads it at its next snapshot.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_mark_seen_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -1922,6 +1963,7 @@ pub async fn personal_agent_mark_seen_core(
 
 /// An assistant's routines (the primary's when `bot_id` is left out), with
 /// their latest runs — read from the record, wherever the assistants run.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_routines_core(
     db: &AppDatabase,
     bot_id: Option<i32>,
@@ -1933,6 +1975,7 @@ pub async fn personal_agent_routines_core(
 }
 
 /// A routine's runs, newest first.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_routine_runs_core(
     db: &AppDatabase,
     routine_id: i32,
@@ -1945,6 +1988,7 @@ pub async fn personal_agent_routine_runs_core(
 
 /// The owner saved a routine in the editor: made (and run once as a test)
 /// or changed. `notice_id`: the card it came from, settled with it.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_routine_save_core(
     bot_id: Option<i32>,
     routine_id: Option<i32>,
@@ -1960,6 +2004,7 @@ pub async fn personal_agent_routine_save_core(
 
 /// The owner's buttons on a routine: `run_now`, `pause`, `resume`,
 /// `delete`.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_routine_act_core(
     bot_id: Option<i32>,
     routine_id: i32,
@@ -1976,6 +2021,7 @@ pub async fn personal_agent_routine_act_core(
 /// card, lowered after the owner kept dismissing their cards, and how their
 /// cards fared in the last 30 days. Their switches and thresholds are
 /// preferences.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_rules_core(
     db: &AppDatabase,
 ) -> Result<Vec<crate::personal_agent::rules::RuleView>, AppCommandError> {
@@ -1983,6 +2029,7 @@ pub async fn personal_agent_rules_core(
 }
 
 /// Put a rule codeg lowered back where it was (6.7, 5.2).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_rule_reset_core(
     db: &AppDatabase,
     rule: String,
@@ -1994,6 +2041,7 @@ pub async fn personal_agent_rule_reset_core(
 }
 
 /// The owner's answer on a native card (`accept` / `dismiss`).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_notice_act_core(
     bot_id: Option<i32>,
     notice_id: i32,
@@ -2026,6 +2074,7 @@ pub async fn personal_agent_answer_question_core(
         .map_err(refused)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_answer_plan_core(
     bot_id: Option<i32>,
     approval_id: String,
@@ -2051,6 +2100,7 @@ pub async fn personal_agent_respond_permission_core(
         .map_err(refused)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_file_save_core(
     bot_id: Option<i32>,
     name: String,
@@ -2059,6 +2109,7 @@ pub async fn personal_agent_file_save_core(
     engine(bot_id).await?.save_file(&name, &content).await.map_err(refused)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_file_delete_core(
     bot_id: Option<i32>,
     name: String,
@@ -2067,6 +2118,7 @@ pub async fn personal_agent_file_delete_core(
 }
 
 /// Turn one of an assistant's process skills on or off (7.8).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_skill_switch_core(
     bot_id: Option<i32>,
     name: String,
@@ -2081,6 +2133,7 @@ pub async fn personal_agent_skill_switch_core(
 
 /// "Is this right?" (10.3): the owner has a message of an ordinary
 /// conversation checked — its last check, or a new one through the primary.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_check_message_core(
     request: crate::models::personal_agent::MessageCheckRequest,
 ) -> Result<crate::models::personal_agent::MessageCheckView, AppCommandError> {
@@ -2093,6 +2146,7 @@ pub async fn personal_agent_check_message_core(
 
 /// The latest check of each message of a conversation (10.3). Read-only, so
 /// a page anywhere reads it.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_checks_core(
     db: &AppDatabase,
     conversation_id: i32,
@@ -2105,6 +2159,7 @@ pub async fn personal_agent_checks_core(
     Ok(crate::personal_agent::fact_check::check_views(db, checks).await)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_set_workdir_core(
     bot_id: Option<i32>,
     path: Option<String>,
@@ -2154,6 +2209,7 @@ fn made_answer(
 
 /// [+] with a name (4.12): made at once, its work on a copy of its brain or
 /// on the agent picked (D1).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_bot_create_core(
     draft: crate::models::personal_agent_bots::BotCreateDraft,
 ) -> Result<BotMade, AppCommandError> {
@@ -2177,6 +2233,7 @@ pub async fn personal_agent_bot_create_core(
 }
 
 /// Copy a work assistant (4.14).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_bot_copy_core(
     bot_id: i32,
     name: String,
@@ -2190,6 +2247,7 @@ pub async fn personal_agent_bot_copy_core(
 }
 
 /// What deleting a work assistant touches, for the confirmation.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_bot_impact_core(
     bot_id: i32,
 ) -> Result<crate::models::personal_agent_bots::BotImpact, AppCommandError> {
@@ -2197,6 +2255,7 @@ pub async fn personal_agent_bot_impact_core(
 }
 
 /// Delete a work assistant (4.14).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_bot_delete_core(
     bot_id: i32,
     options: crate::models::personal_agent_bots::BotDeleteOptions,
@@ -2219,6 +2278,7 @@ pub async fn personal_agent_bot_delete_core(
 
 /// An answer on a choice card: one of its choices (`key`, with
 /// `project_id` when it asks for one) or the owner's own words (`text`).
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_choice_answer_core(
     bot_id: Option<i32>,
     notice_id: i32,
@@ -2246,6 +2306,7 @@ pub async fn personal_agent_choice_answer_core(
 /// The projects the assistants may keep an eye on (`prefs.projects`, 5.4):
 /// each open project and its forge as this machine knows it — nothing
 /// asked of a forge.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_meet_projects_core(
     db: &AppDatabase,
 ) -> Result<Vec<crate::personal_agent::projects::ProjectView>, AppCommandError> {
@@ -2254,6 +2315,7 @@ pub async fn personal_agent_meet_projects_core(
 
 /// "One thing at once" (5.4): the owner said [Find one] — codeg looks in
 /// the projects watched for a first thing to help with.
+#[codeg_macros::boxed_async]
 pub async fn personal_agent_starter_core(
     bot_id: Option<i32>,
     notice_id: i32,

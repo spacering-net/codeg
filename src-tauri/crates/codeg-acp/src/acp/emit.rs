@@ -31,6 +31,7 @@ use crate::web::event_bridge::{
 /// InternalEventBus（进程内订阅者），要么走 Tauri `app.emit`（桌面 webview）。
 /// 删除该全局广播是 Phase 5 架构清理的核心：它消除了 WS 客户端 receiver-side
 /// 去重 (`attachManagedConnectionIdsRef`) 的必要性。
+#[codeg_macros::boxed_async]
 pub async fn emit_with_state(
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,

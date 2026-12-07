@@ -189,6 +189,7 @@ impl WorkspaceTransferManager {
         }
     }
 
+    #[codeg_macros::boxed_async]
     pub async fn consume_download_ticket(&self, ticket: &str) -> Option<DownloadTicket> {
         self.cleanup_expired_tickets().await;
         let found = self.tickets.lock().await.remove(ticket);

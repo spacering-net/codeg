@@ -220,6 +220,7 @@ impl WebdavClient {
     }
 
     /// Creates every level of `rel`, tolerating levels that already exist.
+    #[codeg_macros::boxed_async]
     pub async fn ensure_dir(&self, rel: &str) -> Result<(), WebdavError> {
         let mut prefix = String::new();
         for part in rel.split('/').filter(|s| !s.is_empty()) {

@@ -856,6 +856,7 @@ fn holds_temp_dir(dir: &Path, temp_dir: &Path) -> bool {
 
 /// Long-running task: [`sweep_own_orphans`] on a fixed interval. Spawned by
 /// both runtimes at startup; never returns.
+#[codeg_macros::boxed_async]
 pub async fn scratch_sweep_task() {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

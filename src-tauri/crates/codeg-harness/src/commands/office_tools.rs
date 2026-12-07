@@ -419,6 +419,7 @@ async fn probe_officecli(binary: &Path) -> OfficecliProbe {
 // ─── Commands: detect ──────────────────────────────────────────────────
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn officecli_detect() -> OfficecliInfo {
     match resolve_officecli() {
         Some(path) => {
@@ -500,6 +501,7 @@ pub async fn officecli_install(
 /// streaming its output to the UI as `app://officecli-install` log events. The
 /// script owns the download, checksum, install location, and — on Windows — the
 /// persistent User-PATH registration. See `officecli_install_command`.
+#[codeg_macros::boxed_async]
 pub async fn officecli_install_core(
     task_id: String,
     emitter: &EventEmitter,
@@ -874,6 +876,7 @@ fn officecli_install_command(os: InstallOs) -> OfficecliInstallCommand {
 /// and matching copy of them in every agent's directory, their folders in the
 /// store, and their manifest entries — under the skills lock. A skill of the
 /// user's that holds an Office id is not Office's, and stays.
+#[codeg_macros::boxed_async]
 pub async fn officecli_uninstall_core(
     emitter: &EventEmitter,
 ) -> Result<OfficecliInfo, OfficeToolsError> {
@@ -927,6 +930,7 @@ pub async fn officecli_uninstall(app: tauri::AppHandle) -> Result<OfficecliInfo,
 // ─── Commands: skill listing ───────────────────────────────────────────
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn officecli_list_skills() -> Vec<OfficecliSkill> {
     let provenance = crate::skills::provenance::Provenance::load(&central_experts_dir());
     skill_defs()
@@ -944,6 +948,7 @@ pub async fn officecli_list_skills() -> Vec<OfficecliSkill> {
 /// `SKILL.md` replaced in one step and recorded in Office's manifest. An id
 /// that a skill of the user's holds is left alone (`name_taken`), and Codeg's
 /// copies of what changed are refreshed.
+#[codeg_macros::boxed_async]
 pub async fn officecli_sync_skills_core(
     emitter: &EventEmitter,
 ) -> Result<SkillSyncReport, OfficeToolsError> {
@@ -1134,6 +1139,7 @@ fn supported_agents() -> Vec<AgentType> {
 /// Apply a batch of enable/disable operations under the skills lock. Mirrors
 /// `experts_apply_links_core`; an un-synced or unknown skill simply fails its
 /// own op.
+#[codeg_macros::boxed_async]
 pub async fn officecli_skill_apply_links_core(
     emitter: &EventEmitter,
     ops: Vec<LinkOp>,
@@ -1177,6 +1183,7 @@ pub async fn officecli_skill_apply_links(
 
 /// One-shot snapshot of every (skill, agent) link state for the matrix UI.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn officecli_skill_list_all_install_statuses(
 ) -> Result<Vec<ExpertInstallStatus>, OfficeToolsError> {
     let ids = bundled_skill_ids();
@@ -1214,6 +1221,7 @@ pub async fn officecli_skill_read_content(skill_id: String) -> Result<String, Of
 /// `path` is relative to `root_path`; the resolved target is canonicalized and
 /// confined to the workspace root, mirroring `read_workspace_file_base64`.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn officecli_render_html(
     root_path: String,
     path: String,

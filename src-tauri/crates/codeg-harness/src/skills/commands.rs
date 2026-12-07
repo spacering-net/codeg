@@ -40,6 +40,7 @@ pub async fn skills_inventory_in(
     joined(tokio::task::spawn_blocking(move || super::world::inventory(&ctx)).await)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_inventory_core() -> Result<SkillsInventory, AppCommandError> {
     skills_inventory_in(SkillsCtx::user()).await
 }
@@ -104,6 +105,7 @@ pub async fn skills_apply_links_in(
     Ok(result)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_apply_links_core(
     emitter: &EventEmitter,
     request: SkillsApplyRequest,
@@ -167,6 +169,7 @@ pub async fn skills_adopt_in(
     Ok(result)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_adopt_core(
     emitter: &EventEmitter,
     agent: AgentType,
@@ -231,6 +234,7 @@ pub async fn skills_repair_link_in(
     Ok(result)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_repair_link_core(
     emitter: &EventEmitter,
     path: String,
@@ -253,6 +257,7 @@ pub async fn skills_backups_in(
     joined(tokio::task::spawn_blocking(move || super::backups::list(&ctx, skill.as_deref())).await)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_backups_core(skill: Option<String>) -> Result<SkillsBackups, AppCommandError> {
     skills_backups_in(SkillsCtx::user(), skill).await
 }
@@ -300,6 +305,7 @@ pub async fn skills_backup_restore_in(
     Ok(result)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_backup_restore_core(
     emitter: &EventEmitter,
     skill: String,
@@ -334,6 +340,7 @@ pub async fn skills_backup_delete_in(
     Ok(result)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn skills_backup_delete_core(
     emitter: &EventEmitter,
     skill: String,

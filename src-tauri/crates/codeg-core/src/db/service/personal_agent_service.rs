@@ -467,6 +467,7 @@ pub struct WorkerImport {
 /// write — or one earlier in it — has it, and then with a suffix.
 /// `persona_of` reads a made one's persona as a package carries it (`None`
 /// when it cannot be read: not counted as kept).
+#[codeg_macros::boxed_async]
 pub async fn import_workers(
     tx: &sea_orm::DatabaseTransaction,
     rows: Vec<ImportedWorker>,

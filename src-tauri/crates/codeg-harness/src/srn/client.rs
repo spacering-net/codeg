@@ -198,6 +198,7 @@ impl SrnApi {
 
     /// `POST /api/client/v1/login-requests`. No retry: a request that fails
     /// is made again only by starting the sign-in again.
+    #[codeg_macros::boxed_async]
     pub async fn create_login_request(
         &self,
         request: &LoginRequest<'_>,
@@ -249,6 +250,7 @@ impl SrnApi {
     /// [`Self::exchange_code`], with SpaceRing's ID of the connection it
     /// opened (`connection_id`), when the answer names one that looks like
     /// one.
+    #[codeg_macros::boxed_async]
     pub async fn exchange_code_for_connection(
         &self,
         exchange: &CodeExchange<'_>,
@@ -298,6 +300,7 @@ impl SrnApi {
     /// `GET /api/client/v1/me`: the account the token belongs to, which
     /// SpaceRing also counts as the connection being used (and renews, at
     /// most daily). A 401 is [`SrnError::Unauthorized`].
+    #[codeg_macros::boxed_async]
     pub async fn me(&self, token: &AccessToken) -> Result<SrnUser, SrnError> {
         let answer = self.call(Method::GET, ME, Some(token), None).await?;
         #[derive(Deserialize)]
@@ -310,6 +313,7 @@ impl SrnApi {
 
     /// `POST /api/client/v1/logout`: ends the connection. Idempotent on
     /// SpaceRing's side; `Ok` means it confirmed.
+    #[codeg_macros::boxed_async]
     pub async fn logout(&self, token: &AccessToken) -> Result<(), SrnError> {
         let answer = self.call(Method::POST, LOGOUT, Some(token), None).await?;
         #[derive(Deserialize)]

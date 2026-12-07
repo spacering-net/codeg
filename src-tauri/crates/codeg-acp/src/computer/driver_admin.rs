@@ -165,6 +165,7 @@ impl DriverAdmin {
 
     /// Fetch the pinned release, unless the cache already holds it. Fails if
     /// an install or a removal is under way.
+    #[codeg_macros::boxed_async]
     pub async fn install(&self) -> Result<DriverInfo, String> {
         self.begin(DriverTask::FETCHING)?;
         let result = driver::ensure_driver(|line| self.progressed(line))

@@ -50,6 +50,7 @@ pub async fn acp_list_agent_skills(
 /// [`acp_list_agent_skills`]; with `include_broken`, dangling links under a
 /// skill's name are listed too (owner `broken`), so the page can offer to
 /// repair or remove them.
+#[codeg_macros::boxed_async]
 pub async fn acp_list_agent_skills_with(
     agent_type: AgentType,
     workspace_path: Option<String>,
@@ -396,6 +397,7 @@ fn agent_list(agents: &[AgentType]) -> String {
 /// client that cannot say which it means) an existing skill is updated, as
 /// before. `SKILL.md` is replaced in one step.
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn acp_save_agent_skill_core(
     emitter: &EventEmitter,
     agent_type: AgentType,
@@ -647,6 +649,7 @@ pub struct SkillPageDeleteConfirm {
 /// of them loses it: the real delete then needs the `ack` of a preflight
 /// (`acknowledgement_required`, or `effects_changed` when the effects are no
 /// longer those acknowledged; `i18n_params.detail` = those agents).
+#[codeg_macros::boxed_async]
 pub async fn acp_delete_agent_skill_core(
     emitter: &EventEmitter,
     agent_type: AgentType,

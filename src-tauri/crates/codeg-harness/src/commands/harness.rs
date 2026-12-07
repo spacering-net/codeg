@@ -81,6 +81,7 @@ pub async fn harness_readme_core(
     Ok(harness.readme(item_ref).await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_prompt_core(
     harness: &Harness,
     item_ref: &str,
@@ -90,6 +91,7 @@ pub async fn harness_prompt_core(
 
 /// One file of a package, by its SHA-256 (64 lowercase hex digits), as UTF-8
 /// text of at most 256 KiB: an assistant's definition, a prompt's file.
+#[codeg_macros::boxed_async]
 pub async fn harness_blob_core(harness: &Harness, sha256: &str) -> Result<String, AppCommandError> {
     Ok(harness.blob(sha256).await?)
 }

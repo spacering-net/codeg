@@ -123,6 +123,7 @@ pub fn build(
 
 /// The host's driver: boot recovery for every assistant, each engine's own
 /// loop, then one loop over the bus. Spawn once, next to `run_task_engine`.
+#[codeg_macros::boxed_async]
 pub async fn run(host: Arc<EngineHost>) {
     // Subscribed before anything else, so nothing a recovery step triggers is
     // missed.

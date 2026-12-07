@@ -185,6 +185,7 @@ fn duplicate_or_db(err: DbErr, name: &str) -> TagError {
 /// `sort_order`, ties broken on `id` so the order is stable. Tags of a folder
 /// that has since been removed are included: they come back with the folder,
 /// and the UI only offers a folder's tags where that folder is shown.
+#[codeg_macros::boxed_async]
 pub async fn list_tags(conn: &DatabaseConnection) -> Result<Vec<ConversationTagDetail>, DbError> {
     let rows = conversation_tag::Entity::find()
         // SQLite sorts NULL first on ASC, which puts the global scope on top.
@@ -198,6 +199,7 @@ pub async fn list_tags(conn: &DatabaseConnection) -> Result<Vec<ConversationTagD
 
 /// Create a tag at the end of its scope. `folder_id` names the folder the user
 /// was looking at; a worktree child resolves to its root.
+#[codeg_macros::boxed_async]
 pub async fn create_tag(
     conn: &DatabaseConnection,
     folder_id: Option<i32>,
@@ -240,6 +242,7 @@ pub async fn create_tag(
 /// Rename and/or recolour a tag. `None` leaves that field alone, so the rename
 /// field and the colour picker can share one endpoint without either clobbering
 /// the other's value. A tag never changes scope.
+#[codeg_macros::boxed_async]
 pub async fn update_tag(
     conn: &DatabaseConnection,
     id: i32,
@@ -285,6 +288,7 @@ pub async fn update_tag(
 
 /// Delete a tag and take it off every conversation. Returns false when there
 /// was no such tag.
+#[codeg_macros::boxed_async]
 pub async fn delete_tag(conn: &DatabaseConnection, id: i32) -> Result<bool, DbError> {
     let deleted = conn
         .transaction::<_, bool, DbErr>(|txn| {
@@ -311,6 +315,7 @@ pub async fn delete_tag(conn: &DatabaseConnection, id: i32) -> Result<bool, DbEr
 /// Persist an order: each id gets its position in `ordered_ids` (1-based).
 /// The client sends one scope's complete list after a drag; ids that no longer
 /// exist simply match no row.
+#[codeg_macros::boxed_async]
 pub async fn reorder_tags(conn: &DatabaseConnection, ordered_ids: &[i32]) -> Result<(), DbError> {
     if ordered_ids.is_empty() {
         return Ok(());
@@ -350,6 +355,7 @@ pub async fn reorder_tags(conn: &DatabaseConnection, ordered_ids: &[i32]) -> Res
 /// ends up on the conversation (removals apply first). Never touches the
 /// conversation row itself — tagging is not activity, so `updated_at` (and with
 /// it the sidebar's "updated" order) stays put.
+#[codeg_macros::boxed_async]
 pub async fn update_conversation_tags(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -512,6 +518,7 @@ fn default_branch_tag() -> ConversationBranchTag {
 /// stored value that no longer reads (hand-edited, say) falls back the same
 /// way — the colour alone when only the colour is bad — rather than failing
 /// every window's load.
+#[codeg_macros::boxed_async]
 pub async fn get_branch_tag(conn: &DatabaseConnection) -> Result<ConversationBranchTag, DbError> {
     let stored = app_metadata_service::get_value(conn, BRANCH_TAG_KEY).await?;
     Ok(stored

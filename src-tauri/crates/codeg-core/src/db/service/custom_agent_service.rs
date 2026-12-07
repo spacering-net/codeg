@@ -82,6 +82,7 @@ pub async fn get(
 /// Insert a new definition, or update the existing row with the same
 /// `registry_id`. Validation happens up front so a row that could never launch
 /// is never persisted.
+#[codeg_macros::boxed_async]
 pub async fn upsert(conn: &DatabaseConnection, def: &CustomAgentDef) -> Result<(), DbError> {
     if !is_valid_custom_agent_id(&def.registry_id) {
         return Err(DbError::Migration(format!(

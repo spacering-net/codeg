@@ -500,6 +500,7 @@ fn view_of(
 /// native catalog is checked as the provider sent it — unique slugs, and the
 /// codex that would run loading it — and the answer is cached for the save
 /// that follows.
+#[codeg_macros::boxed_async]
 pub async fn codex_fetch_endpoint_catalog_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
@@ -659,6 +660,7 @@ pub struct CodexPlanPreviewParams {
 
 /// What saving the draft would make of the keys codeg manages. Never
 /// fetches, judges or writes.
+#[codeg_macros::boxed_async]
 pub async fn codex_catalog_plan_preview_core(
     params: CodexPlanPreviewParams,
 ) -> Result<commit::PlanPreview, AppCommandError> {
@@ -796,6 +798,7 @@ fn lags_behind(owner: &Owner, published: &Published) -> bool {
     endpoint_moved || key_moved || intent_moved
 }
 
+#[codeg_macros::boxed_async]
 pub async fn codex_endpoint_catalog_status_core(
     db: &AppDatabase,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
@@ -857,6 +860,7 @@ pub async fn status_at(
 
 /// "Refresh now" (and "Apply"): fetch the provider list whatever its age and
 /// publish what the current settings make of it.
+#[codeg_macros::boxed_async]
 pub async fn codex_refresh_endpoint_catalog_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
