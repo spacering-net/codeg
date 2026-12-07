@@ -1,25 +1,576 @@
-import { describe, it } from "vitest"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-// Skeleton (F0): every case below is a behavior the owning stream must
-// verify. Implement each as it("…", …) under the same name.
+const platform = vi.hoisted(() => ({ name: "macos" }))
+
+vi.mock("@/lib/transport", async () =>
+  (await import("@/lib/extensions/mock-transport")).mockTransportModule()
+)
+vi.mock("@/hooks/use-platform", () => ({
+  detectPlatform: () => platform.name,
+  usePlatform: () => platform.name,
+}))
+
+import fragment from "@/i18n/extensions/FR.json"
+import {
+  createMockTransport,
+  type MockTransport,
+  type MockTransportMode,
+} from "@/lib/extensions/mock-transport"
+import type {
+  ExtensionContributions,
+  FrameDocument,
+  PanelContext,
+  PanelPlacement,
+  PanelView,
+} from "@/lib/extensions/types.gen"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
+import {
+  resetExtensionsStore,
+  useExtensionsStore,
+} from "@/stores/extensions-store"
+
+import {
+  MIN_FRAME_HEIGHT,
+  PANEL_MAX_HEIGHT,
+} from "@/components/extensions/frame/bridge"
+import { ExtensionFramePanel } from "@/components/extensions/frame"
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const boardView: PanelView = {
+  key: "ext:acme.jira:board",
+  panel: {
+    id: "board",
+    title: { en: "Board" },
+    placements: ["workspace", "page"],
+    ui: "frame",
+    entry: "ui/board.html",
+  },
+}
+
+const jira: ExtensionContributions = {
+  instance: "acme.jira",
+  activation: "a1",
+  revision: { kind: "installed", contentSha256: "0".repeat(64) },
+  version: "1.0.0",
+  title: { en: "Jira" },
+  media: {},
+  themes: [],
+  terminalThemes: [],
+  quickMessages: [],
+  automationTemplates: [],
+  commands: [],
+  panels: [boardView],
+  statusBar: [],
+  navBadges: [],
+}
+
+const DOC: FrameDocument = {
+  frameId: "f-1",
+  instance: "acme.jira",
+  panel: "board",
+  activation: "a1",
+  html:
+    '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" ' +
+    "content=\"default-src 'none'\"></head><body>board</body></html>",
+  credential: "c0ffee",
+  methods: ["conversations/list", "storage/get"],
+}
+
+const PANEL_CONTEXT: PanelContext = { folderId: "3", conversationId: "12" }
+
+type Locale = keyof typeof fragment
+
+/**
+ * The host's end of a `MessageChannel`, by hand: records what the host
+ * posts and lets the test speak as the frame.
+ */
+class FakePort {
+  sent: Record<string, unknown>[] = []
+  started = false
+  closed = false
+  private readonly listeners = new Set<(event: { data: unknown }) => void>()
+
+  postMessage(message: Record<string, unknown>) {
+    if (this.closed) throw new Error("the port is closed")
+    this.sent.push(message)
+  }
+
+  addEventListener(
+    _type: string,
+    listener: (event: { data: unknown }) => void
+  ) {
+    this.listeners.add(listener)
+  }
+
+  removeEventListener(
+    _type: string,
+    listener: (event: { data: unknown }) => void
+  ) {
+    this.listeners.delete(listener)
+  }
+
+  start() {
+    this.started = true
+  }
+
+  close() {
+    this.closed = true
+  }
+
+  /** The frame sends `message` on its end. */
+  receive(message: unknown) {
+    for (const listener of [...this.listeners]) listener({ data: message })
+  }
+
+  /** The notifications the host sent, by method. */
+  notifications(method: string) {
+    return this.sent.filter((message) => message.method === method)
+  }
+}
+
+function Panel({
+  locale = "en",
+  placement = "page",
+}: {
+  locale?: Locale
+  placement?: PanelPlacement
+}) {
+  return (
+    <NextIntlClientProvider
+      locale={locale}
+      messages={{ extensions: { FR: fragment[locale] } }}
+    >
+      <ExtensionFramePanel
+        view={boardView}
+        extension={jira}
+        placement={placement}
+        context={PANEL_CONTEXT}
+      />
+    </NextIntlClientProvider>
+  )
+}
+
+function hello(credential = DOC.credential, version = 1) {
+  return { type: "codeg-frame-hello", version, credential }
+}
+
+/** A `message` event on the main window, as `postMessage` delivers it. */
+function postToWindow(source: unknown, data: unknown, port: FakePort | null) {
+  const event = new Event("message")
+  Object.defineProperties(event, {
+    data: { value: data },
+    source: { value: source },
+    ports: { value: port ? [port] : [] },
+    origin: { value: "null" },
+  })
+  act(() => {
+    window.dispatchEvent(event)
+  })
+}
+
+function frameElement(): HTMLIFrameElement {
+  return screen.getByTitle("Board") as HTMLIFrameElement
+}
+
+/** The frame posts its hello with a new port; returns the port. */
+function connect(port = new FakePort()): FakePort {
+  postToWindow(frameElement().contentWindow, hello(), port)
+  return port
+}
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  })
+}
+
+function setActivation(activation: string) {
+  act(() => {
+    useExtensionsStore.setState({
+      extensions: new Map([["acme.jira", { ...jira, activation }]]),
+    })
+  })
+}
+
+let backend: MockTransport
+
+function installBackend(mode: MockTransportMode = "tauri") {
+  backend = createMockTransport({ mode })
+  backend.answer("extensions_frame_open", DOC)
+  backend.answer("extensions_frame_close", null)
+  return backend
+}
+
+beforeEach(() => {
+  platform.name = "macos"
+  installBackend()
+  useExtensionsStore.setState({
+    extensions: new Map([["acme.jira", jira]]),
+  })
+  useAppWorkspaceStore.setState({
+    allFolders: [{ id: 3, name: "codeg", path: "/work/codeg" }],
+    conversations: [{ id: 12, folder_id: 3, title: "Fix login" }],
+  } as never)
+  document.documentElement.classList.remove("dark")
+  document.documentElement.style.setProperty("--background", "oklch(1 0 0)")
+})
+
+afterEach(() => {
+  resetExtensionsStore()
+  resetAppWorkspaceStore()
+  document.documentElement.classList.remove("dark")
+  document.documentElement.removeAttribute("style")
+})
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 describe("iframe panel", () => {
-  it.todo(
-    "loads the panel document with srcdoc in a sandbox without same-origin"
-  )
-  it.todo("accepts the port only with the bootstrap credential, once")
-  it.todo("ignores a hello from another window")
-  it.todo("sends frame/ready with the methods and the context")
-  it.todo("forwards a frame request as extensions_frame_call")
-  it.todo("pushes theme and locale changes over the port without rebuilding")
-  it.todo("clamps the requested height")
-  it.todo("revokes the port when the activation changes")
-  it.todo("drops a call answer that arrives after the port was revoked")
-  it.todo("closes the frame registration on unmount")
-  it.todo(
-    "shows open-in-browser instead on a Windows desktop window of a remote workspace"
-  )
-  it.todo(
-    "loads the same way over a web bearer transport and a remote desktop transport"
-  )
+  it("loads the panel document with srcdoc in a sandbox without same-origin", async () => {
+    render(<Panel />)
+    const iframe = (await screen.findByTitle("Board")) as HTMLIFrameElement
+
+    expect(backend.callsTo("extensions_frame_open").map((c) => c.args)).toEqual(
+      [{ key: "ext:acme.jira:board" }]
+    )
+    expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
+    expect(iframe.hasAttribute("src")).toBe(false)
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms")
+    const tokens = (iframe.getAttribute("sandbox") ?? "").split(/\s+/)
+    expect(tokens).not.toContain("allow-same-origin")
+    expect(tokens).not.toContain("allow-top-navigation")
+    expect(tokens).not.toContain("allow-popups")
+  })
+
+  it("accepts the port only with the bootstrap credential, once", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const frameWindow = frameElement().contentWindow
+
+    const wrongCredential = new FakePort()
+    postToWindow(frameWindow, hello("not-it"), wrongCredential)
+    const wrongVersion = new FakePort()
+    postToWindow(frameWindow, hello(DOC.credential, 2), wrongVersion)
+    const noPort = hello()
+    postToWindow(frameWindow, noPort, null)
+    expect(wrongCredential.sent).toEqual([])
+    expect(wrongVersion.sent).toEqual([])
+
+    const port = connect()
+    expect(port.started).toBe(true)
+    expect(port.notifications("frame/ready")).toHaveLength(1)
+
+    // The credential works once: a second hello gets nothing.
+    const again = new FakePort()
+    postToWindow(frameWindow, hello(), again)
+    expect(again.sent).toEqual([])
+    expect(port.notifications("frame/ready")).toHaveLength(1)
+  })
+
+  it("ignores a hello from another window", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const other = document.createElement("iframe")
+    document.body.appendChild(other)
+
+    const fromParent = new FakePort()
+    postToWindow(window, hello(), fromParent)
+    const fromOther = new FakePort()
+    postToWindow(other.contentWindow, hello(), fromOther)
+    const fromNowhere = new FakePort()
+    postToWindow(null, hello(), fromNowhere)
+    expect(fromParent.sent).toEqual([])
+    expect(fromOther.sent).toEqual([])
+    expect(fromNowhere.sent).toEqual([])
+
+    // The credential was not used up by them.
+    const port = connect()
+    expect(port.notifications("frame/ready")).toHaveLength(1)
+    other.remove()
+  })
+
+  it("sends frame/ready with the methods and the context", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    expect(port.sent).toHaveLength(1)
+    expect(port.sent[0]).toEqual({
+      jsonrpc: "2.0",
+      method: "frame/ready",
+      params: {
+        api: { major: 1, minor: 0 },
+        instance: "acme.jira",
+        panel: "board",
+        frameId: "f-1",
+        methods: ["conversations/list", "storage/get"],
+        context: {
+          theme: {
+            mode: "light",
+            variables: expect.objectContaining({
+              "--background": "oklch(1 0 0)",
+            }),
+          },
+          locale: "en",
+          workspace: { folderId: "3", name: "codeg", path: "/work/codeg" },
+          conversation: { conversationId: "12", title: "Fix login" },
+        },
+      },
+    })
+  })
+
+  it("forwards a frame request as extensions_frame_call", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    backend.answerOnce("extensions_frame_call", {
+      kind: "ok",
+      value: { moved: true },
+    })
+    port.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "frame/request",
+      params: { name: "moveIssue", input: { key: "PROJ-1" } },
+    })
+    await waitFor(() =>
+      expect(port.sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { moved: true },
+      })
+    )
+    expect(backend.lastCall("extensions_frame_call")?.args).toEqual({
+      frameId: "f-1",
+      method: "frame/request",
+      params: { name: "moveIssue", input: { key: "PROJ-1" } },
+      context: { folderId: "3", conversationId: "12" },
+    })
+
+    // The extension's error and a failed command both become JSON-RPC errors.
+    backend.answerOnce("extensions_frame_call", {
+      kind: "error",
+      error: { code: -32001, message: "needs conversations:write" },
+    })
+    port.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "conversations/create",
+      params: { folderId: "3", agent: "claude_code" },
+    })
+    await waitFor(() =>
+      expect(port.sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 2,
+        error: { code: -32001, message: "needs conversations:write" },
+      })
+    )
+    backend.failOnce("extensions_frame_call", "the backend went away")
+    port.receive({ jsonrpc: "2.0", id: "3", method: "storage/get", params: {} })
+    await waitFor(() =>
+      expect(
+        port.sent.find((message) => message.id === "3")?.error
+      ).toMatchObject({ code: -32004 })
+    )
+    expect(backend.callsTo("extensions_frame_call")).toHaveLength(3)
+  })
+
+  it("pushes theme and locale changes over the port without rebuilding", async () => {
+    const { rerender } = render(<Panel />)
+    const iframe = await screen.findByTitle("Board")
+    const port = connect()
+
+    await act(async () => {
+      document.documentElement.classList.add("dark")
+      await Promise.resolve()
+    })
+    await waitFor(() =>
+      expect(port.notifications("frame/context")).toHaveLength(1)
+    )
+    expect(port.notifications("frame/context")[0].params).toMatchObject({
+      theme: { mode: "dark" },
+      locale: "en",
+    })
+
+    rerender(<Panel locale="zh-CN" />)
+    await waitFor(() =>
+      expect(port.notifications("frame/context")).toHaveLength(2)
+    )
+    expect(port.notifications("frame/context")[1].params).toMatchObject({
+      theme: { mode: "dark" },
+      locale: "zh-CN",
+    })
+
+    // Same iframe, same document, one open.
+    expect(screen.getByTitle("Board")).toBe(iframe)
+    expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
+    expect(backend.callsTo("extensions_frame_open")).toHaveLength(1)
+    expect(port.notifications("frame/ready")).toHaveLength(1)
+  })
+
+  it("clamps the requested height", async () => {
+    const { rerender } = render(<Panel placement="page" />)
+    await screen.findByTitle("Board")
+    const port = connect()
+    const resize = (height: unknown) =>
+      act(() => {
+        port.receive({
+          jsonrpc: "2.0",
+          method: "frame/resize",
+          params: { height },
+        })
+      })
+
+    resize(640.2)
+    expect(frameElement().style.height).toBe("641px")
+    resize(99_999)
+    expect(frameElement().style.height).toBe(`${PANEL_MAX_HEIGHT.page}px`)
+    resize(3)
+    expect(frameElement().style.height).toBe(`${MIN_FRAME_HEIGHT}px`)
+    resize("tall")
+    expect(frameElement().style.height).toBe(`${MIN_FRAME_HEIGHT}px`)
+
+    resize(99_999)
+    rerender(<Panel placement="workspace" />)
+    expect(frameElement().style.height).toBe(`${PANEL_MAX_HEIGHT.workspace}px`)
+  })
+
+  it("revokes the port when the activation changes", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    setActivation("a2")
+
+    expect(port.sent[port.sent.length - 1]).toEqual({
+      jsonrpc: "2.0",
+      method: "frame/revoked",
+      params: { reason: "deactivated" },
+    })
+    expect(port.closed).toBe(true)
+    expect(screen.queryByTitle("Board")).toBeNull()
+    expect(screen.getByText(fragment.en.revoked)).toBeInTheDocument()
+
+    // Nothing the frame sends is forwarded any more.
+    port.receive({ jsonrpc: "2.0", id: 9, method: "storage/get", params: {} })
+    await flush()
+    expect(backend.callsTo("extensions_frame_call")).toHaveLength(0)
+  })
+
+  it("drops a call answer that arrives after the port was revoked", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+    const answer = backend.defer("extensions_frame_call")
+
+    port.receive({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "conversations/list",
+      params: {},
+    })
+    await waitFor(() => expect(answer.called).toBe(true))
+
+    setActivation("a2")
+    const sentBefore = port.sent.length
+    answer.resolve({ kind: "ok", value: { conversations: [] } })
+    await flush()
+
+    expect(port.sent).toHaveLength(sentBefore)
+    expect(port.sent.some((message) => message.id === 7)).toBe(false)
+  })
+
+  it("closes the frame registration on unmount", async () => {
+    const { unmount } = render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    unmount()
+    await flush()
+
+    expect(
+      backend.callsTo("extensions_frame_close").map((c) => c.args)
+    ).toEqual([{ frameId: "f-1" }])
+    expect(port.sent[port.sent.length - 1]).toEqual({
+      jsonrpc: "2.0",
+      method: "frame/revoked",
+      params: { reason: "closed" },
+    })
+    expect(port.closed).toBe(true)
+
+    // A document that arrives after the panel is gone is closed at once.
+    const late = backend.defer("extensions_frame_open")
+    const second = render(<Panel />)
+    second.unmount()
+    late.resolve({ ...DOC, frameId: "f-2" })
+    await flush()
+    expect(
+      backend.callsTo("extensions_frame_close").map((c) => c.args)
+    ).toEqual([{ frameId: "f-1" }, { frameId: "f-2" }])
+  })
+
+  it("shows open-in-browser instead on a Windows desktop window of a remote workspace", async () => {
+    platform.name = "windows"
+    installBackend("remote")
+    const remote = render(<Panel />)
+
+    expect(
+      screen.getByText(fragment.en.openInBrowser.title)
+    ).toBeInTheDocument()
+    expect(screen.queryByTitle("Board")).toBeNull()
+    await flush()
+    expect(backend.callsTo("extensions_frame_open")).toHaveLength(0)
+    remote.unmount()
+
+    // A local Windows desktop window shows the panel.
+    installBackend("tauri")
+    render(<Panel />)
+    expect(await screen.findByTitle("Board")).toBeInTheDocument()
+    expect(screen.queryByText(fragment.en.openInBrowser.title)).toBeNull()
+  })
+
+  it("loads the same way over a web bearer transport and a remote desktop transport", async () => {
+    for (const mode of ["web", "remote"] as const) {
+      installBackend(mode)
+      // A browser on Windows is not the desktop window case.
+      platform.name = mode === "web" ? "windows" : "macos"
+      const view = render(<Panel />)
+      const iframe = (await screen.findByTitle("Board")) as HTMLIFrameElement
+
+      expect(
+        backend.callsTo("extensions_frame_open").map((c) => c.args)
+      ).toEqual([{ key: "ext:acme.jira:board" }])
+      expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
+      expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms")
+
+      const port = connect()
+      expect(port.notifications("frame/ready")).toHaveLength(1)
+      backend.answerOnce("extensions_frame_call", { kind: "ok", value: 1 })
+      port.receive({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "frame/request",
+        params: { name: "ping" },
+      })
+      await waitFor(() =>
+        expect(port.sent).toContainEqual({ jsonrpc: "2.0", id: 1, result: 1 })
+      )
+
+      view.unmount()
+      await flush()
+      expect(
+        backend.callsTo("extensions_frame_close").map((c) => c.args)
+      ).toEqual([{ frameId: "f-1" }])
+    }
+  })
 })
