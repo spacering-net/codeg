@@ -260,7 +260,10 @@ pub(crate) async fn stage_restore_core(
             );
         };
         archive::extract_all(&zip_c, &staging_c, &manifest_c, &cancel_c, &mut prog)?;
-        archive::verify_checksums(&staging_c, &manifest_c, &cancel_c)
+        archive::verify_checksums(&staging_c, &manifest_c, &cancel_c)?;
+        // The links of the extensions' installed revisions, which the
+        // archive carries as a list (`super::extensions`).
+        super::extensions::restore_links(&staging_c)
     })
     .await
     .map_err(spawn_err)??;
@@ -681,10 +684,6 @@ pub(crate) fn apply_pending_restore_with(
             &pending,
         ));
     }
-    // Written once, before anything moves — on a retry the live tree is already
-    // half-swapped and would misreport what was originally there.
-    write_snapshot_manifest(&backup_dir, &pending.created_at, &units)?;
-
     let state_dir = staging.join(SWAP_STATE_DIR);
     // The plugins' files, their record and the skills-only members in the
     // skill store are one state: replaced under the plugins lock (taken
@@ -729,6 +728,12 @@ pub(crate) fn apply_pending_restore_with(
         ),
         None => None,
     };
+    // Written once, before anything moves — on a retry the live tree is already
+    // half-swapped and would misreport what was originally there. Under the
+    // locks, so what it records (the extensions root's presence included)
+    // cannot change before the swap, and a start that cannot have them leaves
+    // no rollback-capable snapshot behind.
+    write_snapshot_manifest(&backup_dir, &pending.created_at, &units)?;
     for unit in &units {
         swap_unit(&state_dir, unit)?;
     }
@@ -912,13 +917,18 @@ fn extensions_unit(
 /// see `live.exists()` and move the *already-restored* data into the snapshot,
 /// destroying the pre-restore copy it is supposed to preserve.
 fn swap_unit(state_dir: &Path, unit: &SwapUnit) -> std::io::Result<()> {
+    let mode = if unit.id == super::extensions::EXTENSIONS_SECTION_ID {
+        CopyMode::ExtensionsRoot
+    } else {
+        CopyMode::Plain
+    };
     match read_swap_state(state_dir, &unit.id) {
         Some(SwapState::Published) => return Ok(()),
         // The backup step is done; touching it again is exactly the hazard.
         Some(SwapState::BackedUp) => {}
         None => {
             if (unit.evict_when_absent || unit.staged.exists()) && unit.live.exists() {
-                move_path(&unit.live, &unit.snapshot)?;
+                move_path(&unit.live, &unit.snapshot, mode)?;
             }
             // Durable BEFORE the next move: if this record were lost while the
             // move survived, the retry would fall back into the case above.
@@ -926,7 +936,7 @@ fn swap_unit(state_dir: &Path, unit: &SwapUnit) -> std::io::Result<()> {
         }
     }
     if unit.staged.exists() {
-        move_path(&unit.staged, &unit.live)?;
+        move_path(&unit.staged, &unit.live, mode)?;
     }
     write_swap_state(state_dir, &unit.id, SwapState::Published)
 }
@@ -1048,16 +1058,27 @@ fn snapshot_dir_name(pending: &PendingRestore) -> String {
     format!("{stamp}-{op}")
 }
 
+/// How a move across filesystems creates what it copies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyMode {
+    /// As it always has.
+    Plain,
+    /// The extensions root (`super::extensions`): an extension's private
+    /// data is created owner-only from the start and keeps that mode. Only
+    /// this unit's copy judges paths that way, so no other tree is affected.
+    ExtensionsRoot,
+}
+
 /// Rename `src` → `dst`, falling back to recursive copy + remove across
 /// filesystem boundaries (CODEG_HOME / CODEG_DATA_DIR may differ).
-fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn move_path(src: &Path, dst: &Path, mode: CopyMode) -> std::io::Result<()> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
     if std::fs::rename(src, dst).is_ok() {
         return Ok(());
     }
-    copy_recursive(src, dst)?;
+    copy_recursive(src, dst, mode)?;
     if src.is_dir() {
         std::fs::remove_dir_all(src)?;
     } else {
@@ -1066,7 +1087,7 @@ fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn copy_recursive(src: &Path, dst: &Path, mode: CopyMode) -> std::io::Result<()> {
     if src.is_dir() {
         std::fs::create_dir_all(dst)?;
         // Every directory that gains an entry has to be flushed, not just the
@@ -1090,7 +1111,9 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
             if entry.file_type().is_dir() {
                 // An extension's private data directory is created owner-only
                 // (`super::extensions`); every other one as it always was.
-                if !super::extensions::create_copied_dir(entry.path(), &target)? {
+                let private = mode == CopyMode::ExtensionsRoot
+                    && super::extensions::create_copied_dir(entry.path(), &target)?;
+                if !private {
                     std::fs::create_dir_all(&target)?;
                 }
                 dirs.insert(target);
@@ -1099,7 +1122,15 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
                     std::fs::create_dir_all(parent)?;
                     dirs.insert(parent.to_path_buf());
                 }
-                copy_durable(entry.path(), &target)?;
+                copy_durable(entry.path(), &target, mode)?;
+            } else if mode == CopyMode::ExtensionsRoot && entry.file_type().is_symlink() {
+                // A package's links are part of its revision (its tree hash
+                // covers them); every other tree skips links as it always has.
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                    dirs.insert(parent.to_path_buf());
+                }
+                super::extensions::copy_link(entry.path(), &target)?;
             }
         }
         // Deepest first — a child must exist before the parent entry naming it
@@ -1112,7 +1143,7 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        copy_durable(src, dst)?;
+        copy_durable(src, dst, mode)?;
         if let Some(parent) = dst.parent() {
             sync_dir(parent)?;
         }
@@ -1128,7 +1159,7 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// loss can leave "the snapshot is recorded as taken" while the snapshot's
 /// bytes were never written — and the retry, trusting the record, skips the
 /// backup step and the pre-restore data is gone for good.
-fn copy_durable(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn copy_durable(src: &Path, dst: &Path, mode: CopyMode) -> std::io::Result<()> {
     // Copied by hand rather than with `fs::copy` so we end up holding a
     // WRITE handle: `sync_all` is `FlushFileBuffers` on Windows, which
     // requires `GENERIC_WRITE` and fails with ACCESS_DENIED on the read-only
@@ -1137,7 +1168,12 @@ fn copy_durable(src: &Path, dst: &Path) -> std::io::Result<()> {
     let mut input = std::fs::File::open(src)?;
     // An extension's private data is created owner-only from the start
     // (`super::extensions`); every other file as it always was.
-    let mut out = match super::extensions::create_copied_file(src, dst)? {
+    let private = match mode {
+        CopyMode::ExtensionsRoot => super::extensions::create_copied_file(src, dst)?,
+        CopyMode::Plain => None,
+    };
+    let owner_only = private.is_some();
+    let mut out = match private {
         Some(file) => file,
         None => std::fs::File::create(dst)?,
     };
@@ -1148,7 +1184,11 @@ fn copy_durable(src: &Path, dst: &Path) -> std::io::Result<()> {
     // whatever the umask allows is not an acceptable way to copy it. Setting
     // it on the path while our write handle is still open keeps a read-only
     // mode from blocking the flush.
-    std::fs::set_permissions(dst, input.metadata()?.permissions())?;
+    // An owner-only file keeps the mode it was created with: the source's
+    // could be wider.
+    if !owner_only {
+        std::fs::set_permissions(dst, input.metadata()?.permissions())?;
+    }
     out.sync_all()?;
     Ok(())
 }
@@ -1196,7 +1236,7 @@ async fn handle_external(
             let dest = data_dir.join(RESTORED_TRANSCRIPTS_DIR).join(stamp);
             let staged_c = staged_external.clone();
             let dest_c = dest.clone();
-            tokio::task::spawn_blocking(move || move_path(&staged_c, &dest_c))
+            tokio::task::spawn_blocking(move || move_path(&staged_c, &dest_c, CopyMode::Plain))
                 .await
                 .map_err(spawn_err)?
                 .map_err(AppCommandError::io)?;
@@ -1328,9 +1368,15 @@ fn spawn_err(e: tokio::task::JoinError) -> AppCommandError {
 pub(crate) mod test_access {
     use std::path::Path;
 
-    /// `move_path`'s fallback across filesystems.
-    pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-        super::copy_recursive(src, dst)
+    /// `move_path`'s fallback across filesystems, as the extensions unit
+    /// moves its root.
+    pub(crate) fn copy_extensions_root(src: &Path, dst: &Path) -> std::io::Result<()> {
+        super::copy_recursive(src, dst, super::CopyMode::ExtensionsRoot)
+    }
+
+    /// `move_path`'s fallback across filesystems, as every other unit moves.
+    pub(crate) fn copy_plain(src: &Path, dst: &Path) -> std::io::Result<()> {
+        super::copy_recursive(src, dst, super::CopyMode::Plain)
     }
 
     /// Records the unit `id` of the restore staged at `staging` as moved

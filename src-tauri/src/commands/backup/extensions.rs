@@ -50,15 +50,16 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use codeg_extension::install::{BackupError, ExtensionsBackup, SnapshotEntryKind};
-use codeg_extension::layout::{ExtensionsLayout, DATA_DIR_NAME, DEV_DIR_NAME};
+use codeg_extension::layout::{ExtensionsLayout, DATA_DIR_NAME, DEV_DIR_NAME, INSTALLS_DIR_NAME};
 use codeg_extension::platform::{self, PlatformError};
 use codeg_extension::settings::SecretStore;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::app_error::AppCommandError;
@@ -66,9 +67,9 @@ use crate::extensions::{extensions_root, DEV_EXTENSIONS_DIR_NAME, EXTENSIONS_DIR
 use crate::harness::extensions::{default_secret_backend, ExtensionsBackupStore, LOCK_WAIT};
 
 use super::archive::{ArchiveBuilder, ProgressFn};
-use super::cancelled_error;
 use super::manifest::BackupManifest;
 use super::sections;
+use super::{cancelled_error, corrupted_error};
 
 /// The id of the extensions' part: the archive path prefix, the declaration
 /// in `managedSections` and the pending-restore marker, the restore
@@ -96,6 +97,22 @@ const TREE_ROOT_NAMES: [&str; 3] = [
     EXTENSIONS_DIR_NAME,
     DEV_EXTENSIONS_DIR_NAME,
 ];
+
+/// The archive entry (below `extensions/`) listing the symbolic links of the
+/// installed revisions: the archive holds regular files only
+/// (`ArchiveBuilder::add_dir` skips links), but a package may contain links
+/// that stay inside it, and its tree hash covers them. Never a name in the
+/// extensions root itself; staging removes it once the links are back.
+const LINKS_ENTRY: &str = ".codeg-backup-links.json";
+
+/// One symbolic link of an installed revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PackedLink {
+    /// Relative to the extensions root, `/`-separated.
+    path: String,
+    /// The link's target text, as read.
+    target: String,
+}
 
 /// Asks whether the volume of a path keeps ACLs
 /// (`platform::volume_supports_persistent_acls`; injectable for the test of
@@ -199,6 +216,7 @@ fn pack_with(
     // skip (a revision missing a file would fail its tree hash on restore).
     let keep_all = |_: &Path| false;
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut links: Vec<PackedLink> = Vec::new();
     let mut packed = 0usize;
     for entry in &snapshot.entries {
         // One archive entry per file: a repeated entry, or one inside a
@@ -235,9 +253,17 @@ fn pack_with(
             }
             SnapshotEntryKind::Directory => {
                 builder.add_dir(&name, &source, &keep_all, cancel, progress)?;
+                if entry.path == INSTALLS_DIR_NAME
+                    || entry.path.starts_with(&format!("{INSTALLS_DIR_NAME}/"))
+                {
+                    collect_links(&source, &entry.path, cancel, &mut links)?;
+                }
             }
         }
         packed += 1;
+    }
+    if !links.is_empty() {
+        add_links(builder, &links, cancel, progress)?;
     }
     drop(guard);
     if let Some(declared) = manifest.managed_sections.as_mut() {
@@ -294,6 +320,167 @@ fn is_strictly_inside(path: &str, directory: &str) -> bool {
     path.len() > directory.len()
         && path.starts_with(directory)
         && path.as_bytes().get(directory.len()) == Some(&b'/')
+}
+
+/// Appends the symbolic links below the listed directory `dir` (whose path
+/// relative to the extensions root is `prefix`) to `links`. Never follows
+/// one.
+fn collect_links(
+    dir: &Path,
+    prefix: &str,
+    cancel: &CancellationToken,
+    links: &mut Vec<PackedLink>,
+) -> Result<(), AppCommandError> {
+    for item in walkdir::WalkDir::new(dir).follow_links(false) {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let item = item.map_err(|e| {
+            AppCommandError::io_error("Failed to walk directory").with_detail(e.to_string())
+        })?;
+        if item.depth() == 0 || !item.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(rel) = item.path().strip_prefix(dir) else {
+            continue;
+        };
+        let target = fs::read_link(item.path()).map_err(AppCommandError::io)?;
+        let (Some(rel), Some(target)) = (rel.to_str(), target.to_str()) else {
+            tracing::warn!(
+                target: "codeg_lib::commands::backup::extensions",
+                "[BACKUP] skipping the link {} (not UTF-8)",
+                item.path().display()
+            );
+            continue;
+        };
+        links.push(PackedLink {
+            path: format!("{prefix}/{}", rel.replace('\\', "/")),
+            target: target.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Adds the list of `links` to the archive as `extensions/<LINKS_ENTRY>`.
+fn add_links(
+    builder: &mut ArchiveBuilder,
+    links: &[PackedLink],
+    cancel: &CancellationToken,
+    progress: &mut ProgressFn<'_>,
+) -> Result<(), AppCommandError> {
+    let json = serde_json::to_vec(links).map_err(|e| {
+        AppCommandError::task_execution_failed("Serialize the extensions' links")
+            .with_detail(e.to_string())
+    })?;
+    // A few hundred bytes: the system temp directory is fine for it.
+    let mut scratch = tempfile::NamedTempFile::new().map_err(AppCommandError::io)?;
+    scratch.write_all(&json).map_err(AppCommandError::io)?;
+    scratch.flush().map_err(AppCommandError::io)?;
+    builder.add_file(
+        &format!("{EXTENSIONS_SECTION_ID}/{LINKS_ENTRY}"),
+        scratch.path(),
+        cancel,
+        progress,
+    )
+}
+
+/// Puts back, in a staged restore at `staging_root`, the links of the
+/// installed revisions the archive listed (`extensions/<LINKS_ENTRY>`), then
+/// removes the list. Nothing to do when the archive has none. Every link
+/// must sit inside a revision directory (`installs/<id>/<revision>/…`) and
+/// point inside it, as the installer requires of a package; any other is a
+/// corrupted archive.
+pub(crate) fn restore_links(staging_root: &Path) -> Result<(), AppCommandError> {
+    let tree = staging_root.join(EXTENSIONS_SECTION_ID);
+    let list = tree.join(LINKS_ENTRY);
+    let bytes = match fs::read(&list) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(AppCommandError::io(error)),
+    };
+    let links: Vec<PackedLink> = serde_json::from_slice(&bytes).map_err(|_| corrupted_error())?;
+    for link in &links {
+        let Some(rel) = snapshot_rel_path(&link.path) else {
+            return Err(corrupted_error());
+        };
+        if !link_stays_inside_its_revision(&link.path, &link.target) {
+            return Err(corrupted_error());
+        }
+        let at = tree.join(&rel);
+        if let Some(parent) = at.parent() {
+            fs::create_dir_all(parent).map_err(AppCommandError::io)?;
+        }
+        create_link(&at, &link.target).map_err(AppCommandError::io)?;
+    }
+    fs::remove_file(&list).map_err(AppCommandError::io)?;
+    Ok(())
+}
+
+/// Whether the link at `path` (`installs/<id>/<revision>/…`, relative to the
+/// extensions root) with `target` resolves, lexically, inside its revision
+/// directory.
+fn link_stays_inside_its_revision(path: &str, target: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    // installs / <id> / <revision> / … / <name>
+    if parts.len() < 4 || parts[0] != INSTALLS_DIR_NAME {
+        return false;
+    }
+    if target.is_empty()
+        || target.starts_with('/')
+        || target.starts_with('\\')
+        || target.contains(':')
+    {
+        return false;
+    }
+    let mut depth = parts.len() - 4;
+    for part in target.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return false,
+            },
+            _ => depth += 1,
+        }
+    }
+    true
+}
+
+/// Copies the symbolic link `src` to `dst` as a link with the same target
+/// (a move of the extensions root across filesystems: a package's links are
+/// part of its revision). A leftover at `dst` from an interrupted copy goes
+/// first.
+pub(crate) fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
+    let target = fs::read_link(src)?;
+    let Some(target) = target.to_str() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the link {} has a target that is not UTF-8", src.display()),
+        ));
+    };
+    if fs::symlink_metadata(dst).is_ok() && fs::remove_file(dst).is_err() {
+        // A directory link on Windows goes with `remove_dir`.
+        fs::remove_dir(dst)?;
+    }
+    create_link(dst, target)
+}
+
+#[cfg(unix)]
+fn create_link(at: &Path, target: &str) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+
+#[cfg(windows)]
+fn create_link(at: &Path, target: &str) -> io::Result<()> {
+    let native = target.replace('/', "\\");
+    let to_dir = at
+        .parent()
+        .is_some_and(|parent| parent.join(&native).is_dir());
+    if to_dir {
+        std::os::windows::fs::symlink_dir(&native, at)
+    } else {
+        std::os::windows::fs::symlink_file(&native, at)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -589,7 +776,11 @@ mod tests {
     fn write_root(root: &Path, marker: &str) {
         fs::create_dir_all(root).expect("root");
         fs::write(root.join(RECORDS_FILE_NAME), marker).expect("records");
-        write_code_package(&root.join("installs").join(ID).join(SHA), ID).expect("revision");
+        let revision = root.join("installs").join(ID).join(SHA);
+        write_code_package(&revision, ID).expect("revision");
+        // A link inside the package (its tree hash covers it).
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("index.js", revision.join("dist/link.js")).expect("link");
         let data = root.join("data").join(ID);
         fs::create_dir_all(&data).expect("data");
         fs::write(data.join("secrets.json"), b"{\"token\":\"s3cret\"}").expect("secrets");
@@ -778,6 +969,10 @@ mod tests {
         ] {
             assert!(paths.contains(&expected), "missing {expected} in {paths:?}");
         }
+        // The revision's link travels as a list, not as an entry.
+        #[cfg(unix)]
+        assert!(paths.contains(&format!("extensions/{LINKS_ENTRY}")));
+        assert!(!paths.iter().any(|path| path.ends_with("dist/link.js")));
         for path in &paths {
             assert!(
                 path == "db/codeg.db" || path.starts_with("extensions/"),
@@ -941,19 +1136,25 @@ mod tests {
     fn backup_extensions_restore_copy_keeps_secret_files_owner_only() {
         // `copy_durable` across filesystems (`copy_recursive`, which a move
         // falls back to when the rename fails) creates the copied secret
-        // files 0600 and their directory 0700 from the start; other files
-        // keep `copy_durable`'s behavior, and other trees are untouched.
+        // files 0600 and their directory 0700 from the start, and keeps 0600
+        // even when the source was wider; other files keep `copy_durable`'s
+        // behavior, and the copy of any other unit is untouched.
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let src = dir.path().join("a").join("extensions");
         let data = src.join("data").join(ID);
         fs::create_dir_all(src.join("data")).expect("data");
         platform::create_private_dir_all(&data).expect("private dir");
-        for name in SECRET_FILE_NAMES {
-            use std::io::Write;
-            let mut file = platform::create_private_file(&data.join(name)).expect("secret");
-            file.write_all(b"{\"k\":\"v\"}").expect("write");
-        }
+        let mut file = platform::create_private_file(&data.join("secrets.json")).expect("secret");
+        file.write_all(b"{\"k\":\"v\"}").expect("write");
+        drop(file);
+        // A secret file that ended up shared: the copy still makes it private.
+        fs::write(data.join("settings-secrets.json"), b"{\"k\":\"v\"}").expect("shared");
+        fs::set_permissions(
+            data.join("settings-secrets.json"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .expect("chmod");
         fs::write(data.join("state.json"), b"{}").expect("state");
         fs::set_permissions(data.join("state.json"), fs::Permissions::from_mode(0o640))
             .expect("chmod");
@@ -965,7 +1166,7 @@ mod tests {
         .expect("chmod");
 
         let dst = dir.path().join("b").join("extensions");
-        test_access::copy_recursive(&src, &dst).expect("copy");
+        test_access::copy_extensions_root(&src, &dst).expect("copy");
         let copied = dst.join("data").join(ID);
         assert_eq!(mode(&copied), 0o700);
         for name in SECRET_FILE_NAMES {
@@ -975,8 +1176,14 @@ mod tests {
         assert_eq!(mode(&copied.join("state.json")), 0o640);
         assert_eq!(mode(&dst.join(RECORDS_FILE_NAME)), 0o644);
 
-        // The same names outside an extensions tree are copied as before.
-        let other = dir.path().join("a").join("uploads").join("data").join("x");
+        // Another unit's copy is plain, even where its paths look like an
+        // extensions tree (a skill may hold an `extensions/data/` folder).
+        let other = dir
+            .path()
+            .join("a/skills/s")
+            .join(EXTENSIONS_SECTION_ID)
+            .join("data")
+            .join("x");
         fs::create_dir_all(&other).expect("other");
         fs::write(other.join("secrets.json"), b"{}").expect("other file");
         fs::set_permissions(
@@ -984,10 +1191,11 @@ mod tests {
             fs::Permissions::from_mode(0o644),
         )
         .expect("chmod");
-        let other_dst = dir.path().join("b").join("uploads");
-        test_access::copy_recursive(&dir.path().join("a").join("uploads"), &other_dst)
+        let other_dst = dir.path().join("b").join("skills");
+        test_access::copy_plain(&dir.path().join("a").join("skills"), &other_dst)
             .expect("copy other");
-        assert_eq!(mode(&other_dst.join("data/x/secrets.json")), 0o644);
+        let copied_other = other_dst.join("s/extensions/data/x");
+        assert_eq!(mode(&copied_other.join("secrets.json")), 0o644);
     }
 
     #[cfg(windows)]
@@ -1013,7 +1221,7 @@ mod tests {
         platform::verify_private(out.parent().expect("dir")).expect("extracted dir private");
 
         let dst = dir.path().join("live").join("extensions");
-        test_access::copy_recursive(&staging.join("extensions"), &dst).expect("copy");
+        test_access::copy_extensions_root(&staging.join("extensions"), &dst).expect("copy");
         let copied = dst.join("data").join(ID);
         platform::verify_private(&copied).expect("copied dir private");
         platform::verify_private(&copied.join("secrets.json")).expect("copied file private");
@@ -1130,10 +1338,32 @@ mod tests {
         assert_eq!(backup.calls(), [BackupCall::Lock]);
         assert!(!backup.is_locked());
         #[cfg(unix)]
-        assert_eq!(
-            mode(&live_root.join("data").join(ID).join("secrets.json")),
-            0o600
-        );
+        {
+            assert_eq!(
+                mode(&live_root.join("data").join(ID).join("secrets.json")),
+                0o600
+            );
+            // The package's link is back, and its list is gone.
+            let link = live_root
+                .join("installs")
+                .join(ID)
+                .join(SHA)
+                .join("dist/link.js");
+            assert_eq!(
+                fs::read_link(&link).expect("link"),
+                PathBuf::from("index.js")
+            );
+        }
+        assert!(!live_root.join(LINKS_ENTRY).exists());
+        // A listed link must stay inside its revision.
+        assert!(link_stays_inside_its_revision("installs/a/r/d/l", "../x"));
+        assert!(!link_stays_inside_its_revision("installs/a/r/l", "../x"));
+        assert!(!link_stays_inside_its_revision(
+            "installs/a/r/l",
+            "/etc/hosts"
+        ));
+        assert!(!link_stays_inside_its_revision("installs/a/r/l", "C:\\x"));
+        assert!(!link_stays_inside_its_revision("data/a/r/l", "x"));
     }
 
     #[test]
@@ -1152,8 +1382,8 @@ mod tests {
         let backup = Arc::new(FakeExtensionsBackup::new(&live_root));
         let roots = LiveRoots::rooted_at(&dir.path().join("live"));
 
-        // Boot 1 records the snapshot manifest, then cannot have the lock:
-        // nothing moved.
+        // Boot 1 cannot have the lock: nothing moved, and no rollback-capable
+        // snapshot manifest was recorded.
         backup.set_busy(true);
         assert!(apply_pending_restore_with(&data_dir, &roots, &side(&backup)).is_err());
         assert_eq!(records(&live_root).as_deref(), Some("OLD"));
@@ -1161,10 +1391,11 @@ mod tests {
         // publish leaves.
         let snapshots = safety_snapshots(&data_dir);
         assert_eq!(snapshots.len(), 1, "{snapshots:?}");
+        assert!(!snapshots[0].join(".codeg-snapshot.json").exists());
         let kept = snapshots[0].join(EXTENSIONS_SECTION_ID);
         fs::rename(&live_root, &kept).expect("moved aside");
         test_access::mark_backed_up(&staging, EXTENSIONS_SECTION_ID).expect("state");
-        test_access::copy_recursive(&staging.join(EXTENSIONS_SECTION_ID), &live_root)
+        test_access::copy_extensions_root(&staging.join(EXTENSIONS_SECTION_ID), &live_root)
             .expect("half publish");
 
         // Boot 2 resumes.
@@ -1183,6 +1414,19 @@ mod tests {
             .is_file());
         assert!(!data_dir.join(PENDING_MARKER).exists());
         assert!(!backup.is_locked());
+        // Copied as a link by the cross-filesystem fallback.
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(
+                live_root
+                    .join("installs")
+                    .join(ID)
+                    .join(SHA)
+                    .join("dist/link.js")
+            )
+            .expect("link"),
+            PathBuf::from("index.js")
+        );
         #[cfg(unix)]
         assert_eq!(
             mode(&live_root.join("data").join(ID).join("secrets.json")),
