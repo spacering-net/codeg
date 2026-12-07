@@ -1020,7 +1020,7 @@ fn fill_states<S>(stack: &mut [(&str, Option<S>)], root: &S, step: &impl Fn(&S, 
             _ => root,
         };
         let (name, state) = &mut rest[0];
-        *state = Some(step(parent, *name));
+        *state = Some(step(parent, name));
     }
 }
 
@@ -1363,10 +1363,14 @@ mod tests {
         assert!(links.exhausted());
         assert!(links.may_be_link("zzz"));
 
+        // The same in a package. The long link sits in `q/`, not at the
+        // root, so no wildcard step reaches a link (which would refuse it as
+        // escaping): each `\u{fc}` visits the root's 3001 children (`p0`…
+        // `p2999`, `q`) and is no link, until the budget runs out.
         let mut entries: Vec<TreeEntry> = (0..3000)
             .map(|i| TreeEntry::symlink(format!("p{i}/x"), "."))
             .collect();
-        entries.push(TreeEntry::symlink("l", target));
+        entries.push(TreeEntry::symlink("q/l", format!("../{target}")));
         let error = hash_entries(entries).expect_err("too complex");
         assert_eq!(error.code(), "symlinksTooComplex");
         assert!(error.is_invalid_package());

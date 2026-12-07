@@ -1374,9 +1374,12 @@ mod tests {
                 .add_symlink(&format!("p{i}/x"), ".")
                 .expect("add link");
         }
-        // A wildcard segment at a level with 3000 entries, 400 times.
-        let target = "\u{fc}/../".repeat(400) + "y";
-        extractor.add_symlink("l", &target).expect("add link");
+        // A wildcard segment at a level with 3001 entries (`p0`…`p2999`,
+        // `q`), 400 times. The link sits in `q/`, not at the root, so no
+        // wildcard step reaches a link (which would refuse it as escaping)
+        // before the budget runs out.
+        let target = "../".to_owned() + &"\u{fc}/../".repeat(400) + "y";
+        extractor.add_symlink("q/l", &target).expect("add link");
         match extractor.finish() {
             Err(UnpackError::LimitExceeded {
                 limit: UnpackLimitKind::SymlinkComplexity,
@@ -1384,7 +1387,7 @@ mod tests {
             }) => {}
             other => panic!("expected the complexity limit, got {other:?}"),
         }
-        assert!(fs::symlink_metadata(dest.path().join("l")).is_err());
+        assert!(fs::symlink_metadata(dest.path().join("q/l")).is_err());
     }
 
     #[test]
