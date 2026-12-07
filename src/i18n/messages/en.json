@@ -4474,6 +4474,7 @@
         "compacted": "Context compacted",
         "compactedTokens": "Context compacted · {before} → {after} tokens",
         "failed": "Context compaction failed",
+        "cancelled": "Context compaction cancelled",
         "summary": "Summary",
         "triggerManual": "Manually triggered",
         "triggerAutomatic": "Automatically triggered",
