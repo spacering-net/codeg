@@ -272,6 +272,12 @@ struct Current {
     retry_pending: bool,
     /// The last `ensure_running` (or the start): the idle reaper's clock.
     last_used: Instant,
+    /// A process of this activation that was ended before it was recorded
+    /// (its settings catch-up was not taken) and may not have exited yet:
+    /// no other process starts until it has (never two at once, and never
+    /// two on its data directory). Kept here, not by the start that ended
+    /// it, so a later start waits for it too when that one was dropped.
+    retiring: Option<(u64, watch::Receiver<Option<ProcessExit>>)>,
 }
 
 /// The running process of a published activation.
@@ -340,6 +346,12 @@ enum StartDecision {
         serial: u64,
         exit: watch::Receiver<Option<ProcessExit>>,
     },
+    /// A process it ended (a start whose settings catch-up was not taken)
+    /// may not have exited yet: wait for it first.
+    Retiring {
+        serial: u64,
+        exit: watch::Receiver<Option<ProcessExit>>,
+    },
     /// Nothing runs: start a process for this spec.
     Start(Arc<ActivationSpec>),
 }
@@ -350,8 +362,9 @@ enum NotInstalled {
     /// process was ended.
     Failed(LifecycleError),
     /// Its settings were replaced while it started and its open connection
-    /// refused the catch-up (a full queue): it was ended, and a process
-    /// launched from the current spec is to take its place (once).
+    /// refused the catch-up (a full queue): it was ended (and noted as
+    /// retiring), and a process launched from the current spec is to take
+    /// its place (once), after it exited.
     Relaunch,
 }
 
@@ -951,6 +964,7 @@ impl Coordinator {
             gave_up: None,
             retry_pending: false,
             last_used: Instant::now(),
+            retiring: None,
         });
     }
 
@@ -1047,7 +1061,11 @@ impl Coordinator {
             if let Err(error) =
                 self.send_settings_changed(activation, &*handle, newer.settings.values.clone())
             {
+                // Read before it is ended: ending it closes the connection,
+                // and a refusal on an open one is a relaunch, not a crash.
+                let open = handle.is_open();
                 self.deps.processes.kill_serial(serial);
+                self.note_retiring(activation, serial, &exit);
                 // Its handshake was reported; it never ran.
                 self.deps.observer.detached(activation);
                 if !self.deps.gate.is_valid(activation) {
@@ -1055,7 +1073,7 @@ impl Coordinator {
                         activation: activation.clone(),
                     }));
                 }
-                if !handle.is_open() {
+                if !open {
                     return Err(NotInstalled::Failed(LifecycleError::StartFailed {
                         instance: activation.instance.clone(),
                         message: format!(
@@ -1310,6 +1328,11 @@ impl Coordinator {
         self.host_line(&activation.instance, LogLevel::Info, "restarting");
         let mut relaunched = false;
         let installed = loop {
+            // A process a previous round (or a dropped start) ended must be
+            // gone before another starts.
+            if let Err(error) = self.wait_retired(activation).await {
+                break Err(error);
+            }
             let launched = self
                 .launch(Launch {
                     spec: &spec,
@@ -1354,6 +1377,83 @@ impl Coordinator {
                     description: error.to_string(),
                 };
                 self.after_exit(activation, &exit);
+            }
+        }
+    }
+
+    /// Notes the ended, unrecorded process `serial` of `activation` as
+    /// retiring ([`Current::retiring`]).
+    fn note_retiring(
+        &self,
+        activation: &ActivationRef,
+        serial: u64,
+        exit: &watch::Receiver<Option<ProcessExit>>,
+    ) {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        if let Some(current) = current {
+            current.retiring = Some((serial, exit.clone()));
+        }
+    }
+
+    /// The retiring process of `activation` that has not exited yet, if any
+    /// (one that has is forgotten here). Under the state lock.
+    fn still_retiring(
+        current: &mut Current,
+    ) -> Option<(u64, watch::Receiver<Option<ProcessExit>>)> {
+        let exited = current
+            .retiring
+            .as_ref()
+            .is_some_and(|(_, exit)| exit.borrow().is_some());
+        if exited {
+            current.retiring = None;
+        }
+        current.retiring.clone()
+    }
+
+    /// Waits until the retiring process of `activation`, if any, has exited
+    /// ([`Self::retire_stale`]: a short wait, then a kill, then the stop
+    /// budget). Errors (retryable) when it still has not.
+    async fn wait_retired(&self, activation: &ActivationRef) -> Result<(), LifecycleError> {
+        loop {
+            let retiring = {
+                let mut state = self.state();
+                state
+                    .instances
+                    .get_mut(&activation.instance)
+                    .and_then(|entry| entry.current.as_mut())
+                    .filter(|current| current.activation == *activation)
+                    .and_then(Self::still_retiring)
+            };
+            let Some((serial, exit)) = retiring else {
+                return Ok(());
+            };
+            self.retire_stale(serial, exit).await?;
+            self.forget_retiring(activation, serial);
+        }
+    }
+
+    /// Forgets the retiring process `serial` of `activation` once
+    /// [`Self::retire_stale`] saw it end (also when its supervisor ended
+    /// without recording a status).
+    fn forget_retiring(&self, activation: &ActivationRef, serial: u64) {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        if let Some(current) = current {
+            if current
+                .retiring
+                .as_ref()
+                .is_some_and(|(retiring, _)| *retiring == serial)
+            {
+                current.retiring = None;
             }
         }
     }
@@ -1777,6 +1877,13 @@ impl Coordinator {
                         let exit = self.retire_stale(serial, exit).await?;
                         self.charge_stale_exit(activation, serial, &exit);
                     }
+                    // Ended by a start (this one's last round, or one that
+                    // was dropped) and not gone yet: never two at once.
+                    // Not charged: it was ended on purpose.
+                    StartDecision::Retiring { serial, exit } => {
+                        self.retire_stale(serial, exit).await?;
+                        self.forget_retiring(activation, serial);
+                    }
                     StartDecision::Start(spec) => break spec,
                 }
             };
@@ -1858,6 +1965,9 @@ impl Coordinator {
                 instance: activation.instance.clone(),
                 message: message.clone(),
             });
+        }
+        if let Some((serial, exit)) = Self::still_retiring(current) {
+            return Ok(StartDecision::Retiring { serial, exit });
         }
         if let Some(running) = &current.running {
             if running.handle.is_open() {
@@ -2295,6 +2405,8 @@ mod tests {
         /// The `initialize.settings` values each attached process started
         /// with, in order.
         settings: Mutex<Vec<Map<String, Value>>>,
+        /// Every notification to the next attached process fails with this.
+        fail_next_notifications: Mutex<Option<ExtError>>,
         runtimes: Mutex<Vec<Arc<FakeRuntime>>>,
         /// Whether the activation was current in `gate` right after the hook
         /// ran, that is when `initialized` would be sent.
@@ -2365,6 +2477,10 @@ mod tests {
             let runtime = FakeRuntime::new(activation);
             for (method, reply) in lock(&self.replies).iter() {
                 runtime.set_reply(method, reply.clone());
+            }
+            let refusal = lock(&self.fail_next_notifications).take();
+            if refusal.is_some() {
+                runtime.fail_notifications(refusal);
             }
             lock(&self.runtimes).push(Arc::clone(&runtime));
             Ok(AttachedRuntime {
@@ -3290,6 +3406,65 @@ mod tests {
         assert_eq!(
             settings_changed(&runtimes[0]),
             vec![json!({ "values": { "region": "us" } })]
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_refused_catch_up_relaunches_after_the_old_process_exits() {
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let h = harness(transport.clone());
+        let mut spec = activation_spec("acme.feed", on_demand("acme.feed"));
+        spec.settings = region("eu");
+        let current = start(&h, spec.clone()).await;
+        // The first process's queue is full: it refuses the catch-up while
+        // its connection stays open.
+        *lock(&transport.fail_next_notifications) =
+            Some(ExtError::rate_limited("too many messages are queued"));
+        let ensuring = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let current = current.clone();
+            async move { coordinator.ensure_running(&current).await }
+        });
+        transport.attach_seen.notified().await;
+        let delivery = h
+            .coordinator
+            .replace_settings(&current, region("us"))
+            .expect("replaced");
+        assert!(matches!(delivery, SettingsDelivery::NotRunning));
+        transport.release.notify_one();
+
+        // It is ended, and the relaunch spawns only once it has exited.
+        transport.attach_seen.notified().await;
+        let spawned = h.fakes.spawned();
+        assert_eq!(spawned.len(), 2);
+        assert!(spawned[0].has_exited(), "the refused process is gone first");
+        transport.release.notify_one();
+        let handle = ensuring.await.expect("the ensure task").expect("running");
+
+        assert_eq!(
+            transport.started_with(),
+            vec![region("eu").values, region("us").values]
+        );
+        let runtimes = transport.runtimes();
+        assert_eq!(runtimes.len(), 2);
+        assert!(Arc::ptr_eq(
+            &handle,
+            &(Arc::clone(&runtimes[1]) as Arc<dyn RuntimeHandle>)
+        ));
+        assert!(
+            settings_changed(&runtimes[1]).is_empty(),
+            "started with the current settings"
+        );
+        settle().await;
+        // A relaunch, not a crash: no restart pending, nothing charged.
+        assert!(
+            matches!(
+                h.coordinator.runtime_state(&spec.instance),
+                RuntimeState::Running { .. }
+            ),
+            "{:?}",
+            h.coordinator.runtime_state(&spec.instance)
         );
     }
 

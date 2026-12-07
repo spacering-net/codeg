@@ -1540,6 +1540,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settings_change_too_large_to_send_renews_the_activation() {
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            code_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [field("team", "string")] }),
+        );
+        kit.install_manifest("board", &manifest, &[("dist/index.js", b"x".as_slice())])
+            .await;
+        let board = instance("acme.board");
+        let activation = transition::current_activation(&kit.ctx, &board).expect("active");
+        let starts = kit.starts("acme.board");
+        kit.fake().set_runtime_state(
+            board.clone(),
+            codeg_extension::runtime::RuntimeState::Running { pid: None },
+        );
+        // The process can never be sent this notification (as the transport
+        // says of a message over its size limit): retrying would leave it on
+        // the old values for good.
+        kit.fake()
+            .runtime_for(&activation)
+            .fail_notifications(Some(ExtError::invalid_request("the message is too large")));
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_values(&board, &view.target, values(json!({ "team": "b" })))
+            .await
+            .expect("values");
+        assert!(kit
+            .revokes("acme.board")
+            .iter()
+            .any(|(_, reason)| *reason == RevokeReason::Reloaded));
+        assert_eq!(kit.starts("acme.board"), starts + 1, "started again");
+        assert_ne!(
+            transition::current_activation(&kit.ctx, &board),
+            Some(activation)
+        );
+    }
+
+    #[tokio::test]
     async fn settings_migration_runs_when_version_grows_and_values_do_not_fit() {
         let kit = Kit::new().await;
         let (spec, dir) = installed_with(
