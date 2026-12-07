@@ -316,7 +316,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "PF: pending"]
     fn atomic_write_private_file_is_owner_only_from_creation() {
         // With the platform primitives implemented: write_private_file creates
         // a file the current user alone can read and write (Unix mode 0600;
@@ -326,5 +325,19 @@ mod tests {
         let path = dir.path().join("settings-secrets.json");
         write_private_file(&path, b"{}").expect("write");
         platform::verify_private(&path).expect("owner-only");
+        write_private_file(&path, b"{\"k\":1}").expect("rewrite");
+        platform::verify_private(&path).expect("still owner-only");
+        assert_eq!(fs::read(&path).expect("read"), b"{\"k\":1}");
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .expect("list")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["settings-secrets.json"]);
     }
 }
