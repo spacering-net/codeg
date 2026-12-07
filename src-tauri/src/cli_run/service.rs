@@ -1952,9 +1952,13 @@ impl CliRunService {
                     );
                 }
                 drop(inner);
+                // Not waiting for the settlement: this runs on the run's
+                // event loop, and nothing here depends on the outcome (the
+                // result records the answer that took effect from
+                // `PermissionResolved`).
                 let _ = self
                     .manager
-                    .respond_permission_from(conn, request_id, &option_id, origin)
+                    .submit_permission_answer(conn, request_id, &option_id, origin)
                     .await;
             }
             PermissionDecision::AnswerThenFail { option_id } => {
@@ -1986,9 +1990,10 @@ impl CliRunService {
                 }
                 drop(inner);
                 if let Some(option_id) = option_id {
+                    // As above: handed over, not waited for.
                     let _ = self
                         .manager
-                        .respond_permission_from(conn, request_id, &option_id, origin)
+                        .submit_permission_answer(conn, request_id, &option_id, origin)
                         .await;
                 }
                 if !settled && !waits {

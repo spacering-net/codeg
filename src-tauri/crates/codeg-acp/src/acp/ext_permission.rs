@@ -80,8 +80,10 @@ pub enum PermissionSettlement {
         reason: String,
     },
     /// No open request has this id on this connection: it was answered first
-    /// by someone else, withdrawn by the agent, ended with its turn, or never
-    /// existed.
+    /// by someone else, withdrawn by the agent (even when its card was still
+    /// up), ended with its turn, or never existed — or the connection could
+    /// not hand this answer to the agent because it is going down (the card
+    /// is retired then too).
     NotFound,
 }
 
@@ -89,6 +91,38 @@ impl PermissionSettlement {
     /// Whether this answer took effect.
     pub fn is_settled(&self) -> bool {
         matches!(self, PermissionSettlement::Settled)
+    }
+}
+
+/// An answer the connection has taken (`ConnectionManager::submit_permission_answer`)
+/// and will settle: the half of `respond_permission_from` that waits.
+///
+/// Dropping it is fine and changes nothing: the answer still settles, only
+/// nobody hears how. Callers that do nothing with the outcome (an IM
+/// channel's auto-approve, a `codeg-cli` run's policy, a one-shot's refusal)
+/// drop it, so a connection that is slow to settle (its loop waiting on an
+/// agent RPC) never holds up the loop that answered. A caller that acts on
+/// the outcome awaits [`Self::settled`] off any loop other connections'
+/// events go through (its own task).
+#[derive(Debug)]
+pub struct PendingSettlement {
+    rx: tokio::sync::oneshot::Receiver<PermissionSettlement>,
+}
+
+impl PendingSettlement {
+    /// Wraps the reply end of a `ConnectionCommand::RespondPermission`.
+    pub(crate) fn new(rx: tokio::sync::oneshot::Receiver<PermissionSettlement>) -> Self {
+        Self { rx }
+    }
+
+    /// How the answer settled. Resolves once the connection's loop has run
+    /// the answer through `resolve_permission`; `ProcessExited` when the
+    /// loop ended first (the connection is gone). Hold no lock the
+    /// connection's loop could need while awaiting it.
+    pub async fn settled(self) -> Result<PermissionSettlement, crate::acp::error::AcpError> {
+        self.rx
+            .await
+            .map_err(|_| crate::acp::error::AcpError::ProcessExited)
     }
 }
 
@@ -127,11 +161,15 @@ impl PermissionHookChain {
 /// decides this request before its card is shown, or `None` to admit it the
 /// way requests have always been admitted.
 ///
-/// Synchronous, lock-free and await-free; `None` whenever
+/// Synchronous, lock-free and await-free; `None` while no bridge is
+/// installed (`ext_bridge::is_installed()`, asked first) and whenever
 /// `ext_bridge::current().hooks` does not handle `permission.request`. The
 /// explicit-policy check ([`under_explicit_policy`]) is the caller's, on the
 /// connection task, before the chain runs.
 pub fn permission_hook_chain() -> Option<PermissionHookChain> {
+    if !crate::acp::ext_bridge::is_installed() {
+        return None;
+    }
     // NOT_IMPLEMENTED(X1)
     None
 }
@@ -145,12 +183,15 @@ pub fn permission_hook_chain() -> Option<PermissionHookChain> {
 /// (`None`: unknown id, which settles as [`PermissionSettlement::NotFound`]).
 ///
 /// Only an extension's answer is ever refused (plan §7.4): `None` for every
-/// other origin.
+/// other origin, and while no bridge is installed (asked first).
 pub fn refused_answer(
     origin: &PermissionAnswerOrigin,
     option_id: &str,
     offered: Option<&[PermissionOptionInfo]>,
 ) -> Option<String> {
+    if !crate::acp::ext_bridge::is_installed() {
+        return None;
+    }
     // NOT_IMPLEMENTED(X1)
     let _ = (origin, option_id, offered);
     None

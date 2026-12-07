@@ -2933,11 +2933,15 @@ impl ConnectionManager {
     /// may not be settled by this answer (an extension's, refused — §7.4).
     /// Only `Settled` may trigger what depends on the answer having worked.
     ///
-    /// The wait is on the connection's own loop, which answers every
-    /// `RespondPermission` it takes and never waits on a caller of this, so
-    /// it is short; still, call it holding no lock that loop could need (the
-    /// connection's state or permission queue). A loop that ends before
-    /// answering is `ProcessExited`, like one that is gone already.
+    /// The wait is on the connection's own loop, which settles the answer
+    /// once it takes the command — but that loop may be busy awaiting an
+    /// agent RPC (`SetMode`, …) for as long as the agent takes. So call it
+    /// holding no lock that loop could need (the connection's state or
+    /// permission queue), and never from a loop that serves other
+    /// connections too: there, use [`Self::submit_permission_answer`] and
+    /// await the settlement on a task of its own, or drop it. A loop that
+    /// ends before answering is `ProcessExited`, like one that is gone
+    /// already.
     pub async fn respond_permission_from(
         &self,
         conn_id: &str,
@@ -2945,6 +2949,26 @@ impl ConnectionManager {
         option_id: &str,
         origin: PermissionAnswerOrigin,
     ) -> Result<crate::acp::ext_permission::PermissionSettlement, AcpError> {
+        self.submit_permission_answer(conn_id, request_id, option_id, origin)
+            .await?
+            .settled()
+            .await
+    }
+
+    /// The first half of [`Self::respond_permission_from`]: hands the answer
+    /// to the connection's loop, in call order, and returns without waiting
+    /// for it to settle — exactly what answering did before answers reported
+    /// a settlement. Await [`PendingSettlement::settled`] for the outcome, or
+    /// drop it when nothing depends on the outcome.
+    ///
+    /// [`PendingSettlement::settled`]: crate::acp::ext_permission::PendingSettlement::settled
+    pub async fn submit_permission_answer(
+        &self,
+        conn_id: &str,
+        request_id: &str,
+        option_id: &str,
+        origin: PermissionAnswerOrigin,
+    ) -> Result<crate::acp::ext_permission::PendingSettlement, AcpError> {
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -2962,7 +2986,7 @@ impl ConnectionManager {
             })
             .await
             .map_err(|_| AcpError::ProcessExited)?;
-        settlement.await.map_err(|_| AcpError::ProcessExited)
+        Ok(crate::acp::ext_permission::PendingSettlement::new(settlement))
     }
 
     /// Fork the agent's session and persist the resulting two-row layout in

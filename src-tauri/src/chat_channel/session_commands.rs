@@ -1028,6 +1028,183 @@ pub async fn handle_cancel(
 
 // ── /approve, /deny ──
 
+/// An IM `/approve` or `/deny` whose answer the connection has taken and
+/// will settle. [`Self::finish`] waits for the settlement, then does what
+/// depends on it and builds the reply.
+///
+/// The command dispatcher serves every channel and sender from one loop, so
+/// it runs [`Self::finish`] on a task of its own: a connection busy awaiting
+/// an agent RPC must not hold up everyone else's commands.
+pub struct SubmittedPermissionResponse {
+    pending: crate::acp::ext_permission::PendingSettlement,
+    approve: bool,
+    always: bool,
+    channel_id: i32,
+    sender_id: String,
+    tool_description: String,
+    lang: Lang,
+}
+
+/// What [`submit_permission_response`] did.
+pub enum PermissionResponseStep {
+    /// Nothing was sent to a connection; this is the reply.
+    Replied(RichMessage),
+    /// The answer was handed to the connection, in command order.
+    Submitted(SubmittedPermissionResponse),
+}
+
+/// The first half of [`handle_permission_response`]: finds the pending
+/// request, picks the one-time option and hands the answer to the
+/// connection, without waiting for it to settle. Run it in the dispatcher's
+/// own loop, so answers reach their connections in the order the commands
+/// came in.
+#[allow(clippy::too_many_arguments)]
+pub async fn submit_permission_response(
+    approve: bool,
+    always: bool,
+    db: &DatabaseConnection,
+    channel_id: i32,
+    sender_id: &str,
+    target: &ChannelMessageTarget,
+    conn_mgr: &ConnectionManager,
+    bridge: &Arc<Mutex<SessionBridge>>,
+    lang: Lang,
+) -> PermissionResponseStep {
+    let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return PermissionResponseStep::Replied(RichMessage::info(i18n::no_active_session(
+                lang,
+            )));
+        }
+        Err(e) => {
+            return PermissionResponseStep::Replied(RichMessage::error(format!(
+                "{}{e}",
+                i18n::failed_to_load_context_label(lang)
+            )));
+        }
+    };
+
+    let (pending, option_id) = {
+        let mut bridge_guard = bridge.lock().await;
+        let session = match bridge_guard.get_mut(&session_ref.connection_id) {
+            Some(s) => s,
+            None => {
+                if let Some(binding_id) = session_ref.binding_id {
+                    let _ = thread_binding_service::clear_connection(db, binding_id).await;
+                }
+                return PermissionResponseStep::Replied(RichMessage::info(
+                    i18n::no_active_session_found(lang),
+                ));
+            }
+        };
+        let Some(pending) = session.permission_pending.take() else {
+            return PermissionResponseStep::Replied(RichMessage::info(
+                i18n::no_pending_permission(lang),
+            ));
+        };
+        // A one-time answer, found by kind: see `allow_once_in`.
+        let option = if approve {
+            PermissionOptionInfo::allow_once_in(&pending.options)
+        } else {
+            PermissionOptionInfo::reject_once_in(&pending.options)
+        };
+        let Some(option_id) = option.map(|o| o.option_id.clone()) else {
+            // Left waiting, for the card in codeg or the other command.
+            session.permission_pending = Some(pending);
+            return PermissionResponseStep::Replied(RichMessage::info(if approve {
+                i18n::no_allow_once_option(lang)
+            } else {
+                i18n::no_reject_once_option(lang)
+            }));
+        };
+        (pending, option_id)
+    };
+
+    match conn_mgr
+        .submit_permission_answer(
+            &session_ref.connection_id,
+            &pending.request_id,
+            &option_id,
+            PermissionAnswerOrigin::ChatChannel,
+        )
+        .await
+    {
+        Ok(settlement) => PermissionResponseStep::Submitted(SubmittedPermissionResponse {
+            pending: settlement,
+            approve,
+            always,
+            channel_id,
+            sender_id: sender_id.to_string(),
+            tool_description: pending.tool_description,
+            lang,
+        }),
+        Err(e) => PermissionResponseStep::Replied(RichMessage::error(format!(
+            "{}{e}",
+            i18n::failed_permission_response_label(lang)
+        ))),
+    }
+}
+
+impl SubmittedPermissionResponse {
+    /// The second half of [`handle_permission_response`]: waits for the
+    /// connection to settle the answer, saves `auto_approve` for
+    /// `/approve always` only when it settled, and returns the reply.
+    ///
+    /// Ends when the connection settles the answer or goes away (its loop
+    /// drops the reply: `ProcessExited`).
+    pub async fn finish(self, db: &DatabaseConnection) -> RichMessage {
+        let lang = self.lang;
+        match self.pending.settled().await {
+            Ok(crate::acp::ext_permission::PermissionSettlement::Settled) => {}
+            // Answered first elsewhere, withdrawn, or ended with its turn: this
+            // answer did nothing, so nothing that depends on it happens either.
+            Ok(crate::acp::ext_permission::PermissionSettlement::NotFound) => {
+                return RichMessage::info(i18n::no_pending_permission(lang));
+            }
+            Ok(crate::acp::ext_permission::PermissionSettlement::InvalidState { reason }) => {
+                return RichMessage::error(format!(
+                    "{}{reason}",
+                    i18n::failed_permission_response_label(lang)
+                ));
+            }
+            Err(e) => {
+                return RichMessage::error(format!(
+                    "{}{e}",
+                    i18n::failed_permission_response_label(lang)
+                ));
+            }
+        }
+
+        // Update auto_approve if requested
+        if self.always && self.approve {
+            let _ = sender_context_service::update_auto_approve(
+                db,
+                self.channel_id,
+                &self.sender_id,
+                true,
+            )
+            .await;
+        }
+
+        let action = if self.approve {
+            i18n::approved_label(lang)
+        } else {
+            i18n::denied_label(lang)
+        };
+
+        let mut msg = RichMessage::info(format!("{}: {}", action, self.tool_description));
+        if self.always && self.approve {
+            msg = msg.with_field("", i18n::auto_approve_enabled(lang));
+        }
+        msg.with_title(i18n::permission_response_title(lang))
+    }
+}
+
+/// `/approve` and `/deny` from start to reply: [`submit_permission_response`]
+/// then [`SubmittedPermissionResponse::finish`]. Waits for the settlement, so
+/// do not call it from a loop shared with other connections (the command
+/// dispatcher splits the two halves instead).
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_permission_response(
     approve: bool,
@@ -1040,93 +1217,14 @@ pub async fn handle_permission_response(
     bridge: &Arc<Mutex<SessionBridge>>,
     lang: Lang,
 ) -> RichMessage {
-    let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            return RichMessage::info(i18n::no_active_session(lang));
-        }
-        Err(e) => {
-            return RichMessage::error(format!("{}{e}", i18n::failed_to_load_context_label(lang)));
-        }
-    };
-
-    let (pending, option_id) = {
-        let mut bridge_guard = bridge.lock().await;
-        let session = match bridge_guard.get_mut(&session_ref.connection_id) {
-            Some(s) => s,
-            None => {
-                if let Some(binding_id) = session_ref.binding_id {
-                    let _ = thread_binding_service::clear_connection(db, binding_id).await;
-                }
-                return RichMessage::info(i18n::no_active_session_found(lang));
-            }
-        };
-        let Some(pending) = session.permission_pending.take() else {
-            return RichMessage::info(i18n::no_pending_permission(lang));
-        };
-        // A one-time answer, found by kind: see `allow_once_in`.
-        let option = if approve {
-            PermissionOptionInfo::allow_once_in(&pending.options)
-        } else {
-            PermissionOptionInfo::reject_once_in(&pending.options)
-        };
-        let Some(option_id) = option.map(|o| o.option_id.clone()) else {
-            // Left waiting, for the card in codeg or the other command.
-            session.permission_pending = Some(pending);
-            return RichMessage::info(if approve {
-                i18n::no_allow_once_option(lang)
-            } else {
-                i18n::no_reject_once_option(lang)
-            });
-        };
-        (pending, option_id)
-    };
-
-    match conn_mgr
-        .respond_permission_from(
-            &session_ref.connection_id,
-            &pending.request_id,
-            &option_id,
-            PermissionAnswerOrigin::ChatChannel,
-        )
-        .await
+    match submit_permission_response(
+        approve, always, db, channel_id, sender_id, target, conn_mgr, bridge, lang,
+    )
+    .await
     {
-        Ok(crate::acp::ext_permission::PermissionSettlement::Settled) => {}
-        // Answered first elsewhere, withdrawn, or ended with its turn: this
-        // answer did nothing, so nothing that depends on it happens either.
-        Ok(crate::acp::ext_permission::PermissionSettlement::NotFound) => {
-            return RichMessage::info(i18n::no_pending_permission(lang));
-        }
-        Ok(crate::acp::ext_permission::PermissionSettlement::InvalidState { reason }) => {
-            return RichMessage::error(format!(
-                "{}{reason}",
-                i18n::failed_permission_response_label(lang)
-            ));
-        }
-        Err(e) => {
-            return RichMessage::error(format!(
-                "{}{e}",
-                i18n::failed_permission_response_label(lang)
-            ));
-        }
+        PermissionResponseStep::Replied(message) => message,
+        PermissionResponseStep::Submitted(submitted) => submitted.finish(db).await,
     }
-
-    // Update auto_approve if requested
-    if always && approve {
-        let _ = sender_context_service::update_auto_approve(db, channel_id, sender_id, true).await;
-    }
-
-    let action = if approve {
-        i18n::approved_label(lang)
-    } else {
-        i18n::denied_label(lang)
-    };
-
-    let mut msg = RichMessage::info(format!("{}: {}", action, pending.tool_description));
-    if always && approve {
-        msg = msg.with_field("", i18n::auto_approve_enabled(lang));
-    }
-    msg.with_title(i18n::permission_response_title(lang))
 }
 
 // ── follow-up (non-command text) ──

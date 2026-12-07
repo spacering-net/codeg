@@ -87,9 +87,13 @@ impl HostToolTicket {
 /// which case the handler hands it to [`dispatch_write`] or
 /// [`dispatch_terminal`].
 ///
-/// Synchronous, lock-free and await-free; `false` whenever
+/// Synchronous, lock-free and await-free; `false` while no bridge is
+/// installed (`ext_bridge::is_installed()`, asked first) and whenever
 /// `ext_bridge::current().hooks` does not handle `hostTool.before`.
 pub fn hooks_host_tools() -> bool {
+    if !crate::acp::ext_bridge::is_installed() {
+        return false;
+    }
     // NOT_IMPLEMENTED(X1)
     false
 }
@@ -114,10 +118,12 @@ pub fn dispatch_write(
     responder: Responder<WriteTextFileResponse>,
 ) -> Result<(), agent_client_protocol::Error> {
     // NOT_IMPLEMENTED(X1): no chain yet; the write as the handler does it.
+    // Only this path builds a cancellation token: the inline write passes
+    // `None` and checks nothing extra.
     let _ = (queue, state, agent_type);
     cx.spawn(async move {
         let result = runtime
-            .write_text_file(request, CancellationToken::new())
+            .write_text_file(request, Some(CancellationToken::new()))
             .await;
         respond_file_system(responder, result)
     })

@@ -3252,8 +3252,11 @@ struct PendingPermission {
 /// the ACP runtime's `Responder` has private fields and no public constructor, so a real
 /// [`PendingPermission`] cannot be built outside a live ACP connection.
 trait PermissionResponder {
-    /// Resolve with the user's chosen option id.
-    fn respond_selected(self, option_id: String);
+    /// Resolve with the user's chosen option id. `true` when the answer was
+    /// handed to the connection's outgoing queue; `false` when the
+    /// connection could not take it (it is going down), so the agent never
+    /// gets this answer.
+    fn respond_selected(self, option_id: String) -> bool;
     /// Resolve as cancelled — the turn ended / connection tore down before the
     /// user chose, or the agent withdrew the request.
     fn respond_cancelled(self);
@@ -3263,12 +3266,12 @@ trait PermissionResponder {
 }
 
 impl PermissionResponder for PendingPermission {
-    fn respond_selected(self, option_id: String) {
-        match self.reply {
+    fn respond_selected(self, option_id: String) -> bool {
+        let sent = match self.reply {
             PermissionReply::Acp(responder) => {
                 let outcome =
                     RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id));
-                let _ = responder.respond(RequestPermissionResponse::new(outcome));
+                responder.respond(RequestPermissionResponse::new(outcome))
             }
             PermissionReply::CodexElicitation {
                 responder,
@@ -3277,7 +3280,16 @@ impl PermissionResponder for PendingPermission {
                 let response = crate::acp::question::build_elicitation_approval_response(
                     &approval, &option_id,
                 );
-                let _ = responder.respond(serde_json::to_value(response).unwrap_or_default());
+                responder.respond(serde_json::to_value(response).unwrap_or_default())
+            }
+        };
+        match sent {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(target: "codeg_lib::acp::connection",
+                    "[ACP] permission answer could not be sent to the agent: {e}"
+                );
+                false
             }
         }
     }
@@ -3325,8 +3337,14 @@ struct Parked<R> {
 /// What [`PermissionQueue::resolve`] decided.
 struct ResolvedPermission {
     /// `false` when `request_id` was not ours (already answered, drained, or a
-    /// stale client) — the caller must then emit nothing at all.
+    /// stale client), or when the agent had already withdrawn it — the caller
+    /// must then emit nothing at all.
     answered: bool,
+    /// Whether the answer was handed to the connection for the agent
+    /// ([`PermissionResponder::respond_selected`]). `false` with `answered`
+    /// means the card left the queue but the agent never got this answer:
+    /// the caller retires the card and reports no settlement.
+    delivered: bool,
     /// The card promoted onto the screen by this answer, if any.
     next: Option<QueuedPermission>,
     /// What the answer decided about the card's tool call. `None` when the card
@@ -3466,13 +3484,30 @@ impl<R: PermissionResponder> PermissionQueue<R> {
     /// Unknown / already-answered ids are an idempotent no-op (`answered:
     /// false`) — two clients racing the same card must not double-respond to a
     /// responder that has already been consumed.
+    ///
+    /// So is a request the agent has already withdrawn (`$/cancel_request`)
+    /// while its watcher has not retired the card yet: answering it would be
+    /// a "selected" nobody waits for, reported as having taken effect. The
+    /// card is left exactly where it stands, so its watcher retires it and
+    /// promotes the next card in FIFO order, as if this answer had come a
+    /// moment later. Checked under this same lock, before the responder is
+    /// claimed.
     fn resolve(&mut self, request_id: &str, option_id: String) -> ResolvedPermission {
+        let unanswered = ResolvedPermission {
+            answered: false,
+            delivered: false,
+            next: None,
+            decision: None,
+        };
+        if self
+            .responders
+            .get(request_id)
+            .is_some_and(|parked| parked.responder.is_withdrawn())
+        {
+            return unanswered;
+        }
         let Some((parked, departure)) = self.take(request_id) else {
-            return ResolvedPermission {
-                answered: false,
-                next: None,
-                decision: None,
-            };
+            return unanswered;
         };
         let decision = parked
             .options
@@ -3484,9 +3519,10 @@ impl<R: PermissionResponder> PermissionQueue<R> {
                 option_kind: o.kind.clone(),
                 option_name: o.name.clone(),
             });
-        parked.responder.respond_selected(option_id);
+        let delivered = parked.responder.respond_selected(option_id);
         ResolvedPermission {
             answered: true,
+            delivered,
             next: match departure {
                 Departure::Shown { next } => next,
                 Departure::Queued => None,
@@ -3756,6 +3792,31 @@ async fn resolve_permission(
     }
     let resolved = queue.resolve(&request_id, option_id.clone());
     if !resolved.answered {
+        return crate::acp::ext_permission::PermissionSettlement::NotFound;
+    }
+    if !resolved.delivered {
+        // The card left the queue, but the agent never got this answer (the
+        // connection is going down). Retire it the way a withdrawal does —
+        // promoted card first, then a `PermissionResolved` naming no answer —
+        // and record no approval: nothing took effect.
+        let scope = permission_log_scope(state).await;
+        tracing::warn!(target: "codeg_lib::acp::connection",
+            "[ACP] permission {request_id} answer not delivered {scope}"
+        );
+        if let Some(card) = resolved.next {
+            let depth = queue.waiting_len();
+            publish_promoted(state, emitter, &scope, &request_id, card, depth).await;
+        }
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::PermissionResolved {
+                request_id,
+                option_id: None,
+                origin: None,
+            },
+        )
+        .await;
         return crate::acp::ext_permission::PermissionSettlement::NotFound;
     }
     let decided_at = chrono::Utc::now();
@@ -9269,7 +9330,7 @@ async fn run_connection(
                     }
                     respond_file_system_request(
                         responder,
-                        runtime.write_text_file(req, CancellationToken::new()).await,
+                        runtime.write_text_file(req, None).await,
                     )?;
                     Ok(())
                 }
@@ -9811,7 +9872,15 @@ async fn run_connection(
                     mcp_caps.http,
                     mcp_caps.sse,
                 );
-                load_mcp_servers_for_agent_with_env(agent_type, &mcp_env)
+                let mut servers = load_mcp_servers_for_agent_with_env(agent_type, &mcp_env);
+                // Extension seam (§7.2): the launch's extension MCP servers join
+                // the user's BEFORE the transport filter below, inside the same
+                // gates codeg-mcp's injection passes (one-shot and
+                // `supports_mcp` above, Pi and Cline's wire delivery here).
+                if agent_delivers_wire_mcp(agent_type) {
+                    crate::acp::ext_launch::merge_mcp_servers(&mut servers, &launch);
+                }
+                servers
                     .into_iter()
                     .filter(|s| match s {
                         McpServer::Stdio(_) => true,
@@ -9886,12 +9955,6 @@ async fn run_connection(
             } else {
                 None
             };
-            // Extension seam (§7.2): the launch's extension MCP servers, inside
-            // the gates codeg-mcp passes (one-shot, `supports_mcp`, Pi and
-            // Cline's wire delivery), before any session request is built.
-            if offer_mcp && agent_delivers_wire_mcp(agent_type) {
-                crate::acp::ext_launch::merge_mcp_servers(&mut mcp_servers, &launch);
-            }
             {
                 let mut s = state.write().await;
                 // Native steering is independent of the MCP companion — set it
@@ -29502,11 +29565,12 @@ mod tests {
     }
 
     impl PermissionResponder for StubResponder {
-        fn respond_selected(self, _option_id: String) {
+        fn respond_selected(self, _option_id: String) -> bool {
             self.log
                 .lock()
                 .unwrap()
                 .push((self.request_id, StubSettled::Selected));
+            true
         }
 
         fn respond_cancelled(self) {
@@ -30122,6 +30186,39 @@ mod tests {
                 ("b".to_string(), StubSettled::Cancelled),
                 ("a".to_string(), StubSettled::Selected),
             ]
+        );
+    }
+
+    /// An answer racing a withdrawal its watcher has not retired yet: the
+    /// agent already took the request back, so the answer must not claim the
+    /// responder or report success (a false `Settled` would let an IM
+    /// `/approve always` turn auto-approve on). The card stays where it is,
+    /// FIFO intact, for its watcher to retire.
+    #[test]
+    fn permission_queue_refuses_an_answer_to_a_withdrawn_card() {
+        let (mut q, log) = stub_queue();
+        let a_withdrawn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        admit_stub_with_marker(&mut q, &log, "a", Arc::clone(&a_withdrawn));
+        admit_stub(&mut q, &log, "b");
+        a_withdrawn.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let out = q.resolve("a", "allow".into());
+        assert!(!out.answered);
+        assert!(!out.delivered);
+        assert!(out.next.is_none());
+        assert_eq!(out.decision, None);
+        assert_eq!(q.showing.as_deref(), Some("a"), "the screen is untouched");
+        assert_eq!(q.waiting_len(), 1);
+        assert!(log.lock().unwrap().is_empty(), "nothing was answered");
+
+        // Its watcher then retires it and promotes `b`, as for any withdrawal.
+        let Some(Departure::Shown { next }) = q.withdraw("a") else {
+            panic!("`a` was the card on screen");
+        };
+        assert_eq!(next.map(|c| c.request_id).as_deref(), Some("b"));
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec![("a".to_string(), StubSettled::Cancelled)]
         );
     }
 

@@ -159,8 +159,11 @@ pub async fn prepare_command(
 
 /// Seam, `acp_list_agents_core` (`commands/acp.rs`): whether the agent list
 /// has extension agents to merge. `false` while extensions are off; then
-/// synchronous and lock-free.
+/// synchronous and lock-free. Asks `ext_bridge::is_installed()` first.
 pub fn lists_extension_agents() -> bool {
+    if !crate::acp::ext_bridge::is_installed() {
+        return false;
+    }
     let bridge = crate::acp::ext_bridge::current();
     bridge.hooks.enabled() && !bridge.agents.snapshot().is_empty()
 }

@@ -1022,13 +1022,14 @@ impl FileSystemRuntime {
     /// Writes the file, unless `cancel` has fired by the time the I/O worker
     /// starts: the worker checks it first, then does the containment check
     /// and the write in the same blocking step, so nothing can wait between
-    /// the last check and the write. A host-tool hook's verdict (extensions
-    /// plan §7.5) is carried in through `cancel`; every other caller passes a
-    /// token that never fires.
+    /// the last check and the write. Only a write a host-tool hook has seen
+    /// (extensions plan §7.5) carries a token; every other caller passes
+    /// `None`, and its worker checks nothing it did not check before
+    /// (`CancellationToken::is_cancelled` takes the token's internal lock).
     pub async fn write_text_file(
         &self,
         request: WriteTextFileRequest,
-        cancel: CancellationToken,
+        cancel: Option<CancellationToken>,
     ) -> Result<WriteTextFileResponse, FileSystemRuntimeError> {
         if !request.path.is_absolute() {
             return Err(FileSystemRuntimeError::InvalidParams(
@@ -1059,7 +1060,7 @@ impl FileSystemRuntime {
         let path_for_log = path.clone();
 
         let response = run_blocking_with_timeout("fs/write_text_file", move || {
-            if cancel.is_cancelled() {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(FileSystemRuntimeError::Internal(
                     "fs/write_text_file was cancelled".to_string(),
                 ));
@@ -1469,7 +1470,7 @@ mod tests {
             runtime
                 .write_text_file(
                     WriteTextFileRequest::new("sid", &outside, "nope"),
-                    CancellationToken::new(),
+                    None,
                 )
                 .await
                 .expect_err("strict should reject an outside write"),
@@ -1541,7 +1542,7 @@ mod tests {
             runtime
                 .write_text_file(
                     WriteTextFileRequest::new("sid", &target, "stray"),
-                    CancellationToken::new(),
+                    None,
                 )
                 .await
                 .expect_err("write outside every root should be rejected"),
@@ -1576,7 +1577,7 @@ mod tests {
                         link.join("pwned.txt"),
                         "pwned",
                     ),
-                    CancellationToken::new(),
+                    None,
                 )
                 .await
                 .expect_err("symlink escape should be rejected"),
@@ -1602,7 +1603,7 @@ mod tests {
         runtime
             .write_text_file(
                 WriteTextFileRequest::new("sid", &target, "free"),
-                CancellationToken::new(),
+                None,
             )
             .await
             .expect("unrestricted write should succeed");
@@ -1666,7 +1667,7 @@ mod tests {
         runtime
             .write_text_file(
                 WriteTextFileRequest::new("sid", &plan, "# Plan\n"),
-                CancellationToken::new(),
+                None,
             )
             .await
             .expect("grok must be able to write its own plan file");
@@ -1757,7 +1758,7 @@ mod tests {
         runtime
             .write_text_file(
                 WriteTextFileRequest::new("sid", &plan, "# Plan\n"),
-                CancellationToken::new(),
+                None,
             )
             .await
             .expect("kimi must be able to write its own plan file");
@@ -2010,7 +2011,7 @@ mod tests {
         runtime
             .write_text_file(
                 WriteTextFileRequest::new("sid", &target, "payload"),
-                CancellationToken::new(),
+                None,
             )
             .await
             .expect("temp dir should be writable under the default policy");
@@ -2638,7 +2639,7 @@ mod tests {
                     outside.join("x.txt"),
                     "nope"
                 ),
-                CancellationToken::new(),
+                None,
             )
             .await
             .is_err());
@@ -3208,7 +3209,7 @@ mod tests {
         runtime
             .write_text_file(
                 WriteTextFileRequest::new("sid", &file, "new-content"),
-                CancellationToken::new(),
+                None,
             )
             .await
             .expect("write file");

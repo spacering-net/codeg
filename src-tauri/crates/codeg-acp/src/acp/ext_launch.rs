@@ -129,9 +129,12 @@ impl std::fmt::Debug for LaunchExtensions {
 /// whether this launch asks the extensions ([`open_session`]).
 ///
 /// `true` only for [`LaunchPurpose::Session`] while extensions are on
-/// (`ext_bridge::current().hooks.enabled()`). Synchronous, lock-free.
+/// (`ext_bridge::is_installed()`, then `current().hooks.enabled()`).
+/// Synchronous, lock-free.
 pub fn runs_session_open(purpose: LaunchPurpose) -> bool {
-    purpose.runs_session_hooks() && crate::acp::ext_bridge::current().hooks.enabled()
+    purpose.runs_session_hooks()
+        && crate::acp::ext_bridge::is_installed()
+        && crate::acp::ext_bridge::current().hooks.enabled()
 }
 
 /// Seam, `spawn_agent_seeded`: runs `session.open.before` for a real launch
@@ -171,24 +174,35 @@ pub fn launch_origin(owner_window_label: &str) -> Origin {
 /// launch's extension env on top. The config fingerprint is computed from
 /// `runtime_env` alone (D7).
 ///
-/// Borrows `runtime_env` unchanged while the launch has no env.
+/// Borrows `runtime_env` unchanged while the launch has no env, and while no
+/// bridge is installed.
 pub fn agent_env<'a>(
     runtime_env: &'a BTreeMap<String, String>,
     launch: &LaunchExtensions,
 ) -> Cow<'a, BTreeMap<String, String>> {
+    if !crate::acp::ext_bridge::is_installed() {
+        return Cow::Borrowed(runtime_env);
+    }
     // NOT_IMPLEMENTED(X1)
     let _ = launch;
     Cow::Borrowed(runtime_env)
 }
 
 /// Seam, `run_connection` (`connection.rs`), in the handshake: adds the
-/// launch's extension MCP servers to the list every session request carries.
+/// launch's extension MCP servers to the user's configured ones, before the
+/// transport filter (`mcpCapabilities.http` / `.sse`) builds the list every
+/// session request carries — so an extension's HTTP or SSE server is left
+/// out for an agent that does not advertise that transport, like a user's.
 ///
 /// Called only inside the gates codeg-mcp's injection passes — MCP offered at
 /// all (not one-shot, `supports_mcp`) and delivered over the wire (not Pi or
 /// Cline) — so the same agents keep receiving none. Synchronous: everything
-/// that needed waiting was prepared by [`open_session`].
+/// that needed waiting was prepared by [`open_session`]. Leaves `servers`
+/// alone while no bridge is installed.
 pub fn merge_mcp_servers(servers: &mut Vec<McpServer>, launch: &LaunchExtensions) {
+    if !crate::acp::ext_bridge::is_installed() {
+        return;
+    }
     // NOT_IMPLEMENTED(X1)
     let _ = (servers, launch);
 }
@@ -209,9 +223,10 @@ pub async fn deliver_instructions(state: &Arc<RwLock<SessionState>>, launch: &La
 
 /// Seam, `fork_session` (`manager.rs`), before the prompt lock is taken
 /// (D17): whether the fork asks the extensions ([`open_fork`]). `true` while
-/// extensions are on; synchronous, lock-free.
+/// extensions are on (`ext_bridge::is_installed()`, then
+/// `current().hooks.enabled()`); synchronous, lock-free.
 pub fn runs_fork_open() -> bool {
-    crate::acp::ext_bridge::current().hooks.enabled()
+    crate::acp::ext_bridge::is_installed() && crate::acp::ext_bridge::current().hooks.enabled()
 }
 
 /// Seam, `fork_session`, before the prompt lock is taken: runs
@@ -230,8 +245,12 @@ pub async fn open_fork(
 /// Seam, `fork_session`, under the prompt lock, before the fork is queued:
 /// checks again that every activation the fork's result depends on is still
 /// current (`RevocationGate::commit`), and drops the parts of extensions that
-/// are not. Synchronous.
+/// are not. Synchronous; hands `fork` back untouched while no bridge is
+/// installed.
 pub fn commit_fork(fork: LaunchExtensions) -> Result<LaunchExtensions, AcpError> {
+    if !crate::acp::ext_bridge::is_installed() {
+        return Ok(fork);
+    }
     // NOT_IMPLEMENTED(X1)
     Ok(fork)
 }
@@ -245,6 +264,9 @@ pub fn fork_mcp_servers<'a>(
     servers: &'a [McpServer],
     fork: &LaunchExtensions,
 ) -> Cow<'a, [McpServer]> {
+    if !crate::acp::ext_bridge::is_installed() {
+        return Cow::Borrowed(servers);
+    }
     // NOT_IMPLEMENTED(X1)
     let _ = fork;
     Cow::Borrowed(servers)

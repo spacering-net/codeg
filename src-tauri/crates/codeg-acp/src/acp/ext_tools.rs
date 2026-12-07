@@ -73,8 +73,12 @@ impl LaunchTools {
 /// Empty for anything else, while extensions are off, and when `host_tools`
 /// hands fs and terminal back to the agent's own sandbox (the tools run in
 /// Codeg's process tree, outside it). Synchronous and cheap
-/// (`ExtensionToolProvider::snapshot`); called once per launch.
+/// (`ExtensionToolProvider::snapshot`); called once per launch. Empty without
+/// asking anything else while no bridge is installed.
 pub fn launch_tools(agent: Option<AgentType>, host_tools: HostToolsPolicy) -> LaunchTools {
+    if !crate::acp::ext_bridge::is_installed() {
+        return LaunchTools::default();
+    }
     // NOT_IMPLEMENTED(P2)
     let _ = (agent, host_tools);
     LaunchTools::default()
@@ -98,15 +102,23 @@ pub fn companion_features(base: Option<String>, tools: &LaunchTools) -> Option<S
 /// Seam, codeg-mcp injection, right after the launch's token is registered:
 /// stores `tools` under `token` for [`list_launch_tools`] and
 /// [`call_launch_tool`]. Nothing is stored for an empty set. Synchronous; must
-/// not wait (it runs in the handshake).
+/// not wait (it runs in the handshake). Touches nothing while no bridge is
+/// installed.
 pub fn bind_launch_tools(token: &str, tools: LaunchTools) {
+    if !crate::acp::ext_bridge::is_installed() {
+        return;
+    }
     // NOT_IMPLEMENTED(P2)
     let _ = (token, tools);
 }
 
 /// Seam, connection teardown, where the launch's token is revoked: drops its
-/// binding. A no-op for a token with none. Synchronous.
+/// binding. A no-op for a token with none. Synchronous; touches nothing (no
+/// binding table, no lock) while no bridge is installed.
 pub fn release_launch_tools(token: &str) {
+    if !crate::acp::ext_bridge::is_installed() {
+        return;
+    }
     // NOT_IMPLEMENTED(P2)
     let _ = token;
 }

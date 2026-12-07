@@ -18,14 +18,19 @@
 //!
 //! # Rules for seams
 //!
-//! - Ask `current().hooks.enabled()` (or a more specific cheap check such as
-//!   `handles(event)`) first, synchronously. When it says no, take exactly
-//!   the path the code took before extensions existed: build no input, take
-//!   no extra lock, add no `.await`.
-//! - [`current`] itself takes no lock and never waits: after startup it is two
-//!   atomic loads. It may be called anywhere, under any lock, on the ACP
-//!   dispatch loop, and inside a `RevocationGate::commit` effect (it does not
-//!   touch the gate).
+//! - Ask [`is_installed`] first. It is one atomic load and never waits; when
+//!   it says no, take exactly the path the code took before extensions
+//!   existed: build no input, take no extra lock, add no `.await`, and do not
+//!   call [`current`].
+//! - Only then ask `current().hooks.enabled()` (or a more specific cheap
+//!   check such as `handles(event)`), synchronously, with the same rule when
+//!   it says no.
+//! - Once a bridge is installed, [`current`] is one atomic load too, takes no
+//!   lock and never waits. It may then be called anywhere, under any lock, on
+//!   the ACP dispatch loop, and inside a `RevocationGate::commit` effect (it
+//!   does not touch the gate). Before an install it builds the empty bridge
+//!   on first use (`OnceLock::get_or_init`), where concurrent first callers
+//!   can wait for each other: that is why seams ask [`is_installed`] first.
 //! - The bridge is fixed for the life of the process. What changes at run time
 //!   (which extensions are active, the experimental switch) is answered by the
 //!   implementations behind it, not by installing another bridge.
@@ -150,16 +155,23 @@ pub fn install(bridge: ExtensionBridge) -> Result<(), ExtensionBridge> {
     Ok(())
 }
 
-/// Whether a bridge has been installed in this process.
+/// Whether a bridge has been installed in this process: the first thing
+/// every seam asks (see the module documentation).
+///
+/// One atomic load (`OnceLock::get`): never blocks, never waits for a
+/// concurrent [`install`] or for [`current`]'s first use, takes no lock. It
+/// may be called anywhere, under any lock, on the ACP dispatch loop.
 pub fn is_installed() -> bool {
     INSTALLED.get().is_some()
 }
 
 /// The process's bridge, or the empty one while none is installed.
 ///
-/// Lock-free and non-blocking; see the module documentation for where it may
-/// be called. The reference is `'static`: clone an `Arc` field out of it to
-/// move one implementation into a task.
+/// Lock-free and non-blocking once [`is_installed`] is `true`. Before that it
+/// builds the empty bridge on first use, which concurrent first callers may
+/// wait on: seams ask [`is_installed`] first and skip this call when it is
+/// `false` (module documentation). The reference is `'static`: clone an
+/// `Arc` field out of it to move one implementation into a task.
 pub fn current() -> &'static ExtensionBridge {
     match INSTALLED.get() {
         Some(bridge) => bridge,
