@@ -549,20 +549,30 @@ const HTML_WHITESPACE: [u8; 5] = [b'\t', b'\n', 0x0c, b'\r', b' '];
 /// head would already be implied by the time the tag comes).
 ///
 /// Follows the tokenizer and the "before html"/"before head" insertion modes
-/// of the HTML standard: only whitespace, comments (including the abrupt
+/// of the HTML standard: only whitespace (also written as a character
+/// reference, see [`whitespace_reference`]), comments (including the abrupt
 /// `<!-->`/`<!--->` and the `--!>` ending), doctypes, bogus comments, an
 /// `<html>` start tag and ignored end tags may come before `<head>`;
 /// anything else implies the head and the tag is then ignored by the parser.
-/// Only attributes with plain names (ASCII letters, digits, `-`, `_`, `:`,
-/// `.`) are copied, the first of duplicates wins (as in the parser), and
-/// values keep their character references (decoded the same way inside the
-/// double quotes they are written in) with `"` escaped.
+/// Every attribute name the parser accepts without turning it into
+/// something else is copied (non-ASCII names included); names holding
+/// characters that cannot be written back inside a tag unchanged (`"`, `'`,
+/// `<`, a leading `=`, controls) are dropped. The first of duplicates wins
+/// (as in the parser), and values keep their character references (decoded
+/// the same way inside the double quotes they are written in) with `"`
+/// escaped.
 fn authored_head_attributes(html: &str) -> String {
     let bytes = html.as_bytes();
     let mut at = 0;
     loop {
-        while bytes.get(at).is_some_and(|byte| HTML_WHITESPACE.contains(byte)) {
-            at += 1;
+        loop {
+            if bytes.get(at).is_some_and(|byte| HTML_WHITESPACE.contains(byte)) {
+                at += 1;
+            } else if let Some(len) = whitespace_reference(&bytes[at..]) {
+                at += len;
+            } else {
+                break;
+            }
         }
         let rest = &bytes[at..];
         if rest.first() != Some(&b'<') {
@@ -602,6 +612,41 @@ fn authored_head_attributes(html: &str) -> String {
             None => return String::new(),
         }
     }
+}
+
+/// The length of a character reference at the start of `bytes` that the
+/// tokenizer decodes to HTML whitespace (`&Tab;`, `&NewLine;`, or a numeric
+/// reference to U+0009, U+000A, U+000C, U+000D or U+0020, with or without
+/// its `;`); such a character is ignored before the head like a literal one.
+fn whitespace_reference(bytes: &[u8]) -> Option<usize> {
+    for named in [&b"&Tab;"[..], &b"&NewLine;"[..]] {
+        if bytes.starts_with(named) {
+            return Some(named.len());
+        }
+    }
+    let rest = bytes.strip_prefix(b"&#")?;
+    let (radix, digits_from) = match rest.first() {
+        Some(b'x' | b'X') => (16, 1),
+        _ => (10, 0),
+    };
+    let digits = &rest[digits_from..];
+    let count = digits
+        .iter()
+        .take_while(|byte| char::from(**byte).is_digit(radix))
+        .count();
+    if count == 0 {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for &digit in &digits[..count] {
+        let digit = char::from(digit).to_digit(radix)?;
+        value = value.saturating_mul(radix).saturating_add(digit);
+    }
+    if !matches!(value, 0x09 | 0x0a | 0x0c | 0x0d | 0x20) {
+        return None;
+    }
+    let semicolon = usize::from(digits.get(count) == Some(&b';'));
+    Some(2 + digits_from + count + semicolon)
 }
 
 /// The offset just past the first `byte` in `bytes[from..]`, if any.
@@ -725,10 +770,14 @@ fn serialize_attributes(attributes: &[(String, &str)]) -> String {
             continue;
         }
         seen.push(name);
-        let plain = name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'));
-        if name.is_empty() || !plain {
+        let writable = !name.is_empty()
+            && !name.starts_with('=')
+            && !name.chars().any(|c| {
+                c.is_control()
+                    || HTML_WHITESPACE.iter().any(|&space| c == char::from(space))
+                    || matches!(c, '"' | '\'' | '<' | '>' | '/')
+            });
+        if !writable {
             continue;
         }
         out.push(' ');
@@ -1042,11 +1091,21 @@ mod tests {
             .starts_with(&format!("<head id=\"a\">{meta}")));
         assert!(inject("<!-- a --!><html><head data-x=\"1\">")
             .starts_with(&format!("<head data-x=\"1\">{meta}")));
+        // Non-ASCII names are valid and kept (`dataset.café`).
+        assert!(inject("<head data-café=\"compact\">")
+            .starts_with(&format!("<head data-café=\"compact\">{meta}")));
+        // Whitespace written as character references is ignored like
+        // literal whitespace before the head.
+        assert!(inject("&#10;&Tab;&#x20<html>&NewLine;&#0013;<head id=x>")
+            .starts_with(&format!("<head id=\"x\">{meta}")));
 
         // Nothing to copy: the head is implied before the tag comes, the tag
         // sits in a comment or never ends, or it has no attributes.
         for implied in [
             "text<head id=x>",
+            "&amp;<head id=x>",
+            "&#65;<head id=x>",
+            "&#x;<head id=x>",
             "<title>t</title><head id=x>",
             "</head><head id=x>",
             "<!-- <head id=x> -->",
