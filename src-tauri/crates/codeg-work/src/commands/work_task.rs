@@ -287,7 +287,7 @@ pub async fn work_task_create_core(
     codeg_extension::events::emit_backend_event(
         codeg_extension::events::BackendEvent::TaskChanged {
             task_id: info.id,
-            folder_id: Some(info.folder_id),
+            folder_id: None,
             status: None,
             previous_status: None,
             deleted: false,
@@ -319,7 +319,7 @@ pub async fn work_task_update_core(
     codeg_extension::events::emit_backend_event(
         codeg_extension::events::BackendEvent::TaskChanged {
             task_id: id,
-            folder_id: Some(info.folder_id),
+            folder_id: None,
             status: None,
             // An edit never writes the status.
             previous_status: None,
@@ -939,7 +939,7 @@ pub async fn work_task_set_writeback_core(
     codeg_extension::events::emit_backend_event(
         codeg_extension::events::BackendEvent::TaskChanged {
             task_id: id,
-            folder_id: Some(task.folder_id),
+            folder_id: None,
             status: None,
             previous_status: None,
             deleted: false,

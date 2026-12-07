@@ -1754,7 +1754,7 @@ pub async fn create_forge_task(
             codeg_extension::events::emit_backend_event(
                 codeg_extension::events::BackendEvent::TaskChanged {
                     task_id: task.id,
-                    folder_id: Some(task.folder_id),
+                    folder_id: None,
                     status: None,
                     previous_status: None,
                     deleted: false,
@@ -2057,7 +2057,7 @@ pub async fn create_forge_issues_task(
             codeg_extension::events::emit_backend_event(
                 codeg_extension::events::BackendEvent::TaskChanged {
                     task_id: task.id,
-                    folder_id: Some(task.folder_id),
+                    folder_id: None,
                     status: None,
                     previous_status: None,
                     deleted: false,

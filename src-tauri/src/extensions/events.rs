@@ -925,24 +925,18 @@ impl EventProjection {
             if self.tracks_sessions() {
                 if !primed {
                     primed = true;
-                    let glances = tokio::select! {
+                    // Read each live connection's full state (origin included)
+                    // so the primed entries are complete.
+                    let live = tokio::select! {
                         _ = shutdown.cancelled() => break,
-                        glances = self.deps.services.connections.session_glances() => glances,
+                        live = self.read_live_sessions() => live,
                     };
-                    if sessions.len() + glances.len() > MAX_SESSION_CACHE {
+                    if sessions.len() + live.len() > MAX_SESSION_CACHE {
                         sessions.clear();
                     }
-                    for glance in glances {
-                        let meta = sessions.entry(glance.connection_id).or_default();
-                        if meta.conversation_id.is_none() {
-                            meta.conversation_id = glance.conversation_id;
-                        }
-                        if meta.folder_id.is_none() {
-                            meta.folder_id = glance.folder_id;
-                        }
-                        if meta.agent.is_none() {
-                            meta.agent = Some(glance.agent_type.as_wire().into_owned());
-                        }
+                    for (connection_id, read) in live {
+                        let merged = read.merged_with(sessions.get(&connection_id));
+                        sessions.insert(connection_id, merged);
                     }
                 }
             } else {
@@ -1053,6 +1047,19 @@ impl EventProjection {
             }
             None => cached,
         }
+    }
+
+    /// The session fields of every live connection, read from each one's
+    /// state like [`Self::read_session`].
+    async fn read_live_sessions(&self) -> Vec<(String, SessionMeta)> {
+        let glances = self.deps.services.connections.session_glances().await;
+        let mut live = Vec::with_capacity(glances.len());
+        for glance in glances {
+            if let Some(meta) = self.read_session(&glance.connection_id).await {
+                live.push((glance.connection_id, meta));
+            }
+        }
+        live
     }
 
     /// The session fields of `connection_id` from its live state, if the
