@@ -383,41 +383,178 @@ pub fn not_implemented(stream: &str) -> Failure {
 
 #[cfg(test)]
 mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+    use crate::args::{Cli, Command};
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::parse_from(std::iter::once("codeg-cli").chain(args.iter().copied()))
+    }
+
+    fn action(args: &[&str]) -> ExtensionAction {
+        match parse(args).expect("parses").command {
+            Some(Command::Extension(extension)) => extension.action,
+            other => panic!("{args:?}: {other:?}"),
+        }
+    }
+
     #[test]
-    #[ignore = "C2: pending"]
     fn extension_subcommands_parse() {
-        // `codeg-cli extension install npm:@a/b -y --json`, `logs acme.x -f`,
-        // `emit ./dir turn.completed --data '{}'`, `request dev:acme.x board
-        // refresh` parse into the matching ExtensionAction with their
-        // arguments; `extension` alone is a usage error (exit 2).
+        match action(&["extension", "install", "npm:@a/b", "-y", "--json"]) {
+            ExtensionAction::Install(install) => {
+                assert_eq!(install.source, "npm:@a/b");
+                assert!(install.yes && install.json);
+            }
+            other => panic!("{other:?}"),
+        }
+        match action(&["extension", "logs", "acme.x", "-f"]) {
+            ExtensionAction::Logs(logs) => {
+                assert_eq!(logs.id, "acme.x");
+                assert!(logs.follow && !logs.json);
+            }
+            other => panic!("{other:?}"),
+        }
+        match action(&[
+            "extension",
+            "emit",
+            "./dir",
+            "turn.completed",
+            "--data",
+            "{}",
+        ]) {
+            ExtensionAction::Emit(emit) => {
+                assert_eq!(emit.target, "./dir");
+                assert_eq!(emit.event, "turn.completed");
+                assert_eq!(emit.data, "{}");
+            }
+            other => panic!("{other:?}"),
+        }
+        match action(&["extension", "request", "dev:acme.x", "board", "refresh"]) {
+            ExtensionAction::Request(request) => {
+                assert_eq!(request.target, "dev:acme.x");
+                assert_eq!(request.panel, "board");
+                assert_eq!(request.name, "refresh");
+                assert_eq!(request.input, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        match action(&["extension", "dev", "./board", "--no-follow"]) {
+            ExtensionAction::Dev(dev) => {
+                assert_eq!(dev.dir, PathBuf::from("./board"));
+                assert!(dev.no_follow && !dev.yes);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            action(&["extension", "uninstall", "acme.x", "-y"]),
+            ExtensionAction::Uninstall(UninstallArgs { yes: true, .. })
+        ));
+        assert!(matches!(
+            action(&["extension", "list", "--json"]),
+            ExtensionAction::List(ListArgs { json: true })
+        ));
+        // The emit payload defaults to an empty object.
+        match action(&["extension", "emit", "acme.x", "turn.completed"]) {
+            ExtensionAction::Emit(emit) => assert_eq!(emit.data, "{}"),
+            other => panic!("{other:?}"),
+        }
+
+        let error = parse(&["extension"]).expect_err("a subcommand is needed");
+        assert_eq!(error.exit_code(), 2);
+        let error = parse(&["extension", "logs"]).expect_err("logs needs an id");
+        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]
-    #[ignore = "C2: pending"]
     fn extension_is_a_subcommand_not_a_prompt() {
-        // `codeg-cli extension list` is the subcommand; `codeg-cli run
-        // extension` and `codeg-cli -p extension` still send the word as a
-        // prompt.
+        assert!(matches!(
+            action(&["extension", "list"]),
+            ExtensionAction::List(_)
+        ));
+        match parse(&["run", "extension"]).expect("parses").command {
+            Some(Command::Run(run)) => assert_eq!(run.prompt_arg.as_deref(), Some("extension")),
+            other => panic!("{other:?}"),
+        }
+        let cli = parse(&["-p", "extension"]).expect("parses");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.run.prompt.as_deref(), Some("extension"));
     }
 
     #[test]
-    #[ignore = "C2: pending"]
     fn extension_mcp_launch_is_hidden_and_takes_no_arguments() {
-        // `extension --help` does not list mcp-launch; `extension mcp-launch
-        // x` is a usage error.
+        let help = parse(&["extension", "--help"]).expect_err("help");
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+        let help = help.to_string();
+        assert!(help.contains("install"), "{help}");
+        assert!(!help.contains("mcp-launch"), "{help}");
+
+        assert!(matches!(
+            action(&["extension", "mcp-launch"]),
+            ExtensionAction::McpLaunch
+        ));
+        let error = parse(&["extension", "mcp-launch", "x"]).expect_err("no arguments");
+        assert_eq!(error.exit_code(), 2);
+        let error = parse(&["extension", "mcp-launch", "--json"]).expect_err("no --json");
+        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]
-    #[ignore = "C2: pending"]
     fn extension_standalone_refuses_long_lived_and_offline_commands() {
-        // --standalone with dev, logs -f, mcp-launch, init, validate and pack
-        // is a usage error naming why; with install and list it parses.
+        for args in [
+            &["--standalone", "extension", "dev", "./board"][..],
+            &["--standalone", "extension", "logs", "acme.x", "-f"][..],
+            &["--standalone", "extension", "mcp-launch"][..],
+            &["--standalone", "extension", "init"][..],
+            &["--standalone", "extension", "validate", "./board"][..],
+            &["--standalone", "extension", "pack", "./board"][..],
+        ] {
+            let error = parse(args).expect_err(&format!("{args:?}"));
+            assert_eq!(error.exit_code(), 2, "{args:?}");
+            assert!(
+                error.to_string().contains("--standalone does not go here"),
+                "{args:?}: {error}"
+            );
+        }
+        for args in [
+            &["--standalone", "extension", "install", "npm:@a/b", "-y"][..],
+            &["--standalone", "extension", "list"][..],
+            &["--standalone", "extension", "logs", "acme.x"][..],
+            &["extension", "list", "--standalone"][..],
+        ] {
+            let cli = parse(args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
+            assert!(cli.global.standalone, "{args:?}");
+        }
     }
 
     #[test]
-    #[ignore = "C2: pending"]
     fn extension_failures_print_in_the_command_format() {
-        // A failing handler with --json prints the result object on stdout
-        // and the message on stderr; the exit code is the failure's.
+        let json = parse(&["extension", "uninstall", "dev:acme.x", "--json"]).expect("parses");
+        assert_eq!(crate::output_format(&json), OutputFormat::Json);
+        let text = parse(&["extension", "uninstall", "dev:acme.x"]).expect("parses");
+        assert_eq!(crate::output_format(&text), OutputFormat::Text);
+        let launch = parse(&["extension", "mcp-launch"]).expect("parses");
+        assert_eq!(crate::output_format(&launch), OutputFormat::Text);
+        match (json.command, text.command) {
+            (Some(Command::Extension(json)), Some(Command::Extension(text))) => {
+                assert!(json.action.json());
+                assert!(!text.action.json());
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // What `dispatch` exits with: the failure's code.
+        let usage = uninstall::extension_id_arg("dev:acme.x").expect_err("a link");
+        assert_eq!(usage.exit_code(), 2);
+        let refused = Failure::new(Subtype::ErrorDuringExecution, "declined", "declined");
+        assert_eq!(refused.exit_code(), 1);
+        let interrupted = Failure::interrupted(143, "stopped");
+        assert_eq!(interrupted.exit_code(), 143);
+        let old = Failure::new(
+            Subtype::ErrorRuntimeIncompatible,
+            "runtime_incompatible",
+            "too old",
+        );
+        assert_eq!(old.exit_code(), 4);
     }
 }
