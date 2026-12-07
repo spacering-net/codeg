@@ -12,6 +12,11 @@ use crate::extensions::gateway::MethodContext;
 
 /// `settings/get`. The caller's settings through `SettingsAccess::resolve`: with secret values in normal mode, without in migrate mode.
 ///
+/// A migrating process's `settings/get` is served by the gateway itself
+/// (it has no published activation), so this normally sees normal mode; the
+/// migrate-mode branch stays as a second guard that no secret value reaches
+/// a migration.
+///
 /// `keys` keeps only those settings (a key without a value and without a
 /// default stays absent). Errors: those of `SettingsAccess::resolve`
 /// (`not_found` when the instance has no settings record, `internal` when
