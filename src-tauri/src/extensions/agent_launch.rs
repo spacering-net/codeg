@@ -192,8 +192,8 @@ impl PreparedAgentLaunch for AgentLauncher {
             return Err(unsupported_entry(
                 &entry.id,
                 format!(
-                    "its executable {} does not end in `.exe`; Windows would start a \
-                     sibling `.exe` in its place",
+                    "Windows would start the sibling `.exe` of its executable {} in \
+                     its place",
                     prepared.program.display()
                 ),
             ));
@@ -299,7 +299,7 @@ impl AgentLauncher {
                 format!("`{name}` is not an npm package name"),
             ));
         };
-        let _held = self.lock_key(&prefix, stop).await?;
+        let held = Arc::new(self.lock_key(&prefix, stop).await?);
         let installed =
             package_json(&package_dir).is_some_and(|json| package_is(&json, name, version));
         if !installed {
@@ -314,7 +314,7 @@ impl AgentLauncher {
                     ),
                 )
             })?;
-            self.install_npm(entry, stop, &node, name, version, &prefix)
+            self.install_npm(entry, stop, &node, (name, version), &prefix, &held)
                 .await?;
         }
         let Some(json) = package_json(&package_dir) else {
@@ -343,6 +343,9 @@ impl AgentLauncher {
         match classify_entry(&head) {
             Ok(EntryKind::Node(shebang)) => {
                 let mut args = shebang.node_args;
+                // Ends node's options: nothing in them can take the script
+                // as its value, and the script is the program.
+                args.push("--".to_owned());
                 args.push(path_arg(agent, &script)?);
                 args.extend(npx.args.iter().cloned());
                 // The shebang's variables first; what the declaration sets
@@ -366,14 +369,17 @@ impl AgentLauncher {
 
     /// Installs `name@version` into a fresh staging prefix with npm, checks
     /// what landed, and renames it to `prefix`.
+    ///
+    /// `held` is the prefix's lock: npm keeps it (with the staging directory)
+    /// until it has been reaped, even when this future is dropped.
     async fn install_npm(
         &self,
         entry: &ExtensionAgentEntry,
         stop: &Stop,
         node: &NodeRuntime,
-        name: &str,
-        version: &str,
+        (name, version): (&str, &str),
         prefix: &Path,
+        held: &Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<(), AgentLaunchError> {
         let agent = &entry.id;
         let spec = format!("{name}@{version}");
@@ -386,12 +392,12 @@ impl AgentLauncher {
                 ),
             ));
         };
-        let staging = Staging::create(&self.layout).map_err(|error| {
+        let staging = Arc::new(Staging::create(&self.layout).map_err(|error| {
             install_failed(
                 agent,
                 format!("creating a staging directory failed: {error}"),
             )
-        })?;
+        })?);
         command
             .args(npm_install_args(&spec, staging.path(), &self.settings))
             .current_dir(staging.path());
@@ -403,7 +409,15 @@ impl AgentLauncher {
             target: "codeg_lib::extensions::agents",
             "[extensions] installing {spec} for extension agent {agent}"
         );
-        let output = self.run_tool(entry, stop, "npm", command).await?;
+        let output = self
+            .run_tool(
+                entry,
+                stop,
+                "npm",
+                command,
+                vec![keep_alive(held), keep_alive(&staging)],
+            )
+            .await?;
         if !output.status.success() {
             return Err(install_failed(
                 agent,
@@ -488,7 +502,7 @@ impl AgentLauncher {
             .layout
             .agent_prefix_dir(agent.extension(), agent.agent(), &key);
         let program = uv_entry_path(&prefix, cmd);
-        let _held = self.lock_key(&prefix, stop).await?;
+        let held = Arc::new(self.lock_key(&prefix, stop).await?);
         let reusable = read_record::<UvxRecord>(&prefix).is_some_and(|record| {
             record.format == RECORD_FORMAT && record.package == uvx.package && record.cmd == cmd
         }) && program.is_file();
@@ -505,7 +519,7 @@ impl AgentLauncher {
             // uv's tool environments hold absolute paths, so they cannot be
             // staged elsewhere and renamed: they are installed in place, and
             // the record written last is what makes the directory count.
-            let installed = self.install_uvx(entry, stop, uvx, &prefix).await;
+            let installed = self.install_uvx(entry, stop, uvx, &prefix, &held).await;
             let installed = installed.and_then(|()| {
                 if program.is_file() {
                     Ok(())
@@ -544,12 +558,16 @@ impl AgentLauncher {
         })
     }
 
+    /// `held` is the prefix's lock: uv keeps it until it has been reaped,
+    /// even when this future is dropped, so a retry never clears the prefix
+    /// under it.
     async fn install_uvx(
         &self,
         entry: &ExtensionAgentEntry,
         stop: &Stop,
         uvx: &UvxDistribution,
         prefix: &Path,
+        held: &Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<(), AgentLaunchError> {
         let agent = &entry.id;
         // uv is a tool here, not the agent: finding it the usual way is fine.
@@ -577,7 +595,9 @@ impl AgentLauncher {
             "[extensions] installing {} for extension agent {agent}",
             uvx.package
         );
-        let output = self.run_tool(entry, stop, "uv", command).await?;
+        let output = self
+            .run_tool(entry, stop, "uv", command, vec![keep_alive(held)])
+            .await?;
         if output.status.success() {
             Ok(())
         } else {
@@ -876,8 +896,9 @@ impl AgentLauncher {
         stop: &Stop,
         tool: &'static str,
         command: tokio::process::Command,
+        keep: KeepAlive,
     ) -> Result<ToolOutput, AgentLaunchError> {
-        run_committed(&self.gate, &entry.activation, stop, tool, command).await
+        run_committed(&self.gate, &entry.activation, stop, tool, command, keep).await
     }
 }
 
@@ -892,12 +913,15 @@ impl AgentLauncher {
 /// ([`supervise_tool`]): if this future is dropped (the connection's
 /// handshake gave up), that task still ends the tree and reaps it before the
 /// item ends, so nothing the tool started outlives a revocation's drain.
+/// `keep` (the prefix lock, a staging directory) goes with it and is
+/// released only after that.
 async fn run_committed(
     gate: &RevocationGate,
     activation: &ActivationRef,
     stop: &Stop,
     tool: &'static str,
     command: tokio::process::Command,
+    keep: KeepAlive,
 ) -> Result<ToolOutput, AgentLaunchError> {
     stop.check()?;
     let committed = gate
@@ -924,6 +948,7 @@ async fn run_committed(
         abandoned,
         tool,
         stop.agent.clone(),
+        keep,
     ));
     let run = supervised
         .await
@@ -974,6 +999,7 @@ async fn supervise_tool(
     abandoned: CancellationToken,
     tool: &'static str,
     agent: ExtensionAgentId,
+    keep: KeepAlive,
 ) -> ToolRun {
     // Nothing is ever typed into an installer.
     drop(child.stdin.take());
@@ -998,6 +1024,7 @@ async fn supervise_tool(
             reader.abort();
         }
         drop(guard);
+        drop(keep);
         return if revoked {
             ToolRun::Revoked
         } else {
@@ -1010,11 +1037,20 @@ async fn supervise_tool(
     let stdout = joined(stdout).await;
     let stderr = joined(stderr).await;
     drop(guard);
+    drop(keep);
     ToolRun::Exited {
         status,
         stdout,
         stderr,
     }
+}
+
+/// What an npm or uv process keeps alive until it has been reaped.
+type KeepAlive = Vec<Arc<dyn std::any::Any + Send + Sync>>;
+
+fn keep_alive<T: Send + Sync + 'static>(value: &Arc<T>) -> Arc<dyn std::any::Any + Send + Sync> {
+    let kept: Arc<dyn std::any::Any + Send + Sync> = Arc::clone(value);
+    kept
 }
 
 /// What an npm or uv run left.
@@ -1338,6 +1374,23 @@ fn npm_package_dir(root: &Path, name: &str) -> Option<PathBuf> {
     if name.len() > 214 {
         return None;
     }
+    // An unscoped name starts with a letter or digit (npm refuses `.` and
+    // `_`; refusing `-` too keeps `<name>@<version>` from ever reading as an
+    // npm option). A scoped name starts with `@`, which no option does; its
+    // parts only must not be `.`-led path components.
+    let valid = match segments.as_slice() {
+        [single] => single
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric()),
+        [scope, rest] => scope
+            .strip_prefix('@')
+            .is_some_and(|scope| !scope.starts_with('.') && !rest.starts_with('.')),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
     let mut dir = root.join("node_modules");
     for segment in segments {
         let bare = segment.strip_prefix('@').unwrap_or(segment);
@@ -1349,13 +1402,10 @@ fn npm_package_dir(root: &Path, name: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
-/// One part of an npm package name (the scope without its `@`, or the name):
-/// URL-safe characters, never starting with `.`, `_` or `-`. The last rule
-/// is what keeps `<name>@<version>` from ever reading as an npm option.
+/// One part of an npm package name (the scope without its `@`, or the
+/// name): npm's URL-safe characters, at least one.
 fn is_npm_name_part(part: &str) -> bool {
-    part.bytes()
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric())
+    !part.is_empty()
         && part
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
@@ -1548,18 +1598,16 @@ fn parse_node_shebang(line: &str) -> Result<NodeShebang, String> {
             return Err(format!("its shebang interpreter is `{other}`, not node"));
         }
     };
-    for option in options {
-        check_node_option(option)?;
-    }
+    check_node_options(options)?;
     Ok(NodeShebang {
         node_args: options.iter().map(|option| (*option).to_owned()).collect(),
         env,
     })
 }
 
-/// Node options that run something other than the script that follows them,
-/// or turn it into data.
-const ENTRY_REPLACING_NODE_OPTIONS: [&str; 7] = [
+/// Node options that run or print something other than the script, or turn
+/// it into input (`--prof-process` reads it as a profile).
+const ENTRY_REPLACING_NODE_OPTIONS: [&str; 19] = [
     "--eval",
     "--print",
     "--check",
@@ -1567,42 +1615,79 @@ const ENTRY_REPLACING_NODE_OPTIONS: [&str; 7] = [
     "--test",
     "--run",
     "--watch",
+    "--prof-process",
+    "--v8-options",
+    "--version",
+    "--help",
+    "--completion-bash",
+    "--build-snapshot",
+    "-e",
+    "-p",
+    "-c",
+    "-i",
+    "-v",
+    "-h",
 ];
 
-/// Node options whose value, when not attached with `=`, is the next
-/// argument: written bare, they would take the script path as their value.
-const VALUE_NODE_OPTIONS: [&str; 9] = [
+/// Node options that take a value, which may also be written as the next
+/// word (`-r ./register.cjs`, `--import ./setup.mjs`).
+const VALUE_NODE_OPTIONS: [&str; 13] = [
     "--require",
+    "-r",
     "--import",
     "--loader",
     "--experimental-loader",
     "--env-file",
+    "--env-file-if-exists",
     "--conditions",
+    "-C",
     "--input-type",
     "--watch-path",
     "--inspect-port",
+    "--title",
 ];
 
-/// A shebang option must be a long option (`--name` or `--name=value`) that
-/// leaves the prepared script as the program node runs: no positional word
-/// (node would run it instead), no short options (`-e`, `-r x`, `-pe` …), no
-/// option that evaluates or checks instead of running, and no option that
-/// would take the script path as its value.
-fn check_node_option(option: &str) -> Result<(), String> {
-    let refused = |why: &str| Err(format!("its shebang passes `{option}` to node, {why}"));
-    let Some(body) = option.strip_prefix("--") else {
-        return refused("which is not a long `--option`");
-    };
-    let name = body.split_once('=').map_or(body, |(name, _)| name);
-    if name.is_empty() {
-        return refused("which ends node's options");
-    }
-    let long = format!("--{name}");
-    if ENTRY_REPLACING_NODE_OPTIONS.contains(&long.as_str()) {
-        return refused("which would not run the script as the program");
-    }
-    if !body.contains('=') && VALUE_NODE_OPTIONS.contains(&long.as_str()) {
-        return refused("whose value must be attached with `=`");
+/// The shebang's node options must leave the prepared script the program
+/// node runs: options only (`--name`, `--name=value`, or a known option and
+/// its value as two words); no other positional word (node would run it),
+/// no unknown short option (`-pe` …), nothing that evaluates, checks,
+/// prints or profiles instead (see [`ENTRY_REPLACING_NODE_OPTIONS`]), no
+/// `--`. The launcher also puts `--` before the script, so an unknown long
+/// option written without `=` can never take the script as its value.
+fn check_node_options(options: &[&str]) -> Result<(), String> {
+    let mut words = options.iter();
+    while let Some(&option) = words.next() {
+        let refused = |why: &str| format!("its shebang passes `{option}` to node, {why}");
+        let (name, attached) = match option.strip_prefix("--") {
+            Some(body) => match body.split_once('=') {
+                Some((name, _)) => (format!("--{name}"), true),
+                None => (option.to_owned(), false),
+            },
+            None if option.starts_with('-') && option.len() == 2 => (option.to_owned(), false),
+            None => {
+                return Err(refused(
+                    "which is not an option (node would run it instead of the script)",
+                ))
+            }
+        };
+        if name == "--" {
+            return Err(refused("which ends node's options"));
+        }
+        if ENTRY_REPLACING_NODE_OPTIONS.contains(&name.as_str()) {
+            return Err(refused("which would not run the script as the program"));
+        }
+        if VALUE_NODE_OPTIONS.contains(&name.as_str()) {
+            if !attached {
+                match words.next() {
+                    Some(value) if !value.starts_with('-') => {}
+                    _ => return Err(refused("without its value")),
+                }
+            }
+            continue;
+        }
+        if !name.starts_with("--") {
+            return Err(refused("a short option Codeg does not know"));
+        }
     }
     Ok(())
 }
@@ -1685,15 +1770,23 @@ fn node_range(manifest: &Manifest) -> Result<VersionRange, AgentLaunchError> {
     })
 }
 
-/// Whether `program` starts exactly as named. Windows starts `<path>.exe`
-/// in place of any `<path>` not ending in `.exe` when such a sibling exists
-/// (Rust's `Command` does that lookup), so there the prepared program must be
-/// an `.exe`.
+/// Whether `program` starts exactly as named. On Windows, Rust's `Command`
+/// starts `<path>.exe` in place of a `<path>` not ending in `.exe` whenever
+/// such a sibling exists; without one it starts `<path>` itself. So there a
+/// prepared program either ends in `.exe` or has no `.exe` sibling (the
+/// directories it lives in are the prepared ones, not written by anyone
+/// else while it starts).
 fn runs_literally(program: &Path) -> bool {
-    !cfg!(windows)
+    if !cfg!(windows)
         || program
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    {
+        return true;
+    }
+    let mut sibling = program.as_os_str().to_owned();
+    sibling.push(".exe");
+    !Path::new(&sibling).exists()
 }
 
 fn path_arg(agent: &ExtensionAgentId, path: &Path) -> Result<String, AgentLaunchError> {
@@ -2112,13 +2205,16 @@ mod tests {
         for bad in [
             "--ignore-scripts=false",
             "-x",
-            "@-x/y",
-            "@acme/../y",
+            "_x",
             ".hidden",
+            "@acme/.hidden",
+            "@acme/../y",
+            "@/y",
             "a/b/c",
         ] {
             assert!(npm_package_dir(Path::new("/p"), bad).is_none(), "{bad}");
         }
+        assert!(npm_package_dir(Path::new("/p"), "@scope/_adapter").is_some());
         assert_eq!(
             npm_package_dir(Path::new("/p"), "@acme/helper"),
             Some(
@@ -2221,6 +2317,7 @@ mod tests {
             command.args,
             [
                 "--max-old-space-size=256".to_owned(),
+                "--".to_owned(),
                 script_path.to_string_lossy().into_owned(),
                 "--acp".to_owned()
             ]
@@ -2292,10 +2389,13 @@ mod tests {
             // Anything but a long option that keeps the script the program.
             "#!/usr/bin/env node other.js",
             "#!/usr/bin/env node -e",
-            "#!/usr/bin/env node -r ./x",
+            "#!/usr/bin/env node -pe",
+            "#!/usr/bin/env node -x",
             "#!/usr/bin/env node --eval",
             "#!/usr/bin/env node --print=1",
+            "#!/usr/bin/env node --prof-process",
             "#!/usr/bin/env node --require",
+            "#!/usr/bin/env node -r --inspect",
             "#!/usr/bin/env node --",
             "#!/usr/local/bin/node --test",
         ] {
@@ -2304,6 +2404,10 @@ mod tests {
         assert_eq!(
             ok("#!/usr/bin/env node --require=./setup.js --inspect").node_args,
             ["--require=./setup.js", "--inspect"]
+        );
+        assert_eq!(
+            ok("#!/usr/bin/env -S node -r ./register.cjs --import ./x.mjs").node_args,
+            ["-r", "./register.cjs", "--import", "./x.mjs"]
         );
         // A shebang cut off by the read is refused, not trusted.
         let mut long = b"#!/usr/bin/env node --a".to_vec();
@@ -2530,7 +2634,7 @@ mod tests {
         let pending = {
             let (gate, third) = (Arc::clone(&gate), third.clone());
             tokio::spawn(async move {
-                run_committed(&gate, &third, &stop, "sleep", long_running()).await
+                run_committed(&gate, &third, &stop, "sleep", long_running(), Vec::new()).await
             })
         };
         while gate.in_flight(&third) == 0 {
@@ -2560,7 +2664,7 @@ mod tests {
         let pending = {
             let (gate, fourth) = (Arc::clone(&gate), fourth.clone());
             tokio::spawn(async move {
-                run_committed(&gate, &fourth, &stop, "sleep", long_running()).await
+                run_committed(&gate, &fourth, &stop, "sleep", long_running(), Vec::new()).await
             })
         };
         while gate.in_flight(&fourth) == 0 {
