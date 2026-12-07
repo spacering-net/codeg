@@ -391,12 +391,16 @@ export function AuxPanel() {
                 fight the drawer's own swipe-to-close. */}
             <TabsList
               variant="line"
+              // A scrolling row keeps its swipes: in a right-to-left layout
+              // it starts at the very edge Base UI dismisses the drawer from,
+              // which would take the swipe that reveals the hidden tabs.
+              // Swipes that start elsewhere still close the drawer.
+              data-base-ui-swipe-ignore={rowScrolls ? "" : undefined}
               className={cn(
                 "h-10 w-full shrink-0 justify-start border-b border-border ws-chrome-border px-3 group-data-horizontal/tabs:h-10",
                 // Extension tabs can outgrow the drawer's width: then the row
-                // scrolls sideways, so every tab stays reachable. Base UI's
-                // drawer leaves a swipe inside a scrollable row to the row
-                // until it reaches its edge. Without them, unchanged.
+                // scrolls sideways, so every tab stays reachable. Without
+                // them, unchanged.
                 rowScrolls &&
                   "overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               )}
