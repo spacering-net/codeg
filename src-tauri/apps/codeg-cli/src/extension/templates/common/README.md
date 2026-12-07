@@ -24,3 +24,20 @@ so the build bundles every dependency in.
 codeg-cli extension validate dist   # the manifest, its files, grants and fingerprints
 codeg-cli extension pack dist       # the zip to upload to SRN
 ```
+
+## Publish to npm
+
+The build also writes `dist/package.json` (the `name` and `version` of this
+project's `package.json`, and `files` listing everything in `dist/`), so
+publish `dist/`, not the project root:
+
+```sh
+npm run build
+npm pack ./dist                            # optional: check the tarball first,
+codeg-cli extension pack dist --npm <tgz>  # <tgz> is the file npm pack printed
+npm publish ./dist                         # add --access public for a scoped name
+```
+
+The tarball's `package/` is then exactly the package in `dist/`. The
+project's own `package.json` stays `private`, so `npm publish` in the
+project root is refused.

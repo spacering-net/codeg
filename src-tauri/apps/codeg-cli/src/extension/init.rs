@@ -404,7 +404,7 @@ mod tests {
     }
 
     /// What `npm run build` makes of the project: the package in `dist/`,
-    /// with placeholder bundles.
+    /// with placeholder bundles and `dist/package.json`.
     fn fake_build(project: &Path) -> PathBuf {
         let dist = project.join("dist");
         fs::create_dir_all(&dist).expect("dist");
@@ -425,6 +425,32 @@ mod tests {
             fs::create_dir_all(dist.join("mcp")).expect("dist/mcp");
             fs::write(dist.join("mcp").join("server.js"), "\"use strict\";\n").expect("server");
         }
+        // D87: name and version from the project, `files` = every entry.
+        let project_package: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(project.join("package.json")).expect("package.json"),
+        )
+        .expect("package.json is JSON");
+        let mut files: Vec<String> = fs::read_dir(&dist)
+            .expect("read dist")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        files.sort();
+        let dist_package = serde_json::json!({
+            "name": project_package["name"],
+            "version": project_package["version"],
+            "files": files,
+        });
+        fs::write(
+            dist.join("package.json"),
+            serde_json::to_vec_pretty(&dist_package).expect("serialize"),
+        )
+        .expect("dist/package.json");
         dist
     }
 
@@ -447,6 +473,8 @@ mod tests {
                 serde_json::from_str(&package_json).expect("package.json is JSON");
             assert_eq!(package["name"], "sample");
             assert_eq!(package["devDependencies"]["@codeg/extension"], SDK_SPEC);
+            // D87: no `"type": "module"`, or Node loads the CJS bundles as ESM.
+            assert!(package.get("type").is_none(), "{template:?}");
             for file in template_files(template) {
                 let text = fs::read_to_string(project.join(file.path)).expect("written file");
                 assert!(!text.contains("{{"), "{template:?} {}: {text}", file.path);

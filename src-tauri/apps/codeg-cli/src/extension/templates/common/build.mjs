@@ -6,11 +6,24 @@
 //   panels/, media/, locales/   -> copied as they are
 //   src/index.ts                -> dist/dist/index.js  (runtime.main "dist/index.js")
 //   src/mcp/<name>.ts           -> dist/mcp/<name>.js  (an MCP server's args)
+//   package.json                -> dist/package.json   (name and version only)
 //
 // Every path in the manifest is a path inside dist/. The bundles are
-// CommonJS: the installed package has no package.json to say otherwise.
+// CommonJS, and dist/package.json has no "type": "module".
+//
+// dist/package.json is there to publish to npm: `npm publish ./dist` makes a
+// tarball whose package/ is exactly this package. Its `files` lists every
+// entry of dist/, so nothing is left out.
 import { build } from "esbuild"
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 
 const OUT = "dist"
@@ -53,5 +66,15 @@ if (existsSync(mcpSources)) {
     )
   }
 }
+
+const project = JSON.parse(readFileSync("package.json", "utf8"))
+const files = readdirSync(OUT)
+  .filter((name) => name !== "package.json")
+  .sort()
+const distPackage = { name: project.name, version: project.version, files }
+writeFileSync(
+  join(OUT, "package.json"),
+  `${JSON.stringify(distPackage, null, 2)}\n`
+)
 
 console.log(`build: the package is in ${OUT}/`)

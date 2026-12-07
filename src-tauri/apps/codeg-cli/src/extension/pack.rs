@@ -2,9 +2,15 @@
 //! package (as `validate`), then either writes the zip SRN takes (every
 //! file of the package, paths `/`-separated, execute bits kept, no
 //! `.git/`), or with `--npm TARBALL` checks that an `npm pack` result
-//! holds, under `package/`, every file the manifest needs to run (`files`
-//! or `bundleDependencies` forgotten is the usual mistake). Prints the
-//! contentSha256 either way. Offline. Stream C1.
+//! holds, under `package/`, every file the manifest needs to run. Prints
+//! the contentSha256 either way. Offline. Stream C1.
+//!
+//! The npm layout is `plan/deltas.md` D87: the template's build writes
+//! `dist/package.json` (`files` covering all of `dist/`) and the author
+//! publishes `./dist`, so the tarball's `package/` is the package `DIR`
+//! (`dist`) holds. Packing the project root instead puts the package under
+//! `package/dist/` and leaves the manifest's files missing; the check says
+//! so.
 
 use std::fs;
 use std::io::{self, Cursor};
@@ -16,7 +22,7 @@ use codeg_extension::manifest::{
     validate_package, ManifestProblem, PackageRules, MANIFEST_FILE_NAME,
 };
 use codeg_extension::tree_hash::{
-    digest_entries, digest_tree, walk_tree, ExecutableBits, TreeEntry, TreeHashError,
+    digest_entries, digest_tree, walk_tree, ExecutableBits, TreeDigest, TreeEntry, TreeHashError,
 };
 use codeg_extension::unpack::{unpack_archive_file, UnpackOptions};
 use codeg_protocol::cli_run::wire::Subtype;
@@ -74,12 +80,14 @@ fn print_summary(summary: &PackSummary, tarball: Option<&Path>) {
         if summary.missing.is_empty() {
             println!("  every file the manifest names is in the tarball");
         } else {
-            println!(
-                "  missing from the tarball (add them to `files` in package.json, or bundle them):"
-            );
+            println!("  missing from the tarball:");
             for file in &summary.missing {
                 println!("    {file}");
             }
+            println!(
+                "  pack the built package: `npm run build`, then `npm pack ./dist` \
+                 (publish with `npm publish ./dist`)"
+            );
         }
     }
 }
@@ -240,6 +248,13 @@ pub fn check_npm_tarball(dir: &Path, tarball: &Path) -> Result<PackSummary, Fail
             }
         }
     }
+    if !missing.is_empty() && packed_the_project_root(&digest) {
+        eprintln!(
+            "note: {} holds the project, not the built package (its manifest is at \
+             package/dist/{MANIFEST_FILE_NAME}); publish the package with `npm publish ./dist`",
+            tarball.display()
+        );
+    }
     Ok(PackSummary {
         archive: None,
         content_sha256: digest.content_sha256,
@@ -247,6 +262,14 @@ pub fn check_npm_tarball(dir: &Path, tarball: &Path) -> Result<PackSummary, Fail
         bytes: digest.bytes,
         missing,
     })
+}
+
+/// Whether the tarball is the project root of the template's layout (D77,
+/// D87): the built package sits under `dist/` with its own manifest.
+fn packed_the_project_root(digest: &TreeDigest) -> bool {
+    digest
+        .file_size(&format!("dist/{MANIFEST_FILE_NAME}"))
+        .is_some()
 }
 
 /// The failure of packing an invalid package: its errors, one per line.
@@ -422,5 +445,97 @@ mod tests {
             json: true,
         };
         assert_eq!(run(&GlobalArgs::default(), &args).expect("run"), 1);
+    }
+
+    #[test]
+    fn pack_npm_tarball_of_the_built_package_matches_it() {
+        // D87: `dist/` holds its own package.json, `npm publish ./dist` puts
+        // all of it under `package/`.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let package = temp.path().join("dist");
+        write_package(
+            &package,
+            &code_manifest_json("acme.board"),
+            &[
+                ("dist/index.js", b"\"use strict\";\n".as_slice()),
+                (
+                    "package.json",
+                    br#"{"name":"board","version":"1.0.0","files":["codeg-extension.json","dist"]}"#
+                        .as_slice(),
+                ),
+            ],
+        )
+        .expect("package");
+        let folder_hash = hash_tree(&package).expect("folder hash");
+
+        let tarball = temp.path().join("board-1.0.0.tgz");
+        let mut writer = ZipWriter::new(fs::File::create(&tarball).expect("tarball"));
+        let entries = walk_tree(&package, ExecutableBits::FromDisk).expect("walk");
+        for entry in &entries {
+            writer
+                .start_file(
+                    format!("package/{}", entry.path()),
+                    SimpleFileOptions::default(),
+                )
+                .expect("entry");
+            let source = entry
+                .path()
+                .split('/')
+                .fold(package.clone(), |acc, segment| acc.join(segment));
+            writer
+                .write_all(&fs::read(&source).expect("file"))
+                .expect("bytes");
+        }
+        writer.finish().expect("finish");
+
+        let summary =
+            check_npm_tarball(&package, &tarball).unwrap_or_else(|f| panic!("{}", f.message));
+        assert!(summary.missing.is_empty(), "{:?}", summary.missing);
+        assert_eq!(summary.content_sha256, folder_hash);
+        assert_eq!(summary.files, 3);
+    }
+
+    #[test]
+    fn pack_npm_tarball_of_the_project_root_misses_the_runtime() {
+        // `npm pack` in the project root: the built package lands under
+        // `package/dist/`, so `dist/index.js` (the package path) is absent.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let package = temp.path().join("dist");
+        write_code_package(&package, "acme.board").expect("package");
+        let manifest = fs::read(package.join(MANIFEST_FILE_NAME)).expect("manifest");
+
+        let tarball = temp.path().join("board-1.0.0.tgz");
+        let mut writer = ZipWriter::new(fs::File::create(&tarball).expect("tarball"));
+        for (name, bytes) in [
+            ("package/codeg-extension.json", manifest.as_slice()),
+            (
+                "package/package.json",
+                br#"{"name":"board","version":"1.0.0","private":true}"#.as_slice(),
+            ),
+            ("package/dist/codeg-extension.json", manifest.as_slice()),
+            (
+                "package/dist/dist/index.js",
+                b"\"use strict\";\n".as_slice(),
+            ),
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .expect("entry");
+            writer.write_all(bytes).expect("bytes");
+        }
+        writer.finish().expect("finish");
+
+        let unpacked = temp.path().join("unpacked");
+        let options = UnpackOptions {
+            subdir: Some("package".to_owned()),
+            ..UnpackOptions::default()
+        };
+        unpack_archive_file(&tarball, &unpacked, &options).expect("unpack");
+        let digest = digest_tree(&unpacked, ExecutableBits::FromDisk).expect("digest");
+        assert!(packed_the_project_root(&digest));
+
+        let summary =
+            check_npm_tarball(&package, &tarball).unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(summary.missing, vec!["dist/index.js".to_owned()]);
     }
 }
