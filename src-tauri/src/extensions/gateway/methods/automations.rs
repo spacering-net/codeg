@@ -24,10 +24,10 @@ use crate::app_error::AppErrorCode;
 use crate::commands::automation::{
     automation_create_core, automation_get_core, automation_list_core, automation_run_now_core,
 };
-use crate::commands::folders::git_list_branches;
 use crate::db::error::DbError;
 use crate::db::service::folder_service;
 use crate::extensions::gateway::MethodContext;
+use crate::git_repo::ensure_git_repo;
 use crate::models::{
     AgentType, AutomationConfig, AutomationDraft, AutomationInfo, IsolationMode, TriggerKind,
 };
@@ -234,33 +234,51 @@ fn check_branch_name(branch: &str) -> ExtResult<()> {
     Ok(())
 }
 
-/// `invalid_params` unless `branch` is a local branch of the repository at
-/// `path` (folder `folder_id`).
+/// `invalid_params` unless the repository at `path` (folder `folder_id`)
+/// has exactly the local branch `refs/heads/<branch>` (not a tag, not a
+/// short name git would resolve some other way).
 async fn ensure_local_branch(path: &str, folder_id: i32, branch: &str) -> ExtResult<()> {
-    match git_list_branches(path.to_owned()).await {
-        Ok(branches) if branches.iter().any(|known| known == branch) => Ok(()),
-        Ok(_) => Err(ExtError::invalid_params(format!(
-            "folder {folder_id} has no local branch {branch:?}"
-        ))),
+    match ensure_git_repo(path) {
+        Ok(()) => {}
         Err(err)
             if matches!(
                 err.code,
                 AppErrorCode::NotAGitRepository | AppErrorCode::NotFound
             ) =>
         {
-            Err(ExtError::invalid_params(format!(
+            return Err(ExtError::invalid_params(format!(
                 "branch {branch:?} needs a git repository: folder {folder_id} is not one"
-            )))
+            )));
         }
         Err(err) => {
             tracing::warn!(
                 target: "codeg_lib::extensions::gateway",
-                "automations/create: could not list the branches of folder {folder_id}: {err}"
+                "automations/create: could not open folder {folder_id} as a repository: {err}"
             );
-            Err(ExtError::internal(format!(
-                "could not list the branches of folder {folder_id}: {err}"
-            )))
+            return Err(ExtError::internal(format!(
+                "could not open folder {folder_id} as a repository: {err}"
+            )));
         }
+    }
+    let output = crate::process::tokio_command("git")
+        .args(["show-ref", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{branch}"))
+        .current_dir(path)
+        .output()
+        .await
+        .map_err(|err| {
+            tracing::warn!(
+                target: "codeg_lib::extensions::gateway",
+                "automations/create: could not run git in folder {folder_id}: {err}"
+            );
+            ExtError::internal(format!("could not run git in folder {folder_id}: {err}"))
+        })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(ExtError::invalid_params(format!(
+            "folder {folder_id} has no local branch {branch:?}"
+        )))
     }
 }
 

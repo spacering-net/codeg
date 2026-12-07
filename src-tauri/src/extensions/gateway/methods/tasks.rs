@@ -284,15 +284,20 @@ where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    if cx.call.cancel.is_cancelled() {
-        return Err(ExtError::unavailable(format!(
-            "{method}: the call was cancelled before it started"
-        )));
-    }
+    let cancel = &cx.call.cancel;
     let committed = cx.deps.gate.commit(
         std::slice::from_ref(cx.activation()),
         InFlightKind::Other(method),
-        move |_| Ok::<_, ExtError>(tokio::spawn(call)),
+        move |_| {
+            // Under the gate, right before the spawn: a cancellation that
+            // arrived while this waited for the gate still counts.
+            if cancel.is_cancelled() {
+                return Err(ExtError::unavailable(format!(
+                    "{method}: the call was cancelled before it started"
+                )));
+            }
+            Ok(tokio::spawn(call))
+        },
     )?;
     Ok(committed.into_value())
 }
