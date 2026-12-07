@@ -15,11 +15,11 @@ use crate::gate::{ExpectedActivation, PublishError, RevocationGate};
 use crate::ids::{ActivationId, ActivationRef, InstanceId};
 use crate::protocol::InitializeResult;
 use crate::runtime::{
-    ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime, CallContext,
-    CallSurface, DevLinkReload, DevLinkReloadRequest, ExtensionLifecycle, InboundDispatcher,
-    LifecycleError, MigrationRequest, PendingCall, ProcessAttachment, RequestOptions,
-    RevokeOutcome, RevokeReason, RunMode, RuntimeHandle, RuntimeState, StartOutcome, SwitchToken,
-    TransportLifecycle,
+    ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime,
+    BeforeInitialized, CallContext, CallSurface, DevLinkReload, DevLinkReloadRequest,
+    ExtensionLifecycle, InboundDispatcher, LifecycleError, MigrationRequest, PendingCall,
+    ProcessAttachment, RequestOptions, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle,
+    RuntimeState, StartOutcome, SwitchToken, TransportLifecycle,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -749,21 +749,29 @@ impl TransportLifecycle for FakeTransport {
         &self,
         attachment: ProcessAttachment,
         spec: Arc<ActivationSpec>,
+        before_initialized: Option<BeforeInitialized>,
     ) -> Result<AttachedRuntime, ExtError> {
-        let mut state = lock(&self.state);
-        let activation = attachment.activation.clone();
-        state.attached.push((activation.clone(), spec.mode));
-        state.attachments.push(attachment);
-        if let Some(error) = state.attach_error.take() {
-            return Err(error);
+        let (runtime, initialize_result) = {
+            let mut state = lock(&self.state);
+            let activation = attachment.activation.clone();
+            state.attached.push((activation.clone(), spec.mode));
+            state.attachments.push(attachment);
+            if let Some(error) = state.attach_error.take() {
+                return Err(error);
+            }
+            let runtime = Arc::clone(
+                state
+                    .runtimes
+                    .entry(activation.clone())
+                    .or_insert_with(|| FakeRuntime::new(activation)),
+            );
+            let initialize_result = state.initialize_result.clone().unwrap_or_default();
+            (runtime, initialize_result)
+        };
+        // Called with no lock held: the hook calls the revocation gate.
+        if let Some(hook) = before_initialized {
+            hook(&initialize_result)?;
         }
-        let runtime = Arc::clone(
-            state
-                .runtimes
-                .entry(activation.clone())
-                .or_insert_with(|| FakeRuntime::new(activation)),
-        );
-        let initialize_result = state.initialize_result.clone().unwrap_or_default();
         Ok(AttachedRuntime {
             handle: runtime,
             initialize_result,

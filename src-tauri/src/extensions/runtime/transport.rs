@@ -9,8 +9,27 @@
 //! extension handshakes before its activation is published, a migration run
 //! is never published, and draining follows the revocation (see the module
 //! docs of [`super::rpc`]).
+//!
+//! # The handshake (plan §4, deltas D82)
+//!
+//! 1. `initialize` (the interface language is looked up first);
+//! 2. the extension's answer, parsed as `InitializeResult`;
+//! 3. the caller's [`BeforeInitialized`] hook, if any (the coordinator
+//!    publishes a resident extension's activation there), with no lock held;
+//! 4. `initialized`, queued and **written** by the writer.
+//!
+//! One deadline, [`HANDSHAKE_TIMEOUT`] from the start of `attach`, covers all
+//! four; past it the connection is closed and `attach` fails `timeout`. The
+//! process exiting at any point ends the handshake too. Calls and
+//! notifications the extension sends before step 4 is written are held and
+//! handled afterwards in arrival order, so they meet the published
+//! activation.
+//!
+//! The connection is registered only after step 4, and only if it is still
+//! open then; from that moment a watcher removes it once it closes.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -21,18 +40,17 @@ use codeg_extension::ids::ActivationRef;
 use codeg_extension::platform_key::PlatformKey;
 use codeg_extension::protocol::{
     InitializeExtension, InitializeParams, InitializeResult, HANDSHAKE_TIMEOUT, INITIALIZE,
-    INITIALIZED, SHUTDOWN,
 };
 use codeg_extension::runtime::{
-    ActivationSpec, AttachedRuntime, InboundDispatcher, ProcessAttachment, ProcessExit,
-    RequestOptions, RunMode, RuntimeHandle, TransportLifecycle,
+    ActivationSpec, AttachedRuntime, BeforeInitialized, InboundDispatcher, ProcessAttachment,
+    ProcessExit, RequestOptions, RunMode, RuntimeHandle, TransportLifecycle,
 };
 use codeg_extension::ExtError;
-use serde_json::Value;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use super::process::LogSink;
-use super::rpc::{RpcConnection, RpcDeps, RpcIo, RpcLimits};
+use super::rpc::{deadline_after, DeliveryLane, RpcConnection, RpcDeps, RpcIo, RpcLimits};
 use crate::extensions::HostServices;
 
 /// How long draining waits for `exit` to be written and stdin closed before
@@ -56,16 +74,14 @@ pub struct TransportDeps {
 
 type Connections = Mutex<HashMap<ActivationRef, Arc<RpcConnection>>>;
 
-fn lock_connections(
-    connections: &Connections,
-) -> MutexGuard<'_, HashMap<ActivationRef, Arc<RpcConnection>>> {
-    connections.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Removes `connection` from `connections` if it is still the one attached
 /// for its activation (a restarted process may have replaced it).
 fn forget(connections: &Connections, connection: &Arc<RpcConnection>) {
-    let mut map = lock_connections(connections);
+    let mut map = lock(connections);
     let attached = map
         .get(connection.activation())
         .is_some_and(|current| Arc::ptr_eq(current, connection));
@@ -74,12 +90,46 @@ fn forget(connections: &Connections, connection: &Arc<RpcConnection>) {
     }
 }
 
+fn handshake_timeout(limit: Duration) -> ExtError {
+    ExtError::timeout(format!(
+        "the extension did not complete the handshake within {} s",
+        limit.as_secs()
+    ))
+}
+
+/// Closes `connection` when its process exits. Started before the
+/// handshake, so an exit during it ends the handshake as well. Holds the
+/// connection weakly and ends with it.
+fn close_on_exit(connection: &Arc<RpcConnection>, exited: oneshot::Receiver<ProcessExit>) {
+    let closed = connection.closed_token();
+    let connection = Arc::downgrade(connection);
+    tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = closed.cancelled() => {}
+            exit = exited => {
+                // `Err`: R1 lost track of the process; the end of its stdout
+                // still closes the connection.
+                if let (Ok(exit), Some(connection)) = (exit, connection.upgrade()) {
+                    connection.close(&format!(
+                        "the extension process ended ({})",
+                        exit.description
+                    ));
+                }
+            }
+        }
+    });
+}
+
 /// Every attached connection, by activation. One per host.
 pub struct Transport {
     deps: TransportDeps,
-    /// Shared (weakly) with the per-connection exit watchers, which remove
-    /// their connection when its process ends.
+    /// Shared with the per-connection watchers, which remove their
+    /// connection once it closes.
     connections: Arc<Connections>,
+    /// The notification delivery lane of each activation, shared by its
+    /// connections (a process and its restarts) while any of them lives.
+    lanes: Mutex<HashMap<ActivationRef, Weak<DeliveryLane>>>,
 }
 
 impl Transport {
@@ -88,18 +138,19 @@ impl Transport {
         Arc::new(Self {
             deps,
             connections: Arc::new(Mutex::new(HashMap::new())),
+            lanes: Mutex::new(HashMap::new()),
         })
     }
 
     /// The connection attached for `activation`, if any.
     pub fn connection(&self, activation: &ActivationRef) -> Option<Arc<RpcConnection>> {
-        lock_connections(&self.connections).get(activation).cloned()
+        lock(&self.connections).get(activation).cloned()
     }
 
     /// Closes every connection at once (the end of the stop budget at
     /// shutdown); pending requests fail `unavailable`.
     pub fn close_all(&self, reason: &str) {
-        let all: Vec<Arc<RpcConnection>> = lock_connections(&self.connections)
+        let all: Vec<Arc<RpcConnection>> = lock(&self.connections)
             .drain()
             .map(|(_, connection)| connection)
             .collect();
@@ -108,29 +159,27 @@ impl Transport {
         }
     }
 
-    /// Closes `connection` when its process exits (or as soon as it is
-    /// closed otherwise), then removes it from the table unless a restarted
-    /// process replaced it meanwhile.
-    fn watch_exit(&self, connection: &Arc<RpcConnection>, exited: oneshot::Receiver<ProcessExit>) {
+    /// The delivery lane of `activation`: the one its live connections use,
+    /// or a new one.
+    fn lane(&self, activation: &ActivationRef) -> Arc<DeliveryLane> {
+        let mut lanes = lock(&self.lanes);
+        if let Some(lane) = lanes.get(activation).and_then(Weak::upgrade) {
+            return lane;
+        }
+        lanes.retain(|_, lane| lane.strong_count() > 0);
+        let lane = Arc::new(DeliveryLane::new(()));
+        lanes.insert(activation.clone(), Arc::downgrade(&lane));
+        lane
+    }
+
+    /// Removes `connection` from the table once it closes (unless a
+    /// restarted process replaced it meanwhile). Started right after it was
+    /// registered.
+    fn forget_when_closed(&self, connection: &Arc<RpcConnection>) {
         let connection = Arc::clone(connection);
         let connections: Weak<Connections> = Arc::downgrade(&self.connections);
         tokio::spawn(async move {
-            let reason = tokio::select! {
-                biased;
-                _ = connection.closed() => None,
-                exit = exited => match exit {
-                    Ok(exit) => Some(format!("the extension process ended ({})", exit.description)),
-                    // R1 lost track of the process: stdout's end still
-                    // closes the connection.
-                    Err(_) => {
-                        connection.closed().await;
-                        None
-                    }
-                },
-            };
-            if let Some(reason) = reason {
-                connection.close(&reason);
-            }
+            connection.closed().await;
             if let Some(connections) = connections.upgrade() {
                 forget(&connections, &connection);
             }
@@ -197,41 +246,84 @@ pub fn initialize_params(
 }
 
 /// Runs the handshake on a fresh connection: `initialize` with `params`, the
-/// extension's answer, the `initialized` notification. Fails `timeout` when
-/// it does not complete within `limit` (10 s,
-/// `codeg_extension::protocol::HANDSHAKE_TIMEOUT`); any failure closes the
-/// connection.
+/// extension's answer, `before_initialized`, and `initialized` until it has
+/// been written. Fails `timeout` when all that does not complete within
+/// `limit` (10 s, `codeg_extension::protocol::HANDSHAKE_TIMEOUT`), and with
+/// the close reason when the connection closes meanwhile; any failure closes
+/// the connection.
 pub async fn handshake(
     connection: &RpcConnection,
     params: InitializeParams,
     limit: Duration,
+    before_initialized: Option<BeforeInitialized>,
 ) -> Result<InitializeResult, ExtError> {
-    let outcome = run_handshake(connection, params, limit).await;
+    within_handshake(
+        connection,
+        deadline_after(limit),
+        limit,
+        run_handshake(connection, params, before_initialized),
+    )
+    .await
+}
+
+/// Runs `steps` (a handshake) until `deadline`, or until the connection
+/// closes; closes the connection when it fails.
+async fn within_handshake<F>(
+    connection: &RpcConnection,
+    deadline: Instant,
+    limit: Duration,
+    steps: F,
+) -> Result<InitializeResult, ExtError>
+where
+    F: Future<Output = Result<InitializeResult, ExtError>>,
+{
+    let outcome = tokio::select! {
+        biased;
+        _ = connection.closed() => Err(connection.closed_error()),
+        outcome = tokio::time::timeout_at(deadline, steps) => {
+            outcome.unwrap_or_else(|_elapsed| Err(handshake_timeout(limit)))
+        }
+    };
     if let Err(error) = &outcome {
         connection.close(&format!("the handshake failed: {}", error.message));
     }
     outcome
 }
 
+/// The handshake's steps, with no time limit of their own (the caller's
+/// deadline covers them).
 async fn run_handshake(
     connection: &RpcConnection,
     params: InitializeParams,
-    limit: Duration,
+    before_initialized: Option<BeforeInitialized>,
 ) -> Result<InitializeResult, ExtError> {
     let params = serde_json::to_value(&params).map_err(|error| {
         ExtError::internal(format!(
             "the initialize params could not be serialized: {error}"
         ))
     })?;
+    // The caller's deadline ends this first; the request's own limit only
+    // keeps it from outliving the handshake.
     let answer = connection
-        .request(INITIALIZE, params, RequestOptions::with_timeout(limit))
+        .request(
+            INITIALIZE,
+            params,
+            RequestOptions::with_timeout(HANDSHAKE_TIMEOUT),
+        )
         .await?;
     let result: InitializeResult = serde_json::from_value(answer).map_err(|error| {
         ExtError::invalid_request(format!(
             "the extension's answer to initialize is malformed: {error}"
         ))
     })?;
-    connection.notify(INITIALIZED, Value::Null)?;
+    // D82: the coordinator publishes here. No lock is held.
+    if let Some(hook) = before_initialized {
+        hook(&result)?;
+    }
+    connection.send_initialized()?;
+    // Done once the writer has written it; until then the extension's calls
+    // and notifications are held.
+    connection.handshake_completed().await;
     Ok(result)
 }
 
@@ -241,7 +333,10 @@ impl TransportLifecycle for Transport {
         &self,
         attachment: ProcessAttachment,
         spec: Arc<ActivationSpec>,
+        before_initialized: Option<BeforeInitialized>,
     ) -> Result<AttachedRuntime, ExtError> {
+        // One deadline from here until `initialized` is written.
+        let deadline = deadline_after(HANDSHAKE_TIMEOUT);
         let ProcessAttachment {
             activation,
             pid: _,
@@ -249,7 +344,14 @@ impl TransportLifecycle for Transport {
             stdout,
             exited,
         } = attachment;
-        let connection = RpcConnection::open(
+        // A restarted process replaces its activation's previous connection:
+        // closed before the new one opens, so the previous notification
+        // worker has stopped delivering before the new one starts (they
+        // share the activation's delivery lane).
+        if let Some(previous) = self.connection(&activation) {
+            previous.close("replaced by a restarted extension process");
+        }
+        let connection = RpcConnection::open_in_lane(
             activation.clone(),
             spec.mode,
             RpcIo { stdin, stdout },
@@ -259,30 +361,37 @@ impl TransportLifecycle for Transport {
                 logs: Arc::clone(&self.deps.logs),
                 limits: self.deps.limits,
             },
+            self.lane(&activation),
         )?;
-        // From now on a process exit closes the connection, which also ends
-        // a handshake in progress.
-        self.watch_exit(&connection, exited);
+        // From now on a process exit closes the connection, which ends the
+        // handshake or keeps it from being registered.
+        close_on_exit(&connection, exited);
 
-        let locale = self.deps.services.interface_locale().await;
-        let params = match initialize_params(&spec, &activation, &locale) {
-            Ok(params) => params,
-            Err(error) => {
-                connection.close(&format!("could not start: {}", error.message));
-                return Err(error);
-            }
+        let steps = async {
+            let locale = self.deps.services.interface_locale().await;
+            let params = initialize_params(&spec, &activation, &locale)?;
+            run_handshake(&connection, params, before_initialized).await
         };
-        let initialize_result = handshake(&connection, params, HANDSHAKE_TIMEOUT).await?;
+        let initialize_result =
+            within_handshake(&connection, deadline, HANDSHAKE_TIMEOUT, steps).await?;
 
-        // A restarted process of the same activation replaces the old
-        // connection (closed by then; closing again is a no-op).
-        let previous =
-            lock_connections(&self.connections).insert(activation.clone(), Arc::clone(&connection));
-        if let Some(previous) = previous {
-            if !Arc::ptr_eq(&previous, &connection) {
-                previous.close("replaced by a restarted extension process");
+        // Registered only while still open: a process that exited after the
+        // handshake shows as a closed connection here. Once registered, the
+        // watcher removes it when it closes.
+        let replaced = {
+            let mut map = lock(&self.connections);
+            if !connection.is_open() {
+                drop(map);
+                return Err(connection.closed_error());
+            }
+            map.insert(activation.clone(), Arc::clone(&connection))
+        };
+        if let Some(replaced) = replaced {
+            if !Arc::ptr_eq(&replaced, &connection) {
+                replaced.close("replaced by a restarted extension process");
             }
         }
+        self.forget_when_closed(&connection);
         Ok(AttachedRuntime {
             handle: connection,
             initialize_result,
@@ -293,18 +402,20 @@ impl TransportLifecycle for Transport {
         let Some(connection) = self.connection(activation) else {
             return Ok(());
         };
-        connection.fail_queued("the extension is stopping");
-        if connection.is_open() {
-            let shutdown =
-                connection.request(SHUTDOWN, Value::Null, RequestOptions::with_timeout(grace));
-            // Whatever the answer (or none within `grace`), `exit` follows.
+        if connection.begin_drain("the extension is stopping") {
+            // Whatever the answer to `shutdown` (or none within `grace`),
+            // `exit` follows.
             tokio::select! {
-                _ = shutdown => {}
+                _ = connection.shutdown_request(grace) => {}
                 _ = connection.closed() => {}
             }
             let _ = connection.send_exit();
             connection.finish("the extension was stopped");
             let _ = tokio::time::timeout(EXIT_FLUSH_LIMIT, connection.closed()).await;
+        } else {
+            // Already draining (another drain winds it down) or closed.
+            let limit = grace.saturating_add(EXIT_FLUSH_LIMIT);
+            let _ = tokio::time::timeout(limit, connection.closed()).await;
         }
         connection.close("the extension was stopped");
         forget(&self.connections, &connection);
@@ -324,10 +435,10 @@ mod tests {
     use codeg_extension::gate::RevocationGate;
     use codeg_extension::ids::{ActivationRef, InstanceId};
     use codeg_extension::platform_key::PlatformKey;
-    use codeg_extension::protocol::{INITIALIZE, INITIALIZED};
+    use codeg_extension::protocol::{InitializeResult, INITIALIZE, INITIALIZED};
     use codeg_extension::runtime::{
-        ActivationSpec, AttachedRuntime, ProcessAttachment, ProcessExit, RunMode, RuntimeHandle,
-        TransportLifecycle,
+        ActivationSpec, AttachedRuntime, BeforeInitialized, ProcessAttachment, ProcessExit,
+        RunMode, RuntimeHandle, TransportLifecycle,
     };
     use codeg_extension::testing::{
         activation, activation_spec, ext_id, minimal_manifest, FakeDispatcher,
@@ -431,6 +542,7 @@ mod tests {
     struct Fixture {
         transport: Arc<Transport>,
         gate: Arc<RevocationGate>,
+        dispatcher: Arc<FakeDispatcher>,
         state: AppState,
         _dir: tempfile::TempDir,
     }
@@ -440,9 +552,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = AppState::new_for_test(db, dir.path().to_path_buf());
         let gate = Arc::new(RevocationGate::new());
+        let dispatcher = FakeDispatcher::new();
         let transport = Transport::new(TransportDeps {
             gate: Arc::clone(&gate),
-            dispatcher: FakeDispatcher::new(),
+            dispatcher: dispatcher.clone(),
             logs: Arc::new(NullLogs),
             services: Arc::clone(state.extensions.services()),
             limits: RpcLimits::default(),
@@ -450,6 +563,7 @@ mod tests {
         Fixture {
             transport,
             gate,
+            dispatcher,
             state,
             _dir: dir,
         }
@@ -466,8 +580,32 @@ mod tests {
         attachment: ProcessAttachment,
         spec: Arc<ActivationSpec>,
     ) -> tokio::task::JoinHandle<Result<AttachedRuntime, ExtError>> {
+        spawn_attach_with(transport, attachment, spec, None)
+    }
+
+    fn spawn_attach_with(
+        transport: &Arc<Transport>,
+        attachment: ProcessAttachment,
+        spec: Arc<ActivationSpec>,
+        before_initialized: Option<BeforeInitialized>,
+    ) -> tokio::task::JoinHandle<Result<AttachedRuntime, ExtError>> {
         let transport = Arc::clone(transport);
-        tokio::spawn(async move { transport.attach(attachment, spec).await })
+        tokio::spawn(async move {
+            transport
+                .attach(attachment, spec, before_initialized)
+                .await
+        })
+    }
+
+    /// Lets the other tasks run until `condition` holds (no sleeping).
+    async fn until(mut condition: impl FnMut() -> bool) {
+        for _ in 0..100_000 {
+            if condition() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the condition never held");
     }
 
     /// Attaches a process for `activation` that completes the handshake.
@@ -599,8 +737,6 @@ mod tests {
     #[tokio::test]
     async fn runtime_transport_handshake_times_out_after_ten_seconds() {
         let f = fixture().await;
-        // Paused only now: the database above runs on real threads.
-        tokio::time::pause();
         let a1 = activation("acme.board", "a1");
         let (attachment, mut ext, _exit) = process(&a1, 64 * 1024);
         let started = tokio::time::Instant::now();
@@ -608,6 +744,11 @@ mod tests {
 
         let initialize = ext.next().await;
         assert_eq!(initialize["method"], INITIALIZE);
+        // Paused only now: the language lookup above runs on the database's
+        // own threads, and a paused clock would jump to the handshake
+        // deadline while waiting for it. The deadline counts from the start
+        // of `attach`.
+        tokio::time::pause();
         // Never answered.
         let error = task.await.expect("join").expect_err("times out");
         assert!(error.is(ExtErrorCode::Timeout), "{error}");
@@ -742,6 +883,95 @@ mod tests {
             }
             tokio::task::yield_now().await;
         }
+        assert!(f.transport.connection(&a1).is_none());
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_attach_publishes_before_initialized_and_holds_early_calls() {
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        // A 16-byte stdin pipe: `initialized` cannot be written until the
+        // extension reads it.
+        let (attachment, mut ext, _exit) = process(&a1, 16);
+        let gate = Arc::clone(&f.gate);
+        let target = a1.clone();
+        let hook: BeforeInitialized = Box::new(move |result: &InitializeResult| {
+            assert_eq!(result.handlers.commands, vec!["acme.board.refresh".to_owned()]);
+            gate.publish(target, || Ok::<(), ExtError>(()))
+                .map_err(|_| ExtError::unavailable("could not publish"))
+        });
+        let task = spawn_attach_with(&f.transport, attachment, spec(RunMode::Normal), Some(hook));
+
+        let initialize = ext.next().await;
+        assert_eq!(initialize["method"], INITIALIZE);
+        // The extension pushes a status bar update right after answering.
+        ext.answer(
+            &initialize["id"],
+            json!({ "handlers": { "commands": ["acme.board.refresh"] } }),
+        )
+        .await;
+        ext.send(json!({ "jsonrpc": "2.0", "method": "ui/statusBar", "params": { "text": "3" } }))
+            .await;
+        until(|| f.gate.is_valid(&a1)).await;
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        // Published, but `initialized` is not written yet: attach is still
+        // running, nothing is registered and the update is held.
+        assert!(!task.is_finished(), "attach waits until initialized is written");
+        assert!(f.transport.connection(&a1).is_none());
+        assert!(f.dispatcher.notifications().is_empty());
+
+        let initialized = ext.next().await;
+        assert_eq!(initialized["method"], INITIALIZED);
+        let attached = task.await.expect("join").expect("attached");
+        assert!(attached.handle.is_open());
+        assert!(f.transport.connection(&a1).is_some());
+        until(|| f.dispatcher.notifications().len() == 1).await;
+        let notifications = f.dispatcher.notifications();
+        let update = &notifications[0];
+        assert_eq!(update.method, "ui/statusBar");
+        assert_eq!(update.context.activation, a1);
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_refused_publication_fails_attach_without_initialized() {
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        let (attachment, mut ext, _exit) = process(&a1, 64 * 1024);
+        let hook: BeforeInitialized = Box::new(|_: &InitializeResult| {
+            Err(ExtError::unavailable("the switch token was revoked"))
+        });
+        let task = spawn_attach_with(&f.transport, attachment, spec(RunMode::Normal), Some(hook));
+
+        let initialize = ext.next().await;
+        ext.answer(&initialize["id"], json!({ "handlers": {} })).await;
+        let error = task.await.expect("join").expect_err("refused");
+        assert!(error.is(ExtErrorCode::Unavailable), "{error}");
+        assert!(error.message.contains("switch token"), "{error}");
+        // Closed without `initialized`.
+        assert!(ext.at_eof().await, "nothing more was written");
+        assert!(f.transport.connection(&a1).is_none());
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_exit_during_the_handshake_fails_attach() {
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        let (attachment, mut ext, exit_tx) = process(&a1, 64 * 1024);
+        let task = spawn_attach(&f.transport, attachment, spec(RunMode::Normal));
+
+        let initialize = ext.next().await;
+        assert_eq!(initialize["method"], INITIALIZE);
+        exit_tx
+            .send(ProcessExit {
+                code: Some(1),
+                description: "exit status: 1".to_owned(),
+            })
+            .expect("watched");
+        let error = task.await.expect("join").expect_err("exited");
+        assert!(error.is(ExtErrorCode::Unavailable), "{error}");
+        assert!(error.message.contains("exit status: 1"), "{error}");
         assert!(f.transport.connection(&a1).is_none());
     }
 
