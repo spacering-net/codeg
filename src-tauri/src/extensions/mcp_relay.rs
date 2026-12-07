@@ -14,36 +14,87 @@
 //! 2. The agent starts that launcher; it connects to the loopback listener:
 //!    `GET /ext/mcp-relay/<serverId>` with `Upgrade: codeg-ext-mcp` and the
 //!    credential as bearer ([`relay_routes`]).
-//! 3. The relay verifies the credential, checks the activation under the
-//!    gate, spawns the real server from the manifest's declaration (through
-//!    `spawn_owned`, `${setting:…}` expanded from the settings, registered
-//!    as `InFlightKind::McpServer` under the activation), answers `101`, and
-//!    pipes the upgraded connection to the server's stdio until either side
-//!    ends. Revoking the activation ends the server.
+//! 3. The relay verifies the credential, then — before it answers — checks
+//!    the activation under the gate, spawns the real server from the
+//!    manifest's declaration (through `spawn_owned`, `${setting:…}` expanded
+//!    from the settings, registered as `InFlightKind::McpServer` under the
+//!    activation) and only then answers `101`. A server that cannot start is
+//!    a `503` before any upgrade (plan §10.3: check, spawn and register under
+//!    the gate's read lock, then release it, then relay).
+//! 4. After the `101` a task pipes the upgraded connection to the server's
+//!    stdio until either side ends or the activation is revoked; then it ends
+//!    the server's whole process tree (terminate, [`STOP_BUDGET`], kill) and
+//!    only after the server exited releases the in-flight item, so a
+//!    revocation waits for it.
 //!
 //! The relay route is not behind the CLI token and not under the CLI access
 //! switch: while extensions are on the listener always runs (deltas D57);
 //! the launch credential is the authentication.
+//!
+//! Credentials live in memory only. They are dropped lazily: `issue` drops
+//! those of activations that are no longer current, `verify` drops the one it
+//! finds revoked, and [`McpRelay::forget_activation`] drops an activation's
+//! all at once. Correctness never depends on that cleanup: every handshake is
+//! checked against the current activations and again under the gate.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::extract::{Path, Request};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderName, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::any;
 use axum::{Extension, Router};
-use codeg_extension::gate::RevocationGate;
+use codeg_extension::api::logging::LogLevel;
+use codeg_extension::cli_wire::LogSource;
+use codeg_extension::gate::{CommitError, InFlightGuard, InFlightKind, RevocationGate};
 use codeg_extension::ids::ActivationRef;
-use codeg_extension::mcp_launch::{
-    McpLaunchDescriptor, McpLaunchError, McpLaunchIssuer, McpServerRef, RELAY_PATH_PREFIX,
+use codeg_extension::manifest::{
+    McpCommand, McpServerContribution, PackagePath, RuntimeSpec, VersionRange,
 };
-use codeg_extension::runtime::ActivationSource;
-use codeg_extension::settings::SettingsAccess;
-use codeg_extension::ExtError;
+use codeg_extension::mcp_launch::{
+    McpLaunchDescriptor, McpLaunchError, McpLaunchIssuer, McpServerRef, RelayRejection,
+    MAX_SERVER_ID_BYTES, RELAY_PATH_PREFIX, RELAY_STATUS_BAD_REQUEST, RELAY_STATUS_UNAUTHORIZED,
+    RELAY_STATUS_UNAVAILABLE, RELAY_UPGRADE,
+};
+use codeg_extension::protocol::STOP_BUDGET;
+use codeg_extension::runtime::{ActivationSource, ActiveExtension};
+use codeg_extension::settings::{
+    expand_setting_references, setting_value_text, SecretInclusion, SettingsAccess,
+};
+use codeg_extension::InstanceId;
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStderr;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
-use super::runtime::process::LogSink;
+use super::runtime::process::{
+    find_node, LogSink, EXTENSION_DATA_DIR_ENV, EXTENSION_ID_ENV, INHERITED_ENV,
+};
 use crate::commands::experimental::ExtensionsSwitch;
+use crate::process_tree::{spawn_owned, OwnedChild};
+
+/// Random bytes in a launch credential (hex-encoded: 32 characters).
+const CREDENTIAL_BYTES: usize = 16;
+
+/// The Node.js range an MCP server declared as `node` runs with when the
+/// extension has no Node runtime of its own to take `runtime.node` from
+/// (plan §5: "需要 Node.js ≥ 20").
+const DEFAULT_NODE_RANGE: &str = ">=20";
+
+/// How long the stderr reader may still drain after the server exited.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+
+/// Environment keys reserved for Codeg (plan deltas D72): a declared env
+/// key starting with this is dropped.
+const RESERVED_ENV_PREFIX: &str = "CODEG_";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// What [`McpRelay`] needs.
 pub struct McpRelayDeps {
@@ -62,23 +113,45 @@ pub struct McpRelayDeps {
 
 /// The MCP relay and launch issuer. One per host.
 pub struct McpRelay {
-    // Skeleton (P1): read once the relay is implemented.
-    #[allow(dead_code)]
     deps: McpRelayDeps,
     /// The loopback listener's port while it runs.
     port: Mutex<Option<u16>>,
-    /// Issued credentials → the server they are bound to.
-    #[allow(dead_code)]
+    /// Issued credentials → the server they are bound to. A plain `std`
+    /// mutex: it is never held across an `.await`, nor while calling the
+    /// gate.
     credentials: Mutex<HashMap<String, McpServerRef>>,
+    /// How long a server gets between terminate and kill
+    /// ([`STOP_BUDGET`]; shorter in tests).
+    stop_budget: Duration,
+    /// How many relayed servers have ended (their in-flight item released).
+    /// Lets a test wait for the end of a relay without sleeping.
+    ended: watch::Sender<u64>,
+}
+
+/// A server the handshake started and registered, not yet relaying.
+struct RunningServer {
+    server: McpServerRef,
+    child: OwnedChild,
+    /// The in-flight item under the server's activation. Released only
+    /// after the server exited ([`McpRelay::end_server`]).
+    guard: InFlightGuard,
+    /// Copies the server's stderr into the extension's log.
+    stderr: Option<JoinHandle<()>>,
 }
 
 impl McpRelay {
     /// A relay with no listener and no credential.
     pub fn new(deps: McpRelayDeps) -> Arc<Self> {
+        Self::build(deps, STOP_BUDGET)
+    }
+
+    fn build(deps: McpRelayDeps, stop_budget: Duration) -> Arc<Self> {
         Arc::new(Self {
             deps,
             port: Mutex::new(None),
             credentials: Mutex::new(HashMap::new()),
+            stop_budget,
+            ended: watch::Sender::new(0),
         })
     }
 
@@ -101,130 +174,1232 @@ impl McpRelay {
     }
 
     /// Forgets every credential bound to `activation` (it was revoked).
+    ///
+    /// Optional housekeeping: a credential of a revoked activation is refused
+    /// whether or not it was forgotten (`verify` checks the current
+    /// activations, the handshake checks again under the gate). Synchronous;
+    /// takes only the relay's own lock, so it may be called anywhere except
+    /// inside a gate effect.
     pub fn forget_activation(&self, activation: &ActivationRef) {
-        // NOT_IMPLEMENTED(P1)
-        let _ = activation;
+        self.lock_credentials().retain(|_, server| {
+            !(server.instance == activation.instance && server.activation == activation.activation)
+        });
     }
 
-    /// Serves one accepted relay connection: checks `server`'s activation
-    /// under the gate, spawns the declared server (`spawn_owned`, settings
-    /// expanded, registered as `InFlightKind::McpServer`), then pipes
-    /// `stream` to its stdio until either side ends or the activation is
-    /// revoked.
+    fn lock_credentials(&self) -> MutexGuard<'_, HashMap<String, McpServerRef>> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Checks a handshake's form, the switch and its credential.
+    fn admit(&self, server_id: &str, request: &Request) -> Result<McpServerRef, RelayRejection> {
+        let reject = |status: u16, reason: &'static str| RelayRejection { status, reason };
+        if request.method() != Method::GET {
+            return Err(reject(RELAY_STATUS_BAD_REQUEST, "the relay only takes GET"));
+        }
+        let headers = request.headers();
+        if !has_token(headers, header::CONNECTION, "upgrade")
+            || !has_token(headers, header::UPGRADE, RELAY_UPGRADE)
+        {
+            return Err(reject(
+                RELAY_STATUS_BAD_REQUEST,
+                "not an upgrade to codeg-ext-mcp",
+            ));
+        }
+        if server_id.is_empty() || server_id.len() > MAX_SERVER_ID_BYTES || server_id.contains('/')
+        {
+            return Err(reject(RELAY_STATUS_BAD_REQUEST, "malformed server id"));
+        }
+        let Some(credential) = bearer(headers) else {
+            return Err(reject(RELAY_STATUS_UNAUTHORIZED, "no bearer credential"));
+        };
+        if !self.deps.switch.is_on() {
+            return Err(reject(RELAY_STATUS_UNAVAILABLE, "extensions are off"));
+        }
+        self.verify(server_id, &credential)
+            .map_err(|error| reject(error.relay_status(), rejection_reason(&error)))
+    }
+
+    /// Prepares `server`'s command (outside any lock: settings, Node.js),
+    /// then checks its activation, spawns it and registers it in one gate
+    /// commit.
     ///
-    /// Errors: `Revoked`, `Unavailable` (spawn failed), `Ext`.
-    pub async fn serve(
+    /// Errors: `Revoked` (the activation is no longer current, before or at
+    /// the commit), `UnknownCredential` (the activation does not declare the
+    /// server), `Unavailable` (Node.js, the executable, the settings or the
+    /// spawn failed, or the switch went off).
+    async fn launch(&self, server: &McpServerRef) -> Result<RunningServer, McpLaunchError> {
+        let activation = activation_of(server);
+        let active = self
+            .deps
+            .activations
+            .current()
+            .get(&server.instance)
+            .filter(|active| active.activation == activation)
+            .cloned()
+            .ok_or_else(|| revoked(server))?;
+        let declared =
+            declared_server(&active, &server.server_id).ok_or(McpLaunchError::UnknownCredential)?;
+
+        let program = match &declared.command {
+            McpCommand::Node => {
+                let range = node_range(&active)?;
+                find_node(&range)
+                    .await
+                    .map_err(|error| unavailable(server, &error.to_string()))?
+                    .path
+            }
+            McpCommand::File(file) => package_executable(&active.package_dir, file)
+                .map_err(|reason| unavailable(server, &reason))?,
+        };
+        // CCR(X1-1): once `McpServerRef` carries the session hook's env for
+        // this server, lay it over the declared env here (same `CODEG_`
+        // filter, later wins).
+        let env = self.server_env(&active, declared).await?;
+
+        let mut command = tokio::process::Command::new(&program);
+        command
+            .args(&declared.args)
+            .current_dir(&active.package_dir)
+            .env_clear()
+            .envs(&env)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let switch = self.deps.switch.clone();
+        let server_id = server.server_id.clone();
+        let committed =
+            self.deps
+                .gate
+                .commit(&[activation], InFlightKind::McpServer, move |_ticket| {
+                    // Synchronous and cheap: allowed inside the effect.
+                    if !switch.is_on() {
+                        return Err(McpLaunchError::Unavailable(
+                            "Experimental: Extensions was switched off".to_owned(),
+                        ));
+                    }
+                    spawn_owned(command).map_err(|error| {
+                        McpLaunchError::Unavailable(format!(
+                            "starting MCP server {server_id:?} failed: {error}"
+                        ))
+                    })
+                });
+        let (mut child, guard) = match committed {
+            Ok(committed) => committed.into_parts(),
+            Err(CommitError::Revoked { .. }) => return Err(revoked(server)),
+            Err(CommitError::Effect(error)) => return Err(error),
+        };
+
+        let pid = child.id();
+        tracing::info!(
+            target: "codeg_lib::extensions::mcp_relay",
+            ext_id = %server.instance,
+            server = %server.server_id,
+            pid = ?pid,
+            "extension MCP server started"
+        );
+        self.deps.logs.append(
+            &server.instance,
+            LogLevel::Info,
+            LogSource::Host,
+            &format!(
+                "MCP server {:?} started (pid {})",
+                server.server_id,
+                pid.map_or_else(|| "?".to_owned(), |pid| pid.to_string())
+            ),
+        );
+        let stderr = child
+            .stderr
+            .take()
+            .map(|stderr| log_stderr(Arc::clone(&self.deps.logs), server.instance.clone(), stderr));
+        Ok(RunningServer {
+            server: server.clone(),
+            child,
+            guard,
+            stderr,
+        })
+    }
+
+    /// The server's environment: the whitelist of plan §5, the extension's
+    /// id and data directory, and the declared env with `${setting:…}`
+    /// expanded (secrets included). Values never reach a log.
+    async fn server_env(
         &self,
-        server: McpServerRef,
+        active: &ActiveExtension,
+        declared: &McpServerContribution,
+    ) -> Result<BTreeMap<String, OsString>, McpLaunchError> {
+        let mut env = base_env(active);
+        let needs_settings = declared.env.values().any(|value| value.contains("${"));
+        let settings = if needs_settings {
+            self.deps
+                .settings
+                .resolve(active.instance(), SecretInclusion::Include)
+                .await
+                .map_err(|error| {
+                    McpLaunchError::Unavailable(format!(
+                        "the settings of {} could not be read: {error}",
+                        active.instance()
+                    ))
+                })?
+        } else {
+            serde_json::Map::new()
+        };
+        for (key, value) in &declared.env {
+            if is_reserved_env(key) {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::mcp_relay",
+                    ext_id = %active.instance(),
+                    server = %declared.id.as_str(),
+                    key = %key,
+                    "dropped an MCP server env key reserved for Codeg"
+                );
+                continue;
+            }
+            let expanded = expand_setting_references(value, |name| {
+                settings
+                    .get(name)
+                    .filter(|value| !value.is_null())
+                    .map(setting_value_text)
+            })
+            .map_err(|error| {
+                McpLaunchError::Unavailable(format!(
+                    "env {key} of MCP server {:?} has a malformed setting reference at byte {}: {}",
+                    declared.id.as_str(),
+                    error.at,
+                    error.reason
+                ))
+            })?;
+            env.insert(key.clone(), OsString::from(expanded));
+        }
+        Ok(env)
+    }
+
+    /// Pipes the upgraded connection to `running`'s stdio until either side
+    /// ends or the activation is revoked; then ends the server
+    /// ([`McpRelay::end_server`]). Only [`relay_handshake`] calls it, with a
+    /// server it already started and registered.
+    ///
+    /// Errors: `Unavailable` when the server's stdio was not piped (the
+    /// server is ended all the same).
+    async fn serve(
+        &self,
+        mut running: RunningServer,
         stream: hyper::upgrade::Upgraded,
     ) -> Result<(), McpLaunchError> {
-        // NOT_IMPLEMENTED(P1)
-        let _ = (server, stream);
-        Err(ExtError::not_implemented("P1").into())
+        let (Some(mut server_in), Some(mut server_out)) =
+            (running.child.stdin.take(), running.child.stdout.take())
+        else {
+            self.end_server(running, "its stdio was not piped").await;
+            return Err(McpLaunchError::Unavailable(
+                "the MCP server's stdio is not piped".to_owned(),
+            ));
+        };
+        let (mut from_launcher, mut to_launcher) = tokio::io::split(TokioIo::new(stream));
+        let why = tokio::select! {
+            _ = running.guard.cancelled() => "the extension was disabled, updated or reloaded",
+            _ = async {
+                let _ = tokio::io::copy(&mut from_launcher, &mut server_in).await;
+            } => "the launcher closed the connection",
+            _ = async {
+                let _ = tokio::io::copy(&mut server_out, &mut to_launcher).await;
+                let _ = to_launcher.shutdown().await;
+            } => "the server closed its output",
+        };
+        // Both halves dropped: the connection closes, the launcher reads EOF.
+        drop(from_launcher);
+        drop(to_launcher);
+        drop(server_in);
+        drop(server_out);
+        self.end_server(running, why).await;
+        Ok(())
+    }
+
+    /// Ends `running`'s whole process tree (terminate, `stop_budget`, kill)
+    /// and, once the server exited, releases its in-flight item: a
+    /// revocation waiting on it returns only then.
+    async fn end_server(&self, running: RunningServer, why: &str) {
+        let RunningServer {
+            server,
+            child,
+            guard,
+            stderr,
+        } = running;
+        let pid = child.id();
+        match child.shutdown(self.stop_budget).await {
+            Ok(status) => tracing::info!(
+                target: "codeg_lib::extensions::mcp_relay",
+                ext_id = %server.instance,
+                server = %server.server_id,
+                pid = ?pid,
+                %status,
+                "extension MCP server ended: {why}"
+            ),
+            Err(error) => tracing::warn!(
+                target: "codeg_lib::extensions::mcp_relay",
+                ext_id = %server.instance,
+                server = %server.server_id,
+                pid = ?pid,
+                "ending extension MCP server failed ({why}): {error}"
+            ),
+        }
+        self.deps.logs.append(
+            &server.instance,
+            LogLevel::Info,
+            LogSource::Host,
+            &format!("MCP server {:?} ended: {why}", server.server_id),
+        );
+        guard.finish();
+        self.ended.send_modify(|count| *count += 1);
+        if let Some(mut task) = stderr {
+            if tokio::time::timeout(STDERR_DRAIN, &mut task).await.is_err() {
+                task.abort();
+            }
+        }
     }
 }
 
 impl McpLaunchIssuer for McpRelay {
     fn issue(&self, server: &McpServerRef) -> Result<McpLaunchDescriptor, McpLaunchError> {
-        // NOT_IMPLEMENTED(P1)
-        let _ = server;
-        Err(McpLaunchError::Unavailable(
-            "extension MCP servers are not implemented yet".to_owned(),
-        ))
+        if !self.deps.switch.is_on() {
+            return Err(McpLaunchError::Unavailable(
+                "Experimental: Extensions is off".to_owned(),
+            ));
+        }
+        let Some(port) = self.listener_port() else {
+            return Err(McpLaunchError::Unavailable(
+                "Codeg's local listener is not running".to_owned(),
+            ));
+        };
+        let set = self.deps.activations.current();
+        if !set.is_current(&activation_of(server)) {
+            return Err(McpLaunchError::Unavailable(format!(
+                "extension {} was disabled or updated",
+                server.instance
+            )));
+        }
+        let declares = set
+            .get(&server.instance)
+            .is_some_and(|active| declared_server(active, &server.server_id).is_some());
+        if !declares {
+            return Err(McpLaunchError::Unavailable(format!(
+                "extension {} declares no MCP server {:?}",
+                server.instance, server.server_id
+            )));
+        }
+        let credential = crate::cli_run::hello::random_hex(CREDENTIAL_BYTES);
+        {
+            let mut credentials = self.lock_credentials();
+            credentials.retain(|_, issued| set.is_current(&activation_of(issued)));
+            credentials.insert(credential.clone(), server.clone());
+        }
+        Ok(McpLaunchDescriptor::new(port, credential, server))
     }
 
     fn verify(&self, server_id: &str, credential: &str) -> Result<McpServerRef, McpLaunchError> {
-        // NOT_IMPLEMENTED(P1)
-        let _ = (server_id, credential);
-        Err(McpLaunchError::UnknownCredential)
+        let mut credentials = self.lock_credentials();
+        // Compared against every issued credential in constant time, without
+        // stopping at the first match.
+        let found =
+            credentials
+                .iter()
+                .fold(None::<(String, McpServerRef)>, |found, (issued, server)| {
+                    if same_secret(issued, credential) {
+                        Some((issued.clone(), server.clone()))
+                    } else {
+                        found
+                    }
+                });
+        let Some((issued, server)) = found else {
+            return Err(McpLaunchError::UnknownCredential);
+        };
+        if server.server_id != server_id {
+            return Err(McpLaunchError::ServerMismatch {
+                expected: server.server_id,
+                requested: server_id.to_owned(),
+            });
+        }
+        if !self
+            .deps
+            .activations
+            .current()
+            .is_current(&activation_of(&server))
+        {
+            credentials.remove(&issued);
+            return Err(McpLaunchError::Revoked {
+                instance: server.instance,
+            });
+        }
+        Ok(server)
     }
 }
 
 /// The relay's route, served at the root of the loopback listener (not under
-/// `/api`, not behind the CLI token): `GET /ext/mcp-relay/{server_id}`.
+/// `/api`, not behind the CLI token): `/ext/mcp-relay/{server_id}`. Every
+/// method reaches the handshake, which answers anything but `GET` with 400
+/// (`schema/mcp-relay.fixture.json`, case `wrongMethod`).
 pub fn relay_routes(relay: Arc<McpRelay>) -> Router {
     Router::new()
         .route(
             &format!("{RELAY_PATH_PREFIX}{{server_id}}"),
-            get(relay_handshake),
+            any(relay_handshake),
         )
         .layer(Extension(relay))
 }
 
-/// The handshake (`schema/mcp-relay.fixture.json`): checks the upgrade
-/// headers and the bearer credential (`McpLaunchIssuer::verify`), answers
-/// `101 Switching Protocols` with `Upgrade: codeg-ext-mcp`, and hands the
-/// upgraded connection (`hyper::upgrade::on`) to [`McpRelay::serve`] in a
-/// task. Refusals answer the status of `McpLaunchError::relay_status`
-/// without upgrading.
+/// The handshake (`schema/mcp-relay.fixture.json`, plan deltas D59): checks
+/// the upgrade headers and the bearer credential (`McpLaunchIssuer::verify`),
+/// starts and registers the server under the gate, and only then answers
+/// `101 Switching Protocols` with `Upgrade: codeg-ext-mcp`; a task takes the
+/// upgraded connection (`hyper::upgrade::on`) and relays it
+/// ([`McpRelay::serve`]). Refusals answer the status of
+/// `McpLaunchError::relay_status` (or 400/401 for the request's form) with an
+/// empty body and without upgrading.
 async fn relay_handshake(
     Extension(relay): Extension<Arc<McpRelay>>,
     Path(server_id): Path<String>,
-    request: Request,
+    mut request: Request,
 ) -> Response {
-    // NOT_IMPLEMENTED(P1)
-    let _ = (relay, server_id, request);
-    StatusCode::SERVICE_UNAVAILABLE.into_response()
+    let server = match relay.admit(&server_id, &request) {
+        Ok(server) => server,
+        Err(rejection) => {
+            tracing::debug!(
+                target: "codeg_lib::extensions::mcp_relay",
+                server = %server_id,
+                status = rejection.status,
+                "MCP relay handshake refused: {}",
+                rejection.reason
+            );
+            return refuse(rejection.status);
+        }
+    };
+    let running = match relay.launch(&server).await {
+        Ok(running) => running,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::mcp_relay",
+                ext_id = %server.instance,
+                server = %server.server_id,
+                "extension MCP server not started: {error}"
+            );
+            relay.deps.logs.append(
+                &server.instance,
+                LogLevel::Warn,
+                LogSource::Host,
+                &format!("MCP server {:?} not started: {error}", server.server_id),
+            );
+            return refuse(error.relay_status());
+        }
+    };
+    // Taken before answering: hyper resolves it once the 101 went out.
+    let on_upgrade = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        match on_upgrade.await {
+            Ok(upgraded) => {
+                if let Err(error) = relay.serve(running, upgraded).await {
+                    tracing::warn!(
+                        target: "codeg_lib::extensions::mcp_relay",
+                        ext_id = %server.instance,
+                        server = %server.server_id,
+                        "extension MCP relay failed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::mcp_relay",
+                    ext_id = %server.instance,
+                    server = %server.server_id,
+                    "the MCP launcher left before the relay started: {error}"
+                );
+                relay
+                    .end_server(running, "the launcher left before the relay started")
+                    .await;
+            }
+        }
+    });
+    (
+        StatusCode::SWITCHING_PROTOCOLS,
+        [
+            (header::CONNECTION, "Upgrade"),
+            (header::UPGRADE, RELAY_UPGRADE),
+        ],
+    )
+        .into_response()
+}
+
+/// A refused handshake: the status, `Connection: close`, no body.
+fn refuse(status: u16) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    (status, [(header::CONNECTION, "close")]).into_response()
+}
+
+fn rejection_reason(error: &McpLaunchError) -> &'static str {
+    match error {
+        McpLaunchError::UnknownCredential => "unknown credential",
+        McpLaunchError::ServerMismatch { .. } => "the credential is for another server",
+        McpLaunchError::Revoked { .. } => "the activation was revoked",
+        McpLaunchError::Unavailable(_) | McpLaunchError::Ext(_) => "unavailable",
+        McpLaunchError::MissingEnv | McpLaunchError::InvalidDescriptor(_) => "bad request",
+    }
+}
+
+/// Whether a (comma-separated, case-insensitive) header lists `token`.
+fn has_token(headers: &HeaderMap, name: HeaderName, token: &str) -> bool {
+    headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            value
+                .split(',')
+                .any(|item| item.trim().eq_ignore_ascii_case(token))
+        })
+}
+
+/// The `Authorization: Bearer <credential>` value.
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.trim().split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then(|| token.to_owned())
+}
+
+/// Equal, compared in time independent of where the bytes differ.
+fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn activation_of(server: &McpServerRef) -> ActivationRef {
+    ActivationRef::new(server.instance.clone(), server.activation.clone())
+}
+
+fn revoked(server: &McpServerRef) -> McpLaunchError {
+    McpLaunchError::Revoked {
+        instance: server.instance.clone(),
+    }
+}
+
+fn unavailable(server: &McpServerRef, reason: &str) -> McpLaunchError {
+    McpLaunchError::Unavailable(format!(
+        "MCP server {:?} of {}: {reason}",
+        server.server_id, server.instance
+    ))
+}
+
+/// `active`'s declaration of the MCP server `id`.
+fn declared_server<'a>(active: &'a ActiveExtension, id: &str) -> Option<&'a McpServerContribution> {
+    active
+        .manifest
+        .contributes
+        .mcp
+        .iter()
+        .find(|declared| declared.id.as_str() == id)
+}
+
+/// The Node.js range for a `node` MCP server: the extension's own
+/// `runtime.node`, or [`DEFAULT_NODE_RANGE`].
+fn node_range(active: &ActiveExtension) -> Result<VersionRange, McpLaunchError> {
+    match &active.manifest.runtime {
+        Some(RuntimeSpec::Node { node, .. }) => Ok(node.clone()),
+        _ => VersionRange::parse(DEFAULT_NODE_RANGE).map_err(|_| {
+            McpLaunchError::Unavailable(format!(
+                "the default Node.js range {DEFAULT_NODE_RANGE:?} does not parse"
+            ))
+        }),
+    }
+}
+
+/// The package executable `file` of the package at `package_dir`: it must
+/// exist and, symbolic links resolved, stay inside the package. Returns the
+/// path under `package_dir` (the one the manifest names).
+fn package_executable(
+    package_dir: &std::path::Path,
+    file: &PackagePath,
+) -> Result<PathBuf, String> {
+    let root = std::fs::canonicalize(package_dir)
+        .map_err(|error| format!("package directory {}: {error}", package_dir.display()))?;
+    let path = file.to_path(package_dir);
+    let resolved =
+        std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if !resolved.starts_with(&root) {
+        return Err(format!(
+            "{} resolves outside the package ({})",
+            file.as_str(),
+            resolved.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// The environment every extension process starts from (plan §5): the
+/// whitelisted variables of Codeg's own environment that are set, plus the
+/// extension's id and data directory.
+///
+/// The same list as the runtime's `extension_env` (both read
+/// [`INHERITED_ENV`]); that function takes an `ActivationSpec`, which a
+/// published activation no longer has, hence this copy. To be merged with it.
+fn base_env(active: &ActiveExtension) -> BTreeMap<String, OsString> {
+    let mut env = BTreeMap::new();
+    for name in INHERITED_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            env.insert((*name).to_owned(), value);
+        }
+    }
+    env.insert(
+        EXTENSION_ID_ENV.to_owned(),
+        OsString::from(active.instance().to_string()),
+    );
+    env.insert(
+        EXTENSION_DATA_DIR_ENV.to_owned(),
+        active.data_dir.clone().into_os_string(),
+    );
+    env
+}
+
+fn is_reserved_env(key: &str) -> bool {
+    key.get(..RESERVED_ENV_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_ENV_PREFIX))
+}
+
+/// Copies `stderr` line by line into `instance`'s log until it closes.
+fn log_stderr(logs: Arc<dyn LogSink>, instance: InstanceId, stderr: ChildStderr) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).split(b'\n');
+        while let Ok(Some(line)) = lines.next_segment().await {
+            let line = String::from_utf8_lossy(&line);
+            let line = line.strip_suffix('\r').unwrap_or(&line);
+            logs.append(&instance, LogLevel::Info, LogSource::Stderr, line);
+        }
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    // Most tests start a shell-script server and are Unix-only; on Windows
+    // their helpers go unused.
+    #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+    use std::convert::Infallible;
+    use std::time::Instant;
+
+    use codeg_extension::gate::ExpectedActivation;
+    use codeg_extension::ids::RecordGeneration;
+    use codeg_extension::manifest::Manifest;
+    use codeg_extension::mcp_launch::RELAY_STATUS_SWITCHING;
+    use codeg_extension::settings::SettingsTarget;
+    use codeg_extension::testing::settings::{FakeSettingsAccess, SettingsCall};
+    use codeg_extension::testing::{self, FakeActivationSource};
+    use serde_json::{json, Value};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    use super::*;
+
+    /// How long any single network step of a test may take.
+    pub(crate) const WAIT: Duration = Duration::from_secs(20);
+
+    const FIXTURE: &str =
+        include_str!("../../crates/codeg-extension/schema/mcp-relay.fixture.json");
+
+    /// A server that echoes its input.
+    pub(crate) const ECHO: &str = "#!/bin/sh\nexec cat\n";
+
+    #[derive(Default)]
+    struct RecordingLogs(Mutex<Vec<String>>);
+
+    impl LogSink for RecordingLogs {
+        fn append(
+            &self,
+            _instance: &InstanceId,
+            _level: LogLevel,
+            _source: LogSource,
+            message: &str,
+        ) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(message.to_owned());
+        }
+    }
+
+    impl RecordingLogs {
+        fn lines(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    /// The manifest of `acme.sentry` declaring the MCP server `sentry`, run
+    /// from the package file `bin/server.sh` with `env`.
+    pub(crate) fn sentry_manifest(env: Value) -> Arc<Manifest> {
+        let value = json!({
+            "format": 1,
+            "id": "acme.sentry",
+            "version": "1.0.0",
+            "codeg": ">=0.0.0",
+            "api": 1,
+            "title": { "en": "Sentry" },
+            "contributes": {
+                "mcp": [{ "id": "sentry", "command": "bin/server.sh", "env": env }]
+            }
+        });
+        Arc::new(serde_json::from_value(value).expect("test manifest"))
+    }
+
+    /// Writes `script` as the package's executable `bin/server.sh`.
+    pub(crate) fn write_server(package: &std::path::Path, script: &str) {
+        let bin = package.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin dir");
+        let path = bin.join("server.sh");
+        std::fs::write(&path, script).expect("server script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+        }
+    }
+
+    /// `acme.sentry` active as `activation`, its package at `package`.
+    pub(crate) fn active_sentry(
+        activation: &ActivationRef,
+        package: &std::path::Path,
+        env: Value,
+    ) -> ActiveExtension {
+        let mut active = testing::active_extension(activation.clone(), sentry_manifest(env));
+        active.package_dir = package.to_path_buf();
+        active.data_dir = package.join("data");
+        active
+    }
+
+    struct Harness {
+        relay: Arc<McpRelay>,
+        gate: Arc<RevocationGate>,
+        activations: Arc<FakeActivationSource>,
+        settings: Arc<FakeSettingsAccess>,
+        logs: Arc<RecordingLogs>,
+        switch: ExtensionsSwitch,
+        activation: ActivationRef,
+        server: McpServerRef,
+        package: tempfile::TempDir,
+    }
+
+    fn harness(script: &str) -> Harness {
+        harness_with("a1", script, json!({}), STOP_BUDGET)
+    }
+
+    fn harness_with(activation_id: &str, script: &str, env: Value, budget: Duration) -> Harness {
+        let package = tempfile::tempdir().expect("package dir");
+        write_server(package.path(), script);
+        let activation = testing::activation("acme.sentry", activation_id);
+        let gate = Arc::new(RevocationGate::new());
+        gate.publish(activation.clone(), || Ok::<(), Infallible>(()))
+            .expect("published");
+        let activations = FakeActivationSource::new();
+        activations.activate(active_sentry(&activation, package.path(), env));
+        let settings = Arc::new(FakeSettingsAccess::new());
+        settings.add_instance(
+            activation.instance.clone(),
+            SettingsTarget::Installed {
+                record: RecordGeneration::new(1),
+            },
+            None,
+        );
+        let logs = Arc::new(RecordingLogs::default());
+        let switch = ExtensionsSwitch::new(true);
+        let relay = McpRelay::build(
+            McpRelayDeps {
+                switch: switch.clone(),
+                gate: Arc::clone(&gate),
+                activations: activations.clone(),
+                settings: settings.clone(),
+                logs: logs.clone(),
+            },
+            budget,
+        );
+        let server = McpServerRef {
+            instance: activation.instance.clone(),
+            activation: activation.activation.clone(),
+            server_id: "sentry".to_owned(),
+        };
+        Harness {
+            relay,
+            gate,
+            activations,
+            settings,
+            logs,
+            switch,
+            activation,
+            server,
+            package,
+        }
+    }
+
+    impl Harness {
+        /// Revokes the activation (gate first, then the set) and waits for
+        /// its in-flight items.
+        async fn revoke(&self) -> codeg_extension::gate::DrainReport {
+            let report = self
+                .gate
+                .revoke_and_drain(&self.activation.instance, &ExpectedActivation::Current)
+                .await
+                .expect("revoked");
+            self.activations.deactivate(&self.activation.instance);
+            report
+        }
+
+        fn server_pid(&self) -> u32 {
+            std::fs::read_to_string(self.package.path().join("server.pid"))
+                .expect("pid file")
+                .trim()
+                .parse()
+                .expect("pid")
+        }
+    }
+
+    /// Serves `relay_routes(relay)` on `127.0.0.1:<random port>` and points
+    /// the relay at it.
+    async fn serve_relay(relay: &Arc<McpRelay>) -> u16 {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let router = relay_routes(Arc::clone(relay));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        relay.set_listener_port(Some(port));
+        port
+    }
+
+    /// Sends `head` to `127.0.0.1:port` and reads the answer's head (byte by
+    /// byte, so relayed bytes after it stay on the stream). Returns the
+    /// stream, the status and the head.
+    pub(crate) async fn handshake(port: u16, head: &str) -> (TcpStream, u16, String) {
+        tokio::time::timeout(WAIT, async {
+            let mut stream = TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            stream.write_all(head.as_bytes()).await.expect("send head");
+            let mut answer = Vec::new();
+            let mut byte = [0u8; 1];
+            while !answer.ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut byte).await.expect("read head");
+                assert!(
+                    read > 0,
+                    "closed during the handshake: {:?}",
+                    String::from_utf8_lossy(&answer)
+                );
+                answer.push(byte[0]);
+            }
+            let text = String::from_utf8_lossy(&answer).into_owned();
+            let status = text
+                .split(' ')
+                .nth(1)
+                .and_then(|status| status.parse().ok())
+                .expect("status line");
+            (stream, status, text)
+        })
+        .await
+        .expect("handshake in time")
+    }
+
+    /// Whether the response head has `name: value` (both case-insensitive).
+    pub(crate) fn has_header(head: &str, name: &str, value: &str) -> bool {
+        head.lines()
+            .filter_map(|line| line.split_once(':'))
+            .any(|(n, v)| {
+                n.trim().eq_ignore_ascii_case(name) && v.trim().eq_ignore_ascii_case(value)
+            })
+    }
+
+    /// One line from the relayed stream.
+    async fn read_line(stream: &mut TcpStream) -> String {
+        tokio::time::timeout(WAIT, async {
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while !line.ends_with(b"\n") {
+                let read = stream.read(&mut byte).await.expect("read line");
+                assert!(read > 0, "closed: {:?}", String::from_utf8_lossy(&line));
+                line.push(byte[0]);
+            }
+            String::from_utf8_lossy(&line).into_owned()
+        })
+        .await
+        .expect("line in time")
+    }
+
+    /// Whether the stream is closed: the next read is EOF (or a reset).
+    async fn closes(stream: &mut TcpStream) -> bool {
+        let mut buffer = [0u8; 64];
+        match tokio::time::timeout(WAIT, stream.read(&mut buffer)).await {
+            Ok(Ok(read)) => read == 0,
+            Ok(Err(_)) => true,
+            Err(_) => false,
+        }
+    }
+
+    #[cfg(unix)]
+    fn process_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    async fn wait_ended(relay: &McpRelay, count: u64) {
+        let mut ended = relay.ended.subscribe();
+        tokio::time::timeout(WAIT, ended.wait_for(|ended| *ended >= count))
+            .await
+            .expect("relay ended in time")
+            .expect("relay alive");
+    }
+
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_issue_binds_credential_to_server_and_activation() {
-        // issue(server) with the listener on port 4567: the descriptor's
-        // endpoint is http://127.0.0.1:4567, ext/activation/serverId are the
-        // server's; verify(serverId, credential) returns the same server.
+        let h = harness(ECHO);
+        h.relay.set_listener_port(Some(4567));
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        assert_eq!(descriptor.endpoint, "http://127.0.0.1:4567");
+        assert_eq!(descriptor.ext, h.server.instance);
+        assert_eq!(descriptor.activation, h.server.activation);
+        assert_eq!(descriptor.server_id, "sentry");
+        assert_eq!(descriptor.server(), h.server);
+        assert_eq!(descriptor.credential.len(), CREDENTIAL_BYTES * 2);
+        assert_eq!(
+            h.relay.verify("sentry", &descriptor.credential),
+            Ok(h.server.clone())
+        );
+
+        // Every descriptor gets its own credential; both verify.
+        let second = h.relay.issue(&h.server).expect("issued again");
+        assert_ne!(second.credential, descriptor.credential);
+        assert_eq!(
+            h.relay.verify("sentry", &second.credential),
+            Ok(h.server.clone())
+        );
+        assert_eq!(
+            h.relay.verify("sentry", &descriptor.credential),
+            Ok(h.server.clone())
+        );
+
+        // A server the activation does not declare is not issued.
+        let undeclared = McpServerRef {
+            server_id: "other".to_owned(),
+            ..h.server.clone()
+        };
+        assert!(matches!(
+            h.relay.issue(&undeclared),
+            Err(McpLaunchError::Unavailable(_))
+        ));
     }
 
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_issue_without_listener_is_unavailable() {
-        // No listener port: issue fails Unavailable (the seam then injects
-        // nothing and leaves a note).
+        let h = harness(ECHO);
+        assert!(matches!(
+            h.relay.issue(&h.server),
+            Err(McpLaunchError::Unavailable(_))
+        ));
+        h.relay.set_listener_port(Some(4567));
+        assert!(h.relay.issue(&h.server).is_ok());
+        h.relay.set_listener_port(None);
+        assert!(matches!(
+            h.relay.issue(&h.server),
+            Err(McpLaunchError::Unavailable(_))
+        ));
     }
 
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_verify_rejections() {
-        // Unknown credential: UnknownCredential; another server's id:
-        // ServerMismatch; after forget_activation: UnknownCredential or
-        // Revoked.
+        let h = harness(ECHO);
+        h.relay.set_listener_port(Some(4567));
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+
+        assert_eq!(
+            h.relay.verify("sentry", "forged"),
+            Err(McpLaunchError::UnknownCredential)
+        );
+        assert_eq!(
+            h.relay.verify("other", &descriptor.credential),
+            Err(McpLaunchError::ServerMismatch {
+                expected: "sentry".to_owned(),
+                requested: "other".to_owned(),
+            })
+        );
+
+        h.relay.forget_activation(&h.activation);
+        assert_eq!(
+            h.relay.verify("sentry", &descriptor.credential),
+            Err(McpLaunchError::UnknownCredential)
+        );
+
+        // Revoked without being forgotten: refused as revoked once, then
+        // unknown (verify dropped it); nothing new is issued for it.
+        let again = h.relay.issue(&h.server).expect("issued again");
+        h.revoke().await;
+        assert_eq!(
+            h.relay.verify("sentry", &again.credential),
+            Err(McpLaunchError::Revoked {
+                instance: h.server.instance.clone()
+            })
+        );
+        assert_eq!(
+            h.relay.verify("sentry", &again.credential),
+            Err(McpLaunchError::UnknownCredential)
+        );
+        assert!(matches!(
+            h.relay.issue(&h.server),
+            Err(McpLaunchError::Unavailable(_))
+        ));
     }
 
+    /// Replays `schema/mcp-relay.fixture.json` over real TCP. Status codes
+    /// and the `Upgrade` header are compared, not whole responses: hyper adds
+    /// its own headers (`date`, `content-length`).
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_handshake_matches_the_fixture() {
-        // Replay schema/mcp-relay.fixture.json against relay_routes: each
-        // request gets the fixture's status; the valid one gets 101 with
-        // Upgrade: codeg-ext-mcp.
+        let fixture: Value = serde_json::from_str(FIXTURE).expect("fixture");
+        let descriptor = &fixture["descriptor"];
+        let fixture_credential = descriptor["credential"].as_str().expect("credential");
+        let fixture_host = descriptor["endpoint"]
+            .as_str()
+            .and_then(|endpoint| endpoint.strip_prefix("http://"))
+            .expect("endpoint");
+        let activation_id = descriptor["activation"].as_str().expect("activation");
+        assert_eq!(descriptor["ext"], "acme.sentry");
+        assert_eq!(descriptor["serverId"], "sentry");
+
+        // Each case against a fresh relay that issued the fixture's
+        // descriptor (with its own credential and port substituted).
+        let replay = |raw: &str, revoke: bool| {
+            let raw = raw.to_owned();
+            async move {
+                let h = harness_with(activation_id, ECHO, json!({}), STOP_BUDGET);
+                let port = serve_relay(&h.relay).await;
+                let issued = h.relay.issue(&h.server).expect("issued");
+                if revoke {
+                    h.revoke().await;
+                }
+                let raw = raw
+                    .replace(fixture_credential, &issued.credential)
+                    .replace(fixture_host, &format!("127.0.0.1:{port}"));
+                let (stream, status, head) = handshake(port, &raw).await;
+                drop(stream);
+                (status, head, h)
+            }
+        };
+
+        let rejections = fixture["rejections"].as_array().expect("rejections");
+        assert!(!rejections.is_empty());
+        for case in rejections {
+            let name = case["case"].as_str().expect("case");
+            let raw = case["raw"].as_str().expect("raw");
+            let revoke = case["issued"]
+                .as_str()
+                .is_some_and(|issued| issued.contains("revoked"));
+            let expected = case["status"].as_u64().expect("status");
+            let (status, head, _h) = replay(raw, revoke).await;
+            assert_eq!(u64::from(status), expected, "{name}: {head}");
+            assert!(
+                !has_header(&head, "upgrade", RELAY_UPGRADE),
+                "{name}: {head}"
+            );
+        }
+
+        // The valid handshake upgrades (it starts the server: Unix only).
+        #[cfg(unix)]
+        {
+            let raw = fixture["request"]["raw"].as_str().expect("request");
+            let expected = fixture["response"]["status"].as_u64().expect("status");
+            assert_eq!(expected, u64::from(RELAY_STATUS_SWITCHING));
+            let (status, head, h) = replay(raw, false).await;
+            assert_eq!(u64::from(status), expected, "{head}");
+            assert!(has_header(&head, "upgrade", RELAY_UPGRADE), "{head}");
+            assert!(has_header(&head, "connection", "upgrade"), "{head}");
+            // The launcher left: the server is ended.
+            wait_ended(&h.relay, 1).await;
+            assert_eq!(h.gate.in_flight(&h.activation), 0);
+        }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_pipes_bytes_both_ways() {
-        // A declared server that echoes stdin to stdout: bytes written on the
-        // upgraded connection come back.
+        let h = harness(ECHO);
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(h.gate.in_flight(&h.activation), 1);
+
+        let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n";
+        stream.write_all(request.as_bytes()).await.expect("send");
+        assert_eq!(read_line(&mut stream).await, request);
+        stream.write_all(b"second\n").await.expect("send");
+        assert_eq!(read_line(&mut stream).await, "second\n");
+
+        // The launcher closes its side: the relay ends the server and closes.
+        stream.shutdown().await.expect("half-close");
+        assert!(closes(&mut stream).await);
+        wait_ended(&h.relay, 1).await;
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
+
+        // A server that exits closes the connection: the launcher reads EOF.
+        let h = harness("#!/bin/sh\nhead -n 1\n");
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        stream.write_all(b"only\n").await.expect("send");
+        assert_eq!(read_line(&mut stream).await, "only\n");
+        assert!(closes(&mut stream).await);
+        wait_ended(&h.relay, 1).await;
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_expands_setting_references_with_secrets() {
-        // env LINEAR_TOKEN = "${setting:token}" with a secret token in a
-        // FakeSettingsAccess: the spawned server sees the value; logs never
-        // contain it.
+        const SECRET: &str = "s3cret-token-value";
+        let h = harness_with(
+            "a1",
+            "#!/bin/sh\n\
+             printf '%s|%s|%s|%s\\n' \"$LINEAR_TOKEN\" \"$REGION\" \"${CODEG_ACP_FS_POLICY:-unset}\" \"$CODEG_EXTENSION_ID\"\n\
+             echo \"server says hello\" >&2\n\
+             exec cat\n",
+            json!({
+                "LINEAR_TOKEN": "${setting:token}",
+                "REGION": "eu-${setting:region}",
+                "CODEG_ACP_FS_POLICY": "off"
+            }),
+            STOP_BUDGET,
+        );
+        h.settings.set_secret(&h.server.instance, "token", SECRET);
+        let mut values = serde_json::Map::new();
+        values.insert("region".to_owned(), json!("central"));
+        h.settings.set_values(&h.server.instance, values);
+
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(
+            read_line(&mut stream).await,
+            format!("{SECRET}|eu-central|unset|acme.sentry\n")
+        );
+        assert!(h.settings.calls().contains(&SettingsCall::Resolve {
+            instance: h.server.instance.clone(),
+            secrets: SecretInclusion::Include,
+        }));
+
+        drop(stream);
+        wait_ended(&h.relay, 1).await;
+        let lines = h.logs.lines();
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|line| !line.contains(SECRET)), "{lines:?}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_revocation_ends_the_server() {
-        // Revoke the activation while a server runs: the server process (and
-        // its children) end, the connection closes, in-flight returns to 0.
+        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec cat\n");
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let head = descriptor.request_head().expect("head");
+        let (mut stream, status, answer) = handshake(port, &head).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{answer}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        let pid = h.server_pid();
+        assert!(process_alive(pid));
+
+        let report = h.revoke().await;
+        assert_eq!(report.drained, 1);
+        assert_eq!(report.kinds, vec![InFlightKind::McpServer]);
+        assert!(
+            !process_alive(pid),
+            "the server exited before the drain returned"
+        );
+        assert!(closes(&mut stream).await);
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
+
+        // The cached descriptor is refused from now on.
+        let (_, status, answer) = handshake(port, &head).await;
+        assert_eq!(status, 410, "{answer}");
     }
 
     #[tokio::test]
-    #[ignore = "P1: pending"]
     async fn mcp_relay_refuses_when_switch_off() {
-        // switch off: issue Unavailable; a handshake gets 503.
+        let h = harness(ECHO);
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued while on");
+        h.switch.set(false);
+        assert!(matches!(
+            h.relay.issue(&h.server),
+            Err(McpLaunchError::Unavailable(_))
+        ));
+        let (_, status, head) = handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_UNAVAILABLE, "{head}");
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
+    }
+
+    /// A server that ignores SIGTERM is killed after the stop budget, and
+    /// the revocation returns only once it exited.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_revocation_waits_for_the_server_to_exit() {
+        let budget = Duration::from_millis(400);
+        let h = harness_with(
+            "a1",
+            "#!/bin/sh\ntrap '' TERM\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n",
+            json!({}),
+            budget,
+        );
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        let pid = h.server_pid();
+
+        let started = Instant::now();
+        let report = h.revoke().await;
+        assert!(started.elapsed() >= budget, "{:?}", started.elapsed());
+        assert_eq!(report.drained, 1);
+        assert!(!process_alive(pid), "the drain returned before the kill");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_launcher_disconnect_ends_the_server() {
+        // `tail` does not read stdin: only the relay can end it.
+        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n");
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        let pid = h.server_pid();
+
+        drop(stream);
+        wait_ended(&h.relay, 1).await;
+        assert!(!process_alive(pid));
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
+        // The activation itself is untouched: a new launch works.
+        assert!(h.gate.is_valid(&h.activation));
     }
 }
