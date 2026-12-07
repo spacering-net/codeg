@@ -13,7 +13,7 @@
 //! gets no explicit entries, but one inherited from a parent directory that
 //! carries inheritable entries is not looked at by [`verify_private`].
 
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -24,8 +24,6 @@ use super::PlatformError;
 
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
-/// `DIR_MODE` as libc's `mode_t` (`u32` on Linux, `u16` on macOS).
-const DIR_MODE_T: libc::mode_t = 0o700;
 
 pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
     DirBuilder::new().mode(DIR_MODE).create(path)?;
@@ -40,14 +38,19 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
 /// Sets the directory just created at `path` to exactly `0700` through a
 /// descriptor that does not follow a link swapped in at `path`.
 ///
+/// Trailing `/` and `/.` are dropped first: they make the kernel resolve the
+/// last component as a directory, i.e. follow a link there despite
+/// `O_NOFOLLOW`.
+///
 /// A umask that takes the owner's own read bit (say `0o477`, which leaves
-/// `mkdir` at `0300`) makes that read-only open fail. Then the mode is set
-/// with `fchmodat(AT_SYMLINK_NOFOLLOW)`, which needs no read access and never
-/// follows a link at `path` (macOS natively; glibc 2.32+ and musl through an
-/// `O_PATH|O_NOFOLLOW` descriptor). Where the C library cannot do that
-/// (older glibc answers `ENOTSUP`), the call fails and the caller removes the
-/// directory: it is never chmod'ed through a path that could be a link.
+/// `mkdir` at `0300`) makes the read-only open fail. Then
+/// [`set_mode_without_read`] opens the entry with a descriptor that needs no
+/// read access (still no-follow and directory-only, so a link or a file
+/// swapped in at `path` is refused) and sets the mode on that same
+/// descriptor. Never by path: a path can name something else by the time the
+/// mode is applied.
 fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
+    let (path, _) = strip_trailing_dir_marks(path);
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
@@ -55,29 +58,68 @@ fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
     match opened {
         Ok(dir) => dir.set_permissions(Permissions::from_mode(DIR_MODE)),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{} contains a NUL byte", path.display()),
-                )
-            })?;
-            // SAFETY: `c_path` is a NUL-terminated string that outlives the
-            // call; AT_FDCWD resolves a relative path as the open above did.
-            let rc = unsafe {
-                libc::fchmodat(
-                    libc::AT_FDCWD,
-                    c_path.as_ptr(),
-                    DIR_MODE_T,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            };
-            if rc != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+            set_mode_without_read(path)
         }
         Err(error) => Err(error),
     }
+}
+
+/// Linux: an `O_PATH` descriptor needs no permission on the directory itself
+/// (only search on its parents). `fchmod` does not take an `O_PATH`
+/// descriptor, so the mode goes through `/proc/self/fd/<fd>`, which names
+/// exactly the inode the descriptor holds (how glibc implements
+/// `fchmodat(AT_SYMLINK_NOFOLLOW)`). Without `/proc` this fails and the
+/// caller removes the directory.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn set_mode_without_read(path: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(path)?;
+    if !dir.metadata()?.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+    fs::set_permissions(
+        format!("/proc/self/fd/{}", dir.as_raw_fd()),
+        Permissions::from_mode(DIR_MODE),
+    )
+}
+
+/// macOS: `O_SEARCH` opens a directory for search only, which a `0300`
+/// directory still allows its owner; `fchmod` takes that descriptor. A umask
+/// that also takes the owner's search bit makes the open fail and the caller
+/// removes the directory.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn set_mode_without_read(path: &Path) -> io::Result<()> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    if !dir.metadata()?.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+    dir.set_permissions(Permissions::from_mode(DIR_MODE))
+}
+
+/// Other Unixes: no descriptor without read access is used here, so a umask
+/// that takes the owner's read bit fails the creation (the caller removes the
+/// directory) rather than setting the mode through a path.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+fn set_mode_without_read(path: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "{} was created without owner read access (umask) and its mode cannot be set without following links here",
+            path.display()
+        ),
+    ))
 }
 
 pub(super) fn create_private_dir_all(path: &Path) -> Result<(), PlatformError> {
