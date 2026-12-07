@@ -151,7 +151,9 @@ function BrowserOpener() {
   return (
     <button
       type="button"
-      onClick={() => host?.open({ kind: "browser", url: "https://example.com" })}
+      onClick={() =>
+        host?.open({ kind: "browser", url: "https://example.com" })
+      }
     >
       open page
     </button>
