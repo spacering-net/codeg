@@ -73,3 +73,71 @@ if (typeof Range !== "undefined") {
       y: 0,
     }) as DOMRect
 }
+if (typeof window !== "undefined") {
+  // Newer Node versions define `localStorage` on the global object themselves
+  // (backed by `--localstorage-file`), and that accessor shadows the one jsdom
+  // installs — it returns undefined when the flag is absent, so every suite
+  // that saves a preference here (`settings:mention-panel:v1`, the composer
+  // drafts, the stats range) silently read the defaults instead. Give the
+  // tests a real in-memory Storage when, and only when, that happened.
+  //
+  // The methods go on `Storage.prototype`, not on the instance: suites that
+  // pin a storage failure (`vi.spyOn(Storage.prototype, "setItem")` throwing
+  // QuotaExceededError) only see a prototype method, so an own-property set
+  // would silently swallow the write and fail the very tests about refusing
+  // it. Backing each instance with its own map keeps `localStorage` and
+  // `sessionStorage` separate.
+  const backing = new WeakMap<object, Map<string, string>>()
+  const items = (self: object) => {
+    let map = backing.get(self)
+    if (!map) {
+      map = new Map()
+      backing.set(self, map)
+    }
+    return map
+  }
+  const shared: Record<string, unknown> = {
+    key(index: number) {
+      return Array.from(items(this as unknown as object).keys())[index] ?? null
+    },
+    getItem(key: string) {
+      return items(this as unknown as object).get(String(key)) ?? null
+    },
+    setItem(key: string, value: string) {
+      items(this as unknown as object).set(String(key), String(value))
+    },
+    removeItem(key: string) {
+      items(this as unknown as object).delete(String(key))
+    },
+    clear() {
+      items(this as unknown as object).clear()
+    },
+  }
+  for (const name of ["localStorage", "sessionStorage"] as const) {
+    if (window[name]) continue
+    try {
+      for (const [key, value] of Object.entries(shared)) {
+        Object.defineProperty(Storage.prototype, key, {
+          value,
+          configurable: true,
+          writable: true,
+        })
+      }
+      // `length` is a getter, not a value: the store walks `length` + `key(i)`
+      // to read what is stored, so a frozen 0 would hide every entry.
+      Object.defineProperty(Storage.prototype, "length", {
+        get(this: object) {
+          return items(this).size
+        },
+        configurable: true,
+      })
+      Object.defineProperty(window, name, {
+        value: Object.create(Storage.prototype) as Storage,
+        configurable: true,
+        writable: true,
+      })
+    } catch {
+      // A non-configurable accessor: leave it, the suite fails loudly.
+    }
+  }
+}

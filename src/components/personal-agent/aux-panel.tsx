@@ -36,9 +36,9 @@ import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
+import { useActivity } from "@/stores/personal-agent-activity-store"
 import { readGroups } from "@/lib/activity-groups"
 import type { PersonalAgentSnapshot } from "@/lib/types"
-import { useActivity } from "@/stores/personal-agent-activity-store"
 import { useChatMotion } from "@/hooks/use-chat-motion"
 import {
   usePersonalAgentUi,
@@ -67,6 +67,7 @@ export function PersonalAgentAuxPanel({
   const tabs = useTranslations("PersonalAgent.detail.tabs")
   const tab = usePersonalAgentUi((s) => s.auxTab)
   const setTab = usePersonalAgentUi((s) => s.setAuxTab)
+  const value = tab
   const work = useWork()
   const { botId, itemVersion, dispatchVersion, routineVersion } =
     usePersonalAgent()
@@ -100,13 +101,17 @@ export function PersonalAgentAuxPanel({
       className="@container/aux flex h-full min-h-0 flex-col overflow-hidden"
     >
       <Tabs
-        value={tab}
+        value={value}
         onValueChange={(v) => setTab(v as AuxTab)}
         className="flex h-full min-h-0 flex-col gap-0"
       >
+        {/* The head is the panel's own — its face, the bell, the menu, the tab
+            row. A web page the assistant opens is not drawn here at all: it
+            goes to the transcript's side panel popup, so these tabs never
+            have to give the panel up. */}
         <AuxHead snapshot={snapshot} inDrawer={inDrawer}>
-          {/* shadcn's own tabs, the width of the panel: a word too long
-              for a narrow one gives way at its end. */}
+          {/* shadcn's own tabs, the width of the panel: a word too long for
+              a narrow one gives way at its end. */}
           <TabsList aria-label={t("title")} className="w-full">
             {TABS.map((value) => {
               const label = tabs(value)

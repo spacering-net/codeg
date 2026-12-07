@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { formatDistanceToNow } from "date-fns"
 import { enUS, zhCN, zhTW } from "date-fns/locale"
-import { File, Folder } from "lucide-react"
+import { Compass, File, Folder } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -33,6 +33,8 @@ import {
 } from "@/components/ui/command"
 import { cn } from "@/lib/utils"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import { useBrowserSurface } from "@/hooks/use-browser-surface"
+import { normalizeTypedAddress } from "@/components/browser/browser-toolbar"
 
 type SearchTab = "conversations" | "files"
 
@@ -63,6 +65,8 @@ export function SearchCommandDialog({
   const { openConversations } = useWorkbenchRoute()
   const { openFilePreview } = useWorkspaceActions()
   const { revealInFileTree } = useAuxPanelContext()
+  const browserSurface = useBrowserSurface()
+  const browserT = useTranslations("Folder")
 
   const [activeTab, setActiveTab] = useState<SearchTab>("conversations")
   // The search box owns the keyboard: the dialog opens with the cursor in it,
@@ -77,6 +81,15 @@ export function SearchCommandDialog({
   const [agentFilter, setAgentFilter] = useState<AgentType | null>(null)
   const [results, setResults] = useState<DbConversationSummary[]>([])
   const [searching, setSearching] = useState(false)
+  // Typing an address here opens it in the browser, the way ⌘L then Enter
+  // would — the palette is where people reach for "go somewhere" first. Only
+  // something that reads as an address qualifies, so `spd` keeps searching
+  // conversations instead of trying to navigate to it.
+  const typedAddress = useMemo(() => {
+    const text = query.trim()
+    if (!text || /\s/.test(text)) return null
+    return normalizeTypedAddress(text)
+  }, [query])
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   const folderPath = folder?.path ?? ""
@@ -302,13 +315,17 @@ export function SearchCommandDialog({
         {/* Conversations tab */}
         {activeTab === "conversations" && (
           <>
-            <CommandEmpty>
-              {searching
-                ? t("searching")
-                : !query.trim() && !agentFilter
-                  ? t("typeToSearch")
-                  : t("noResults")}
-            </CommandEmpty>
+            {/* An address that is about to open a page is a result, not a
+                miss: "No results found." above it would be a lie. */}
+            {!(typedAddress && browserSurface.placement) && (
+              <CommandEmpty>
+                {searching
+                  ? t("searching")
+                  : !query.trim() && !agentFilter
+                    ? t("typeToSearch")
+                    : t("noResults")}
+              </CommandEmpty>
+            )}
             {results.length > 0 && (
               <CommandGroup>
                 {results.map((conv) => (
@@ -372,6 +389,44 @@ export function SearchCommandDialog({
               </CommandGroup>
             )}
           </>
+        )}
+        {/* Browser — last, so Enter still prefers a real conversation or file
+            result over "navigate somewhere". */}
+        {browserSurface.placement && (
+          <CommandGroup>
+            {typedAddress ? (
+              <CommandItem
+                forceMount
+                value={`open-in-browser ${typedAddress}`}
+                onSelect={() => {
+                  browserSurface.openPage(typedAddress)
+                  onOpenChange(false)
+                }}
+              >
+                <Compass className="w-4 h-4 shrink-0 text-muted-foreground" />
+                <span className="flex-1 truncate">{typedAddress}</span>
+                <span className="text-xs text-muted-foreground shrink-0">
+                  {browserT("fileWorkspace.newBrowserTab")}
+                </span>
+              </CommandItem>
+            ) : (
+              !query.trim() && (
+                <CommandItem
+                  forceMount
+                  value="open-in-browser"
+                  onSelect={() => {
+                    browserSurface.openPage()
+                    onOpenChange(false)
+                  }}
+                >
+                  <Compass className="w-4 h-4 shrink-0 text-muted-foreground" />
+                  <span className="flex-1 truncate">
+                    {browserT("statusBar.quickActions.browserTab")}
+                  </span>
+                </CommandItem>
+              )
+            )}
+          </CommandGroup>
         )}
       </CommandList>
     </CommandDialog>

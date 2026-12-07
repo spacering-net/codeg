@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "Alternar asistentes",
         "description": "En la página de asistentes: cambiar entre los asistentes abiertos más recientemente"
+      },
+      "open_browser_tab": {
+        "title": "Abrir pestaña del navegador",
+        "description": "Abre una pestaña vacía con el campo de dirección listo."
+      },
+      "focus_address_bar": {
+        "title": "Enfocar la barra de direcciones",
+        "description": "Coloca el cursor en el campo de dirección de la página abierta."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "Escribe para buscar conversaciones",
       "typeToSearchFiles": "Escribe para buscar archivos o directorios",
       "noResults": "No se encontraron resultados.",
-      "untitledConversation": "Conversación sin título"
+      "untitledConversation": "Conversación sin título",
+      "openInBrowser": "Abrir {url} en el navegador"
     },
     "folderTitleBar": {
       "showSidebar": "Mostrar barra lateral",
@@ -5938,7 +5947,7 @@
     "proxyUnsupported": "No disponible en esta versión de macOS (se necesita 14 o posterior).",
     "proxyUnusable": "El proxy configurado no es de un tipo que las pestañas del navegador puedan usar (solo http y socks5).",
     "suspendTitle": "Descargar pestañas en segundo plano",
-    "suspendHint": "Libera la memoria de las pestañas del navegador que llevan 30 minutos en segundo plano. Se vuelven a cargar al regresar; se pierden la posición de desplazamiento y el historial.",
+    "suspendHint": "Libera la memoria de las pestañas del navegador que llevan 5 minutos en segundo plano. Se vuelven a cargar al regresar; se pierden la posición de desplazamiento y el historial.",
     "downloadsTitle": "Descargas",
     "downloadsHint": "Los archivos que descarga una página se guardan en {dir}. No se abre nada automáticamente y nunca se reemplaza un archivo existente.",
     "rulesTitle": "Reglas de sitio",
@@ -10057,6 +10066,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "Volver al panel"
+    },
     "toolbar": {
       "back": "Atrás",
       "forward": "Adelante",
@@ -10511,7 +10523,12 @@
       "startedValue": "Iniciada el {when}",
       "pendingValue": "Con el próximo mensaje empieza una sesión nueva: {reason}",
       "agent": "Agente",
-      "state": "Estado"
+      "state": "Estado",
+      "compactNow": "Compactar ahora",
+      "compactAt": "Autocompacta al {percent}%",
+      "compactAtOff": "Autocompactación desactivada",
+      "compactAtHint": "Cambiar dónde ordena codeg su contexto",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "Esperando la respuesta de {name}: {text}",
@@ -11403,7 +11420,11 @@
       "newSession": "Iniciar una sesión nueva…",
       "stopAll": "Detener todo",
       "stopAllHint": "Detiene la respuesta, el trabajo que encargó y los mensajes que nadie ha empezado",
-      "stoppedAll": "Se detuvo todo lo que tenía en marcha este asistente"
+      "stoppedAll": "Se detuvo todo lo que tenía en marcha este asistente",
+      "compactAt": "Autocompacta al {percent}%",
+      "compactAtOff": "Autocompactación desactivada",
+      "compactAtHint": "Cambiar dónde ordena codeg su contexto",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "¿Iniciar una sesión nueva?",

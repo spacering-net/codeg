@@ -18,15 +18,47 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
-import type { PersonalAgentInfo, PersonalAgentStatus } from "@/lib/types"
+import type {
+  AgentSkillItem,
+  AgentType,
+  PersonalAgentInfo,
+  PersonalAgentStatus,
+} from "@/lib/types"
 
 const api = vi.hoisted(() => ({
   personalAgentSend: vi.fn(),
   personalAgentCancel: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
+// The skills a `/` scan would find: the scan itself is the agent-skills hook's
+// own, tested there, so here a test states what is on disk. They are the only
+// rows this box's menu has — it never lists the brain's session commands — so
+// no agent-options probe is involved.
+const skillScan = vi.hoisted(() => ({
+  list: [] as AgentSkillItem[],
+  calls: [] as [AgentType | null, string | null][],
+}))
+vi.mock("@/hooks/use-agent-skills", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/use-agent-skills")>()
+  return {
+    ...actual,
+    useAgentSkills: (
+      agentType: AgentType | null,
+      workspacePath?: string | null
+    ) => {
+      skillScan.calls.push([agentType, workspacePath ?? null])
+      return agentType ? skillScan.list : []
+    },
+  }
+})
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
+}))
+
+const handoff = vi.hoisted(() => ({
+  insertFileReferences: vi.fn(),
+  appendFilesFromInput: vi.fn(async (_files: unknown) => {}),
 }))
 
 // The editor and the attachment plumbing are the conversation box's own,
@@ -41,6 +73,8 @@ vi.mock("@/components/chat/composer/rich-composer", () => ({
       onSubmit?: () => void
       onReady?: () => void
       disabled?: boolean
+      isExternalMenuOpen?: boolean
+      onExternalMenuKeyDown?: (event: KeyboardEvent) => boolean
     },
     ref
   ) {
@@ -48,13 +82,83 @@ vi.mock("@/components/chat/composer/rich-composer", () => ({
     // inside the change it is told of.
     const [text, setTextState] = useState("")
     const current = useRef("")
+    // Where typing leaves the caret: the end of what was typed.
+    const caret = useRef(0)
+    const surface = useRef<HTMLTextAreaElement>(null)
     const { onChange } = props
     useImperativeHandle(ref, () => {
-      // As the editor does, an edit through the handle is told of too.
+      // As the editor does, an edit through the handle is told of too, and
+      // leaves the caret after it.
       const setText = (next: string) => {
         current.current = next
+        caret.current = next.length
         setTextState(next)
         onChange?.(next)
+      }
+      // Enough of an editor for the code that reads one: the caret's paragraph
+      // (where the `/` menu reads its trigger), the doc walk the attachment
+      // count does, and the chain a picked row runs to swap the typed trigger
+      // for its badge — serialized here as the token the badge stands for.
+      const fallbackDom = document.createElement("div")
+      const editor = {
+        state: {
+          doc: { descendants: () => {} },
+          get selection() {
+            const value = current.current
+            const offset = Math.max(0, Math.min(caret.current, value.length))
+            return {
+              empty: true,
+              $from: {
+                parent: {
+                  content: { size: value.length },
+                  textBetween: (from: number, to: number) =>
+                    value.slice(from, to),
+                },
+                parentOffset: offset,
+                pos: offset,
+              },
+            }
+          },
+        },
+        view: {
+          get dom() {
+            return surface.current ?? fallbackDom
+          },
+        },
+        isActive: () => false,
+        chain: () => {
+          let range: { from: number; to: number } | null = null
+          let token = ""
+          let suffix = ""
+          const chain = {
+            focus: () => chain,
+            deleteRange: (next: { from: number; to: number }) => {
+              range = next
+              return chain
+            },
+            insertReference: (reference: {
+              id: string
+              meta?: { invocationPrefix?: string }
+            }) => {
+              token = `${reference.meta?.invocationPrefix ?? "/"}${reference.id}`
+              return chain
+            },
+            insertContent: (content: string | object) => {
+              if (typeof content === "string") suffix += content
+              return chain
+            },
+            run: () => {
+              const value = current.current
+              const cut = range ?? { from: value.length, to: value.length }
+              setText(
+                `${value.slice(0, cut.from)}${token}${suffix}${value.slice(
+                  cut.to
+                )}`
+              )
+            },
+          }
+          return chain
+        },
       }
       return {
         getText: () => current.current,
@@ -75,20 +179,39 @@ vi.mock("@/components/chat/composer/rich-composer", () => ({
         }),
         clear: () => setText(""),
         focus: () => {},
-        getEditor: () => null,
+        getEditor: () => editor,
       }
     }, [onChange])
     const { onReady } = props
     useEffect(() => onReady?.(), [onReady])
     return (
       <textarea
+        ref={surface}
         aria-label={props.ariaLabel}
         placeholder={props.placeholder}
         data-class={props.className}
         disabled={props.disabled}
         value={text}
+        onKeyDown={(event) => {
+          // The menu owns Enter/arrows while it is open, as the real editor's
+          // routed keydown does.
+          if (
+            props.isExternalMenuOpen &&
+            props.onExternalMenuKeyDown?.(event.nativeEvent)
+          ) {
+            event.preventDefault()
+            return
+          }
+          // And with no menu open, Enter is the send the editor performs.
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault()
+            props.onSubmit?.()
+          }
+        }}
         onChange={(e) => {
           current.current = e.target.value
+          // Typing leaves the caret after what was typed.
+          caret.current = e.target.value.length
           setTextState(e.target.value)
           props.onChange?.(e.target.value)
         }}
@@ -116,6 +239,8 @@ vi.mock("@/components/chat/composer/use-composer-attachments", () => ({
     isDragActive: false,
     showNativePaperclip: true,
     removeAttachment: () => {},
+    insertFileReferences: handoff.insertFileReferences,
+    appendFilesFromInput: handoff.appendFilesFromInput,
   }),
 }))
 vi.mock("@/components/chat/composer/use-reference-search", () => ({
@@ -144,6 +269,7 @@ import {
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { emitAttachPageToSession } from "@/lib/session-attachment-events"
 
 import { PersonalAgentComposer } from "./composer"
 
@@ -633,5 +759,184 @@ describe("PersonalAgentComposer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }))
     })
     expect(onSent).not.toHaveBeenCalled()
+  })
+})
+
+// The assistant's box takes the session's `/` menu through the same extracted
+// hook the task box uses: rows from the skills on disk, a pick inserted as the
+// badge that serializes to its token, and Enter left to the menu only while it
+// is open. The rows are skills only — the brain's session commands (a typed
+// `/compact` among them) are not offered here — and an assistant with no brain
+// at all offers nothing.
+describe("PersonalAgentComposer and its `/` menu", () => {
+  const deploy = {
+    id: "deploy",
+    name: "Deploy",
+    description: "Ship the build",
+    scope: "project",
+    layout: "markdown_file",
+    path: "/tmp/pa/.agents/skills/deploy/SKILL.md",
+    read_only: false,
+  } as AgentSkillItem
+
+  // The brain the box talks with: the agent that advertises no skills of its
+  // own until a session connects.
+  const brainAgent = {
+    ...agent,
+    agent_type: "claude_code",
+  } as PersonalAgentInfo
+
+  function drawBox(next: PersonalAgentInfo = brainAgent) {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PersonalAgentComposer
+          agent={next}
+          agentName="Aide"
+          status={status(null)}
+          quoting={null}
+          onClearQuote={() => {}}
+        />
+      </NextIntlClientProvider>
+    )
+    return screen.getByRole("textbox", {
+      name: "Message to your personal agent",
+    }) as HTMLTextAreaElement
+  }
+
+  beforeEach(() => {
+    skillScan.list = [deploy]
+    skillScan.calls.length = 0
+  })
+
+  it("lists a skill from disk when `/` is typed", () => {
+    const box = drawBox()
+    fireEvent.change(box, { target: { value: "/" } })
+
+    expect(screen.getByText("Deploy")).toBeTruthy()
+    // Scanned for the assistant's own brain, in the assistant's own folder.
+    expect(skillScan.calls).toContainEqual(["claude_code", "/tmp/pa"])
+  })
+
+  it("inserts the skill as a badge and sends its token", async () => {
+    const box = drawBox()
+    fireEvent.change(box, { target: { value: "/dep" } })
+    expect(screen.getByText("Deploy")).toBeTruthy()
+
+    // Enter belongs to the menu while it is open: it picks, it does not send.
+    fireEvent.keyDown(box, { key: "Enter" })
+    expect(api.personalAgentSend).not.toHaveBeenCalled()
+    // The typed trigger is gone, the badge's token is in its place.
+    expect(box.value).toBe("/deploy ")
+    expect(screen.queryByText("Deploy")).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    })
+    expect(api.personalAgentSend).toHaveBeenCalledWith(
+      "/deploy ",
+      [],
+      null,
+      null,
+      null,
+      null
+    )
+  })
+
+  it("offers nothing for an assistant with no brain", () => {
+    const box = drawBox({ ...agent, agent_type: null } as PersonalAgentInfo)
+    fireEvent.change(box, { target: { value: "/" } })
+
+    // Nothing to run a skill on, so the row would promise what no agent can do.
+    expect(screen.queryByText("Deploy")).toBeNull()
+    expect(skillScan.calls).toContainEqual([null, "/tmp/pa"])
+  })
+
+  it("sends on Enter with the menu closed", async () => {
+    const box = drawBox()
+    fireEvent.change(box, { target: { value: "hello" } })
+    expect(screen.queryByText("Deploy")).toBeNull()
+
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" })
+    })
+    expect(api.personalAgentSend).toHaveBeenCalledWith(
+      "hello",
+      [],
+      null,
+      null,
+      null,
+      null
+    )
+  })
+})
+
+// What the browser's "send to chat" hands over arrives here, in the box that
+// asked for it: a pick, a screenshot, the console — the same badge the
+// conversation's box shows. Addressed anywhere else, it is left alone.
+describe("PersonalAgentComposer and a page from the built-in browser", () => {
+  beforeEach(() => {
+    handoff.insertFileReferences.mockClear()
+    handoff.appendFilesFromInput.mockClear()
+  })
+
+  it("takes a page addressed to its own box", async () => {
+    draw(null)
+    let accepted = false
+    act(() => {
+      accepted = emitAttachPageToSession({
+        targetTabId: "personal-agent:7",
+        label: "button#export",
+        text: "Captured from a web page in the built-in browser\n\n- element: button#export",
+        uri: "https://example.com/orders",
+      })
+    })
+
+    // The sender learns it landed, so it can say "Added to the chat".
+    expect(accepted).toBe(true)
+    expect(handoff.insertFileReferences).toHaveBeenCalledTimes(1)
+    const [refs, options] = handoff.insertFileReferences.mock.calls[0] as [
+      Array<{ name: string; ref: string; realBlock: { text: string } }>,
+      { atCaret: boolean },
+    ]
+    // Named by the page, not by us, and carrying the block the agent reads.
+    expect(refs[0].name).toBe("button#export")
+    expect(refs[0].ref).toBe("https://example.com/orders")
+    expect(refs[0].realBlock.text).toContain("- element: button#export")
+    expect(options).toEqual({ atCaret: true })
+  })
+
+  it("takes the picture of it through the ordinary image path", async () => {
+    draw(null)
+    const image = new File(["AAAA"], "page.png", { type: "image/png" })
+    act(() => {
+      emitAttachPageToSession({
+        targetTabId: "personal-agent:7",
+        label: "Page screenshot",
+        text: "- screenshot: the visible 10×10 CSS px",
+        uri: "https://example.com/orders",
+        image,
+      })
+    })
+
+    expect(handoff.appendFilesFromInput).toHaveBeenCalledWith([image])
+    expect(handoff.insertFileReferences).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves a page addressed to a conversation alone", async () => {
+    draw(null)
+    let accepted = true
+    act(() => {
+      accepted = emitAttachPageToSession({
+        tabId: "tab-1",
+        targetTabId: "tab-1",
+        label: "button#export",
+        text: "Captured from a web page in the built-in browser",
+        uri: "https://example.com/orders",
+      })
+    })
+
+    expect(accepted).toBe(false)
+    expect(handoff.insertFileReferences).not.toHaveBeenCalled()
+    expect(handoff.appendFilesFromInput).not.toHaveBeenCalled()
   })
 })

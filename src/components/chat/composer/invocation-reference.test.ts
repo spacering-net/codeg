@@ -10,6 +10,7 @@ import {
   diskSkillTrigger,
   skillMarkedCommands,
   skillsForMenu,
+  skillTriggerFor,
   skillToReference,
 } from "./invocation-reference"
 import { referenceToMarkdown } from "./reference-text"
@@ -144,6 +145,30 @@ describe("diskSkillTrigger", () => {
     }
     expect(diskSkillTrigger(null)).toBeNull()
     expect(diskSkillTrigger(undefined)).toBeNull()
+  })
+})
+
+describe("skillTriggerFor", () => {
+  it("keeps the agent's own trigger ahead of the fallback", () => {
+    // Codex runs `$skill`; a fallback `/` must not relist or insert `/skill`.
+    expect(skillTriggerFor("codex", "/")).toBe("$")
+    expect(skillTriggerFor("antigravity", "$")).toBe("/")
+  })
+
+  it("falls back where the agent advertises no skills of its own", () => {
+    // The assistant's box: a probe never advertises what a connected Claude or
+    // Kimi would, so its disk skills need a trigger of their own.
+    expect(skillTriggerFor("claude_code", "/")).toBe("/")
+    expect(skillTriggerFor("kimi_code", "/")).toBe("/")
+  })
+
+  it("names nothing for an agent without a trigger and no fallback", () => {
+    expect(skillTriggerFor("claude_code")).toBeNull()
+  })
+
+  it("names nothing without an agent, fallback or not", () => {
+    expect(skillTriggerFor(null, "/")).toBeNull()
+    expect(skillTriggerFor(undefined, "/")).toBeNull()
   })
 })
 

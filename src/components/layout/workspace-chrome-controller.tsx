@@ -38,6 +38,8 @@ import {
   type CloseShortcutPayload,
 } from "@/lib/menu-close-shortcut"
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
+import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
+import { useBrowserSurface } from "@/hooks/use-browser-surface"
 import { closeCurrentWindow } from "@/lib/platform"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { SearchCommandDialog } from "@/components/conversations/search-command-dialog"
@@ -77,6 +79,7 @@ export function WorkspaceChromeController() {
     setActivePane,
   } = useWorkspaceActions()
   const { openConversations } = useWorkbenchRoute()
+  const { focusAddressBar } = useBrowserSurface()
   const { shortcuts } = useShortcutSettings()
   // Search open-state is shared (see search-dialog-context): the trigger lives
   // in the sidebar, but this always-mounted controller owns the dialog and the
@@ -241,6 +244,22 @@ export function WorkspaceChromeController() {
         // covering the content region, else the new tab opens unseen.
         openConversations()
         openNewConversationTab(activeFolder.id, activeFolder.path)
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.open_browser_tab)) {
+        e.preventDefault()
+        // A blank tab, opened where it can be seen. Same destination the
+        // status bar's launcher reaches, just without leaving the keyboard.
+        openConversations()
+        openBrowserTab(BLANK_PAGE_URL)
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.focus_address_bar)) {
+        e.preventDefault()
+        // ⌘L means "the browser, now": a page already open comes forward and
+        // its bar takes the caret; with no page open, a blank one appears —
+        // which focuses its own bar, the same caret in the same place.
+        void focusAddressBar()
         return
       }
       if (matchShortcutEvent(e, shortcuts.open_folder)) {
@@ -429,6 +448,7 @@ export function WorkspaceChromeController() {
     fileTabs,
     closeAllFileTabs,
     switchFileTab,
+    focusAddressBar,
   ])
 
   return (

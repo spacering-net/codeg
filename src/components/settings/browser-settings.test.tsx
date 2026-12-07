@@ -233,17 +233,17 @@ describe("BrowserSettings", () => {
     expect(getBrowserPrefs().evalApproval).toBe("silent")
   })
 
-  it("persists the background-unload switch, which is off by default", async () => {
+  it("persists the background-unload switch, which is on by default", async () => {
     await renderSection()
     const toggle = screen.getByLabelText("Unload background tabs")
-    expect(toggle).not.toBeChecked()
+    expect(toggle).toBeChecked()
 
     fireEvent.click(toggle)
-    expect(getBrowserPrefs().suspendBackgroundTabs).toBe(true)
-    expect(screen.getByLabelText("Unload background tabs")).toBeChecked()
+    expect(getBrowserPrefs().suspendBackgroundTabs).toBe(false)
+    expect(screen.getByLabelText("Unload background tabs")).not.toBeChecked()
 
     fireEvent.click(screen.getByLabelText("Unload background tabs"))
-    expect(getBrowserPrefs().suspendBackgroundTabs).toBe(false)
+    expect(getBrowserPrefs().suspendBackgroundTabs).toBe(true)
   })
 
   it("persists the terminal link-menu switch, which is off by default", async () => {

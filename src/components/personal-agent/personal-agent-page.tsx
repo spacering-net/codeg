@@ -48,6 +48,12 @@ import { useTranslations } from "next-intl"
 import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
+import { ChromeReserve } from "@/components/layout/chrome-reserve"
+import { useZoomLevel } from "@/hooks/use-appearance"
+import { usePlatform } from "@/hooks/use-platform"
+import { isDesktop } from "@/lib/platform"
+import { rightChromeReserve } from "@/lib/window-chrome"
+
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
@@ -355,6 +361,35 @@ export function PersonalAgentPageTitle() {
   )
 }
 
+/**
+ * The page's trail: the drag region and the panel's own way back.
+ *
+ * The file tabs are NOT drawn here. They belong to the file column, and the
+ * column draws them — the same strip, over the same tabs, inside the panel
+ * (`panel-file-column.tsx`), exactly as a session draws its column. A copy in
+ * this row was a second bar over one set of tabs, and it left the chips half a
+ * panel away from the page they switch: two browsers on one screen.
+ *
+ * The back chevron does ride here: while a web page fills the column the panel
+ * draws no tab row of its own, so this is the only way back to the panel's
+ * activity, work and numbers. It sits last, against the corner reserve —
+ * exactly where a session's maximize toggle sits.
+ */
+export function PersonalAgentTitleTrail() {
+  const { isWindows, isLinux } = usePlatform()
+  const { zoomLevel } = useZoomLevel()
+  const reserve = rightChromeReserve(
+    isDesktop() && (isWindows || isLinux),
+    zoomLevel
+  )
+  return (
+    <>
+      <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+      <ChromeReserve width={reserve} />
+    </>
+  )
+}
+
 /** The reply row the turn in flight writes into. */
 function liveRowOf(
   rows: readonly TimelineRow[],
@@ -401,6 +436,16 @@ export function PersonalAgentPage() {
     setSessionOpen(false)
     setWorkOpen(false)
   }, [setWorkOpen])
+  // Nothing here takes a viewer request: the host draws its own. A web page
+  // comes back as the transcript's side panel popup over this route — the way
+  // it worked before the panel grew a column of its own, and the only shape in
+  // which one page is drawn in exactly one place. The panel's browser column
+  // was a second host of the same workspace tab: switching between the panel
+  // and a session left that page painted at the other host's bounds, over the
+  // conversation.
+  const onViewerOpen = useCallback(() => {
+    closeOwnDrawers()
+  }, [closeOwnDrawers])
   const [confirmNew, setConfirmNew] = useState(false)
   const [quoting, setQuotingRow] = useState<number | null>(null)
   // The assistant shown (its real id, the primary's too), for the callbacks
@@ -725,7 +770,7 @@ export function PersonalAgentPage() {
           {/* The side panel a file or a web page linked in a message opens
               in — the page covers the workspace's file column. It takes the
               place of the page's own session and work drawers. */}
-          <SessionViewerHost onOpen={closeOwnDrawers}>
+          <SessionViewerHost onOpen={onViewerOpen}>
             {/* A linked file's right-click: the output tab's document
                 menu. */}
             <FileReferenceMenuContext.Provider value={renderPaFileMenu}>

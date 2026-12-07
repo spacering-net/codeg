@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "アシスタントを順に切り替え",
         "description": "アシスタントページで：最近開いたアシスタントの間で切り替える"
+      },
+      "open_browser_tab": {
+        "title": "ブラウザタブを開く",
+        "description": "アドレス欄を使える状態で空のタブを開きます。"
+      },
+      "focus_address_bar": {
+        "title": "アドレスバーに移動",
+        "description": "開いているページのアドレス欄にカーソルを移します。"
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "入力して会話を検索",
       "typeToSearchFiles": "入力してファイルまたはディレクトリを検索",
       "noResults": "結果が見つかりません。",
-      "untitledConversation": "無題の会話"
+      "untitledConversation": "無題の会話",
+      "openInBrowser": "{url} をブラウザで開く"
     },
     "folderTitleBar": {
       "showSidebar": "サイドバーを表示",
@@ -5938,7 +5947,7 @@
     "proxyUnsupported": "このバージョンの macOS では利用できません（macOS 14 以降が必要です）。",
     "proxyUnusable": "設定されたプロキシはブラウザタブで使用できない種類です（http と socks5 のみ対応）。",
     "suspendTitle": "バックグラウンドのタブを解放",
-    "suspendHint": "30 分間バックグラウンドにあるブラウザタブのメモリを解放します。戻ると再読み込みされ、スクロール位置と履歴は失われます。",
+    "suspendHint": "5 分間バックグラウンドにあるブラウザタブのメモリを解放します。戻ると再読み込みされ、スクロール位置と履歴は失われます。",
     "downloadsTitle": "ダウンロード",
     "downloadsHint": "ページからダウンロードしたファイルは {dir} に保存されます。自動的に開かれることはなく、既存のファイルを上書きしません。",
     "rulesTitle": "サイトルール",
@@ -10057,6 +10066,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "パネルに戻る"
+    },
     "toolbar": {
       "back": "戻る",
       "forward": "進む",
@@ -10511,7 +10523,12 @@
       "startedValue": "{when} に開始",
       "pendingValue": "次のメッセージで新しいセッション：{reason}",
       "agent": "エージェント",
-      "state": "状態"
+      "state": "状態",
+      "compactNow": "今すぐ圧縮",
+      "compactAt": "{percent}% で自動圧縮",
+      "compactAtOff": "自動圧縮オフ",
+      "compactAtHint": "codeg がコンテキストを整理する位置を変更",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "{name} の返事待ち：{text}",
@@ -11403,7 +11420,11 @@
       "newSession": "新しいセッションを開始…",
       "stopAll": "すべて停止",
       "stopAllHint": "返信、送り出した作業、まだ誰も着手していないメッセージを止めます",
-      "stoppedAll": "このアシスタントの作業をすべて止めました"
+      "stoppedAll": "このアシスタントの作業をすべて止めました",
+      "compactAt": "{percent}% で自動圧縮",
+      "compactAtOff": "自動圧縮オフ",
+      "compactAtHint": "codeg がコンテキストを整理する位置を変更",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "新しいセッションを開始しますか？",

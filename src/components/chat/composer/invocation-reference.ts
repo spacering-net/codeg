@@ -64,6 +64,29 @@ export function diskSkillTrigger(
 }
 
 /**
+ * The trigger a composer's menu lists disk skills under: the agent's own
+ * ({@link diskSkillTrigger}), or `fallback` when the agent names none.
+ *
+ * The fallback is for a composer with no live session behind it — the
+ * assistant's box. Nothing there advertises the agent's skills as commands, so
+ * an agent that normally does (Claude, Kimi) answers null from
+ * {@link diskSkillTrigger}, and the skills read from disk would have no trigger
+ * at all. The owner still invokes such a skill by typing its name, so the box
+ * lists them under the host's trigger.
+ *
+ * An agent's own trigger always wins: Codex's skills are its `$` syntax, and
+ * listing them under `/` would insert a token it does not run. Without an agent
+ * there is nothing to invoke either, so the fallback never stands in for one.
+ */
+export function skillTriggerFor(
+  agentType: AgentType | null | undefined,
+  fallback?: InvocationPrefix | null
+): InvocationPrefix | null {
+  if (!agentType) return null
+  return diskSkillTrigger(agentType) ?? fallback ?? null
+}
+
+/**
  * The disk skills a menu offers under `trigger`. Under `/` they share the menu
  * with the agent's own commands, and a skill whose `/<id>` is also a command is
  * left out: sending that token runs the command, so the skill row could not do

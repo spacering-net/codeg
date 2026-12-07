@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "어시스턴트 순환 전환",
         "description": "어시스턴트 페이지에서: 최근에 연 어시스턴트 사이를 전환"
+      },
+      "open_browser_tab": {
+        "title": "브라우저 탭 열기",
+        "description": "주소 입력란을 쓸 수 있는 빈 탭을 엽니다."
+      },
+      "focus_address_bar": {
+        "title": "주소 표시줄로 이동",
+        "description": "열린 페이지의 주소 입력란으로 커서를 옮깁니다."
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "입력하여 대화를 검색하세요",
       "typeToSearchFiles": "입력하여 파일 또는 디렉토리를 검색하세요",
       "noResults": "검색 결과가 없습니다.",
-      "untitledConversation": "제목 없는 대화"
+      "untitledConversation": "제목 없는 대화",
+      "openInBrowser": "브라우저에서 {url} 열기"
     },
     "folderTitleBar": {
       "showSidebar": "사이드바 표시",
@@ -5938,7 +5947,7 @@
     "proxyUnsupported": "이 macOS 버전에서는 사용할 수 없습니다(macOS 14 이상 필요).",
     "proxyUnusable": "설정된 프록시는 브라우저 탭에서 사용할 수 없는 종류입니다(http 및 socks5만 지원).",
     "suspendTitle": "백그라운드 탭 내려놓기",
-    "suspendHint": "30분 동안 백그라운드에 있는 브라우저 탭의 메모리를 해제합니다. 다시 전환하면 새로 불러오며, 스크롤 위치와 방문 기록은 사라집니다.",
+    "suspendHint": "5분 동안 백그라운드에 있는 브라우저 탭의 메모리를 해제합니다. 다시 전환하면 새로 불러오며, 스크롤 위치와 방문 기록은 사라집니다.",
     "downloadsTitle": "다운로드",
     "downloadsHint": "페이지에서 내려받은 파일은 {dir}에 저장됩니다. 자동으로 열지 않으며 기존 파일을 덮어쓰지 않습니다.",
     "rulesTitle": "사이트 규칙",
@@ -10057,6 +10066,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "패널로 돌아가기"
+    },
     "toolbar": {
       "back": "뒤로",
       "forward": "앞으로",
@@ -10511,7 +10523,12 @@
       "startedValue": "{when} 시작",
       "pendingValue": "다음 메시지부터 새 세션: {reason}",
       "agent": "에이전트",
-      "state": "상태"
+      "state": "상태",
+      "compactNow": "지금 압축",
+      "compactAt": "{percent}%에서 자동 압축",
+      "compactAtOff": "자동 압축 꺼짐",
+      "compactAtHint": "codeg가 컨텍스트를 정리하는 지점 변경",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "{name}의 답변 대기: {text}",
@@ -11403,7 +11420,11 @@
       "newSession": "새 세션 시작…",
       "stopAll": "모두 멈추기",
       "stopAllHint": "답장, 맡긴 작업, 아직 아무도 시작하지 않은 메시지를 멈춥니다",
-      "stoppedAll": "이 어시스턴트의 일을 모두 멈췄습니다"
+      "stoppedAll": "이 어시스턴트의 일을 모두 멈췄습니다",
+      "compactAt": "{percent}%에서 자동 압축",
+      "compactAtOff": "자동 압축 꺼짐",
+      "compactAtHint": "codeg가 컨텍스트를 정리하는 지점 변경",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "새 세션을 시작할까요?",

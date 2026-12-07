@@ -81,7 +81,11 @@ export interface ActivityAsk {
 
 /** The side panel's tabs (10.1): its activity (today, its open matters,
  *  its routines — the one it opens on), what it made, the work running now,
- *  and its numbers (how it runs, its context, its charts). */
+ *  and its numbers (how it runs, its context, its charts).
+ *
+ *  A web page the assistant opens is not one of them: it goes to the
+ *  transcript's side panel popup, the one a session shows, so the page is
+ *  drawn in exactly one place and the panel keeps only its own tabs. */
 export type AuxTab = "activity" | "output" | "workspace" | "stats"
 
 /** Window events the chrome sends the page. */
@@ -292,7 +296,12 @@ export const usePersonalAgentUi = create<PersonalAgentUiState>((set) => ({
   toggleAux: () => set((s) => ({ auxOpen: !s.auxOpen })),
   // The panel stands beside the conversation: asked for, it brings it back.
   showAux: (auxTab) =>
-    set({ auxOpen: true, auxTab, settings: null, botPage: null }),
+    set({
+      auxOpen: true,
+      auxTab,
+      settings: null,
+      botPage: null,
+    }),
   setAuxTab: (auxTab) => set({ auxTab }),
   auxFolds: {},
   setAuxFold: (key, open) =>

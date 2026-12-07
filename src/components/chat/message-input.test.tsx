@@ -749,6 +749,48 @@ describe("MessageInput attach-to-chat insertion position", () => {
       "button#export"
     )
   })
+
+  // A composer can now be addressed by its own name rather than by the tab it
+  // sits in — the assistant's box has no tab id to be addressed by.
+  it("takes a page addressed to it by name", async () => {
+    const editor = await mountWithEditor()
+    let accepted = false
+    act(() => {
+      accepted = emitAttachPageToSession({
+        targetTabId: "tab-1",
+        label: "button#export",
+        text: "Captured from a web page…\n\n- element: button#export",
+        uri: "https://example.com/orders",
+      })
+    })
+    await waitFor(() =>
+      expect(serializeDocToDisplayText(editor.state.doc)).toContain(
+        "button#export"
+      )
+    )
+    expect(accepted).toBe(true)
+  })
+
+  // Two boxes can be on screen at once. A page addressed to one must not land
+  // in the other, even when the other's tab id is the one carried along.
+  it("ignores a page addressed to another box", async () => {
+    const editor = await mountWithEditor()
+    let accepted = true
+    act(() => {
+      accepted = emitAttachPageToSession({
+        tabId: "tab-1",
+        targetTabId: "personal-agent:7",
+        label: "button#export",
+        text: "Captured from a web page…",
+        uri: "https://example.com/orders",
+      })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(accepted).toBe(false)
+    expect(serializeDocToDisplayText(editor.state.doc)).not.toContain(
+      "button#export"
+    )
+  })
 })
 
 // `injectContent` is the composer's inbox for content pushed in from outside:

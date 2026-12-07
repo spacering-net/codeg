@@ -671,6 +671,8 @@ pub async fn resolve_close_request(
                 let handle = app.clone();
                 crate::commands::windows::with_macos_fullscreen_drained(&app, move || {
                     let _ = window.hide();
+                    // Hiding sends no resize; see `crate::webview_visibility`.
+                    crate::webview_visibility::sync(&window);
                     // Closed as far as the next launch is concerned.
                     crate::commands::workspace_windows::note_hidden(&handle, window.label());
                 });

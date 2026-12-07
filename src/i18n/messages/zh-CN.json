@@ -609,6 +609,14 @@
       "cycle_assistant": {
         "title": "循环切换助手",
         "description": "在助手页：按最近打开的顺序切换助手"
+      },
+      "open_browser_tab": {
+        "title": "打开浏览器标签页",
+        "description": "打开一个空白标签页，地址栏已就绪。"
+      },
+      "focus_address_bar": {
+        "title": "聚焦地址栏",
+        "description": "将光标移到当前页面的地址栏。"
       }
     }
   },
@@ -2630,7 +2638,8 @@
       "typeToSearch": "输入关键词搜索会话",
       "typeToSearchFiles": "输入关键词搜索文件或目录",
       "noResults": "未找到结果。",
-      "untitledConversation": "未命名会话"
+      "untitledConversation": "未命名会话",
+      "openInBrowser": "在浏览器中打开 {url}"
     },
     "folderTitleBar": {
       "showSidebar": "显示侧边栏",
@@ -5938,7 +5947,7 @@
     "proxyUnsupported": "当前 macOS 版本不支持（需要 macOS 14 或更高）。",
     "proxyUnusable": "配置的代理不是浏览器标签页能使用的类型（仅支持 http 和 socks5）。",
     "suspendTitle": "卸载后台标签页",
-    "suspendHint": "释放在后台停留 30 分钟的浏览器标签页所占的内存。切回时会重新加载；滚动位置和历史记录会丢失。",
+    "suspendHint": "释放在后台停留 5 分钟的浏览器标签页所占的内存。切回时会重新加载；滚动位置和历史记录会丢失。",
     "downloadsTitle": "下载",
     "downloadsHint": "网页下载的文件保存在 {dir}。不会自动打开，也不会覆盖已有文件。",
     "rulesTitle": "站点规则",
@@ -10057,6 +10066,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "返回面板"
+    },
     "toolbar": {
       "back": "后退",
       "forward": "前进",
@@ -10511,7 +10523,12 @@
       "startedValue": "开始于 {when}",
       "pendingValue": "下一条消息起新会话：{reason}",
       "agent": "智能体",
-      "state": "状态"
+      "state": "状态",
+      "compactNow": "立即压缩",
+      "compactAt": "在 {percent}% 时自动压缩",
+      "compactAtOff": "自动压缩已关闭",
+      "compactAtHint": "更改 codeg 整理上下文的位置",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "等 {name} 回复：{text}",
@@ -11403,7 +11420,11 @@
       "newSession": "开启新会话…",
       "stopAll": "全部停下",
       "stopAllHint": "停下回复、它派出的活，以及对方还没开始处理的消息",
-      "stoppedAll": "这个助手手上的事已全部停下"
+      "stoppedAll": "这个助手手上的事已全部停下",
+      "compactAt": "在 {percent}% 时自动压缩",
+      "compactAtOff": "自动压缩已关闭",
+      "compactAtHint": "更改 codeg 整理上下文的位置",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "开启新会话？",

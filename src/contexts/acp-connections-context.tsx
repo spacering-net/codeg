@@ -7489,12 +7489,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   )
 
   // ── Backend keepalive + liveness reconciliation timer ──
-  // Frontend is the only side that knows which conversation tabs the
-  // user has open. Without this, the backend's idle sweep
-  // (CODEG_ACP_IDLE_TIMEOUT_SECS, default 180s) would reap connections
-  // backing visible tabs whenever the user was just reading without
-  // sending — forcing them to re-spawn the agent on next message.
-  // Touching only bumps last_activity_at; it does not emit any event.
+  // Renews what the person is LOOKING AT — the active conversation and the
+  // keys a live surface on screen declares for itself (a canvas card, the ask
+  // drawer) — and nothing else. Without it the backend's idle sweep
+  // (CODEG_ACP_IDLE_TIMEOUT_SECS, default 180s) would reap a connection the
+  // user was merely reading, forcing the agent to re-spawn on the next
+  // message. Touching only bumps last_activity_at; it does not emit an event.
+  //
+  // A conversation tab left OPEN BEHIND another is deliberately not touched:
+  // this probe is also the renewal, so touching every open tab made the sweep
+  // unable to reclaim any of them, and each reclaimed connection is an agent
+  // tree (node host + CLI + its MCP servers — ~160 MB measured for one Claude
+  // session). Such a tab is reaped once it has been off screen for the
+  // threshold, and the effect below resumes it the moment it comes back, so
+  // the cost is one re-spawn per return rather than one live tree per open tab.
   //
   // The touch doubles as a liveness probe, and every non-terminal state is
   // probed — not just `connected`. A `prompting` entry whose terminal event
@@ -7507,7 +7515,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     let disposed = false
     const timer = setInterval(() => {
       const currentActiveKey = storeRef.current.activeKey
-      const currentOpenTabKeys = heldOpenKeys()
       const seen = new Set<string>()
       const toTouch: { contextKey: string; connectionId: string }[] = []
       const consider = (contextKey: string) => {
@@ -7523,7 +7530,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         toTouch.push({ contextKey, connectionId: conn.connectionId })
       }
       if (currentActiveKey) consider(currentActiveKey)
-      for (const contextKey of currentOpenTabKeys) consider(contextKey)
+      // On-screen surfaces that are not the active conversation keep their
+      // own claim (see `registerLiveSurfaceKeys`): those are cards the person
+      // is looking at, so the sweep must not take them either.
+      for (const keys of extraLiveKeysRef.current.values()) {
+        for (const contextKey of keys) consider(contextKey)
+      }
       for (const { contextKey, connectionId } of toTouch) {
         // A slow IPC must not leave another unresolved probe on every tick.
         const contexts = pending.get(connectionId) ?? new Set<string>()
@@ -7545,7 +7557,45 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       disposed = true
       clearInterval(timer)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [isConnectionLiveOnBackend, markConnectionGone])
+
+  // ── Resume a tab that came back into view ──
+  // The keepalive above renews only what is on screen, so a conversation tab
+  // that sat behind another is left to the backend's idle sweep and its agent
+  // tree is gone by the time the person returns to it. Nothing announces that:
+  // the sweep emits no event, so the record here still reads `connected` and
+  // the next message would be sent into a connection that no longer exists.
+  // Probe the newly active key once, and rebuild what the sweep took — the
+  // identity survives `markConnectionGone`, so this resumes the same session
+  // instead of starting a fresh one.
+  useEffect(() => {
+    let lastKey = storeRef.current.activeKey
+    return storeApi.subscribeActiveKey(() => {
+      const contextKey = storeRef.current.activeKey
+      const previous = lastKey
+      lastKey = contextKey
+      if (!contextKey || contextKey === previous) return
+      const conn = storeRef.current.connections.get(contextKey)
+      if (!conn) return
+      if (conn.status === "disconnected" || conn.status === "error") return
+      // `prompting` / `connecting` are probed by `connect()`'s own stale-state
+      // gate the moment this tab becomes active; `connected` is the one that
+      // gate deliberately trusts, so it is the one this probe exists for.
+      if (conn.status !== "connected") return
+      // Broker children and viewers are not this window's to rebuild: the
+      // parent's schedule owns the first, the owner's connection the second.
+      if (conn.isDelegationChild || conn.isViewer) return
+      const connectionId = conn.connectionId
+      void isConnectionLiveOnBackend(connectionId).then((live) => {
+        if (live) return
+        // Swept while it was off screen (or its terminal event went missing).
+        if (!markConnectionGone(contextKey, connectionId)) return
+        void reconnectRef.current?.(contextKey).catch(() => {
+          // A failed resume publishes its own error on the composer.
+        })
+      })
+    })
+  }, [isConnectionLiveOnBackend, markConnectionGone, storeApi])
 
   // ── Idle sweep timer ──
   // Complements the backend keepalive: this sweep targets connections
@@ -7555,8 +7605,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // reap them on its 60s cadence regardless; doing it here too keeps
   // the React store free of stale entries and triggers an explicit
   // disconnect rather than waiting for the backend's own timeout.
-  // Connections backing currently-open tabs are never reaped here —
-  // those are kept alive by the keepalive loop above.
+  // Connections backing currently-open tabs are left out: an open tab may be
+  // brought back at any moment, and its record carries what a resume needs.
+  // Off-screen ones are reaped by the BACKEND's sweep (nothing renews them
+  // any more), and coming back to one is what the effect above repairs.
   useEffect(() => {
     const timer = setInterval(() => {
       const now = Date.now()
@@ -7973,8 +8025,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // "responding" and re-opening it changes nothing, because this very
         // return fires. Those two states are also the only ones no sweep ever
         // re-checks, so verify them against the backend before trusting them.
-        // `connected` is deliberately not probed: the keepalive already touches
-        // it every cycle and settles it when it goes away.
+        // `connected` is deliberately not probed here: it is settled either by
+        // the keepalive (while this tab is the one on screen) or by the probe a
+        // tab coming back into view runs before this call (see
+        // `subscribeActiveKey`), so trusting it costs no extra round-trip.
         if (
           existing &&
           (existing.status === "prompting" || existing.status === "connecting")

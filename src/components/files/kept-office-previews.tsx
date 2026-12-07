@@ -17,12 +17,25 @@ export function isOfficeFileTab(tab: FileWorkspaceTab): boolean {
 }
 
 /**
- * The office tabs whose previews stay mounted once `activeId` is on screen and
- * every tab outside `openIds` is gone: every open tab that has been shown, in
- * the order its preview mounted.
+ * How many office previews the column keeps mounted at once.
  *
- * The order never changes. An id joins at the end and leaves from where it
- * is, because React re-inserts a keyed child whose position changes, and a
+ * Every kept preview is a live `officecli watch` process (~65 MB resident for
+ * a one-paragraph document, more for a real one), held as long as its tab is
+ * open — so an unbounded set is an unbounded amount of memory for documents
+ * nobody is looking at. Three covers the working set of somebody comparing
+ * spreadsheets; the fourth document to fall out of it starts its watch again
+ * when it is shown, which is exactly what closing and reopening its tab costs.
+ */
+export const MAX_KEPT_OFFICE_PREVIEWS = 3
+
+/**
+ * The office tabs whose previews stay mounted once `activeId` is on screen and
+ * every tab outside `openIds` is gone: the most recently shown open tabs, in
+ * the order their preview mounted, capped at `max`.
+ *
+ * The order never changes except when the cap drops the least recently shown
+ * ones from the front. An id joins at the end and leaves from where it is,
+ * because React re-inserts a keyed child whose position changes, and a
  * re-inserted iframe reloads — the very thing this exists to stop. Reordering
  * the tab strip must not cause it either, so the order is not the strip's.
  *
@@ -32,11 +45,18 @@ export function isOfficeFileTab(tab: FileWorkspaceTab): boolean {
 export function nextKeptOfficePreviews(
   prev: readonly string[],
   activeId: string | null,
-  openIds: ReadonlySet<string>
+  openIds: ReadonlySet<string>,
+  max: number = MAX_KEPT_OFFICE_PREVIEWS
 ): readonly string[] {
-  const kept = prev.filter((id) => openIds.has(id))
+  const limit = Math.max(1, max)
+  let kept = prev.filter((id) => openIds.has(id))
   if (activeId !== null && openIds.has(activeId) && !kept.includes(activeId)) {
-    kept.push(activeId)
+    kept = [...kept, activeId]
+  }
+  // Trim from the front — the oldest mount — and never the tab on screen.
+  while (kept.length > limit) {
+    const victim = kept.findIndex((id) => id !== activeId)
+    kept = kept.filter((_, index) => index !== (victim === -1 ? 0 : victim))
   }
   return sameIds(kept, prev) ? prev : kept
 }
@@ -55,11 +75,12 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
  * spinner, then the document reloaded from the top. Now a tab's preview
  * mounts the first time the tab is shown and stays mounted, hidden, while
  * other tabs are in front, so coming back is instant and keeps the scroll
- * position. It unmounts, releasing the watch, when its tab closes. There is
- * no limit: every kept preview is a live `officecli watch` process (about
- * 65 MB resident for a one-paragraph document, more for a real one), held as
- * long as its tab is open. In a browser window a hidden one holds no live
- * connection to it (see `OfficePreview`).
+ * position. It unmounts, releasing the watch, when its tab closes, and only
+ * the `MAX_KEPT_OFFICE_PREVIEWS` most recently shown are held: every kept
+ * preview is a live `officecli watch` process (about 65 MB resident for a
+ * one-paragraph document, more for a real one), held as long as its tab is
+ * open, so the set is bounded rather than the tab list's. In a browser window
+ * a hidden one holds no live connection to it (see `OfficePreview`).
  *
  * `FileWorkspacePanel` renders this beside its body, over the same box. The
  * body renders nothing for an office tab; both decide with `isOfficeFileTab`.
