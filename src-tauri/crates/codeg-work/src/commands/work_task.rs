@@ -321,10 +321,8 @@ pub async fn work_task_update_core(
             task_id: id,
             folder_id: Some(info.folder_id),
             status: Some(sea_orm::ActiveEnum::to_value(&info.status)),
-            previous_status: before
-                .as_ref()
-                .filter(|task| task.status != info.status)
-                .map(|task| sea_orm::ActiveEnum::to_value(&task.status)),
+            // An edit never writes the status.
+            previous_status: None,
             deleted: false,
         },
     );
@@ -575,7 +573,9 @@ pub async fn work_task_requeue_core(
         codeg_extension::events::BackendEvent::TaskChanged {
             task_id: id,
             folder_id: None,
-            status: None,
+            // What `requeue_canceled` wrote; the engine may move it on before
+            // the projection reads the row.
+            status: Some("todo".to_string()),
             previous_status: Some("canceled".to_string()),
             deleted: false,
         },

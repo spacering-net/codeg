@@ -31,6 +31,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use codeg_extension::api::automations::AutomationRunStatus as ExtRunStatus;
 use codeg_extension::api::conversations::ConversationStatus;
@@ -54,7 +55,7 @@ use codeg_extension::runtime::{
     ActivationSet, ActivationSource, ActiveExtension, ExtensionLifecycle, RuntimeHandle,
     RuntimeState,
 };
-use codeg_extension::{EventName, ExtError, ExtResult};
+use codeg_extension::{EventName, ExtError, ExtErrorCode, ExtResult};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -82,6 +83,10 @@ pub const INSTANCE_QUEUE_CAPACITY: usize = codeg_extension::protocol::EVENT_QUEU
 /// Most projected bus events waiting for their session fields; beyond it the
 /// bus reader drops (and logs once per overflow).
 const BUS_QUEUE_CAPACITY: usize = 1024;
+
+/// How long a delivery task waits before retrying an event the process's
+/// writer had no room for (its frame queue is full).
+const BUSY_RETRY: Duration = Duration::from_millis(50);
 
 /// How many recent `automation.run.started` run ids are remembered to drop
 /// the engine's second report of the same run.
@@ -128,6 +133,10 @@ pub struct EventProjection {
     backend_drops: AtomicU64,
     /// Overflows of the projector's queue (each logged once).
     backend_overflows: AtomicU64,
+    /// An overflow happened that the projector has not logged yet (`emit`
+    /// never logs itself: a blocked log writer must not stall an emitter
+    /// holding its own locks).
+    backend_overflow_unlogged: AtomicBool,
     /// The delivery queues, by instance.
     queues: Mutex<HashMap<InstanceId, Arc<InstanceQueue>>>,
     /// Run ids whose `automation.run.started` was already projected.
@@ -143,6 +152,7 @@ impl EventProjection {
             backend_overflowing: AtomicBool::new(false),
             backend_drops: AtomicU64::new(0),
             backend_overflows: AtomicU64::new(0),
+            backend_overflow_unlogged: AtomicBool::new(false),
             queues: Mutex::new(HashMap::new()),
             recent_run_starts: Mutex::new(VecDeque::new()),
         })
@@ -457,7 +467,7 @@ impl EventProjection {
                 Some(ExtensionEvent::GitPushed(GitPushedEvent {
                     folder_id: folder_id.map(|id| id.to_string()),
                     path,
-                    remote,
+                    remote: redact_remote(&remote),
                     branch,
                     commit,
                     commits: u32::try_from(commits).unwrap_or(u32::MAX),
@@ -502,19 +512,30 @@ impl EventProjection {
             if !is_running(&self.deps.lifecycle.runtime_state(active.instance())) {
                 continue;
             }
-            let queue = self.queue_for(&active.activation);
+            // Only the queue the activation follower made for exactly this
+            // activation: a stale snapshot never recreates a revoked queue
+            // or displaces a newer activation's. Missing (the follower has
+            // not caught up yet): the event is dropped.
+            let Some(queue) = self.queue_of(&active.activation) else {
+                continue;
+            };
             if queue.push(event.clone()) {
-                self.deps.logs.append(
-                    active.instance(),
-                    LogLevel::Warn,
-                    LogSource::Host,
-                    &format!(
-                        "event queue full ({INSTANCE_QUEUE_CAPACITY} events): dropping the \
-                         oldest events until the extension catches up"
-                    ),
-                );
+                self.log_overflow(active.instance());
             }
         }
+    }
+
+    /// The one log line of an overflow of `instance`'s queue.
+    fn log_overflow(&self, instance: &InstanceId) {
+        self.deps.logs.append(
+            instance,
+            LogLevel::Warn,
+            LogSource::Host,
+            &format!(
+                "event queue full ({INSTANCE_QUEUE_CAPACITY} events): dropping the oldest \
+                 events until the extension catches up"
+            ),
+        );
     }
 
     /// Delivers `event` to `instance` only (`codeg-cli extension emit`):
@@ -547,6 +568,9 @@ impl EventProjection {
                 "extension {instance} is not running; events never start it"
             )));
         }
+        // CCR(EV-3): a process that went right after the check above would
+        // be started by `ensure_running`; a running-handle-only lookup closes
+        // that window.
         let handle = self
             .deps
             .lifecycle
@@ -561,19 +585,12 @@ impl EventProjection {
 
     // -- delivery queues -------------------------------------------------------
 
-    /// The queue of `activation`'s instance, created when missing; a queue of
-    /// an older activation of the instance is closed and replaced.
-    fn queue_for(&self, activation: &ActivationRef) -> Arc<InstanceQueue> {
-        let mut queues = lock(&self.queues);
-        if let Some(queue) = queues.get(&activation.instance) {
-            if queue.activation == *activation {
-                return Arc::clone(queue);
-            }
-            queue.closed.cancel();
-        }
-        let queue = InstanceQueue::new(activation.clone());
-        queues.insert(activation.instance.clone(), Arc::clone(&queue));
-        queue
+    /// The open queue of exactly `activation`, if the follower made one.
+    fn queue_of(&self, activation: &ActivationRef) -> Option<Arc<InstanceQueue>> {
+        lock(&self.queues)
+            .get(&activation.instance)
+            .filter(|queue| queue.activation == *activation && !queue.closed.is_cancelled())
+            .cloned()
     }
 
     /// Brings the queues in line with `set`: closes and drops those of
@@ -645,7 +662,7 @@ impl EventProjection {
         queue: Arc<InstanceQueue>,
         shutdown: CancellationToken,
     ) {
-        let mut handle: Option<Arc<dyn RuntimeHandle>> = None;
+        let mut process = DeliveryProcess::default();
         loop {
             if shutdown.is_cancelled() || queue.closed.is_cancelled() {
                 return;
@@ -661,49 +678,81 @@ impl EventProjection {
                     continue;
                 }
             };
-            // Never outlive the run: a delivery stuck on the process ends
-            // with it.
-            tokio::select! {
+            // Never outlive the run or the activation: a delivery stuck on
+            // the process ends with either.
+            let outcome = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                _ = self.deliver_one(&queue.activation, &mut handle, event) => {}
+                _ = queue.closed.cancelled() => return,
+                outcome = self.deliver_one(&queue.activation, &mut process, event) => outcome,
+            };
+            if let Delivery::Busy(event) = outcome {
+                // The process's frame queue is full (it is not reading). Keep
+                // the event at the head of this queue, where the drop-oldest
+                // rule applies, and try again shortly.
+                if queue.unpop(event) {
+                    self.log_overflow(&queue.activation.instance);
+                }
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = queue.closed.cancelled() => return,
+                    _ = tokio::time::sleep(BUSY_RETRY) => {}
+                }
             }
         }
     }
 
     /// Sends one event to `activation`'s process when it is running; drops it
-    /// otherwise. `handle` keeps the process's handle between events.
+    /// otherwise. `process` keeps the process's handle between events.
     async fn deliver_one(
         &self,
         activation: &ActivationRef,
-        handle: &mut Option<Arc<dyn RuntimeHandle>>,
+        process: &mut DeliveryProcess,
         event: ExtensionEvent,
-    ) {
-        // Never start a process for an event: only an already running one
-        // is asked for its handle (a resident extension is running; this
-        // check only matters while one restarts or stops).
-        if !is_running(&self.deps.lifecycle.runtime_state(&activation.instance)) {
-            *handle = None;
-            return;
-        }
-        let reusable = handle.as_ref().filter(|current| current.is_open()).cloned();
+    ) -> Delivery {
+        // Never start a process for an event: only one the runtime reports
+        // running is asked for its handle (a resident extension is running;
+        // this matters while one restarts or stops).
+        let RuntimeState::Running { pid } = self.deps.lifecycle.runtime_state(&activation.instance)
+        else {
+            process.handle = None;
+            return Delivery::Dropped;
+        };
+        let reusable = process
+            .handle
+            .as_ref()
+            .filter(|current| current.is_open())
+            .cloned();
         let current = match reusable {
             Some(current) => current,
-            None => match self.deps.lifecycle.ensure_running(activation).await {
-                Ok(fresh) => {
-                    *handle = Some(Arc::clone(&fresh));
-                    fresh
+            None => {
+                if process.handle.take().is_some() {
+                    process.closed_pid = process.pid;
                 }
-                Err(error) => {
-                    *handle = None;
-                    tracing::debug!(
-                        target: "codeg_lib::extensions::events",
-                        ext_id = %activation.instance,
-                        "[extensions] event `{}` dropped: no running process ({error})",
-                        event.name()
-                    );
-                    return;
+                // CCR(EV-3): `ensure_running` starts a process when the one
+                // the state still names has just gone. Until the lifecycle
+                // can hand out a running handle only, do not ask again while
+                // the state names the process whose connection closed.
+                if process.closed_pid.is_some() && pid == process.closed_pid {
+                    return Delivery::Dropped;
                 }
-            },
+                match self.deps.lifecycle.ensure_running(activation).await {
+                    Ok(fresh) => {
+                        process.handle = Some(Arc::clone(&fresh));
+                        process.pid = pid;
+                        process.closed_pid = None;
+                        fresh
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            target: "codeg_lib::extensions::events",
+                            ext_id = %activation.instance,
+                            "[extensions] event `{}` dropped: no running process ({error})",
+                            event.name()
+                        );
+                        return Delivery::Dropped;
+                    }
+                }
+            }
         };
         let params = match serde_json::to_value(&event) {
             Ok(params) => params,
@@ -713,17 +762,27 @@ impl EventProjection {
                     "[extensions] event `{}` not serializable: {error}",
                     event.name()
                 );
-                return;
+                return Delivery::Dropped;
             }
         };
-        if let Err(error) = current.notify(EVENT_DELIVER, params) {
-            *handle = None;
-            tracing::debug!(
-                target: "codeg_lib::extensions::events",
-                ext_id = %activation.instance,
-                "[extensions] event `{}` dropped: {error}",
-                event.name()
-            );
+        match current.notify(EVENT_DELIVER, params) {
+            Ok(()) => Delivery::Sent,
+            Err(error) if error.is(ExtErrorCode::RateLimited) && current.is_open() => {
+                Delivery::Busy(event)
+            }
+            Err(error) => {
+                if !current.is_open() {
+                    process.handle = None;
+                    process.closed_pid = process.pid;
+                }
+                tracing::debug!(
+                    target: "codeg_lib::extensions::events",
+                    ext_id = %activation.instance,
+                    "[extensions] event `{}` dropped: {error}",
+                    event.name()
+                );
+                Delivery::Dropped
+            }
         }
     }
 
@@ -813,6 +872,12 @@ impl EventProjection {
                 connection_id: connection_id.clone(),
                 event,
             });
+        } else if self.wanted(EventName::SessionClosed) || self.wanted(EventName::SessionError) {
+            // The connection is gone by the time it closes: learn its
+            // session fields while it is live.
+            items.push(BusItem::Track {
+                connection_id: connection_id.clone(),
+            });
         }
         if closes {
             items.push(BusItem::Closed {
@@ -856,32 +921,19 @@ impl EventProjection {
                     sessions.remove(&connection_id);
                     offered.retain(|(connection, _), _| *connection != connection_id);
                 }
+                BusItem::Track { connection_id } => {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = self.session_meta(&mut sessions, &connection_id) => {}
+                    }
+                }
                 BusItem::Event {
                     connection_id,
                     mut event,
                 } => {
-                    let cached = sessions.get(&connection_id).cloned();
-                    let needs_lookup = cached
-                        .as_ref()
-                        .is_none_or(|meta| meta.agent.is_none() || meta.conversation_id.is_none());
-                    let meta = if needs_lookup {
-                        let read = tokio::select! {
-                            _ = shutdown.cancelled() => break,
-                            read = self.read_session(&connection_id) => read,
-                        };
-                        match read {
-                            Some(read) => {
-                                let merged = read.merged_with(cached.as_ref());
-                                if sessions.len() >= MAX_SESSION_CACHE {
-                                    sessions.clear();
-                                }
-                                sessions.insert(connection_id.clone(), merged.clone());
-                                Some(merged)
-                            }
-                            None => cached,
-                        }
-                    } else {
-                        cached
+                    let meta = tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        meta = self.session_meta(&mut sessions, &connection_id) => meta,
                     };
                     if let Some(meta) = &meta {
                         complete_session_fields(&mut event, meta);
@@ -915,6 +967,34 @@ impl EventProjection {
                     self.publish(event);
                 }
             }
+        }
+    }
+
+    /// The session fields of `connection_id`: the cached ones when complete,
+    /// else read from the live state (and cached), else whatever the cache
+    /// has.
+    async fn session_meta(
+        &self,
+        sessions: &mut HashMap<String, SessionMeta>,
+        connection_id: &str,
+    ) -> Option<SessionMeta> {
+        let cached = sessions.get(connection_id).cloned();
+        let complete = cached
+            .as_ref()
+            .is_some_and(|meta| meta.agent.is_some() && meta.conversation_id.is_some());
+        if complete {
+            return cached;
+        }
+        match self.read_session(connection_id).await {
+            Some(read) => {
+                let merged = read.merged_with(cached.as_ref());
+                if sessions.len() >= MAX_SESSION_CACHE {
+                    sessions.clear();
+                }
+                sessions.insert(connection_id.to_owned(), merged.clone());
+                Some(merged)
+            }
+            None => cached,
         }
     }
 
@@ -966,6 +1046,17 @@ impl EventProjection {
                     None => break,
                 },
             };
+            if self
+                .backend_overflow_unlogged
+                .swap(false, Ordering::Relaxed)
+            {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::events",
+                    "[extensions] backend events arrived faster than they could be projected; \
+                     {} dropped so far",
+                    self.backend_drops.load(Ordering::Relaxed)
+                );
+            }
             // Reading rows and running git can take a while: never past the
             // run's end.
             let projected = tokio::select! {
@@ -1045,16 +1136,13 @@ impl BackendEventSink for EventProjection {
         };
         match sender.try_send(event) {
             Ok(()) => self.backend_overflowing.store(false, Ordering::Relaxed),
-            Err(TrySendError::Full(dropped)) => {
+            Err(TrySendError::Full(_)) => {
                 self.backend_drops.fetch_add(1, Ordering::Relaxed);
                 if !self.backend_overflowing.swap(true, Ordering::Relaxed) {
+                    // Logged by the projector task, never here.
                     self.backend_overflows.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(
-                        target: "codeg_lib::extensions::events",
-                        "[extensions] backend events are arriving faster than they can be \
-                         projected; dropping `{}` and later ones until the queue drains",
-                        dropped.event_name()
-                    );
+                    self.backend_overflow_unlogged
+                        .store(true, Ordering::Relaxed);
                 }
             }
             // The projector stopped (the run is ending): nobody takes it.
@@ -1148,11 +1236,49 @@ impl InstanceQueue {
         event
     }
 
+    /// Puts `event`, just popped, back at the head (its process was busy).
+    /// When the queue filled up meanwhile `event` is the oldest and is
+    /// dropped instead; `true` when that started an overflow.
+    fn unpop(&self, event: ExtensionEvent) -> bool {
+        let mut state = lock(&self.state);
+        if state.events.len() >= INSTANCE_QUEUE_CAPACITY {
+            let started = !state.overflowing;
+            state.overflowing = true;
+            return started;
+        }
+        state.events.push_front(event);
+        false
+    }
+
     /// Marks the queue as having a delivery task; `true` for the caller that
     /// must start it.
     fn claim_delivery(&self) -> bool {
         !std::mem::replace(&mut lock(&self.state).delivering, true)
     }
+}
+
+/// What a delivery task knows of its instance's process between events.
+#[derive(Default)]
+struct DeliveryProcess {
+    /// The handle last obtained.
+    handle: Option<Arc<dyn RuntimeHandle>>,
+    /// The process id the runtime reported when it was obtained.
+    pid: Option<u32>,
+    /// The process id whose connection was seen closed: no handle is asked
+    /// for while the runtime still reports it (CCR EV-3).
+    closed_pid: Option<u32>,
+}
+
+/// How one delivery went.
+// One per delivery, never stored.
+#[allow(clippy::large_enum_variant)]
+enum Delivery {
+    /// Queued on the process's writer.
+    Sent,
+    /// Dropped (not running, gone, failed).
+    Dropped,
+    /// The writer had no room: try again.
+    Busy(ExtensionEvent),
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,6 +1301,9 @@ enum BusItem {
         connection_id: String,
         event: ExtensionEvent,
     },
+    /// Some extension wants the connection's end: learn its session fields
+    /// now, while it is live.
+    Track { connection_id: String },
     /// The connection ended: forget it.
     Closed { connection_id: String },
 }
@@ -1422,6 +1551,19 @@ fn is_backend_event(name: EventName) -> bool {
     )
 }
 
+/// `remote` as extensions see it: a URL's user name and password are left
+/// out (`https://user:token@host/x` → `https://host/x`). Remote names and
+/// scp-like addresses (`git@host:x`, no secret) are kept as they are.
+fn redact_remote(remote: &str) -> String {
+    if let Some((scheme, rest)) = remote.split_once("://") {
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            return format!("{scheme}://{host}{path}");
+        }
+    }
+    remote.to_owned()
+}
+
 /// The current branch of the work tree at `path`; `None` when detached, not
 /// a repository, or git could not run.
 async fn current_branch(path: &str) -> Option<String> {
@@ -1475,7 +1617,7 @@ mod tests {
         activation, active_extension, instance, minimal_manifest, FakeActivationSource,
         FakeLifecycle, LifecycleCall,
     };
-    use codeg_extension::{Capability, ExtErrorCode};
+    use codeg_extension::Capability;
     use serde_json::json;
 
     use crate::acp::{EventBusMetrics, InternalEventBus};
@@ -1583,9 +1725,23 @@ mod tests {
             reference
         }
 
-        fn start(&self) -> (CancellationToken, Vec<JoinHandle<()>>) {
+        /// Starts the background tasks and waits until the activation
+        /// follower has made a queue for every subscribed instance
+        /// (`publish` only fills existing queues).
+        async fn start(&self) -> (CancellationToken, Vec<JoinHandle<()>>) {
             let token = CancellationToken::new();
             let handles = self.projection.spawn_background(token.clone());
+            let subscribed = self
+                .source
+                .current()
+                .active
+                .values()
+                .filter(|active| subscribes_to_any(active))
+                .count();
+            until("the follower's queues", || {
+                lock(&self.projection.queues).len() == subscribed
+            })
+            .await;
             (token, handles)
         }
 
@@ -1713,7 +1869,7 @@ mod tests {
         let runtime_a = h.lifecycle.runtime_for(&a);
         let runtime_b = h.lifecycle.runtime_for(&b);
         let runtime_c = h.lifecycle.runtime_for(&c);
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
 
         let event = ExtensionEvent::TurnCompleted(TurnCompletedEvent {
             conversation_id: Some("12".to_owned()),
@@ -1762,7 +1918,7 @@ mod tests {
             state.conversation_id = Some(12);
             state.folder_id = Some(3);
         }
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
 
         h.services.event_bus.send(envelope(
             "conn-1",
@@ -1998,7 +2154,12 @@ mod tests {
         );
         let runtime = h.lifecycle.runtime_for(&a);
 
-        // Nothing delivers yet (no background tasks): the queue fills.
+        // Nothing delivers yet (no background tasks): make the queue the
+        // follower would make, leaving its delivery task to the follower
+        // started below, and fill it.
+        for queue in h.projection.sync_queues(&h.source.current()) {
+            lock(&queue.state).delivering = false;
+        }
         for id in 0..300 {
             h.projection.publish(conversation_changed(id));
         }
@@ -2010,7 +2171,7 @@ mod tests {
         assert_eq!(lines.len(), 1, "one line per overflow: {lines:?}");
 
         // Delivery then sends what is left, oldest first.
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
         until("the queue to drain", || {
             delivered(&runtime).len() == INSTANCE_QUEUE_CAPACITY
         })
@@ -2029,7 +2190,7 @@ mod tests {
         // On demand and idle: never started by an event.
         h.activate("acme.c", &events, &granted, false);
         let runtime_b = h.lifecycle.runtime_for(&b);
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
 
         h.projection.publish(conversation_changed(1));
         until("acme.b's delivery", || delivered(&runtime_b).len() == 1).await;
@@ -2062,7 +2223,7 @@ mod tests {
             true,
         );
         let runtime = h.lifecycle.runtime_for(&a);
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
 
         for id in [3, 1, 2] {
             h.projection.publish(conversation_changed(id));
@@ -2164,7 +2325,7 @@ mod tests {
             true,
         );
         let runtime = h.lifecycle.runtime_for(&a);
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
 
         // The engine reports the start twice (claimed; session attached).
         for _ in 0..2 {
@@ -2215,7 +2376,7 @@ mod tests {
             true,
         );
         let runtime = h.lifecycle.runtime_for(&a);
-        let (token, handles) = h.start();
+        let (token, handles) = h.start().await;
 
         h.services.event_bus.send(envelope(
             "conn-9",
@@ -2236,6 +2397,58 @@ mod tests {
                 }
             })
         );
+        stop(token, handles).await;
+    }
+
+    #[tokio::test]
+    async fn events_git_remote_credentials_are_left_out() {
+        assert_eq!(
+            redact_remote("https://user:s3cret@github.com/acme/repo.git"),
+            "https://github.com/acme/repo.git"
+        );
+        assert_eq!(
+            redact_remote("https://token@example.com"),
+            "https://example.com"
+        );
+        assert_eq!(redact_remote("origin"), "origin");
+        assert_eq!(
+            redact_remote("git@github.com:acme/repo.git"),
+            "git@github.com:acme/repo.git"
+        );
+        assert_eq!(
+            redact_remote("https://github.com/a@b/repo.git"),
+            "https://github.com/a@b/repo.git"
+        );
+    }
+
+    #[tokio::test]
+    async fn events_busy_writer_keeps_the_event_queued() {
+        let h = harness(true).await;
+        let a = h.activate(
+            "acme.a",
+            &[EventName::ConversationChanged],
+            &[Capability::EventsConversation],
+            true,
+        );
+        let runtime = h.lifecycle.runtime_for(&a);
+        runtime.fail_notifications(Some(ExtError::rate_limited("writer full")));
+        let (token, handles) = h.start().await;
+
+        h.projection.publish(conversation_changed(1));
+        // The delivery task takes the event, finds the writer full and puts
+        // it back.
+        until("the first attempt", || {
+            ensure_running_calls(&h.lifecycle, "acme.a") == 1
+        })
+        .await;
+        h.projection.publish(conversation_changed(2));
+        runtime.fail_notifications(None);
+        until("both deliveries", || delivered(&runtime).len() == 2).await;
+        let order: Vec<Value> = delivered(&runtime)
+            .iter()
+            .map(|params| params["payload"]["conversationId"].clone())
+            .collect();
+        assert_eq!(order, vec![json!("1"), json!("2")]);
         stop(token, handles).await;
     }
 }
