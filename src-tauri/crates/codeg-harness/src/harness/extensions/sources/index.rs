@@ -312,8 +312,13 @@ impl IndexCache {
         fetched.insert(url.to_owned(), fetch);
     }
 
-    /// Runs `read` on the last successful fetch of `url`, if any.
-    fn with_good<R>(&self, url: &str, read: impl FnOnce(u64, &IndexFile) -> R) -> Option<R> {
+    /// Runs `read` on the last successful fetch of `url`, if any (the
+    /// latest fetch when it succeeded, `last_good` otherwise).
+    pub(crate) fn with_good<R>(
+        &self,
+        url: &str,
+        read: impl FnOnce(u64, &IndexFile) -> R,
+    ) -> Option<R> {
         let fetched = lock(&self.fetched);
         if let Some(IndexFetch {
             at_ms,
@@ -1284,6 +1289,45 @@ mod tests {
             assert_eq!(listing.entries.len(), 1);
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn index_install_preview_names_the_index_after_a_failed_fetch() {
+        // The preview's index name comes from the last successful fetch,
+        // like the index status, not only from the latest fetch.
+        use super::super::super::install::index_name;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = installer_ctx(dir.path()).await;
+        let url = "https://ext.acme.dev/index.json";
+        let spec = index_spec(url, npm_spec("1.2.0"), "1.2.0");
+        assert_eq!(index_name(&ctx, &spec), None, "never fetched");
+
+        let good: IndexFile =
+            serde_json::from_value(index_json("ACME", &three_versions())).expect("index");
+        ctx.indexes.record(
+            url,
+            IndexFetch {
+                at_ms: 1,
+                outcome: Ok(good),
+            },
+        );
+        assert_eq!(index_name(&ctx, &spec).as_deref(), Some("ACME"));
+
+        ctx.indexes.record(
+            url,
+            IndexFetch {
+                at_ms: 2,
+                outcome: Err("HTTP 500".to_owned()),
+            },
+        );
+        assert_eq!(
+            index_name(&ctx, &spec).as_deref(),
+            Some("ACME"),
+            "kept after a failure"
+        );
+        // Not an index entry: no name.
+        assert_eq!(index_name(&ctx, &npm_spec("1.2.0")), None);
     }
 
     #[test]
