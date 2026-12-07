@@ -479,8 +479,10 @@ pub async fn unlink(
     let op = op_lock(ctx, id);
     let ordered = op.lock().await;
     // Another unlink took the switch over meanwhile: it removes the link
-    // (this one must not remove a link placed after that).
-    if !lease.token.is_valid() {
+    // (this one must not remove a link placed after that). Checked against
+    // the switch table under the id's order, not only the token: the table
+    // names the newer owner from the moment it took over.
+    if !transition::still_owns(ctx, &lease) {
         return Ok(DevUnlinkResponse { unlinked: true });
     }
     let Some(link) = link_record(ctx, id) else {
@@ -938,6 +940,62 @@ mod tests {
             "nothing runs any more"
         );
         assert!(records(&kit.ctx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn dev_link_unlink_taken_over_while_waiting_removes_nothing() {
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let generation = linked(&kit, &dir).await;
+        let ext = ctx_id();
+        let dev = instance("dev:acme.board");
+        let revokes = kit.revokes("dev:acme.board").len();
+        // The id's link/unlink order is busy, so the unlink takes the switch
+        // over and then waits for it.
+        let op = op_lock(&kit.ctx, &ext);
+        let held = op.lock().await;
+        let ctx = Arc::clone(&kit.ctx);
+        let interloper = {
+            let dev = dev.clone();
+            async move {
+                while !hold(&ctx.switches.entries)
+                    .get(&dev)
+                    .is_some_and(|entry| entry.op == SwitchOp::DevUnlink)
+                {
+                    tokio::task::yield_now().await;
+                }
+                // A later unlink takes the switch over; the waiting one's
+                // token has not been revoked yet (the window before the
+                // revocation moved into the take-over's critical section).
+                hold(&ctx.switches.entries).insert(
+                    dev.clone(),
+                    transition::SwitchEntry {
+                        op: SwitchOp::DevUnlink,
+                        token: codeg_extension::runtime::SwitchToken::new(dev),
+                        serial: u64::MAX,
+                        target: None,
+                    },
+                );
+                drop(held);
+            }
+        };
+        let (outcome, ()) = tokio::join!(unlink(&kit.ctx, &ext), interloper);
+        assert!(outcome.expect("unlink").unlinked);
+        assert_eq!(
+            link_record(&kit.ctx, &ext).map(|link| link.generation),
+            Some(generation),
+            "the link is left to the unlink that took over"
+        );
+        assert_eq!(
+            kit.revokes("dev:acme.board").len(),
+            revokes,
+            "nothing drained"
+        );
+
+        // The newer owner goes on as usual.
+        hold(&kit.ctx.switches.entries).remove(&dev);
+        assert!(unlink(&kit.ctx, &ext).await.expect("unlink").unlinked);
+        assert!(link_record(&kit.ctx, &ext).is_none());
     }
 
     fn ctx_id() -> ExtensionId {

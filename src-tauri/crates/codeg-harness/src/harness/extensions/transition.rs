@@ -299,22 +299,41 @@ pub async fn acquire(
 
 /// Takes ownership of `instance` whoever holds it, revoking the previous
 /// owner's token. For stops only.
+///
+/// The previous token is revoked in the same critical section that replaces
+/// its entry: once the table names the new owner, no earlier lease still
+/// finds its token valid (an unlink waiting for the id's order checks it).
 pub fn take_over(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, op: SwitchOp) -> SwitchLease {
     let token = SwitchToken::new(instance.clone());
     let serial = next_serial(ctx);
-    let previous = hold(&ctx.switches.entries).insert(
-        instance.clone(),
-        SwitchEntry {
-            op,
-            token: token.clone(),
-            serial,
-            target: None,
-        },
-    );
-    if let Some(previous) = previous {
-        previous.token.revoke();
+    {
+        let mut entries = hold(&ctx.switches.entries);
+        let previous = entries.insert(
+            instance.clone(),
+            SwitchEntry {
+                op,
+                token: token.clone(),
+                serial,
+                target: None,
+            },
+        );
+        // Synchronous (it only cancels the token and wakes its waiters):
+        // safe under the table's mutex.
+        if let Some(previous) = previous {
+            previous.token.revoke();
+        }
     }
     new_lease(ctx, instance, op, token, serial)
+}
+
+/// Whether `lease` still owns its instance: the table still names it (by
+/// serial) and its token is valid. A lease taken over is no longer named,
+/// even before anything else looked at its token.
+pub(super) fn still_owns(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) -> bool {
+    lease.token.is_valid()
+        && hold(&ctx.switches.entries)
+            .get(&lease.instance)
+            .is_some_and(|entry| entry.serial == lease.serial)
 }
 
 /// Whether a switch currently owns `instance` (the list shows
@@ -1476,8 +1495,9 @@ pub(super) mod test_kit {
     use codeg_extension::layout::ExtensionsLayout;
     use codeg_extension::manifest::{HostCompat, PackageVersion};
     use codeg_extension::runtime::{
-        ActivationSpec, ExtensionLifecycle, LifecycleError, MigrationRequest, RevokeOutcome,
-        RevokeReason, RuntimeHandle, RuntimeState, StartOutcome, SwitchToken,
+        ActivationSpec, ExtensionLifecycle, LaunchSettings, LifecycleError, MigrationRequest,
+        RevokeOutcome, RevokeReason, RuntimeHandle, RuntimeState, SettingsDelivery, StartOutcome,
+        SwitchToken,
     };
     use codeg_extension::testing::install::{
         dir_source, write_package, FakeGitCredentials, FakeSourceRegistry,
@@ -1614,6 +1634,14 @@ pub(super) mod test_kit {
             activation: &ActivationRef,
         ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
             self.fake.ensure_running(activation).await
+        }
+
+        fn replace_settings(
+            &self,
+            activation: &ActivationRef,
+            settings: LaunchSettings,
+        ) -> Result<SettingsDelivery, LifecycleError> {
+            self.fake.replace_settings(activation, settings)
         }
 
         fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {

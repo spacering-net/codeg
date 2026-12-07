@@ -17,9 +17,9 @@ use crate::protocol::InitializeResult;
 use crate::runtime::{
     ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime,
     BeforeInitialized, CallContext, CallSurface, DevLinkReload, DevLinkReloadRequest,
-    ExtensionLifecycle, InboundDispatcher, LifecycleError, MigrationRequest, PendingCall,
-    ProcessAttachment, RequestOptions, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle,
-    RuntimeState, StartOutcome, SwitchToken, TransportLifecycle,
+    ExtensionLifecycle, InboundDispatcher, LaunchSettings, LifecycleError, MigrationRequest,
+    PendingCall, ProcessAttachment, RequestOptions, RevokeOutcome, RevokeReason, RunMode,
+    RuntimeHandle, RuntimeState, SettingsDelivery, StartOutcome, SwitchToken, TransportLifecycle,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -406,6 +406,14 @@ pub enum LifecycleCall {
         /// The activation.
         activation: ActivationRef,
     },
+    /// [`ExtensionLifecycle::replace_settings`] (recorded whether or not it
+    /// replaced anything).
+    ReplaceSettings {
+        /// The activation.
+        activation: ActivationRef,
+        /// The settings it was given.
+        settings: LaunchSettings,
+    },
 }
 
 #[derive(Default)]
@@ -419,6 +427,9 @@ struct FakeLifecycleState {
     fakes: HashMap<ActivationRef, Arc<FakeRuntime>>,
     states: HashMap<InstanceId, RuntimeState>,
     migrations: HashMap<ActivationRef, SwitchToken>,
+    /// The settings a process of each activation `start` minted would start
+    /// with now: the spec's, then each `replace_settings`'.
+    launch: HashMap<ActivationRef, LaunchSettings>,
 }
 
 /// An [`ExtensionLifecycle`] double.
@@ -433,6 +444,12 @@ struct FakeLifecycleState {
 /// - `ensure_running` fails with `NotActive` when a gate says the activation
 ///   is not current, else returns the handle set for it, creating a
 ///   [`FakeRuntime`] on first use ([`FakeLifecycle::runtime_for`]).
+/// - `replace_settings` fails with `NotActive` when a gate says the
+///   activation is not current, or (without a gate) when `start` did not
+///   mint it; else keeps the settings as what a later start of it uses
+///   ([`FakeLifecycle::launch_settings`]) and returns the handle
+///   `ensure_running` would when `runtime_state` of its instance is
+///   `Running` (see [`FakeLifecycle::set_runtime_state`]), else `NotRunning`.
 pub struct FakeLifecycle {
     gate: Option<Arc<RevocationGate>>,
     source: Option<Arc<FakeActivationSource>>,
@@ -539,6 +556,13 @@ impl FakeLifecycle {
     pub fn end_migration(&self, activation: &ActivationRef) {
         lock(&self.state).migrations.remove(activation);
     }
+
+    /// The settings a process of `activation` would start with now: those
+    /// of the spec `start` published it with, as replaced since by
+    /// `replace_settings`. `None` for an activation `start` did not mint.
+    pub fn launch_settings(&self, activation: &ActivationRef) -> Option<LaunchSettings> {
+        lock(&self.state).launch.get(activation).cloned()
+    }
 }
 
 #[async_trait]
@@ -577,6 +601,9 @@ impl ExtensionLifecycle for FakeLifecycle {
                 })?,
             None => token.check()?,
         }
+        lock(&self.state)
+            .launch
+            .insert(activation.clone(), spec.settings.clone());
         if let Some(source) = &self.source {
             source.activate(ActiveExtension {
                 activation: activation.clone(),
@@ -676,6 +703,44 @@ impl ExtensionLifecycle for FakeLifecycle {
                 Ok(fake)
             }
         }
+    }
+
+    fn replace_settings(
+        &self,
+        activation: &ActivationRef,
+        settings: LaunchSettings,
+    ) -> Result<SettingsDelivery, LifecycleError> {
+        let current = self.gate.as_ref().map(|gate| gate.is_valid(activation));
+        let running = {
+            let mut state = lock(&self.state);
+            state.calls.push(LifecycleCall::ReplaceSettings {
+                activation: activation.clone(),
+                settings: settings.clone(),
+            });
+            let known = state.launch.contains_key(activation);
+            if !current.unwrap_or(known) {
+                return Err(LifecycleError::NotActive {
+                    activation: activation.clone(),
+                });
+            }
+            state.launch.insert(activation.clone(), settings);
+            matches!(
+                state.states.get(&activation.instance),
+                Some(RuntimeState::Running { .. })
+            )
+        };
+        if !running {
+            return Ok(SettingsDelivery::NotRunning);
+        }
+        let existing = lock(&self.state).runtimes.get(activation).cloned();
+        let handle = match existing {
+            Some(handle) => handle,
+            None => {
+                let fake: Arc<dyn RuntimeHandle> = self.runtime_for(activation);
+                fake
+            }
+        };
+        Ok(SettingsDelivery::Running(handle))
     }
 
     fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {

@@ -11,8 +11,10 @@
 //!   records the key in the index first, then writes the value through the
 //!   `SecretBackend`. Writes are allowed while the instance "needs settings
 //!   repair"; when the write repairs it, the record's repair marker is
-//!   cleared and the instance is activated. A successful write of a running
-//!   instance sends it `settings/changed` (through the coordinator).
+//!   cleared and the instance is activated. A successful write (secret or
+//!   not) hands an active instance's coordinator the new start values and
+//!   sends its running process `settings/changed` (plan deltas D91); only
+//!   settings that no longer fit renew the activation.
 //! - [`plan_switch`]: what an update or a source replacement does with the
 //!   settings (carry over, migrate through a migration-mode run of the new
 //!   revision, or mark "needs repair"). Secrets never take part: they are
@@ -25,14 +27,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use codeg_extension::api::storage::SettingsValues;
-use codeg_extension::ids::{ContentSha256, InstanceId};
+use codeg_extension::ids::{ActivationRef, ContentSha256, InstanceId};
 use codeg_extension::install::{now_ms, SettingsBinding, SettingsRepair};
 use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::manifest::{Manifest, SettingsSchema};
 use codeg_extension::protocol::SETTINGS_CHANGED;
 use codeg_extension::runtime::{
     ActivationSpec, LaunchSettings, LifecycleError, MigrationRequest, Revision, RevokeReason,
-    RunMode, RuntimeState, SwitchToken,
+    RunMode, SettingsDelivery, SwitchToken,
 };
 use codeg_extension::settings::{
     missing_required_secrets, validate_form_values, validate_values, with_defaults,
@@ -703,7 +705,7 @@ async fn write_snapshot(
         }
     }
     transition::announce(ctx, Some(instance));
-    after_write(ctx, &lease, false).await;
+    after_write(ctx, &lease).await;
     drop(lease);
     view_now(ctx, instance).await
 }
@@ -838,38 +840,26 @@ async fn write_secret_value(
     .map_err(|error| to_settings_error(instance, error))?;
     drop(guard);
     transition::announce(ctx, Some(instance));
-    after_write(ctx, &lease, true).await;
+    after_write(ctx, &lease).await;
     drop(lease);
     view_now(ctx, instance).await
 }
 
-/// After a settings write (D79), under the write's switch ownership: a
-/// running process whose settings still fit is told (`settings/changed`)
-/// after a write of non-secret values. A secret write, an activation whose
-/// settings no longer fit (a required secret cleared), or one whose process
-/// is not running (started on demand later, it would use the values it was
-/// activated with) is drained and activated again through the eligibility
-/// check with the values as they are now: an activation's start values
-/// carry the secrets, so a process started from the old activation could
-/// still receive a secret just cleared or replaced. One that is not
-/// activated is activated when it should run (that clears a repair marker
-/// the settings no longer earn); a disabled one whose settings now fit
-/// loses its repair marker.
-async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease, secret: bool) {
+/// After a settings write (D79, D91), under the write's switch ownership.
+/// An activation whose settings still fit keeps running: the coordinator
+/// gets the new start values (`ExtensionLifecycle::replace_settings`, so a
+/// later start, after an idle reap or a crash, uses them) and the running
+/// process is told (`settings/changed`); a secret write is no different.
+/// Only an activation whose settings no longer fit (a required secret
+/// cleared), or one the coordinator no longer has, is drained and goes
+/// through the eligibility check again. One that is not activated is
+/// activated when it should run (that clears a repair marker the settings
+/// no longer earn); a disabled one whose settings now fit loses its repair
+/// marker.
+async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
     let instance = &lease.instance;
-    if transition::current_activation(ctx, instance).is_some() {
-        let running = matches!(
-            ctx.lifecycle.runtime_state(instance),
-            RuntimeState::Running { .. }
-        );
-        // Told only when the process is running, the values still fit and
-        // the notification was queued; otherwise (reaped meanwhile, say) the
-        // activation is renewed below.
-        if !secret
-            && running
-            && settings_fit(ctx, instance).await
-            && notify_changed(ctx, instance).await
-        {
+    if let Some(activation) = transition::current_activation(ctx, instance) {
+        if settings_fit(ctx, instance).await && deliver_settings(ctx, &activation).await {
             return;
         }
         if !lease.token.is_valid() {
@@ -966,65 +956,72 @@ async fn clear_repair_if_fits(
     }
 }
 
-/// Tells a running process its settings changed (`settings/changed`, every
-/// current value). `true` when the notification was queued to the running
-/// process; `false` when it is not running (it reads them when it starts)
-/// or the notification could not be sent.
-async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> bool {
-    let Some(activation) = transition::current_activation(ctx, instance) else {
-        return false;
-    };
-    if !matches!(
-        ctx.lifecycle.runtime_state(instance),
-        RuntimeState::Running { .. }
-    ) {
-        return false;
-    }
-    let values = match resolve_values(ctx, instance, SecretInclusion::Include).await {
-        Ok(values) => values,
+/// Hands `activation` the settings as they are now (D91): the coordinator
+/// replaces the values it starts processes of the activation with, and the
+/// process attached right now, if any, is sent `settings/changed` (every
+/// current value, secrets included, as `initialize.settings` carries them).
+/// A process still starting is told by the coordinator once it runs.
+/// `true` when the coordinator took them; `false` when the settings could
+/// not be read or the activation is no longer the coordinator's current
+/// one (the caller then renews it).
+async fn deliver_settings(ctx: &Arc<ExtensionsCtx>, activation: &ActivationRef) -> bool {
+    let instance = &activation.instance;
+    let current = match load_current(ctx, instance).await {
+        Ok(current) => current,
         Err(error) => {
             tracing::warn!(
                 target: "codeg_lib::harness::extensions::settings",
                 %instance,
-                "[extensions] settings/changed not sent: {error}"
+                "[extensions] the new settings were not handed to the extension: {error}"
             );
             return false;
         }
     };
-    let params = match serde_json::to_value(SettingsValues { values }) {
-        Ok(params) => params,
-        Err(_) => return false,
+    let settings = match launch_settings(
+        ctx,
+        instance,
+        current.schema.as_ref(),
+        current.binding,
+        RunMode::Normal,
+    )
+    .await
+    {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::settings",
+                %instance,
+                "[extensions] the new settings were not handed to the extension: {error}"
+            );
+            return false;
+        }
     };
-    // Still running right before the handle is asked for (it was looked up
-    // across awaits): a reaped on-demand process is renewed by the caller
-    // rather than started again from the activation's old values.
-    if !matches!(
-        ctx.lifecycle.runtime_state(instance),
-        RuntimeState::Running { .. }
-    ) {
-        return false;
-    }
-    match ctx.lifecycle.ensure_running(&activation).await {
-        Ok(handle) => match handle.notify(SETTINGS_CHANGED, params) {
-            Ok(_) => true,
-            Err(error) => {
-                tracing::debug!(
-                    target: "codeg_lib::harness::extensions::settings",
-                    %instance,
-                    "[extensions] settings/changed not queued: {error}"
-                );
-                false
-            }
-        },
+    let values = settings.values.clone();
+    let handle = match ctx.lifecycle.replace_settings(activation, settings) {
+        Ok(SettingsDelivery::Running(handle)) => handle,
+        Ok(SettingsDelivery::NotRunning) => return true,
         Err(error) => {
             tracing::debug!(
                 target: "codeg_lib::harness::extensions::settings",
-                %instance,
-                "[extensions] settings/changed not sent: {error}"
+                %activation,
+                "[extensions] the settings were not replaced: {error}"
             );
-            false
+            return false;
         }
+    };
+    // Replaced already: a process whose connection closed in between is
+    // gone, and whatever starts next reads the new values. Nothing to renew.
+    let sent = serde_json::to_value(SettingsValues { values })
+        .map_err(|error| ExtError::internal(error.to_string()))
+        .and_then(|params| handle.notify(SETTINGS_CHANGED, params));
+    if let Err(error) = sent {
+        tracing::debug!(
+            target: "codeg_lib::harness::extensions::settings",
+            %activation,
+            "[extensions] settings/changed not queued: {error}"
+        );
     }
+    true
 }
 
 /// Step 2 of [`plan_switch`]: the migration run of the new revision.
@@ -1335,6 +1332,94 @@ mod tests {
             .expect("repair");
         assert_eq!(kit.record("acme.board").settings_repair, None);
         assert_eq!(kit.starts("acme.board"), 1);
+    }
+
+    #[tokio::test]
+    async fn settings_secret_write_keeps_the_activation_and_tells_the_process() {
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            code_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [secret_field("token", false), field("team", "string")] }),
+        );
+        kit.install_manifest("board", &manifest, &[("dist/index.js", b"x".as_slice())])
+            .await;
+        let board = instance("acme.board");
+        let activation = transition::current_activation(&kit.ctx, &board).expect("active");
+        let starts = kit.starts("acme.board");
+        let revokes = kit.revokes("acme.board").len();
+        kit.fake().set_runtime_state(
+            board.clone(),
+            codeg_extension::runtime::RuntimeState::Running { pid: None },
+        );
+        let runtime = kit.fake().runtime_for(&activation);
+        let told = || -> Vec<Value> {
+            runtime
+                .notifications()
+                .into_iter()
+                .filter(|message| message.method == SETTINGS_CHANGED)
+                .map(|message| message.params)
+                .collect()
+        };
+        let access = kit.installer.settings_access();
+
+        // A secret set while the process runs: the same activation, the
+        // process is told, and a later start of it gets the value.
+        let view = access.view(&board).await.expect("view");
+        let view = access
+            .write_secret(
+                &board,
+                &view.target,
+                &key("token"),
+                Some(SecretValue::new("s3cret-1")),
+            )
+            .await
+            .expect("secret");
+        assert_eq!(kit.starts("acme.board"), starts, "no new activation");
+        assert_eq!(kit.revokes("acme.board").len(), revokes, "nothing drained");
+        assert_eq!(
+            transition::current_activation(&kit.ctx, &board),
+            Some(activation.clone())
+        );
+        let sent = told();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["values"]["token"], json!("s3cret-1"));
+        let launch = kit
+            .fake()
+            .launch_settings(&activation)
+            .expect("the activation's launch settings");
+        assert_eq!(launch.values.get("token"), Some(&json!("s3cret-1")));
+
+        // Cleared (it is not required): told again, and gone from what a
+        // later start gets.
+        let view = access
+            .write_secret(&board, &view.target, &key("token"), None)
+            .await
+            .expect("clear");
+        let sent = told();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1]["values"].get("token").is_none());
+        let launch = kit.fake().launch_settings(&activation).expect("launch");
+        assert!(!launch.values.contains_key("token"));
+
+        // Not running (reaped, say): nobody to tell, and no renewal either;
+        // the next start reads the new values.
+        kit.fake().set_runtime_state(
+            board.clone(),
+            codeg_extension::runtime::RuntimeState::NotRunning,
+        );
+        access
+            .write_values(&board, &view.target, values(json!({ "team": "b" })))
+            .await
+            .expect("values");
+        assert_eq!(told().len(), 2);
+        let launch = kit.fake().launch_settings(&activation).expect("launch");
+        assert_eq!(launch.values.get("team"), Some(&json!("b")));
+        assert_eq!(kit.starts("acme.board"), starts);
+        assert_eq!(kit.revokes("acme.board").len(), revokes);
+        assert!(kit.calls().iter().any(|call| matches!(
+            call,
+            LifecycleCall::ReplaceSettings { activation: replaced, .. } if *replaced == activation
+        )));
     }
 
     #[tokio::test]

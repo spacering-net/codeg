@@ -24,6 +24,12 @@
 //!   transport (`shutdown`, 2 s, `exit`), end the process group (kill after
 //!   5 s), wait for the in-flight items (MCP servers, agent processes, tool
 //!   calls) to end.
+//! - **replace_settings** (I0, after a settings write; plan deltas D91):
+//!   swap the published activation's spec for one with the new settings,
+//!   under the state lock every start reads the spec under; hand back the
+//!   running process for the caller's `settings/changed`. A process that was
+//!   starting with the old settings is sent `settings/changed` once it is
+//!   recorded as running. Never starts anything.
 //! - **crashes**: restart up to three times (0.5 s, 2 s, 5 s) with the same
 //!   activation, then the instance is `errored` until a manual restart.
 //! - **idle reaping**: an on-demand process with nothing in flight for 5
@@ -51,6 +57,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_extension::api::logging::LogLevel;
+use codeg_extension::api::storage::SettingsValues;
 use codeg_extension::cli_wire::LogSource;
 use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
 use codeg_extension::gate::{
@@ -60,15 +67,15 @@ use codeg_extension::ids::{ActivationId, ActivationRef, InstanceId};
 use codeg_extension::manifest::{RuntimeMode, RuntimeSpec};
 use codeg_extension::protocol::{
     Handlers, InitializeResult, SettingsMigrateParams, SettingsMigrateResult, IDLE_RECYCLE_AFTER,
-    SETTINGS_MIGRATE, SETTINGS_MIGRATE_TIMEOUT, SHUTDOWN_GRACE, STOP_BUDGET,
+    SETTINGS_CHANGED, SETTINGS_MIGRATE, SETTINGS_MIGRATE_TIMEOUT, SHUTDOWN_GRACE, STOP_BUDGET,
 };
 // CCR(R1-1): `BeforeInitialized` and the third parameter of
 // `TransportLifecycle::attach`.
 use codeg_extension::runtime::{
     ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime,
-    BeforeInitialized, ExtensionLifecycle, LifecycleError, MigrationRequest, ProcessExit,
-    RequestOptions, Revision, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle, RuntimeState,
-    StartOutcome, SwitchToken, TransportLifecycle,
+    BeforeInitialized, ExtensionLifecycle, LaunchSettings, LifecycleError, MigrationRequest,
+    ProcessExit, RequestOptions, Revision, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle,
+    RuntimeState, SettingsDelivery, StartOutcome, SwitchToken, TransportLifecycle,
 };
 use codeg_extension::ExtError;
 use serde_json::{Map, Value};
@@ -248,6 +255,8 @@ impl Default for Instance {
 /// A published activation.
 struct Current {
     activation: ActivationRef,
+    /// What every start of a process of it reads (under the state lock);
+    /// `replace_settings` swaps in a copy with new settings (D91).
     spec: Arc<ActivationSpec>,
     mode: Option<RuntimeMode>,
     /// From the last handshake.
@@ -314,6 +323,8 @@ struct Launch<'a> {
 
 /// A process that completed its handshake.
 struct Launched {
+    /// The spec it was started with (its `initialize.settings`).
+    spec: Arc<ActivationSpec>,
     serial: u64,
     pid: Option<u32>,
     exit: watch::Receiver<Option<ProcessExit>>,
@@ -784,6 +795,7 @@ impl Coordinator {
         let failure = match result {
             Ok(Ok(attached)) => {
                 return Ok(Launched {
+                    spec: Arc::clone(spec),
                     serial,
                     pid,
                     exit,
@@ -961,19 +973,26 @@ impl Coordinator {
 
     /// Records the handshaken process as `activation`'s running one. Fails
     /// (ending it) when the activation is no longer current.
+    ///
+    /// When its settings were replaced while it started (it was given the
+    /// old ones), sends it `settings/changed` with the current ones (D91):
+    /// `replace_settings` and this record take the same lock, so either
+    /// that call returned this process's handle (its caller tells it) or
+    /// this sees the newer spec (it is told here), never neither.
     fn install_running(
         &self,
         activation: &ActivationRef,
         launched: Launched,
     ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
         let Launched {
+            spec,
             serial,
             pid,
             exit,
             attached,
         } = launched;
         let handle = Arc::clone(&attached.handle);
-        let installed = {
+        let (installed, replaced) = {
             let mut state = self.state();
             match state.instances.get_mut(&activation.instance) {
                 Some(entry) => match entry.current.as_mut() {
@@ -986,11 +1005,13 @@ impl Coordinator {
                         });
                         current.last_used = now;
                         entry.runtime = RuntimeState::Running { pid };
-                        true
+                        let replaced = (!Arc::ptr_eq(&current.spec, &spec))
+                            .then(|| current.spec.settings.values.clone());
+                        (true, replaced)
                     }
-                    _ => false,
+                    _ => (false, None),
                 },
-                None => false,
+                None => (false, None),
             }
         };
         if !installed || !self.deps.gate.is_valid(activation) {
@@ -998,6 +1019,9 @@ impl Coordinator {
             return Err(LifecycleError::NotActive {
                 activation: activation.clone(),
             });
+        }
+        if let Some(values) = replaced {
+            self.send_settings_changed(activation, &*handle, values);
         }
         self.emit_changed(&activation.instance);
         let started_line = match pid {
@@ -1012,6 +1036,66 @@ impl Coordinator {
             self.handle_exit(activation, serial, exit);
         }
         Ok(handle)
+    }
+
+    /// Sends `settings/changed` (every value, secrets included, as
+    /// `initialize.settings` carries them) to a process that started with
+    /// settings replaced meanwhile. A process whose connection already
+    /// closed is not told: whatever starts next reads the new spec.
+    fn send_settings_changed(
+        &self,
+        activation: &ActivationRef,
+        handle: &dyn RuntimeHandle,
+        values: Map<String, Value>,
+    ) {
+        let sent = serde_json::to_value(SettingsValues { values })
+            .map_err(|error| ExtError::internal(error.to_string()))
+            .and_then(|params| handle.notify(SETTINGS_CHANGED, params));
+        if let Err(error) = sent {
+            tracing::debug!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] {activation}: settings/changed not sent after the start: {error}"
+            );
+        }
+    }
+
+    /// [`ExtensionLifecycle::replace_settings`] (D91): swaps the spec of the
+    /// published activation for a copy with `settings`, under the state lock
+    /// that every start reads the spec under ([`Self::start_decision`],
+    /// [`Self::restart`]) and that [`Self::install_running`] compares it
+    /// under. Hands back the open running process, if any. Never starts
+    /// anything; a migration run is never in the table.
+    fn replace_settings_now(
+        &self,
+        activation: &ActivationRef,
+        settings: LaunchSettings,
+    ) -> Result<SettingsDelivery, LifecycleError> {
+        let not_active = || LifecycleError::NotActive {
+            activation: activation.clone(),
+        };
+        // Outside the state lock (the gate is never called under it). A
+        // revocation that lands right after only makes the swap moot: it
+        // takes the activation out of the table.
+        if !self.deps.gate.is_valid(activation) {
+            return Err(not_active());
+        }
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation)
+            .ok_or_else(not_active)?;
+        let mut spec: ActivationSpec = (*current.spec).clone();
+        spec.settings = settings;
+        current.spec = Arc::new(spec);
+        let delivery = match &current.running {
+            Some(running) if running.handle.is_open() => {
+                SettingsDelivery::Running(Arc::clone(&running.handle))
+            }
+            _ => SettingsDelivery::NotRunning,
+        };
+        Ok(delivery)
     }
 
     /// The running handle of `activation`, if its process runs; marks it
@@ -1856,6 +1940,14 @@ impl ExtensionLifecycle for Coordinator {
         self.ensure_running_inner(activation).await
     }
 
+    fn replace_settings(
+        &self,
+        activation: &ActivationRef,
+        settings: LaunchSettings,
+    ) -> Result<SettingsDelivery, LifecycleError> {
+        self.replace_settings_now(activation, settings)
+    }
+
     fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {
         self.state()
             .instances
@@ -2058,6 +2150,9 @@ mod tests {
         replies: Mutex<Vec<(String, Reply)>>,
         attachments: Mutex<Vec<ProcessAttachment>>,
         modes: Mutex<Vec<RunMode>>,
+        /// The `initialize.settings` values each attached process started
+        /// with, in order.
+        settings: Mutex<Vec<Map<String, Value>>>,
         runtimes: Mutex<Vec<Arc<FakeRuntime>>>,
         /// Whether the activation was current in `gate` right after the hook
         /// ran, that is when `initialized` would be sent.
@@ -2089,6 +2184,10 @@ mod tests {
             lock(&self.runtimes).clone()
         }
 
+        fn started_with(&self) -> Vec<Map<String, Value>> {
+            lock(&self.settings).clone()
+        }
+
         fn attached_activations(&self) -> Vec<ActivationRef> {
             lock(&self.attachments)
                 .iter()
@@ -2108,6 +2207,7 @@ mod tests {
             let activation = attachment.activation.clone();
             lock(&self.attachments).push(attachment);
             lock(&self.modes).push(spec.mode);
+            lock(&self.settings).push(spec.settings.values.clone());
             self.attach_seen.notify_one();
             if self.hold.load(Ordering::SeqCst) {
                 self.release.notified().await;
@@ -2931,6 +3031,124 @@ mod tests {
         for task in tasks {
             task.await.expect("a background task");
         }
+    }
+
+    fn region(value: &str) -> LaunchSettings {
+        let mut values = Map::new();
+        values.insert("region".to_owned(), json!(value));
+        LaunchSettings {
+            values,
+            set_secret_keys: Default::default(),
+        }
+    }
+
+    fn settings_changed(runtime: &FakeRuntime) -> Vec<Value> {
+        runtime
+            .notifications()
+            .into_iter()
+            .filter(|message| message.method == SETTINGS_CHANGED)
+            .map(|message| message.params)
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_coordinator_replaced_settings_reach_restarts_and_starts_in_progress() {
+        // Replaced while running: the caller gets the handle (the coordinator
+        // sends nothing itself); the process after an idle reap starts with
+        // the new values.
+        let transport = TestTransport::new();
+        let h = harness(transport.clone());
+        let background = CancellationToken::new();
+        let tasks = h.coordinator.spawn_background(background.clone());
+        let mut spec = activation_spec("acme.board", on_demand("acme.board"));
+        spec.settings = region("eu");
+        let current = start(&h, spec.clone()).await;
+        let first = h
+            .coordinator
+            .ensure_running(&current)
+            .await
+            .expect("running");
+        let delivery = h
+            .coordinator
+            .replace_settings(&current, region("us"))
+            .expect("replaced");
+        match &delivery {
+            SettingsDelivery::Running(handle) => assert!(Arc::ptr_eq(handle, &first)),
+            SettingsDelivery::NotRunning => panic!("the process runs: {delivery:?}"),
+        }
+        let runtimes = transport.runtimes();
+        assert_eq!(runtimes.len(), 1);
+        assert!(
+            settings_changed(&runtimes[0]).is_empty(),
+            "the caller tells it"
+        );
+
+        tokio::time::advance(IDLE_RECYCLE_AFTER + REAP_TICK * 2).await;
+        settle().await;
+        assert!(h.fakes.spawned()[0].has_exited(), "reaped");
+        let delivery = h
+            .coordinator
+            .replace_settings(&current, region("ap"))
+            .expect("replaced");
+        assert!(matches!(delivery, SettingsDelivery::NotRunning));
+        h.coordinator
+            .ensure_running(&current)
+            .await
+            .expect("started again");
+        assert_eq!(
+            transport.started_with(),
+            vec![region("eu").values, region("ap").values]
+        );
+        let runtimes = transport.runtimes();
+        assert!(settings_changed(&runtimes[1]).is_empty(), "started current");
+
+        // Not the published activation: nothing replaced.
+        let stranger = activation("acme.board", "someone-else");
+        let error = h
+            .coordinator
+            .replace_settings(&stranger, region("xx"))
+            .expect_err("not active");
+        assert!(
+            matches!(error, LifecycleError::NotActive { .. }),
+            "{error:?}"
+        );
+        background.cancel();
+        for task in tasks {
+            task.await.expect("a background task");
+        }
+
+        // Replaced while a start is handshaking with the old values: no
+        // handle for the caller, and the process is told once it runs.
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let h = harness(transport.clone());
+        let mut spec = activation_spec("acme.feed", on_demand("acme.feed"));
+        spec.settings = region("eu");
+        let current = start(&h, spec).await;
+        let ensuring = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let current = current.clone();
+            async move { coordinator.ensure_running(&current).await }
+        });
+        transport.attach_seen.notified().await;
+        let delivery = h
+            .coordinator
+            .replace_settings(&current, region("us"))
+            .expect("replaced");
+        assert!(matches!(delivery, SettingsDelivery::NotRunning));
+        transport.release.notify_one();
+        let handle = ensuring.await.expect("the ensure task").expect("running");
+        assert_eq!(transport.started_with(), vec![region("eu").values]);
+        let runtimes = transport.runtimes();
+        assert_eq!(runtimes.len(), 1);
+        assert!(Arc::ptr_eq(
+            &handle,
+            &(Arc::clone(&runtimes[0]) as Arc<dyn RuntimeHandle>)
+        ));
+        assert_eq!(
+            settings_changed(&runtimes[0]),
+            vec![json!({ "values": { "region": "us" } })]
+        );
     }
 
     // -- run_migration ----------------------------------------------------------------

@@ -276,6 +276,14 @@ mod tests {
             self.inner.ensure_running(activation).await
         }
 
+        fn replace_settings(
+            &self,
+            activation: &ActivationRef,
+            settings: codeg_extension::runtime::LaunchSettings,
+        ) -> Result<codeg_extension::runtime::SettingsDelivery, LifecycleError> {
+            self.inner.replace_settings(activation, settings)
+        }
+
         fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {
             self.inner.runtime_state(instance)
         }

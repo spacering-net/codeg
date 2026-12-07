@@ -358,6 +358,30 @@ pub struct RevokeOutcome {
     pub forced: bool,
 }
 
+/// What [`ExtensionLifecycle::replace_settings`] found (plan deltas D91).
+#[derive(Clone)]
+pub enum SettingsDelivery {
+    /// A process of the activation is attached and its connection is open:
+    /// the caller sends it `settings/changed` through this handle.
+    Running(Arc<dyn RuntimeHandle>),
+    /// No process is attached: there is nothing for the caller to send. A
+    /// later start uses the new settings; a start already in progress, which
+    /// read the old ones, is sent `settings/changed` by the lifecycle once it
+    /// is attached.
+    NotRunning,
+}
+
+impl fmt::Debug for SettingsDelivery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SettingsDelivery::Running(handle) => {
+                f.debug_tuple("Running").field(handle.activation()).finish()
+            }
+            SettingsDelivery::NotRunning => f.write_str("NotRunning"),
+        }
+    }
+}
+
 /// The input of a settings migration run (plan §3.2, §4 `settings/migrate`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MigrationRequest {
@@ -562,6 +586,31 @@ pub trait ExtensionLifecycle: Send + Sync {
         &self,
         activation: &ActivationRef,
     ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError>;
+
+    /// Replaces the settings `activation` starts its processes with (plan
+    /// deltas D91, after a settings write). Never starts a process.
+    ///
+    /// Under the same lock every start of the activation reads its spec
+    /// under (the on-demand first start, the start after an idle reap, a
+    /// crash restart), so each later start runs with `settings`. Returns the
+    /// handle of the attached, open process, if any: the caller sends it
+    /// `settings/changed` (`SettingsValues` of `settings.values`). A process
+    /// still starting, which read the old settings, is not returned: the
+    /// lifecycle sends it `settings/changed` itself once it is attached
+    /// (after `initialized`), so it never runs on the old values unknowingly.
+    ///
+    /// Settings migration runs ([`RunMode::Migrate`]) are not touched: they
+    /// are no activation and carry their own spec.
+    ///
+    /// Cheap and synchronous: one short lock, no await.
+    ///
+    /// Errors: [`LifecycleError::NotActive`] when `activation` is not (or no
+    /// longer) the instance's published activation; nothing is replaced.
+    fn replace_settings(
+        &self,
+        activation: &ActivationRef,
+        settings: LaunchSettings,
+    ) -> Result<SettingsDelivery, LifecycleError>;
 
     /// What the runtime is doing for `instance`. Cheap and synchronous.
     fn runtime_state(&self, instance: &InstanceId) -> RuntimeState;
