@@ -4,7 +4,6 @@ import { useEffect, useMemo } from "react"
 
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
 import { onInstallsChanged } from "@/lib/extensions/api"
-import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import type { HarnessSectionId } from "@/lib/harness-sections"
 import {
   MCP_INVENTORY,
@@ -25,6 +24,7 @@ import { listenSkillsChanged } from "@/lib/skills/changes"
 import { onMcpChanged } from "@/lib/mcp/api"
 import { subscribeSafely } from "@/lib/harness/updates"
 import { PACK_ORIGINS } from "@/lib/skills/types"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   EXTENSIONS_LIST,
   reloadExtensions,
@@ -55,7 +55,7 @@ export function useHarnessSectionCounts(
   const [skills] = useHarnessSlot(SKILLS_LINKS.inventory)
   const [installed] = useHarnessSlot(HARNESS_INSTALLED)
   const [extensions] = useHarnessSlot(EXTENSIONS_LIST)
-  const extensionsEnabled = useExtensionsEnabled()
+  const extensionsEnabled = useExtensionsStore((state) => state.enabled)
 
   // The Extensions tab counts installed extensions and development links,
   // read once here before the section is first opened; the section keeps

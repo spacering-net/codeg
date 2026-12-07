@@ -11,7 +11,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react"
-import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import {
   harnessSectionsFor,
   harnessTargetOf,
@@ -29,6 +28,7 @@ import {
   type HarnessSlotStore,
   type HarnessSlotUpdate,
 } from "@/lib/harness-slots"
+import { useExtensionsStore } from "@/stores/extensions-store"
 
 /** What a request to open the page came to — see
  *  {@link HarnessViewContextValue.open}. */
@@ -141,7 +141,7 @@ export function HarnessViewProvider({
   // One store for the provider's lifetime: created lazily, never replaced.
   const [slots] = useState(createHarnessSlotStore)
   // "Experimental: Extensions": the Extensions section only while it is on.
-  const extensionsEnabled = useExtensionsEnabled()
+  const extensionsEnabled = useExtensionsStore((state) => state.enabled)
 
   const sections = harnessSectionsFor(discoverEnabled, extensionsEnabled)
   const section = resolveHarnessSection(

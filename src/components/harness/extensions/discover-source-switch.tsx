@@ -19,8 +19,8 @@ import {
   HARNESS_SEGMENTS_CLASS,
 } from "@/components/harness/harness-styles"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
-import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { cn } from "@/lib/utils"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   DISCOVER_EXTENSION_SOURCE,
   ensureExtensionSources,
@@ -51,7 +51,7 @@ export function useDiscoverExtensionSource(): {
   /** The index to list instead of the catalog, or `null`. */
   index: string | null
 } {
-  const enabled = useExtensionsEnabled()
+  const enabled = useExtensionsStore((state) => state.enabled)
   const [value, setValue] = useHarnessSlot(DISCOVER_EXTENSION_SOURCE)
   const [sources] = useHarnessSlot(EXTENSION_SOURCES)
   const indexes = sources.value?.indexes ?? []
@@ -69,7 +69,7 @@ export function DiscoverSourceSwitch({
   onChange,
 }: DiscoverSourceSwitchProps) {
   const t = useTranslations("extensions.U1")
-  const enabled = useExtensionsEnabled()
+  const enabled = useExtensionsStore((state) => state.enabled)
   const { slots } = useHarnessView()
   const [sources] = useHarnessSlot(EXTENSION_SOURCES)
 

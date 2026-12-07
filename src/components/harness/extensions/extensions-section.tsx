@@ -50,13 +50,13 @@ import {
 import { useElementWidth } from "@/hooks/use-element-width"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { onInstallsChanged } from "@/lib/extensions/api"
-import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { extensionIdOf } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { ExtensionListItem } from "@/lib/extensions/types.gen"
 import { subscribeSafely } from "@/lib/harness/updates"
 import { onTransportReconnect } from "@/lib/platform"
 import { cn } from "@/lib/utils"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import { ExtensionDetailPane } from "./extension-detail"
 import { ExtensionDialogs } from "./extension-dialogs"
 import { ExtensionRow } from "./extension-row"
@@ -381,7 +381,7 @@ function SectionBody() {
 }
 
 export function ExtensionsSection() {
-  const enabled = useExtensionsEnabled()
+  const enabled = useExtensionsStore((state) => state.enabled)
   if (!enabled) return null
   return <SectionBody />
 }

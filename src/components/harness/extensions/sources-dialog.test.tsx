@@ -21,6 +21,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 }))
 
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   createMockTransport,
   type MockTransport,
@@ -34,6 +35,8 @@ let backend: MockTransport
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   mocks.openSettingsWindow.mockClear()
   backend = createMockTransport({ mode: "web" })
   backend.answer("get_experimental_settings", { extensions: true })
@@ -41,6 +44,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 function renderSources() {

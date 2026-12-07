@@ -19,7 +19,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import type { DiscoverDetailActionsProps } from "@/components/harness/discover/detail-kinds"
 import { useHarnessView } from "@/contexts/harness-view-context"
-import { useExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import { ExtensionDialogs } from "./extension-dialogs"
 import {
   extMessageOf,
@@ -29,7 +29,7 @@ import {
 
 export function ExtensionInstallActions({ item }: DiscoverDetailActionsProps) {
   const t = useTranslations("extensions.U1")
-  const enabled = useExtensionsEnabled()
+  const enabled = useExtensionsStore((state) => state.enabled)
   const { slots } = useHarnessView()
   const [busy, setBusy] = useState(false)
 

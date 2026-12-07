@@ -14,6 +14,7 @@ const toasts = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
 
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   createMockTransport,
   type MockTransport,
@@ -62,11 +63,14 @@ function setUp(mode: MockTransportMode) {
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   setUp("tauri")
 })
 
 afterEach(() => {
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 function renderDialog(relink: { id: string; path: string } | null = null) {

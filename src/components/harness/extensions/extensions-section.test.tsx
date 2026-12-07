@@ -21,6 +21,7 @@ vi.mock("@/components/extensions/settings-form", () => ({
 
 import { useHarnessView } from "@/contexts/harness-view-context"
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   createMockTransport,
   type MockTransport,
@@ -71,6 +72,8 @@ async function openDetail(title: string) {
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   toasts.success.mockReset()
   toasts.error.mockReset()
   toasts.info.mockReset()
@@ -80,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 describe("harness extensions section", () => {
@@ -459,13 +463,10 @@ describe("harness extensions section", () => {
   })
 
   it("renders no section while the switch is off", async () => {
-    backend.answer("get_experimental_settings", { extensions: false })
+    useExtensionsStore.setState({ enabled: false })
     backend.answer("extensions_list", [listItem()])
     const { container } = renderSection()
 
-    await waitFor(() =>
-      expect(backend.callsTo("get_experimental_settings")).toHaveLength(1)
-    )
     await act(async () => {
       await Promise.resolve()
     })

@@ -14,6 +14,7 @@ const toasts = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
 
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   appCommandError,
   createMockTransport,
@@ -33,6 +34,8 @@ const NPM: SourceSpec = { kind: "npm", package: "@acme/board" }
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   for (const fn of Object.values(toasts)) fn.mockReset()
   backend = createMockTransport({ mode: "web" })
   backend.answer("get_experimental_settings", { extensions: true })
@@ -42,6 +45,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 function renderSourceDialog() {

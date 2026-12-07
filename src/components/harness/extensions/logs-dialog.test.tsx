@@ -15,6 +15,7 @@ vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
 
 import { MAX_LOG_WAIT_MS } from "@/lib/extensions/api"
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   createMockTransport,
   type MockTransport,
@@ -55,6 +56,8 @@ function answer(
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   for (const fn of Object.values(toasts)) fn.mockReset()
   backend = createMockTransport({ mode: "tauri" })
   backend.answer("get_experimental_settings", { extensions: true })
@@ -62,6 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 function renderLogs() {

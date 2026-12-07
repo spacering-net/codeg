@@ -19,6 +19,7 @@ vi.mock("@/components/extensions/settings-form", () => ({
 }))
 
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   appCommandError,
   createMockTransport,
@@ -33,6 +34,8 @@ let backend: MockTransport
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   for (const fn of Object.values(toasts)) fn.mockReset()
   backend = createMockTransport({ mode: "remote" })
   backend.answer("get_experimental_settings", { extensions: true })
@@ -41,6 +44,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 function renderDialog(item: ExtensionListItem) {

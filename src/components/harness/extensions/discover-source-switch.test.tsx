@@ -15,6 +15,7 @@ const toasts = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
 
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   createMockTransport,
   type MockTransport,
@@ -73,6 +74,8 @@ const listing: IndexListing = {
 beforeEach(() => {
   localStorage.clear()
   resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
   backend = createMockTransport({ mode: "tauri" })
   backend.answer("get_experimental_settings", { extensions: true })
   backend.answer(
@@ -90,6 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
 function Switch({ onChange }: { onChange: (next: DiscoverSource) => void }) {
