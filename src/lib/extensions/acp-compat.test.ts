@@ -6,6 +6,7 @@ import type { FeedbackItem } from "@/lib/types"
 import {
   admittedOrThrow,
   feedbackItemOrThrow,
+  permissionAnswerOrThrow,
   PermissionAnswerRefusedError,
   PromptDeniedError,
   readFeedbackOutcome,
@@ -130,5 +131,13 @@ describe("permission settlement", () => {
       PermissionAnswerRefusedError
     )
     expect(() => settledOrThrow(settlement)).toThrow("its switch is off")
+  })
+
+  it("answers null, the old commands' value, when the card may go", () => {
+    expect(permissionAnswerOrThrow({ kind: "settled" })).toBeNull()
+    expect(permissionAnswerOrThrow({ kind: "notFound" })).toBeNull()
+    expect(() =>
+      permissionAnswerOrThrow({ kind: "invalidState", reason: "no" })
+    ).toThrow(PermissionAnswerRefusedError)
   })
 })

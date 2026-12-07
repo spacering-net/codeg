@@ -26,10 +26,10 @@ import { asConversationMovedError } from "./conversation-moved"
 import {
   admittedOrThrow,
   feedbackItemOrThrow,
+  permissionAnswerOrThrow,
   readFeedbackOutcome,
   readPermissionSettlement,
   readPromptOutcome,
-  settledOrThrow,
 } from "./extensions/acp-compat"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
@@ -602,7 +602,7 @@ export async function acpRespondPermission(
   requestId: string,
   optionId: string
 ): Promise<void> {
-  settledOrThrow(
+  return permissionAnswerOrThrow(
     await acpRespondPermissionSettlement(connectionId, requestId, optionId)
   )
 }
@@ -3367,7 +3367,7 @@ export async function personalAgentRespondPermission(
   optionId: string,
   bot?: number | null
 ): Promise<void> {
-  settledOrThrow(
+  return permissionAnswerOrThrow(
     await personalAgentRespondPermissionSettlement(requestId, optionId, bot)
   )
 }

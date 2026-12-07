@@ -181,3 +181,17 @@ export function settledOrThrow(
   }
   return settlement
 }
+
+/**
+ * `acpRespondPermission`'s and `personalAgentRespondPermission`'s old
+ * contract: when the card may go ({@link settledOrThrow}) resolve with
+ * `null`, the value both commands answered before extensions; otherwise
+ * throw as {@link settledOrThrow} does. Typed `void`, as the callers always
+ * saw it.
+ */
+export function permissionAnswerOrThrow(
+  settlement: PermissionSettlement
+): void {
+  settledOrThrow(settlement)
+  return null as unknown as void
+}

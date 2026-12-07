@@ -206,12 +206,12 @@ describe("submitSessionFeedback", () => {
 })
 
 describe("permission answers", () => {
-  it("resolves when settled, when the request is gone, and on null", async () => {
+  it("resolves with null, as before, when settled, when the request is gone, and on null", async () => {
     for (const answer of [{ kind: "settled" }, { kind: "notFound" }, null]) {
       backend.answerOnce("acp_respond_permission", answer)
       await expect(
         acpRespondPermission("c-1", "req-1", "allow-once")
-      ).resolves.toBeUndefined()
+      ).resolves.toBeNull()
     }
     expect(backend.lastCall("acp_respond_permission")?.args).toEqual({
       connectionId: "c-1",
@@ -250,7 +250,7 @@ describe("permission answers", () => {
     backend.answerOnce("personal_agent_respond_permission", { kind: "settled" })
     await expect(
       personalAgentRespondPermission("req-1", "allow-once", 4)
-    ).resolves.toBeUndefined()
+    ).resolves.toBeNull()
     expect(backend.lastCall("personal_agent_respond_permission")?.args).toEqual(
       { requestId: "req-1", optionId: "allow-once", botId: 4 }
     )
