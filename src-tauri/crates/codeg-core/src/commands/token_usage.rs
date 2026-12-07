@@ -1334,6 +1334,8 @@ mod tests {
 
     fn turn(id: &str, usage: Option<TurnUsage>, at: &str) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::Assistant,
             blocks: vec![],

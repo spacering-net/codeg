@@ -2741,6 +2741,8 @@ mod tests {
 
     fn user_text_turn(id: &str, text: &str, ts: chrono::DateTime<chrono::Utc>) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::User,
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -2760,6 +2762,8 @@ mod tests {
         completed: bool,
     ) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -3048,6 +3052,8 @@ mod tests {
     #[test]
     fn stamps_image_user_turn_only_on_exact_match() {
         let image_turn = |id: &str, data: &str| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::User,
             blocks: vec![ContentBlock::Image {

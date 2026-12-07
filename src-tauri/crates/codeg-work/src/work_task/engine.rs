@@ -12356,6 +12356,8 @@ mod tests {
         AcpEvent::BackgroundActivity {
             session_id: "sess".into(),
             turns: vec![MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "bg-0-0".into(),
                 role: TurnRole::Assistant,
                 blocks: vec![ContentBlock::Text {
