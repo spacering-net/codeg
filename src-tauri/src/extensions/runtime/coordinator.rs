@@ -53,7 +53,9 @@ use async_trait::async_trait;
 use codeg_extension::api::logging::LogLevel;
 use codeg_extension::cli_wire::LogSource;
 use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
-use codeg_extension::gate::{ExpectedActivation, InFlightKind, PublishError, RevocationGate};
+use codeg_extension::gate::{
+    ExpectedActivation, InFlightKind, PublishError, Revocation, RevocationGate,
+};
 use codeg_extension::ids::{ActivationId, ActivationRef, InstanceId};
 use codeg_extension::manifest::{RuntimeMode, RuntimeSpec};
 use codeg_extension::protocol::{
@@ -89,6 +91,10 @@ const REAP_TICK: Duration = Duration::from_secs(30);
 /// After a revocation killed what was left, how long it still waits for the
 /// killed processes' in-flight items to end.
 const KILL_SETTLE: Duration = Duration::from_secs(1);
+
+/// How long a process whose connection closed may take to exit on its own
+/// before `ensure_running` kills it.
+const STALE_EXIT_WAIT: Duration = Duration::from_secs(1);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -139,6 +145,22 @@ impl ActivationBoard {
             true
         });
         removed
+    }
+
+    /// Takes `activation` off the board when it is what the board shows for
+    /// its instance; a later activation of the instance stays. Returns
+    /// whether it was there. Call right after the gate revoked it.
+    pub fn withdraw_activation(&self, activation: &ActivationRef) -> bool {
+        self.sender.send_if_modified(|set| {
+            if !set.is_current(activation) {
+                return false;
+            }
+            let mut next = (**set).clone();
+            next.active.remove(&activation.instance);
+            next.version += 1;
+            *set = Arc::new(next);
+            true
+        })
     }
 }
 
@@ -236,6 +258,9 @@ struct Current {
     crashes: u32,
     /// Set once it crashed too often: no restart, no `ensure_running`.
     gave_up: Option<String>,
+    /// A crash restart is scheduled and has not run yet: `ensure_running`
+    /// does not start another process meanwhile (the backoff holds).
+    retry_pending: bool,
     /// The last `ensure_running` (or the start): the idle reaper's clock.
     last_used: Instant,
 }
@@ -244,6 +269,8 @@ struct Current {
 struct Running {
     serial: u64,
     handle: Arc<dyn RuntimeHandle>,
+    /// Its exit, as the supervisor records it.
+    exit: watch::Receiver<Option<ProcessExit>>,
 }
 
 #[derive(Default)]
@@ -306,7 +333,10 @@ enum Abort {
 /// Cleans up after a process start (or a migration run) that was dropped
 /// before it was decided: kills the process, tells the observer it is gone
 /// when it was told about the handshake, and revokes a publication the
-/// handshake hook made (in a task: a drop cannot await).
+/// handshake hook made. The revocation itself (gate, board, table) happens
+/// right here, synchronously and for exactly that activation, so a later
+/// start that publishes a new activation is never touched by it; only the
+/// drain that follows runs in a task (a drop cannot await).
 struct Abandoned<'a> {
     coordinator: &'a Coordinator,
     serial: u64,
@@ -338,20 +368,35 @@ impl Drop for Abandoned<'_> {
         if !published {
             return;
         }
+        let expected = ExpectedActivation::Exactly(self.activation.activation.clone());
+        let revoking = match coordinator.revoke_now(
+            &self.activation.instance,
+            &expected,
+            RevokeReason::Failed,
+        ) {
+            Ok(Some(revoking)) => revoking,
+            // Revoked already (by whoever stopped it): nothing left here.
+            Ok(None) | Err(_) => return,
+        };
         let Some(this) = coordinator.me.upgrade() else {
             return;
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let instance = self.activation.instance.clone();
-        let expected = ExpectedActivation::Exactly(self.activation.activation.clone());
         runtime.spawn(async move {
-            let _ = this
-                .revoke_inner(&instance, expected, RevokeReason::Failed)
-                .await;
+            let _ = this.finish_revoke(revoking).await;
         });
     }
+}
+
+/// A revocation whose synchronous half ([`Coordinator::revoke_now`]) is done:
+/// what [`Coordinator::finish_revoke`] drains.
+struct Revoking {
+    instance: InstanceId,
+    activation: ActivationRef,
+    revocation: Revocation,
+    had_process: bool,
 }
 
 /// Keeps a settings migration run in [`State::migrations`] while
@@ -868,6 +913,7 @@ impl Coordinator {
             running: None,
             crashes: 0,
             gave_up: None,
+            retry_pending: false,
             last_used: Instant::now(),
         });
     }
@@ -887,9 +933,7 @@ impl Coordinator {
     /// Takes `activation` off the board and out of the table, if it is
     /// still what they show.
     fn withdraw_if_current(&self, activation: &ActivationRef) {
-        if self.deps.board.current().is_current(activation) {
-            self.deps.board.withdraw(&activation.instance);
-        }
+        self.deps.board.withdraw_activation(activation);
         let mut state = self.state();
         if let Some(entry) = state.instances.get_mut(&activation.instance) {
             if entry
@@ -925,6 +969,7 @@ impl Coordinator {
                         current.running = Some(Running {
                             serial,
                             handle: Arc::clone(&handle),
+                            exit: exit.clone(),
                         });
                         current.last_used = now;
                         entry.runtime = RuntimeState::Running { pid };
@@ -990,27 +1035,6 @@ impl Coordinator {
             .as_ref()
             .filter(|running| running.handle.is_open())
             .map(|running| Arc::clone(&running.handle)))
-    }
-
-    /// Takes `activation`'s running process out of the table when its
-    /// connection has closed; returns its serial. Its exit, when it comes, is
-    /// then not matched to it.
-    fn take_stale(&self, activation: &ActivationRef) -> Option<u64> {
-        let mut state = self.state();
-        let current = state
-            .instances
-            .get_mut(&activation.instance)
-            .and_then(|entry| entry.current.as_mut())
-            .filter(|current| current.activation == *activation)?;
-        if current
-            .running
-            .as_ref()
-            .is_some_and(|running| !running.handle.is_open())
-        {
-            current.running.take().map(|running| running.serial)
-        } else {
-            None
-        }
     }
 
     fn current_spec(
@@ -1085,6 +1109,7 @@ impl Coordinator {
                 let attempt = current.crashes;
                 match restart_delay(attempt) {
                     Some(delay) => {
+                        current.retry_pending = true;
                         entry.runtime = RuntimeState::Restarting { attempt };
                         Next::Restart { delay, attempt }
                     }
@@ -1144,17 +1169,19 @@ impl Coordinator {
         let turn = self.turn(&activation.instance);
         let _turn = turn.lock().await;
         let spec = {
-            let state = self.state();
+            let mut state = self.state();
             state
                 .instances
-                .get(&activation.instance)
-                .and_then(|entry| entry.current.as_ref())
-                .filter(|current| {
-                    current.activation == *activation
-                        && current.running.is_none()
-                        && current.gave_up.is_none()
+                .get_mut(&activation.instance)
+                .and_then(|entry| entry.current.as_mut())
+                .filter(|current| current.activation == *activation && current.retry_pending)
+                .and_then(|current| {
+                    // This is the scheduled retry: from here on it is the
+                    // start (the turn keeps `ensure_running` out).
+                    current.retry_pending = false;
+                    (current.running.is_none() && current.gave_up.is_none())
+                        .then(|| Arc::clone(&current.spec))
                 })
-                .map(|current| Arc::clone(&current.spec))
         };
         let Some(spec) = spec else {
             return;
@@ -1318,24 +1345,41 @@ impl Coordinator {
         expected: ExpectedActivation,
         reason: RevokeReason,
     ) -> Result<RevokeOutcome, LifecycleError> {
-        // Not `RevocationGate::revoke_and_drain`: the process's own item is
-        // only dropped once the process has been stopped below.
-        let revocation = self.deps.gate.revoke(instance, &expected)?;
-        if reason == RevokeReason::Unlinked {
-            // The link is gone, whether or not anything was active (a reload
-            // that waits for consent leaves the link watched with nothing
-            // active): no more reload requests for it.
-            self.deps.dev_watch.unwatch(instance.extension_id());
-        }
-        let Some(activation) = revocation.activation().cloned() else {
-            return Ok(RevokeOutcome {
+        match self.revoke_now(instance, &expected, reason)? {
+            None => Ok(RevokeOutcome {
                 revoked: None,
                 drained: 0,
                 forced: false,
-            });
+            }),
+            Some(revoking) => Ok(self.finish_revoke(revoking).await),
+        }
+    }
+
+    /// The synchronous half of a revocation: revoke in the gate (which
+    /// cancels every in-flight item), then take exactly that activation off
+    /// the board and out of the table (a later activation of the instance
+    /// stays). `None` when nothing was current.
+    fn revoke_now(
+        &self,
+        instance: &InstanceId,
+        expected: &ExpectedActivation,
+        reason: RevokeReason,
+    ) -> Result<Option<Revoking>, LifecycleError> {
+        // Not `RevocationGate::revoke_and_drain`: the process's own item is
+        // only dropped once the process has been stopped (`finish_revoke`).
+        let revocation = self.deps.gate.revoke(instance, expected)?;
+        if reason == RevokeReason::Unlinked {
+            // The link is gone, whether or not anything was active (a reload
+            // that waits for consent leaves the link watched with nothing
+            // active): no more reload requests for it. After the gate
+            // revoked: a start registering its watcher checks the gate under
+            // the watcher's lock (`DevWatcher::watch_while`).
+            self.deps.dev_watch.unwatch(instance.extension_id());
+        }
+        let Some(activation) = revocation.activation().cloned() else {
+            return Ok(None);
         };
-        let cancelled = revocation.len();
-        self.deps.board.withdraw(instance);
+        self.deps.board.withdraw_activation(&activation);
         let had_process = {
             let mut state = self.state();
             let entry = state.instances.entry(instance.clone()).or_default();
@@ -1346,12 +1390,33 @@ impl Coordinator {
                     false
                 }
             };
-            entry.runtime = RuntimeState::Stopping;
+            // A later activation's state is its own.
+            if entry.current.is_none() {
+                entry.runtime = RuntimeState::Stopping;
+            }
             had_process
         };
         self.emit_changed(instance);
         self.host_line(instance, LogLevel::Info, &format!("stopping ({reason:?})"));
+        Ok(Some(Revoking {
+            instance: instance.clone(),
+            activation,
+            revocation,
+            had_process,
+        }))
+    }
 
+    /// The asynchronous half of a revocation: drain the transport, end the
+    /// process group (kill after the budget), wait for the in-flight items.
+    async fn finish_revoke(&self, revoking: Revoking) -> RevokeOutcome {
+        let Revoking {
+            instance,
+            activation,
+            revocation,
+            had_process,
+        } = revoking;
+        let instance = &instance;
+        let cancelled = revocation.len();
         let budget_end = Instant::now() + STOP_BUDGET;
         let _ = tokio::time::timeout_at(
             budget_end,
@@ -1394,11 +1459,11 @@ impl Coordinator {
             self.deps.observer.detached(&activation);
         }
         self.emit_changed(instance);
-        Ok(RevokeOutcome {
+        RevokeOutcome {
             revoked: Some(activation),
             drained: cancelled,
             forced,
-        })
+        }
     }
 
     async fn start_inner(
@@ -1474,10 +1539,14 @@ impl Coordinator {
             self.emit_changed(&instance);
         }
         if let Revision::Dev { link_generation } = &spec.revision {
-            if let Err(error) = self.deps.dev_watch.watch(
+            // Only while the activation is current, checked under the
+            // watcher's lock: an unlink that revoked it meanwhile has
+            // unwatched already (or unwatches after this registers).
+            if let Err(error) = self.deps.dev_watch.watch_while(
                 instance.extension_id(),
                 *link_generation,
                 &spec.package_dir,
+                || self.deps.gate.is_valid(&activation),
             ) {
                 tracing::warn!(
                     target: "codeg_lib::extensions::runtime",
@@ -1511,23 +1580,18 @@ impl Coordinator {
         if let Some(handle) = self.running_handle(activation)? {
             return Ok(handle);
         }
-        if let Some(serial) = self.take_stale(activation) {
-            // Its connection closed, yet the process may live on: end it
-            // before starting another (never two for one activation), and
-            // count it as a crash, so the cap of three restarts holds.
-            self.deps.processes.kill_serial(serial);
-            self.deps.observer.detached(activation);
-            self.after_exit(
-                activation,
-                &ProcessExit {
-                    code: None,
-                    description: "its connection to Codeg closed".to_owned(),
-                },
-            );
+        self.refuse_during_backoff(activation)?;
+        if let Some((serial, exit)) = self.stale_running(activation) {
+            // Its connection closed, yet the process may live on: it must
+            // be gone before another starts (never two for one activation).
+            let exit = self.retire_stale(serial, exit).await?;
+            self.charge_stale_exit(activation, serial, &exit);
             // `Err` once that was one crash too many.
             if let Some(handle) = self.running_handle(activation)? {
                 return Ok(handle);
             }
+            // A crash schedules a restart: that restart is the next start.
+            self.refuse_during_backoff(activation)?;
         }
         let spec = self.current_spec(activation)?;
         self.set_runtime(&activation.instance, RuntimeState::Starting);
@@ -1545,10 +1609,148 @@ impl Coordinator {
             Ok(handle) => Ok(handle),
             Err(error) => {
                 if self.deps.gate.is_valid(activation) {
-                    self.set_runtime(&activation.instance, failure_state(&error));
+                    match &error {
+                        // The process did not come up (it exited during its
+                        // handshake, or could not be spawned): that counts
+                        // against the activation's three restarts, as a
+                        // failed crash restart does, so callers cannot start
+                        // it over and over.
+                        LifecycleError::StartFailed { message, .. } => self.after_exit(
+                            activation,
+                            &ProcessExit {
+                                code: None,
+                                description: message.clone(),
+                            },
+                        ),
+                        _ => self.set_runtime(&activation.instance, failure_state(&error)),
+                    }
                 }
                 Err(error)
             }
+        }
+    }
+
+    /// `unavailable` while a crash restart of `activation` waits out its
+    /// backoff: that scheduled restart is the next start, not this caller's.
+    fn refuse_during_backoff(&self, activation: &ActivationRef) -> Result<(), LifecycleError> {
+        let pending = self
+            .state()
+            .instances
+            .get(&activation.instance)
+            .and_then(|entry| entry.current.as_ref())
+            .is_some_and(|current| current.activation == *activation && current.retry_pending);
+        if pending {
+            return Err(ExtError::unavailable(format!(
+                "{} is restarting after a crash; try again in a moment",
+                activation.instance
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
+    /// `activation`'s running process whose connection has closed (its serial
+    /// and exit). It stays in the table until [`Self::charge_stale_exit`]: a
+    /// caller dropped meanwhile leaves it for the next one.
+    fn stale_running(
+        &self,
+        activation: &ActivationRef,
+    ) -> Option<(u64, watch::Receiver<Option<ProcessExit>>)> {
+        let state = self.state();
+        let running = state
+            .instances
+            .get(&activation.instance)
+            .and_then(|entry| entry.current.as_ref())
+            .filter(|current| current.activation == *activation)?
+            .running
+            .as_ref()?;
+        (!running.handle.is_open()).then(|| (running.serial, running.exit.clone()))
+    }
+
+    /// Makes sure the process `serial`, whose connection closed, has exited:
+    /// gives it [`STALE_EXIT_WAIT`] to leave on its own, else kills its group
+    /// and waits for the exit. Returns how it ended: its own exit status when
+    /// it left by itself (a clean exit stays clean), a crash (`code: None`)
+    /// when it had to be killed or its supervisor ended without a status.
+    /// Errors (retryable) when even the killed process has not exited within
+    /// [`STOP_BUDGET`]: no other is started then.
+    async fn retire_stale(
+        &self,
+        serial: u64,
+        mut exit: watch::Receiver<Option<ProcessExit>>,
+    ) -> Result<ProcessExit, LifecycleError> {
+        let closed = || ProcessExit {
+            code: None,
+            description: "its connection to Codeg closed".to_owned(),
+        };
+        // `Ok(true)`: it has exited; `Ok(false)`: its supervisor ended
+        // without a status; `Err`: still running. (The `Ref` the wait
+        // returns is dropped right away.)
+        let left = tokio::time::timeout(STALE_EXIT_WAIT, exit.wait_for(Option::is_some))
+            .await
+            .map(|waited| waited.is_ok());
+        let killed = match left {
+            Ok(true) => false,
+            Ok(false) => return Ok(closed()),
+            Err(_elapsed) => {
+                self.deps.processes.kill_serial(serial);
+                let ended = tokio::time::timeout(STOP_BUDGET, exit.wait_for(Option::is_some))
+                    .await
+                    .map(|waited| waited.is_ok());
+                match ended {
+                    Ok(true) => true,
+                    Ok(false) => return Ok(closed()),
+                    Err(_elapsed) => {
+                        return Err(ExtError::unavailable(
+                            "the extension's previous process has not exited yet; try again in a moment",
+                        )
+                        .into())
+                    }
+                }
+            }
+        };
+        let status = (*exit.borrow()).clone();
+        Ok(match status {
+            Some(status) if !killed => status,
+            Some(status) => ProcessExit {
+                code: None,
+                description: format!(
+                    "its connection to Codeg closed and it was ended ({})",
+                    status.description
+                ),
+            },
+            None => closed(),
+        })
+    }
+
+    /// Takes the stale process `serial` out of the table and decides what
+    /// follows its `exit` (a crash restart, `errored`, or nothing for a clean
+    /// on-demand exit). A no-op when the exit was handled already (the exit
+    /// notice got there first and counted it): every exit is counted once.
+    fn charge_stale_exit(&self, activation: &ActivationRef, serial: u64, exit: &ProcessExit) {
+        let taken = {
+            let mut state = self.state();
+            let current = state
+                .instances
+                .get_mut(&activation.instance)
+                .and_then(|entry| entry.current.as_mut())
+                .filter(|current| current.activation == *activation);
+            match current {
+                Some(current)
+                    if current
+                        .running
+                        .as_ref()
+                        .is_some_and(|running| running.serial == serial) =>
+                {
+                    current.running = None;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if taken {
+            self.deps.observer.detached(activation);
+            self.after_exit(activation, exit);
         }
     }
 
@@ -2625,10 +2827,24 @@ mod tests {
             matches!(error, LifecycleError::StartFailed { .. }),
             "{error:?}"
         );
-        assert!(matches!(
+        // A start that failed counts against the three restarts, as a failed
+        // crash restart does: the restart is scheduled, and callers wait for
+        // it instead of starting another meanwhile.
+        assert_eq!(
             h.coordinator.runtime_state(&spec.instance),
-            RuntimeState::Errored { .. }
-        ));
+            RuntimeState::Restarting { attempt: 1 }
+        );
+        assert!(h.fakes.spawned().is_empty());
+        let error = h
+            .coordinator
+            .ensure_running(&board)
+            .await
+            .err()
+            .expect("in backoff");
+        assert!(
+            matches!(&error, LifecycleError::Ext(error) if error.is(ExtErrorCode::Unavailable)),
+            "{error:?}"
+        );
         assert!(h.fakes.spawned().is_empty());
     }
 

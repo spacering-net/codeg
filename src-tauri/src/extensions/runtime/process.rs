@@ -51,9 +51,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::manager::ConnectionManager;
+use crate::app_state::AppState;
 use crate::process_tree::OwnedGroup;
-use crate::terminal::manager::TerminalManager;
 
 /// The tracing target of every extension's own log lines (`log`
 /// notifications and stderr); the extension's id goes in the `ext_id` field
@@ -1403,22 +1402,37 @@ pub struct ServerShutdownReport {
 /// and kill every terminal (`TerminalManager::kill_all`) — the server used to
 /// leave both behind. The caller then removes the discovery file and exits.
 ///
-/// The extension host is told first (its first step, refusing new starts,
-/// is synchronous), but the agents and terminals do not wait for its budget:
-/// Windows ends the process about 5 s after a console close, logoff or
-/// shutdown event, and the extension processes are the only ones that die
-/// with it anyway (their Jobs close with their handles).
-pub async fn shut_down_server(
-    host: &crate::extensions::ExtensionHost,
-    connections: &ConnectionManager,
-    terminals: &TerminalManager,
-) -> ServerShutdownReport {
-    // `join!` polls in order: the host's shutdown starts before the rest.
-    let ((), agents_disconnected, terminals_killed) = tokio::join!(
-        host.shutdown(),
-        connections.disconnect_all(),
-        async { terminals.kill_all() },
+/// The three run side by side: Windows ends the process about 5 s after a
+/// console close, logoff or shutdown event, so the agents and terminals do
+/// not wait for the extension budget (the extension processes are the only
+/// ones that die with Codeg anyway: their Jobs close with their handles).
+/// `TerminalManager::kill_all` waits for each PTY child synchronously, so it
+/// runs on a blocking worker (with its own handle on the state) and never
+/// holds up the extension budget or the agents' hard-kill pass.
+///
+/// Takes the shared state (CCR R1-2) rather than the three managers: the
+/// terminal manager has to move to that worker.
+pub async fn shut_down_server(state: &Arc<AppState>) -> ServerShutdownReport {
+    let terminals = {
+        let state = Arc::clone(state);
+        tokio::task::spawn_blocking(move || state.terminal_manager.kill_all())
+    };
+    // `join!` polls in order: the host's shutdown (its first step, refusing
+    // new starts, is synchronous) starts before the agents' disconnect.
+    let ((), agents_disconnected) = tokio::join!(
+        state.extensions.shutdown(),
+        state.connection_manager.disconnect_all(),
     );
+    let terminals_killed = match terminals.await {
+        Ok(killed) => killed,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[server] killing the terminals failed: {error}"
+            );
+            0
+        }
+    };
     // `ExtensionHost::shutdown` returns nothing; the coordinator keeps what
     // its stops did since shutdown began.
     let extensions = host.coordinator().shutdown_report();
@@ -2202,7 +2216,10 @@ mod tests {
 
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let dir = tempfile::tempdir().expect("tempdir");
-        let state = crate::app_state::AppState::new_for_test(db, dir.path().to_path_buf());
+        let state = Arc::new(crate::app_state::AppState::new_for_test(
+            db,
+            dir.path().to_path_buf(),
+        ));
         state
             .connection_manager
             .insert_test_connection("agent-1", AgentType::ClaudeCode, None, EventEmitter::Noop)
@@ -2226,11 +2243,7 @@ mod tests {
 
         let report = tokio::time::timeout(
             PATIENCE,
-            shut_down_server(
-                &state.extensions,
-                &state.connection_manager,
-                &state.terminal_manager,
-            ),
+            shut_down_server(&state),
         )
         .await
         .expect("the shutdown path ends");

@@ -128,6 +128,23 @@ impl DevWatcher {
         generation: LinkGeneration,
         folder: &Path,
     ) -> Result<(), DevWatchError> {
+        self.watch_while(extension, generation, folder, || true)
+            .map(|_| ())
+    }
+
+    /// [`DevWatcher::watch`], registered only if `still_wanted` (called under
+    /// the lock [`DevWatcher::unwatch`] takes) says so; returns whether it
+    /// was. The coordinator passes "the activation is still current": an
+    /// unlink revokes in the gate before it unwatches, so a start that
+    /// overlaps it either sees the revocation here and registers nothing, or
+    /// registers first and is then unwatched.
+    pub fn watch_while(
+        &self,
+        extension: &ExtensionId,
+        generation: LinkGeneration,
+        folder: &Path,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Result<bool, DevWatchError> {
         if !folder.is_dir() {
             return Err(DevWatchError::NotADirectory(folder.to_path_buf()));
         }
@@ -206,22 +223,31 @@ impl DevWatcher {
             // The platform watcher stops when `watcher` is dropped here.
         });
 
-        let previous = lock(&self.watched).insert(
-            extension.clone(),
-            Watch {
-                info: WatchedFolder {
-                    extension: extension.clone(),
-                    generation,
-                    folder: folder.to_path_buf(),
+        let previous = {
+            let mut watched = lock(&self.watched);
+            if !still_wanted() {
+                drop(watched);
+                // The debounce task (and with it the platform watcher) ends.
+                stop.cancel();
+                return Ok(false);
+            }
+            watched.insert(
+                extension.clone(),
+                Watch {
+                    info: WatchedFolder {
+                        extension: extension.clone(),
+                        generation,
+                        folder: folder.to_path_buf(),
+                    },
+                    stop,
+                    ready: ready_rx,
                 },
-                stop,
-                ready: ready_rx,
-            },
-        );
+            )
+        };
         if let Some(previous) = previous {
             previous.stop.cancel();
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Stops watching `extension`'s folder (the link was removed or
