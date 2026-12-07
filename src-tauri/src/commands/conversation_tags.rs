@@ -106,6 +106,13 @@ pub async fn update_conversation_tags_core(
     // `tag_ids`), returned to the caller as well so it can settle its optimistic
     // patch without waiting for its own echo.
     let summary = conversation_service::get_by_id(&db.conn, conversation_id).await?;
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::ConversationChanged {
+            conversation_id,
+            change: codeg_extension::events::ConversationChangeKind::Updated,
+            status: Some(summary.status.clone()),
+        },
+    );
     emit_event(
         emitter,
         CONVERSATION_CHANGED_EVENT,

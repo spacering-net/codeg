@@ -2072,6 +2072,21 @@ pub async fn git_push_core(
 
     let upstream_set = needs_set_upstream;
 
+    // Extensions' `git.pushed`, with or without a folder.
+    codeg_extension::events::emit_backend_event(codeg_extension::events::BackendEvent::GitPushed {
+        folder_id,
+        path: path.to_string(),
+        remote: target_remote.to_string(),
+        branch: match branch {
+            Some(explicit) => Some(explicit.to_string()),
+            // `rev-parse --abbrev-ref HEAD` answers `HEAD` when detached.
+            None => {
+                Some(push_ref.clone()).filter(|head| !head.is_empty() && head.as_str() != "HEAD")
+            }
+        },
+        commits: pushed_commits,
+    });
+
     if let Some(folder_id) = folder_id {
         crate::web::event_bridge::emit_event(
             emitter,
@@ -2946,6 +2961,15 @@ pub async fn git_commit_core(
         .await
         .unwrap_or(files.len());
 
+    // Extensions' `git.committed`, with or without a folder.
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::GitCommitted {
+            folder_id,
+            path: path.to_string(),
+            files: committed_files,
+        },
+    );
+
     if let Some(folder_id) = folder_id {
         crate::web::event_bridge::emit_event(
             emitter,
@@ -3622,6 +3646,15 @@ async fn converge_removed_worktree_folder(
 
     worktree_convergence::announce(emitter, outcome, project_folder_id, worktree_folder_id);
     for task_id in detached {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::TaskChanged {
+                task_id,
+                folder_id: None,
+                status: None,
+                previous_status: None,
+                deleted: false,
+            },
+        );
         crate::web::event_bridge::emit_event(
             emitter,
             crate::web::event_bridge::WORK_TASK_CHANGED_EVENT,
@@ -8983,6 +9016,139 @@ branch refs/heads/main";
             .await
             .expect("branch diff");
         assert!(names_itself(&branch), "{branch}");
+    }
+
+    /// Every commit reports extensions' `git.committed` (stream EV), with or
+    /// without a folder; the client event is unchanged and, as before, only
+    /// sent with a folder.
+    #[tokio::test]
+    async fn git_commit_core_emits_a_backend_commit_event() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        git_run(root, &["init", "-q", "-b", "main"]);
+        git_run(root, &["config", "user.name", "t"]);
+        git_run(root, &["config", "user.email", "t@example.com"]);
+        git_run(root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let path = root.to_str().unwrap();
+        let db = fresh_in_memory_db().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let (recorder, _guard) = capture::record();
+
+        let result = git_commit_core(
+            &emitter,
+            Some(3),
+            &db.conn,
+            path,
+            "feat: a",
+            &["a.txt".to_string()],
+        )
+        .await
+        .expect("commit");
+        assert_eq!(result.committed_files, 1);
+        let evt = rx.try_recv().expect("the client event still goes out");
+        assert_eq!(evt.channel, "folder://git-commit-succeeded");
+        assert_eq!(
+            *evt.payload,
+            serde_json::json!({ "folder_id": 3, "committed_files": 1 })
+        );
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::GitCommitted {
+                folder_id: Some(3),
+                path: path.to_string(),
+                files: 1,
+            }]
+        );
+
+        std::fs::write(root.join("b.txt"), "two\n").unwrap();
+        git_commit_core(
+            &emitter,
+            None,
+            &db.conn,
+            path,
+            "feat: b",
+            &["b.txt".to_string()],
+        )
+        .await
+        .expect("commit");
+        assert!(rx.try_recv().is_err(), "no folder, no client event");
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::GitCommitted {
+                folder_id: None,
+                path: path.to_string(),
+                files: 1,
+            }]
+        );
+    }
+
+    /// Every push reports extensions' `git.pushed` (stream EV) with the
+    /// branch it pushed; the client event is unchanged.
+    #[tokio::test]
+    async fn git_push_core_emits_a_backend_push_event() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote = dir.path().join("remote.git");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        git_run(
+            dir.path(),
+            &["init", "-q", "--bare", remote.to_str().unwrap()],
+        );
+        git_run(&work, &["init", "-q", "-b", "main"]);
+        git_run(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git_run(
+            &work,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let path = work.to_str().unwrap();
+        let data_dir = tempfile::tempdir().expect("data dir");
+        let db = fresh_in_memory_db().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let (recorder, _guard) = capture::record();
+
+        let result = git_push_core(
+            data_dir.path(),
+            &emitter,
+            Some(3),
+            path,
+            Some("origin"),
+            None,
+            None,
+            &db,
+        )
+        .await
+        .expect("push");
+        let evt = rx.try_recv().expect("the client event still goes out");
+        assert_eq!(evt.channel, "folder://git-push-succeeded");
+        assert_eq!(
+            *evt.payload,
+            serde_json::json!({
+                "folder_id": 3,
+                "pushed_commits": result.pushed_commits,
+                "upstream_set": result.upstream_set,
+            })
+        );
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::GitPushed {
+                folder_id: Some(3),
+                path: path.to_string(),
+                remote: "origin".to_string(),
+                branch: Some("main".to_string()),
+                commits: result.pushed_commits,
+            }]
+        );
     }
 }
 

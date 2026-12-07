@@ -1800,6 +1800,13 @@ async fn notify_conversation_title_updates(
 /// Emit a `conversation://changed` Deleted for `conversation_id` so every
 /// client removes the row. No re-fetch: the row is already soft-deleted.
 pub(crate) fn emit_conversation_deleted(emitter: &EventEmitter, conversation_id: i32) {
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::ConversationChanged {
+            conversation_id,
+            change: codeg_extension::events::ConversationChangeKind::Deleted,
+            status: None,
+        },
+    );
     emit_event(
         emitter,
         CONVERSATION_CHANGED_EVENT,

@@ -284,6 +284,15 @@ pub async fn work_task_create_core(
     draft: WorkTaskDraft,
 ) -> Result<WorkTaskInfo, DbError> {
     let info = work_task_service::create(&db.conn, draft).await?;
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: info.id,
+            folder_id: Some(info.folder_id),
+            status: Some(sea_orm::ActiveEnum::to_value(&info.status)),
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -307,6 +316,18 @@ pub async fn work_task_update_core(
     let before = work_task_service::get_model(&db.conn, id).await.ok();
 
     let info = work_task_service::update_with(&db.conn, id, draft, flags).await?;
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: Some(info.folder_id),
+            status: Some(sea_orm::ActiveEnum::to_value(&info.status)),
+            previous_status: before
+                .as_ref()
+                .filter(|task| task.status != info.status)
+                .map(|task| sea_orm::ActiveEnum::to_value(&task.status)),
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -461,6 +482,15 @@ pub async fn work_task_delete_core(
             }
         }
         if work_task_service::soft_delete(&db.conn, id, task.status).await? {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::TaskChanged {
+                    task_id: id,
+                    folder_id: Some(task.folder_id),
+                    status: Some(sea_orm::ActiveEnum::to_value(&task.status)),
+                    previous_status: None,
+                    deleted: true,
+                },
+            );
             emit_event(
                 emitter,
                 WORK_TASK_CHANGED_EVENT,
@@ -541,6 +571,15 @@ pub async fn work_task_requeue_core(
     {
         return Err(DbError::Validation("task is not canceled".to_string()));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: Some("canceled".to_string()),
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -575,6 +614,15 @@ pub async fn work_task_schedule_core(
             "only to-do tasks can be scheduled".to_string(),
         ));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -749,6 +797,15 @@ pub async fn work_task_merge_unqueue_core(
             "this task is not waiting to merge".to_string(),
         ));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -878,6 +935,15 @@ pub async fn work_task_set_writeback_core(
                 .to_string(),
         ));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: Some(task.folder_id),
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -901,6 +967,15 @@ pub async fn work_task_archive_core(
             "task is not archived".to_string()
         }));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -928,6 +1003,15 @@ pub async fn work_task_defer_core(
             "task is not put aside".to_string()
         }));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -1936,5 +2020,43 @@ mod tests {
             );
         }
         assert_eq!(work_task_attention_count_core(&db).await.unwrap(), 1);
+    }
+
+    /// A delete also reports extensions' `task.changed` (stream EV) with the
+    /// last status; the client event is unchanged.
+    #[tokio::test]
+    async fn work_task_delete_core_emits_a_deleted_backend_event() {
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-ev-delete").await;
+        let task = work_task_service::create(&db.conn, draft(folder_id, "drop me", None))
+            .await
+            .unwrap();
+        let broadcaster = std::sync::Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let (recorder, _guard) = capture::record();
+
+        work_task_delete_core(&emitter, &db, task.id, false)
+            .await
+            .unwrap();
+
+        let event = rx.try_recv().expect("the client event still goes out");
+        assert_eq!(event.channel, WORK_TASK_CHANGED_EVENT);
+        assert_eq!(
+            *event.payload,
+            serde_json::json!({ "kind": "deleted", "id": task.id })
+        );
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::TaskChanged {
+                task_id: task.id,
+                folder_id: Some(folder_id),
+                status: Some("todo".to_string()),
+                previous_status: None,
+                deleted: true,
+            }]
+        );
     }
 }
