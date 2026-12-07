@@ -144,18 +144,18 @@
     "resendFailed": "Não foi possível reenviar a nota"
   },
   "ar": {
-    "sentBy": "أرسلتها الإضافة {name}",
-    "rewrittenBy": "أعادت الإضافة {names} صياغتها",
+    "sentBy": "أرسلها الامتداد {name}",
+    "rewrittenBy": "أعاد الامتداد {names} صياغتها",
     "viewOriginal": "عرض النص الأصلي",
     "originalTitle": "ما كتبته",
     "originalLoading": "جارٍ التحميل…",
     "originalUnavailable": "النص الأصلي لم يعد متاحًا.",
-    "appendedBy": "سياق أضافته الإضافة {name}",
-    "denied": "منعت إضافة إرسال هذه الرسالة",
-    "deniedBy": "منعت الإضافة «{name}» إرسال هذه الرسالة",
+    "appendedBy": "سياق أضافه الامتداد {name}",
+    "denied": "منع امتداد إرسال هذه الرسالة",
+    "deniedBy": "منع الامتداد «{name}» إرسال هذه الرسالة",
     "deniedKept": "عادت رسالتك إلى مربع الرسائل.",
-    "steerDenied": "منعت إضافة إرسال هذه الرسالة",
-    "noteDenied": "منعت إضافة إرسال هذه الملاحظة",
+    "steerDenied": "منع امتداد إرسال هذه الرسالة",
+    "noteDenied": "منع امتداد إرسال هذه الملاحظة",
     "answerRefused": "لم تُقبل الإجابة: {reason}",
     "resendFailed": "تعذّرت إعادة إرسال الملاحظة"
   }
