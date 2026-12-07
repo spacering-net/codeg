@@ -610,12 +610,14 @@ impl std::fmt::Debug for HandleReservation {
     }
 }
 
-/// A send by handle, resolved: what to send, and the handle it came from —
-/// given back if the send does not go out.
+/// An admission made before the send's own entry point: a send by handle,
+/// resolved — with the handle it came from, given back if the send does not
+/// go out — or a delegated task admitted before its folder row is made (no
+/// handle).
 #[derive(Debug)]
 pub struct PreparedSend {
     pub admission: PromptAdmission,
-    pub reservation: HandleReservation,
+    pub reservation: Option<HandleReservation>,
 }
 
 fn retain_prompt(
@@ -1664,8 +1666,12 @@ async fn recheck_and_hold_with(
     conn_id: &str,
     pending: Vec<PendingFeedback>,
 ) -> (Vec<PendingFeedback>, Option<InFlightGuard>) {
+    // The notes that had an admission kept when this hand-over began: one of
+    // them whose admission is gone by a later round was cleared meanwhile (a
+    // new turn, the connection's end) and is not handed over as plain text.
+    let mut admitted_ids: HashSet<String> = HashSet::new();
     for _ in 0..=MAX_READMISSIONS {
-        let handed = recheck_once(hooks, gate, conn_id, pending.clone()).await;
+        let handed = recheck_once(hooks, gate, conn_id, pending.clone(), &mut admitted_ids).await;
         let mut deps: Vec<ActivationRef> = Vec::new();
         for (_, note_deps) in &handed {
             deps.extend(note_deps.iter().cloned());
@@ -1688,7 +1694,7 @@ async fn recheck_and_hold_with(
         target: "codeg_lib::extensions::hooks",
         "[extensions] pulled notes' extensions kept changing; handing over only the untouched ones"
     );
-    let handed = recheck_once(hooks, gate, conn_id, pending).await;
+    let handed = recheck_once(hooks, gate, conn_id, pending, &mut admitted_ids).await;
     let notes = handed
         .into_iter()
         .filter(|(_, note_deps)| note_deps.is_empty())
@@ -1698,12 +1704,17 @@ async fn recheck_and_hold_with(
 }
 
 /// One pass over the batch: each kept note's wire payload (admitted again
-/// when an activation changed), with the activations it depends on.
+/// when an activation changed), with the activations it depends on. A note
+/// listed in `admitted_ids` (kept in an earlier pass) whose admission is gone
+/// is left out; every note found kept is added to it. A note whose payload
+/// would not fit a feedback response on its own is left out too, marked like
+/// a refused one (pending, unread, for the person to resend as a prompt).
 async fn recheck_once(
     hooks: &dyn ExtensionHooks,
     gate: &RevocationGate,
     conn_id: &str,
     pending: Vec<PendingFeedback>,
+    admitted_ids: &mut HashSet<String>,
 ) -> Vec<(PendingFeedback, HookDeps)> {
     let kept: Vec<Option<(PromptAdmission, bool)>> = {
         let notes = lock(&NOTES);
@@ -1719,14 +1730,22 @@ async fn recheck_once(
     let mut handed = Vec::with_capacity(pending.len());
     for (mut note, kept) in pending.into_iter().zip(kept) {
         let Some((admission, denied)) = kept else {
-            handed.push((note, HookDeps::new()));
+            if !admitted_ids.contains(&note.id) {
+                handed.push((note, HookDeps::new()));
+            }
             continue;
         };
+        admitted_ids.insert(note.id.clone());
         if denied {
             continue;
         }
         if deps_current(gate, &admission.deps) {
-            note.text = note_wire_text(&admission);
+            let wire = note_wire_text(&admission);
+            if !fits_feedback_response(&wire) {
+                set_note_denied(conn_id, &note.id);
+                continue;
+            }
+            note.text = wire;
             handed.push((note, admission.deps));
             continue;
         }
@@ -1741,7 +1760,12 @@ async fn recheck_once(
         let key = (conn_id.to_string(), note.id.clone());
         match decision {
             AdmissionDecision::Admit(fresh) => {
-                note.text = note_wire_text(&fresh);
+                let wire = note_wire_text(&fresh);
+                if !fits_feedback_response(&wire) {
+                    set_note_denied(conn_id, &note.id);
+                    continue;
+                }
+                note.text = wire;
                 let deps = fresh.deps.clone();
                 if let Some(kept) = lock(&NOTES).get_mut(&key) {
                     kept.admission = fresh;
@@ -1762,6 +1786,35 @@ async fn recheck_once(
         }
     }
     handed
+}
+
+/// Mark the kept note `feedback_id` of `conn_id` as not to be handed over.
+fn set_note_denied(conn_id: &str, feedback_id: &str) {
+    tracing::info!(
+        target: "codeg_lib::extensions::hooks",
+        feedback_id = %feedback_id,
+        "[extensions] a pulled note grew past what one feedback response carries; not handed over"
+    );
+    if let Some(kept) = lock(&NOTES).get_mut(&(conn_id.to_string(), feedback_id.to_string())) {
+        kept.denied = true;
+    }
+}
+
+/// Whether a pulled note's wire text fits one `check_user_feedback` response
+/// on its own (the batch bound's worst-case JSON cost of a note, plus the
+/// envelope). A person's own note always does (`MAX_FEEDBACK_CHARS`); what
+/// extensions add to it may not, and a note that never fits would be handed
+/// over first, in an oversized frame, on every check.
+fn fits_feedback_response(wire: &str) -> bool {
+    wire.len().saturating_mul(6).saturating_add(128 + 64)
+        <= crate::acp::feedback::MAX_FEEDBACK_RESPONSE_BYTES
+}
+
+/// Whether an admitted pull-channel note can ride the pull channel at all:
+/// its wire payload fits one feedback response. One that does not goes as a
+/// prompt instead (the caller reroutes it under a handle).
+pub fn pulled_note_fits(admission: &PromptAdmission) -> bool {
+    fits_feedback_response(&note_wire_text(admission))
 }
 
 /// What the agent reads for a pulled note: the approved text, then its
@@ -1952,19 +2005,48 @@ pub async fn pair_prompt_rewrites(
     pair_prompt_rewrites_with(turns, &records);
 }
 
-fn turn_visible_text(turn: &MessageTurn) -> String {
-    turn_visible_text_without(turn, &HashSet::new())
-}
-
-/// The turn's text blocks joined, leaving out the blocks equal to one of
-/// `skip`.
-fn turn_visible_text_without(turn: &MessageTurn, skip: &HashSet<String>) -> String {
+fn turn_texts(turn: &MessageTurn) -> Vec<&str> {
     turn.blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } if !skip.contains(text) => Some(text.as_str()),
+            ContentBlock::Text { text } => Some(text.as_str()),
             _ => None,
         })
+        .collect()
+}
+
+fn turn_visible_text(turn: &MessageTurn) -> String {
+    turn_texts(turn).join("\n\n")
+}
+
+/// `texts` joined, leaving out ONE occurrence per entry of `skip` (a
+/// multiset: an attachment projected twice is two entries) — the earliest
+/// occurrences, or with `from_end` the latest. A text block the person wrote
+/// that happens to equal an attachment's projection is then only left out
+/// in place of that attachment's own block, never in addition to it.
+fn joined_without(texts: &[&str], skip: &[String], from_end: bool) -> String {
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for text in skip {
+        *left.entry(text.as_str()).or_default() += 1;
+    }
+    let mut keep = vec![true; texts.len()];
+    let order: Vec<usize> = if from_end {
+        (0..texts.len()).rev().collect()
+    } else {
+        (0..texts.len()).collect()
+    };
+    for index in order {
+        if let Some(count) = left.get_mut(texts[index]) {
+            if *count > 0 {
+                *count -= 1;
+                keep[index] = false;
+            }
+        }
+    }
+    texts
+        .iter()
+        .zip(keep)
+        .filter_map(|(text, kept)| kept.then_some(*text))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -1988,15 +2070,23 @@ fn rewrite_matches_turn(record: &PromptRewriteRecord, turn: &MessageTurn) -> boo
         .filter(|block| !matches!(block, PromptInputBlock::Text { .. }))
         .cloned()
         .collect();
-    let markers: HashSet<String> = crate::acp::user_blocks_from_prompt(&attachments)
+    let markers: Vec<String> = crate::acp::user_blocks_from_prompt(&attachments)
         .into_iter()
         .filter_map(|block| match block {
             UserMessageBlock::Text { text } => Some(text),
             _ => None,
         })
         .collect();
-    !markers.is_empty()
-        && record.rewritten_text_sha256 == sha256_hex(&turn_visible_text_without(turn, &markers))
+    if markers.is_empty() {
+        return false;
+    }
+    // The attachments the extensions removed are not in the turn: their
+    // markers just find nothing to leave out. Attachments sit after the
+    // text they came with or before it; both ends are tried.
+    let texts = turn_texts(turn);
+    [false, true].into_iter().any(|from_end| {
+        record.rewritten_text_sha256 == sha256_hex(&joined_without(&texts, &markers, from_end))
+    })
 }
 
 #[cfg(test)]

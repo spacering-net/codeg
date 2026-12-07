@@ -1737,6 +1737,24 @@ impl ConnectionManager {
             extension_frames,
             origin: source.event_origin(),
         };
+        // A rewritten prompt on a connection bound to a conversation (an IM
+        // follow-up): its original is kept for "view original" like a linked
+        // send's. Prepared before the enqueue — under the prompt lock, which
+        // every link takes — so nothing after the enqueue awaits before it is
+        // handed to a detached write. Nothing to do without a rewrite
+        // (extensions off): no lock, no await.
+        let mut rewrite_record = None;
+        if let Some(admitted) = admission.as_ref().filter(|a| a.rewrite.is_some()) {
+            if let (Some(db), Some(state)) =
+                (self.selection.db().cloned(), self.get_state(conn_id).await)
+            {
+                let bound = state.read().await.conversation_id;
+                if let Some(cid) = bound {
+                    rewrite_record =
+                        prompt_admission::rewrite_record(cid, admitted).map(|record| (db, record));
+                }
+            }
+        }
         let sent = self
             .send_prompt_gated(
                 conn_id,
@@ -1752,33 +1770,20 @@ impl ConnectionManager {
             .await;
         match sent {
             Ok(()) => {
-                // A rewritten prompt on a connection bound to a conversation
-                // (an IM follow-up): its original is kept for "view original"
-                // like a linked send's. Detached, so a caller going away now
+                // Detached, with no await before it: a caller going away now
                 // cannot skip it; a failed write costs the marker, never the
-                // send. Nothing to do without a rewrite (extensions off).
-                if let Some(admitted) = admission.as_ref().filter(|a| a.rewrite.is_some()) {
-                    let db = self.selection.db().cloned();
-                    let state = self.get_state(conn_id).await;
-                    let bound = match state {
-                        Some(state) => state.read().await.conversation_id,
-                        None => None,
-                    };
-                    if let (Some(db), Some(cid)) = (db, bound) {
-                        if let Some(record) = prompt_admission::rewrite_record(cid, admitted) {
-                            tokio::spawn(async move {
-                                if let Err(e) =
-                                    prompt_admission::record_prompt_rewrite(&db, &record).await
-                                {
-                                    tracing::warn!(target: "codeg_lib::acp::manager",
-                                        conversation_id = cid,
-                                        error = %e,
-                                        "[manager] could not keep a rewritten prompt's original"
-                                    );
-                                }
-                            });
+                // send.
+                if let Some((db, record)) = rewrite_record {
+                    tokio::spawn(async move {
+                        if let Err(e) = prompt_admission::record_prompt_rewrite(&db, &record).await
+                        {
+                            tracing::warn!(target: "codeg_lib::acp::manager",
+                                conversation_id = record.conversation_id,
+                                error = %e,
+                                "[manager] could not keep a rewritten prompt's original"
+                            );
                         }
-                    }
+                    });
                 }
                 Ok(PromptSendOutcome::admitted(None))
             }
@@ -1987,7 +1992,7 @@ impl ConnectionManager {
             source,
             Some(prompt_admission::PreparedSend {
                 admission: admitted,
-                reservation,
+                reservation: Some(reservation),
             }),
         )
         .await
@@ -2196,7 +2201,7 @@ impl ConnectionManager {
         let mut reservation: Option<prompt_admission::HandleReservation> = None;
         let mut admission = match prepared {
             Some(prepared) => {
-                reservation = Some(prepared.reservation);
+                reservation = prepared.reservation;
                 Some(prepared.admission)
             }
             None if prompt_admission::enabled() && source.is_admitted() => {
@@ -2851,14 +2856,17 @@ impl ConnectionManager {
                 // Rewritten by an extension (plan §7.3 "显示"): the original
                 // is written first, then the sender's optimistic copy and
                 // every viewer's echo are replaced by the approved copy under
-                // the same id — in a detached task, so neither is skipped by
-                // a caller going away after the enqueue; a failed write costs
-                // the "view original", never the send.
+                // the same id. Run in a task the send then awaits — the
+                // cancellation shield `fork_session` and the first link use:
+                // a caller going away after the enqueue cannot skip either,
+                // and a caller still there gets its answer only once the
+                // echo is out, ahead of anything the turn produces later. A
+                // failed write costs the "view original", never the send.
                 if rewrite_event.is_some() || rewrite_record.is_some() {
                     let db_conn = db.conn.clone();
                     let task_state = state_arc.clone();
                     let task_emitter = emitter.clone();
-                    tokio::spawn(async move {
+                    let publication = tokio::spawn(async move {
                         if let Some(record) = rewrite_record {
                             if let Err(e) =
                                 prompt_admission::record_prompt_rewrite(&db_conn, &record).await
@@ -2874,6 +2882,13 @@ impl ConnectionManager {
                             emit_with_state(&task_state, &task_emitter, event).await;
                         }
                     });
+                    if let Err(e) = publication.await {
+                        tracing::warn!(target: "codeg_lib::acp::manager",
+                            connection_id = %conn_id,
+                            error = %e,
+                            "[manager] a rewritten prompt's publication did not complete"
+                        );
+                    }
                 }
                 // The prompt reached the agent: surface it to the chat-channel
                 // "user message" event feed. Notification-only — never gates the
@@ -4446,6 +4461,7 @@ impl ConnectionManager {
             for id in ids {
                 if let Some(conn) = connections.remove(&id) {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(&id);
                     // Same handoff as `disconnect`: closing a window leaves
                     // the agents exiting, not exited.
                     self.park_draining(&conn).await;
@@ -4569,6 +4585,7 @@ impl ConnectionManager {
             for id in ids {
                 if let Some(conn) = connections.remove(&id) {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(&id);
                     // Same handoff as every other teardown: the entry goes
                     // immediately, so the child is parked as draining to stay
                     // visible while it exits — and, here, to be swept below.
@@ -4683,6 +4700,7 @@ impl ConnectionManager {
                 .drain()
                 .map(|(id, conn)| {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(&id);
                     conn.handshake.cancel();
                     (conn.cmd_tx, conn.child_pid)
                 })
@@ -5140,6 +5158,7 @@ impl ConnectionManager {
         // land in a turn that started after the person sent it. Carried as
         // the steer's expected turn, and checked by a pulled note's gate.
         let mut admitted_turn = None;
+        let mut admission_ran_idle = false;
         let mut expect_turns_completed = expect_turns_completed;
         if prompt_admission::enabled() && source.is_admitted() {
             let (in_flight, turns_completed) = {
@@ -5149,6 +5168,8 @@ impl ConnectionManager {
             if in_flight {
                 admitted_turn = Some(turns_completed);
                 expect_turns_completed = expect_turns_completed.or(Some(turns_completed));
+            } else {
+                admission_ran_idle = true;
             }
             let draft = match blocks.as_ref() {
                 Some(blocks) => blocks.clone(),
@@ -5225,6 +5246,24 @@ impl ConnectionManager {
         }
         // What a note that is not taken is shown as in the composer's queue.
         let note_text = text.clone();
+        // Admitted while no turn was running: whatever started during the
+        // chain is not the turn the person sent it into. Sent as a prompt
+        // instead — what the precheck would have answered at the time. So is
+        // a pulled note whose payload the extensions grew past what one
+        // feedback response carries.
+        if let Some(admitted) = admission.as_ref() {
+            if admission_ran_idle
+                || (!native && blocks.is_none() && !prompt_admission::pulled_note_fits(admitted))
+            {
+                return Ok(FeedbackSubmitOutcome::Rerouted(
+                    prompt_admission::reroute_feedback(
+                        admission,
+                        conn_id,
+                        PromptDisplayCopy::of_note(&note_text, None),
+                    ),
+                ));
+            }
+        }
 
         let submitted = if native {
             Self::submit_feedback_native(
@@ -5257,12 +5296,14 @@ impl ConnectionManager {
                 chrono::Utc::now(),
             );
             // An admitted note keeps its admission (wire payload, original,
-            // activations) beside it, keyed by its id — kept BEFORE the note
-            // becomes readable, so the agent can never pull it without them,
-            // and dropped again if the gate below turns it away.
-            if let Some(admitted) = admission.as_ref() {
-                prompt_admission::retain_pending_feedback(conn_id, &item.id, admitted.clone());
-            }
+            // activations) beside it, keyed by its id — kept inside the gate
+            // below, under the session's write guard and right before the
+            // append: never before the note is readable (the agent cannot pull
+            // it without them), never without the note (the turn's clear, which
+            // takes the same guard, drops both), and nothing kept when the
+            // gate turns it away or the caller goes away first.
+            let kept = admission.clone();
+            let item_id = item.id.clone();
             // Gate on `turn_in_flight` and append in ONE critical section (via the
             // gated emit): a `TurnComplete` (flips the flag) or `UserMessage`
             // (clears `feedback`) can't slip between the gate and the append+seq, so
@@ -5272,15 +5313,21 @@ impl ConnectionManager {
                 &state,
                 &emitter,
                 AcpEvent::FeedbackSubmitted { item: item.clone() },
-                |s| s.turn_in_flight && admitted_turn.is_none_or(|t| t == s.turns_completed),
+                |s| {
+                    let open = s.turn_in_flight
+                        && admitted_turn.is_none_or(|t| t == s.turns_completed);
+                    if open {
+                        if let Some(admitted) = kept {
+                            prompt_admission::retain_pending_feedback(conn_id, &item_id, admitted);
+                        }
+                    }
+                    open
+                },
             )
             .await;
             if applied {
                 Ok(item)
             } else {
-                if admission.is_some() {
-                    prompt_admission::forget_pending_feedback(conn_id, [item.id.as_str()]);
-                }
                 Err(AcpError::NoActiveTurn)
             }
         };
@@ -6695,22 +6742,77 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         // agent picked — a PR checkout under /tmp, a throwaway worktree — into a
         // top-level project in the user's sidebar, and would silently reopen a
         // folder the user had closed.
+        // Extensions' `prompt.before` (plan §7.3) runs before the folder row
+        // below is made or revived: a refused task leaves nothing behind. The
+        // folder it names is the one already there, if any (a read).
+        let blocks = vec![PromptInputBlock::Text { text: task }];
+        let source = PromptSource::delegation();
+        let mut prepared = None;
+        if prompt_admission::enabled() {
+            let known_folder = {
+                use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+                crate::db::entities::folder::Entity::find()
+                    .filter(crate::db::entities::folder::Column::Path.eq(folder_path.as_str()))
+                    .one(&self.db.conn)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|row| row.deleted_at.is_none())
+                    .map(|row| row.id)
+            };
+            match prompt_admission::admit_prompt(
+                &self.manager,
+                PromptAdmissionRequest {
+                    conn_id,
+                    kind: PromptKind::Prompt,
+                    source: &source,
+                    blocks: &blocks,
+                    folder_id: known_folder,
+                    conversation_id: None,
+                },
+            )
+            .await
+            {
+                Ok(AdmissionDecision::Admit(admission)) => {
+                    prepared = Some(prompt_admission::PreparedSend {
+                        admission,
+                        reservation: None,
+                    });
+                }
+                Ok(AdmissionDecision::Deny(denial)) => {
+                    return Err(SpawnerError::Send(
+                        AcpError::PromptDenied(denial.reason).to_string(),
+                    ));
+                }
+                Err(e) => return Err(SpawnerError::Send(AcpError::from(e).to_string())),
+            }
+        }
+
         let folder =
             crate::db::service::folder_service::ensure_folder_for_path(&self.db.conn, &folder_path)
                 .await
                 .map_err(|e| SpawnerError::Send(format!("ensure_folder_for_path: {e}")))?;
 
+        let blocks = match prepared.as_ref() {
+            Some(prepared) => prepared.admission.visible.clone(),
+            None => blocks,
+        };
         let result = self
             .manager
-            .send_prompt_linked_with_suffix(
+            .send_prompt_linked_full(
                 &self.db,
                 conn_id,
-                vec![PromptInputBlock::Text { text: task }],
+                blocks,
                 Some(folder.id),
                 None,
                 Some(link),
+                None,
                 brief_suffix(brief),
-                PromptSource::delegation(),
+                None,
+                None,
+                None,
+                source,
+                prepared,
             )
             .await
             .and_then(PromptSendOutcome::into_result)

@@ -8017,12 +8017,16 @@ fn normalize_user_text(raw: &str) -> String {
     // The clean-up above strips every internal frame, the `send-ref v1` frame
     // of a prompt an extension rewrote included — before the shared layer
     // (`RouteSanitized`) can read its send id. Its bytes go back on the end,
-    // verbatim, for that layer to read and strip (plan §7.3).
-    if let Some(frame) = crate::acp::agent_mentions::first_send_ref_frame(&decoded) {
-        if !text.is_empty() {
+    // verbatim, for that layer to read and strip (plan §7.3) — only behind
+    // text the person wrote: a record holding nothing but frames (an adapter
+    // that stores each ACP text block as its own record) stays empty, so the
+    // frame-only filters still drop it and its send id is simply not
+    // recovered (no marker, never a phantom turn).
+    if !text.is_empty() {
+        if let Some(frame) = crate::acp::agent_mentions::first_send_ref_frame(&decoded) {
             text.push_str("\n\n");
+            text.push_str(frame);
         }
-        text.push_str(frame);
     }
     text
 }
