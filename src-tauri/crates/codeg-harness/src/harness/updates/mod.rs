@@ -702,6 +702,7 @@ impl UpdateChecker {
 
 /// The scheduler: a minute after start, then whenever
 /// [`UpdateChecker::turn_now`] says, or at once when the records change.
+#[codeg_macros::boxed_async]
 pub async fn run(checker: Arc<UpdateChecker>) {
     let Some(mut receiver) = checker
         .receiver

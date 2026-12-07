@@ -223,6 +223,7 @@ pub fn effective_kind(
 /// Fetch the full ACP registry, annotated with what codeg can do with each
 /// entry. Built-ins are included (flagged) so the picker can explain why they
 /// are not addable rather than silently omitting them.
+#[codeg_macros::boxed_async]
 pub async fn fetch_catalog(
     installed_ids: &[String],
 ) -> Result<Vec<RegistryCatalogAgent>, AppCommandError> {

@@ -2475,6 +2475,7 @@ impl DelegationBroker {
         }
     }
 
+    #[codeg_macros::boxed_async]
     pub async fn set_config(&self, cfg: DelegationConfig) {
         let cap_bytes = cfg.completed_cache_cap_bytes;
         *self.config.lock().await = cfg;

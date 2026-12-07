@@ -356,6 +356,7 @@ async fn provider_info(
     Ok(ModelProviderInfo::from_row(row, bound))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_model_providers_core(
     db: &AppDatabase,
 ) -> Result<Vec<ModelProviderInfo>, AppCommandError> {
@@ -372,6 +373,7 @@ pub async fn list_model_providers_core(
         .collect())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create_model_provider_core(
     db: &AppDatabase,
     input: ModelProviderInput,
@@ -494,6 +496,7 @@ pub struct UpdateModelProviderResult {
 /// credentials. If the save didn't actually change the key or an endpoint, the
 /// cascade is skipped, fingerprints are unchanged, and the refresh is a silent
 /// no-op returning 0.
+#[codeg_macros::boxed_async]
 pub async fn update_model_provider_and_refresh(
     db: &AppDatabase,
     manager: &ConnectionManager,
@@ -527,6 +530,7 @@ pub async fn update_model_provider_and_refresh(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn delete_model_provider_core(db: &AppDatabase, id: i32) -> Result<(), AppCommandError> {
     // Check if any agent settings reference this provider.
     let dependents = agent_setting_service::find_by_model_provider_id(&db.conn, id)
@@ -615,6 +619,7 @@ pub struct ListProviderModelsParams {
 const MODELS_ERROR_NAMESPACE: &str = "providerModels";
 
 /// The models a provider lists, asked the way the agent itself would ask.
+#[codeg_macros::boxed_async]
 pub async fn list_provider_models_core(
     db: &AppDatabase,
     data_dir: &std::path::Path,

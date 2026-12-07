@@ -588,6 +588,7 @@ fn acquire_engine_ownership(data_dir: &Path) -> Ownership {
 
 /// Long-running driver: boot recovery, then a select loop over the event bus +
 /// the reconcile tick. Spawn once per process in each boot path.
+#[codeg_macros::boxed_async]
 pub async fn run_task_engine(engine: Arc<TaskEngine>) {
     // Subscribed BEFORE the boot work below, not after it: a broadcast receiver
     // only ever sees what is published after it subscribes, and the boot work

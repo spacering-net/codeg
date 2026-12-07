@@ -306,6 +306,7 @@ pub async fn serve_image(
 /// Desktop webviews read a loopback stream, avoiding filesystem permissions,
 /// Base64 IPC and mixed-content requests to an HTTP remote workspace.
 #[cfg(feature = "tauri-runtime")]
+#[codeg_macros::boxed_async]
 pub async fn local_image_url(mut image: ForgeImage) -> Result<ForgeImage, ForgeError> {
     static LISTENER: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
     let origin = LISTENER.get_or_try_init(|| async {

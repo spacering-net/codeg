@@ -95,10 +95,16 @@ fn place_helper_for_development() {
         return;
     }
     let staged = PathBuf::from(format!("binaries/codeg-computer-helper-{triple}"));
-    // `target/[<triple>/]<profile>/build/<pkg>-<hash>/out`, as tauri-build
-    // finds the same directory: there is no other way to it from here.
+    // `OUT_DIR` is `target/[<triple>/]<profile>/build/<pkg>-<hash>/out`, or
+    // `…/build/<pkg>/<hash>/out` in Cargo's newer build-dir layout: the
+    // profile directory is the parent of the nearest `build`, which is how
+    // tauri-build finds it too. There is no other way to it from here.
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
-    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+    let Some(profile_dir) = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name() == Some(std::ffi::OsStr::new("build")))
+        .and_then(|build_dir| build_dir.parent())
+    else {
         return;
     };
     let placed = profile_dir.join("codeg-computer-helper");

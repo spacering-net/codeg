@@ -19,6 +19,7 @@ codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
 codeg-extension = { workspace = true }
+codeg-macros = { workspace = true }
 codeg-core = { workspace = true }
 codeg-acp = { workspace = true }
 async-trait = { workspace = true }

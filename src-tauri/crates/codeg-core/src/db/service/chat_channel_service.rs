@@ -7,6 +7,7 @@ use sea_orm::{
 use crate::db::entities::chat_channel;
 use crate::db::error::DbError;
 
+#[codeg_macros::boxed_async]
 pub async fn create(
     conn: &DatabaseConnection,
     name: String,
@@ -33,6 +34,7 @@ pub async fn create(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn update(
     conn: &DatabaseConnection,
     id: i32,
@@ -90,6 +92,7 @@ pub async fn list_all(conn: &DatabaseConnection) -> Result<Vec<chat_channel::Mod
         .await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_enabled(conn: &DatabaseConnection) -> Result<Vec<chat_channel::Model>, DbError> {
     Ok(chat_channel::Entity::find()
         .filter(chat_channel::Column::Enabled.eq(true))

@@ -12,6 +12,7 @@ use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
 use crate::models::{AgentType, AssistantRunSnapshot, ConversationSelection, DbConversationSummary};
 
+#[codeg_macros::boxed_async]
 pub async fn create(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -175,6 +176,7 @@ pub async fn create_with_delegation(
 /// still see it under.
 ///
 /// A retired hidden chat folder is revived rather than refused (see the body).
+#[codeg_macros::boxed_async]
 pub async fn create_ask(
     conn: &DatabaseConnection,
     parent_conversation_id: i32,
@@ -624,6 +626,7 @@ async fn refresh_codex_auto_title_candidate(
 /// transaction per chunk: the guarantee callers rely on is that a row that
 /// failed (or lost its CAS) never holds back the rows that succeeded, and a
 /// chunk-wide transaction would roll those back together.
+#[codeg_macros::boxed_async]
 pub async fn refresh_codex_auto_titles(
     conn: &DatabaseConnection,
     titles: &HashMap<String, String>,
@@ -826,6 +829,7 @@ pub async fn update_pin(
 /// `update_external_id`: `SessionStarted` writes are not serialized against
 /// deletes (deleting only soft-marks the row; the agent stays connected and
 /// bound), so a late event must not half-resurrect an invisible row.
+#[codeg_macros::boxed_async]
 pub async fn bind_external_id(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -1369,6 +1373,7 @@ pub enum RelocateOutcome {
 /// The transaction opens with a self-assigning write, the same claim
 /// `bind_external_id` uses: it takes SQLite's writer lock up front instead of
 /// a read snapshot that could fail to upgrade ("database is locked").
+#[codeg_macros::boxed_async]
 pub async fn relocate_conversations(
     conn: &DatabaseConnection,
     selection: RelocateSelection,
@@ -1527,6 +1532,7 @@ async fn collect_same_folder_subtree<C: sea_orm::ConnectionTrait>(
 /// Every non-empty `origin_cwd` a live conversation remembers. The chat
 /// scratch-dir GC keeps these: a chat conversation moved into a project still
 /// has its session — and whatever the agent wrote — in its old scratch dir.
+#[codeg_macros::boxed_async]
 pub async fn list_live_origin_cwds(conn: &DatabaseConnection) -> Result<Vec<String>, DbError> {
     let rows: Vec<Option<String>> = conversation::Entity::find()
         .select_only()
@@ -1824,6 +1830,7 @@ pub async fn set_selector_state_if_absent<C: sea_orm::ConnectionTrait>(
     Ok(res.rows_affected > 0)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn get_by_id(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -1940,6 +1947,7 @@ pub async fn get_assistant_run(
     Ok(Some(snapshot))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_by_folder(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -2000,6 +2008,7 @@ pub async fn list_by_folder(
 /// non-null are filtered out — they belong to their parent's tool-call view,
 /// not the workspace conversation list. Rows with `kind = 'loop'` are always
 /// excluded — they belong to the loops workbench.
+#[codeg_macros::boxed_async]
 pub async fn list_all(
     conn: &DatabaseConnection,
     folder_ids: Option<Vec<i32>>,
@@ -2143,6 +2152,7 @@ async fn list_children_of_kind(
 /// hidden chat folder, `regular` anywhere else), so it becomes a root row of
 /// the sidebar. Never bumps `updated_at` — unlinking is not activity. `None`
 /// for a row that is missing, deleted, or neither an ask nor a check.
+#[codeg_macros::boxed_async]
 pub async fn detach_ask(
     conn: &DatabaseConnection,
     conversation_id: i32,

@@ -133,6 +133,7 @@ async fn claim_writer<C: ConnectionTrait>(conn: &C) -> Result<(), DbError> {
 /// A board that does not exist is `NotFound`, not an empty board: the two look
 /// identical as a node list, and a client told "empty" would keep drawing — and
 /// writing to — a canvas that was deleted out from under it.
+#[codeg_macros::boxed_async]
 pub async fn snapshot(
     conn: &DatabaseConnection,
     board_id: i32,
@@ -328,6 +329,7 @@ pub struct CanvasNodePatch {
     pub member_remove: Option<i32>,
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create_node(
     conn: &DatabaseConnection,
     input: NewCanvasNode,
@@ -528,6 +530,7 @@ pub struct GroupIntoRegionOutcome {
 /// three are the same shape — "this region now holds these conversations, and
 /// these loose cards are gone" — which is exactly what the `Grouped` broadcast
 /// carries.
+#[codeg_macros::boxed_async]
 pub async fn group_into_region(
     conn: &DatabaseConnection,
     input: GroupIntoRegion,
@@ -690,6 +693,7 @@ pub async fn group_into_region(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update_node(
     conn: &DatabaseConnection,
     node_id: i32,
@@ -796,6 +800,7 @@ pub struct CanvasNodeMove {
 /// — because that is what the broadcast must carry: echoing the caller's raw
 /// values would leave every client holding positions the database never stored.
 /// `None` when nothing was written (no bump, no event).
+#[codeg_macros::boxed_async]
 pub async fn move_nodes(
     conn: &DatabaseConnection,
     moves: &[CanvasNodeMove],
@@ -855,6 +860,7 @@ const CARD_HEIGHT: f64 = 132.0;
 /// retry surfaces as `NotFound` instead of minting a duplicate pin); folder and
 /// agent regions COPY (their member list is a live binding with no single
 /// member to remove).
+#[codeg_macros::boxed_async]
 pub async fn detach_member(
     conn: &DatabaseConnection,
     region_id: i32,
@@ -942,6 +948,7 @@ pub async fn detach_member(
 
 /// Delete a node. `None` when the node was already gone — nothing changed, so
 /// the caller must not bump-broadcast a phantom event.
+#[codeg_macros::boxed_async]
 pub async fn delete_node(
     conn: &DatabaseConnection,
     node_id: i32,
@@ -969,6 +976,7 @@ pub async fn delete_node(
 /// no longer exist are skipped, and the ids ACTUALLY deleted come back so the
 /// broadcast describes what the database did rather than what was asked.
 /// `None` when nothing existed to delete (no bump, no event).
+#[codeg_macros::boxed_async]
 pub async fn delete_nodes(
     conn: &DatabaseConnection,
     ids: &[i32],
@@ -1018,6 +1026,7 @@ pub struct PruneOutcome {
 /// deletion elsewhere, not someone working on the canvas, and "last edited"
 /// jumping on every board that happened to show a deleted conversation would
 /// reorder the canvas list for no visible reason.
+#[codeg_macros::boxed_async]
 pub async fn prune_for_conversations(
     conn: &DatabaseConnection,
     conversation_ids: &[i32],
@@ -1174,6 +1183,7 @@ fn normalize_board_text(
 /// Every board, most recently edited first, each with its node count and a
 /// thumbnail's worth of footprints. One read transaction, so a board and the
 /// nodes counted under it can't come from two different moments.
+#[codeg_macros::boxed_async]
 pub async fn list_boards(conn: &DatabaseConnection) -> Result<Vec<BoardSummary>, DbError> {
     let txn = conn.begin().await?;
     let boards = canvas_board::Entity::find()
@@ -1234,6 +1244,7 @@ pub async fn list_boards(conn: &DatabaseConnection) -> Result<Vec<BoardSummary>,
         .collect())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create_board(
     conn: &DatabaseConnection,
     input: NewCanvasBoard,
@@ -1257,6 +1268,7 @@ pub async fn create_board(
     Ok(row)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update_board(
     conn: &DatabaseConnection,
     board_id: i32,
@@ -1324,6 +1336,7 @@ pub struct DeleteBoardOutcome {
 /// with the board still listed would be a canvas that silently emptied.
 /// `None` when the board was already gone — nothing changed, so the caller must
 /// not broadcast anything.
+#[codeg_macros::boxed_async]
 pub async fn delete_board(
     conn: &DatabaseConnection,
     board_id: i32,

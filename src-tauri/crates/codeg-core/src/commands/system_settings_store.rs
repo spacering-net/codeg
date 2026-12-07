@@ -62,6 +62,7 @@ pub fn normalize_proxy_settings(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn load_system_proxy_settings(
     conn: &DatabaseConnection,
 ) -> Result<SystemProxySettings, AppCommandError> {
@@ -80,6 +81,7 @@ pub async fn load_system_proxy_settings(
     normalize_proxy_settings(parsed)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn load_system_language_settings(
     conn: &DatabaseConnection,
 ) -> Result<SystemLanguageSettings, AppCommandError> {

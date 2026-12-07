@@ -22,6 +22,7 @@ fn to_info(m: folder_command::Model) -> FolderCommandInfo {
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_by_folder(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -35,6 +36,7 @@ pub async fn list_by_folder(
     Ok(rows.into_iter().map(to_info).collect())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -68,6 +70,7 @@ pub async fn create(
     Ok(to_info(model))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create_many(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -118,6 +121,7 @@ pub async fn is_run_local(conn: &DatabaseConnection, id: i32) -> Result<bool, Db
         .is_some_and(|m| m.run_local))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update(
     conn: &DatabaseConnection,
     id: i32,
@@ -155,6 +159,7 @@ pub async fn delete(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn reorder(
     conn: &DatabaseConnection,
     folder_id: i32,

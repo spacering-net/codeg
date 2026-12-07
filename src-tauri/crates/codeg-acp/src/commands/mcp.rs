@@ -249,6 +249,7 @@ pub async fn mcp_list_marketplaces() -> Result<Vec<McpMarketplaceProvider>, AppC
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn mcp_search_marketplace(
     provider_id: String,
     query: Option<String>,
@@ -267,6 +268,7 @@ pub async fn mcp_search_marketplace(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn mcp_get_marketplace_server_detail(
     provider_id: String,
     server_id: String,
@@ -415,6 +417,7 @@ pub async fn mcp_install_from_marketplace(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn mcp_install_from_marketplace_core(
     emitter: &EventEmitter,
     provider_id: String,
@@ -518,6 +521,7 @@ pub async fn mcp_upsert_local_server(
         .await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn mcp_upsert_local_server_core(
     emitter: &EventEmitter,
     server_id: String,
@@ -609,6 +613,7 @@ pub async fn mcp_set_server_apps(
     mcp_set_server_apps_core(&EventEmitter::from_app(&app), server_id, apps).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn mcp_set_server_apps_core(
     emitter: &EventEmitter,
     server_id: String,
@@ -681,6 +686,7 @@ pub async fn mcp_remove_server(
     mcp_remove_server_core(&EventEmitter::from_app(&app), server_id, apps).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn mcp_remove_server_core(
     emitter: &EventEmitter,
     server_id: String,

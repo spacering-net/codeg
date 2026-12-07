@@ -7,6 +7,7 @@ use sea_orm::{
 use crate::db::entities::{folder, folder_link};
 use crate::db::error::DbError;
 
+#[codeg_macros::boxed_async]
 pub async fn list_by_folder(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -54,6 +55,7 @@ pub async fn list_all_with_root(
         .collect())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn insert(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -72,6 +74,7 @@ pub async fn insert(
     Ok(model.insert(conn).await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn rename(
     conn: &DatabaseConnection,
     link_id: i32,
@@ -88,6 +91,7 @@ pub async fn rename(
 
 /// Hard-delete a link row. Returns the removed row so the caller can drop the
 /// on-disk symlink and revoke the matching authorization.
+#[codeg_macros::boxed_async]
 pub async fn delete(
     conn: &DatabaseConnection,
     link_id: i32,

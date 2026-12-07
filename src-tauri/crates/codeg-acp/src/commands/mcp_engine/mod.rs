@@ -117,6 +117,7 @@ pub async fn engine_ctx(db: &AppDatabase) -> EngineCtx {
     EngineCtx::from_envs(&agent_setting_service::load_agent_envs(&db.conn).await)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn mcp_inventory_core(db: &AppDatabase) -> Result<McpInventory, AppCommandError> {
     let ctx = engine_ctx(db).await;
     let installed = installed_agents(db).await;
@@ -233,6 +234,7 @@ pub fn announce_changed(emitter: &EventEmitter, agents: &[McpAppType]) {
     announce(emitter, agents);
 }
 
+#[codeg_macros::boxed_async]
 pub async fn mcp_apply_core(
     db: &AppDatabase,
     emitter: &EventEmitter,

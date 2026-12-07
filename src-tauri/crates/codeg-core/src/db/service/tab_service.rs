@@ -77,6 +77,7 @@ pub async fn list_all_tabs<C: ConnectionTrait>(conn: &C) -> Result<Vec<OpenedTab
 /// save can't tear the pair — returning old tabs stamped with the new version,
 /// which a client could then CAS-save as if it were current, dropping the
 /// concurrent change.
+#[codeg_macros::boxed_async]
 pub async fn snapshot_tabs(conn: &DatabaseConnection) -> Result<(Vec<OpenedTab>, i64), DbError> {
     let txn = conn.begin().await?;
     let tabs = list_all_tabs(&txn).await?;
@@ -144,6 +145,7 @@ pub async fn save_all_tabs<C: ConnectionTrait>(
 /// another client committed first) is rejected without touching the table — the
 /// caller is handed the current truth (`accepted: false`) to reconcile against.
 /// The read-check-write runs in a single transaction so it is atomic.
+#[codeg_macros::boxed_async]
 pub async fn save_all_tabs_cas(
     conn: &DatabaseConnection,
     items: Vec<OpenedTab>,
@@ -337,6 +339,7 @@ pub async fn delete_folder_tabs_and_bump(
 /// conversation in the directory it just left. Same barrier and snapshot rules
 /// as [`delete_conversation_tabs_and_bump`]. Client-submitted saves are not
 /// rewritten — each client re-points its own tabs from the conversation rows.
+#[codeg_macros::boxed_async]
 pub async fn retarget_conversation_tabs_and_bump(
     conn: &DatabaseConnection,
     conversation_ids: &[i32],

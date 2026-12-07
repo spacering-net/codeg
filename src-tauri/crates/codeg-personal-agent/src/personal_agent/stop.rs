@@ -981,6 +981,7 @@ impl PersonalAgentEngine {
 /// not be written — the caller says so rather than cancel it plainly (that
 /// would wake the assistant). A board task's session keeps the board's own
 /// meaning.
+#[codeg_macros::boxed_async]
 pub async fn note_owner_cancel(connection_id: &str) -> Result<bool, String> {
     let Some(host) = super::host::host() else {
         return Ok(false);

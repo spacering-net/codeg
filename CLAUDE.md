@@ -48,7 +48,7 @@ cargo clippy $APP --no-default-features --features codeg/server-bin --lib --bins
 # 单个中间层包（改了哪个包就只测它和它上面的包，下面的包不重编）
 cargo test -p codeg-acp --features codeg-acp/test-utils
 
-# 其余拆出的库与程序包（crates/codeg-{base,protocol,db-schema,history,extension}、apps/*，CI 的 crates 格）
+# 其余拆出的库与程序包（crates/codeg-{base,protocol,db-schema,history,macros,extension}、apps/*，CI 的 crates 格）
 cargo test --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils,codeg-extension/test-utils
 cargo clippy --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils,codeg-extension/test-utils -- -D warnings
 cargo check -p codeg-mcp                       # 单个包：codeg-mcp / codeg-cli / codeg-computer-helper / codeg-history / codeg-extension …
@@ -83,6 +83,8 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - 中间层，自下而上：`codeg-core`（models、db 服务、事件接口 `web::event_bridge`、ACP 数据类型、agent 目录、会话公共函数 `commands::conversation_ops` 等）→ `codeg-acp`（ACP 连接、终端、computer use、MCP 配置）→ `codeg-work`（看板、forge、提交信息）与 `codeg-harness`（Harness、技能、SRN），两者互不依赖 → `codeg-personal-agent` → 根包 `codeg`。哪个模块在哪个包，看 `crates/*/src/` 的目录。
 
 模块在各包里保持原路径（`src/acp/manager.rs` 搬到 `crates/codeg-acp/src/acp/manager.rs`，仍是 `crate::acp::manager`）。一个模块分在几个包里时，上层包里的同名模块是“门面”：放本包的部分，并重导出下层包的部分；根包在原路径重导出全部（`codeg_lib::…` 路径不变）。下层需要上层的东西时，用下层定义、上层在启动时注入的钩子（`acp::pa_bridge`、`acp::chat_bridge`、`work_task::pa_hooks`、`db::init_database_with` 等），钩子没装时的行为等于“上层不在”。中间层包都有 `tauri-runtime`（tauri 只是它的可选依赖）和 `test-utils` 两个 feature，由根包转发；某个包的测试辅助要给别的包的测试用时，放在 `#[cfg(any(test, feature = "test-utils"))]` 下。依赖方向和“服务器构建不含 tauri”由 `scripts/check-crate-boundaries.sh` 检查。所有拆出的包里，tracing 宏、`#[instrument]` 都显式写原来的 target（`target: "codeg_lib::…"`），保住用户按 target 保存的日志过滤。
+
+**跨包的 async 入口**：release 构建里 async 函数体在每个 await 它的包里都要重编一遍（连带它 await 的整条链），根包因此曾重编中间层近一半的 async 代码。中间层里被根包（命令胶水、web handler、启动流程）直接 await 的 async 函数加 `#[codeg_macros::boxed_async]`（`crates/codeg-macros`）：签名不变，函数体装箱后只在本包编译，代价是每次调用一次分配。写在 `fn` 那一行正上方（`tauri::command`、`#[instrument]` 等在它上面）；泛型函数不适用。新加这类入口时照做。
 
 **版本**：发版改 `src-tauri/Cargo.toml` 的 `[workspace.package]` 里的 `version`（所有成员继承，`Cargo.lock` 里各成员的版本行随之更新），同时改 `tauri.conf.json`、`package.json`。`release.yml` 可手动触发（`workflow_dispatch`）做发版演练：按 `tauri.conf.json` 的版本构建全部产物并作为 workflow artifact 上传，不建 release、不推镜像。
 

@@ -867,6 +867,7 @@ async fn to_fact_query(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn token_usage_report_core(
     conn: &sea_orm::DatabaseConnection,
     filter: TokenUsageFilter,
@@ -952,6 +953,7 @@ fn normalize_tz_offset(minutes: i32) -> i32 {
     minutes.clamp(-12 * 60, 14 * 60)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn token_usage_facets_core(
     conn: &sea_orm::DatabaseConnection,
 ) -> Result<TokenUsageFacets, AppCommandError> {
@@ -992,6 +994,7 @@ pub async fn token_usage_facets_core(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn token_usage_status_core(
     conn: &sea_orm::DatabaseConnection,
 ) -> Result<TokenUsageSyncStatus, AppCommandError> {
@@ -1071,6 +1074,7 @@ pub trait ParsedConversation: Send + Sync {
     );
 }
 
+#[codeg_macros::boxed_async]
 pub async fn token_usage_sync_core(
     conn: &sea_orm::DatabaseConnection,
     emitter: &EventEmitter,

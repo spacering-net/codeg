@@ -8,6 +8,7 @@ use sea_orm::{
 use crate::db::entities::chat_channel_message_log;
 use crate::db::error::DbError;
 
+#[codeg_macros::boxed_async]
 pub async fn create_log(
     conn: &DatabaseConnection,
     channel_id: i32,
@@ -31,6 +32,7 @@ pub async fn create_log(
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_by_channel(
     conn: &DatabaseConnection,
     channel_id: i32,

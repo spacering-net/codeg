@@ -55,6 +55,7 @@ pub struct LogSettingsView {
 
 /// Load the persisted level (defaulting to [`LogLevel::Info`]) plus whether an
 /// env var currently locks it, for the Settings UI.
+#[codeg_macros::boxed_async]
 pub async fn get_log_settings_core(
     conn: &DatabaseConnection,
 ) -> Result<LogSettingsView, AppCommandError> {
@@ -78,6 +79,7 @@ pub async fn get_log_settings_core(
 /// Persist [`LogSettings`], apply the new level live (reload handle), and
 /// broadcast [`LOG_SETTINGS_CHANGED_EVENT`] so a Logs viewer in another window
 /// / WS client converges.
+#[codeg_macros::boxed_async]
 pub async fn set_log_settings_core(
     conn: &DatabaseConnection,
     settings: LogSettings,

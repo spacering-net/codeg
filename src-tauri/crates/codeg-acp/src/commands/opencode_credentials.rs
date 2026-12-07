@@ -108,6 +108,7 @@ pub async fn opencode_list_integrations_core(
     opencode_credentials::list(&env, data_dir).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn opencode_connect_key_core(
     request: OpenCodeConnectKeyRequest,
     db: &AppDatabase,
@@ -128,6 +129,7 @@ pub async fn opencode_connect_key_core(
     Ok(after_change(integrations, db, manager, data_dir, emitter).await)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn opencode_disconnect_provider_core(
     integration_id: &str,
     db: &AppDatabase,

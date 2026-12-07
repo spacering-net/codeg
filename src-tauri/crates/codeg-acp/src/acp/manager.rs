@@ -872,6 +872,7 @@ impl ConnectionManager {
     /// loop can handle it, finish the turn and take the next prompt while
     /// `send_cancel` still awaits the row update — a sweep after it, keyed by
     /// the connection alone, would then stop that next turn's children.
+    #[codeg_macros::boxed_async]
     pub async fn cancel_with_delegated_children(
         &self,
         db: &DatabaseConnection,
@@ -1071,6 +1072,7 @@ impl ConnectionManager {
     /// run's from the moment it exists — before its agent starts, so the
     /// codeg-mcp it is given knows the run ([`crate::cli_run::RootSeed`]).
     #[allow(clippy::too_many_arguments)]
+    #[codeg_macros::boxed_async]
     pub async fn spawn_cli_root(
         &self,
         purpose: crate::acp::ext_launch::LaunchPurpose,
@@ -1685,6 +1687,7 @@ impl ConnectionManager {
     /// when an extension refused it; `Rerouted` when it was admitted and a
     /// turn took the connection first. Every failure it had before is the
     /// same error.
+    #[codeg_macros::boxed_async]
     pub async fn send_prompt(
         &self,
         conn_id: &str,
@@ -1907,6 +1910,7 @@ impl ConnectionManager {
     /// assistant theirs, an extension's host-API send
     /// [`PromptSource::extension`].
     #[allow(clippy::too_many_arguments)]
+    #[codeg_macros::boxed_async]
     pub async fn send_prompt_linked_with_message_id(
         &self,
         db: &AppDatabase,
@@ -3016,6 +3020,7 @@ impl ConnectionManager {
     /// Unbounded: the caller sets the deadline. A connection that ends before
     /// answering drops the reply and reads as `ProcessExited`; an agent error
     /// is `Protocol`.
+    #[codeg_macros::boxed_async]
     pub async fn set_mode_and_wait(
         &self,
         conn_id: &str,
@@ -3144,6 +3149,7 @@ impl ConnectionManager {
     /// disappears mid-await simply doesn't get the follow-up interrupt, which is
     /// the pre-existing behavior, never worse. The control itself is owned by
     /// the loop from the moment it is enqueued.
+    #[codeg_macros::boxed_async]
     pub async fn goal_control(
         &self,
         db: &DatabaseConnection,
@@ -3346,6 +3352,7 @@ impl ConnectionManager {
         outcome
     }
 
+    #[codeg_macros::boxed_async]
     pub async fn cancel(&self, db: &DatabaseConnection, conn_id: &str) -> Result<(), AcpError> {
         self.send_cancel(db, conn_id, ConnectionCommand::Cancel)
             .await
@@ -3591,6 +3598,7 @@ impl ConnectionManager {
     /// no longer touches `external_id` or fork-related row creation —
     /// the wire `ForkResultInfo` carries `sibling_conversation_id` for tab/UI
     /// reconciliation.
+    #[codeg_macros::boxed_async]
     pub async fn fork_session(
         &self,
         db: &AppDatabase,
@@ -4137,6 +4145,7 @@ impl ConnectionManager {
             .map_err(|e| AcpError::protocol(e.to_string()))
     }
 
+    #[codeg_macros::boxed_async]
     pub async fn disconnect(&self, conn_id: &str) -> Result<(), AcpError> {
         self.remove_connection(conn_id, None).await.map(|_| ())
     }
@@ -4222,6 +4231,7 @@ impl ConnectionManager {
     /// Taken under the connections lock so the `disconnect` handoff into
     /// `draining` is atomic from here — otherwise a restore could look between
     /// the two and conclude nothing is running.
+    #[codeg_macros::boxed_async]
     pub async fn live_or_draining_agent_names(&self) -> Vec<String> {
         let connections = self.connections.lock().await;
         let mut names = Vec::new();
@@ -4452,6 +4462,7 @@ impl ConnectionManager {
         }
     }
 
+    #[codeg_macros::boxed_async]
     pub async fn disconnect_by_owner_window(&self, owner_window_label: &str) -> usize {
         let cmd_txs = {
             let mut connections = self.connections.lock().await;
@@ -4499,6 +4510,7 @@ impl ConnectionManager {
     /// had work in flight (a background task, Remote Control), which nothing
     /// could otherwise reach again. Covers every client, not only the one that
     /// deleted it.
+    #[codeg_macros::boxed_async]
     pub async fn disconnect_by_conversation_id(&self, conversation_id: i32) -> usize {
         // Read each state after letting go of the map, as `connections_of_cli_run`
         // does: never wait on a state lock while holding the map lock.
@@ -4699,6 +4711,7 @@ impl ConnectionManager {
     /// Only pids this manager spawned (and their descendants) are touched;
     /// `child_pid == 0` (never spawned, already finished, or a test/viewer entry
     /// that owns no process) is skipped.
+    #[codeg_macros::boxed_async]
     pub async fn disconnect_all(&self) -> usize {
         let handles: Vec<(
             tokio::sync::mpsc::Sender<ConnectionCommand>,
@@ -4973,6 +4986,7 @@ impl ConnectionManager {
 
     /// Record the composer's pending mode pick on a connection, without
     /// talking to the agent (see `acp::selection::set_composer_mode`).
+    #[codeg_macros::boxed_async]
     pub async fn set_composer_mode(
         &self,
         conn_id: &str,
@@ -5091,6 +5105,7 @@ impl ConnectionManager {
     /// (`ProcessExited`, `Protocol`: the steer may have reached the agent).
     /// Admitted as a person's note; see [`Self::submit_feedback_for_turn`]
     /// for another source.
+    #[codeg_macros::boxed_async]
     pub async fn submit_feedback(
         &self,
         conn_id: &str,
@@ -5936,6 +5951,7 @@ impl ConnectionManager {
     /// card clears on every client. Routing uses the entry's stored parent
     /// connection (the `question_id` is the authoritative key), so a stale
     /// `conn_id` from the caller can't misroute.
+    #[codeg_macros::boxed_async]
     pub async fn answer_question(
         &self,
         conn_id: &str,
@@ -6181,6 +6197,7 @@ impl ConnectionManager {
     /// clears on every client. Routing uses the entry's stored parent connection
     /// (the `approval_id` is the authoritative key), so a stale `conn_id` from the
     /// caller can't misroute. Mirrors [`Self::answer_question`].
+    #[codeg_macros::boxed_async]
     pub async fn answer_plan_approval(
         &self,
         conn_id: &str,
@@ -6297,6 +6314,7 @@ impl ConnectionManager {
     /// A connection that appears after this returns is not covered; the
     /// relocation fence (see [`Self::mark_relocated`]) is what stops it from
     /// running a turn in the old folder.
+    #[codeg_macros::boxed_async]
     pub async fn lock_conversation_connections(
         &self,
         rows: &[RelocatingConversation],
@@ -6350,6 +6368,7 @@ impl ConnectionManager {
     /// goal loop (its continuations are turns the agent starts itself, which
     /// `Prompting` never shows). Read while the prompt locks are held, so no
     /// prompt can be admitted between this and the move.
+    #[codeg_macros::boxed_async]
     pub async fn busy_reason(&self, lock: &ConversationConnectionsLock) -> Option<ConnectionBusy> {
         let now = chrono::Utc::now();
         let (states, live): (Vec<_>, std::collections::HashSet<String>) = {

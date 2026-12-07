@@ -208,6 +208,7 @@ fn log_pack(name: &str, report: &InstallReport) {
 }
 
 /// The startup task of both runtimes. Never fails; problems are logged.
+#[codeg_macros::boxed_async]
 pub async fn run(emitter: EventEmitter) {
     let ctx = SkillsCtx::user();
     let plugins = PluginsCtx::user();

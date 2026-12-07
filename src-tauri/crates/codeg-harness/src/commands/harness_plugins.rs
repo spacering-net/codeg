@@ -79,6 +79,7 @@ pub async fn plugins_local(
     PluginsLocal::here(skills, envs)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_plan_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -92,6 +93,7 @@ pub async fn harness_plugin_plan_core(
     install::plan(&local, harness, item_ref, agents, modes).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_install_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -104,6 +106,7 @@ pub async fn harness_plugin_install_core(
     install::install(&local, harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_uninstall_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -114,6 +117,7 @@ pub async fn harness_plugin_uninstall_core(
     install::uninstall(&local, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_plan_update_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -125,6 +129,7 @@ pub async fn harness_plugin_plan_update_core(
     update::plan_update(&local, harness, item_id).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_update_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -137,6 +142,7 @@ pub async fn harness_plugin_update_core(
     update::update(&local, harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_set_host_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -148,6 +154,7 @@ pub async fn harness_plugin_set_host_core(
     update::set_host_mode(&local, harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_set_enabled_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -159,6 +166,7 @@ pub async fn harness_plugin_set_enabled_core(
     update::set_enabled(&local, harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_repair_core(
     db: &AppDatabase,
     data_dir: &Path,
@@ -170,6 +178,7 @@ pub async fn harness_plugin_repair_core(
     update::repair(&local, harness, emitter, request).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn harness_plugin_hook_trust_core(
     db: &AppDatabase,
     data_dir: &Path,

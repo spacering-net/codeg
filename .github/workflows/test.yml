@@ -156,13 +156,16 @@ jobs:
         # allocation beyond it just fails. The desktop cell's rustc processes
         # for codeg_lib and its lib tests ran the 16 GB runner out of it
         # ("rustc-LLVM ERROR: out of memory" while compiling `codeg` (lib
-        # test)). A 16 GB pagefile on the temporary D: drive raises the limit
-        # without a reboot.
+        # test)). A 16 GB pagefile raises the limit without a reboot. On C:,
+        # not the temporary D: drive: on some runners D: refuses it (the
+        # action logs `SetPageFileSize ... "The operation completed
+        # successfully"`, al-cheb/configure-pagefile-action#18) and the step
+        # carries on without one. Success logs `PageFile: <size> / <size>`.
         if: runner.os == 'Windows'
         uses: al-cheb/configure-pagefile-action@v1.5
         with:
           minimum-size: 16GB
-          disk-root: "D:"
+          disk-root: "C:"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

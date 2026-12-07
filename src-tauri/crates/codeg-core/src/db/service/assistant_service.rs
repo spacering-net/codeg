@@ -384,6 +384,7 @@ async fn ensure_name_free(
 }
 
 /// Every assistant, tombstones included, in display order.
+#[codeg_macros::boxed_async]
 pub async fn list_all(conn: &DatabaseConnection) -> Result<Vec<AssistantInfo>, DbError> {
     Ok(ordered()
         .all(conn)
@@ -410,6 +411,7 @@ pub async fn get_live_enabled(
 }
 
 /// Every assistant that can be delegated to right now, in display order.
+#[codeg_macros::boxed_async]
 pub async fn list_live_enabled(conn: &DatabaseConnection) -> Result<Vec<AssistantInfo>, DbError> {
     Ok(live_rows(conn)
         .await?

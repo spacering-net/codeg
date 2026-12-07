@@ -204,6 +204,7 @@ pub async fn import_summaries(
 /// their (already-created) folder unbroadcast, and imports are idempotent so a
 /// re-run finishes the rest — rolling good rows back would be worse. Callers
 /// surface the `failed` count in their own structured result.
+#[codeg_macros::boxed_async]
 pub async fn import_summaries_resilient(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -262,6 +263,7 @@ pub async fn import_summaries_resilient(
 /// A whole-folder sweep never restores: [`DeletedPolicy::Skip`], because the
 /// user picked a FOLDER here, not the individual sessions, and every session
 /// they ever deleted under it would come back.
+#[codeg_macros::boxed_async]
 pub async fn import_local_conversations(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -479,6 +481,7 @@ async fn refresh_existing(
 /// so duplicates cannot exist. The iteration shape is unchanged; only the
 /// stated reason was.) A row error is logged and skipped: a best-effort refresh
 /// must never fail the scan it rides along with.
+#[codeg_macros::boxed_async]
 pub async fn sync_imported_sessions(
     conn: &DatabaseConnection,
     rows: &[conversation::Model],

@@ -85,6 +85,7 @@ impl DelegationService {
     /// Used by bootstrap, where there is nothing to replace. A user-driven
     /// restart should go through [`Self::ensure_running`], which will not
     /// rebind over a socket that is already answering.
+    #[codeg_macros::boxed_async]
     pub async fn start(&self) -> Result<(), String> {
         let mut state = self.state.lock().await;
         self.start_locked(&mut state).await
@@ -207,6 +208,7 @@ impl DelegationService {
     /// is the answer to "is the service running?": an accept loop can be alive
     /// while its socket file is gone, and a socket file can exist long after
     /// the process that bound it died.
+    #[codeg_macros::boxed_async]
     pub async fn is_listening(&self) -> bool {
         probe_socket(&self.socket_path).await
     }

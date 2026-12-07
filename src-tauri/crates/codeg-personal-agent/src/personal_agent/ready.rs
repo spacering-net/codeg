@@ -209,6 +209,7 @@ pub async fn ensure_worker_ready(
 
 /// [`ensure_worker_ready`] for every worker not made yet. The ones that
 /// could not be, with why.
+#[codeg_macros::boxed_async]
 pub async fn ensure_all_ready(db: &AppDatabase, data_dir: &Path) -> Vec<(agent_entity::Model, String)> {
     let mut failed = Vec::new();
     for row in svc::list_bots(&db.conn).await.unwrap_or_default() {
@@ -225,6 +226,7 @@ pub async fn ensure_all_ready(db: &AppDatabase, data_dir: &Path) -> Vec<(agent_e
 
 /// Give every assistant with no brain a copy of the primary's (D3). Nothing
 /// while there is no primary.
+#[codeg_macros::boxed_async]
 pub async fn fill_brains(db: &AppDatabase, emitter: &EventEmitter) {
     let Ok(Some(primary)) = svc::primary_bot(&db.conn).await else {
         return;

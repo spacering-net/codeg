@@ -44,6 +44,7 @@ pub fn idle_timeout_from_env() -> Option<Duration> {
 ///
 /// Never exits on its own — the caller drops the spawned handle when
 /// shutting down (process exit cleans up everything).
+#[codeg_macros::boxed_async]
 pub async fn idle_sweep_task(
     manager: ConnectionManager,
     idle_timeout: Duration,

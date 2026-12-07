@@ -92,6 +92,7 @@ pub fn build(db: AppDatabase, emitter: EventEmitter) -> Option<Arc<AutoProcessor
 
 /// The scheduler: every tick, start the scans that have fallen due. Spawn once
 /// per process, next to the task engine's driver.
+#[codeg_macros::boxed_async]
 pub async fn run(processor: Arc<AutoProcessor>) {
     let first = tokio::time::Instant::now() + Duration::from_secs(FIRST_TICK_DELAY_SECS);
     let mut tick = tokio::time::interval_at(first, Duration::from_secs(TICK_SECS));
@@ -714,6 +715,7 @@ impl AutoProcessor {
     /// deliveries BEFORE anything else happens — before the body is parsed,
     /// and before any git process is spawned to learn a folder's remote — so
     /// an unsigned request costs this machine a few HMACs and nothing more.
+    #[codeg_macros::boxed_async]
     pub async fn handle_webhook(
         self: &Arc<Self>,
         headers: &http::HeaderMap,

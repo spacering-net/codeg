@@ -770,6 +770,7 @@ pub async fn seed_worktree_alias(db: &AppDatabase, folder_id: i32, path: &str) {
 /// each) for the user to close one in the middle — and reopening it later
 /// re-reads the row anyway, so the label still lands. Returns how many were
 /// labeled.
+#[codeg_macros::boxed_async]
 pub async fn backfill_worktree_folder_aliases(emitter: &EventEmitter, db: &AppDatabase) -> usize {
     let pending = match folder_service::list_worktree_folders_missing_alias(&db.conn).await {
         Ok(rows) => rows,
@@ -891,6 +892,7 @@ fn emit_folder_group_change(
     );
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_folder_groups_core(
     db: &AppDatabase,
 ) -> Result<Vec<FolderGroupDetail>, AppCommandError> {
@@ -914,6 +916,7 @@ fn normalize_group_name(name: &str) -> Result<String, AppCommandError> {
 /// pasted novel from becoming a permanent row.
 const MAX_FOLDER_GROUP_NAME_CHARS: usize = 120;
 
+#[codeg_macros::boxed_async]
 pub async fn create_folder_group_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -933,6 +936,7 @@ pub async fn create_folder_group_core(
     Ok(group)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update_folder_group_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -954,6 +958,7 @@ pub async fn update_folder_group_core(
     Ok(group)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn delete_folder_group_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -973,6 +978,7 @@ pub async fn delete_folder_group_core(
 
 /// Persist the sidebar's folder/group layout after a drag. See
 /// [`folder_group_service::apply_sidebar_layout`] for the wire contract.
+#[codeg_macros::boxed_async]
 pub async fn apply_sidebar_layout_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -987,6 +993,7 @@ pub async fn apply_sidebar_layout_core(
 
 /// Move one folder into (or out of) a group — the context-menu path, which has
 /// no drop position to derive an index from, so the folder is appended.
+#[codeg_macros::boxed_async]
 pub async fn set_folder_group_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -1260,6 +1267,7 @@ pub async fn create_folder_directory(path: String) -> Result<(), AppCommandError
     std::fs::create_dir_all(&path).map_err(AppCommandError::io)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn clone_repository_core(
     url: &str,
     target_dir: &str,
@@ -1475,6 +1483,7 @@ pub async fn git_init(path: String) -> Result<(), AppCommandError> {
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn git_pull_core(
     path: &str,
     credentials: Option<&GitCredentials>,
@@ -1766,6 +1775,7 @@ async fn count_ref_advance(
 ///   silently rewriting history under a worktree the user has open.
 /// - A remote branch row (`origin/foo`) fetches that remote ref only, advancing
 ///   the remote-tracking ref without creating or moving any local branch.
+#[codeg_macros::boxed_async]
 pub async fn git_update_branch_core(
     path: &str,
     branch: &str,
@@ -1895,6 +1905,7 @@ pub async fn git_update_branch(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_push_info(
     path: String,
     branch: Option<String>,
@@ -1954,6 +1965,7 @@ pub async fn git_push_info(
 /// checked out — `git push <remote> <branch>` publishes it either way, which is
 /// what the branch selector's per-branch push relies on.
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn git_push_core(
     data_dir: &std::path::Path,
     emitter: &EventEmitter,
@@ -2369,6 +2381,7 @@ pub async fn git_stash_pop(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_stash_list(path: String) -> Result<Vec<GitStashEntry>, AppCommandError> {
     let output = crate::process::tokio_command("git")
         .args(["stash", "list", "--format=%gd||%gs||%ci"])
@@ -2740,6 +2753,7 @@ pub struct GitBlobBase64 {
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_show_file_base64(
     path: String,
     file: String,
@@ -2859,6 +2873,7 @@ pub async fn git_show_file_base64(
     })
 }
 
+#[codeg_macros::boxed_async]
 pub async fn git_commit_core(
     emitter: &EventEmitter,
     folder_id: Option<i32>,
@@ -3136,6 +3151,7 @@ pub async fn git_commit(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_rollback_file(path: String, file: String) -> Result<(), AppCommandError> {
     let target = file.trim();
     if target.is_empty() {
@@ -3222,6 +3238,7 @@ pub async fn git_add_files(path: String, files: Vec<String>) -> Result<(), AppCo
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_list_all_branches(path: String) -> Result<GitBranchList, AppCommandError> {
     ensure_git_repo(&path)?;
 
@@ -3334,6 +3351,7 @@ fn parse_worktrees(stdout: &str) -> Vec<(String, Option<String>)> {
 /// path (from the DB) so symlinked / non-canonical paths still match — this
 /// can only be done on the host that runs git, which is why it lives in the
 /// backend rather than the webview.
+#[codeg_macros::boxed_async]
 pub async fn resolve_worktree_folder_core(
     db: &AppDatabase,
     repo_path: String,
@@ -3425,6 +3443,7 @@ pub async fn resolve_worktree_folder(
 ///
 /// `source_folder_id` is the folder the caller is acting from; it only supplies
 /// the re-parent target when the worktree folder has no recorded root.
+#[codeg_macros::boxed_async]
 pub async fn git_remove_worktree_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
@@ -3727,6 +3746,7 @@ pub async fn git_list_remotes(path: String) -> Result<Vec<GitRemote>, AppCommand
     Ok(remotes)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn git_fetch_remote_core(
     path: &str,
     name: &str,
@@ -3869,6 +3889,7 @@ pub async fn git_merge(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_rebase(
     path: String,
     branch_name: String,
@@ -4717,6 +4738,7 @@ pub struct DirectoryEntry {
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn list_directory_entries(path: String) -> Result<Vec<DirectoryEntry>, AppCommandError> {
     let root = PathBuf::from(&path);
     if !root.is_dir() {
@@ -4791,6 +4813,7 @@ pub struct DirectoryItem {
 /// Mirrors `list_directory_entries` but does not filter out files, used by the
 /// "attach server file" picker.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn list_directory_with_files(
     path: String,
 ) -> Result<Vec<DirectoryItem>, AppCommandError> {
@@ -4907,6 +4930,7 @@ fn prefix_tree_paths(nodes: &mut [FileTreeNode], prefix: &str) {
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn get_file_tree(
     path: String,
     max_depth: Option<usize>,
@@ -5176,6 +5200,7 @@ fn build_file_tree(
 /// compatibility with clients that need enumeration. Search surfaces use
 /// `workspace_file_search` so an unbounded listing never reaches the renderer.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn list_workspace_files(
     path: String,
 ) -> Result<Vec<WorkspaceFileEntry>, AppCommandError> {
@@ -5379,6 +5404,7 @@ fn visit_files_under(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn read_file_base64(
     path: String,
     max_bytes: Option<usize>,
@@ -5456,6 +5482,7 @@ pub fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
 /// sub-resources without exposing the unconfined `read_file_base64` to crafted
 /// markup (e.g. a symlink pointing at `/etc/passwd`).
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn read_workspace_file_base64(
     root_path: String,
     path: String,
@@ -5523,6 +5550,7 @@ pub async fn read_workspace_file_base64(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn read_file_preview(
     root_path: String,
     path: String,
@@ -5553,6 +5581,7 @@ pub async fn read_file_preview(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn read_file_for_edit(
     root_path: String,
     path: String,
@@ -5594,6 +5623,7 @@ pub async fn read_file_for_edit(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn save_file_content(
     root_path: String,
     path: String,
@@ -5694,6 +5724,7 @@ fn build_local_copy_file_name(original_name: &str, attempt: usize) -> String {
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn save_file_copy(
     root_path: String,
     path: String,
@@ -5834,6 +5865,7 @@ pub async fn rename_file_tree_entry(
 /// (forward slashes); `dest_dir` is `""` for the workspace root. Returns the new
 /// workspace-relative path of the moved entry.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn move_file_tree_entry(
     root_path: String,
     source_path: String,
@@ -5982,6 +6014,7 @@ pub async fn delete_file_tree_entry(
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn create_file_tree_entry(
     root_path: String,
     path: String,
@@ -6047,6 +6080,7 @@ pub async fn create_file_tree_entry(
 // flat positional params rather than a bundled options struct.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn git_log(
     path: String,
     limit: Option<u32>,

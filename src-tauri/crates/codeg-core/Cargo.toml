@@ -19,6 +19,7 @@ codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
 codeg-extension = { workspace = true }
+codeg-macros = { workspace = true }
 agent-client-protocol = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
@@ -51,7 +52,8 @@ uuid = { workspace = true }
 walkdir = { workspace = true }
 which = { workspace = true }
 
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Notifications go through the plugin except on macOS (mac-notification-sys).
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))'.dependencies]
 tauri-plugin-notification = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

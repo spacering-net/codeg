@@ -103,6 +103,7 @@ enum ParentWrite {
     Set(Option<i32>),
 }
 
+#[codeg_macros::boxed_async]
 pub async fn add_folder(
     conn: &DatabaseConnection,
     path: &str,
@@ -211,6 +212,7 @@ async fn add_folder_inner(
 ///   back in their sidebar.
 /// - A new row starts `is_open = false`. It still takes a `sort_order` so that
 ///   opening it later (deliberately, by the user) lands it in a sane position.
+#[codeg_macros::boxed_async]
 pub async fn ensure_folder_for_path(
     conn: &DatabaseConnection,
     path: &str,
@@ -610,6 +612,7 @@ pub async fn remove_folder(conn: &DatabaseConnection, path: &str) -> Result<(), 
 /// concurrently either lands first (and keeps the folder) or finds the folder
 /// already retired (and revives it, see [`revive_chat_folder`]). Returns
 /// whether the folder was retired.
+#[codeg_macros::boxed_async]
 pub async fn retire_folder_if_unused(
     conn: &DatabaseConnection,
     folder_id: i32,

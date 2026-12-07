@@ -493,6 +493,7 @@ async fn drain_stderr(child: &mut Child) -> String {
 /// return its loopback port. Shares an existing process by ref-count; only
 /// spawns when none is live. The reference is `holder`'s; a web page's is a
 /// hold, named in the result.
+#[codeg_macros::boxed_async]
 pub async fn start_office_watch_core(
     root_path: String,
     path: String,
@@ -732,6 +733,7 @@ fn find_watch_key(watches: &HashMap<String, WatchInstance>, key: String) -> Opti
 /// hold. Without one (an older client) any one web hold comes off. A desktop
 /// window's release takes one of its counted references. Neither ever takes
 /// the other kind's.
+#[codeg_macros::boxed_async]
 pub async fn stop_office_watch_core(
     root_path: String,
     path: String,

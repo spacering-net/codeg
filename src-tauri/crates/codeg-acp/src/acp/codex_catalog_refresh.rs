@@ -558,6 +558,7 @@ async fn startup_cleanup(home: &Path) {
 /// most), or until kicked; then look at what is published and do what is
 /// due. Kicks that arrive during a run are taken by the next turn, so one
 /// process refreshes one `CODEX_HOME` once at a time.
+#[codeg_macros::boxed_async]
 pub async fn run(scheduler: Arc<Scheduler>) {
     let Some(mut receiver) = scheduler
         .receiver

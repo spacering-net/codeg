@@ -7,6 +7,7 @@ use sea_orm::{
 use crate::db::entities::chat_channel_sender_context;
 use crate::db::error::DbError;
 
+#[codeg_macros::boxed_async]
 pub async fn get_or_create(
     conn: &DatabaseConnection,
     channel_id: i32,
@@ -64,6 +65,7 @@ pub async fn update_agent(
     Ok(active.update(conn).await?)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update_session(
     conn: &DatabaseConnection,
     channel_id: i32,

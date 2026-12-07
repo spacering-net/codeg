@@ -118,6 +118,7 @@ fn validate_token(token: &str) -> Result<String, AppCommandError> {
     Ok(trimmed.to_string())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list(
     conn: &DatabaseConnection,
 ) -> Result<Vec<RemoteWorkspaceConnectionInfo>, DbError> {
@@ -129,6 +130,7 @@ pub async fn list(
     Ok(rows.into_iter().map(to_info).collect())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn get(
     conn: &DatabaseConnection,
     id: i32,
@@ -139,6 +141,7 @@ pub async fn get(
     Ok(row.map(to_info))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn create(
     conn: &DatabaseConnection,
     name: &str,
@@ -174,6 +177,7 @@ pub async fn create(
     Ok(to_info(model))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn update(
     conn: &DatabaseConnection,
     id: i32,
@@ -211,6 +215,7 @@ pub async fn delete(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn reorder(conn: &DatabaseConnection, ids: Vec<i32>) -> Result<(), AppCommandError> {
     if ids.is_empty() {
         return Ok(());

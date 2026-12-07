@@ -1956,6 +1956,7 @@ fn render_plain_text(
 
 /// Gather environment-diagnostics for the given agent (or a base env report when
 /// `agent_type` is `None`). Read-only; safe to call from the session page.
+#[codeg_macros::boxed_async]
 pub async fn acp_env_diagnostics_core(
     db: &AppDatabase,
     agent_type: Option<AgentType>,
@@ -6250,6 +6251,7 @@ pub async fn acp_update_kimi_code_config_core(
 /// `acp_update_kimi_code_config_core` followed by a session staleness refresh.
 /// Shared by the Tauri command and the web handler; returns the count of running
 /// Kimi sessions left on stale (launch-time) config.
+#[codeg_macros::boxed_async]
 pub async fn acp_update_kimi_code_config_and_refresh(
     update: KimiCodeConfigUpdate,
     db: &AppDatabase,
@@ -6291,6 +6293,7 @@ async fn store_claude_model_picker(
 
 /// [`store_claude_model_picker`], then flag the running sessions the ids now
 /// differ from. A bound provider keeps its own ids, in its model JSON.
+#[codeg_macros::boxed_async]
 pub async fn acp_update_claude_model_picker_core(
     models: Vec<String>,
     db: &AppDatabase,
@@ -6876,6 +6879,7 @@ async fn antigravity_runtime_env(db: &AppDatabase) -> Result<BTreeMap<String, St
 /// CLI cannot open a browser itself: drives `agy acp --login`, which prints a
 /// consent link and waits for the pasted code. Personal Google accounts only.
 /// See [`crate::acp::antigravity_login`].
+#[codeg_macros::boxed_async]
 pub async fn acp_antigravity_login_start_core(
     db: &AppDatabase,
     method_id: String,
@@ -6887,6 +6891,7 @@ pub async fn acp_antigravity_login_start_core(
 /// Deliver the pasted authorization code (or landing-page address) to the
 /// waiting `agy acp --login`, completing the sign-in started by
 /// [`acp_antigravity_login_start_core`].
+#[codeg_macros::boxed_async]
 pub async fn acp_antigravity_login_finish_core(
     handle: String,
     redirect: String,
@@ -6909,6 +6914,7 @@ pub async fn acp_antigravity_login_cancel_core(handle: String) -> Result<(), Acp
 /// The lockout is taken BEFORE the connections are enumerated and held across
 /// the `logout`, so a session cannot be spawned into the window and inherit
 /// the credential being erased.
+#[codeg_macros::boxed_async]
 pub async fn acp_antigravity_sign_out_core(
     db: &AppDatabase,
     connection_manager: &crate::acp::manager::ConnectionManager,
@@ -6951,6 +6957,7 @@ pub async fn acp_pi_project_trust_state_core(
 /// Record that the user has seen and kept an existing trust grant, so the launch
 /// gate stops blocking this folder. Writes only codeg's own record — pi's
 /// `trust.json` is untouched, because the grant itself is not changing.
+#[codeg_macros::boxed_async]
 pub async fn acp_pi_acknowledge_project_trust_core(workspace: String) -> Result<(), AcpError> {
     tokio::task::spawn_blocking(move || {
         pi_set_trust_acknowledged_at(&pi_trust_ack_path(), Path::new(&workspace), true)
@@ -6974,6 +6981,7 @@ pub async fn acp_pi_acknowledge_project_trust_core(workspace: String) -> Result<
 ///
 /// Scoped to the one directory, and never clobbers a `trust.json` codeg can't
 /// parse — that file holds decisions the user made inside pi.
+#[codeg_macros::boxed_async]
 pub async fn acp_pi_set_project_trust_core(
     db: &AppDatabase,
     workspace: String,
@@ -7615,6 +7623,7 @@ async fn query_pi_model_catalog(
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn list_pi_model_catalog_core(db: &AppDatabase, data_dir: &Path) -> PiModelCatalog {
     let Ok(runtime_env) =
         build_runtime_env_for_agent(db, AgentType::Pi, None, data_dir, true).await
@@ -7630,6 +7639,7 @@ pub async fn list_pi_model_catalog_core(db: &AppDatabase, data_dir: &Path) -> Pi
 /// `settings.json` first (merge-preserving), then `auth.json` only when an API
 /// key is supplied. Ensures the settings row exists, then emits the agents-updated
 /// event so the settings panel refreshes.
+#[codeg_macros::boxed_async]
 pub async fn acp_update_pi_config_core(
     update: PiConfigUpdate,
     db: &AppDatabase,
@@ -10910,6 +10920,7 @@ async fn run_qoder_probe(
 /// nested `userInfo` to unwrap. A parse failure is reported as `error` with
 /// `logged_in: false`; the panel renders that as "could not check", not as
 /// "signed out", so a CLI output change never reads as a lost session.
+#[codeg_macros::boxed_async]
 pub async fn acp_qoder_auth_status_core(
     db: &AppDatabase,
     personal_access_token: Option<String>,
@@ -11109,6 +11120,7 @@ fn cursor_credential_verified(status: &serde_json::Value) -> Option<bool> {
     Some(!message.contains(CURSOR_STATUS_UNVERIFIED_MARKER))
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_cursor_auth_status_core(
     db: &AppDatabase,
     api_key: Option<String>,
@@ -12076,6 +12088,7 @@ pub async fn cascade_update_model_provider(
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_preflight_core(
     db: &AppDatabase,
     agent_type: AgentType,
@@ -12127,6 +12140,7 @@ pub async fn acp_preflight(
 /// Diverging any of these from the others reintroduces the
 /// "[UI shows options] != [delegation gets options]" inconsistency that
 /// the multi-agent settings panel was designed to prevent.
+#[codeg_macros::boxed_async]
 pub async fn build_session_runtime_env(
     db: &AppDatabase,
     agent_type: AgentType,
@@ -12321,6 +12335,7 @@ pub async fn refresh_config_staleness(
 /// Tauri command and the web handler so both report how many running sessions
 /// the save left on stale config. Returns that count.
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn acp_update_agent_env_and_refresh(
     agent_type: AgentType,
     enabled: bool,
@@ -12339,6 +12354,7 @@ pub async fn acp_update_agent_env_and_refresh(
 /// by the Tauri command and the web handler; returns the count of running
 /// sessions left on stale config.
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn acp_update_agent_preferences_and_refresh(
     agent_type: AgentType,
     enabled: bool,
@@ -12525,6 +12541,7 @@ async fn resolve_connect_selection_tx(
 /// it is gone. The desktop app reads such an ending from the connection's own
 /// events instead (see [`spawn_and_bind_conversation_selection`]).
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn spawn_with_conversation_selection(
     manager: &ConnectionManager,
     db: &sea_orm::DatabaseConnection,
@@ -12761,6 +12778,7 @@ mod connect_selection_tests {
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn acp_connect(
     agent_type: AgentType,
     working_dir: Option<String>,
@@ -12988,6 +13006,7 @@ pub async fn acp_goal_control(
 /// Does NOT touch the chat-side `selectorsCache`, `localStorage` preferences,
 /// or any active connection state — see `ConnectionManager::probe_agent_options`
 /// for the isolation guarantees.
+#[codeg_macros::boxed_async]
 pub async fn acp_describe_agent_options_core(
     manager: &ConnectionManager,
     db: &AppDatabase,
@@ -13043,6 +13062,7 @@ pub async fn acp_describe_agent_options(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn acp_cancel(
     connection_id: String,
     db: State<'_, AppDatabase>,
@@ -13234,6 +13254,7 @@ pub async fn acp_get_session_snapshot_by_conversation(
 /// launched in the folder it is in NOW: one still running in the folder it left
 /// (a client that missed the move, or a turn that was in flight) is not
 /// something to attach to — the next prompt there is refused anyway.
+#[codeg_macros::boxed_async]
 pub async fn acp_find_connection_for_conversation_core(
     manager: &ConnectionManager,
     db: &sea_orm::DatabaseConnection,
@@ -13309,6 +13330,7 @@ pub async fn acp_find_connection_for_conversation(
     .await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_get_agent_status_core(
     agent_type: AgentType,
     db: &AppDatabase,
@@ -13400,6 +13422,7 @@ pub async fn acp_get_agent_status(
     acp_get_agent_status_core(agent_type, &db).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>, AcpError> {
     let platform = registry::current_platform();
     let agent_types = registry::all_acp_agents();
@@ -14256,6 +14279,7 @@ pub async fn acp_update_agent_config_core(
 /// staleness refresh. Shared by the Tauri command and the web handler; returns
 /// the count of running sessions left on stale config.
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn acp_update_agent_config_and_refresh(
     agent_type: AgentType,
     config_json: Option<String>,
@@ -14599,6 +14623,7 @@ pub async fn acp_pi_list_trust_entries(
 /// need a real interactive TTY and a browser for OAuth.
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn acp_open_hermes_setup_terminal(kind: String) -> Result<(), AcpError> {
     let (setup, model) = hermes_setup_commands().await;
     let command = match kind.as_str() {
@@ -14711,6 +14736,7 @@ pub async fn acp_reveal_hermes_home(app: tauri::AppHandle) -> Result<(), AcpErro
     Ok(())
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_download_agent_binary_core(
     agent_type: AgentType,
     version_override: Option<String>,
@@ -14932,6 +14958,7 @@ async fn run_streaming_command(
 /// An updater that finds nothing newer also succeeds; the re-probed version is
 /// what tells the caller whether anything changed. Sessions already running
 /// keep the build they started with until they reconnect.
+#[codeg_macros::boxed_async]
 pub async fn acp_update_system_agent_core(
     agent_type: AgentType,
     task_id: String,
@@ -15031,6 +15058,7 @@ pub async fn acp_update_system_agent(
 /// uv preflight check's "Install uv" fix. After this succeeds,
 /// `resolve_uvx_command()` resolves the cached uvx, so a subsequent preflight /
 /// agent-status reports uv as available.
+#[codeg_macros::boxed_async]
 pub async fn acp_install_uv_tool_core(
     task_id: String,
     emitter: &EventEmitter,
@@ -15084,6 +15112,7 @@ pub async fn acp_install_uv_tool(
     acp_install_uv_tool_core(task_id, &emitter).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_detect_agent_local_version_core(
     agent_type: AgentType,
     conn: &sea_orm::DatabaseConnection,
@@ -15178,6 +15207,7 @@ pub async fn acp_detect_agent_local_version(
 /// The newest upstream release of an agent that is newer than codeg's pin and
 /// that Custom install can fetch, for Version Status' "Upgrade to unreviewed
 /// latest". The settings page asks once each time the user opens the agent.
+#[codeg_macros::boxed_async]
 pub async fn acp_fetch_agent_latest_release_core(
     agent_type: AgentType,
 ) -> Result<Option<latest_release::AgentLatestRelease>, AcpError> {
@@ -15224,6 +15254,7 @@ async fn refresh_codex_catalog_after_install(
     }
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_prepare_npx_agent_core(
     agent_type: AgentType,
     registry_version: Option<String>,
@@ -15674,6 +15705,7 @@ pub async fn acp_uninstall_pi_binary(
     acp_uninstall_pi_binary_core(task_id, &emitter).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn acp_reorder_agents_core(
     agent_types: &[AgentType],
     db: &AppDatabase,
@@ -15719,6 +15751,7 @@ pub async fn opencode_list_plugins() -> Result<PluginList, AcpError> {
     opencode_list_plugins_core().await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn opencode_provider_catalog_core(
     data_dir: &Path,
     force_refresh: bool,
@@ -15744,6 +15777,7 @@ pub async fn opencode_provider_catalog(
 /// runtime from the codex codeg actually launches (cache + bundled fallback),
 /// used by the settings editor for the official list, "quick-add official", and
 /// as the clone template for custom entries' heavy required fields.
+#[codeg_macros::boxed_async]
 pub async fn codex_bundled_catalog_core(force_refresh: bool) -> Vec<serde_json::Value> {
     crate::acp::codex_catalog_source::runtime_catalog(force_refresh).await
 }
@@ -15862,6 +15896,7 @@ struct OAuthTokenResp {
     refresh_token: String,
 }
 
+#[codeg_macros::boxed_async]
 pub async fn codex_request_device_code_core() -> Result<CodexDeviceCodeResponse, AcpError> {
     let client = reqwest::Client::new();
     let url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode");
@@ -15913,6 +15948,7 @@ pub async fn codex_poll_device_code(
     codex_poll_device_code_core(device_auth_id, user_code).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn codex_poll_device_code_core(
     device_auth_id: String,
     user_code: String,

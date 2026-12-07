@@ -56,6 +56,7 @@ pub struct CommitMessageSettings {
 
 /// The settings saved for a project folder, or with `None` the global ones;
 /// `None` when there are none — a folder that follows the global settings.
+#[codeg_macros::boxed_async]
 pub async fn load_settings(
     conn: &sea_orm::DatabaseConnection,
     folder_id: Option<i32>,
@@ -125,6 +126,7 @@ pub struct GeneratedCommitMessage {
 }
 
 /// Write a message for `request`. See the module docs.
+#[codeg_macros::boxed_async]
 pub async fn generate(
     db: &AppDatabase,
     manager: &ConnectionManager,

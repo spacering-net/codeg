@@ -4252,6 +4252,7 @@ pub async fn clear_worktree(conn: &DatabaseConnection, id: i32) -> Result<(), Db
 /// any status — finished tasks included. A task's conversation belongs to the
 /// task: its resume, retry and transcript view all find the session through
 /// the task's worktree and row, so "move to project" refuses these outright.
+#[codeg_macros::boxed_async]
 pub async fn conversations_bound_to_tasks(
     conn: &DatabaseConnection,
     conversation_ids: &[i32],

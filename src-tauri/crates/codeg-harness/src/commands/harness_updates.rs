@@ -29,6 +29,7 @@ pub async fn harness_updates_core(
 
 /// Checks now if it is due — always when `explicit` (the user asked), else
 /// only an hour after the last try — then answers as `harness_updates`.
+#[codeg_macros::boxed_async]
 pub async fn harness_check_updates_core(
     checker: &UpdateChecker,
     explicit: bool,

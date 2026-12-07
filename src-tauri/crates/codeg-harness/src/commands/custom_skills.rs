@@ -390,6 +390,7 @@ pub async fn custom_list() -> Result<Vec<CustomSkillItem>, CustomSkillsError> {
 /// One-shot snapshot of every (custom skill, agent) link state — lets the matrix
 /// render the whole grid from a single round-trip.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[codeg_macros::boxed_async]
 pub async fn custom_list_all_install_statuses(
 ) -> Result<Vec<ExpertInstallStatus>, CustomSkillsError> {
     custom_list_all_install_statuses_in(SkillsCtx::user()).await
@@ -424,6 +425,7 @@ pub async fn custom_read_skill(id: String) -> Result<String, CustomSkillsError> 
 /// applied independently: a failing op records `ok: false` (with a code) and
 /// the batch continues. See `experts_apply_links_core` for what is refused
 /// here and done on the Harness page instead.
+#[codeg_macros::boxed_async]
 pub async fn custom_apply_links_core(
     emitter: &EventEmitter,
     ops: Vec<LinkOp>,
@@ -465,6 +467,7 @@ pub async fn custom_apply_links(
 
 // ─── Commands: authoring (create / save / duplicate / import / delete) ───
 
+#[codeg_macros::boxed_async]
 pub async fn custom_create_skill_core(
     emitter: &EventEmitter,
     id: String,
@@ -506,6 +509,7 @@ pub async fn custom_create_skill(
     custom_create_skill_core(&EventEmitter::from_app(&app), id, content).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn custom_save_skill_core(
     emitter: &EventEmitter,
     id: String,
@@ -557,6 +561,7 @@ pub async fn custom_save_skill(
     custom_save_skill_core(&EventEmitter::from_app(&app), id, content).await
 }
 
+#[codeg_macros::boxed_async]
 pub async fn custom_duplicate_skill_core(
     emitter: &EventEmitter,
     source_id: String,
@@ -612,6 +617,7 @@ pub async fn custom_duplicate_skill(
 /// directory containing `SKILL.md` (copied whole) or a standalone `.md` file
 /// (wrapped as `<id>/SKILL.md`). The id is `id` when given, else derived from
 /// the folder/file name. A failed import leaves nothing behind.
+#[codeg_macros::boxed_async]
 pub async fn custom_import_skill_core(
     emitter: &EventEmitter,
     source_path: String,
@@ -684,6 +690,7 @@ pub async fn custom_import_skill(
 /// expert/science/office skill, or one imported earlier — is reported as
 /// `skipped`, not an error, so re-running is idempotent. (The Harness page
 /// moves a skill into Codeg instead: `skills_adopt`.)
+#[codeg_macros::boxed_async]
 pub async fn custom_import_from_agent_core(
     emitter: &EventEmitter,
     agent_type: AgentType,
@@ -813,6 +820,7 @@ fn import_one_from_agent_locked(
 /// folders are left in place), then remove the central directory. Per-skill
 /// failures are reported, not fatal. Only a Custom skill — by whose it is,
 /// not by its id — is deleted.
+#[codeg_macros::boxed_async]
 pub async fn custom_delete_skills_core(
     emitter: &EventEmitter,
     ids: Vec<String>,
