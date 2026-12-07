@@ -166,12 +166,23 @@ struct PendingRestore {
 
 impl PendingRestore {
     /// Sections this marker authorizes, normalized against the table this
-    /// binary knows.
+    /// binary knows. The extensions' part is not a section: it is read from
+    /// the raw list ([`Self::extensions_declared`]).
     fn sections(&self) -> Vec<String> {
         match self.managed_sections.as_deref() {
-            Some(list) => sections::normalize_section_ids(list),
+            Some(list) => {
+                sections::normalize_section_ids(&super::extensions::without_extensions(list))
+            }
             None => legacy_section_ids(),
         }
+    }
+
+    /// Whether this marker authorizes replacing the extensions root
+    /// (`super::extensions`), as one more unit after the sections.
+    fn extensions_declared(&self) -> bool {
+        self.managed_sections
+            .as_deref()
+            .is_some_and(super::extensions::declares_extensions)
     }
 }
 
@@ -547,13 +558,15 @@ pub fn rollback_to_snapshot_core(
     // anything else.
     let mut declared: Vec<String> = manifest.present.clone();
     declared.extend(manifest.absent.iter().cloned());
+    // The extensions root is a unit of its own (`super::extensions`), kept
+    // through the normalization so a rollback puts it back or removes it too.
     let pending = PendingRestore {
         staging_dir: dir.to_string_lossy().into_owned(),
         created_at: Utc::now().to_rfc3339(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         latest_migration: String::new(),
-        managed_sections: Some(sections::normalize_section_ids(&declared)),
-        absent_sections: sections::normalize_section_ids(&manifest.absent),
+        managed_sections: Some(super::extensions::normalize_declaration(&declared)),
+        absent_sections: super::extensions::normalize_declaration(&manifest.absent),
     };
     commit_pending_marker(data_dir, &pending)?;
     Ok(dir.to_string_lossy().into_owned())
@@ -608,6 +621,23 @@ pub(crate) fn apply_pending_restore_with_paths(
     data_dir: &Path,
     live_roots: &LiveRoots,
 ) -> Result<RestoreApplied, std::io::Error> {
+    apply_pending_restore_with(data_dir, live_roots, &super::extensions::live_extensions)
+}
+
+/// [`apply_pending_restore_with_paths`] with the installer's backup side
+/// given: `extensions(data_dir)` names the live extensions root and takes
+/// `extensions.lock`. Called only when the marker carries the extensions'
+/// part.
+///
+/// Lock order (plan deltas D35): plugins → skills → extensions. The
+/// extensions lock is taken last and held until every unit has moved; not
+/// had in time, nothing moves and the marker stays for the next start, like
+/// the other two.
+pub(crate) fn apply_pending_restore_with(
+    data_dir: &Path,
+    live_roots: &LiveRoots,
+    extensions: &super::extensions::ExtensionsSide,
+) -> Result<RestoreApplied, std::io::Error> {
     let marker = data_dir.join(PENDING_MARKER);
     if !marker.is_file() {
         return Ok(RestoreApplied::None);
@@ -641,7 +671,16 @@ pub(crate) fn apply_pending_restore_with_paths(
     let backup_dir = data_dir.join(SAFETY_DIR).join(snapshot_dir_name(&pending));
     std::fs::create_dir_all(&backup_dir)?;
 
-    let units = swap_units(&staging, data_dir, live_roots, &backup_dir, &pending);
+    let extensions_backup = pending.extensions_declared().then(|| extensions(data_dir));
+    let mut units = swap_units(&staging, data_dir, live_roots, &backup_dir, &pending);
+    if let Some(backup) = &extensions_backup {
+        units.push(extensions_unit(
+            &staging,
+            &backup_dir,
+            &backup.extensions_root(),
+            &pending,
+        ));
+    }
     // Written once, before anything moves — on a retry the live tree is already
     // half-swapped and would misreport what was originally there.
     write_snapshot_manifest(&backup_dir, &pending.created_at, &units)?;
@@ -676,6 +715,20 @@ pub(crate) fn apply_pending_restore_with_paths(
         })?),
         None => None,
     };
+    // The extensions root is replaced under `extensions.lock`, taken after
+    // the plugins and skills locks (D35) and held until the last move.
+    let extensions_lock = match &extensions_backup {
+        Some(backup) => Some(
+            backup
+                .lock_blocking(crate::skills::lock::RESTORE_LOCK_WAIT)
+                .map_err(|err| {
+                    std::io::Error::other(format!(
+                        "{err}; the restore will be applied at the next start"
+                    ))
+                })?,
+        ),
+        None => None,
+    };
     for unit in &units {
         swap_unit(&state_dir, unit)?;
     }
@@ -697,6 +750,7 @@ pub(crate) fn apply_pending_restore_with_paths(
             .map(|unit| unit.snapshot.clone());
         mark_plugins_restored(ctx, guard, before.as_deref())?;
     }
+    drop(extensions_lock);
     drop(plugins_lock);
 
     // Commit only after a fully successful swap. On a mid-swap crash we return
@@ -826,6 +880,26 @@ fn swap_units(
         });
     }
     units
+}
+
+/// The extensions root as one unit (`super::extensions`): staged, and kept in
+/// the safety snapshot, under the unit id like a section, so a rollback
+/// replays the snapshot as it replays a staging directory. Removed rather
+/// than replaced when a rollback returns to a state without a root.
+fn extensions_unit(
+    staging: &Path,
+    backup_dir: &Path,
+    live: &Path,
+    pending: &PendingRestore,
+) -> SwapUnit {
+    let id = super::extensions::EXTENSIONS_SECTION_ID;
+    SwapUnit {
+        id: id.to_string(),
+        staged: staging.join(id),
+        live: live.to_path_buf(),
+        snapshot: backup_dir.join(id),
+        evict_when_absent: pending.absent_sections.iter().any(|absent| absent == id),
+    }
 }
 
 /// Move `live` aside, then move `staged` into place — at most once per unit,
@@ -1014,7 +1088,11 @@ fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
             let rel = entry.path().strip_prefix(src).unwrap_or(entry.path());
             let target = dst.join(rel);
             if entry.file_type().is_dir() {
-                std::fs::create_dir_all(&target)?;
+                // An extension's private data directory is created owner-only
+                // (`super::extensions`); every other one as it always was.
+                if !super::extensions::create_copied_dir(entry.path(), &target)? {
+                    std::fs::create_dir_all(&target)?;
+                }
                 dirs.insert(target);
             } else if entry.file_type().is_file() {
                 if let Some(parent) = target.parent() {
@@ -1182,9 +1260,11 @@ fn commit_pending_marker(
 /// Sections an archive declares, normalized to this binary's table. An archive
 /// written before the field existed is normalized to the legacy three — the
 /// only sections that format ever managed — rather than to the full table.
+/// The extensions' part, when declared, stays in the list (last) for the
+/// marker; it is no section, so `sections::find_section` skips it.
 fn manifest_section_ids(manifest: &BackupManifest) -> Vec<String> {
     match manifest.managed_sections.as_deref() {
-        Some(list) => sections::normalize_section_ids(list),
+        Some(list) => super::extensions::normalize_declaration(list),
         None => legacy_section_ids(),
     }
 }
@@ -1241,6 +1321,27 @@ fn emit_progress(
 
 fn spawn_err(e: tokio::task::JoinError) -> AppCommandError {
     AppCommandError::task_execution_failed("Restore task failed").with_detail(e.to_string())
+}
+
+/// The swap's private steps, for the extensions' tests (`super::extensions`).
+#[cfg(test)]
+pub(crate) mod test_access {
+    use std::path::Path;
+
+    /// `move_path`'s fallback across filesystems.
+    pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+        super::copy_recursive(src, dst)
+    }
+
+    /// Records the unit `id` of the restore staged at `staging` as moved
+    /// aside, as a start that stopped right after that step leaves it.
+    pub(crate) fn mark_backed_up(staging: &Path, id: &str) -> std::io::Result<()> {
+        super::write_swap_state(
+            &staging.join(super::SWAP_STATE_DIR),
+            id,
+            super::SwapState::BackedUp,
+        )
+    }
 }
 
 #[cfg(test)]
