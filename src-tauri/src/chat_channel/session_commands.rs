@@ -696,11 +696,12 @@ pub async fn handle_post_action(
             )
             .await
             {
-                // The session `/task` started for this prompt: the subscriber
-                // may already have bound it to the row (`SessionStarted`).
-                let own_session = match conn_mgr.get_state(&connection_id).await {
-                    Some(state) => state.read().await.external_id.clone(),
-                    None => None,
+                // Refused by an extension: whether the session `/task` started
+                // for this prompt is still untouched, read before the teardown.
+                let unused = if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                    unused_session(conn_mgr, &connection_id).await
+                } else {
+                    None
                 };
                 bridge.lock().await.remove(&connection_id);
                 if response_target.is_telegram_forum_topic() {
@@ -714,18 +715,30 @@ pub async fn handle_post_action(
                 }
                 let _ = conn_mgr.cancel(db, &connection_id).await;
                 // Refused by an extension before anything changed (plan §7.3):
-                // the row `/task` created for this prompt holds nothing, so it
-                // goes rather than staying behind as an empty cancelled task,
-                // and so does the topic's binding to it (the topic then asks
-                // for a new `/task`, as an unbound one does).
+                // while nothing else used its session, the row `/task` created
+                // for this prompt holds nothing, so it goes rather than staying
+                // behind as an empty cancelled task, and so does the topic's
+                // binding to it (the topic then asks for a new `/task`, as an
+                // unbound one does). Otherwise it is cancelled, as before.
                 if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-                    let discarded = crate::commands::conversations::discard_refused_conversation(
-                        emitter,
-                        db,
-                        conversation_id,
-                        own_session.as_deref(),
-                    )
-                    .await;
+                    // Checked again after the teardown's awaits: a send that
+                    // took the session meanwhile keeps the row.
+                    let still = match unused {
+                        Some(_) => unused_session(conn_mgr, &connection_id).await,
+                        None => None,
+                    };
+                    let discarded = match unused.filter(|before| still.as_ref() == Some(before)) {
+                        Some(own_session) => {
+                            crate::commands::conversations::discard_refused_conversation(
+                                emitter,
+                                db,
+                                conversation_id,
+                                own_session.as_deref(),
+                            )
+                            .await
+                        }
+                        None => false,
+                    };
                     if !discarded {
                         let _ = conversation_service::update_status(
                             db,
@@ -1526,16 +1539,28 @@ async fn resume_topic_binding_and_send_followup(
     )
     .await
     {
+        // Refused by an extension: nothing changed, and the reply says why.
+        // A connection already linked to this conversation (the resume found
+        // one running, a tab's) stays as it is, with the topic on it: a
+        // follow-up goes into the same conversation. A connection started
+        // for this resume is linked only by its first send, so it is let go
+        // as on any failure and the next message resumes afresh; the topic
+        // stays bound either way.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            let linked = match req.conn_mgr.get_state(&connection_id).await {
+                Some(state) => state.read().await.conversation_id == Some(conv.id),
+                None => false,
+            };
+            if !linked {
+                req.bridge.lock().await.remove(&connection_id);
+                let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+                let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
+            }
+            return prompt_denied_message(req.lang, reason);
+        }
         req.bridge.lock().await.remove(&connection_id);
         let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
         let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
-        // Refused by an extension: nothing changed. The session is let go as
-        // on any failure — the first linked send is what links a resumed
-        // connection to its conversation, so the next message resumes it
-        // afresh — but the topic stays bound, and the reply says why.
-        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-            return prompt_denied_message(req.lang, reason);
-        }
         return RichMessage::error(format!(
             "{}{}",
             i18n::failed_to_send_message_label(req.lang),
@@ -1727,6 +1752,23 @@ async fn spawn_chat_connection_for_conversation(
     .map_err(|e| e.to_string())?;
 
     Ok((connection_id, folder))
+}
+
+/// The session `connection_id` runs, while it is still untouched: no send
+/// linked the connection to a row and no turn ran or runs on it. `Some` with
+/// its session id (which the subscriber may already have bound the `/task`
+/// row to, `SessionStarted`), or `Some(None)` before it has one; `None` once
+/// anything used it, or when the connection is gone.
+async fn unused_session(
+    conn_mgr: &ConnectionManager,
+    connection_id: &str,
+) -> Option<Option<String>> {
+    let state = conn_mgr.get_state(connection_id).await?;
+    let s = state.read().await;
+    let unused = s.conversation_id.is_none() && !s.turn_in_flight && s.turns_completed == 0;
+    let session = s.external_id.clone();
+    drop(s);
+    unused.then_some(session)
 }
 
 /// What the user is told when an extension refused their message (plan §7.3):

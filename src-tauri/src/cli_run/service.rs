@@ -324,6 +324,10 @@ struct RunInner {
     assistant: Option<AssistantRef>,
     /// The run's own worktree (`--worktree`), once made.
     worktree: Option<RunWorktree>,
+    /// The launch got as far as its conversation, which was then dropped (an
+    /// extension refused the prompt): a failed launch keeps the worktree, as
+    /// it does once a conversation exists, though no conversation is named.
+    keeps_worktree: bool,
     /// Whether the run was given `--output-schema`, and the schema once the
     /// launch compiled it.
     structured: bool,
@@ -1040,18 +1044,23 @@ impl CliRunService {
             if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
                 // An extension refused the prompt before anything changed
                 // (plan §7.3): the row made for this run above holds nothing,
-                // so it goes rather than staying behind empty. The failed
-                // launch is otherwise unwound as any prompt failure is
-                // (`fail_launch`): a `--worktree` checkout and its folder stay,
-                // and converging the deleted row announces nothing (an upsert
-                // only reads live rows).
-                crate::commands::conversations::discard_refused_conversation(
+                // so it goes rather than staying behind empty, and the run
+                // stops naming it (its result and snapshot link no deleted
+                // conversation). The failed launch is otherwise unwound as any
+                // prompt failure is (`fail_launch`): a `--worktree` checkout
+                // and its folder stay.
+                if crate::commands::conversations::discard_refused_conversation(
                     &self.emitter,
                     &self.db.conn,
                     conversation_id,
                     None,
                 )
-                .await;
+                .await
+                {
+                    let mut inner = run.inner.lock().await;
+                    inner.conversation_id = None;
+                    inner.keeps_worktree = true;
+                }
             }
             return Err(CliError::execution("prompt_failed", e.to_string()));
         }
@@ -1121,7 +1130,8 @@ impl CliRunService {
             (
                 inner.connection_id.clone(),
                 inner.conversation_id,
-                inner.worktree.clone(),
+                // Kept, as once a conversation exists (see `keeps_worktree`).
+                inner.worktree.clone().filter(|_| !inner.keeps_worktree),
             )
         };
         if let Some(conn) = conn {
@@ -2848,6 +2858,7 @@ impl RunInner {
             agent: None,
             assistant: None,
             worktree: None,
+            keeps_worktree: false,
             structured,
             output_schema: None,
             launch: Launch::default(),

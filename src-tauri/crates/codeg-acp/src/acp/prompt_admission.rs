@@ -1286,14 +1286,25 @@ pub async fn resolve_prompt_handle(
 /// handed back empty. The text always comes back. Nothing is sent and nothing
 /// changes.
 pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy {
-    use crate::acp::prompt_hydration::{hydrate_prompt_blocks, HYDRATION_TOTAL_MAX_BYTES};
+    use crate::acp::prompt_hydration::{
+        file_uri_to_path, hydrate_prompt_blocks, HYDRATION_TOTAL_MAX_BYTES,
+    };
 
-    fn payload_len(block: &PromptInputBlock) -> Option<usize> {
+    /// The upload a block stands in for, when it is an image marker
+    /// (`prompt_hydration`'s two shapes).
+    fn marker_uri(block: &PromptInputBlock) -> Option<&str> {
         match block {
-            PromptInputBlock::Image { data, .. } => Some(data.len()),
+            PromptInputBlock::Image {
+                data,
+                uri: Some(uri),
+                ..
+            } if data.is_empty() => Some(uri),
             PromptInputBlock::Resource {
-                blob: Some(blob), ..
-            } => Some(blob.len()),
+                uri,
+                mime_type: Some(mime),
+                blob: Some(blob),
+                ..
+            } if blob.is_empty() && mime.starts_with("image/") => Some(uri),
             _ => None,
         }
     }
@@ -1307,22 +1318,25 @@ pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy
             "[extensions] a refused prompt's images are read back one by one"
         );
         blocks = original.to_vec();
-        // Raw bytes read back so far: base64 is four characters per three.
+        // Raw bytes taken so far, checked against the per-prompt total
+        // before each read.
         let mut total: u64 = 0;
         for block in blocks.iter_mut() {
-            if payload_len(block) != Some(0) {
+            let Some(path) = marker_uri(block).and_then(file_uri_to_path) else {
+                continue;
+            };
+            let Ok(meta) = tokio::fs::metadata(&path).await else {
+                continue;
+            };
+            if total.saturating_add(meta.len()) > HYDRATION_TOTAL_MAX_BYTES {
                 continue;
             }
             let mut one = [block.clone()];
             if hydrate_prompt_blocks(&mut one, &root).await.is_err() {
                 continue;
             }
+            total = total.saturating_add(meta.len());
             let [filled] = one;
-            let raw = payload_len(&filled).unwrap_or(0) as u64 * 3 / 4;
-            if total.saturating_add(raw) > HYDRATION_TOTAL_MAX_BYTES {
-                continue;
-            }
-            total += raw;
             *block = filled;
         }
     }

@@ -2147,53 +2147,53 @@ impl TaskEngine {
                 }
                 Err(crate::acp::error::AcpError::TurnInProgress.to_string())
             }
+            // An extension refused the prompt of a fresh run before anything
+            // changed (plan §7.3). The row is `running` on this generation
+            // already, which the launcher's own failure write (queued /
+            // preparing only) cannot reach: it is failed here first, with the
+            // extension's reason, as a busy session is above — so no
+            // reconcile pass reads the generation while it is unwound. Then
+            // the fresh row made for it, which holds nothing, goes rather
+            // than staying behind empty, and the task names what it named
+            // before.
+            Err(e @ crate::acp::error::AcpError::PromptDenied(_)) if !resumed => {
+                if !matches!(mode, LaunchMode::Merge { .. }) {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task_id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(run_seq),
+                        "setup_error",
+                        Some(e.to_string()),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if failed {
+                        self.emit_upsert(task_id);
+                    }
+                }
+                self.forget_connection(&conn_id).await;
+                let _ = self.manager.disconnect(&conn_id).await;
+                if discard_refused_conversation(&self.emitter, &self.db.conn, conversation_id, None)
+                    .await
+                    && work_task_service::restore_conversation(
+                        &self.db.conn,
+                        task_id,
+                        conversation_id,
+                        task.conversation_id,
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
+                    self.emit_upsert(task_id);
+                }
+                Err(e.to_string())
+            }
             Err(e) => {
                 self.forget_connection(&conn_id).await;
                 let _ = self.manager.disconnect(&conn_id).await;
                 if !resumed {
-                    if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
-                        // An extension refused the prompt before anything
-                        // changed (plan §7.3): the fresh row made for this run
-                        // holds nothing, so it goes rather than staying behind
-                        // empty, and the task names what it named before.
-                        if discard_refused_conversation(
-                            &self.emitter,
-                            &self.db.conn,
-                            conversation_id,
-                            None,
-                        )
-                        .await
-                        {
-                            let _ = work_task_service::restore_conversation(
-                                &self.db.conn,
-                                task_id,
-                                conversation_id,
-                                task.conversation_id,
-                            )
-                            .await;
-                        }
-                        // The row is `running` on this generation already,
-                        // which the launcher's own failure write (queued /
-                        // preparing only) cannot reach: failed here, with the
-                        // extension's reason, as a busy session is above.
-                        if !matches!(mode, LaunchMode::Merge { .. }) {
-                            let failed = work_task_service::fail(
-                                &self.db.conn,
-                                task_id,
-                                &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                                Some(run_seq),
-                                "setup_error",
-                                Some(e.to_string()),
-                            )
-                            .await
-                            .unwrap_or(false);
-                            if failed {
-                                self.emit_upsert(task_id);
-                            }
-                        }
-                    } else {
-                        self.cancel_conversation(conversation_id).await;
-                    }
+                    self.cancel_conversation(conversation_id).await;
                 }
                 Err(e.to_string())
             }

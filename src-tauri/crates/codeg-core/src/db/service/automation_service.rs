@@ -503,15 +503,23 @@ pub async fn attach_run_runtime(
     Ok(())
 }
 
-/// Drop run `run_id`'s link to `conversation_id` — the row its launch made for
-/// a prompt an extension then refused, discarded since — so neither the run's
-/// history nor the automation's last run points at a deleted conversation.
-/// Only while the run still names that row. Returns whether it did.
+/// Drop every link to `conversation_id` that run `run_id` made — the row its
+/// launch made for a prompt an extension then refused, discarded since — so
+/// neither the run's history nor its automation's last run (a cancel may have
+/// settled the run meanwhile) points at a deleted conversation. One
+/// transaction; each only while it still names that row. Returns whether the
+/// run did.
 pub async fn detach_run_conversation(
     conn: &DatabaseConnection,
     run_id: i32,
     conversation_id: i32,
 ) -> Result<bool, DbError> {
+    use sea_orm::TransactionTrait;
+    let txn = conn.begin().await?;
+    let Some(run) = automation_run::Entity::find_by_id(run_id).one(&txn).await? else {
+        txn.rollback().await?;
+        return Ok(false);
+    };
     let res = automation_run::Entity::update_many()
         .col_expr(
             automation_run::Column::ConversationId,
@@ -519,8 +527,18 @@ pub async fn detach_run_conversation(
         )
         .filter(automation_run::Column::Id.eq(run_id))
         .filter(automation_run::Column::ConversationId.eq(conversation_id))
-        .exec(conn)
+        .exec(&txn)
         .await?;
+    automation::Entity::update_many()
+        .col_expr(
+            automation::Column::LastRunConversationId,
+            Expr::value(None::<i32>),
+        )
+        .filter(automation::Column::Id.eq(run.automation_id))
+        .filter(automation::Column::LastRunConversationId.eq(conversation_id))
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
     Ok(res.rows_affected > 0)
 }
 
