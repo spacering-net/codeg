@@ -84,8 +84,6 @@ pub struct HookChainDeps {
 
 /// The hook chain. One per host.
 pub struct HookChain {
-    // Skeleton (H): read once the chain is implemented.
-    #[allow(dead_code)]
     deps: HookChainDeps,
 }
 
@@ -99,134 +97,823 @@ impl HookChain {
     pub fn deps(&self) -> &HookChainDeps {
         &self.deps
     }
+
+    /// Whether `instance`'s "answer permissions automatically" switch is on,
+    /// regardless of the experimental switch.
+    pub(crate) fn auto_answers(&self, instance: &InstanceId) -> bool {
+        (self.deps.auto_answer.as_ref())(instance)
+    }
 }
 
 #[async_trait]
 impl ExtensionHooks for HookChain {
     fn enabled(&self) -> bool {
-        // NOT_IMPLEMENTED(H)
-        false
+        self.deps.switch.is_on()
     }
 
     fn handles(&self, event: HookEvent) -> bool {
-        // NOT_IMPLEMENTED(H)
-        let _ = event;
-        false
+        if !self.enabled() {
+            return false;
+        }
+        let set = self.deps.activations.current();
+        let mut participants = chain::participants(&set, event, &self.deps.handlers);
+        if event == HookEvent::PermissionRequest {
+            // An instance whose "answer permissions automatically" switch is
+            // off is not asked (see `permission::run`).
+            participants.retain(|participant| self.auto_answers(participant.active.instance()));
+        }
+        !participants.is_empty()
     }
 
     fn auto_answer_permissions(&self, instance: &InstanceId) -> bool {
-        // NOT_IMPLEMENTED(H)
-        let _ = instance;
-        false
+        self.enabled() && self.auto_answers(instance)
     }
 
     async fn session_open_before(&self, input: SessionOpenInput) -> SessionOpenHookResult {
-        // NOT_IMPLEMENTED(H)
-        let _ = input;
-        SessionOpenHookResult::default()
+        if !self.enabled() {
+            return SessionOpenHookResult::default();
+        }
+        session::run(self, input).await
     }
 
     async fn prompt_before(&self, input: PromptBeforeInput) -> PromptHookResult {
-        // NOT_IMPLEMENTED(H)
-        let _ = input;
-        PromptHookResult::default()
+        if !self.enabled() {
+            return PromptHookResult::default();
+        }
+        prompt::run(self, input).await
     }
 
     async fn permission_request(&self, input: PermissionRequestInput) -> PermissionHookResult {
-        // NOT_IMPLEMENTED(H)
-        let _ = input;
-        PermissionHookResult::default()
+        if !self.enabled() {
+            return PermissionHookResult::default();
+        }
+        permission::run(self, input).await
     }
 
     async fn host_tool_before(&self, input: HostToolBeforeInput) -> HostToolHookResult {
-        // NOT_IMPLEMENTED(H)
-        let _ = input;
-        HostToolHookResult::default()
+        if !self.enabled() {
+            return HostToolHookResult::default();
+        }
+        host_tool::run(self, input).await
     }
 }
 
 #[cfg(test)]
 mod tests {
+    //! The chain's own tests, and the fixture the per-hook modules' tests
+    //! share (`pub(super)` items: visible in `hooks` and its children).
+
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use codeg_extension::api::logging::LogLevel;
+    use codeg_extension::cli_wire::LogSource;
+    use codeg_extension::gate::ExpectedActivation;
+    use codeg_extension::hooks::{
+        ExtensionText, HookAction, HookDenial, HookFailure, HookTraceEntry, HostToolCall, Origin,
+        PermissionOption, PermissionOptionKind, PermissionToolCall, PromptKind, SessionOpenReason,
+        MAX_INSTRUCTION_BYTES,
+    };
+    use codeg_extension::manifest::{
+        ContributionId, HookContribution, HookOnError, Manifest, McpAgents, McpCommand,
+        McpServerContribution,
+    };
+    use codeg_extension::protocol::HOOK_RUN;
+    use codeg_extension::runtime::{
+        ActivationSpec, ActiveExtension, LifecycleError, MigrationRequest, RevokeOutcome,
+        RevokeReason, RuntimeHandle, RuntimeState, StartOutcome, SwitchToken,
+    };
+    use codeg_extension::testing::{self, FakeActivationSource, FakeLifecycle, FakeRuntime};
+    use codeg_extension::ExtError;
+    use serde_json::{json, Map, Value};
+    use tokio::time::Instant;
+
+    use super::chain::{Participant, CHAIN_BUDGET};
+    use super::*;
+
+    // -----------------------------------------------------------------------
+    // Fixture (shared with the per-hook modules' tests)
+    // -----------------------------------------------------------------------
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A `LogSink` that keeps every line.
+    #[derive(Default)]
+    pub(super) struct RecordingLogs {
+        lines: Mutex<Vec<(InstanceId, LogLevel, LogSource, String)>>,
+    }
+
+    impl RecordingLogs {
+        /// The messages logged for `instance`, all checked to be host
+        /// warnings.
+        pub(super) fn messages(&self, instance: &InstanceId) -> Vec<String> {
+            lock(&self.lines)
+                .iter()
+                .filter(|(logged, ..)| logged == instance)
+                .map(|(_, level, source, message)| {
+                    assert_eq!(*level, LogLevel::Warn);
+                    assert_eq!(*source, LogSource::Host);
+                    message.clone()
+                })
+                .collect()
+        }
+    }
+
+    impl LogSink for RecordingLogs {
+        fn append(&self, instance: &InstanceId, level: LogLevel, source: LogSource, message: &str) {
+            lock(&self.lines).push((instance.clone(), level, source, message.to_owned()));
+        }
+    }
+
+    /// A `FakeLifecycle` whose `ensure_running` can be made to take a while
+    /// (a resident process still starting).
+    pub(super) struct SlowLifecycle {
+        inner: Arc<FakeLifecycle>,
+        delays: Mutex<HashMap<ActivationRef, Duration>>,
+    }
+
+    #[async_trait]
+    impl ExtensionLifecycle for SlowLifecycle {
+        async fn start(
+            &self,
+            spec: ActivationSpec,
+            token: SwitchToken,
+        ) -> Result<StartOutcome, LifecycleError> {
+            self.inner.start(spec, token).await
+        }
+
+        async fn revoke_and_drain(
+            &self,
+            instance: &InstanceId,
+            expected: ExpectedActivation,
+            reason: RevokeReason,
+        ) -> Result<RevokeOutcome, LifecycleError> {
+            self.inner
+                .revoke_and_drain(instance, expected, reason)
+                .await
+        }
+
+        async fn run_migration(
+            &self,
+            spec: ActivationSpec,
+            request: MigrationRequest,
+            token: SwitchToken,
+        ) -> Result<Map<String, Value>, LifecycleError> {
+            self.inner.run_migration(spec, request, token).await
+        }
+
+        async fn ensure_running(
+            &self,
+            activation: &ActivationRef,
+        ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
+            let delay = lock(&self.delays).get(activation).copied();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            self.inner.ensure_running(activation).await
+        }
+
+        fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {
+            self.inner.runtime_state(instance)
+        }
+    }
+
+    /// A hook chain over doubles, with the switch on.
+    pub(super) struct Fixture {
+        pub(super) switch: ExtensionsSwitch,
+        pub(super) gate: Arc<RevocationGate>,
+        pub(super) source: Arc<FakeActivationSource>,
+        pub(super) lifecycle: Arc<SlowLifecycle>,
+        pub(super) logs: Arc<RecordingLogs>,
+        handlers: Arc<Mutex<HashMap<ActivationRef, Handlers>>>,
+        auto_answer_off: Arc<Mutex<BTreeSet<InstanceId>>>,
+        pub(super) chain: Arc<HookChain>,
+    }
+
+    impl Fixture {
+        pub(super) fn new() -> Self {
+            let switch = ExtensionsSwitch::new(true);
+            let gate = Arc::new(RevocationGate::new());
+            let source = FakeActivationSource::new();
+            let lifecycle = Arc::new(SlowLifecycle {
+                inner: FakeLifecycle::new(),
+                delays: Mutex::default(),
+            });
+            let logs = Arc::new(RecordingLogs::default());
+            let handlers: Arc<Mutex<HashMap<ActivationRef, Handlers>>> = Arc::default();
+            let auto_answer_off: Arc<Mutex<BTreeSet<InstanceId>>> = Arc::default();
+            let lookup_handlers = Arc::clone(&handlers);
+            let lookup_off = Arc::clone(&auto_answer_off);
+            let chain = HookChain::new(HookChainDeps {
+                switch: switch.clone(),
+                gate: Arc::clone(&gate),
+                activations: source.clone(),
+                lifecycle: lifecycle.clone(),
+                handlers: Arc::new(move |activation: &ActivationRef| -> Option<Handlers> {
+                    lock(&lookup_handlers).get(activation).cloned()
+                }),
+                auto_answer: Arc::new(move |instance: &InstanceId| -> bool {
+                    !lock(&lookup_off).contains(instance)
+                }),
+                logs: logs.clone(),
+            });
+            Self {
+                switch,
+                gate,
+                source,
+                lifecycle,
+                logs,
+                handlers,
+                auto_answer_off,
+                chain,
+            }
+        }
+
+        /// Publishes `active` in the activation source (replacing its
+        /// instance's entry) and returns its activation.
+        pub(super) fn add(&self, active: ActiveExtension) -> ActivationRef {
+            let activation = active.activation.clone();
+            self.source.activate(active);
+            activation
+        }
+
+        /// The runtime `ensure_running(activation)` hands out; program it
+        /// before running a chain.
+        pub(super) fn runtime(&self, activation: &ActivationRef) -> Arc<FakeRuntime> {
+            self.lifecycle.inner.runtime_for(activation)
+        }
+
+        /// What `activation`'s process registered in its handshake.
+        pub(super) fn register(&self, activation: &ActivationRef, hooks: Vec<HookEvent>) {
+            lock(&self.handlers).insert(
+                activation.clone(),
+                Handlers {
+                    hooks,
+                    ..Handlers::default()
+                },
+            );
+        }
+
+        /// Moves `instance`'s "answer permissions automatically" switch.
+        pub(super) fn set_auto_answer(&self, instance: &InstanceId, on: bool) {
+            let mut off = lock(&self.auto_answer_off);
+            if on {
+                off.remove(instance);
+            } else {
+                off.insert(instance.clone());
+            }
+        }
+
+        /// Makes `ensure_running(activation)` take `delay`.
+        pub(super) fn delay_start(&self, activation: &ActivationRef, delay: Duration) {
+            lock(&self.lifecycle.delays).insert(activation.clone(), delay);
+        }
+    }
+
+    /// A declaration of `event` with `onError: pass` and the default time.
+    pub(super) fn hook(event: HookEvent) -> HookContribution {
+        HookContribution {
+            event,
+            on_error: HookOnError::Pass,
+            timeout_ms: None,
+        }
+    }
+
+    /// A declaration of `event` with `onError: deny`.
+    pub(super) fn denying(event: HookEvent) -> HookContribution {
+        HookContribution {
+            on_error: HookOnError::Deny,
+            ..hook(event)
+        }
+    }
+
+    /// An MCP server declaration.
+    pub(super) fn mcp_server(id: &str, agents: McpAgents) -> McpServerContribution {
+        McpServerContribution {
+            id: ContributionId::new(id).expect("valid server id"),
+            command: McpCommand::Node,
+            args: vec!["mcp/server.js".to_owned()],
+            env: BTreeMap::new(),
+            agents,
+        }
+    }
+
+    /// `instance_id` (activation `a1`) declaring `hooks` (each granted its
+    /// capability) and `mcp`.
+    pub(super) fn extension(
+        instance_id: &str,
+        hooks: Vec<HookContribution>,
+        mcp: Vec<McpServerContribution>,
+    ) -> ActiveExtension {
+        let activation = testing::activation(instance_id, "a1");
+        let mut manifest: Manifest =
+            (*testing::minimal_manifest(activation.instance.extension_id().as_str())).clone();
+        let granted: BTreeSet<_> = hooks
+            .iter()
+            .map(|hook| hook.event.required_capability())
+            .collect();
+        manifest.contributes.hooks = hooks;
+        manifest.contributes.mcp = mcp;
+        let mut active = testing::active_extension(activation, Arc::new(manifest));
+        active.granted = granted;
+        active
+    }
+
+    /// `active` taking part in `event` (its declaration, or a default one).
+    pub(super) fn participant(active: ActiveExtension, event: HookEvent) -> Participant {
+        let declared = active
+            .manifest
+            .contributes
+            .hooks
+            .iter()
+            .find(|declared| declared.event == event)
+            .cloned()
+            .unwrap_or_else(|| hook(event));
+        Participant {
+            active: Arc::new(active),
+            hook: declared,
+        }
+    }
+
+    /// The actions of a trace, in order.
+    pub(super) fn actions(trace: &[HookTraceEntry]) -> Vec<HookAction> {
+        trace.iter().map(|entry| entry.action.clone()).collect()
+    }
+
+    pub(super) fn session_input(agent: &str) -> SessionOpenInput {
+        SessionOpenInput {
+            agent: agent.to_owned(),
+            folder_id: None,
+            conversation_id: None,
+            working_dir: Some("/repo".to_owned()),
+            reason: SessionOpenReason::New,
+            origin: Origin::User,
+        }
+    }
+
+    pub(super) fn prompt_input(text: &str) -> PromptBeforeInput {
+        PromptBeforeInput {
+            conversation_id: Some("7".to_owned()),
+            folder_id: None,
+            agent: "codex".to_owned(),
+            kind: PromptKind::Prompt,
+            origin: Origin::User,
+            text: text.to_owned(),
+            attachments: Vec::new(),
+        }
+    }
+
+    pub(super) fn option(id: &str, kind: PermissionOptionKind) -> PermissionOption {
+        PermissionOption {
+            option_id: id.to_owned(),
+            name: id.to_owned(),
+            kind,
+        }
+    }
+
+    pub(super) fn permission_input(options: Vec<PermissionOption>) -> PermissionRequestInput {
+        PermissionRequestInput {
+            conversation_id: Some("7".to_owned()),
+            folder_id: None,
+            agent: "codex".to_owned(),
+            request_id: "r1".to_owned(),
+            tool_call: PermissionToolCall {
+                kind: Some("execute".to_owned()),
+                title: Some("rm -rf build".to_owned()),
+                raw_input: Some(json!({ "command": "rm -rf build" })),
+                ..PermissionToolCall::default()
+            },
+            options,
+        }
+    }
+
+    pub(super) fn host_tool_input() -> HostToolBeforeInput {
+        HostToolBeforeInput {
+            conversation_id: Some("7".to_owned()),
+            folder_id: None,
+            agent: "codex".to_owned(),
+            tool: HostToolCall::WriteFile {
+                path: "/repo/a.txt".to_owned(),
+            },
+        }
+    }
+
+    fn prompt_ext(id: &str) -> ActiveExtension {
+        extension(id, vec![hook(HookEvent::PromptBefore)], Vec::new())
+    }
+
+    // -----------------------------------------------------------------------
+    // Tests
+    // -----------------------------------------------------------------------
+
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_switch_off_is_disabled_and_neutral() {
-        // switch off, an active extension handling every hook: enabled() and
-        // handles() are false; each async method returns the Default result
-        // without sending any hook/run.
+        let fx = Fixture::new();
+        let every_hook: Vec<HookContribution> = HookEvent::ALL.iter().copied().map(hook).collect();
+        let activation = fx.add(extension(
+            "acme.a",
+            every_hook,
+            vec![mcp_server("sentry", McpAgents::All)],
+        ));
+        fx.register(&activation, HookEvent::ALL.to_vec());
+        let runtime = fx.runtime(&activation);
+        assert!(fx.chain.enabled());
+        assert!(fx.chain.handles(HookEvent::PromptBefore));
+
+        fx.switch.set(false);
+        assert!(!fx.chain.enabled());
+        for event in HookEvent::ALL.iter().copied() {
+            assert!(!fx.chain.handles(event));
+        }
+        assert!(!fx.chain.auto_answer_permissions(&activation.instance));
+        assert_eq!(
+            fx.chain.session_open_before(session_input("codex")).await,
+            SessionOpenHookResult::default()
+        );
+        assert_eq!(
+            fx.chain.prompt_before(prompt_input("hi")).await,
+            PromptHookResult::default()
+        );
+        assert_eq!(
+            fx.chain
+                .permission_request(permission_input(vec![option(
+                    "ok",
+                    PermissionOptionKind::AllowOnce
+                )]))
+                .await,
+            PermissionHookResult::default()
+        );
+        assert_eq!(
+            fx.chain.host_tool_before(host_tool_input()).await,
+            HostToolHookResult::default()
+        );
+        assert!(runtime.requests().is_empty());
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_handles_only_with_declared_granted_and_registered_hook() {
-        // handles(prompt.before) is true only when an active extension
-        // declares the hook, holds hooks:prompt, and (once its process ran)
-        // registered a handler for it.
+        let fx = Fixture::new();
+        assert!(!fx.chain.handles(HookEvent::PromptBefore));
+
+        // Declared, but the capability was not granted.
+        let mut ungranted = prompt_ext("acme.a");
+        ungranted.granted.clear();
+        let activation = fx.add(ungranted);
+        assert!(!fx.chain.handles(HookEvent::PromptBefore));
+
+        // Granted; its process has not run yet, so it takes part.
+        fx.add(prompt_ext("acme.a"));
+        assert!(fx.chain.handles(HookEvent::PromptBefore));
+        assert!(!fx.chain.handles(HookEvent::PermissionRequest));
+
+        // Its handshake registered another hook only.
+        fx.register(&activation, vec![HookEvent::PermissionRequest]);
+        assert!(!fx.chain.handles(HookEvent::PromptBefore));
+
+        fx.register(&activation, vec![HookEvent::PromptBefore]);
+        assert!(fx.chain.handles(HookEvent::PromptBefore));
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_auto_answer_permissions_reads_the_table() {
-        // auto_answer_permissions follows the AutoAnswerLookup; false while
-        // the switch is off.
+        let fx = Fixture::new();
+        let activation = fx.add(extension(
+            "acme.a",
+            vec![hook(HookEvent::PermissionRequest)],
+            Vec::new(),
+        ));
+        let instance = activation.instance.clone();
+        assert!(fx.chain.auto_answer_permissions(&instance));
+        assert!(fx.chain.handles(HookEvent::PermissionRequest));
+
+        fx.set_auto_answer(&instance, false);
+        assert!(!fx.chain.auto_answer_permissions(&instance));
+        // Nobody else would answer: the request need not wait for extensions.
+        assert!(!fx.chain.handles(HookEvent::PermissionRequest));
+
+        fx.set_auto_answer(&instance, true);
+        assert!(fx.chain.auto_answer_permissions(&instance));
+
+        fx.switch.set(false);
+        assert!(!fx.chain.auto_answer_permissions(&instance));
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_chain_runs_in_extension_id_order_installed_before_dev() {
-        // acme.b, acme.a and dev:acme.a all rewrite the prompt by appending
-        // their id: the final text ends "acme.a dev:acme.a acme.b" (plan
-        // §11.10 "链式顺序").
+        let fx = Fixture::new();
+        for id in ["acme.b", "acme.a", "dev:acme.a"] {
+            let activation = fx.add(prompt_ext(id));
+            let suffix = id.to_owned();
+            fx.runtime(&activation)
+                .reply_with(HOOK_RUN, move |params: &Value| {
+                    let text = params["payload"]["text"].as_str().unwrap_or_default();
+                    Ok(json!({ "replace": format!("{text} {suffix}") }))
+                });
+        }
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(
+            result.replace_text.as_deref(),
+            Some("hi acme.a dev:acme.a acme.b")
+        );
+        let order: Vec<String> = result
+            .trace
+            .iter()
+            .map(|entry| entry.instance.to_string())
+            .collect();
+        assert_eq!(order, ["acme.a", "dev:acme.a", "acme.b"]);
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_first_deny_stops_the_chain() {
-        // acme.a denies: acme.b is never asked; the result's deny names acme.a
-        // and the trace has one Denied entry.
+        let fx = Fixture::new();
+        let a = fx.add(prompt_ext("acme.a"));
+        let b = fx.add(prompt_ext("acme.b"));
+        fx.runtime(&a)
+            .reply(HOOK_RUN, json!({ "deny": { "reason": "secrets" } }));
+        let b_runtime = fx.runtime(&b);
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(
+            result.deny,
+            Some(HookDenial {
+                instance: a.instance.clone(),
+                reason: "secrets".to_owned(),
+            })
+        );
+        assert!(b_runtime.requests().is_empty());
+        assert_eq!(
+            actions(&result.trace),
+            [HookAction::Denied {
+                reason: "secrets".to_owned()
+            }]
+        );
+        assert_eq!(result.deps.iter().cloned().collect::<Vec<_>>(), vec![a]);
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_on_error_pass_goes_on_and_deny_denies() {
-        // acme.a fails (error) with onError pass: the chain goes on, trace
-        // Failed {denied: false}; with onError deny: the action is denied,
-        // trace Failed {denied: true} (plan §11.10 "两种 onError").
+        // onError: pass.
+        let fx = Fixture::new();
+        let a = fx.add(prompt_ext("acme.a"));
+        let b = fx.add(prompt_ext("acme.b"));
+        fx.runtime(&a).fail(HOOK_RUN, ExtError::internal("boom"));
+        fx.runtime(&b)
+            .reply(HOOK_RUN, json!({ "replace": "from b" }));
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(result.replace_text.as_deref(), Some("from b"));
+        assert_eq!(result.deny, None);
+        assert!(matches!(
+            &result.trace[0].action,
+            HookAction::Failed {
+                failure: HookFailure::Error,
+                denied: false,
+                ..
+            }
+        ));
+        assert_eq!(result.trace[1].action, HookAction::Rewrote);
+        let logged = fx.logs.messages(&a.instance);
+        assert_eq!(logged.len(), 1);
+        assert!(logged[0].contains("boom"), "{logged:?}");
+
+        // onError: deny.
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        let b = fx.add(prompt_ext("acme.b"));
+        fx.runtime(&a).fail(HOOK_RUN, ExtError::internal("boom"));
+        let b_runtime = fx.runtime(&b);
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&a.instance)
+        );
+        assert!(result.replace_text.is_none());
+        assert!(b_runtime.requests().is_empty());
+        assert!(matches!(
+            &result.trace[0].action,
+            HookAction::Failed {
+                failure: HookFailure::Error,
+                denied: true,
+                ..
+            }
+        ));
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "H: pending"]
     async fn hooks_per_hook_timeout_and_chain_budget() {
-        // A handler that never answers with timeoutMs 3000: Timeout after 3 s;
-        // four 3 s handlers: the fourth gets only the remaining 1 s of the
-        // 10 s budget, later ones are skipped as Timeout.
+        let fx = Fixture::new();
+        let mut runtimes = Vec::new();
+        for id in ["acme.a", "acme.b", "acme.c", "acme.d", "acme.e"] {
+            let declared = HookContribution {
+                timeout_ms: Some(3000),
+                ..hook(HookEvent::PromptBefore)
+            };
+            let activation = fx.add(extension(id, vec![declared], Vec::new()));
+            let runtime = fx.runtime(&activation);
+            runtime.hold(HOOK_RUN);
+            runtimes.push(runtime);
+        }
+
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        let elapsed = started.elapsed();
+
+        // 3 s + 3 s + 3 s, then the fourth gets the remaining 1 s; the fifth
+        // is not asked at all.
+        assert!(elapsed >= CHAIN_BUDGET, "{elapsed:?}");
+        assert!(
+            elapsed < CHAIN_BUDGET + Duration::from_millis(100),
+            "{elapsed:?}"
+        );
+        assert_eq!(result.trace.len(), 5);
+        for entry in &result.trace {
+            assert!(
+                matches!(
+                    &entry.action,
+                    HookAction::Failed {
+                        failure: HookFailure::Timeout,
+                        denied: false,
+                        ..
+                    }
+                ),
+                "{entry:?}"
+            );
+        }
+        for runtime in &runtimes[..4] {
+            assert_eq!(runtime.requests_for(HOOK_RUN).len(), 1);
+        }
+        assert!(runtimes[4].requests().is_empty());
+        assert_eq!(result.deps.len(), 5);
+        assert!(result.is_unchanged());
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "H: pending"]
     async fn hooks_waits_at_most_five_seconds_for_a_starting_resident_process() {
-        // ensure_running held for 6 s: the participant fails NotRunning after
-        // 5 s and onError applies.
+        let fx = Fixture::new();
+        let a = fx.add(prompt_ext("acme.a"));
+        let b = fx.add(prompt_ext("acme.b"));
+        fx.delay_start(&a, Duration::from_secs(6));
+        let a_runtime = fx.runtime(&a);
+        fx.runtime(&b)
+            .reply(HOOK_RUN, json!({ "replace": "from b" }));
+
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        let elapsed = started.elapsed();
+
+        assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(5100), "{elapsed:?}");
+        assert!(matches!(
+            &result.trace[0].action,
+            HookAction::Failed {
+                failure: HookFailure::NotRunning,
+                denied: false,
+                ..
+            }
+        ));
+        assert!(a_runtime.requests().is_empty());
+        assert_eq!(result.replace_text.as_deref(), Some("from b"));
+
+        // With onError: deny the same wait denies.
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        fx.delay_start(&a, Duration::from_secs(6));
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&a.instance)
+        );
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_result_deps_are_every_participant_activation() {
-        // Two participants, one changing nothing: deps lists both
-        // activations, sorted.
+        let fx = Fixture::new();
+        let b = fx.add(prompt_ext("acme.b"));
+        let a = fx.add(prompt_ext("acme.a"));
+        fx.runtime(&a)
+            .reply(HOOK_RUN, json!({ "replace": "from a" }));
+        // acme.b answers null: no change.
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(
+            result.deps.iter().cloned().collect::<Vec<_>>(),
+            vec![a.clone(), b]
+        );
+        assert_eq!(actions(&result.trace), [HookAction::Rewrote]);
+        assert_eq!(result.trace[0].instance, a.instance);
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_invalid_result_is_a_failure_and_dropped_fields_are_traced() {
-        // A result that does not decode: InvalidResult failure; a result with
-        // an over-long instruction: that entry dropped, trace Dropped.
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![
+                hook(HookEvent::PromptBefore),
+                hook(HookEvent::SessionOpenBefore),
+            ],
+            Vec::new(),
+        ));
+        let runtime = fx.runtime(&a);
+
+        runtime.reply(HOOK_RUN, json!({ "replace": 5 }));
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert!(result.is_unchanged());
+        assert!(matches!(
+            &result.trace[0].action,
+            HookAction::Failed {
+                failure: HookFailure::InvalidResult,
+                denied: false,
+                ..
+            }
+        ));
+
+        runtime.reply(
+            HOOK_RUN,
+            json!({ "instructions": ["x".repeat(MAX_INSTRUCTION_BYTES + 1), "short"] }),
+        );
+        let result = fx.chain.session_open_before(session_input("codex")).await;
+        assert_eq!(
+            result.instructions,
+            vec![ExtensionText {
+                instance: a.instance.clone(),
+                text: "short".to_owned(),
+            }]
+        );
+        assert_eq!(
+            actions(&result.trace),
+            [
+                HookAction::ChangedLaunch,
+                HookAction::Dropped {
+                    fields: vec!["instructions[0]".to_owned()],
+                },
+            ]
+        );
+        let logged = fx.logs.messages(&a.instance);
+        assert!(
+            logged.iter().any(|line| line.contains("instructions[0]")),
+            "{logged:?}"
+        );
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_never_commit_and_never_hold_a_lock_across_the_chain() {
-        // A gate revocation of a participant while its handler runs proceeds
-        // at once (the chain holds no gate lock); the returned result still
-        // lists the revoked activation in deps for the seam to reject.
+        let fx = Fixture::new();
+        let a = fx.add(prompt_ext("acme.a"));
+        assert!(fx.gate.publish(a.clone(), || Ok::<(), ()>(())).is_ok());
+        let runtime = fx.runtime(&a);
+        runtime.hold(HOOK_RUN);
+
+        let chain = Arc::clone(&fx.chain);
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        let mut spins = 0;
+        while runtime.requests_for(HOOK_RUN).is_empty() {
+            spins += 1;
+            assert!(spins < 10_000, "the chain never sent hook/run");
+            tokio::task::yield_now().await;
+        }
+
+        // The handler is running. The chain registered nothing in the gate
+        // and holds none of its locks: the revocation goes through at once.
+        assert_eq!(fx.gate.in_flight(&a), 0);
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            fx.gate
+                .revoke_and_drain(&a.instance, &ExpectedActivation::Current),
+        )
+        .await
+        .expect("the revocation waited for the chain")
+        .expect("revoke");
+        assert_eq!(report.revoked, Some(a.clone()));
+        assert_eq!(report.drained, 0);
+
+        for held in runtime.take_held() {
+            held.completer.complete(Ok(json!({ "replace": "late" })));
+        }
+        let result = running.await.expect("the chain task");
+
+        // The result is only proposed: it still names the revoked activation,
+        // and the seam's commit will refuse it.
+        assert_eq!(result.replace_text.as_deref(), Some("late"));
+        assert!(result.deps.contains(&a));
+        assert!(!fx.gate.is_valid(&a));
     }
 }
