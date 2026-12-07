@@ -194,10 +194,23 @@ pub async fn enforce(
             });
         }
     }
+    // Every candidate is stopped even when an earlier one's record write
+    // failed; the first failure is reported after all of them.
+    let mut failure = None;
     for candidate in candidates {
-        actions.push(suspend(ctx, candidate).await?);
+        match suspend(ctx, candidate).await {
+            Ok(action) => actions.push(action),
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+            }
+        }
     }
-    Ok(actions)
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(actions),
+    }
 }
 
 /// How long a suspension whose record write failed waits before trying the
@@ -250,8 +263,16 @@ async fn suspend(
         if record.suspension.is_some() {
             return Ok(FirstWrite::Written);
         }
-        record.stop_intent = Some(written_intent);
-        store::commit_change(record);
+        // A disable already written keeps the record (it is stopped either
+        // way, and its own finish must still find it).
+        let existing = record
+            .stop_intent
+            .as_ref()
+            .map_or(0, transition::intent_rank);
+        if transition::intent_rank(&written_intent) >= existing {
+            record.stop_intent = Some(written_intent);
+            store::commit_change(record);
+        }
         Ok(FirstWrite::Written)
     })
     .await;

@@ -15,7 +15,7 @@
 //! watcher).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -80,7 +80,20 @@ fn icon_data_url(dir: &Path, file: &str) -> Option<String> {
         "svg" => "image/svg+xml",
         _ => return None,
     };
-    let bytes = fs::read(&path).ok()?;
+    // Only a regular file inside the package: the path resolved (links
+    // followed) must stay under the package root, and at most
+    // `MAX_ICON_BYTES` are read.
+    let root = fs::canonicalize(dir).ok()?;
+    let resolved = fs::canonicalize(&path).ok()?;
+    if !resolved.starts_with(&root) || !fs::metadata(&resolved).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&resolved)
+        .ok()?
+        .take(MAX_ICON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.len() > MAX_ICON_BYTES {
         return None;
     }

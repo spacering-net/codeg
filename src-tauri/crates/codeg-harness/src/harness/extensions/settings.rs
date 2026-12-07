@@ -31,8 +31,8 @@ use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::manifest::{Manifest, SettingsSchema};
 use codeg_extension::protocol::SETTINGS_CHANGED;
 use codeg_extension::runtime::{
-    ActivationSpec, LaunchSettings, LifecycleError, MigrationRequest, Revision, RunMode,
-    RuntimeState, SwitchToken,
+    ActivationSpec, LaunchSettings, LifecycleError, MigrationRequest, Revision, RevokeReason,
+    RunMode, RuntimeState, SwitchToken,
 };
 use codeg_extension::settings::{
     missing_required_secrets, validate_form_values, validate_values, with_defaults,
@@ -629,20 +629,50 @@ async fn write_snapshot(
             .await
             .map_err(|error| to_settings_error(instance, error))?;
         }
-        InstanceId::Dev(id) => {
+        InstanceId::Dev(_) => {
             let guard = Arc::new(
                 store::lock(&ctx.layout, ctx.lock_wait)
                     .await
                     .map_err(|error| to_settings_error(instance, error))?,
             );
-            let bound = dev_link::link_record(ctx, id)
-                .and_then(|link| link.settings)
-                .map(|binding| binding.generation);
             let held = Arc::clone(&guard);
             let layout = ctx.layout.clone();
             let owner = instance.clone();
-            let generation = store::locked(&guard, move || {
+            let links = Arc::clone(ctx);
+            let token = lease.token.clone();
+            // One critical section: the link generation and the switch
+            // checked, the snapshot written and the link pointed at it; a
+            // snapshot whose binding is refused is removed again, so a later
+            // link never adopts values that were refused.
+            store::locked(&guard, move || {
                 let guard: &StoreGuard = &held;
+                let InstanceId::Dev(id) = &owner else {
+                    return Ok(());
+                };
+                let now = dev_link::link_record(&links, id).map(|link| SettingsTarget::Dev {
+                    link: link.generation,
+                });
+                let bound = match now {
+                    None => {
+                        return Err(InstallError::NotFound {
+                            instance: owner.to_string(),
+                        })
+                    }
+                    Some(now) if now != expected || !token.is_valid() => {
+                        return Err(InstallError::from(SettingsError::Stale {
+                            expected,
+                            current: now,
+                        }))
+                    }
+                    Some(_) => dev_link::link_record(&links, id)
+                        .and_then(|link| link.settings)
+                        .map(|binding| binding.generation),
+                };
+                if secrets_index::is_pending_cleanup(&layout, &owner)? {
+                    return Err(InstallError::PendingCleanup {
+                        id: owner.extension_id().clone(),
+                    });
+                }
                 let generation = store::next_settings_generation(&layout, &owner, bound)?;
                 store::save_settings_snapshot(
                     &layout,
@@ -651,19 +681,23 @@ async fn write_snapshot(
                     generation,
                     &SettingsSnapshot::new(schema_version, values),
                 )?;
-                Ok(generation)
+                let bound = bind_dev_settings(
+                    &links,
+                    &owner,
+                    expected,
+                    SettingsBinding {
+                        generation,
+                        schema_version,
+                    },
+                );
+                if let Err(error) = bound {
+                    store::remove_settings_snapshot(&layout, guard, &owner, generation)?;
+                    return Err(InstallError::from(error));
+                }
+                Ok(())
             })
             .await
             .map_err(|error| to_settings_error(instance, error))?;
-            bind_dev_settings(
-                ctx,
-                instance,
-                expected,
-                SettingsBinding {
-                    generation,
-                    schema_version,
-                },
-            )?;
             drop(guard);
         }
     }
@@ -799,16 +833,30 @@ async fn write_secret_value(
     view_now(ctx, instance).await
 }
 
-/// After a settings write (D79): a running instance is told
-/// (`settings/changed`); one that is not running is activated through the
-/// eligibility check when it should run (that clears a repair marker the
-/// settings no longer earn); a disabled one whose settings now fit loses its
-/// repair marker.
+/// After a settings write (D79), under the write's switch ownership: a
+/// running process whose settings still fit is told (`settings/changed`).
+/// An activation whose settings no longer fit (a required secret cleared),
+/// or whose process is not running (started on demand later, it would use
+/// the values it was activated with), is drained and activated again
+/// through the eligibility check with the values as they are now. One that
+/// is not activated is activated when it should run (that clears a repair
+/// marker the settings no longer earn); a disabled one whose settings now
+/// fit loses its repair marker.
 async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
     let instance = &lease.instance;
     if transition::current_activation(ctx, instance).is_some() {
-        notify_changed(ctx, instance).await;
-        return;
+        let running = matches!(
+            ctx.lifecycle.runtime_state(instance),
+            RuntimeState::Running { .. }
+        );
+        if running && settings_fit(ctx, instance).await {
+            notify_changed(ctx, instance).await;
+            return;
+        }
+        if !lease.token.is_valid() {
+            return;
+        }
+        transition::drain_logged(ctx, instance, RevokeReason::Reloaded).await;
     }
     let should_run = match instance {
         InstanceId::Installed(id) => {
@@ -838,6 +886,24 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
             "[extensions] settings saved, but the extension did not start: {error}"
         );
     }
+}
+
+/// Whether the stored settings of `instance` fit its schema now (every
+/// required secret set). `false` when they cannot be read.
+async fn settings_fit(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> bool {
+    let Ok(current) = load_current(ctx, instance).await else {
+        return false;
+    };
+    let Some(schema) = current.schema else {
+        return true;
+    };
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let probe = instance.clone();
+    let binding = current.binding;
+    blocking(move || fit_issues(&layout, secrets.as_ref(), &probe, &schema, binding))
+        .await
+        .is_ok_and(|issues| issues.is_empty())
 }
 
 /// Clears the repair marker of `record` when its settings fit now.

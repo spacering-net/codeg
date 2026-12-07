@@ -347,10 +347,10 @@ pub fn check_compat(manifest: &Manifest, host: &HostCompat) -> Option<Ineligible
 }
 
 /// Step 3 (blocking): the installed tree's hash equals
-/// `record.content_sha256` (execute bits from `record.executables`), and
+/// `record.content_sha256` (execute bits from `record.executables`),
 /// `consent_sha256(manifest grants, tree hash)` (or the grants alone for a
-/// declarative extension) equals `record.consent_sha256`. `Ok(None)` when
-/// both hold.
+/// declarative extension) equals `record.consent_sha256`, and the record's
+/// grant set is the manifest's. `Ok(None)` when all hold.
 pub fn verify_files(
     layout: &ExtensionsLayout,
     record: &InstallRecord,
@@ -383,10 +383,19 @@ pub fn verify_files(
             }))
         }
     };
-    if consent_sha256(&manifest.grants(), &record.content_sha256) != record.consent_sha256 {
+    let grants = manifest.grants();
+    if consent_sha256(&grants, &record.content_sha256) != record.consent_sha256 {
         return Ok(Some(Ineligible::Tampered {
             message: "the consent recomputed from the installed files is not the one agreed to"
                 .to_owned(),
+        }));
+    }
+    // The record's grant set is what activation grants and what the
+    // official check reads ("runs code"): it must be the one on disk that
+    // the consent covers.
+    if grants_sha256(&grants) != grants_sha256(&record.grants) {
+        return Ok(Some(Ineligible::Tampered {
+            message: "the recorded grants are not the installed manifest's".to_owned(),
         }));
     }
     Ok(None)

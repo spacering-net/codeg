@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use codeg_extension::atomic;
 use codeg_extension::cli_wire::{
     ExistingChange, ExistingInstall, ExtensionPreview, InstallConfirmResponse,
     InstallPreviewResponse, SourceView, PREVIEW_TTL_MS,
@@ -40,7 +41,7 @@ use codeg_extension::install::{
     now_ms, official_consent_agrees, InstallChannel, InstallRecord, ResolvedSource, SourceContext,
     SourceKind, SourceProvenance, SourceSpec, StagedPackage,
 };
-use codeg_extension::layout::ExtensionsLayout;
+use codeg_extension::layout::{new_op_id, ExtensionsLayout};
 use codeg_extension::manifest::{AgentDistribution, PackageRules};
 use codeg_extension::runtime::RevokeReason;
 use codeg_extension::tree_hash::{digest_tree, ExecutableBits};
@@ -128,11 +129,16 @@ pub async fn preview(
     let cancel = ctx.shutdown.child_token();
     let sources = source_context(ctx, cancel.clone());
     let resolved = ctx.sources.resolve(&spec, &sources).await?;
-    let layout = ctx.layout.clone();
+    // Owned before it exists: a request dropped while it is created or
+    // filled still has it removed (and the source's work cancelled).
     let staging = StagingGuard::new(
         ctx,
-        store::off_thread(move || store::new_staging(&layout)).await?,
+        ctx.layout.staging_dir(&new_op_id()),
+        Some(cancel.clone()),
     );
+    let dir = staging.path().to_path_buf();
+    store::off_thread(move || atomic::create_dir_all_durable(&dir).map_err(store::io_at(&dir)))
+        .await?;
     let staged = stage(
         ctx,
         &spec,
@@ -158,24 +164,32 @@ pub async fn preview(
 
 /// Owns a staging directory while an operation works in it. Dropped without
 /// [`StagingGuard::discard`] or [`StagingGuard::release`] (the request's
-/// future was dropped mid-way), it still removes the directory: on the
-/// blocking pool, after taking `extensions.lock`, so a locked step that is
-/// still moving files out of it (a placement already handed to the blocking
-/// pool) finishes first. A lock that cannot be had leaves the directory to
-/// startup recovery.
+/// future was dropped mid-way), it cancels the operation's source work
+/// (`cancel`, the token the source got) and still removes the directory: on
+/// the blocking pool, after taking `extensions.lock`, so a locked step that
+/// is still moving files out of it finishes first. A source's blocking
+/// writer that has not yet seen the cancellation may leave files behind;
+/// startup recovery empties `.staging/`, as it does when the lock cannot be
+/// had.
 pub(super) struct StagingGuard {
     layout: ExtensionsLayout,
     wait: Duration,
     path: Option<PathBuf>,
+    cancel: Option<CancellationToken>,
 }
 
 impl StagingGuard {
-    /// Owns `path`.
-    pub(super) fn new(ctx: &Arc<ExtensionsCtx>, path: PathBuf) -> Self {
+    /// Owns `path`; `cancel` is cancelled when the guard is dropped unused.
+    pub(super) fn new(
+        ctx: &Arc<ExtensionsCtx>,
+        path: PathBuf,
+        cancel: Option<CancellationToken>,
+    ) -> Self {
         Self {
             layout: ctx.layout.clone(),
             wait: ctx.lock_wait,
             path: Some(path),
+            cancel,
         }
     }
 
@@ -210,6 +224,9 @@ impl Drop for StagingGuard {
         let Some(path) = self.path.take() else {
             return;
         };
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
         let layout = self.layout.clone();
         let wait = self.wait;
         let work = move || {
@@ -390,13 +407,22 @@ pub async fn confirm(
             Err(expired())
         }
         Taken::Ready(pending) => {
-            // Step 8: the staging directory goes on every outcome (after a
-            // successful move it holds nothing any more), also when this
-            // request is dropped mid-way (the guard's `Drop`).
-            let staging = StagingGuard::new(ctx, pending.staging.clone());
-            let result = commit(ctx, pending, consent).await;
-            staging.discard().await;
-            result
+            // The commit runs as the installer's own task: once it has begun
+            // (it may have drained the running revision), a dropped request
+            // does not stop it half-way; it finishes or rolls back.
+            let owner = Arc::clone(ctx);
+            let consent = consent.clone();
+            let task = tokio::spawn(async move {
+                // Step 8: the staging directory goes on every outcome (after
+                // a successful move it holds nothing any more).
+                let staging = StagingGuard::new(&owner, pending.staging.clone(), None);
+                let result = commit(&owner, pending, &consent).await;
+                staging.discard().await;
+                result
+            });
+            task.await.map_err(|error| InstallError::Storage {
+                message: format!("the install did not finish: {error}"),
+            })?
         }
     }
 }
@@ -449,7 +475,14 @@ async fn commit(
     );
     let drained = same_tree && reinstall_replaces(ctx, &pending).await?;
     if drained {
-        transition::drain_logged(ctx, &instance, RevokeReason::Updated).await;
+        // Still ours after the hashing await (a stop takes it over), and
+        // the drain must have finished before a live directory is replaced.
+        if !lease.token.is_valid() {
+            return Err(InstallError::Busy {
+                instance: instance.to_string(),
+            });
+        }
+        transition::drain(ctx, &instance, RevokeReason::Updated).await?;
     }
     if let Err(error) = place(ctx, &lease, &pending).await {
         if drained {
@@ -603,16 +636,18 @@ async fn reinstall_replaces(
 ) -> Result<bool, InstallError> {
     let id = pending.staged.manifest.id.clone();
     replay_cleanup_of(ctx, &InstanceId::installed(id.clone())).await?;
+    let layout = ctx.layout.clone();
+    let content = pending.staged.content_sha256.clone();
+    let executables = pending.staged.executables.clone();
+    let probe = id.clone();
+    let intact =
+        store::off_thread(move || store::revision_intact(&layout, &probe, &content, &executables))
+            .await?;
+    // After the hashing: the record must still be the one previewed.
     let records = store::load_records(ctx).await?;
     if !expected_matches(&pending.expected, records.get(&id)) {
         return Err(InstallError::RecordChanged { id });
     }
-    let layout = ctx.layout.clone();
-    let content = pending.staged.content_sha256.clone();
-    let executables = pending.staged.executables.clone();
-    let intact =
-        store::off_thread(move || store::revision_intact(&layout, &id, &content, &executables))
-            .await?;
     Ok(!intact)
 }
 

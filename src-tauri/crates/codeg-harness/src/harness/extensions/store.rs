@@ -172,10 +172,26 @@ where
         + 'static,
 {
     let guard = Arc::new(lock(&ctx.layout, ctx.lock_wait).await?);
-    let held = Arc::clone(&guard);
+    update_records_locked(ctx, &guard, work).await
+}
+
+/// [`update_records`] under a `guard` the caller already holds (and keeps
+/// holding afterwards).
+pub(super) async fn update_records_locked<T, F>(
+    ctx: &Arc<ExtensionsCtx>,
+    guard: &Arc<StoreGuard>,
+    work: F,
+) -> Result<T, InstallError>
+where
+    T: Send + 'static,
+    F: FnOnce(&ExtensionsLayout, &StoreGuard, &mut InstallRecords) -> Result<T, InstallError>
+        + Send
+        + 'static,
+{
+    let held = Arc::clone(guard);
     let layout = ctx.layout.clone();
     let owner = Arc::clone(ctx);
-    locked(&guard, move || {
+    locked(guard, move || {
         let guard: &StoreGuard = &held;
         let mut records = load_for_write(&layout, guard)?;
         let before = records.clone();
@@ -187,6 +203,23 @@ where
             super::transition::remember_records(&owner, &records);
         }
         Ok(out)
+    })
+    .await
+}
+
+/// Reads the records under the lock and publishes them to memory
+/// (`transition::remember_records`) while it is held, so the publication is
+/// ordered with every commit (startup).
+pub(super) async fn refresh_memory(
+    ctx: &Arc<ExtensionsCtx>,
+) -> Result<InstallRecords, InstallError> {
+    let guard = Arc::new(lock(&ctx.layout, ctx.lock_wait).await?);
+    let layout = ctx.layout.clone();
+    let owner = Arc::clone(ctx);
+    locked(&guard, move || {
+        let records = load_records_blocking(&layout)?;
+        super::transition::remember_records(&owner, &records);
+        Ok(records)
     })
     .await
 }
@@ -227,27 +260,44 @@ pub(super) fn commit_change(record: &mut InstallRecord) {
     record.updated_at_ms = now_ms();
 }
 
+/// The key in `records.json` (beside `format` and `extensions`) of the
+/// highest record generation ever written to the file; kept when records
+/// are deleted, so a reinstall never repeats a generation.
+const GENERATION_HIGH_WATER: &str = "generationHighWater";
+
+/// The highest generation `records` names or has named.
+fn generation_high_water(records: &InstallRecords) -> RecordGeneration {
+    let named = records
+        .extensions
+        .values()
+        .map(|record| record.generation)
+        .max()
+        .unwrap_or_default();
+    let kept = records
+        .extra
+        .get(GENERATION_HIGH_WATER)
+        .and_then(serde_json::Value::as_u64)
+        .map(RecordGeneration::new)
+        .unwrap_or_default();
+    named.max(kept)
+}
+
 /// The generation of a fresh record of `records` (computed under the lock
-/// that writes it): the clock in microseconds, and past every generation in
-/// the file. An uninstalled record is gone from the file, so a counter from
-/// 1 would hand an id reinstalled later the generation it had before, and a
-/// preview or settings form of the removed install would match the new one;
-/// a record's generation grows by one per committed change, each an atomic
-/// file write, far slower than one per microsecond. Microseconds stay below
-/// 2^53 (JSON numbers in the interface) for centuries.
+/// that writes it): past every generation the file has ever named (its
+/// high-water mark survives deletions, see [`save_records`]), and at least
+/// the clock in microseconds (so a restored older file is unlikely to hand
+/// out a generation a removed install had: a generation grows by one per
+/// committed change, each an atomic file write, far slower than one per
+/// microsecond). Microseconds stay below 2^53 (JSON numbers in the
+/// interface) for centuries. A preview or settings form of a removed install
+/// therefore never matches a new install of the id.
 pub(super) fn fresh_generation(records: &InstallRecords) -> RecordGeneration {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX))
         .unwrap_or(0);
-    let past = records
-        .extensions
-        .values()
-        .map(|record| record.generation.next())
-        .max()
-        .unwrap_or_default();
     RecordGeneration::new(now)
-        .max(past)
+        .max(generation_high_water(records).next())
         .max(RecordGeneration::new(1))
 }
 
@@ -318,6 +368,13 @@ pub fn save_records(
     atomic::create_dir_all_durable(root).map_err(io_at(root))?;
     let mut out = records.clone();
     out.format = RECORDS_FORMAT;
+    let high_water = generation_high_water(records);
+    if high_water > RecordGeneration::default() {
+        out.extra.insert(
+            GENERATION_HIGH_WATER.to_owned(),
+            serde_json::Value::from(high_water.get()),
+        );
+    }
     atomic::write_json(&path, &out).map_err(io_at(&path))
 }
 
@@ -548,6 +605,23 @@ pub fn save_settings_snapshot(
     atomic::create_dir_all_durable(&dir).map_err(io_at(&dir))?;
     let path = layout.settings_snapshot_file(instance, generation);
     atomic::write_json(&path, snapshot).map_err(io_at(&path))
+}
+
+/// Deletes one settings snapshot file under the lock (one written for a
+/// write that was then refused); a missing file is fine.
+pub(super) fn remove_settings_snapshot(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    instance: &InstanceId,
+    generation: SettingsGeneration,
+) -> Result<(), InstallError> {
+    let _ = guard;
+    let path = layout.settings_snapshot_file(instance, generation);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(InstallError::Io { path, error }),
+    }
 }
 
 /// Reads one settings snapshot; `None` when the file is missing.

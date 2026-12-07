@@ -140,6 +140,9 @@ pub struct SwitchTable {
     /// extension, as the records say (refreshed on every record write and
     /// at startup): read on the hook hot path without touching the disk.
     pub auto_answer: RwLock<BTreeMap<ExtensionId, bool>>,
+    /// One drain at a time per instance: a stop that overlaps a drain in
+    /// progress waits for it to finish (the process gone) before it goes on.
+    pub drains: Mutex<BTreeMap<InstanceId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Owning the switch of one instance. Dropping it releases ownership unless
@@ -556,25 +559,52 @@ pub async fn deactivate(
 }
 
 /// Drains whatever runs for `instance`: the activation it was last
-/// published with when known (falling back to the current one when that is
-/// no longer it), else the current one.
+/// published with when known, else the current one. Waits for a drain of
+/// the instance already in progress first (an overlapping stop does not go
+/// on while the process of the first is still ending).
+///
+/// When the remembered activation is no longer the current one, only a stop
+/// (`reason` disable, uninstall, unlink, pause, suspension) drains the
+/// current one instead; anything else (a reload, restart or update) leaves
+/// it alone: it belongs to a newer owner.
 pub(super) async fn drain(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
     reason: RevokeReason,
 ) -> Result<RevokeOutcome, InstallError> {
+    let serial = Arc::clone(
+        hold(&ctx.switches.drains)
+            .entry(instance.clone())
+            .or_default(),
+    );
+    let _draining = serial.lock().await;
     let expected = match current_activation(ctx, instance) {
         Some(activation) => ExpectedActivation::Exactly(activation.activation),
         None => ExpectedActivation::Current,
     };
+    let fallback = is_stop_reason(reason) && matches!(expected, ExpectedActivation::Exactly(_));
     match deactivate(ctx, instance, expected, reason).await {
         Err(InstallError::Lifecycle(error))
-            if matches!(error.as_ref(), LifecycleError::Revoke(_)) =>
+            if fallback && matches!(error.as_ref(), LifecycleError::Revoke(_)) =>
         {
             deactivate(ctx, instance, ExpectedActivation::Current, reason).await
         }
         other => other,
     }
+}
+
+/// Whether `reason` ends the instance whatever runs (a stop), rather than
+/// replacing one activation.
+fn is_stop_reason(reason: RevokeReason) -> bool {
+    matches!(
+        reason,
+        RevokeReason::Disabled
+            | RevokeReason::Uninstalled
+            | RevokeReason::Unlinked
+            | RevokeReason::Paused
+            | RevokeReason::Suspended
+            | RevokeReason::ApprovalWithdrawn
+    )
 }
 
 /// [`drain`], logging a failure (a stop goes on either way: the activation
@@ -597,17 +627,17 @@ pub(super) async fn drain_logged(
 /// Writes `intent` into `id`'s record (atomic, under `extensions.lock`) and
 /// returns the new record. The answer to the user waits for this write.
 ///
-/// A pending `Uninstall` intent is never replaced (a disable, a suspension,
-/// a pause or a second uninstall arriving while it drains): the record
-/// keeps it, and the uninstall still finishes. The record returned says
-/// which intent is in effect.
+/// A stronger intent already written is kept ([`intent_rank`]: an
+/// uninstall over everything, a disable over a suspension or a pause), so
+/// the stop it stands for still finishes; an equal one is replaced. The
+/// record returned says which intent is in effect.
 pub async fn write_stop_intent(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     intent: StopIntent,
 ) -> Result<InstallRecord, InstallError> {
     let record = store::modify_record(ctx, id, move |record| {
-        if !is_uninstall_intent(&record.stop_intent) {
+        if intent_rank(&intent) >= record.stop_intent.as_ref().map_or(0, intent_rank) {
             record.stop_intent = Some(intent);
         }
         Ok(())
@@ -617,8 +647,15 @@ pub async fn write_stop_intent(
     Ok(record)
 }
 
-fn is_uninstall_intent(intent: &Option<StopIntent>) -> bool {
-    matches!(intent, Some(StopIntent::Uninstall { .. }))
+/// Which stop intent wins when one is already written: an uninstall over
+/// everything, a disable over a suspension or a pause (the record keeps the
+/// stronger one; the weaker stop still drains).
+pub(super) fn intent_rank(intent: &StopIntent) -> u8 {
+    match intent {
+        StopIntent::Uninstall { .. } => 3,
+        StopIntent::Disable { .. } => 2,
+        StopIntent::Suspend { .. } | StopIntent::PauseForDevLink { .. } => 1,
+    }
 }
 
 fn is_disable_intent(intent: &Option<StopIntent>) -> bool {
@@ -667,26 +704,22 @@ pub async fn set_enabled(
         let written = write_stop_intent(ctx, id, intent.clone()).await;
         drain_logged(ctx, &instance, RevokeReason::Disabled).await;
         let written = written?;
-        // Applied to the install the intent was written to (an uninstall
-        // and a reinstall meanwhile make it another one: left alone); the
-        // intent cleared only when it is still this one.
-        let installed_at_ms = written.installed_at_ms;
+        // Finished only while the record still carries this intent: an
+        // enable, a second disable or an uninstall meanwhile (here or in
+        // another Codeg on the data directory) changed it, and that
+        // operation decides; a stronger intent kept by the write (an
+        // uninstall) finishes by itself.
         let finished = store::update_records(ctx, move |_layout, _guard, records| {
             let Some(record) = records
                 .extensions
                 .get_mut(&written.id)
-                .filter(|record| record.installed_at_ms == installed_at_ms)
+                .filter(|record| record.stop_intent.as_ref() == Some(&intent))
             else {
                 return Ok(false);
             };
-            let before = record.clone();
             record.enabled = false;
-            if record.stop_intent.as_ref() == Some(&intent) {
-                record.stop_intent = None;
-            }
-            if *record != before {
-                store::commit_change(record);
-            }
+            record.stop_intent = None;
+            store::commit_change(record);
             Ok(true)
         })
         .await?;
@@ -694,7 +727,7 @@ pub async fn set_enabled(
             tracing::info!(
                 target: "codeg_lib::harness::extensions::transition",
                 %instance,
-                "[extensions] the disabled install was replaced meanwhile; left as it is"
+                "[extensions] another operation changed the record during the disable; it decides"
             );
         }
         announce(ctx, Some(&instance));
@@ -732,48 +765,41 @@ pub async fn uninstall(
 }
 
 /// The part of an uninstall after the drain (also the replay of an
-/// `Uninstall` stop intent): under `extensions.lock`, only while the record
-/// still carries `intent` (an overlapping uninstall that finished first, or
-/// a reinstall after it, leaves nothing for this one to do), the cleanup
-/// log entry, the secrets, the files and the record; then the instance's
-/// storage rows.
+/// `Uninstall` stop intent), all under one `extensions.lock` acquisition and
+/// only while the record still carries `intent` (an overlapping uninstall
+/// that finished first, or a reinstall after it, leaves nothing for this one
+/// to do): the instance's storage rows (the lock keeps a reinstall of the id
+/// by any Codeg on this data directory out until they are gone), then the
+/// cleanup log entry, the secrets, the files and the record.
 async fn finish_uninstall(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     intent: StopIntent,
 ) -> Result<(), InstallError> {
     let instance = InstanceId::installed(id.clone());
-    let secrets = Arc::clone(&ctx.secrets);
-    let probe = instance.clone();
-    let target = id.clone();
-    let finished = store::update_records(ctx, move |layout, guard, records| {
-        let ours = records
-            .get(&target)
-            .is_some_and(|record| record.stop_intent.as_ref() == Some(&intent));
-        if !ours || !matches!(intent, StopIntent::Uninstall { .. }) {
-            return Ok(None);
-        }
-        secrets_index::begin_cleanup(layout, guard, &probe)?;
-        let finished = secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe)?;
-        store::remove_extension_files(layout, guard, &target)?;
-        records.extensions.remove(&target);
-        Ok(Some(finished))
-    })
-    .await?;
-    let Some(finished) = finished else {
+    if !matches!(intent, StopIntent::Uninstall { .. }) {
+        return Ok(());
+    }
+    let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
+    let ours = {
+        let layout = ctx.layout.clone();
+        let target = id.clone();
+        let wanted = intent.clone();
+        store::locked(&guard, move || {
+            Ok(store::load_records_blocking(&layout)?
+                .get(&target)
+                .is_some_and(|record| record.stop_intent.as_ref() == Some(&wanted)))
+        })
+        .await?
+    };
+    if !ours {
+        drop(guard);
         tracing::info!(
             target: "codeg_lib::harness::extensions::transition",
             %instance,
             "[extensions] the uninstall was finished by another operation"
         );
         return Ok(());
-    };
-    if !finished {
-        tracing::warn!(
-            target: "codeg_lib::harness::extensions::transition",
-            %instance,
-            "[extensions] uninstalled; some secrets wait for the next cleanup replay"
-        );
     }
     // The storage rows have no owner any more; a failure here does not undo
     // the uninstall.
@@ -787,6 +813,37 @@ async fn finish_uninstall(
             %instance,
             "[extensions] the storage rows of an uninstalled extension were not deleted: {error}"
         );
+    }
+    let secrets = Arc::clone(&ctx.secrets);
+    let probe = instance.clone();
+    let target = id.clone();
+    let finished = store::update_records_locked(ctx, &guard, move |layout, guard, records| {
+        let ours = records
+            .get(&target)
+            .is_some_and(|record| record.stop_intent.as_ref() == Some(&intent));
+        if !ours {
+            return Ok(None);
+        }
+        secrets_index::begin_cleanup(layout, guard, &probe)?;
+        let finished = secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe)?;
+        store::remove_extension_files(layout, guard, &target)?;
+        records.extensions.remove(&target);
+        Ok(Some(finished))
+    })
+    .await;
+    drop(guard);
+    match finished? {
+        None => tracing::info!(
+            target: "codeg_lib::harness::extensions::transition",
+            %instance,
+            "[extensions] the uninstall was finished by another operation"
+        ),
+        Some(false) => tracing::warn!(
+            target: "codeg_lib::harness::extensions::transition",
+            %instance,
+            "[extensions] uninstalled; some secrets wait for the next cleanup replay"
+        ),
+        Some(true) => {}
     }
     forget_activation(ctx, &instance);
     set_blocked(ctx, &instance, None);
@@ -1149,37 +1206,7 @@ pub async fn replay_stop_intents(
         let Some(intent) = record.stop_intent.clone() else {
             continue;
         };
-        let result = match intent {
-            StopIntent::Disable { .. } => store::modify_record(ctx, id, |record| {
-                record.enabled = false;
-                record.stop_intent = None;
-                Ok(())
-            })
-            .await
-            .map(|_| ()),
-            uninstall @ StopIntent::Uninstall { .. } => finish_uninstall(ctx, id, uninstall).await,
-            StopIntent::Suspend {
-                reason,
-                requested_at_ms,
-            } => store::modify_record(ctx, id, move |record| {
-                let revision = guard::srn_item(record).map_or(0, |(_, revision)| revision);
-                record.suspension = Some(Suspension {
-                    reason,
-                    revision,
-                    at_ms: requested_at_ms,
-                });
-                record.stop_intent = None;
-                Ok(())
-            })
-            .await
-            .map(|_| ()),
-            StopIntent::PauseForDevLink { .. } => store::modify_record(ctx, id, |record| {
-                record.stop_intent = None;
-                Ok(())
-            })
-            .await
-            .map(|_| ()),
-        };
+        let result = replay_intent(ctx, id, intent).await;
         match result {
             Ok(()) => replayed.push(id.clone()),
             Err(error) => tracing::warn!(
@@ -1190,6 +1217,51 @@ pub async fn replay_stop_intents(
         }
     }
     Ok(replayed)
+}
+
+/// Replays one stop intent read without the lock: carried out under the
+/// lock only while the record still carries exactly that intent (another
+/// Codeg on the data directory may have replaced or finished it since).
+async fn replay_intent(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    intent: StopIntent,
+) -> Result<(), InstallError> {
+    if matches!(intent, StopIntent::Uninstall { .. }) {
+        return finish_uninstall(ctx, id, intent).await;
+    }
+    let target = id.clone();
+    store::update_records(ctx, move |_layout, _guard, records| {
+        let Some(record) = records
+            .extensions
+            .get_mut(&target)
+            .filter(|record| record.stop_intent.as_ref() == Some(&intent))
+        else {
+            return Ok(());
+        };
+        match &intent {
+            StopIntent::Disable { .. } => record.enabled = false,
+            StopIntent::Suspend {
+                reason,
+                requested_at_ms,
+            } => {
+                if record.suspension.is_none() {
+                    let revision = guard::srn_item(record).map_or(0, |(_, revision)| revision);
+                    record.suspension = Some(Suspension {
+                        reason: reason.clone(),
+                        revision,
+                        at_ms: *requested_at_ms,
+                    });
+                }
+            }
+            // Links do not survive a restart: the copy resumes.
+            StopIntent::PauseForDevLink { .. } | StopIntent::Uninstall { .. } => {}
+        }
+        record.stop_intent = None;
+        store::commit_change(record);
+        Ok(())
+    })
+    .await
 }
 
 /// See `ExtensionInstaller::startup`. Also spawns the reload worker
@@ -1229,8 +1301,9 @@ pub async fn startup(ctx: &Arc<ExtensionsCtx>) -> Result<StartupReport, InstallE
         .await?
     };
 
-    let records = store::load_records(ctx).await?;
-    remember_records(ctx, &records);
+    // Read and published to memory under the lock, so a commit made
+    // meanwhile is never overwritten in memory by this older read.
+    let records = store::refresh_memory(ctx).await?;
     for (id, record) in &records.extensions {
         if !record.enabled {
             continue;

@@ -171,6 +171,7 @@ fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
     );
 }
 
+#[cfg(test)]
 fn remove_link(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> Option<DevLinkState> {
     hold(&ctx.dev_links.links).remove(id)
 }
@@ -299,45 +300,13 @@ pub async fn link(
             .saturating_add(1),
     );
 
-    // The installed copy of the id pauses: the intent first, then the drain.
-    let paused_installed = match &installed {
-        Some(_) if installed_runs => {
-            transition::write_stop_intent(
-                ctx,
-                &id,
-                StopIntent::PauseForDevLink {
-                    link: generation,
-                    requested_at_ms: now_ms(),
-                },
-            )
-            .await?;
-            let installed_instance = InstanceId::installed(id.clone());
-            let pause = transition::take_over(ctx, &installed_instance, SwitchOp::DevLink);
-            transition::drain_logged(ctx, &installed_instance, RevokeReason::Paused).await;
-            drop(pause);
-            true
-        }
-        Some(record) => matches!(record.stop_intent, Some(StopIntent::PauseForDevLink { .. })),
-        None => false,
-    };
-
-    // A link keeps the settings of the links before it.
-    let layout = ctx.layout.clone();
-    let probe = instance.clone();
-    let settings = store::off_thread(move || {
-        let Some(generation) = store::latest_settings_generation(&layout, &probe)? else {
-            return Ok(None);
-        };
-        Ok(
-            store::load_settings_snapshot(&layout, &probe, generation)?.map(|snapshot| {
-                SettingsBinding {
-                    generation,
-                    schema_version: snapshot.schema_version,
-                }
-            }),
-        )
-    })
-    .await?;
+    // A link keeps the settings of the links before it: the newest snapshot
+    // of `dev:<id>`, read under the lock settings writes commit under.
+    let settings = latest_dev_settings(ctx, &instance).await?;
+    // The link is in place before the installed copy is looked at: from
+    // here on every activation of the installed copy is refused
+    // (eligibility), and taking its switch over below revokes one that is
+    // in flight, so the two never run together.
     insert_link(
         ctx,
         DevLinkRecord {
@@ -345,11 +314,20 @@ pub async fn link(
             path: folder,
             generation,
             confirmed_grants: Some(grants),
-            paused_installed,
+            paused_installed: false,
             settings,
             linked_at_ms: now_ms(),
         },
     );
+    let paused_installed = match pause_installed(ctx, &id, generation).await {
+        Ok(paused) => paused,
+        Err(error) => {
+            remove_link_of(ctx, &id, generation);
+            transition::announce(ctx, Some(&instance));
+            return Err(error);
+        }
+    };
+    set_paused_installed(ctx, &id, generation, paused_installed);
     transition::set_blocked(ctx, &instance, None);
     transition::announce(ctx, Some(&instance));
     let activation = match transition::activate(ctx, &lease, ActivationCause::DevLink).await {
@@ -374,18 +352,113 @@ pub async fn link(
     })
 }
 
+/// The newest settings snapshot of a link instance, under
+/// `extensions.lock`.
+async fn latest_dev_settings(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Result<Option<SettingsBinding>, InstallError> {
+    let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
+    let layout = ctx.layout.clone();
+    let probe = instance.clone();
+    store::locked(&guard, move || {
+        let Some(generation) = store::latest_settings_generation(&layout, &probe)? else {
+            return Ok(None);
+        };
+        Ok(
+            store::load_settings_snapshot(&layout, &probe, generation)?.map(|snapshot| {
+                SettingsBinding {
+                    generation,
+                    schema_version: snapshot.schema_version,
+                }
+            }),
+        )
+    })
+    .await
+}
+
+/// Pauses the installed copy of `id` for the link of `generation` (already
+/// in place): takes its switch over (an install, enable or update in flight
+/// gives up without publishing), writes the `PauseForDevLink` intent when it
+/// is enabled and has no stop pending (the intent first), then drains what
+/// runs. `Ok(true)` when it was paused.
+async fn pause_installed(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    generation: LinkGeneration,
+) -> Result<bool, InstallError> {
+    let installed = InstanceId::installed(id.clone());
+    let pause = transition::take_over(ctx, &installed, SwitchOp::DevLink);
+    let record = store::load_records(ctx).await?.get(id).cloned();
+    let paused = match &record {
+        Some(record) if record.enabled && record.stop_intent.is_none() => {
+            transition::write_stop_intent(
+                ctx,
+                id,
+                StopIntent::PauseForDevLink {
+                    link: generation,
+                    requested_at_ms: now_ms(),
+                },
+            )
+            .await?;
+            true
+        }
+        Some(record) => matches!(record.stop_intent, Some(StopIntent::PauseForDevLink { .. })),
+        None => false,
+    };
+    if paused || transition::current_activation(ctx, &installed).is_some() {
+        transition::drain_logged(ctx, &installed, RevokeReason::Paused).await;
+    }
+    drop(pause);
+    Ok(paused)
+}
+
+/// Notes on the link of `id` (still of `generation`) whether it paused the
+/// installed copy.
+fn set_paused_installed(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    generation: LinkGeneration,
+    paused: bool,
+) {
+    if let Some(state) = hold(&ctx.dev_links.links)
+        .get_mut(id)
+        .filter(|state| state.record.generation == generation)
+    {
+        state.record.paused_installed = paused;
+    }
+}
+
+/// Removes the link of `id` only while it is still the one of `generation`.
+fn remove_link_of(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    generation: LinkGeneration,
+) -> Option<DevLinkState> {
+    let mut links = hold(&ctx.dev_links.links);
+    if links
+        .get(id)
+        .is_some_and(|state| state.record.generation == generation)
+    {
+        links.remove(id)
+    } else {
+        None
+    }
+}
+
 /// See `ExtensionInstaller::dev_unlink`.
 pub async fn unlink(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
 ) -> Result<DevUnlinkResponse, InstallError> {
     let instance = InstanceId::dev(id.clone());
-    if link_record(ctx, id).is_none() {
+    let Some(link) = link_record(ctx, id) else {
         return Ok(DevUnlinkResponse { unlinked: false });
-    }
+    };
     let lease = transition::take_over(ctx, &instance, SwitchOp::DevUnlink);
     transition::drain_logged(ctx, &instance, RevokeReason::Unlinked).await;
-    let removed = remove_link(ctx, id).map(|state| state.record.generation);
+    // Only the link this unlink was asked for.
+    let removed = remove_link_of(ctx, id, link.generation).map(|state| state.record.generation);
     drop(lease);
     transition::set_blocked(ctx, &instance, None);
     transition::announce(ctx, Some(&instance));
