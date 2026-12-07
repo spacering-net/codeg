@@ -544,6 +544,20 @@ pub(crate) fn restore_links(staging_root: &Path) -> Result<(), AppCommandError> 
                 .map_err(AppCommandError::io)?;
         }
     }
+    // A declared empty directory must still be empty: a file system that
+    // folds two spellings (case, Unicode normalization) together would
+    // otherwise let it, and any link naming it, stand for a populated one.
+    for (revision, found) in &revisions {
+        let revision_rel = snapshot_rel_path(revision).ok_or_else(corrupted_error)?;
+        for dir in &found.empty_dirs {
+            let rel = snapshot_rel_path(dir).ok_or_else(corrupted_error)?;
+            let mut listing =
+                fs::read_dir(tree.join(&revision_rel).join(rel)).map_err(AppCommandError::io)?;
+            if listing.next().is_some() {
+                return Err(corrupted_error());
+            }
+        }
+    }
     fs::remove_file(&list_path).map_err(AppCommandError::io)?;
     Ok(())
 }
