@@ -225,18 +225,6 @@ async fn async_main(
     // fire the trigger instead of ending the process on the spot. Installed
     // before anything starts; the task ends once the trigger fires.
     let _signals = listen_for_exit_signals(exit.clone());
-    // Until the server is about to serve, an exit request ends the process at
-    // once, as it did before this shutdown path: startup may wait on the
-    // network (an IM channel's first contact) far longer than a container's
-    // stop grace. Disarmed right before CLI access and the extensions start.
-    let startup_exit = {
-        let exit = exit.clone();
-        tokio::spawn(async move {
-            let cause = exit.fired().await;
-            tracing::info!("[SERVER] stopping during startup ({cause:?})");
-            std::process::exit(0);
-        })
-    };
 
     // The personal agent's hooks into the ACP layer and the board.
     // Process-wide and stateless until the agent's host is built, so first,
@@ -456,6 +444,29 @@ async fn async_main(
         extensions_switch: extensions_switch.clone(),
         extensions,
     });
+    // Until the server is about to serve, an exit request is taken here, at
+    // once, through the same shutdown path: the rest of startup may wait on
+    // the network (an IM channel's first contact) far longer than a
+    // container's stop grace, while what it already started (an IM channel
+    // can launch agents) must still be ended. Handed over to the serve loop
+    // below; one that fired before `state` existed is taken here too (the
+    // trigger keeps it).
+    let (serving_tx, serving_rx) = tokio::sync::oneshot::channel::<()>();
+    let startup_exit = {
+        let exit = exit.clone();
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                cause = exit.fired() => {
+                    tracing::info!("[SERVER] stopping during startup ({cause:?})");
+                    finish_server(&state).await;
+                    std::process::exit(0);
+                }
+                _ = serving_rx => {}
+            }
+        })
+    };
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());
@@ -861,9 +872,11 @@ async fn async_main(
         );
     }
 
-    // From here on an exit request takes the shutdown path below (a request
-    // that came meanwhile is kept by the trigger).
-    startup_exit.abort();
+    // From here on the serve loop below takes an exit request (one that comes
+    // meanwhile is kept by the trigger). When the startup watcher took one
+    // already, it ends the process and this await never returns.
+    let _ = serving_tx.send(());
+    let _ = startup_exit.await;
 
     // Command-line access, unless the setting is off. Every return after this
     // point stops it again (the serve error path and the end of `main`).
@@ -939,16 +952,28 @@ async fn async_main(
         }
     };
     exit.trigger(ExitCause::Requested);
+    finish_server(&state).await;
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// The server's one shutdown path once its [`ExitTrigger`] fired (plan §5,
+/// deltas D54), from the serve loop or, during startup, from the startup
+/// watcher.
+async fn finish_server(state: &Arc<AppState>) {
     // Open WebSocket handlers end with the server.
     state.web_server_state.shutdown_signal().trigger();
     // No CLI may find this process once it is going, so nothing starts new
     // agents or terminals behind the shutdown below (this also removes the
     // discovery file).
     state.cli_access.stop().await;
-    // The one shutdown path (plan §5, deltas D54): no new extension starts,
-    // extensions get 5 s (then are killed), and side by side every agent
-    // connection and every terminal goes (CCR R1-2: takes the shared state).
-    shut_down_server(&state).await;
+    // No new extension starts, extensions get 5 s (then are killed), and
+    // side by side every agent connection and every terminal goes (CCR
+    // R1-2: takes the shared state).
+    shut_down_server(state).await;
     // The discovery file once more (gone already when `cli_access` had
     // published it) and the broker socket: nothing else removes them.
     let _ = std::fs::remove_file(codeg_lib::cli_run::discovery::file_for(
@@ -962,11 +987,6 @@ async fn async_main(
     // Release any live office watch preview servers (kill_on_drop is the
     // backstop, but this frees their ports promptly).
     codeg_lib::office_watch::stop_all_office_watches();
-    if failed {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
 }
 
 /// Whether whoever runs this server lets it share the screen it runs on with

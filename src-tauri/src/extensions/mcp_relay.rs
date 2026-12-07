@@ -544,6 +544,11 @@ impl McpRelay {
                     error.reason
                 ))
             })?;
+            // Windows compares environment names without case: the declared
+            // (or hook) value replaces an inherited one spelled otherwise
+            // (`HTTP_PROXY` over `http_proxy`) instead of sitting beside it.
+            #[cfg(windows)]
+            env.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
             env.insert(key.clone(), OsString::from(expanded));
         }
         Ok(env)
