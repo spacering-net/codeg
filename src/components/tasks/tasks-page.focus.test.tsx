@@ -44,16 +44,28 @@ vi.mock("@/lib/api", () => ({
   workTaskStart: vi.fn(),
   workTaskUpdate: vi.fn(),
 }))
-// The detail sheet says which task it is open on.
-vi.mock("./task-detail-sheet", () => ({
-  TaskDetailSheet: ({
-    open,
-    task,
-  }: {
-    open: boolean
-    task: { title: string } | null
-  }) => (open ? <div data-testid="task-detail">{task?.title}</div> : null),
-}))
+// The detail sheet says which task it is open on, and which mount of the
+// sheet shows it.
+const sheet = vi.hoisted(() => ({ mounts: 0 }))
+vi.mock("./task-detail-sheet", async () => {
+  const { useState } = await import("react")
+  return {
+    TaskDetailSheet: function TaskDetailSheet({
+      open,
+      task,
+    }: {
+      open: boolean
+      task: { title: string } | null
+    }) {
+      const [mount] = useState(() => ++sheet.mounts)
+      return open ? (
+        <div data-testid="task-detail" data-mount={String(mount)}>
+          {task?.title}
+        </div>
+      ) : null
+    },
+  }
+})
 vi.mock("./task-editor-dialog", () => ({ TaskEditorDialog: () => null }))
 vi.mock("./task-merge-dialog", () => ({ TaskMergeDialog: () => null }))
 vi.mock("./task-complete-dialog", () => ({ TaskCompleteDialog: () => null }))
@@ -192,5 +204,18 @@ describe("TasksPage opened from the aux panel", () => {
       "1"
     )
     expect(peekTasksFocus()).toBeNull()
+  })
+
+  it("starts a fresh detail sheet when another task is asked for over an open one", () => {
+    requestTasksFocus({ folderId: null, taskId: 1 })
+    mount()
+    const first = screen.getByTestId("task-detail")
+    expect(first).toHaveTextContent("Fix the login timeout")
+    const firstMount = first.getAttribute("data-mount")
+
+    act(() => requestTasksFocus({ folderId: null, taskId: 2 }))
+    const second = screen.getByTestId("task-detail")
+    expect(second).toHaveTextContent("Redesign the landing page")
+    expect(second.getAttribute("data-mount")).not.toBe(firstMount)
   })
 })

@@ -85,6 +85,15 @@ export function useTaskDialogs({
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorTask, setEditorTask] = useState<WorkTask | null>(null)
   const [detailTaskId, setDetailTaskId] = useState<number | null>(null)
+  // The sheet is keyed by the last task it opened on: opening another task
+  // while one is shown (a task focus arriving on an open board) starts a
+  // fresh sheet, so the nested session drawer and its connection go with
+  // the old task; closing keeps the key, so the sheet still animates out.
+  const [detailSheetKey, setDetailSheetKey] = useState<number | null>(null)
+  const openDetail = useCallback((taskId: number) => {
+    setDetailTaskId(taskId)
+    setDetailSheetKey(taskId)
+  }, [])
   const [mergeTask, setMergeTask] = useState<WorkTask | null>(null)
   const [mergeOpen, setMergeOpen] = useState(false)
   // The merge dialog's counterpart for a task that changed nothing.
@@ -298,6 +307,7 @@ export function useTaskDialogs({
         onSubmit={submitEditor}
       />
       <TaskDetailSheet
+        key={detailSheetKey ?? undefined}
         open={detailTaskId != null}
         onOpenChange={(o) => {
           if (!o) setDetailTaskId(null)
@@ -384,7 +394,7 @@ export function useTaskDialogs({
   return {
     act,
     handlersFor,
-    openDetail: setDetailTaskId,
+    openDetail,
     openNewTask,
     dialogs,
   }
