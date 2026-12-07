@@ -79,7 +79,7 @@ use super::{
 
 /// Longest `ext~<ext_id>~<agent_id>`, the custom agent id rule of
 /// `codeg_protocol::models::agent`.
-pub const MAX_EXTENSION_AGENT_ID_LEN: usize = 64;
+pub const MAX_EXTENSION_AGENT_ID_LEN: usize = crate::agents::MAX_EXTENSION_AGENT_ID_LEN;
 
 // ---------------------------------------------------------------------------
 // Issues
@@ -1677,11 +1677,7 @@ fn check_mcp(manifest: &Manifest, report: &mut ValidationReport) {
 /// Whether an agent's own id has the allowed characters (the rule of
 /// `codeg_protocol::models::agent::is_valid_extension_agent_local_id`).
 pub fn is_agent_local_id(id: &str) -> bool {
-    !id.is_empty()
-        && !id.starts_with('.')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    crate::agents::is_valid_extension_agent_local_id(id)
 }
 
 fn is_hex64(value: &str) -> bool {
@@ -1704,7 +1700,10 @@ fn check_agents(manifest: &Manifest, report: &mut ValidationReport) {
             issue(format!("{base}/id"), AgentIssue::IdInvalid);
         } else {
             // `ext~` + extension id + `~` + agent id.
-            let length = 4 + manifest.id.as_str().len() + 1 + agent.id.len();
+            let length = crate::agents::EXTENSION_AGENT_ID_PREFIX.len()
+                + manifest.id.as_str().len()
+                + 1
+                + agent.id.len();
             if length > MAX_EXTENSION_AGENT_ID_LEN {
                 issue(
                     format!("{base}/id"),
