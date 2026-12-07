@@ -25,9 +25,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use codeg_extension::ids::ExtensionId;
 use codeg_extension::install::{
-    entry_spec, now_ms, parse_index, IndexEntry, IndexError, IndexExpectation, IndexFile,
-    IndexSubscription, IndexVersion, ResolvedSource, Source, SourceContext, SourceError,
-    SourceKind, SourceProvenance, SourceRegistry, SourceSpec, StagedPackage, UpdateCheck,
+    entry_spec, now_ms, parse_index, IndexEntry, IndexExpectation, IndexFile, IndexSubscription,
+    IndexVersion, ResolvedSource, Source, SourceContext, SourceError, SourceKind, SourceProvenance,
+    SourceRegistry, SourceSpec, StagedPackage, UpdateCheck,
 };
 // CCR(K0b-rt-1): `IndexStatus`, `IndexListing` are in `codeg_extension::install::view`.
 use codeg_extension::install::{IndexListing, IndexListingEntry, IndexStatus};
@@ -669,10 +669,12 @@ pub async fn entries(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexListing
 }
 
 /// The `Index` spec that installs `version` of `id` from the index at
-/// `index_url` (the update `check_update` found): from the last successful
-/// fetch when it lists that version, else from a fresh fetch (kept in the
-/// cache, so a cold or stale cache does not lose an update the check just
-/// saw). An index that does not list it (any more) is `InvalidRequest`.
+/// `index_url` (the update `check_update` found). Always fetches the index
+/// (and keeps the fetch in the cache): `check_update` cannot fill the cache,
+/// and a cached copy may be older than the check (missing the version, or
+/// listing it with a source since replaced, which the preview's resolve
+/// would refuse as drift). An index that does not list it is
+/// `InvalidRequest`.
 // CCR(I5-1): for `update::preview_update`, instead of reading
 // `ctx.indexes.fetched` itself.
 pub async fn version_spec(
@@ -681,24 +683,16 @@ pub async fn version_spec(
     id: &ExtensionId,
     version: &PackageVersion,
 ) -> Result<SourceSpec, InstallError> {
-    let find = |index: &IndexFile| -> Option<Result<SourceSpec, IndexError>> {
-        let entry = index.entry(id)?;
-        let listed = entry.version(version)?;
-        Some(entry_spec(index_url, entry, listed))
-    };
-    if let Some(Some(found)) = ctx.indexes.with_good(index_url, |_, index| find(index)) {
-        return found.map_err(InstallError::from);
-    }
     let index = fetch_and_record(ctx, index_url).await?;
-    match find(&index) {
-        Some(found) => found.map_err(InstallError::from),
-        None => Err(InstallError::InvalidRequest {
-            message: format!(
-                "the index {} does not list {id} {version}",
-                shown_url(index_url)
-            ),
-        }),
-    }
+    let missing = || InstallError::InvalidRequest {
+        message: format!(
+            "the index {} does not list {id} {version}",
+            shown_url(index_url)
+        ),
+    };
+    let entry = index.entry(id).ok_or_else(missing)?;
+    let listed = entry.version(version).ok_or_else(missing)?;
+    entry_spec(index_url, entry, listed).map_err(InstallError::from)
 }
 
 #[cfg(test)]
@@ -1319,7 +1313,8 @@ mod tests {
     #[tokio::test]
     async fn index_version_spec_refetches_a_stale_cache() {
         // An update found by check_update (which cannot reach the cache)
-        // is turned into its spec even when the cache predates it.
+        // is turned into its spec from the live index, even when the cache
+        // predates it or lists the version with a since replaced source.
         online(async {
             let dir = tempfile::tempdir().expect("tempdir");
             let ctx = installer_ctx(dir.path()).await;
@@ -1328,7 +1323,10 @@ mod tests {
             let url = server.url("/index.json");
             let stale: IndexFile = serde_json::from_value(index_json(
                 "ACME",
-                &[("1.1.0", json!({ "github": "acme/board#v1.1.0" }))],
+                &[
+                    ("1.2.0", json!({ "github": "acme/board#v1.2.0" })),
+                    ("1.1.0", json!({ "github": "acme/board#v1.1.0" })),
+                ],
             ))
             .expect("index");
             ctx.indexes.record(
@@ -1339,24 +1337,24 @@ mod tests {
                 },
             );
 
-            // Listed in the cache: no fetch.
-            let spec = version_spec(&ctx, &url, &id(), &version("1.1.0"))
-                .await
-                .expect("cached");
-            assert_eq!(spec, index_spec(&url, github_spec("v1.1.0"), "1.1.0"));
-            assert!(server.seen().is_empty());
-
-            // Not in the cache yet: fetched (and kept).
+            // Same version, source replaced since the cached fetch.
             let spec = version_spec(&ctx, &url, &id(), &version("1.2.0"))
                 .await
                 .expect("fetched");
             assert_eq!(spec, index_spec(&url, npm_spec("1.2.0"), "1.2.0"));
             assert_eq!(server.seen().len(), 1);
+            // The fetch is kept.
             assert_eq!(
                 ctx.indexes
                     .with_good(&url, |_, index| index.extensions[0].versions.len()),
                 Some(3)
             );
+
+            // A version the cache never had.
+            let spec = version_spec(&ctx, &url, &id(), &version("1.0.0"))
+                .await
+                .expect("fetched");
+            assert_eq!(spec, index_spec(&url, archive_spec(), "1.0.0"));
 
             // Not listed at all.
             assert!(matches!(
