@@ -15142,9 +15142,10 @@ fn claude_skipped_settings(e: &agent_client_protocol::Error) -> bool {
 /// that is no URL, managed settings or an organization policy it cannot apply,
 /// a CLI below the required version, an unusable temp directory, a required
 /// sandbox that cannot run, a settings file it skipped
-/// ([`claude_skipped_settings`]), …. Those refuse every session the same way,
-/// so the `session/new` fallback would only announce a fresh start and fail as
-/// well, while the session itself is fine. The reasons of the session
+/// ([`claude_skipped_settings`]), the native binary the SDK cannot find
+/// ([`claude_native_binary_missing`]), …. Those refuse every session the same
+/// way, so the `session/new` fallback would only announce a fresh start and
+/// fail as well, while the session itself is fine. The reasons of the session
 /// ([`classify_session_load_error`]) and those a sign-in fixes (`authRequired`,
 /// which keeps the ladder's own handling) are not this.
 fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
@@ -15155,6 +15156,7 @@ fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
         return false;
     }
     claude_executable_too_old(e)
+        || claude_native_binary_missing(e)
         || ((claude_startup_failure_reason(e).is_some() || claude_skipped_settings(e))
             && classify_session_load_error(e).is_none())
 }
@@ -15174,6 +15176,50 @@ fn claude_executable_too_old(e: &agent_client_protocol::Error) -> bool {
     e.message
         .contains("The Claude Code that CLAUDE_CODE_EXECUTABLE names (")
         && e.message.contains(") is too old")
+}
+
+/// The two sentences the Claude Code SDK uses for "the CLI binary is not
+/// there", which the adapter passes on to codeg.
+const CLAUDE_NATIVE_BINARY_MISSING_MARKERS: &[&str] = &[
+    // `installedClaudeCliPath` (`claude-agent-acp/dist/claude-cli.js`): the
+    // per-platform `@anthropic-ai/claude-agent-sdk-<platform>-<arch>` package
+    // (416 MB, an `optionalDependency`) the SDK runs the CLI out of.
+    "Claude native binary not found",
+    // `bundledClaudeCliPath`: the CLI copy inside the SDK's own vendor folder.
+    "The Claude CLI is missing",
+];
+
+/// Whether Claude Code refused to start because the binary its SDK dependency
+/// carries is not on disk (issue #1446), which fails every session on this
+/// machine the same way.
+///
+/// claude-agent-acp runs the Claude Code binary that
+/// `@anthropic-ai/claude-agent-sdk` resolves from its own folder — either the
+/// per-platform `@anthropic-ai/claude-agent-sdk-<platform>-<arch>` optional
+/// package or the copy the SDK vendors — and says so plainly when neither
+/// exists: "Claude native binary not found for <platform>-<arch>." or
+/// "The Claude CLI is missing: expected <path>.". npm can leave both missing
+/// while answering 0: an `optionalDependency` it cannot fetch (a `.npmrc` with
+/// `omit=optional`, an `npm_config_omit` in the environment, a mirror without
+/// the 416 MB platform package) is a skip, not a failure. So an install that
+/// "succeeded" can still have no CLI behind it.
+///
+/// codeg re-checks the binary after each install and repairs it once
+/// (`commands::acp::verify_or_repair_claude_native_binary`), so this normally
+/// does not reach here; it stays as the backstop for an install made outside
+/// codeg, such as a hand-run `npm install -g`.
+///
+/// The sentence reaches codeg in the message (the adapter makes the SDK's
+/// error the message of a -32603) or in `data.details` (when it wraps the
+/// CLI's own failure), so both are read.
+fn claude_native_binary_missing(e: &agent_client_protocol::Error) -> bool {
+    let details = error_details_text(e);
+    CLAUDE_NATIVE_BINARY_MISSING_MARKERS.iter().any(|&marker| {
+        e.message.contains(marker)
+            || details
+                .as_deref()
+                .is_some_and(|details| details.contains(marker))
+    })
 }
 
 /// An agent's error as the user reads it: its `Display`, the message followed
@@ -35035,6 +35081,88 @@ mod tests {
         }))
         .expect("an ACP error body");
         assert!(!claude_refused_to_start(&raw));
+    }
+
+    /// Issue #1446: `@anthropic-ai/claude-agent-sdk`'s per-platform native
+    /// binary is an `optionalDependency`, so an npm install can answer 0 and
+    /// still leave it out. The adapter then refuses every session with one of
+    /// two sentences, on `session/new`, `session/load` and `session/resume`
+    /// alike, and codeg must end the open there instead of walking the
+    /// resume → load → new ladder and reporting the third failure.
+    #[test]
+    fn missing_claude_native_binary_refuses_start_without_fallback() {
+        let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+            serde_json::from_value(body).expect("an ACP error body")
+        };
+        // The installed-CLI path (`installedClaudeCliPath`).
+        let native = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": {
+                "details": "Claude native binary not found for win32-x64. Reinstall \
+                    @anthropic-ai/claude-agent-sdk without --omit=optional, or set \
+                    CLAUDE_CODE_EXECUTABLE."
+            }
+        }));
+        assert!(claude_native_binary_missing(&native));
+        assert!(claude_refused_to_start(&native));
+        // The machine, not the session: no banner that offers a new session.
+        assert_eq!(classify_session_load_error(&native), None);
+        // The same sentence in the message, as the adapter makes the SDK's own
+        // error the message of a -32603.
+        let in_message = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: Claude native binary not found for linux-x64.",
+        }));
+        assert!(claude_native_binary_missing(&in_message));
+        assert!(claude_refused_to_start(&in_message));
+
+        // The bundled-CLI path (`bundledClaudeCliPath`), in either slot.
+        let bundled = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "The Claude CLI is missing: expected /opt/claude/claude." }
+        }));
+        assert!(claude_native_binary_missing(&bundled));
+        assert!(claude_refused_to_start(&bundled));
+        let bundled_message = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: The Claude CLI is missing: expected \
+                /opt/claude/claude.",
+        }));
+        assert!(claude_native_binary_missing(&bundled_message));
+        assert!(claude_refused_to_start(&bundled_message));
+
+        // A sign-in is not the fix, so `authRequired` keeps the ladder's own
+        // handling even when it carries the sentence.
+        let signed_out = agent_client_protocol::Error::auth_required().data(serde_json::json!({
+            "details": "The Claude CLI is missing: expected /opt/claude/claude."
+        }));
+        assert!(claude_native_binary_missing(&signed_out));
+        assert!(!claude_refused_to_start(&signed_out));
+
+        // Any other -32603 is untouched: the CLI's raw exit stays a dead
+        // session, and a merely similar sentence is not this refusal.
+        let unrelated = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "Claude Code process exited with code 1." }
+        }));
+        assert!(!claude_native_binary_missing(&unrelated));
+        assert!(!claude_refused_to_start(&unrelated));
+        for body in [
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: Claude Code process exited with code 1.",
+            }),
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error",
+                "data": { "details": "internal error: Claude Code process exited with code 1." }
+            }),
+        ] {
+            assert!(!claude_native_binary_missing(&error(body)));
+        }
     }
 
     /// The same lock as above, as each codex-acp version reports it. Both bodies
