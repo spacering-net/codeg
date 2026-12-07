@@ -471,12 +471,27 @@ fn granted_frame_methods(active: &ActiveExtension) -> Vec<String> {
 /// Nothing the extension wrote is interpreted to find the spot: its
 /// comments, `<html>`, `<head>` and any malformed markup all come after the
 /// injection, so the parser always puts the CSP `<meta>` into the document's
-/// head before it sees a single tag of the extension's (an explicit `<head>`
-/// that follows is merged into that head). Skipping the doctype keeps the
-/// document out of quirks mode; a doctype token always ends at its first `>`.
+/// head before it sees a single tag of the extension's. Skipping the doctype
+/// keeps the document out of quirks mode; a doctype token always ends at its
+/// first `>`.
+///
+/// The head the injection opens is the document's head, so the parser
+/// ignores the extension's own `<head>` start tag that follows, attributes
+/// and all (attributes of its `<html>` are still merged onto the root). To
+/// keep them, the injection opens with an explicit `<head>` carrying the
+/// attributes of the extension's `<head>` start tag when the parser would
+/// have used that tag (see [`authored_head_attributes`]). That lookup only
+/// decides which attributes to copy, never where the CSP goes: the injection
+/// point above does not depend on it.
 pub fn inject_into_document(html: &str, csp: &str, bootstrap_json: &str) -> String {
+    let head_attributes = authored_head_attributes(html);
+    let head = if head_attributes.is_empty() {
+        String::new()
+    } else {
+        format!("<head{head_attributes}>")
+    };
     let injection = format!(
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\
+        "{head}<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\
          <script type=\"application/json\" id=\"{FRAME_BOOTSTRAP_ELEMENT_ID}\">{}</script>",
         escape_attribute(csp),
         escape_script_json(bootstrap_json),
@@ -522,6 +537,207 @@ fn injection_point(html: &str) -> usize {
         Some(end) => start + end + 1,
         None => 0,
     }
+}
+
+/// HTML whitespace as the tokenizer sees it (CR is folded into LF before
+/// tokenizing; counted here so raw text needs no preprocessing).
+const HTML_WHITESPACE: [u8; 5] = [b'\t', b'\n', 0x0c, b'\r', b' '];
+
+/// The attributes of the extension's `<head>` start tag, serialized as
+/// ` name="value"…`, when the HTML parser would have used that tag for the
+/// document's head; empty otherwise (no `<head>` tag, no attributes, or the
+/// head would already be implied by the time the tag comes).
+///
+/// Follows the tokenizer and the "before html"/"before head" insertion modes
+/// of the HTML standard: only whitespace, comments (including the abrupt
+/// `<!-->`/`<!--->` and the `--!>` ending), doctypes, bogus comments, an
+/// `<html>` start tag and ignored end tags may come before `<head>`;
+/// anything else implies the head and the tag is then ignored by the parser.
+/// Only attributes with plain names (ASCII letters, digits, `-`, `_`, `:`,
+/// `.`) are copied, the first of duplicates wins (as in the parser), and
+/// values keep their character references (decoded the same way inside the
+/// double quotes they are written in) with `"` escaped.
+fn authored_head_attributes(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut at = 0;
+    loop {
+        while bytes.get(at).is_some_and(|byte| HTML_WHITESPACE.contains(byte)) {
+            at += 1;
+        }
+        let rest = &bytes[at..];
+        if rest.first() != Some(&b'<') {
+            return String::new();
+        }
+        let next = if rest.starts_with(b"<!--") {
+            comment_end(&rest[4..]).map(|len| at + 4 + len)
+        } else if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
+            // A doctype or a bogus comment: both end at the first `>`.
+            position_after(rest, 2, b'>').map(|end| at + end)
+        } else if rest.starts_with(b"</") {
+            match rest.get(2) {
+                Some(b'>') => Some(at + 3),
+                Some(byte) if byte.is_ascii_alphabetic() => match parse_tag(html, at + 2) {
+                    // `</head>`, `</body>`, `</html>` and `</br>` imply the
+                    // head; other end tags are ignored before it.
+                    Some(tag) if matches!(tag.name.as_str(), "head" | "body" | "html" | "br") => {
+                        None
+                    }
+                    Some(tag) => Some(tag.end),
+                    None => None,
+                },
+                Some(_) => position_after(rest, 2, b'>').map(|end| at + end),
+                None => None,
+            }
+        } else if rest.get(1).is_some_and(u8::is_ascii_alphabetic) {
+            match parse_tag(html, at + 1) {
+                Some(tag) if tag.name == "html" => Some(tag.end),
+                Some(tag) if tag.name == "head" => return serialize_attributes(&tag.attributes),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match next {
+            Some(next) => at = next,
+            None => return String::new(),
+        }
+    }
+}
+
+/// The offset just past the first `byte` in `bytes[from..]`, if any.
+fn position_after(bytes: &[u8], from: usize, byte: u8) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .iter()
+        .position(|&b| b == byte)
+        .map(|index| from + index + 1)
+}
+
+/// How many bytes after `<!--` the comment takes, through its end; `None`
+/// when it never ends. A comment ends at `>` or `->` right after the `<!--`
+/// (abrupt closing), else at the first `-->` or `--!>`.
+fn comment_end(after_open: &[u8]) -> Option<usize> {
+    if after_open.starts_with(b">") {
+        return Some(1);
+    }
+    if after_open.starts_with(b"->") {
+        return Some(2);
+    }
+    (0..after_open.len()).find_map(|index| {
+        let tail = &after_open[index..];
+        if tail.starts_with(b"-->") {
+            Some(index + 3)
+        } else if tail.starts_with(b"--!>") {
+            Some(index + 4)
+        } else {
+            None
+        }
+    })
+}
+
+/// A tag as the HTML tokenizer reads it.
+struct ParsedTag<'a> {
+    /// ASCII-lowercased.
+    name: String,
+    /// Names ASCII-lowercased; values as written (quotes removed, character
+    /// references not decoded). Duplicates kept, in order.
+    attributes: Vec<(String, &'a str)>,
+    /// The offset just past the tag's `>`.
+    end: usize,
+}
+
+/// Tokenizes the tag whose name starts at `name_start` (just after `<` or
+/// `</`); `None` when the document ends inside it (the parser drops it).
+fn parse_tag(html: &str, name_start: usize) -> Option<ParsedTag<'_>> {
+    let bytes = html.as_bytes();
+    let is_space = |byte: u8| HTML_WHITESPACE.contains(&byte);
+    let mut at = name_start;
+    while !is_space(*bytes.get(at)?) && !matches!(bytes[at], b'/' | b'>') {
+        at += 1;
+    }
+    let name = html[name_start..at].to_ascii_lowercase();
+    let mut attributes = Vec::new();
+    loop {
+        // Before attribute name (a `/` not followed by `>` only separates).
+        loop {
+            let byte = *bytes.get(at)?;
+            if is_space(byte) || byte == b'/' {
+                at += 1;
+            } else {
+                break;
+            }
+        }
+        if bytes[at] == b'>' {
+            return Some(ParsedTag {
+                name,
+                attributes,
+                end: at + 1,
+            });
+        }
+        // Attribute name: a leading `=` is part of it.
+        let name_from = at;
+        at += 1;
+        while !is_space(*bytes.get(at)?) && !matches!(bytes[at], b'/' | b'>' | b'=') {
+            at += 1;
+        }
+        let attribute = html[name_from..at].to_ascii_lowercase();
+        // After attribute name.
+        while is_space(*bytes.get(at)?) {
+            at += 1;
+        }
+        if bytes[at] != b'=' {
+            attributes.push((attribute, ""));
+            continue;
+        }
+        at += 1;
+        // Before attribute value.
+        while is_space(*bytes.get(at)?) {
+            at += 1;
+        }
+        let value = match bytes[at] {
+            quote @ (b'"' | b'\'') => {
+                let from = at + 1;
+                let close = from + bytes.get(from..)?.iter().position(|&b| b == quote)?;
+                at = close + 1;
+                &html[from..close]
+            }
+            // A missing value: the tag ends here.
+            b'>' => "",
+            _ => {
+                let from = at;
+                while !is_space(*bytes.get(at)?) && bytes[at] != b'>' {
+                    at += 1;
+                }
+                &html[from..at]
+            }
+        };
+        attributes.push((attribute, value));
+    }
+}
+
+/// ` name="value"` for each attribute worth copying (see
+/// [`authored_head_attributes`]).
+fn serialize_attributes(attributes: &[(String, &str)]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::new();
+    for (name, value) in attributes {
+        if seen.contains(&name.as_str()) {
+            continue;
+        }
+        seen.push(name);
+        let plain = name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'));
+        if name.is_empty() || !plain {
+            continue;
+        }
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        out.push_str(&value.replace('"', "&quot;"));
+        out.push('"');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -797,6 +1013,51 @@ mod tests {
         // The CSP is attribute-escaped.
         let quoted = inject_into_document("<head>", "a\"b&c", "{}");
         assert!(quoted.contains("content=\"a&quot;b&amp;c\""));
+    }
+
+    #[test]
+    fn frame_inject_keeps_the_authored_head_attributes() {
+        let meta = "<meta http-equiv=\"Content-Security-Policy\"";
+        let inject = |html: &str| inject_into_document(html, FRAME_CSP, "{}");
+
+        // Copied onto an explicit <head> that opens the injection, before
+        // the CSP; quoting is normalized, references kept, `"` escaped.
+        let page = "<!DOCTYPE html>\n<!-- c --><html lang=\"en\">\
+                    <HEAD Data-Config='{\"a\":1}' class=dark id=\"h&amp;1\" hidden>\
+                    <title>t</title></HEAD><body></body></html>";
+        let injected = inject(page);
+        let (before, after) = injected.split_once(meta).expect("meta injected");
+        assert_eq!(
+            before,
+            "<!DOCTYPE html><head data-config=\"{&quot;a&quot;:1}\" class=\"dark\" \
+             id=\"h&amp;1\" hidden=\"\">"
+        );
+        assert!(after.ends_with(&page["<!DOCTYPE html>".len()..]));
+        assert_eq!(injected.matches("http-equiv=").count(), 1);
+
+        // Reached past comments (malformed ones too), bogus comments and
+        // ignored end tags; the first of duplicate names wins; names that
+        // are not plain are dropped.
+        assert!(inject("<!--><!---><?x><!x></p><head id=a ID=b on\"x=1 =y=2 />")
+            .starts_with(&format!("<head id=\"a\">{meta}")));
+        assert!(inject("<!-- a --!><html><head data-x=\"1\">")
+            .starts_with(&format!("<head data-x=\"1\">{meta}")));
+
+        // Nothing to copy: the head is implied before the tag comes, the tag
+        // sits in a comment or never ends, or it has no attributes.
+        for implied in [
+            "text<head id=x>",
+            "<title>t</title><head id=x>",
+            "</head><head id=x>",
+            "<!-- <head id=x> -->",
+            "<head id=x",
+            "<head id='x>",
+            "<head>",
+            "< head id=x>",
+        ] {
+            assert!(inject(implied).starts_with(meta), "{implied}");
+            assert!(inject(implied).ends_with(implied), "{implied}");
+        }
     }
 
     #[tokio::test]
