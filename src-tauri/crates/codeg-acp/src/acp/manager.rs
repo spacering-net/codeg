@@ -5631,7 +5631,13 @@ impl ConnectionManager {
         // Notes an extension's admission withheld (refused on re-admission,
         // or grown past one response) stay pending for the person to resend;
         // they must not take the batch's room from the notes after them.
-        let pending = prompt_admission::without_withheld_feedback(conn_id, pending);
+        // Only while extensions are on: switched off, every note goes as the
+        // person wrote it (the listener hands over the kept originals).
+        let pending = if prompt_admission::enabled() {
+            prompt_admission::without_withheld_feedback(conn_id, pending)
+        } else {
+            pending
+        };
         bounded_feedback_batch(pending, MAX_FEEDBACK_RESPONSE_BYTES)
     }
 
