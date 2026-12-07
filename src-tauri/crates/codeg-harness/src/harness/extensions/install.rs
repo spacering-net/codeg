@@ -305,15 +305,16 @@ async fn stage(
     })
 }
 
-/// The index's own name, from its last fetch, for an index entry.
+/// The index's own name, from its last successful fetch, for an index
+/// entry: when the latest fetch failed, the one before it (I5's
+/// `last_good`), as the index status shows it.
 pub(super) fn index_name(ctx: &Arc<ExtensionsCtx>, spec: &SourceSpec) -> Option<String> {
     let SourceSpec::Index { index_url, .. } = spec else {
         return None;
     };
-    hold(&ctx.indexes.fetched)
-        .get(index_url)
-        .and_then(|fetch| fetch.outcome.as_ref().ok())
-        .and_then(|file| file.name.clone())
+    ctx.indexes
+        .with_good(index_url, |_, file| file.name.clone())
+        .flatten()
 }
 
 /// Replays the pending cleanup of `instance`'s extension id (installed copy
