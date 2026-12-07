@@ -20,11 +20,18 @@ use crate::models::token_usage::{TokenUsageBreakdownItem, TokenUsageFilter, Toke
 
 /// `usage/summary`. A read-only token usage summary over `range`.
 ///
-/// The range is `[start, end)` in Unix epoch milliseconds. An open end is
-/// resolved to the moment of the call; an open start stays open (from the
-/// first recorded turn) and is reported as the first turn found, or left
-/// absent when there is none. `folderId` includes the worktree folders
-/// created under it (the report expands it); `agent` is an agent's wire id.
+/// The range is `[start, end)` in Unix epoch milliseconds, each end within
+/// 1970-01-01 … 9999-12-31 UTC. An open end is resolved to the moment of the
+/// call; an open start stays open (from the first recorded turn) and is
+/// reported as the first turn found, or left absent when there is none.
+/// `folderId` includes the worktree folders created under it (the report
+/// expands it); `agent` is an agent's wire id.
+///
+/// The dashboard's scan keeps the newest turns when a range holds more than
+/// it sums (`truncated`); the reported `range.start` is then the earliest
+/// turn actually summed (CCR M3-2). `conversationCount` counts the distinct
+/// conversations of the summed turns (the dashboard's headline count follows
+/// the workspace list instead, which is not what the contract describes).
 /// Errors: `invalid_params` (a time out of range, `start` after `end`, a
 /// folder id that is not a number), `internal` (database).
 pub async fn summary(
@@ -61,21 +68,44 @@ pub async fn summary(
         .await
         .map_err(|error| ExtError::internal(format!("token usage: {error}")))?;
 
+    // Every conversation has one agent, so the per-agent distinct counts
+    // add up to the distinct conversations of the summed turns.
+    let mut summed = totals(&report.totals);
+    summed.conversation_count = report
+        .by_agent
+        .iter()
+        .map(|item| item.conversation_count)
+        .sum();
+    let summed_start = if report.truncated {
+        report.first_activity_at.or(start)
+    } else {
+        start.or(report.first_activity_at)
+    };
+
     Ok(UsageSummary {
         range: UsageRange {
-            start: start
-                .or(report.first_activity_at)
-                .map(|at| at.timestamp_millis()),
+            start: summed_start.map(|at| at.timestamp_millis()),
             end: Some(end.timestamp_millis()),
         },
-        totals: totals(&report.totals),
+        totals: summed,
         by_agent: breakdown(&report.by_agent),
         by_model: breakdown(&report.by_model),
         truncated: report.truncated,
     })
 }
 
+/// The last millisecond of 9999-12-31 UTC.
+const MAX_RANGE_MILLIS: i64 = 253_402_300_799_999;
+
+/// A range end as a time. Only 1970-01-01 … 9999-12-31 UTC: the dashboard's
+/// chart bucketing steps a millisecond back from the end and shifts by the
+/// time zone with unchecked arithmetic, which panics at chrono's limits.
 fn at_millis(millis: i64) -> ExtResult<DateTime<Utc>> {
+    if !(0..=MAX_RANGE_MILLIS).contains(&millis) {
+        return Err(ExtError::invalid_params(format!(
+            "{millis} is outside 1970-01-01 … 9999-12-31 UTC"
+        )));
+    }
     DateTime::<Utc>::from_timestamp_millis(millis)
         .ok_or_else(|| ExtError::invalid_params(format!("{millis} is not a representable time")))
 }
@@ -209,6 +239,10 @@ mod tests {
         assert_eq!(august.totals.output_tokens, 18);
         assert_eq!(august.totals.total_tokens, 175);
         assert_eq!(august.totals.turn_count, 3);
+        assert_eq!(
+            august.totals.conversation_count, 2,
+            "the conversations of the summed turns"
+        );
         assert!(!august.truncated);
         assert_eq!(
             august.by_agent.first().map(|item| item.key.as_str()),
@@ -269,5 +303,34 @@ mod tests {
         .await
         .expect_err("start after end");
         assert!(backwards.is(ExtErrorCode::InvalidParams));
+
+        // Times outside 1970 … 9999 are refused before the report runs (its
+        // chart bucketing would overflow at chrono's limits).
+        for range in [
+            UsageRange {
+                start: None,
+                end: Some(i64::MIN),
+            },
+            UsageRange {
+                start: Some(-1),
+                end: None,
+            },
+            UsageRange {
+                start: None,
+                end: Some(i64::MAX),
+            },
+        ] {
+            let error = super::summary(
+                &cx,
+                UsageSummaryParams {
+                    range,
+                    folder_id: None,
+                    agent: None,
+                },
+            )
+            .await
+            .expect_err("out of range");
+            assert!(error.is(ExtErrorCode::InvalidParams), "{range:?}");
+        }
     }
 }

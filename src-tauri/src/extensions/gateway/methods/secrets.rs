@@ -18,6 +18,8 @@
 //! params are read, before any handler runs. Values are never logged and
 //! never put into an error message.
 
+use std::sync::Arc;
+
 use codeg_extension::api::storage::{
     SecretDeleteParams, SecretGetParams, SecretGetResult, SecretSetParams, MAX_SECRET_VALUE_BYTES,
 };
@@ -48,8 +50,9 @@ pub async fn get(cx: &MethodContext<'_>, params: SecretGetParams) -> ExtResult<S
 ///
 /// Errors: `invalid_params` for a value over [`MAX_SECRET_VALUE_BYTES`]
 /// bytes; `invalid_state` while the extension waits for its uninstall
-/// cleanup; `conflict` when `extensions.lock` stays busy; `internal` when the
-/// store fails.
+/// cleanup; `not_found` when the calling activation was revoked before the
+/// write got `extensions.lock`; `conflict` when `extensions.lock` stays busy;
+/// `internal` when the store fails.
 pub async fn set(cx: &MethodContext<'_>, params: SecretSetParams) -> ExtResult<EmptyResult> {
     let SecretSetParams { key, value } = params;
     if value.len() > MAX_SECRET_VALUE_BYTES {
@@ -58,11 +61,17 @@ pub async fn set(cx: &MethodContext<'_>, params: SecretSetParams) -> ExtResult<E
             value.len()
         )));
     }
-    // CCR(M3-1): `ExtensionInstaller::set_own_secret` records the key in the
-    // index (under `extensions.lock`) before it writes the value.
+    // CCR(M3-1), amended by CCR(M3-3): `ExtensionInstaller::set_own_secret`
+    // records the key in the index (under `extensions.lock`) before it writes
+    // the value, and first asks `still_current` under that lock: a write whose
+    // call was dropped on revocation may reach the lock only after an
+    // uninstall finished its cleanup, and must not put the secret back.
+    let gate = Arc::clone(&cx.deps.gate);
+    let activation = cx.activation().clone();
+    let still_current: Box<dyn Fn() -> bool + Send> = Box::new(move || gate.is_valid(&activation));
     cx.deps
         .installer
-        .set_own_secret(cx.instance(), &key, SecretValue::new(value))
+        .set_own_secret(cx.instance(), &key, SecretValue::new(value), still_current)
         .await
         .map_err(ExtError::from)?;
     Ok(EmptyResult {})
