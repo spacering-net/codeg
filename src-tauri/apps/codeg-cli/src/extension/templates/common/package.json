@@ -2,14 +2,16 @@
   "name": "{{name}}",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "dev": "codeg-cli extension dev ."
+    "validate": "codeg-cli extension validate dist",
+    "dev": "codeg-cli extension dev dist",
+    "pack": "codeg-cli extension pack dist"
   },
   "devDependencies": {
-    "@codeg/extension": "^1.0.0",
-    "esbuild": "^0.25.0",
-    "typescript": "^5.6.0"
+    "@codeg/extension": "{{sdk}}",
+    "@types/node": "^20.17.0",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.8.3"
   }
 }

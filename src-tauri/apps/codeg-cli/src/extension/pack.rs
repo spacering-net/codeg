@@ -6,15 +6,29 @@
 //! or `bundleDependencies` forgotten is the usual mistake). Prints the
 //! contentSha256 either way. Offline. Stream C1.
 
+use std::fs;
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 
+use codeg_extension::atomic;
 use codeg_extension::ids::ContentSha256;
+use codeg_extension::manifest::{
+    validate_package, ManifestProblem, PackageRules, MANIFEST_FILE_NAME,
+};
+use codeg_extension::tree_hash::{
+    digest_entries, digest_tree, walk_tree, ExecutableBits, TreeEntry, TreeHashError,
+};
+use codeg_extension::unpack::{unpack_archive_file, UnpackOptions};
+use codeg_protocol::cli_run::wire::Subtype;
 use serde::Serialize;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
 
 use crate::args::GlobalArgs;
 use crate::Failure;
 
-use super::{not_implemented, PackArgs};
+use super::validate::{inspect, print_json, warn_if_dist_also, ValidationSummary};
+use super::PackArgs;
 
 /// What `pack` did (the `--json` output).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -33,44 +47,380 @@ pub struct PackSummary {
 }
 
 /// Runs `pack`.
-pub fn run(global: &GlobalArgs, args: &PackArgs) -> Result<i32, Failure> {
-    // NOT_IMPLEMENTED(C1)
-    let _ = (global, args);
-    Err(not_implemented("C1"))
+pub fn run(_global: &GlobalArgs, args: &PackArgs) -> Result<i32, Failure> {
+    warn_if_dist_also(&args.dir);
+    let summary = match &args.npm {
+        Some(tarball) => check_npm_tarball(&args.dir, tarball)?,
+        None => pack_zip(&args.dir, args.out.as_deref())?,
+    };
+    if args.json {
+        print_json(&summary)?;
+    } else {
+        print_summary(&summary, args.npm.as_deref());
+    }
+    Ok(if summary.missing.is_empty() { 0 } else { 1 })
+}
+
+fn print_summary(summary: &PackSummary, tarball: Option<&Path>) {
+    match (&summary.archive, tarball) {
+        (Some(archive), _) => println!("wrote {}", archive.display()),
+        (None, Some(tarball)) => println!("checked {}", tarball.display()),
+        (None, None) => {}
+    }
+    println!("  files          {}", summary.files);
+    println!("  bytes          {}", summary.bytes);
+    println!("  contentSha256  {}", summary.content_sha256);
+    if tarball.is_some() {
+        if summary.missing.is_empty() {
+            println!("  every file the manifest names is in the tarball");
+        } else {
+            println!(
+                "  missing from the tarball (add them to `files` in package.json, or bundle them):"
+            );
+            for file in &summary.missing {
+                println!("    {file}");
+            }
+        }
+    }
 }
 
 /// Writes the zip of the package in `dir` to `out`. Blocking.
 pub fn write_zip(dir: &Path, out: &Path) -> Result<PackSummary, Failure> {
-    // NOT_IMPLEMENTED(C1)
-    let _ = (dir, out);
-    Err(not_implemented("C1"))
+    pack_zip(dir, Some(out))
+}
+
+/// [`write_zip`]; without `out`, `<id>-<version>.zip` in the current
+/// directory.
+fn pack_zip(dir: &Path, out: Option<&Path>) -> Result<PackSummary, Failure> {
+    let inspection = inspect(dir, false)?;
+    if !inspection.summary.ok {
+        return Err(invalid_package(dir, &inspection.summary));
+    }
+    let out = match out {
+        Some(out) => out.to_path_buf(),
+        None => {
+            let (Some(id), Some(version)) = (
+                inspection.summary.id.as_deref(),
+                inspection.summary.version.as_deref(),
+            ) else {
+                // Unreachable: a valid package has a parsed manifest.
+                return Err(Failure::new(
+                    Subtype::ErrorDuringExecution,
+                    "invalid_package",
+                    format!("{} has no readable manifest", dir.display()),
+                ));
+            };
+            PathBuf::from(format!("{id}-{version}.zip"))
+        }
+    };
+    // `atomic::write_file` writes a sibling first, so the path needs a parent.
+    let out = if out
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty())
+    {
+        out
+    } else {
+        Path::new(".").join(out)
+    };
+
+    let entries: Vec<TreeEntry> = walk_tree(dir, ExecutableBits::FromDisk)
+        .map_err(|error| tree_failure(dir, &error))?
+        .into_iter()
+        .filter(|entry| !in_git_dir(entry.path()))
+        .collect();
+    // Sorted as the hash sorts them, so the same folder gives the same zip.
+    let digest = digest_entries(entries).map_err(|error| tree_failure(dir, &error))?;
+    let bytes = zip_bytes(dir, &digest.entries)?;
+    atomic::write_file(&out, &bytes).map_err(|error| {
+        Failure::new(
+            Subtype::ErrorDuringExecution,
+            "io_error",
+            format!("cannot write {}: {error}", out.display()),
+        )
+    })?;
+    Ok(PackSummary {
+        archive: Some(out),
+        content_sha256: digest.content_sha256,
+        files: digest.files,
+        bytes: digest.bytes,
+        missing: Vec::new(),
+    })
+}
+
+/// `.git` itself or anything below it.
+fn in_git_dir(path: &str) -> bool {
+    path == ".git" || path.starts_with(".git/")
+}
+
+/// The zip of `entries` (read from `dir`): fixed timestamps, `0o755` for
+/// executable files and `0o644` for the rest, links stored as links.
+fn zip_bytes(dir: &Path, entries: &[TreeEntry]) -> Result<Vec<u8>, Failure> {
+    let zip_failure = |error: zip::result::ZipError| {
+        Failure::new(
+            Subtype::ErrorDuringExecution,
+            "zip_failed",
+            format!("cannot write the zip: {error}"),
+        )
+    };
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    // A fixed time (1980-01-01): the zip depends on the files only.
+    let base = SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    for entry in entries {
+        match entry {
+            TreeEntry::File {
+                path,
+                size,
+                executable,
+                ..
+            } => {
+                let options = base
+                    .unix_permissions(if *executable { 0o755 } else { 0o644 })
+                    .large_file(*size >= u64::from(u32::MAX));
+                writer
+                    .start_file(path.as_str(), options)
+                    .map_err(zip_failure)?;
+                let source = path
+                    .split('/')
+                    .fold(dir.to_path_buf(), |acc, segment| acc.join(segment));
+                let mut file =
+                    fs::File::open(&source).map_err(|error| read_failure(&source, &error))?;
+                io::copy(&mut file, &mut writer).map_err(|error| read_failure(&source, &error))?;
+            }
+            TreeEntry::Symlink { path, target } => {
+                writer
+                    .add_symlink(path.as_str(), target.as_str(), base.unix_permissions(0o777))
+                    .map_err(zip_failure)?;
+            }
+        }
+    }
+    let cursor = writer.finish().map_err(zip_failure)?;
+    Ok(cursor.into_inner())
 }
 
 /// Checks an `npm pack` tarball against the package in `dir`. Blocking.
 pub fn check_npm_tarball(dir: &Path, tarball: &Path) -> Result<PackSummary, Failure> {
-    // NOT_IMPLEMENTED(C1)
-    let _ = (dir, tarball);
-    Err(not_implemented("C1"))
+    let inspection = inspect(dir, false)?;
+    let manifest = match inspection.manifest {
+        Some(manifest) if inspection.summary.ok => manifest,
+        _ => return Err(invalid_package(dir, &inspection.summary)),
+    };
+
+    let staging = tempfile::tempdir().map_err(|error| {
+        Failure::new(
+            Subtype::ErrorDuringExecution,
+            "io_error",
+            format!("cannot make a temporary directory: {error}"),
+        )
+    })?;
+    let root = staging.path().join("package");
+    // npm puts the package under `package/`; that directory is the root.
+    let options = UnpackOptions {
+        subdir: Some("package".to_owned()),
+        ..UnpackOptions::default()
+    };
+    let report = unpack_archive_file(tarball, &root, &options).map_err(|error| {
+        Failure::new(
+            Subtype::ErrorDuringExecution,
+            "unreadable_tarball",
+            format!("cannot unpack {}: {error}", tarball.display()),
+        )
+    })?;
+    let digest = digest_tree(&root, ExecutableBits::Listed(&report.executables))
+        .map_err(|error| tree_failure(tarball, &error))?;
+
+    let mut missing = Vec::new();
+    if digest.file_size(MANIFEST_FILE_NAME).is_none() {
+        missing.push(MANIFEST_FILE_NAME.to_owned());
+    }
+    let checked = validate_package(&manifest, &digest, &PackageRules::self_installed());
+    for issue in checked.issues {
+        if let ManifestProblem::FileMissing { file } = issue.problem {
+            if !missing.contains(&file) {
+                missing.push(file);
+            }
+        }
+    }
+    Ok(PackSummary {
+        archive: None,
+        content_sha256: digest.content_sha256,
+        files: digest.files,
+        bytes: digest.bytes,
+        missing,
+    })
+}
+
+/// The failure of packing an invalid package: its errors, one per line.
+fn invalid_package(dir: &Path, summary: &ValidationSummary) -> Failure {
+    let mut message = format!("{} is not a valid extension package:", dir.display());
+    for issue in summary.issues.iter().filter(|issue| issue.is_error()) {
+        message.push_str("\n  ");
+        message.push_str(&issue.message);
+    }
+    Failure::new(Subtype::ErrorDuringExecution, "invalid_package", message)
+        .with_next_steps([format!("codeg-cli extension validate {}", dir.display())])
+}
+
+fn tree_failure(path: &Path, error: &TreeHashError) -> Failure {
+    Failure::new(
+        Subtype::ErrorDuringExecution,
+        "invalid_package",
+        format!("cannot hash {}: {error}", path.display()),
+    )
+}
+
+fn read_failure(path: &Path, error: &io::Error) -> Failure {
+    Failure::new(
+        Subtype::ErrorDuringExecution,
+        "io_error",
+        format!("cannot read {}: {error}", path.display()),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
+    use codeg_extension::testing::install::{
+        code_manifest_json, write_code_package, write_package,
+    };
+    use codeg_extension::tree_hash::hash_tree;
+
+    use super::*;
+
+    fn unpacked_hash(
+        zip: &Path,
+        into: &Path,
+    ) -> (ContentSha256, std::collections::BTreeSet<String>) {
+        let report =
+            unpack_archive_file(zip, into, &UnpackOptions::default()).expect("the zip unpacks");
+        let digest = digest_tree(into, ExecutableBits::Listed(&report.executables)).expect("hash");
+        (digest.content_sha256, report.executables)
+    }
+
     #[test]
-    #[ignore = "C1: pending"]
     fn pack_zip_hashes_like_the_folder() {
-        // Unpacking the written zip with codeg_extension::unpack gives the
-        // same contentSha256 as the folder, execute bits included.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let package = temp.path().join("package");
+        write_package(
+            &package,
+            &code_manifest_json("acme.board"),
+            &[
+                ("dist/index.js", b"\"use strict\";\n".as_slice()),
+                ("bin/tool.sh", b"#!/bin/sh\necho hi\n".as_slice()),
+                ("panels/a-b/x.json", b"{}".as_slice()),
+                ("panels/a/b.json", b"{}".as_slice()),
+            ],
+        )
+        .expect("package");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                package.join("bin").join("tool.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .expect("chmod");
+        }
+        let folder_hash = hash_tree(&package).expect("folder hash");
+
+        let out = temp.path().join("out").join("board.zip");
+        fs::create_dir_all(out.parent().expect("parent")).expect("out dir");
+        let summary = write_zip(&package, &out).unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(summary.archive.as_deref(), Some(out.as_path()));
+        assert_eq!(summary.content_sha256, folder_hash);
+        assert_eq!(summary.files, 5);
+        assert!(summary.missing.is_empty());
+
+        let (hash, executables) = unpacked_hash(&out, &temp.path().join("unpacked"));
+        assert_eq!(hash, folder_hash);
+        #[cfg(unix)]
+        assert!(executables.contains("bin/tool.sh"), "{executables:?}");
+        #[cfg(not(unix))]
+        let _ = executables;
+
+        // The same folder gives the same bytes.
+        let again = temp.path().join("out").join("again.zip");
+        write_zip(&package, &again).unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(
+            fs::read(&out).expect("zip"),
+            fs::read(&again).expect("zip again")
+        );
+
+        // `.git/` stays out of the zip and of its hash.
+        fs::create_dir_all(package.join(".git")).expect(".git");
+        fs::write(package.join(".git").join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        let with_git = temp.path().join("out").join("with-git.zip");
+        let summary = write_zip(&package, &with_git).unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(summary.content_sha256, folder_hash);
+        let (hash, _) = unpacked_hash(&with_git, &temp.path().join("unpacked-git"));
+        assert_eq!(hash, folder_hash);
+        assert!(!temp.path().join("unpacked-git").join(".git").exists());
     }
 
     #[test]
-    #[ignore = "C1: pending"]
     fn pack_refuses_an_invalid_package() {
-        // A manifest error: no zip written, exit 1.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let package = temp.path().join("package");
+        // The runtime's main file is missing.
+        write_package(&package, &code_manifest_json("acme.board"), &[]).expect("package");
+        let out = temp.path().join("board.zip");
+
+        let failure = write_zip(&package, &out).expect_err("an invalid package is refused");
+        assert_eq!(failure.exit_code(), 1);
+        assert!(
+            failure.message.contains("dist/index.js"),
+            "{}",
+            failure.message
+        );
+        assert!(!out.exists());
+
+        let args = PackArgs {
+            dir: package,
+            out: Some(out.clone()),
+            npm: None,
+            json: true,
+        };
+        let failure = run(&GlobalArgs::default(), &args).expect_err("run fails");
+        assert_eq!(failure.exit_code(), 1);
+        assert!(!out.exists());
     }
 
     #[test]
-    #[ignore = "C1: pending"]
     fn pack_npm_tarball_missing_runtime_file_is_reported() {
-        // A tarball without dist/index.js: `missing` lists it, exit 1.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let package = temp.path().join("package");
+        write_code_package(&package, "acme.board").expect("package");
+        let manifest = fs::read(package.join(MANIFEST_FILE_NAME)).expect("manifest");
+
+        // What `npm pack` makes when `files` leaves `dist/` out: the
+        // manifest under `package/` and nothing else. (A zip: codeg-cli has
+        // no tar writer, and the unpacker tells formats apart by content.)
+        let tarball = temp.path().join("acme-board-1.0.0.tgz");
+        let mut writer = ZipWriter::new(fs::File::create(&tarball).expect("tarball"));
+        writer
+            .start_file("package/codeg-extension.json", SimpleFileOptions::default())
+            .expect("entry");
+        writer.write_all(&manifest).expect("manifest bytes");
+        writer
+            .start_file("package/package.json", SimpleFileOptions::default())
+            .expect("entry");
+        writer
+            .write_all(br#"{"name":"@acme/board","version":"1.0.0"}"#)
+            .expect("package.json bytes");
+        writer.finish().expect("finish");
+
+        let summary =
+            check_npm_tarball(&package, &tarball).unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(summary.missing, vec!["dist/index.js".to_owned()]);
+        assert!(summary.archive.is_none());
+        assert_eq!(summary.files, 2);
+
+        let args = PackArgs {
+            dir: package,
+            out: None,
+            npm: Some(tarball),
+            json: true,
+        };
+        assert_eq!(run(&GlobalArgs::default(), &args).expect("run"), 1);
     }
 }
