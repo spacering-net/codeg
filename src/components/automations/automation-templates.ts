@@ -8,12 +8,21 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react"
+import { resolveLocalizedText } from "@/lib/extensions/text"
+import type {
+  ExtensionContributions,
+  IconRef,
+} from "@/lib/extensions/types.gen"
 import type {
   AgentType,
   AutomationDraft,
   AutomationIsolation,
   AutomationTriggerKind,
 } from "@/lib/types"
+import {
+  selectAutomationTemplates,
+  type ExtensionsState,
+} from "@/stores/extensions-store"
 
 /** i18n keys live in the `Automations` namespace; the unions keep `t(...)`
  *  type-checked against the typed message catalog. */
@@ -35,13 +44,11 @@ type TemplateDescKey =
   | "tplReleaseNotesDesc"
   | "tplSecurityAuditDesc"
 
-export interface AutomationTemplate {
+/** What every template seeds the editor with (`templateToDraft`). */
+interface AutomationTemplateSeed {
   id: string
-  icon: LucideIcon
   /** Icon-chip classes: a text color + a matching low-alpha background tint. */
   accent: string
-  titleKey: TemplateTitleKey
-  descKey: TemplateDescKey
   /** Canonical English starting prompt; the user edits it before saving. Kept
    *  out of the i18n catalog deliberately — agent prompts are conventionally
    *  English and this is editable seed content, not chrome. */
@@ -53,7 +60,31 @@ export interface AutomationTemplate {
   isolation: AutomationIsolation
 }
 
-export const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
+/** A template Codeg ships: i18n keys and a lucide icon. */
+export interface BuiltInAutomationTemplate extends AutomationTemplateSeed {
+  kind?: "builtin"
+  icon: LucideIcon
+  titleKey: TemplateTitleKey
+  descKey: TemplateDescKey
+}
+
+/** A template an extension contributes (plan deltas D50): its own text in
+ *  the current language, and its own icon (a packaged image or a lucide
+ *  name, drawn with `ExtensionIcon`). Its `id` is `ext:<instance>:<id>`. */
+export interface ExtensionAutomationTemplate extends AutomationTemplateSeed {
+  kind: "extension"
+  title: string
+  description: string
+  icon: IconRef | null
+  /** The contributing extension (for the icon's `media`). */
+  extension: ExtensionContributions
+}
+
+export type AutomationTemplate =
+  | BuiltInAutomationTemplate
+  | ExtensionAutomationTemplate
+
+export const AUTOMATION_TEMPLATES: BuiltInAutomationTemplate[] = [
   {
     id: "code-review",
     icon: ScanSearch,
@@ -139,6 +170,39 @@ export const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
     isolation: "worktree_per_run",
   },
 ]
+
+/** An extension template's chip: the theme's primary, like a badge. */
+const EXTENSION_TEMPLATE_ACCENT = "text-primary bg-primary/10"
+/** The cadence an extension template without `cron` suggests (the built-in
+ *  weekly default). */
+const EXTENSION_TEMPLATE_CRON = "0 9 * * 1"
+
+/** The automation templates extensions offer now, in the store's order;
+ *  none while the extensions switch is off. */
+export function extensionAutomationTemplates(
+  state: Pick<ExtensionsState, "enabled" | "extensions">,
+  locale: string
+): ExtensionAutomationTemplate[] {
+  if (!state.enabled) return []
+  return selectAutomationTemplates(state.extensions).map(
+    ({ key, extension, contribution }): ExtensionAutomationTemplate => ({
+      kind: "extension",
+      id: key,
+      accent: EXTENSION_TEMPLATE_ACCENT,
+      title: resolveLocalizedText(contribution.title, locale),
+      description: resolveLocalizedText(contribution.description, locale),
+      icon: contribution.icon ?? null,
+      extension,
+      prompt: contribution.prompt,
+      trigger_kind: contribution.trigger,
+      cron: contribution.cron || EXTENSION_TEMPLATE_CRON,
+      isolation:
+        contribution.isolation === "shared"
+          ? "shared_in_root"
+          : "worktree_per_run",
+    })
+  )
+}
 
 function detectTimezone(): string {
   try {

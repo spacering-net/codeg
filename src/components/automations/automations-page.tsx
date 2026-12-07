@@ -369,7 +369,8 @@ export function AutomationsPage() {
   const pickTemplate = (tpl: AutomationTemplate | null) => {
     const seed = tpl
       ? templateToDraft(tpl, {
-          name: t(tpl.titleKey),
+          // An extension template carries its own name (plan deltas D50).
+          name: tpl.kind === "extension" ? tpl.title : t(tpl.titleKey),
           agentType: "claude_code",
           folderId: createFolderId,
         })

@@ -1,12 +1,102 @@
 {
-  "en": {},
-  "zh-CN": {},
-  "zh-TW": {},
-  "ja": {},
-  "ko": {},
-  "es": {},
-  "de": {},
-  "fr": {},
-  "pt": {},
-  "ar": {}
+  "en": {
+    "fromExtension": "From extension",
+    "themeGroupTitle": "From extensions",
+    "terminalColors": {
+      "sectionTitle": "Terminal colors",
+      "sectionDescription": "The colors the terminal draws text and its background in. Extensions can add color schemes.",
+      "label": "Terminal color scheme",
+      "follow": "Follow the interface theme"
+    }
+  },
+  "zh-CN": {
+    "fromExtension": "来自扩展",
+    "themeGroupTitle": "来自扩展",
+    "terminalColors": {
+      "sectionTitle": "终端配色",
+      "sectionDescription": "终端里文字和背景使用的颜色。扩展可以添加配色。",
+      "label": "终端配色",
+      "follow": "跟随界面主题"
+    }
+  },
+  "zh-TW": {
+    "fromExtension": "來自擴充",
+    "themeGroupTitle": "來自擴充",
+    "terminalColors": {
+      "sectionTitle": "終端機配色",
+      "sectionDescription": "終端機裡文字和背景使用的顏色。擴充可以加入配色。",
+      "label": "終端機配色",
+      "follow": "跟隨介面主題"
+    }
+  },
+  "ja": {
+    "fromExtension": "拡張機能から",
+    "themeGroupTitle": "拡張機能から",
+    "terminalColors": {
+      "sectionTitle": "ターミナルの配色",
+      "sectionDescription": "ターミナルの文字と背景の色です。拡張機能で配色を追加できます。",
+      "label": "ターミナルの配色",
+      "follow": "インターフェースのテーマに合わせる"
+    }
+  },
+  "ko": {
+    "fromExtension": "확장에서",
+    "themeGroupTitle": "확장에서",
+    "terminalColors": {
+      "sectionTitle": "터미널 색상",
+      "sectionDescription": "터미널의 글자와 배경에 쓰는 색입니다. 확장으로 색 구성을 추가할 수 있습니다.",
+      "label": "터미널 색 구성",
+      "follow": "인터페이스 테마 따르기"
+    }
+  },
+  "es": {
+    "fromExtension": "De una extensión",
+    "themeGroupTitle": "De extensiones",
+    "terminalColors": {
+      "sectionTitle": "Colores del terminal",
+      "sectionDescription": "Los colores del texto y del fondo del terminal. Las extensiones pueden añadir esquemas de color.",
+      "label": "Esquema de color del terminal",
+      "follow": "Seguir el tema de la interfaz"
+    }
+  },
+  "de": {
+    "fromExtension": "Aus einer Erweiterung",
+    "themeGroupTitle": "Aus Erweiterungen",
+    "terminalColors": {
+      "sectionTitle": "Terminalfarben",
+      "sectionDescription": "Die Farben für Text und Hintergrund im Terminal. Erweiterungen können Farbschemata hinzufügen.",
+      "label": "Farbschema des Terminals",
+      "follow": "Dem Oberflächendesign folgen"
+    }
+  },
+  "fr": {
+    "fromExtension": "D’une extension",
+    "themeGroupTitle": "Des extensions",
+    "terminalColors": {
+      "sectionTitle": "Couleurs du terminal",
+      "sectionDescription": "Les couleurs du texte et du fond du terminal. Les extensions peuvent ajouter des jeux de couleurs.",
+      "label": "Jeu de couleurs du terminal",
+      "follow": "Suivre le thème de l’interface"
+    }
+  },
+  "pt": {
+    "fromExtension": "De uma extensão",
+    "themeGroupTitle": "De extensões",
+    "terminalColors": {
+      "sectionTitle": "Cores do terminal",
+      "sectionDescription": "As cores do texto e do fundo do terminal. As extensões podem adicionar esquemas de cores.",
+      "label": "Esquema de cores do terminal",
+      "follow": "Seguir o tema da interface"
+    }
+  },
+  "ar": {
+    "fromExtension": "من إضافة",
+    "themeGroupTitle": "من الإضافات",
+    "terminalColors": {
+      "sectionTitle": "ألوان الطرفية",
+      "sectionDescription": "الألوان التي تستخدمها الطرفية للنص والخلفية. يمكن للإضافات إضافة مخططات ألوان.",
+      "label": "مخطط ألوان الطرفية",
+      "follow": "اتباع سمة الواجهة"
+    }
+  }
 }
