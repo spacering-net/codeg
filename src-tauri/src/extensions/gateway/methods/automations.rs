@@ -20,9 +20,11 @@ use codeg_extension::{ExtError, ExtResult};
 
 use crate::acp::chat_authoring::local_timezone;
 use crate::acp::types::PromptInputBlock;
+use crate::app_error::AppErrorCode;
 use crate::commands::automation::{
     automation_create_core, automation_get_core, automation_list_core, automation_run_now_core,
 };
+use crate::commands::folders::git_list_branches;
 use crate::db::error::DbError;
 use crate::db::service::folder_service;
 use crate::extensions::gateway::MethodContext;
@@ -86,11 +88,23 @@ pub async fn create(
         .transpose()?;
 
     let db = &cx.deps.services.db;
-    if let Some(folder_id) = folder_id {
-        folder_service::get_folder_by_id(&db.conn, folder_id)
-            .await
-            .map_err(db_error)?
-            .ok_or_else(|| ExtError::not_found(format!("no folder {folder_id}")))?;
+    let folder = match folder_id {
+        Some(folder_id) => Some(
+            folder_service::get_folder_by_id(&db.conn, folder_id)
+                .await
+                .map_err(db_error)?
+                .ok_or_else(|| ExtError::not_found(format!("no folder {folder_id}")))?,
+        ),
+        None => None,
+    };
+    // A shared run `git checkout`s this word in the folder: only an existing
+    // local branch, never an option or a path.
+    let branch = params.branch.filter(|branch| !branch.is_empty());
+    if let Some(branch) = branch.as_deref() {
+        check_branch_name(branch)?;
+        if let Some(folder) = &folder {
+            ensure_local_branch(&folder.path, folder.id, branch).await?;
+        }
     }
 
     let (trigger_kind, cron, timezone) = match params.schedule {
@@ -132,7 +146,7 @@ pub async fn create(
         agent_type: agent.as_wire().into_owned(),
         root_folder_id: folder_id,
         isolation,
-        branch: params.branch.filter(|branch| !branch.is_empty()),
+        branch,
         is_remote_branch: false,
         config,
     };
@@ -162,7 +176,12 @@ pub async fn run_now(
     // on revocation and on `$/cancelRequest`, and an awaited launch dropped
     // half-way leaves its prompt unsent, its run row running and the
     // automation busy until the next reconcile (as `cli_run/automations.rs`).
-    let launched = tokio::spawn(async move { automation_run_now_core(id).await }).await;
+    // Started through the revocation gate, so a cancelled call or a disabled
+    // extension starts nothing (`tasks::spawn_engine_call`).
+    let launch = super::tasks::spawn_engine_call(cx, "automations/runNow", async move {
+        automation_run_now_core(id).await
+    })?;
+    let launched = launch.await;
     match launched {
         Ok(Ok(run_id)) => Ok(RunAutomationResult {
             run_id: run_id.to_string(),
@@ -189,6 +208,60 @@ fn parse_id(raw: &str, field: &str) -> ExtResult<i32> {
     }
     raw.parse::<i32>()
         .map_err(|_| ExtError::invalid_params(format!("{field} is out of range: {raw}")))
+}
+
+/// `invalid_params` unless `branch` reads as a git branch name (and not as
+/// an option: no leading `-`).
+fn check_branch_name(branch: &str) -> ExtResult<()> {
+    let bad = branch.starts_with('-')
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.ends_with('.')
+        || branch.ends_with(".lock")
+        || branch.contains("..")
+        || branch.contains("//")
+        || branch.contains("@{")
+        || branch.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        });
+    if bad {
+        return Err(ExtError::invalid_params(format!(
+            "branch {branch:?} is not a branch name"
+        )));
+    }
+    Ok(())
+}
+
+/// `invalid_params` unless `branch` is a local branch of the repository at
+/// `path` (folder `folder_id`).
+async fn ensure_local_branch(path: &str, folder_id: i32, branch: &str) -> ExtResult<()> {
+    match git_list_branches(path.to_owned()).await {
+        Ok(branches) if branches.iter().any(|known| known == branch) => Ok(()),
+        Ok(_) => Err(ExtError::invalid_params(format!(
+            "folder {folder_id} has no local branch {branch:?}"
+        ))),
+        Err(err)
+            if matches!(
+                err.code,
+                AppErrorCode::NotAGitRepository | AppErrorCode::NotFound
+            ) =>
+        {
+            Err(ExtError::invalid_params(format!(
+                "branch {branch:?} needs a git repository: folder {folder_id} is not one"
+            )))
+        }
+        Err(err) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::gateway",
+                "automations/create: could not list the branches of folder {folder_id}: {err}"
+            );
+            Err(ExtError::internal(format!(
+                "could not list the branches of folder {folder_id}: {err}"
+            )))
+        }
+    }
 }
 
 /// The text prompt as the one block the composer makes of plain text.
@@ -403,6 +476,18 @@ mod tests {
         let err = create(&cx, create_params("Bad folder", Some("x".to_owned())))
             .await
             .expect_err("non-decimal folder id");
+        assert_code(&err, ExtErrorCode::InvalidParams);
+        let mut dashed = create_params("Dashed branch", Some(folder_id.clone()));
+        dashed.branch = Some("--orphan=x".to_owned());
+        let err = create(&cx, dashed)
+            .await
+            .expect_err("an option as the branch");
+        assert_code(&err, ExtErrorCode::InvalidParams);
+        let mut missing = create_params("Missing branch", Some(folder_id.clone()));
+        missing.branch = Some("feature/x".to_owned());
+        let err = create(&cx, missing)
+            .await
+            .expect_err("a branch of a folder that is no repository");
         assert_code(&err, ExtErrorCode::InvalidParams);
 
         let listed = list(&cx, ListAutomationsParams {}).await.expect("list");

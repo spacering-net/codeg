@@ -24,6 +24,7 @@ use codeg_extension::api::tasks::{
     StartTaskParams, Task, TaskList, TaskStatus,
 };
 use codeg_extension::api::EmptyResult;
+use codeg_extension::gate::InFlightKind;
 use codeg_extension::{ExtError, ExtResult};
 
 use crate::acp::types::PromptInputBlock;
@@ -32,7 +33,7 @@ use crate::commands::work_task::{
     work_task_list_core, work_task_start_core,
 };
 use crate::db::error::DbError;
-use crate::db::service::folder_service;
+use crate::db::service::{folder_service, work_task_service};
 use crate::extensions::gateway::MethodContext;
 use crate::models::{AgentType, WorkTaskConfig, WorkTaskDraft, WorkTaskInfo, WorkTaskStatus};
 
@@ -111,13 +112,14 @@ pub async fn get(cx: &MethodContext<'_>, params: GetTaskParams) -> ExtResult<Tas
 ///
 /// The task lands in the to-do column of a project folder, with a one-block
 /// text prompt. An omitted agent takes the folder's task settings (resolved
-/// and fixed now, as for any new task). `model` is stored as the `model`
-/// option value. The origin is not recorded yet: `WorkTaskDraft` has no
-/// source field on purpose (see the stream M2 report).
+/// and fixed now, as for any new task), with an explicit `mode`/`model` laid
+/// over them. `model` is stored as the `model` option value. The origin is
+/// not recorded yet: `WorkTaskDraft` has no source field on purpose (see the
+/// stream M2 report).
 ///
 /// Errors: `invalid_params` (non-decimal `folderId`, empty title or prompt,
-/// unknown agent, a worktree folder), `not_found` (no such folder),
-/// `internal`.
+/// unknown agent, a `mode`/`model` with no agent to inherit, a worktree
+/// folder), `not_found` (no such folder), `internal`.
 pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResult<Task> {
     let folder_id = parse_id(&params.folder_id, "folderId")?;
     if params.title.trim().is_empty() {
@@ -146,7 +148,7 @@ pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResu
     if let Some(model) = params.model.filter(|model| !model.is_empty()) {
         config_values.insert(MODEL_OPTION.to_owned(), model);
     }
-    let config = WorkTaskConfig {
+    let mut config = WorkTaskConfig {
         prompt_blocks: text_prompt_blocks(&params.prompt)?,
         display_text: params.prompt,
         agent_type: agent,
@@ -157,6 +159,10 @@ pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResu
         // resolves and freezes the selector tuple itself.
         ..WorkTaskConfig::default()
     };
+    if config.agent_type.is_none() && (config.mode_id.is_some() || !config.config_values.is_empty())
+    {
+        inherit_agent_config(cx, folder_id, &mut config).await?;
+    }
     let config = serde_json::to_value(&config)
         .map_err(|e| ExtError::internal(format!("could not encode the task config: {e}")))?;
     let draft = WorkTaskDraft {
@@ -170,6 +176,35 @@ pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResu
     Ok(to_task(info))
 }
 
+/// A `mode` or `model` without an `agent`: `work_task_service::create`
+/// would replace the whole selector tuple with the folder's (dropping both),
+/// so freeze the folder's tuple now and lay the caller's choices over it.
+/// `invalid_params` when the folder names no agent to inherit.
+async fn inherit_agent_config(
+    cx: &MethodContext<'_>,
+    folder_id: i32,
+    config: &mut WorkTaskConfig,
+) -> ExtResult<()> {
+    let mode = config.mode_id.take();
+    let values = std::mem::take(&mut config.config_values);
+    work_task_service::freeze_agent_config(&cx.deps.services.db.conn, folder_id, config)
+        .await
+        .map_err(db_error)?;
+    if config.agent_type.is_none() {
+        return Err(ExtError::invalid_params(
+            "`mode` and `model` need an agent: the folder names no default agent for tasks, \
+             so pass `agent`",
+        ));
+    }
+    if mode.is_some() {
+        config.mode_id = mode;
+    }
+    config.config_values.extend(values);
+    // The inherited option labels may not describe the chosen values.
+    config.label_snapshot = None;
+    Ok(())
+}
+
 /// `tasks/start`. Starts a task.
 ///
 /// Claims a to-do task for a run (the engine launches it on its own task, so
@@ -181,8 +216,12 @@ pub async fn start(cx: &MethodContext<'_>, params: StartTaskParams) -> ExtResult
     ensure_task(cx, id).await?;
     // On its own task: a call dropped half-way (request timeout, revocation,
     // `$/cancelRequest`) must not cut the engine's transition short.
-    let outcome = tokio::spawn(async move { work_task_start_core(id).await }).await;
-    finish_engine_call("tasks/start", outcome)
+    let call = spawn_engine_call(
+        cx,
+        "tasks/start",
+        async move { work_task_start_core(id).await },
+    )?;
+    finish_engine_call("tasks/start", call.await)
 }
 
 /// `tasks/cancel`. Cancels a task.
@@ -195,9 +234,10 @@ pub async fn cancel(cx: &MethodContext<'_>, params: CancelTaskParams) -> ExtResu
     let id = parse_id(&params.id, "id")?;
     ensure_task(cx, id).await?;
     let reason = params.reason.filter(|reason| !reason.trim().is_empty());
-    let outcome =
-        tokio::spawn(async move { work_task_cancel_core(id, reason, false, None).await }).await;
-    finish_engine_call("tasks/cancel", outcome)
+    let call = spawn_engine_call(cx, "tasks/cancel", async move {
+        work_task_cancel_core(id, reason, false, None).await
+    })?;
+    finish_engine_call("tasks/cancel", call.await)
 }
 
 /// `tasks/addNote`. Adds a note to a task.
@@ -213,9 +253,10 @@ pub async fn add_note(cx: &MethodContext<'_>, params: AddTaskNoteParams) -> ExtR
     }
     ensure_task(cx, id).await?;
     let text = params.text;
-    let outcome =
-        tokio::spawn(async move { work_task_add_note_core(id, text, Vec::new()).await }).await;
-    finish_engine_call("tasks/addNote", outcome)
+    let call = spawn_engine_call(cx, "tasks/addNote", async move {
+        work_task_add_note_core(id, text, Vec::new()).await
+    })?;
+    finish_engine_call("tasks/addNote", call.await)
 }
 
 /// `not_found` unless task `id` exists (checked before the engine, so an
@@ -225,6 +266,35 @@ async fn ensure_task(cx: &MethodContext<'_>, id: i32) -> ExtResult<()> {
         .await
         .map(|_| ())
         .map_err(db_error)
+}
+
+/// Starts an engine call on a task of its own (also used by
+/// `automations/runNow`). Nothing starts once the extension cancelled the
+/// call, and the spawn is committed through the revocation gate against the
+/// calling activation, so a call whose extension was disabled or reloaded
+/// meanwhile starts nothing either (`unavailable`). Once spawned, the call
+/// runs to its end even if this request is dropped: the caller awaits the
+/// handle outside the gate, and the gate's in-flight item ends at once.
+pub(super) fn spawn_engine_call<F>(
+    cx: &MethodContext<'_>,
+    method: &'static str,
+    call: F,
+) -> ExtResult<tokio::task::JoinHandle<F::Output>>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    if cx.call.cancel.is_cancelled() {
+        return Err(ExtError::unavailable(format!(
+            "{method}: the call was cancelled before it started"
+        )));
+    }
+    let committed = cx.deps.gate.commit(
+        std::slice::from_ref(cx.activation()),
+        InFlightKind::Other(method),
+        move |_| Ok::<_, ExtError>(tokio::spawn(call)),
+    )?;
+    Ok(committed.into_value())
 }
 
 /// The result of an engine call run on its own task.
@@ -635,6 +705,14 @@ mod tests {
         let mut unknown_agent = create_params(&folder_id, "Unknown agent");
         unknown_agent.agent = Some("no_such_agent".to_owned());
         let err = create(&cx, unknown_agent).await.expect_err("unknown agent");
+        assert_code(&err, ExtErrorCode::InvalidParams);
+        // A model with no agent to inherit (a new folder names none) is
+        // refused rather than dropped.
+        let mut model_only = create_params(&folder_id, "Model only");
+        model_only.agent = None;
+        let err = create(&cx, model_only)
+            .await
+            .expect_err("a model with no agent");
         assert_code(&err, ExtErrorCode::InvalidParams);
 
         let err = list(
