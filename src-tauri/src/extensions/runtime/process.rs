@@ -13,27 +13,46 @@
 //!   Object on Windows), inside a `RevocationGate::commit` against the
 //!   activation it serves (`InFlightKind::ProcessSpawn`), so revoking the
 //!   activation finds and ends it. Never `Command::new(..).spawn()` directly.
+//!   The one exception is a process started before its activation is
+//!   published (a resident extension's first start, a settings migration):
+//!   the gate cannot check an activation that is not current yet, so that
+//!   spawn commits with no dependency ([`SpawnMode::Unpublished`]) and the
+//!   coordinator hands the process its guard right after publishing
+//!   ([`ProcessSupervisor::adopt`]).
 //! - The environment is a whitelist ([`extension_env`]): nothing of Codeg's own
 //!   (tokens, `CODEG_CLI_ENDPOINT_FILE`, `CODEG_*` switches) reaches an
 //!   extension.
 //! - stdout belongs to the protocol (handed to R2 as a `ProcessAttachment`);
 //!   every stderr line is a log line ([`ExtensionLogs`]).
+//! - A revoked activation's process is not killed the moment its guard is
+//!   cancelled: the coordinator first lets the transport send `shutdown` and
+//!   `exit` (2 s), then stops it ([`ProcessSupervisor::stop`]). The task
+//!   supervising the process only kills it if it still runs
+//!   [`codeg_extension::protocol::STOP_BUDGET`] after the cancellation, and
+//!   drops the guard once the process has exited.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use codeg_extension::api::logging::LogLevel;
 use codeg_extension::cli_wire::{ExtensionLogLine, LogSource};
-use codeg_extension::gate::RevocationGate;
+use codeg_extension::gate::{CommitError, InFlightGuard, InFlightKind, RevocationGate};
 use codeg_extension::ids::{ActivationRef, InstanceId};
-use codeg_extension::manifest::VersionRange;
-use codeg_extension::runtime::{ActivationSpec, ProcessAttachment};
+use codeg_extension::manifest::{RuntimeSpec, VersionRange};
+use codeg_extension::platform_key::PlatformKey;
+use codeg_extension::runtime::{ActivationSpec, ProcessAttachment, ProcessExit};
 use codeg_extension::ExtError;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
+use crate::process_tree::OwnedGroup;
 use crate::terminal::manager::TerminalManager;
 
 /// The tracing target of every extension's own log lines (`log`
@@ -69,6 +88,16 @@ pub const EXTENSION_ID_ENV: &str = "CODEG_EXTENSION_ID";
 
 /// Set for every extension process: its data directory.
 pub const EXTENSION_DATA_DIR_ENV: &str = "CODEG_EXTENSION_DATA_DIR";
+
+/// How long `node --version` may take.
+const NODE_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The longest stderr line kept as one log line; a longer one is split.
+const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Why a process could not be prepared or started.
 #[derive(Debug, thiserror::Error)]
@@ -136,9 +165,68 @@ pub struct NodeRuntime {
 ///
 /// Errors: [`ProcessError::NodeUnavailable`] with the version found, if any.
 pub async fn find_node(required: &VersionRange) -> Result<NodeRuntime, ProcessError> {
-    // NOT_IMPLEMENTED(R1)
-    let _ = required;
-    Err(ExtError::not_implemented("R1").into())
+    check_node(required, which::which("node").ok()).await
+}
+
+/// [`find_node`] for the `node` already looked up (`None`: none on the
+/// search path).
+async fn check_node(
+    required: &VersionRange,
+    found: Option<PathBuf>,
+) -> Result<NodeRuntime, ProcessError> {
+    let unavailable = |found: Option<String>| ProcessError::NodeUnavailable {
+        required: required.as_str().to_owned(),
+        found,
+    };
+    let Some(path) = found else {
+        return Err(unavailable(None));
+    };
+    let mut command = crate::process::tokio_command(&path);
+    command.arg("--version").kill_on_drop(true);
+    let output = match tokio::time::timeout(NODE_VERSION_TIMEOUT, command.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        Ok(Ok(output)) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] {} --version failed: {}",
+                path.display(),
+                output.status
+            );
+            return Err(unavailable(None));
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] running {} --version failed: {error}",
+                path.display()
+            );
+            return Err(unavailable(None));
+        }
+        Err(_elapsed) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] {} --version did not answer within {} s",
+                path.display(),
+                NODE_VERSION_TIMEOUT.as_secs()
+            );
+            return Err(unavailable(None));
+        }
+    };
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let Some((major, minor, patch)) = crate::acp::preflight::parse_node_version(&printed) else {
+        tracing::warn!(
+            target: "codeg_lib::extensions::runtime",
+            "[extensions] {} printed an unknown version: {:?}",
+            path.display(),
+            printed.trim()
+        );
+        return Err(unavailable(None));
+    };
+    let version = semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch));
+    if !required.matches(&version) {
+        return Err(unavailable(Some(version.to_string())));
+    }
+    Ok(NodeRuntime { path, version })
 }
 
 // ---------------------------------------------------------------------------
@@ -183,9 +271,42 @@ pub fn launch_command(
     spec: &ActivationSpec,
     node: Option<&NodeRuntime>,
 ) -> Result<LaunchCommand, ProcessError> {
-    // NOT_IMPLEMENTED(R1)
-    let _ = (spec, node);
-    Err(ExtError::not_implemented("R1").into())
+    let no_runtime = || ProcessError::NoRuntime {
+        instance: spec.instance.clone(),
+    };
+    let Some(runtime) = spec.manifest.runtime.as_ref() else {
+        return Err(no_runtime());
+    };
+    let (program, args) = match runtime {
+        RuntimeSpec::Node {
+            node: required,
+            main,
+        } => {
+            let Some(node) = node else {
+                return Err(ProcessError::NodeUnavailable {
+                    required: required.as_str().to_owned(),
+                    found: None,
+                });
+            };
+            let script = main.to_path(&spec.package_dir);
+            (
+                node.path.clone(),
+                vec![script.to_string_lossy().into_owned()],
+            )
+        }
+        RuntimeSpec::Binary { .. } => {
+            let entry = PlatformKey::current()
+                .and_then(|platform| runtime.entry_for(platform))
+                .ok_or_else(no_runtime)?;
+            (entry.to_path(&spec.package_dir), Vec::new())
+        }
+    };
+    Ok(LaunchCommand {
+        program,
+        args,
+        env: extension_env(spec),
+        cwd: spec.package_dir.clone(),
+    })
 }
 
 /// The environment of `spec`'s process: the [`INHERITED_ENV`] variables that
@@ -193,18 +314,34 @@ pub fn launch_command(
 /// [`EXTENSION_DATA_DIR_ENV`]. Nothing else: no Codeg token, no
 /// `CODEG_CLI_ENDPOINT_FILE`, no `CODEG_*` switch.
 pub fn extension_env(spec: &ActivationSpec) -> BTreeMap<String, String> {
-    // NOT_IMPLEMENTED(R1)
-    let _ = spec;
-    BTreeMap::new()
+    extension_env_from(spec, |name| std::env::var(name).ok())
+}
+
+/// [`extension_env`] over `lookup` instead of the process environment.
+fn extension_env_from(
+    spec: &ActivationSpec,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = INHERITED_ENV
+        .iter()
+        .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
+        .collect();
+    env.insert(EXTENSION_ID_ENV.to_owned(), spec.instance.to_string());
+    env.insert(
+        EXTENSION_DATA_DIR_ENV.to_owned(),
+        spec.data_dir.to_string_lossy().into_owned(),
+    );
+    env
 }
 
 /// How long to wait before the `attempt`-th restart after a crash (1-based):
 /// 0.5 s, 2 s, 5 s (`codeg_extension::protocol::CRASH_RESTART_DELAYS`);
 /// `None` from the fourth on, when the instance becomes `errored`.
 pub fn restart_delay(attempt: u32) -> Option<Duration> {
-    // NOT_IMPLEMENTED(R1)
-    let _ = attempt;
-    None
+    let index = usize::try_from(attempt.checked_sub(1)?).ok()?;
+    codeg_extension::protocol::CRASH_RESTART_DELAYS
+        .get(index)
+        .copied()
 }
 
 // ---------------------------------------------------------------------------
@@ -228,18 +365,214 @@ pub struct ProcessInfo {
     pub pid: Option<u32>,
 }
 
+/// How [`ProcessSupervisor::spawn_process`] goes through the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnMode {
+    /// The activation is published: the spawn is committed against it, and
+    /// fails with [`ProcessError::Revoked`] when it is not current. Crash
+    /// restarts and on-demand starts.
+    Gated,
+    /// The activation is not published yet (a resident extension's first
+    /// start, before its handshake) or never will be (a settings migration).
+    /// The spawn commits with no dependency; the coordinator ends the process
+    /// itself when the start is given up, and hands a published process its
+    /// guard through [`ProcessSupervisor::adopt`].
+    Unpublished,
+}
+
+/// A process [`ProcessSupervisor::spawn_process`] started.
+pub struct SpawnedProcess {
+    /// The supervisor's number for this process (restarts of the same
+    /// activation get new ones).
+    pub serial: u64,
+    /// The root's process id.
+    pub pid: Option<u32>,
+    /// The pipes and the exit notification, for the transport.
+    pub attachment: ProcessAttachment,
+    /// Becomes `Some` once the process has exited.
+    pub exit: watch::Receiver<Option<ProcessExit>>,
+    /// Fires when the spawn's in-flight item is cancelled (the activation was
+    /// revoked). Never fires for an [`SpawnMode::Unpublished`] spawn.
+    pub cancelled: CancellationToken,
+}
+
+impl std::fmt::Debug for SpawnedProcess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnedProcess")
+            .field("serial", &self.serial)
+            .field("pid", &self.pid)
+            .field("activation", &self.attachment.activation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A process exited (whatever ended it): sent to the coordinator, which
+/// decides whether that was a crash.
+#[derive(Debug, Clone)]
+pub struct ExitNotice {
+    /// The activation it served.
+    pub activation: ActivationRef,
+    /// Which process.
+    pub serial: u64,
+    /// How it ended.
+    pub exit: ProcessExit,
+}
+
+type BoxedRead = Box<dyn AsyncRead + Send + Unpin>;
+type BoxedWrite = Box<dyn AsyncWrite + Send + Unpin>;
+
+/// A process's tree, as something to end.
+#[derive(Clone)]
+enum Group {
+    Owned(OwnedGroup),
+    #[cfg(test)]
+    Fake(Arc<fakes::FakeControl>),
+}
+
+impl Group {
+    fn terminate(&self) -> std::io::Result<()> {
+        match self {
+            Group::Owned(group) => group.terminate(),
+            #[cfg(test)]
+            Group::Fake(control) => {
+                control.terminate();
+                Ok(())
+            }
+        }
+    }
+
+    fn kill(&self) -> std::io::Result<()> {
+        match self {
+            Group::Owned(group) => group.kill(),
+            #[cfg(test)]
+            Group::Fake(control) => {
+                control.kill();
+                Ok(())
+            }
+        }
+    }
+
+    /// After the root exited: whatever it left running in its group goes.
+    fn sweep(&self) {
+        match self {
+            Group::Owned(group) => {
+                let _ = group.kill();
+            }
+            #[cfg(test)]
+            Group::Fake(_) => {}
+        }
+    }
+}
+
+/// A process's root, as something to wait for.
+enum Root {
+    // Boxed: the scripted variant of the tests is much smaller.
+    Owned(Box<crate::process_tree::OwnedChild>),
+    #[cfg(test)]
+    Fake(fakes::FakeRoot),
+}
+
+impl Root {
+    /// Waits for the root to exit. Cancel safe.
+    async fn wait(&mut self) -> ProcessExit {
+        match self {
+            Root::Owned(child) => match child.wait().await {
+                Ok(status) => ProcessExit {
+                    code: status.code(),
+                    description: status.to_string(),
+                },
+                Err(error) => ProcessExit {
+                    code: None,
+                    description: format!("waiting for the process failed: {error}"),
+                },
+            },
+            #[cfg(test)]
+            Root::Fake(root) => root.wait().await,
+        }
+    }
+}
+
+/// A process just started, before the supervisor took it over.
+struct Started {
+    root: Root,
+    group: Group,
+    pid: Option<u32>,
+    stdin: BoxedWrite,
+    stdout: BoxedRead,
+    stderr: Option<BoxedRead>,
+}
+
+/// One live process in the registry.
+struct Tracked {
+    activation: ActivationRef,
+    pid: Option<u32>,
+    group: Group,
+    exit: watch::Receiver<Option<ProcessExit>>,
+    /// For an [`SpawnMode::Unpublished`] spawn: where its guard goes once its
+    /// activation is published.
+    adopt: Option<oneshot::Sender<InFlightGuard>>,
+}
+
+/// What the supervisor shares with the tasks it starts (they never hold the
+/// supervisor itself).
+struct Shared {
+    processes: Mutex<BTreeMap<u64, Tracked>>,
+    exits: Mutex<Option<mpsc::UnboundedSender<ExitNotice>>>,
+}
+
 /// Starts and ends extension processes and keeps the registry of every live
 /// one (plan §5 "进程归属"). One per host.
 pub struct ProcessSupervisor {
-    // Skeleton (R1): read once the supervisor is implemented.
-    #[allow(dead_code)]
     deps: ProcessDeps,
+    shared: Arc<Shared>,
+    next_serial: AtomicU64,
+    /// How long a process whose guard was cancelled may still run before its
+    /// supervising task kills it.
+    backstop: Duration,
+    #[cfg(test)]
+    fakes: Option<Arc<fakes::FakeProcesses>>,
 }
 
 impl ProcessSupervisor {
     /// A supervisor with no process.
     pub fn new(deps: ProcessDeps) -> Arc<Self> {
-        Arc::new(Self { deps })
+        Arc::new(Self {
+            deps,
+            shared: Arc::new(Shared {
+                processes: Mutex::new(BTreeMap::new()),
+                exits: Mutex::new(None),
+            }),
+            next_serial: AtomicU64::new(1),
+            backstop: codeg_extension::protocol::STOP_BUDGET,
+            #[cfg(test)]
+            fakes: None,
+        })
+    }
+
+    /// A supervisor whose processes are scripted (`fakes`, when given) and
+    /// whose cancelled processes are killed after `backstop`.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        deps: ProcessDeps,
+        fakes: Option<Arc<fakes::FakeProcesses>>,
+        backstop: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            deps,
+            shared: Arc::new(Shared {
+                processes: Mutex::new(BTreeMap::new()),
+                exits: Mutex::new(None),
+            }),
+            next_serial: AtomicU64::new(1),
+            backstop,
+            fakes,
+        })
+    }
+
+    /// Where every process exit is reported from now on (the coordinator's
+    /// crash handling). Replaces an earlier sink.
+    pub fn set_exit_sink(&self, sink: mpsc::UnboundedSender<ExitNotice>) {
+        *lock(&self.shared.exits) = Some(sink);
     }
 
     /// Spawns `command` for `activation`: in one `RevocationGate::commit`
@@ -247,7 +580,9 @@ impl ProcessSupervisor {
     /// `spawn_owned`, and registers the process; then, outside the gate,
     /// starts the stderr reader (lines to [`LogSink`], source `stderr`, level
     /// `info`) and the exit watcher. The in-flight guard lives as long as the
-    /// process; its cancellation ends the tree.
+    /// process, held by the task supervising it: once it is cancelled the
+    /// task gives the process [`codeg_extension::protocol::STOP_BUDGET`] to
+    /// exit (the coordinator stops it properly meanwhile), then kills it.
     ///
     /// Must run inside a Tokio runtime. Never holds a lock across an await.
     ///
@@ -258,9 +593,130 @@ impl ProcessSupervisor {
         activation: &ActivationRef,
         command: &LaunchCommand,
     ) -> Result<ProcessAttachment, ProcessError> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (activation, command);
-        Err(ExtError::not_implemented("R1").into())
+        self.spawn_process(activation, command, SpawnMode::Gated)
+            .map(|spawned| spawned.attachment)
+    }
+
+    /// [`ProcessSupervisor::spawn`], with the choice of gate mode and the
+    /// details the coordinator needs (serial, exit, cancellation).
+    pub fn spawn_process(
+        &self,
+        activation: &ActivationRef,
+        command: &LaunchCommand,
+        mode: SpawnMode,
+    ) -> Result<SpawnedProcess, ProcessError> {
+        let serial = self.next_serial.fetch_add(1, Ordering::Relaxed);
+        let deps: &[ActivationRef] = match mode {
+            SpawnMode::Gated => std::slice::from_ref(activation),
+            SpawnMode::Unpublished => &[],
+        };
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let (adopt_tx, adopt_rx) = oneshot::channel();
+        let (adopt_slot, adopt_rx) = match mode {
+            SpawnMode::Gated => (None, None),
+            SpawnMode::Unpublished => (Some(adopt_tx), Some(adopt_rx)),
+        };
+        // The effect runs under the gate's read lock: spawning is allowed
+        // there; the registry lock is this supervisor's own, and the gate is
+        // never called while holding it.
+        let committed = self
+            .deps
+            .gate
+            .commit(deps, InFlightKind::ProcessSpawn, |ticket| {
+                let started = self.start_root(command)?;
+                lock(&self.shared.processes).insert(
+                    serial,
+                    Tracked {
+                        activation: activation.clone(),
+                        pid: started.pid,
+                        group: started.group.clone(),
+                        exit: exit_rx.clone(),
+                        adopt: adopt_slot,
+                    },
+                );
+                Ok::<_, ProcessError>((started, ticket.cancellation().clone()))
+            });
+        let ((started, cancelled), guard) = match committed {
+            Ok(committed) => committed.into_parts(),
+            Err(CommitError::Revoked { activation }) => {
+                return Err(ProcessError::Revoked(activation));
+            }
+            Err(CommitError::Effect(error)) => return Err(error),
+        };
+        let guard = match mode {
+            SpawnMode::Gated => Some(guard),
+            // Inert (no dependency); the real one comes through `adopt`.
+            SpawnMode::Unpublished => {
+                drop(guard);
+                None
+            }
+        };
+        let Started {
+            root,
+            group,
+            pid,
+            stdin,
+            stdout,
+            stderr,
+        } = started;
+        if let Some(stderr) = stderr {
+            tokio::spawn(read_stderr(
+                stderr,
+                activation.instance.clone(),
+                Arc::clone(&self.deps.logs),
+            ));
+        }
+        let (exited_tx, exited_rx) = oneshot::channel();
+        tokio::spawn(supervise(Supervision {
+            serial,
+            activation: activation.clone(),
+            root,
+            group,
+            guard,
+            adopt: adopt_rx,
+            exit: exit_tx,
+            exited: exited_tx,
+            shared: Arc::clone(&self.shared),
+            logs: Arc::clone(&self.deps.logs),
+            backstop: self.backstop,
+        }));
+        let started_line = match pid {
+            Some(pid) => format!("process started (pid {pid})"),
+            None => "process started".to_owned(),
+        };
+        self.deps.logs.append(
+            &activation.instance,
+            LogLevel::Info,
+            LogSource::Host,
+            &started_line,
+        );
+        Ok(SpawnedProcess {
+            serial,
+            pid,
+            attachment: ProcessAttachment {
+                activation: activation.clone(),
+                pid,
+                stdin,
+                stdout,
+                exited: exited_rx,
+            },
+            exit: exit_rx,
+            cancelled,
+        })
+    }
+
+    /// Hands an [`SpawnMode::Unpublished`] process the in-flight guard
+    /// committed against its activation once that was published, so revoking
+    /// the activation finds it. `false` when the process is gone already, or
+    /// was not spawned unpublished (the guard is dropped then).
+    pub fn adopt(&self, serial: u64, guard: InFlightGuard) -> bool {
+        let slot = lock(&self.shared.processes)
+            .get_mut(&serial)
+            .and_then(|tracked| tracked.adopt.take());
+        match slot {
+            Some(slot) => slot.send(guard).is_ok(),
+            None => false,
+        }
     }
 
     /// Ends `activation`'s process: terminate the group (Unix `SIGTERM`; on
@@ -269,22 +725,268 @@ impl ProcessSupervisor {
     /// for it. The protocol-level `shutdown`/`exit` is R2's
     /// (`TransportLifecycle::drain`) and comes first.
     pub async fn stop(&self, activation: &ActivationRef, grace: Duration) -> bool {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (activation, grace);
-        false
+        let targets = self.targets(|tracked, _| &tracked.activation == activation);
+        stop_targets(targets, grace).await
+    }
+
+    /// [`ProcessSupervisor::stop`] for one process.
+    pub async fn stop_serial(&self, serial: u64, grace: Duration) -> bool {
+        let targets = self.targets(|_, number| number == serial);
+        stop_targets(targets, grace).await
+    }
+
+    /// Kills `activation`'s processes now. Synchronous and lock-safe. Returns
+    /// how many.
+    pub fn kill(&self, activation: &ActivationRef) -> usize {
+        self.kill_where(|tracked, _| &tracked.activation == activation)
+    }
+
+    /// Kills one process now. Returns whether it was still registered.
+    pub fn kill_serial(&self, serial: u64) -> bool {
+        self.kill_where(|_, number| number == serial) > 0
     }
 
     /// Kills every registered process group or Job now (the end of the stop
     /// budget at shutdown). Synchronous and lock-safe. Returns how many.
     pub fn kill_all(&self) -> usize {
-        // NOT_IMPLEMENTED(R1)
-        0
+        self.kill_where(|_, _| true)
+    }
+
+    /// Whether process `serial` is still registered (it has not exited).
+    pub fn is_running(&self, serial: u64) -> bool {
+        lock(&self.shared.processes).contains_key(&serial)
     }
 
     /// The live processes.
     pub fn running(&self) -> Vec<ProcessInfo> {
-        // NOT_IMPLEMENTED(R1)
-        Vec::new()
+        lock(&self.shared.processes)
+            .values()
+            .map(|tracked| ProcessInfo {
+                activation: tracked.activation.clone(),
+                pid: tracked.pid,
+            })
+            .collect()
+    }
+
+    fn targets(&self, pick: impl Fn(&Tracked, u64) -> bool) -> Vec<StopTarget> {
+        lock(&self.shared.processes)
+            .iter()
+            .filter(|(serial, tracked)| pick(tracked, **serial))
+            .map(|(_, tracked)| StopTarget {
+                group: tracked.group.clone(),
+                exit: tracked.exit.clone(),
+            })
+            .collect()
+    }
+
+    fn kill_where(&self, pick: impl Fn(&Tracked, u64) -> bool) -> usize {
+        let groups: Vec<Group> = lock(&self.shared.processes)
+            .iter()
+            .filter(|(serial, tracked)| pick(tracked, **serial))
+            .map(|(_, tracked)| tracked.group.clone())
+            .collect();
+        for group in &groups {
+            if let Err(error) = group.kill() {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[extensions] killing an extension process failed: {error}"
+                );
+            }
+        }
+        groups.len()
+    }
+
+    /// Starts the root process of `command` (synchronous: inside the gate).
+    fn start_root(&self, command: &LaunchCommand) -> Result<Started, ProcessError> {
+        #[cfg(test)]
+        if let Some(fakes) = &self.fakes {
+            return fakes.start(command);
+        }
+        let mut process = crate::process::tokio_command(&command.program);
+        process
+            .args(&command.args)
+            .env_clear()
+            .envs(&command.env)
+            .current_dir(&command.cwd);
+        let mut child = crate::process_tree::spawn_owned(process)
+            .map_err(|error| ProcessError::Spawn(error.to_string()))?;
+        let group = child.group();
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = group.kill();
+            return Err(ProcessError::Spawn(
+                "the process's pipes were not set up".to_owned(),
+            ));
+        };
+        let stderr = child.stderr.take();
+        let pid = child.id();
+        Ok(Started {
+            root: Root::Owned(Box::new(child)),
+            group: Group::Owned(group),
+            pid,
+            stdin: Box::new(stdin),
+            stdout: Box::new(stdout),
+            stderr: stderr.map(|stderr| Box::new(stderr) as BoxedRead),
+        })
+    }
+}
+
+/// A process to stop: its group and its exit.
+struct StopTarget {
+    group: Group,
+    exit: watch::Receiver<Option<ProcessExit>>,
+}
+
+/// Terminates every target, waits up to `grace` for all of them, kills the
+/// rest. Returns whether a kill was needed.
+async fn stop_targets(targets: Vec<StopTarget>, grace: Duration) -> bool {
+    for target in &targets {
+        // A failed polite request is not fatal: the kill below follows.
+        let _ = target.group.terminate();
+    }
+    let deadline = tokio::time::Instant::now() + grace;
+    let mut killed = false;
+    for mut target in targets {
+        let ended = matches!(
+            tokio::time::timeout_at(deadline, target.exit.wait_for(Option::is_some)).await,
+            Ok(Ok(_))
+        );
+        if !ended {
+            if let Err(error) = target.group.kill() {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[extensions] killing an extension process failed: {error}"
+                );
+            }
+            killed = true;
+        }
+    }
+    killed
+}
+
+/// Everything the task supervising one process owns.
+struct Supervision {
+    serial: u64,
+    activation: ActivationRef,
+    root: Root,
+    group: Group,
+    guard: Option<InFlightGuard>,
+    adopt: Option<oneshot::Receiver<InFlightGuard>>,
+    exit: watch::Sender<Option<ProcessExit>>,
+    exited: oneshot::Sender<ProcessExit>,
+    shared: Arc<Shared>,
+    logs: Arc<dyn LogSink>,
+    backstop: Duration,
+}
+
+/// Waits for the process to exit; meanwhile takes over the guard handed in
+/// late (unpublished spawns) and, once the guard is cancelled, kills the
+/// process if it is still there after the backstop. Then records the exit,
+/// sweeps the group, drops the guard (the revocation's drain waits for that)
+/// and reports the exit.
+async fn supervise(mut task: Supervision) {
+    let mut kill_at: Option<tokio::time::Instant> = None;
+    let mut killed = false;
+    let exit = loop {
+        tokio::select! {
+            exit = task.root.wait() => break exit,
+            received = next_guard(&mut task.adopt) => {
+                task.adopt = None;
+                if let Some(guard) = received {
+                    task.guard = Some(guard);
+                }
+            }
+            () = guard_cancelled(&task.guard), if kill_at.is_none() && !killed => {
+                kill_at = Some(tokio::time::Instant::now() + task.backstop);
+            }
+            () = sleep_until(kill_at), if !killed => {
+                killed = true;
+                if let Err(error) = task.group.kill() {
+                    tracing::warn!(
+                        target: "codeg_lib::extensions::runtime",
+                        "[extensions] killing {} after its revocation failed: {error}",
+                        task.activation
+                    );
+                }
+                task.logs.append(
+                    &task.activation.instance,
+                    LogLevel::Warn,
+                    LogSource::Host,
+                    "process killed: still running after its activation was revoked",
+                );
+            }
+        }
+    };
+    let _ = task.exit.send_replace(Some(exit.clone()));
+    lock(&task.shared.processes).remove(&task.serial);
+    task.group.sweep();
+    let level = if exit.code == Some(0) {
+        LogLevel::Info
+    } else {
+        LogLevel::Warn
+    };
+    task.logs.append(
+        &task.activation.instance,
+        level,
+        LogSource::Host,
+        &format!("process exited ({})", exit.description),
+    );
+    drop(task.guard.take());
+    let _ = task.exited.send(exit.clone());
+    let sink = lock(&task.shared.exits).clone();
+    if let Some(sink) = sink {
+        let _ = sink.send(ExitNotice {
+            activation: task.activation,
+            serial: task.serial,
+            exit,
+        });
+    }
+}
+
+/// The guard handed in through `slot`; pending forever without a slot.
+async fn next_guard(slot: &mut Option<oneshot::Receiver<InFlightGuard>>) -> Option<InFlightGuard> {
+    match slot {
+        Some(receiver) => receiver.await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
+/// Completes when `guard` is cancelled; pending forever without one.
+async fn guard_cancelled(guard: &Option<InFlightGuard>) {
+    match guard {
+        Some(guard) => guard.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sleeps until `at`; pending forever without one.
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Every line of `stderr` becomes a log line of `instance` (level `info`,
+/// source `stderr`). Lines longer than [`MAX_STDERR_LINE_BYTES`] are split;
+/// bytes that are not UTF-8 are replaced. Ends when the pipe closes (every
+/// process of the tree is gone).
+async fn read_stderr(stderr: BoxedRead, instance: InstanceId, logs: Arc<dyn LogSink>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader)
+            .take(MAX_STDERR_LINE_BYTES)
+            .read_until(b'\n', &mut line)
+            .await
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line);
+                let text = text.trim_end_matches(|c: char| c == '\n' || c == '\r');
+                logs.append(&instance, LogLevel::Info, LogSource::Stderr, text);
+            }
+        }
     }
 }
 
@@ -320,13 +1022,28 @@ pub struct LogPage {
     pub gap: bool,
 }
 
+/// One instance's ring.
+#[derive(Default)]
+struct Ring {
+    lines: VecDeque<ExtensionLogLine>,
+    /// Bytes of the kept messages.
+    bytes: usize,
+    /// The `seq` of the newest line dropped from the ring (0: none).
+    evicted_through: u64,
+}
+
 /// Every instance's in-memory log: a ring of the last [`LOG_RING_LINES`]
 /// lines and at most [`LOG_RING_BYTES`] (plan §5 "日志"). Read by the
 /// extension list's log view and `codeg-cli extension logs`.
+///
+/// Line numbers (`seq`) come from one counter for all instances: they
+/// increase within each ring, and a cursor of one instance never matches a
+/// line of another.
 pub struct ExtensionLogs {
-    // Skeleton (R1): read once the rings are implemented.
-    #[allow(dead_code)]
-    rings: Mutex<BTreeMap<InstanceId, VecDeque<ExtensionLogLine>>>,
+    rings: Mutex<BTreeMap<InstanceId, Ring>>,
+    next_seq: AtomicU64,
+    /// Woken on every append ([`ExtensionLogs::wait_read`]).
+    appended: tokio::sync::Notify,
 }
 
 impl ExtensionLogs {
@@ -334,16 +1051,31 @@ impl ExtensionLogs {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             rings: Mutex::new(BTreeMap::new()),
+            next_seq: AtomicU64::new(1),
+            appended: tokio::sync::Notify::new(),
         })
     }
 
     /// The lines of `instance` with `seq > after` (0 = from the oldest kept).
     pub fn read(&self, instance: &InstanceId, after: u64) -> LogPage {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (instance, after, &self.rings);
+        let rings = lock(&self.rings);
+        let Some(ring) = rings.get(instance) else {
+            return LogPage {
+                next: after,
+                ..LogPage::default()
+            };
+        };
+        let lines: Vec<ExtensionLogLine> = ring
+            .lines
+            .iter()
+            .filter(|line| line.seq > after)
+            .cloned()
+            .collect();
+        let next = lines.last().map_or(after, |line| line.seq);
         LogPage {
-            next: after,
-            ..LogPage::default()
+            gap: ring.evicted_through > after,
+            lines,
+            next,
         }
     }
 
@@ -351,23 +1083,116 @@ impl ExtensionLogs {
     /// waits up to `wait` for the next line (`logs -f`, the log view's
     /// "follow"). Cancel safe.
     pub async fn wait_read(&self, instance: &InstanceId, after: u64, wait: Duration) -> LogPage {
-        // NOT_IMPLEMENTED(R1)
-        let _ = wait;
-        self.read(instance, after)
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Registered before reading, so an append in between still wakes
+            // it (`notify_waiters` reaches every `Notified` created before).
+            let appended = self.appended.notified();
+            let page = self.read(instance, after);
+            if !page.lines.is_empty() || page.gap {
+                return page;
+            }
+            if tokio::time::timeout_at(deadline, appended).await.is_err() {
+                return self.read(instance, after);
+            }
+        }
     }
 
     /// Forgets `instance`'s lines (after an uninstall).
     pub fn clear(&self, instance: &InstanceId) {
-        // NOT_IMPLEMENTED(R1)
-        let _ = instance;
+        lock(&self.rings).remove(instance);
     }
 }
 
 impl LogSink for ExtensionLogs {
     fn append(&self, instance: &InstanceId, level: LogLevel, source: LogSource, message: &str) {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (instance, level, source, message);
+        let message = cap_message(message, LOG_RING_BYTES);
+        let from = source_name(source);
+        match level {
+            LogLevel::Error => tracing::error!(
+                target: "codeg_lib::extensions::ext",
+                ext_id = %instance,
+                source = from,
+                "{message}"
+            ),
+            LogLevel::Warn => tracing::warn!(
+                target: "codeg_lib::extensions::ext",
+                ext_id = %instance,
+                source = from,
+                "{message}"
+            ),
+            LogLevel::Info => tracing::info!(
+                target: "codeg_lib::extensions::ext",
+                ext_id = %instance,
+                source = from,
+                "{message}"
+            ),
+            LogLevel::Debug => tracing::debug!(
+                target: "codeg_lib::extensions::ext",
+                ext_id = %instance,
+                source = from,
+                "{message}"
+            ),
+            LogLevel::Trace => tracing::trace!(
+                target: "codeg_lib::extensions::ext",
+                ext_id = %instance,
+                source = from,
+                "{message}"
+            ),
+        }
+        {
+            let mut rings = lock(&self.rings);
+            let ring = rings.entry(instance.clone()).or_default();
+            // Taken under the lock, so lines enter each ring in `seq` order.
+            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+            ring.bytes += message.len();
+            ring.lines.push_back(ExtensionLogLine {
+                seq,
+                at: now_millis(),
+                level,
+                source,
+                message: message.into_owned(),
+            });
+            while ring.lines.len() > LOG_RING_LINES || ring.bytes > LOG_RING_BYTES {
+                let Some(dropped) = ring.lines.pop_front() else {
+                    break;
+                };
+                ring.bytes = ring.bytes.saturating_sub(dropped.message.len());
+                ring.evicted_through = dropped.seq;
+            }
+        }
+        self.appended.notify_waiters();
     }
+}
+
+/// `message`, cut to at most `limit` bytes on a character boundary.
+fn cap_message(message: &str, limit: usize) -> Cow<'_, str> {
+    if message.len() <= limit {
+        return Cow::Borrowed(message);
+    }
+    let mut end = limit;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(message[..end].to_owned())
+}
+
+/// The wire name of `source`, for the `source` log field.
+fn source_name(source: LogSource) -> &'static str {
+    match source {
+        LogSource::Log => "log",
+        LogSource::Stderr => "stderr",
+        LogSource::Host => "host",
+    }
+}
+
+/// Now, in Unix epoch milliseconds.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -461,18 +1286,91 @@ impl ExitTrigger {
     }
 }
 
+/// The next event of an optional signal listener (`recv()` → `Option<()>`);
+/// pending forever when the listener could not be installed or has closed.
+macro_rules! next_signal {
+    ($listener:ident) => {
+        async {
+            match $listener.as_mut() {
+                Some(listener) => {
+                    if listener.recv().await.is_none() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+                None => std::future::pending::<()>().await,
+            }
+        }
+    };
+}
+
+/// A signal listener, or `None` (logged) when it could not be installed.
+fn installed<T>(what: &str, listener: std::io::Result<T>) -> Option<T> {
+    match listener {
+        Ok(listener) => Some(listener),
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[server] cannot listen for {what}; it will end the server without its shutdown path: {error}"
+            );
+            None
+        }
+    }
+}
+
 /// Fires `trigger` on `SIGTERM` and `SIGINT` (Unix), and on Ctrl+C, Ctrl+Break,
 /// console close, logoff and system shutdown (Windows,
 /// `tokio::signal::windows`). Runs until the trigger fires. The root crate's
 /// tokio has the `signal` feature (plan deltas D54).
 ///
+/// The listeners are installed before this returns (it must run inside a
+/// Tokio runtime), so a signal that arrives right after is not missed. One
+/// that cannot be installed is logged and left to its default action.
+///
 /// The integrator starts it in `bin/codeg_server.rs` and turns the standalone
 /// stdin watchdog into `trigger.trigger(ExitCause::StdinClosed)`.
 pub fn listen_for_exit_signals(trigger: ExitTrigger) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        // NOT_IMPLEMENTED(R1)
-        let _ = trigger;
-    })
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = installed("SIGTERM", signal(SignalKind::terminate()));
+        let mut interrupt = installed("SIGINT", signal(SignalKind::interrupt()));
+        tokio::spawn(async move {
+            let cause = tokio::select! {
+                () = next_signal!(terminate) => ExitCause::Terminate,
+                () = next_signal!(interrupt) => ExitCause::Interrupt,
+                _ = trigger.fired() => return,
+            };
+            tracing::info!(
+                target: "codeg_lib::extensions::runtime",
+                "[server] {cause:?} received; shutting down"
+            );
+            trigger.trigger(cause);
+        })
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let mut ctrl_c = installed("Ctrl+C", windows::ctrl_c());
+        let mut ctrl_break = installed("Ctrl+Break", windows::ctrl_break());
+        let mut close = installed("the console closing", windows::ctrl_close());
+        let mut logoff = installed("logoff", windows::ctrl_logoff());
+        let mut shutdown = installed("system shutdown", windows::ctrl_shutdown());
+        tokio::spawn(async move {
+            let cause = tokio::select! {
+                () = next_signal!(ctrl_c) => ExitCause::Interrupt,
+                () = next_signal!(ctrl_break) => ExitCause::Interrupt,
+                () = next_signal!(close) => ExitCause::ConsoleClosed,
+                () = next_signal!(logoff) => ExitCause::ConsoleClosed,
+                () = next_signal!(shutdown) => ExitCause::ConsoleClosed,
+                _ = trigger.fired() => return,
+            };
+            tracing::info!(
+                target: "codeg_lib::extensions::runtime",
+                "[server] {cause:?} received; shutting down"
+            );
+            trigger.trigger(cause);
+        })
+    }
 }
 
 /// What the server's shutdown did.
@@ -499,123 +1397,751 @@ pub async fn shut_down_server(
     connections: &ConnectionManager,
     terminals: &TerminalManager,
 ) -> ServerShutdownReport {
-    // NOT_IMPLEMENTED(R1)
-    let _ = (host, connections, terminals);
-    ServerShutdownReport::default()
+    host.shutdown().await;
+    // `ExtensionHost::shutdown` returns nothing; the coordinator keeps what
+    // its stops did since shutdown began.
+    let extensions = host.coordinator().shutdown_report();
+    let agents_disconnected = connections.disconnect_all().await;
+    let terminals_killed = terminals.kill_all();
+    let report = ServerShutdownReport {
+        extensions_revoked: extensions.revoked,
+        extensions_forced: extensions.forced,
+        agents_disconnected,
+        terminals_killed,
+    };
+    tracing::info!(
+        target: "codeg_lib::extensions::runtime",
+        "[server] shut down: {} extension(s) stopped ({} killed), {} agent connection(s) disconnected, {} terminal(s) killed",
+        report.extensions_revoked,
+        report.extensions_forced,
+        report.agents_disconnected,
+        report.terminals_killed
+    );
+    report
+}
+
+// ---------------------------------------------------------------------------
+// Scripted processes for the coordinator's tests
+// ---------------------------------------------------------------------------
+
+/// Processes that exist only in memory: the coordinator's tests drive their
+/// lifetimes (crash, ignore `SIGTERM`) without real I/O, so they also run
+/// under paused time.
+#[cfg(test)]
+pub(crate) mod fakes {
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use codeg_extension::runtime::ProcessExit;
+    use tokio::io::DuplexStream;
+    use tokio::sync::watch;
+
+    use super::{lock, Group, LaunchCommand, ProcessError, Root, Started};
+
+    /// The test's handle on one scripted process.
+    pub(crate) struct FakeControl {
+        pub(crate) pid: u32,
+        exit: watch::Sender<Option<ProcessExit>>,
+        ignores_terminate: bool,
+        terminated: AtomicUsize,
+        killed: AtomicUsize,
+        /// The far ends of its stdin and stdout, kept open.
+        _peers: Mutex<Vec<DuplexStream>>,
+    }
+
+    impl FakeControl {
+        /// Ends the process as if it exited with `code` by itself.
+        pub(crate) fn crash(&self, code: i32) {
+            self.finish(ProcessExit {
+                code: Some(code),
+                description: format!("exit status: {code}"),
+            });
+        }
+
+        /// `SIGTERM` (or what stands for it): exits unless it ignores it.
+        pub(crate) fn terminate(&self) {
+            self.terminated.fetch_add(1, Ordering::SeqCst);
+            if !self.ignores_terminate {
+                self.finish(ProcessExit {
+                    code: None,
+                    description: "signal: 15 (SIGTERM)".to_owned(),
+                });
+            }
+        }
+
+        /// `SIGKILL`: always exits.
+        pub(crate) fn kill(&self) {
+            self.killed.fetch_add(1, Ordering::SeqCst);
+            self.finish(ProcessExit {
+                code: None,
+                description: "signal: 9 (SIGKILL)".to_owned(),
+            });
+        }
+
+        /// Whether it has exited.
+        pub(crate) fn has_exited(&self) -> bool {
+            self.exit.borrow().is_some()
+        }
+
+        /// How many times it was asked to terminate.
+        pub(crate) fn terminations(&self) -> usize {
+            self.terminated.load(Ordering::SeqCst)
+        }
+
+        /// How many times it was killed.
+        pub(crate) fn kills(&self) -> usize {
+            self.killed.load(Ordering::SeqCst)
+        }
+
+        fn finish(&self, exit: ProcessExit) {
+            self.exit.send_if_modified(|slot| {
+                if slot.is_some() {
+                    return false;
+                }
+                *slot = Some(exit);
+                true
+            });
+        }
+    }
+
+    /// The waiting end of a scripted process.
+    pub(crate) struct FakeRoot {
+        exit: watch::Receiver<Option<ProcessExit>>,
+    }
+
+    impl FakeRoot {
+        pub(super) async fn wait(&mut self) -> ProcessExit {
+            let exit = match self.exit.wait_for(Option::is_some).await {
+                Ok(exit) => (*exit).clone(),
+                Err(_closed) => None,
+            };
+            exit.unwrap_or_else(|| ProcessExit {
+                code: None,
+                description: "gone".to_owned(),
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct Script {
+        ignore_terminate: bool,
+        exit_at_once: bool,
+        fail_next: Option<String>,
+        spawned: Vec<Arc<FakeControl>>,
+        commands: Vec<LaunchCommand>,
+    }
+
+    /// The scripted processes a test supervisor starts.
+    #[derive(Default)]
+    pub(crate) struct FakeProcesses {
+        script: Mutex<Script>,
+        next_pid: AtomicU32,
+    }
+
+    impl FakeProcesses {
+        pub(crate) fn new() -> Arc<Self> {
+            Arc::new(Self {
+                script: Mutex::new(Script::default()),
+                next_pid: AtomicU32::new(40_000),
+            })
+        }
+
+        /// Processes started from now on ignore `terminate`.
+        pub(crate) fn set_ignore_terminate(&self, ignore: bool) {
+            lock(&self.script).ignore_terminate = ignore;
+        }
+
+        /// Processes started from now on have exited by the time they are
+        /// registered.
+        pub(crate) fn set_exit_at_once(&self, at_once: bool) {
+            lock(&self.script).exit_at_once = at_once;
+        }
+
+        /// The next start fails as the operating system would.
+        pub(crate) fn fail_next_spawn(&self, message: &str) {
+            lock(&self.script).fail_next = Some(message.to_owned());
+        }
+
+        /// Every process started so far, in order.
+        pub(crate) fn spawned(&self) -> Vec<Arc<FakeControl>> {
+            lock(&self.script).spawned.clone()
+        }
+
+        /// Every command started so far, in order.
+        pub(crate) fn commands(&self) -> Vec<LaunchCommand> {
+            lock(&self.script).commands.clone()
+        }
+
+        pub(super) fn start(&self, command: &LaunchCommand) -> Result<Started, ProcessError> {
+            let mut script = lock(&self.script);
+            if let Some(message) = script.fail_next.take() {
+                return Err(ProcessError::Spawn(message));
+            }
+            let (stdin, stdin_peer) = tokio::io::duplex(4096);
+            let (stdout, stdout_peer) = tokio::io::duplex(4096);
+            let (exit_tx, exit_rx) = watch::channel(None);
+            let control = Arc::new(FakeControl {
+                pid: self.next_pid.fetch_add(1, Ordering::SeqCst),
+                exit: exit_tx,
+                ignores_terminate: script.ignore_terminate,
+                terminated: AtomicUsize::new(0),
+                killed: AtomicUsize::new(0),
+                _peers: Mutex::new(vec![stdin_peer, stdout_peer]),
+            });
+            if script.exit_at_once {
+                control.crash(1);
+            }
+            script.spawned.push(Arc::clone(&control));
+            script.commands.push(command.clone());
+            Ok(Started {
+                root: Root::Fake(FakeRoot { exit: exit_rx }),
+                group: Group::Fake(Arc::clone(&control)),
+                pid: Some(control.pid),
+                stdin: Box::new(stdin),
+                stdout: Box::new(stdout),
+                stderr: None,
+            })
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "R1: pending"]
-    fn runtime_process_find_node_uses_which_after_ensure_node_in_path() {
-        // With a fake `node` script first on PATH printing `v22.11.0`,
-        // `find_node(">=20")` returns that absolute path and version 22.11.0.
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use codeg_extension::api::logging::LogLevel;
+    use codeg_extension::cli_wire::LogSource;
+    use codeg_extension::gate::{ExpectedActivation, RevocationGate};
+    use codeg_extension::manifest::{Manifest, VersionRange};
+    use codeg_extension::platform_key::PlatformKey;
+    use codeg_extension::testing::{activation, activation_spec, instance};
+    use codeg_extension::ExtError;
+    use serde_json::json;
+
+    use super::*;
+
+    /// How long a test waits for something a process does before failing.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    fn manifest_with_runtime(id: &str, runtime: serde_json::Value) -> Arc<Manifest> {
+        let value = json!({
+            "format": 1,
+            "id": id,
+            "version": "1.0.0",
+            "codeg": ">=0.0.0",
+            "api": 1,
+            "title": { "en": id },
+            "runtime": runtime,
+        });
+        Arc::new(serde_json::from_value(value).expect("a valid manifest"))
+    }
+
+    fn range(text: &str) -> VersionRange {
+        text.parse().expect("a valid version range")
+    }
+
+    /// A command running `script` in the platform's shell, with the
+    /// inherited part of the environment.
+    fn script_command(script: &str) -> LaunchCommand {
+        #[cfg(unix)]
+        let (program, args) = (
+            PathBuf::from("/bin/sh"),
+            vec!["-c".to_owned(), script.to_owned()],
+        );
+        #[cfg(windows)]
+        let (program, args) = (
+            PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned()))
+                .join("System32")
+                .join("cmd.exe"),
+            vec!["/d".to_owned(), "/c".to_owned(), script.to_owned()],
+        );
+        let env = INHERITED_ENV
+            .iter()
+            .filter_map(|name| {
+                std::env::var(name)
+                    .ok()
+                    .map(|value| ((*name).to_owned(), value))
+            })
+            .collect();
+        LaunchCommand {
+            program,
+            args,
+            env,
+            cwd: std::env::temp_dir(),
+        }
+    }
+
+    /// A process that runs for a minute unless ended.
+    fn sleeper() -> LaunchCommand {
+        #[cfg(unix)]
+        {
+            script_command("sleep 60")
+        }
+        #[cfg(windows)]
+        {
+            script_command("ping -n 60 127.0.0.1 >nul")
+        }
+    }
+
+    fn supervisor(gate: &Arc<RevocationGate>, logs: &Arc<ExtensionLogs>) -> Arc<ProcessSupervisor> {
+        ProcessSupervisor::new(ProcessDeps {
+            gate: Arc::clone(gate),
+            logs: logs.clone(),
+        })
+    }
+
+    fn published(gate: &RevocationGate, reference: &ActivationRef) {
+        gate.publish(reference.clone(), || Ok::<(), ExtError>(()))
+            .expect("publish");
+    }
+
+    /// Reads `instance`'s log until `count` lines from `source` arrived.
+    async fn lines_from(
+        logs: &ExtensionLogs,
+        instance: &InstanceId,
+        source: LogSource,
+        count: usize,
+    ) -> Vec<ExtensionLogLine> {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let mut cursor = 0;
+        let mut found = Vec::new();
+        while found.len() < count && tokio::time::Instant::now() < deadline {
+            let page = logs
+                .wait_read(instance, cursor, Duration::from_secs(1))
+                .await;
+            cursor = page.next;
+            found.extend(page.lines.into_iter().filter(|line| line.source == source));
+        }
+        found
+    }
+
+    #[cfg(unix)]
+    fn fake_node(dir: &std::path::Path, version: &str) -> PathBuf {
+        let path = dir.join("node");
+        crate::process::write_test_script(&path, &format!("#!/bin/sh\necho {version}\n"));
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_process_find_node_uses_which_after_ensure_node_in_path() {
+        // `ensure_node_in_path` only puts a directory on PATH; the lookup is
+        // `which` on that PATH, here a directory holding a fake node.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let expected = fake_node(dir.path(), "v22.11.0");
+        let found = which::which_in("node", Some(dir.path()), dir.path()).ok();
+        let node = check_node(&range(">=20"), found)
+            .await
+            .expect("a node that is new enough");
+        assert_eq!(node.path, expected);
+        assert!(node.path.is_absolute());
+        assert_eq!(node.version, semver::Version::new(22, 11, 0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_process_find_node_too_old_is_node_unavailable_with_found_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fake_node(dir.path(), "v18.19.0");
+        let found = which::which_in("node", Some(dir.path()), dir.path()).ok();
+        let error = check_node(&range(">=20"), found)
+            .await
+            .expect_err("too old");
+        match error {
+            ProcessError::NodeUnavailable { required, found } => {
+                assert_eq!(required, ">=20");
+                assert_eq!(found.as_deref(), Some("18.19.0"));
+            }
+            other => panic!("expected NodeUnavailable, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_process_find_node_missing_is_node_unavailable_without_version() {
+        let empty = tempfile::tempdir().expect("tempdir");
+        let found = which::which_in("node", Some(empty.path()), empty.path()).ok();
+        assert!(found.is_none());
+        let error = check_node(&range(">=20"), found)
+            .await
+            .expect_err("no node");
+        assert!(
+            matches!(&error, ProcessError::NodeUnavailable { found: None, .. }),
+            "{error:?}"
+        );
+        assert!(ExtError::from(error).is(codeg_extension::ExtErrorCode::Unavailable));
     }
 
     #[test]
-    #[ignore = "R1: pending"]
-    fn runtime_process_find_node_too_old_is_node_unavailable_with_found_version() {
-        // A fake `node` printing `v18.19.0` against `>=20`: NodeUnavailable
-        // with required ">=20" and found Some("18.19.0"); nothing is
-        // downloaded.
-    }
-
-    #[test]
-    #[ignore = "R1: pending"]
-    fn runtime_process_find_node_missing_is_node_unavailable_without_version() {
-        // An empty PATH: NodeUnavailable { found: None }.
-    }
-
-    #[test]
-    #[ignore = "R1: pending"]
     fn runtime_process_launch_command_node_runs_main_with_found_node() {
-        // runtime { node, main: dist/index.js }: program = the node's absolute
-        // path, args = [<package>/dist/index.js], cwd = package dir.
+        let manifest = manifest_with_runtime(
+            "acme.board",
+            json!({ "node": ">=20", "main": "dist/index.js" }),
+        );
+        let spec = activation_spec("acme.board", manifest);
+        let node = NodeRuntime {
+            path: PathBuf::from("/opt/node/bin/node"),
+            version: semver::Version::new(22, 11, 0),
+        };
+        let command = launch_command(&spec, Some(&node)).expect("a command");
+        assert_eq!(command.program, node.path);
+        let script = spec.package_dir.join("dist").join("index.js");
+        assert_eq!(command.args, [script.to_string_lossy().into_owned()]);
+        assert_eq!(command.cwd, spec.package_dir);
+        assert_eq!(
+            command.env.get(EXTENSION_ID_ENV).map(String::as_str),
+            Some("acme.board")
+        );
+
+        let error = launch_command(&spec, None).expect_err("no node given");
+        assert!(
+            matches!(&error, ProcessError::NodeUnavailable { required, found: None } if required == ">=20"),
+            "{error:?}"
+        );
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_process_launch_command_binary_picks_current_platform() {
-        // runtime { binary: {<current>: bin/x, <other>: bin/y} }: program =
-        // <package>/bin/x; a manifest without the current platform's entry is
-        // NoRuntime.
+        let current = PlatformKey::current().expect("tests run on a supported platform");
+        let other = PlatformKey::ALL
+            .into_iter()
+            .find(|key| *key != current)
+            .expect("another platform");
+        let mut binary = serde_json::Map::new();
+        binary.insert(current.as_str().to_owned(), json!("bin/x"));
+        binary.insert(other.as_str().to_owned(), json!("bin/y"));
+        let spec = activation_spec(
+            "acme.board",
+            manifest_with_runtime("acme.board", json!({ "binary": binary })),
+        );
+        let command = launch_command(&spec, None).expect("a command");
+        assert_eq!(command.program, spec.package_dir.join("bin").join("x"));
+        assert!(command.args.is_empty());
+        assert_eq!(command.cwd, spec.package_dir);
+
+        let mut elsewhere = serde_json::Map::new();
+        elsewhere.insert(other.as_str().to_owned(), json!("bin/y"));
+        let spec = activation_spec(
+            "acme.board",
+            manifest_with_runtime("acme.board", json!({ "binary": elsewhere })),
+        );
+        let error = launch_command(&spec, None).expect_err("nothing for this platform");
+        assert!(matches!(error, ProcessError::NoRuntime { .. }), "{error:?}");
+
+        let declarative = activation_spec(
+            "acme.board",
+            codeg_extension::testing::minimal_manifest("acme.board"),
+        );
+        let error = launch_command(&declarative, None).expect_err("no runtime");
+        assert!(matches!(error, ProcessError::NoRuntime { .. }), "{error:?}");
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_process_env_is_whitelisted_with_extension_vars() {
-        // With CODEG_TOKEN, CODEG_CLI_ENDPOINT_FILE and FOO set in the test's
-        // env: the result has PATH/HOME/proxy vars, CODEG_EXTENSION_ID and
-        // CODEG_EXTENSION_DATA_DIR, and none of the others.
+        let environment: HashMap<&str, &str> = HashMap::from([
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/me"),
+            ("HTTPS_PROXY", "http://proxy:3128"),
+            ("CODEG_TOKEN", "s3cr3t"),
+            ("CODEG_CLI_ENDPOINT_FILE", "/tmp/endpoint"),
+            ("FOO", "bar"),
+        ]);
+        let mut spec = activation_spec(
+            "dev:acme.board",
+            codeg_extension::testing::minimal_manifest("acme.board"),
+        );
+        spec.data_dir = PathBuf::from("/data/extensions/data/dev/acme.board");
+        let env = extension_env_from(&spec, |name| {
+            environment.get(name).map(|value| (*value).to_owned())
+        });
+        let expected: BTreeMap<String, String> = [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/me"),
+            ("HTTPS_PROXY", "http://proxy:3128"),
+            (EXTENSION_ID_ENV, "dev:acme.board"),
+            (
+                EXTENSION_DATA_DIR_ENV,
+                "/data/extensions/data/dev/acme.board",
+            ),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        assert_eq!(env, expected);
+        assert!(!env.contains_key("CODEG_TOKEN"));
+        assert!(!env.contains_key("FOO"));
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_process_restart_delays_are_half_two_five_seconds_then_none() {
-        // restart_delay(1..=3) = 0.5 s, 2 s, 5 s; restart_delay(4) = None.
+        assert_eq!(restart_delay(0), None);
+        assert_eq!(restart_delay(1), Some(Duration::from_millis(500)));
+        assert_eq!(restart_delay(2), Some(Duration::from_secs(2)));
+        assert_eq!(restart_delay(3), Some(Duration::from_secs(5)));
+        assert_eq!(restart_delay(4), None);
+        assert_eq!(restart_delay(u32::MAX), None);
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_process_spawn_is_committed_through_the_gate() {
-        // A revoked activation: spawn returns Revoked and starts nothing. A
-        // current one: the process is registered as ProcessSpawn in flight
-        // (gate.in_flight == 1) until it exits.
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+        let a1 = activation("acme.board", "a1");
+
+        let error = processes.spawn(&a1, &sleeper()).expect_err("not published");
+        assert!(
+            matches!(&error, ProcessError::Revoked(revoked) if revoked == &a1),
+            "{error:?}"
+        );
+        assert!(processes.running().is_empty());
+        assert_eq!(gate.in_flight(&a1), 0);
+
+        published(&gate, &a1);
+        let attachment = processes.spawn(&a1, &sleeper()).expect("spawn");
+        assert_eq!(gate.in_flight(&a1), 1);
+        assert_eq!(
+            processes.running(),
+            [ProcessInfo {
+                activation: a1.clone(),
+                pid: attachment.pid,
+            }]
+        );
+
+        // Polite: it leaves on the terminate, no kill needed.
+        assert!(!processes.stop(&a1, PATIENCE).await);
+        tokio::time::timeout(PATIENCE, attachment.exited)
+            .await
+            .expect("the exit is reported")
+            .expect("an exit");
+        assert_eq!(gate.in_flight(&a1), 0);
+        assert!(processes.running().is_empty());
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_process_revocation_ends_the_whole_group() {
-        // A fake extension script that starts a grandchild: revoking the
-        // activation ends both (no orphan left; Unix killpg / Windows Job).
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = ProcessSupervisor::new_for_test(
+            ProcessDeps {
+                gate: Arc::clone(&gate),
+                logs: logs.clone(),
+            },
+            None,
+            Duration::from_millis(200),
+        );
+        let a1 = activation("acme.board", "a1");
+        published(&gate, &a1);
+
+        // The root starts a child of its own; both hold stdout.
+        #[cfg(unix)]
+        let command = script_command("sleep 60 & sleep 60");
+        #[cfg(windows)]
+        let command = script_command("start /b ping -n 60 127.0.0.1 & ping -n 60 127.0.0.1");
+        let mut attachment = processes.spawn(&a1, &command).expect("spawn");
+
+        let revocation = gate
+            .revoke(&a1.instance, &ExpectedActivation::Current)
+            .expect("revoke");
+        assert_eq!(revocation.len(), 1);
+        // Nobody stops it properly here: the supervising task's backstop
+        // kills the whole group, then lets the guard go.
+        let report = tokio::time::timeout(PATIENCE, revocation.drain())
+            .await
+            .expect("the process's guard is dropped");
+        assert_eq!(report.drained, 1);
+        let mut rest = Vec::new();
+        tokio::time::timeout(PATIENCE, attachment.stdout.read_to_end(&mut rest))
+            .await
+            .expect("no process of the group holds stdout")
+            .expect("read");
+        assert!(processes.running().is_empty());
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_process_stderr_lines_become_log_lines() {
-        // A script writing two lines to stderr: two log lines with source
-        // stderr, level info, in order.
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+        let a1 = activation("acme.board", "a1");
+        published(&gate, &a1);
+
+        #[cfg(unix)]
+        let command = script_command("echo one >&2; echo two >&2");
+        #[cfg(windows)]
+        let command = script_command("(echo one& echo two) 1>&2");
+        let _attachment = processes.spawn(&a1, &command).expect("spawn");
+
+        let lines = lines_from(&logs, &a1.instance, LogSource::Stderr, 2).await;
+        let messages: Vec<&str> = lines.iter().map(|line| line.message.as_str()).collect();
+        assert_eq!(messages, ["one", "two"]);
+        assert!(lines.iter().all(|line| line.level == LogLevel::Info));
+        assert!(lines[0].seq < lines[1].seq);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_process_stop_kills_after_grace() {
-        // A script ignoring SIGTERM: stop(grace = 2 s) returns true after the
-        // kill (paused time); a well-behaved one returns false.
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+
+        // Ignores SIGTERM; says so once the trap is set.
+        let stubborn = activation("acme.stubborn", "a1");
+        published(&gate, &stubborn);
+        let _stubborn_pipes = processes
+            .spawn(
+                &stubborn,
+                &script_command("trap '' TERM; echo ready >&2; sleep 60"),
+            )
+            .expect("spawn");
+        assert_eq!(
+            lines_from(&logs, &stubborn.instance, LogSource::Stderr, 1)
+                .await
+                .len(),
+            1
+        );
+        assert!(processes.stop(&stubborn, Duration::from_millis(300)).await);
+
+        let polite = activation("acme.polite", "a1");
+        published(&gate, &polite);
+        let _polite_pipes = processes
+            .spawn(&polite, &script_command("echo ready >&2; sleep 60"))
+            .expect("spawn");
+        assert_eq!(
+            lines_from(&logs, &polite.instance, LogSource::Stderr, 1)
+                .await
+                .len(),
+            1
+        );
+        assert!(!processes.stop(&polite, PATIENCE).await);
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_logs_ring_keeps_the_last_500_lines() {
-        // 600 appends: read(after 0) returns the last 500 with gap = true.
+        let logs = ExtensionLogs::new();
+        let board = instance("acme.board");
+        for n in 0..600 {
+            logs.append(&board, LogLevel::Info, LogSource::Log, &format!("line {n}"));
+        }
+        let page = logs.read(&board, 0);
+        assert_eq!(page.lines.len(), LOG_RING_LINES);
+        assert_eq!(page.lines[0].message, "line 100");
+        assert_eq!(page.lines[LOG_RING_LINES - 1].message, "line 599");
+        assert!(page.gap);
+        assert_eq!(page.next, page.lines[LOG_RING_LINES - 1].seq);
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_logs_ring_caps_bytes_at_256_kb() {
-        // Lines of 64 KB each: at most 4 are kept.
+        let logs = ExtensionLogs::new();
+        let board = instance("acme.board");
+        let line = "x".repeat(64 * 1024);
+        for _ in 0..6 {
+            logs.append(&board, LogLevel::Info, LogSource::Stderr, &line);
+        }
+        let page = logs.read(&board, 0);
+        assert_eq!(page.lines.len(), 4);
+        let bytes: usize = page.lines.iter().map(|line| line.message.len()).sum();
+        assert!(bytes <= LOG_RING_BYTES);
+        assert!(page.gap);
+
+        // One line larger than the whole ring is cut to fit.
+        logs.append(
+            &board,
+            LogLevel::Info,
+            LogSource::Stderr,
+            &"y".repeat(LOG_RING_BYTES + 10),
+        );
+        let page = logs.read(&board, 0);
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.lines[0].message.len(), LOG_RING_BYTES);
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_logs_read_after_cursor_and_gap() {
-        // read(after = next) returns only newer lines; a cursor older than the
-        // oldest kept line sets gap.
+        let logs = ExtensionLogs::new();
+        let board = instance("acme.board");
+        for n in 0..3 {
+            logs.append(
+                &board,
+                LogLevel::Info,
+                LogSource::Log,
+                &format!("first {n}"),
+            );
+        }
+        let first = logs.read(&board, 0);
+        assert_eq!(first.lines.len(), 3);
+        assert!(!first.gap);
+
+        logs.append(&board, LogLevel::Warn, LogSource::Host, "second");
+        let second = logs.read(&board, first.next);
+        assert_eq!(second.lines.len(), 1);
+        assert_eq!(second.lines[0].message, "second");
+        assert_eq!(second.lines[0].level, LogLevel::Warn);
+        assert!(!second.gap);
+
+        // Nothing new: the cursor stays.
+        let idle = logs.read(&board, second.next);
+        assert!(idle.lines.is_empty());
+        assert_eq!(idle.next, second.next);
+        assert!(!idle.gap);
+
+        // The cursor's lines fall out of the ring: a gap.
+        for n in 0..LOG_RING_LINES {
+            logs.append(
+                &board,
+                LogLevel::Info,
+                LogSource::Log,
+                &format!("later {n}"),
+            );
+        }
+        let late = logs.read(&board, first.next);
+        assert!(late.gap);
+        assert_eq!(late.lines.len(), LOG_RING_LINES);
     }
 
-    #[tokio::test]
-    #[ignore = "R1: pending"]
+    #[tokio::test(start_paused = true)]
     async fn runtime_logs_wait_read_returns_when_a_line_arrives() {
-        // wait_read with 25 s returns as soon as another task appends (paused
-        // time, no sleep); with nothing appended it returns empty after 25 s.
+        let logs = ExtensionLogs::new();
+        let board = instance("acme.board");
+        let began = tokio::time::Instant::now();
+
+        let (page, ()) = tokio::join!(logs.wait_read(&board, 0, Duration::from_secs(25)), async {
+            tokio::task::yield_now().await;
+            logs.append(&board, LogLevel::Info, LogSource::Log, "hello");
+        });
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.lines[0].message, "hello");
+        assert!(began.elapsed() < Duration::from_secs(1));
+
+        let idle = logs
+            .wait_read(&board, page.next, Duration::from_secs(25))
+            .await;
+        assert!(idle.lines.is_empty());
+        assert_eq!(idle.next, page.next);
+        assert!(began.elapsed() >= Duration::from_secs(25));
     }
 
     #[test]
-    #[ignore = "R1: pending"]
     fn runtime_logs_instances_are_separate_and_clear_forgets() {
-        // Lines of acme.board and dev:acme.board never mix; clear(acme.board)
-        // drops only its ring.
+        let logs = ExtensionLogs::new();
+        let installed = instance("acme.board");
+        let dev = instance("dev:acme.board");
+        logs.append(&installed, LogLevel::Info, LogSource::Log, "installed");
+        logs.append(&dev, LogLevel::Info, LogSource::Log, "dev");
+
+        let mine = logs.read(&installed, 0);
+        assert_eq!(mine.lines.len(), 1);
+        assert_eq!(mine.lines[0].message, "installed");
+        let theirs = logs.read(&dev, 0);
+        assert_eq!(theirs.lines.len(), 1);
+        assert_eq!(theirs.lines[0].message, "dev");
+
+        logs.clear(&installed);
+        assert!(logs.read(&installed, 0).lines.is_empty());
+        assert_eq!(logs.read(&dev, 0).lines.len(), 1);
     }
 
     #[tokio::test]
@@ -630,17 +2156,75 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_exit_signal_sigterm_fires_the_trigger() {
-        // listen_for_exit_signals, then raise SIGTERM in-process: the
-        // trigger fires with Terminate.
+        let trigger = ExitTrigger::new();
+        // Installed before it returns: the signal below cannot come early.
+        let listener = listen_for_exit_signals(trigger.clone());
+        let status = std::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(std::process::id().to_string())
+            .status()
+            .expect("run kill");
+        assert!(status.success());
+        let cause = tokio::time::timeout(PATIENCE, trigger.fired())
+            .await
+            .expect("the trigger fires");
+        assert_eq!(cause, ExitCause::Terminate);
+        tokio::time::timeout(PATIENCE, listener)
+            .await
+            .expect("the listener ends")
+            .expect("the listener task");
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_server_shutdown_stops_extensions_then_agents_then_terminals() {
-        // With a test connection and a terminal: shut_down_server revokes the
-        // extensions first (within 5 s), then disconnect_all and kill_all run;
-        // the report counts each.
+        use crate::models::agent::AgentType;
+        use crate::web::event_bridge::EventEmitter;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = crate::app_state::AppState::new_for_test(db, dir.path().to_path_buf());
+        state
+            .connection_manager
+            .insert_test_connection("agent-1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        #[cfg(unix)]
+        state
+            .terminal_manager
+            .spawn_with_id(
+                crate::terminal::manager::SpawnOptions {
+                    terminal_id: "terminal-1".to_owned(),
+                    working_dir: std::env::temp_dir().to_string_lossy().into_owned(),
+                    owner_window_label: "main".to_owned(),
+                    shell: Some("/bin/sh".to_owned()),
+                    initial_command: Some("sleep 30".to_owned()),
+                    extra_env: None,
+                    temp_files: Vec::new(),
+                },
+                EventEmitter::Noop,
+            )
+            .expect("a terminal");
+
+        let report = tokio::time::timeout(
+            PATIENCE,
+            shut_down_server(
+                &state.extensions,
+                &state.connection_manager,
+                &state.terminal_manager,
+            ),
+        )
+        .await
+        .expect("the shutdown path ends");
+
+        // The extension host went first (nothing ran: nothing to revoke),
+        // then every agent connection and every terminal.
+        assert!(state.extensions.is_shutting_down());
+        assert_eq!(report.extensions_revoked, 0);
+        assert_eq!(report.extensions_forced, 0);
+        assert_eq!(report.agents_disconnected, 1);
+        assert!(state.connection_manager.list_connections().await.is_empty());
+        let terminals = if cfg!(unix) { 1 } else { 0 };
+        assert_eq!(report.terminals_killed, terminals);
+        assert_eq!(state.terminal_manager.kill_all(), 0);
     }
 }

@@ -8,10 +8,13 @@
 //! `TransportLifecycle` it hands every process to) and the revocation gate:
 //!
 //! - **start** (I0, with a switch token): mint an activation id; for a
-//!   resident extension spawn the process, attach it, handshake; then publish
-//!   the activation with `RevocationGate::publish(…, || token.check())` and
-//!   put it on the [`ActivationBoard`]. Give up, ending what was started, as
-//!   soon as the token is revoked.
+//!   resident extension spawn the process and attach it; once the extension
+//!   answered `initialize`, and before the transport sends `initialized`
+//!   (plan deltas D82), publish the activation with
+//!   `RevocationGate::publish(…, || token.check())` and put it on the
+//!   [`ActivationBoard`], so whatever the extension sends after
+//!   `initialized` meets a current activation. Give up, ending what was
+//!   started, as soon as the token is revoked before that.
 //! - **ensure_running** (H, EV, P2, the panel and command paths, iframe
 //!   calls): for a published on-demand activation that is not running, spawn
 //!   through the gate (`InFlightKind::ProcessSpawn`), handshake outside it;
@@ -30,29 +33,70 @@
 //! The board changes after the gate does: a new activation is published in
 //! the gate first and appears on the board right after; a revoked one is
 //! revoked in the gate first.
+//!
+//! # Locks
+//!
+//! - `state` (a `std` mutex) is never held across an await nor while calling
+//!   the gate, the transport, the observer or the event emitter.
+//! - Each instance has a `tokio` mutex (its "turn") held across the whole of
+//!   an on-demand start, a crash restart and an idle reap, so those three
+//!   never interleave for one instance; that is how concurrent
+//!   `ensure_running` callers share one start. Revocation never takes it: a
+//!   start it overlaps fails at the gate instead.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use codeg_extension::gate::{ExpectedActivation, RevocationGate};
-use codeg_extension::ids::{ActivationRef, InstanceId};
-use codeg_extension::protocol::{Handlers, InitializeResult};
+use codeg_extension::api::logging::LogLevel;
+use codeg_extension::cli_wire::LogSource;
+use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
+use codeg_extension::gate::{ExpectedActivation, InFlightKind, PublishError, RevocationGate};
+use codeg_extension::ids::{ActivationId, ActivationRef, InstanceId};
+use codeg_extension::manifest::{RuntimeMode, RuntimeSpec};
+use codeg_extension::protocol::{
+    Handlers, InitializeResult, SettingsMigrateParams, SettingsMigrateResult, IDLE_RECYCLE_AFTER,
+    SETTINGS_MIGRATE, SETTINGS_MIGRATE_TIMEOUT, SHUTDOWN_GRACE, STOP_BUDGET,
+};
+// CCR(R1-1): `BeforeInitialized` and the third parameter of
+// `TransportLifecycle::attach`.
 use codeg_extension::runtime::{
-    ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, ExtensionLifecycle,
-    LifecycleError, MigrationRequest, RevokeOutcome, RevokeReason, RuntimeHandle, RuntimeState,
+    ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime,
+    BeforeInitialized, ExtensionLifecycle, LifecycleError, MigrationRequest, ProcessExit,
+    RequestOptions, Revision, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle, RuntimeState,
     StartOutcome, SwitchToken, TransportLifecycle,
 };
 use codeg_extension::ExtError;
 use serde_json::{Map, Value};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::dev_watch::DevWatcher;
-use super::process::{LogSink, ProcessSupervisor};
+use super::process::{
+    find_node, launch_command, restart_delay, ExitNotice, LaunchCommand, LogSink, ProcessError,
+    ProcessSupervisor, SpawnMode, SpawnedProcess,
+};
 use crate::commands::experimental::ExtensionsSwitch;
-use crate::web::event_bridge::EventEmitter;
+use crate::web::event_bridge::{emit_event, EventEmitter};
+
+/// How often the idle reaper looks at the on-demand processes.
+const REAP_TICK: Duration = Duration::from_secs(30);
+
+/// A process that ran this long before it crashed starts the crash count
+/// afresh: three restarts are for a crash loop, not for a lifetime.
+const CRASH_RESET_AFTER: Duration = Duration::from_secs(60);
+
+/// After a revocation killed what was left, how long it still waits for the
+/// killed processes' in-flight items to end.
+const KILL_SETTLE: Duration = Duration::from_secs(1);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 // ---------------------------------------------------------------------------
 // The activation board
@@ -162,15 +206,132 @@ pub struct ShutdownReport {
     pub timed_out: bool,
 }
 
+/// One instance, as the coordinator knows it.
+struct Instance {
+    /// Serializes on-demand starts, crash restarts and idle reaps (see the
+    /// module documentation).
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// What `runtime_state` answers.
+    runtime: RuntimeState,
+    /// The published activation, once published.
+    current: Option<Current>,
+}
+
+impl Default for Instance {
+    fn default() -> Self {
+        Self {
+            turn: Arc::new(tokio::sync::Mutex::new(())),
+            runtime: RuntimeState::NotRunning,
+            current: None,
+        }
+    }
+}
+
+/// A published activation.
+struct Current {
+    activation: ActivationRef,
+    spec: Arc<ActivationSpec>,
+    mode: Option<RuntimeMode>,
+    /// From the last handshake.
+    handlers: Option<Handlers>,
+    running: Option<Running>,
+    /// Crashes since the last reset (restarts so far).
+    crashes: u32,
+    /// Set once it crashed too often: no restart, no `ensure_running`.
+    gave_up: Option<String>,
+    /// The last `ensure_running` (or the start): the idle reaper's clock.
+    last_used: Instant,
+}
+
+/// The running process of a published activation.
+struct Running {
+    serial: u64,
+    handle: Arc<dyn RuntimeHandle>,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    instances: HashMap<InstanceId, Instance>,
+    /// What the stops since `begin_shutdown` did.
+    totals: ShutdownReport,
+}
+
+/// What the handshake hook did (it runs inside the transport's `attach`).
+#[derive(Default)]
+struct HookOutcome {
+    /// `Some` once it tried to publish.
+    published: Option<Result<(), LifecycleError>>,
+    /// The observer was told about the handshake.
+    observed: bool,
+}
+
+impl HookOutcome {
+    fn published(&self) -> bool {
+        matches!(self.published, Some(Ok(())))
+    }
+}
+
+/// One process start: what it is for and how far it goes.
+struct Launch<'a> {
+    spec: &'a Arc<ActivationSpec>,
+    activation: &'a ActivationRef,
+    mode: SpawnMode,
+    /// Gives the start up when revoked (until the hook published).
+    token: Option<&'a SwitchToken>,
+    /// Publish the activation in the handshake hook (a resident start).
+    publish: bool,
+    /// Record the handlers and tell the observer in the handshake hook (not
+    /// for a migration).
+    observe: bool,
+}
+
+/// A process that completed its handshake.
+struct Launched {
+    serial: u64,
+    pid: Option<u32>,
+    exit: watch::Receiver<Option<ProcessExit>>,
+    attached: AttachedRuntime,
+}
+
+/// Why a start stopped waiting for its handshake.
+enum Abort {
+    /// The switch token was revoked.
+    Token,
+    /// The spawn's gate item was cancelled: the activation was revoked.
+    Revoked,
+    /// Codeg is shutting down.
+    Closing,
+}
+
 /// The lifecycle coordinator. One per host.
 pub struct Coordinator {
     deps: CoordinatorDeps,
+    /// Itself, for the tasks it starts (crash restarts, handshake hooks).
+    me: Weak<Coordinator>,
+    state: Mutex<State>,
+    /// Every process exit, from the supervisor; read by the task
+    /// [`Coordinator::spawn_background`] starts.
+    exits: tokio::sync::Mutex<mpsc::UnboundedReceiver<ExitNotice>>,
+    /// Cancelled by [`Coordinator::begin_shutdown`].
+    closing: CancellationToken,
+    /// [`Coordinator::shutdown`] ran.
+    shutdown_ran: AtomicBool,
 }
 
 impl Coordinator {
     /// A coordinator with nothing running.
     pub fn new(deps: CoordinatorDeps) -> Arc<Self> {
-        Arc::new(Self { deps })
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        deps.processes.set_exit_sink(exit_tx);
+        Arc::new_cyclic(|me| Self {
+            deps,
+            me: me.clone(),
+            state: Mutex::new(State::default()),
+            exits: tokio::sync::Mutex::new(exit_rx),
+            closing: CancellationToken::new(),
+            shutdown_ran: AtomicBool::new(false),
+        })
     }
 
     /// The board the coordinator publishes to.
@@ -179,29 +340,44 @@ impl Coordinator {
     }
 
     /// Starts the coordinator's background work: the idle reaper of
-    /// on-demand processes (5 minutes without anything in flight, plan §5).
-    /// Every task ends when `shutdown` is cancelled; the host awaits the
-    /// handles.
+    /// on-demand processes (5 minutes without anything in flight, plan §5)
+    /// and the crash handling (every process exit comes through here; a
+    /// process that should still run is restarted). Every task ends when
+    /// `shutdown` is cancelled; the host awaits the handles.
     pub fn spawn_background(self: &Arc<Self>, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = shutdown;
-        Vec::new()
+        let exits = {
+            let this = Arc::clone(self);
+            let stop = shutdown.clone();
+            tokio::spawn(async move { this.run_exits(stop).await })
+        };
+        let reaper = {
+            let this = Arc::clone(self);
+            tokio::spawn(async move { this.run_reaper(shutdown).await })
+        };
+        vec![exits, reaper]
     }
 
     /// The handlers `activation`'s process registered in its last handshake
     /// (`None` before the first handshake, and for an on-demand extension
     /// that has not run yet).
     pub fn handlers(&self, activation: &ActivationRef) -> Option<Handlers> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = activation;
-        None
+        let state = self.state();
+        let current = state
+            .instances
+            .get(&activation.instance)?
+            .current
+            .as_ref()?;
+        if current.activation != *activation {
+            return None;
+        }
+        current.handlers.clone()
     }
 
     /// From now on nothing starts: `start` and `ensure_running` fail with
     /// `unavailable` ("Codeg is shutting down"). Synchronous; for the first
     /// step of every exit path. Idempotent.
     pub fn begin_shutdown(&self) {
-        // NOT_IMPLEMENTED(R1)
+        self.closing.cancel();
     }
 
     /// Revokes and drains every published activation with `reason`, all at
@@ -209,19 +385,1115 @@ impl Coordinator {
     /// Used when the experimental switch turns off (the records are kept) and
     /// by [`Coordinator::shutdown`].
     pub async fn stop_all(&self, reason: RevokeReason, budget: Duration) -> ShutdownReport {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (reason, budget);
-        ShutdownReport::default()
+        let instances: Vec<InstanceId> = {
+            let mut all: Vec<InstanceId> =
+                self.deps.board.current().active.keys().cloned().collect();
+            let state = self.state();
+            for (instance, entry) in &state.instances {
+                if entry.current.is_some() && !all.contains(instance) {
+                    all.push(instance.clone());
+                }
+            }
+            all
+        };
+        let mut report = ShutdownReport::default();
+        if !instances.is_empty() {
+            let revokes = instances
+                .iter()
+                .map(|instance| self.revoke_inner(instance, ExpectedActivation::Current, reason));
+            match tokio::time::timeout(budget, futures::future::join_all(revokes)).await {
+                Ok(outcomes) => {
+                    for outcome in outcomes.into_iter().flatten() {
+                        if outcome.revoked.is_some() {
+                            report.revoked += 1;
+                        }
+                        if outcome.forced {
+                            report.forced += 1;
+                        }
+                    }
+                }
+                Err(_elapsed) => {
+                    report.timed_out = true;
+                    report.revoked = instances
+                        .iter()
+                        .filter(|instance| self.deps.gate.current(instance).is_none())
+                        .count();
+                    report.forced = self.deps.processes.kill_all();
+                    tracing::warn!(
+                        target: "codeg_lib::extensions::runtime",
+                        "[extensions] stopping every extension took longer than {} s; killed {} process(es)",
+                        budget.as_secs(),
+                        report.forced
+                    );
+                }
+            }
+        }
+        if self.closing.is_cancelled() {
+            let mut state = self.state();
+            state.totals.revoked += report.revoked;
+            state.totals.forced += report.forced;
+            state.totals.timed_out |= report.timed_out;
+        }
+        report
     }
 
     /// The coordinator's part of every exit path (plan §5 "停止流程"):
     /// [`Coordinator::begin_shutdown`], then [`Coordinator::stop_all`] with
     /// `RevokeReason::Shutdown` and `budget` (5 s), then
-    /// `ProcessSupervisor::kill_all`. Idempotent.
+    /// `ProcessSupervisor::kill_all`. Idempotent: a second call returns at
+    /// once, with what the first did.
     pub async fn shutdown(&self, budget: Duration) -> ShutdownReport {
-        // NOT_IMPLEMENTED(R1)
-        let _ = budget;
-        ShutdownReport::default()
+        if self.shutdown_ran.swap(true, Ordering::SeqCst) {
+            return self.shutdown_report();
+        }
+        self.begin_shutdown();
+        self.stop_all(RevokeReason::Shutdown, budget).await;
+        // Whatever is left: a migration, a start that lost the race.
+        let killed = self.deps.processes.kill_all();
+        if killed > 0 {
+            self.state().totals.forced += killed;
+        }
+        self.shutdown_report()
+    }
+
+    /// What every stop since [`Coordinator::begin_shutdown`] did together
+    /// (all zero before). The server's shutdown path reports it, since
+    /// `ExtensionHost::shutdown` returns nothing.
+    pub fn shutdown_report(&self) -> ShutdownReport {
+        self.state().totals.clone()
+    }
+
+    // -- internals --------------------------------------------------------------
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.is_cancelled()
+    }
+
+    /// `unavailable` while Codeg shuts down or the experimental switch is
+    /// off. Synchronous and lock-free: also the check inside a publication.
+    fn refuse_if_closed(&self) -> Result<(), LifecycleError> {
+        if self.is_closing() {
+            return Err(ExtError::unavailable("Codeg is shutting down").into());
+        }
+        if !self.deps.switch.is_on() {
+            return Err(ExtError::unavailable("Experimental: Extensions is off").into());
+        }
+        Ok(())
+    }
+
+    /// The check a publication runs under the gate's write lock: the switch
+    /// token, then [`Self::refuse_if_closed`].
+    fn publish_check(&self, token: Option<&SwitchToken>) -> Result<(), LifecycleError> {
+        if let Some(token) = token {
+            token.check()?;
+        }
+        self.refuse_if_closed()
+    }
+
+    fn turn(&self, instance: &InstanceId) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            &self
+                .state()
+                .instances
+                .entry(instance.clone())
+                .or_default()
+                .turn,
+        )
+    }
+
+    /// Tells every client that `instance`'s row changed (its runtime state).
+    fn emit_changed(&self, instance: &InstanceId) {
+        emit_event(
+            &self.deps.emitter,
+            INSTALLS_CHANGED_EVENT,
+            InstallsChanged {
+                instance: Some(instance.clone()),
+            },
+        );
+    }
+
+    /// Sets `instance`'s runtime state, telling the clients when it changed.
+    fn set_runtime(&self, instance: &InstanceId, runtime: RuntimeState) {
+        let changed = {
+            let mut state = self.state();
+            let entry = state.instances.entry(instance.clone()).or_default();
+            if entry.runtime == runtime {
+                false
+            } else {
+                entry.runtime = runtime;
+                true
+            }
+        };
+        if changed {
+            self.emit_changed(instance);
+        }
+    }
+
+    /// A line of the instance's log about its process.
+    fn host_line(&self, instance: &InstanceId, level: LogLevel, message: &str) {
+        self.deps
+            .logs
+            .append(instance, level, LogSource::Host, message);
+    }
+
+    /// The command for `spec`: finds Node first when it needs it.
+    async fn prepare_command(
+        &self,
+        spec: &ActivationSpec,
+    ) -> Result<LaunchCommand, LifecycleError> {
+        let node = match spec.manifest.runtime.as_ref() {
+            None => {
+                return Err(LifecycleError::NoRuntime {
+                    instance: spec.instance.clone(),
+                })
+            }
+            Some(RuntimeSpec::Node { node, .. }) => Some(
+                find_node(node)
+                    .await
+                    .map_err(|error| process_error(&spec.instance, error))?,
+            ),
+            Some(RuntimeSpec::Binary { .. }) => None,
+        };
+        launch_command(spec, node.as_ref()).map_err(|error| process_error(&spec.instance, error))
+    }
+
+    /// Spawns a process for `launch` and runs its handshake. On any failure
+    /// the process is ended (and a publication the hook made is revoked);
+    /// nothing is left behind.
+    async fn launch(&self, launch: Launch<'_>) -> Result<Launched, LifecycleError> {
+        let Launch {
+            spec,
+            activation,
+            mode,
+            token,
+            publish,
+            observe,
+        } = launch;
+        let instance = &spec.instance;
+        let command = self.prepare_command(spec).await?;
+        let SpawnedProcess {
+            serial,
+            pid,
+            attachment,
+            exit,
+            cancelled,
+        } = self
+            .deps
+            .processes
+            .spawn_process(activation, &command, mode)
+            .map_err(|error| process_error(instance, error))?;
+
+        let outcome = Arc::new(Mutex::new(HookOutcome::default()));
+        let hook = (publish || observe).then(|| {
+            self.handshake_hook(activation, spec, token.cloned(), serial, publish, &outcome)
+        });
+        // CCR(R1-1): the hook runs after the answer to `initialize`, before
+        // `initialized` is sent.
+        let mut attach = self
+            .deps
+            .transport
+            .attach(attachment, Arc::clone(spec), hook);
+        let mut watch_token = token.is_some();
+        let mut watch_closing = true;
+        let result = loop {
+            tokio::select! {
+                result = &mut attach => break Ok(result),
+                () = token_revoked(token), if watch_token => {
+                    // Once published, the stop that revoked the token revokes
+                    // the activation too; the handshake is all but done.
+                    if lock(&*outcome).published() {
+                        watch_token = false;
+                    } else {
+                        break Err(Abort::Token);
+                    }
+                }
+                () = cancelled.cancelled() => break Err(Abort::Revoked),
+                () = self.closing.cancelled(), if watch_closing => {
+                    if lock(&*outcome).published() {
+                        watch_closing = false;
+                    } else {
+                        break Err(Abort::Closing);
+                    }
+                }
+            }
+        };
+        drop(attach);
+
+        let (published, observed) = {
+            let outcome = lock(&*outcome);
+            (outcome.published.clone(), outcome.observed)
+        };
+        let failure = match result {
+            Ok(Ok(attached)) => {
+                return Ok(Launched {
+                    serial,
+                    pid,
+                    exit,
+                    attached,
+                })
+            }
+            Ok(Err(error)) => match &published {
+                // The hook refused (token revoked, already active, closing).
+                Some(Err(refused)) => refused.clone(),
+                _ => LifecycleError::StartFailed {
+                    instance: instance.clone(),
+                    message: error.message,
+                },
+            },
+            Err(Abort::Token) => LifecycleError::SwitchRevoked {
+                instance: instance.clone(),
+            },
+            Err(Abort::Revoked) => LifecycleError::NotActive {
+                activation: activation.clone(),
+            },
+            Err(Abort::Closing) => ExtError::unavailable("Codeg is shutting down").into(),
+        };
+        // Not handed out: end it.
+        self.deps.processes.kill_serial(serial);
+        if observed {
+            self.deps.observer.detached(activation);
+        }
+        if matches!(published, Some(Ok(()))) {
+            let _ = self
+                .revoke_inner(
+                    instance,
+                    ExpectedActivation::Exactly(activation.activation.clone()),
+                    RevokeReason::Failed,
+                )
+                .await;
+        }
+        Err(failure)
+    }
+
+    /// The hook the transport calls once the extension answered
+    /// `initialize`, before it sends `initialized` (plan deltas D82).
+    #[allow(clippy::too_many_arguments)]
+    fn handshake_hook(
+        &self,
+        activation: &ActivationRef,
+        spec: &Arc<ActivationSpec>,
+        token: Option<SwitchToken>,
+        serial: u64,
+        publish: bool,
+        outcome: &Arc<Mutex<HookOutcome>>,
+    ) -> BeforeInitialized {
+        let me = self.me.clone();
+        let activation = activation.clone();
+        let spec = Arc::clone(spec);
+        let outcome = Arc::clone(outcome);
+        Box::new(move |result: &InitializeResult| -> Result<(), ExtError> {
+            let Some(this) = me.upgrade() else {
+                return Err(ExtError::unavailable("the extension runtime is gone"));
+            };
+            this.on_handshake(
+                &activation,
+                &spec,
+                token.as_ref(),
+                serial,
+                publish,
+                result,
+                &outcome,
+            )
+        })
+    }
+
+    /// What the handshake hook does: for a resident start, publish the
+    /// activation (with the switch token's check), hand the process its
+    /// in-flight item and put the activation on the board; then record the
+    /// handlers and tell the observer, so the status bar and badge seeds land
+    /// before anything the extension sends after `initialized`.
+    #[allow(clippy::too_many_arguments)]
+    fn on_handshake(
+        &self,
+        activation: &ActivationRef,
+        spec: &Arc<ActivationSpec>,
+        token: Option<&SwitchToken>,
+        serial: u64,
+        publish: bool,
+        result: &InitializeResult,
+        outcome: &Mutex<HookOutcome>,
+    ) -> Result<(), ExtError> {
+        let active = Arc::new(active_from(spec, activation));
+        if publish {
+            let published = self
+                .deps
+                .gate
+                .publish(activation.clone(), || self.publish_check(token));
+            if let Err(error) = published {
+                let error = publish_error(error);
+                let reply = ExtError::from(error.clone());
+                lock(outcome).published = Some(Err(error));
+                return Err(reply);
+            }
+            lock(outcome).published = Some(Ok(()));
+            // The process's own in-flight item, now that its activation is
+            // current. A revocation in between already stops it by
+            // activation (`ProcessSupervisor::stop`).
+            if let Ok(committed) = self.deps.gate.commit(
+                std::slice::from_ref(activation),
+                InFlightKind::ProcessSpawn,
+                |_| Ok::<(), ExtError>(()),
+            ) {
+                // `false`: it exited already; its exit is handled once the
+                // start records it.
+                let _ = self.deps.processes.adopt(serial, committed.guard);
+            }
+            self.deps.board.publish(Arc::clone(&active));
+            self.record_published(spec, activation);
+            if !self.deps.gate.is_valid(activation) {
+                // Revoked right after publishing: that revocation may have
+                // withdrawn before the board saw it.
+                self.withdraw_if_current(activation);
+            }
+        }
+        self.record_handlers(activation, &result.handlers);
+        lock(outcome).observed = true;
+        self.deps.observer.attached(&active, result);
+        Ok(())
+    }
+
+    /// Makes `activation` the instance's current one in the coordinator's
+    /// table (right after the gate published it).
+    fn record_published(&self, spec: &Arc<ActivationSpec>, activation: &ActivationRef) {
+        let mut state = self.state();
+        let entry = state
+            .instances
+            .entry(activation.instance.clone())
+            .or_default();
+        entry.current = Some(Current {
+            activation: activation.clone(),
+            spec: Arc::clone(spec),
+            mode: spec.manifest.runtime_mode(),
+            handlers: None,
+            running: None,
+            crashes: 0,
+            gave_up: None,
+            last_used: Instant::now(),
+        });
+    }
+
+    fn record_handlers(&self, activation: &ActivationRef, handlers: &Handlers) {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        if let Some(current) = current {
+            current.handlers = Some(handlers.clone());
+        }
+    }
+
+    /// Takes `activation` off the board and out of the table, if it is
+    /// still what they show.
+    fn withdraw_if_current(&self, activation: &ActivationRef) {
+        if self.deps.board.current().is_current(activation) {
+            self.deps.board.withdraw(&activation.instance);
+        }
+        let mut state = self.state();
+        if let Some(entry) = state.instances.get_mut(&activation.instance) {
+            if entry
+                .current
+                .as_ref()
+                .is_some_and(|current| current.activation == *activation)
+            {
+                entry.current = None;
+            }
+        }
+    }
+
+    /// Records the handshaken process as `activation`'s running one. Fails
+    /// (ending it) when the activation is no longer current.
+    fn install_running(
+        &self,
+        activation: &ActivationRef,
+        launched: Launched,
+    ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
+        let Launched {
+            serial,
+            pid,
+            exit,
+            attached,
+        } = launched;
+        let handle = Arc::clone(&attached.handle);
+        let installed = {
+            let mut state = self.state();
+            match state.instances.get_mut(&activation.instance) {
+                Some(entry) => match entry.current.as_mut() {
+                    Some(current) if current.activation == *activation => {
+                        let now = Instant::now();
+                        current.running = Some(Running {
+                            serial,
+                            handle: Arc::clone(&handle),
+                            started: now,
+                        });
+                        current.last_used = now;
+                        entry.runtime = RuntimeState::Running { pid };
+                        true
+                    }
+                    _ => false,
+                },
+                None => false,
+            }
+        };
+        if !installed || !self.deps.gate.is_valid(activation) {
+            self.deps.processes.kill_serial(serial);
+            return Err(LifecycleError::NotActive {
+                activation: activation.clone(),
+            });
+        }
+        self.emit_changed(&activation.instance);
+        let started_line = match pid {
+            Some(pid) => format!("running (pid {pid})"),
+            None => "running".to_owned(),
+        };
+        self.host_line(&activation.instance, LogLevel::Info, &started_line);
+        // It may have exited during the handshake already: that exit was not
+        // matched to it yet.
+        let exited: Option<ProcessExit> = (*exit.borrow()).clone();
+        if let Some(exit) = exited {
+            self.handle_exit(activation, serial, exit);
+        }
+        Ok(handle)
+    }
+
+    /// The running handle of `activation`, if its process runs; marks it
+    /// used. Errors when there is nothing to run.
+    fn running_handle(
+        &self,
+        activation: &ActivationRef,
+    ) -> Result<Option<Arc<dyn RuntimeHandle>>, LifecycleError> {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        let Some(current) = current else {
+            return Err(LifecycleError::NotActive {
+                activation: activation.clone(),
+            });
+        };
+        if current.spec.manifest.runtime.is_none() {
+            return Err(LifecycleError::NoRuntime {
+                instance: activation.instance.clone(),
+            });
+        }
+        if let Some(message) = &current.gave_up {
+            return Err(LifecycleError::StartFailed {
+                instance: activation.instance.clone(),
+                message: message.clone(),
+            });
+        }
+        current.last_used = Instant::now();
+        Ok(current
+            .running
+            .as_ref()
+            .filter(|running| running.handle.is_open())
+            .map(|running| Arc::clone(&running.handle)))
+    }
+
+    fn current_spec(
+        &self,
+        activation: &ActivationRef,
+    ) -> Result<Arc<ActivationSpec>, LifecycleError> {
+        let state = self.state();
+        state
+            .instances
+            .get(&activation.instance)
+            .and_then(|entry| entry.current.as_ref())
+            .filter(|current| current.activation == *activation)
+            .map(|current| Arc::clone(&current.spec))
+            .ok_or_else(|| LifecycleError::NotActive {
+                activation: activation.clone(),
+            })
+    }
+
+    /// A process of `activation` exited. When it was the running one and
+    /// nobody stopped it, that is a crash.
+    fn handle_exit(&self, activation: &ActivationRef, serial: u64, exit: ProcessExit) {
+        let ran_for = {
+            let mut state = self.state();
+            let current = state
+                .instances
+                .get_mut(&activation.instance)
+                .and_then(|entry| entry.current.as_mut())
+                .filter(|current| current.activation == *activation);
+            let Some(current) = current else {
+                return;
+            };
+            if !current
+                .running
+                .as_ref()
+                .is_some_and(|running| running.serial == serial)
+            {
+                // Stopped on purpose (reaped, revoked), or an older process.
+                return;
+            }
+            current
+                .running
+                .take()
+                .map(|running| running.started.elapsed())
+        };
+        self.deps.observer.detached(activation);
+        self.after_exit(activation, &exit, ran_for);
+    }
+
+    /// Decides what follows an unplanned end of `activation`'s process (an
+    /// exit, or a restart that failed): nothing for an on-demand process that
+    /// left normally, else a restart after the next delay, or `errored` after
+    /// the third.
+    fn after_exit(
+        &self,
+        activation: &ActivationRef,
+        exit: &ProcessExit,
+        ran_for: Option<Duration>,
+    ) {
+        enum Next {
+            Idle,
+            Restart { delay: Duration, attempt: u32 },
+            GaveUp { message: String },
+        }
+        let closing = self.is_closing();
+        let next = {
+            let mut state = self.state();
+            let Some(entry) = state.instances.get_mut(&activation.instance) else {
+                return;
+            };
+            let current = match entry.current.as_mut() {
+                Some(current) if current.activation == *activation => current,
+                _ => return,
+            };
+            let left_normally = current.mode == Some(RuntimeMode::OnDemand) && exit.code == Some(0);
+            if closing || left_normally {
+                entry.runtime = RuntimeState::NotRunning;
+                Next::Idle
+            } else {
+                if ran_for.is_some_and(|ran| ran >= CRASH_RESET_AFTER) {
+                    current.crashes = 0;
+                }
+                current.crashes += 1;
+                let attempt = current.crashes;
+                match restart_delay(attempt) {
+                    Some(delay) => {
+                        entry.runtime = RuntimeState::Restarting { attempt };
+                        Next::Restart { delay, attempt }
+                    }
+                    None => {
+                        let message = format!(
+                            "the extension process ended {} times in a row (last: {})",
+                            attempt, exit.description
+                        );
+                        current.gave_up = Some(message.clone());
+                        entry.runtime = RuntimeState::Errored {
+                            message: message.clone(),
+                        };
+                        Next::GaveUp { message }
+                    }
+                }
+            }
+        };
+        self.emit_changed(&activation.instance);
+        match next {
+            Next::Idle => {}
+            Next::Restart { delay, attempt } => {
+                self.host_line(
+                    &activation.instance,
+                    LogLevel::Warn,
+                    &format!(
+                        "process ended unexpectedly ({}); restart {attempt} of 3 in {} ms",
+                        exit.description,
+                        delay.as_millis()
+                    ),
+                );
+                self.schedule_restart(activation.clone(), delay);
+            }
+            Next::GaveUp { message } => {
+                self.host_line(&activation.instance, LogLevel::Error, &message);
+            }
+        }
+    }
+
+    /// Restarts `activation`'s process after `delay`, unless Codeg shuts
+    /// down first.
+    fn schedule_restart(&self, activation: ActivationRef, delay: Duration) {
+        let me = self.me.clone();
+        let closing = self.closing.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = closing.cancelled() => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+            if let Some(this) = me.upgrade() {
+                this.restart(&activation).await;
+            }
+        });
+    }
+
+    /// A crash restart: the same activation, a new process, through the gate.
+    async fn restart(&self, activation: &ActivationRef) {
+        let turn = self.turn(&activation.instance);
+        let _turn = turn.lock().await;
+        let spec = {
+            let state = self.state();
+            state
+                .instances
+                .get(&activation.instance)
+                .and_then(|entry| entry.current.as_ref())
+                .filter(|current| {
+                    current.activation == *activation
+                        && current.running.is_none()
+                        && current.gave_up.is_none()
+                })
+                .map(|current| Arc::clone(&current.spec))
+        };
+        let Some(spec) = spec else {
+            return;
+        };
+        if self.is_closing() || !self.deps.gate.is_valid(activation) {
+            return;
+        }
+        self.host_line(&activation.instance, LogLevel::Info, "restarting");
+        let launched = self
+            .launch(Launch {
+                spec: &spec,
+                activation,
+                mode: SpawnMode::Gated,
+                token: None,
+                publish: false,
+                observe: true,
+            })
+            .await;
+        match launched {
+            Ok(launched) => {
+                let _ = self.install_running(activation, launched);
+            }
+            // Revoked meanwhile: nothing to restart.
+            Err(LifecycleError::NotActive { .. }) => {}
+            Err(error) => {
+                let exit = ProcessExit {
+                    code: None,
+                    description: error.to_string(),
+                };
+                self.after_exit(activation, &exit, None);
+            }
+        }
+    }
+
+    /// Marks `activation` used now (the idle reaper's clock).
+    fn touch(&self, activation: &ActivationRef) {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        if let Some(current) = current {
+            current.last_used = Instant::now();
+        }
+    }
+
+    async fn run_exits(&self, stop: CancellationToken) {
+        // Held for the task's life on purpose: one reader at a time; a later
+        // run's task takes over once this one ended.
+        let mut exits = self.exits.lock().await;
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                notice = exits.recv() => match notice {
+                    Some(notice) => self.handle_exit(&notice.activation, notice.serial, notice.exit),
+                    None => break,
+                },
+            }
+        }
+    }
+
+    async fn run_reaper(&self, stop: CancellationToken) {
+        let mut tick = tokio::time::interval(REAP_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                _ = tick.tick() => self.reap_idle().await,
+            }
+        }
+    }
+
+    /// Stops every on-demand process with nothing in flight (but its own
+    /// item: `in_flight <= 1`) that was not used for 5 minutes.
+    async fn reap_idle(&self) {
+        let now = Instant::now();
+        let candidates: Vec<(ActivationRef, u64, Instant)> = {
+            let state = self.state();
+            state
+                .instances
+                .values()
+                .filter_map(|entry| {
+                    let current = entry.current.as_ref()?;
+                    if current.mode != Some(RuntimeMode::OnDemand) {
+                        return None;
+                    }
+                    let running = current.running.as_ref()?;
+                    Some((
+                        current.activation.clone(),
+                        running.serial,
+                        current.last_used,
+                    ))
+                })
+                .collect()
+        };
+        for (activation, serial, last_used) in candidates {
+            if self.deps.gate.in_flight(&activation) > 1 {
+                self.touch(&activation);
+                continue;
+            }
+            if now.saturating_duration_since(last_used) >= IDLE_RECYCLE_AFTER {
+                self.reap(&activation, serial).await;
+            }
+        }
+    }
+
+    async fn reap(&self, activation: &ActivationRef, serial: u64) {
+        let turn = self.turn(&activation.instance);
+        let _turn = turn.lock().await;
+        if self.deps.gate.in_flight(activation) > 1 {
+            return;
+        }
+        let taken = {
+            let mut state = self.state();
+            match state.instances.get_mut(&activation.instance) {
+                Some(entry) => match entry.current.as_mut() {
+                    Some(current)
+                        if current.activation == *activation
+                            && current
+                                .running
+                                .as_ref()
+                                .is_some_and(|running| running.serial == serial)
+                            && current.last_used.elapsed() >= IDLE_RECYCLE_AFTER =>
+                    {
+                        current.running = None;
+                        entry.runtime = RuntimeState::NotRunning;
+                        true
+                    }
+                    _ => false,
+                },
+                None => false,
+            }
+        };
+        if !taken {
+            return;
+        }
+        self.emit_changed(&activation.instance);
+        self.host_line(
+            &activation.instance,
+            LogLevel::Info,
+            "stopped after 5 idle minutes",
+        );
+        let _ = tokio::time::timeout(
+            STOP_BUDGET,
+            self.deps.transport.drain(activation, SHUTDOWN_GRACE),
+        )
+        .await;
+        self.deps
+            .processes
+            .stop_serial(serial, SHUTDOWN_GRACE)
+            .await;
+        self.deps.observer.detached(activation);
+    }
+
+    /// `revoke_and_drain`, also for [`Coordinator::stop_all`] and a start
+    /// that failed after publishing.
+    async fn revoke_inner(
+        &self,
+        instance: &InstanceId,
+        expected: ExpectedActivation,
+        reason: RevokeReason,
+    ) -> Result<RevokeOutcome, LifecycleError> {
+        // Not `RevocationGate::revoke_and_drain`: the process's own item is
+        // only dropped once the process has been stopped below.
+        let revocation = self.deps.gate.revoke(instance, &expected)?;
+        let Some(activation) = revocation.activation().cloned() else {
+            return Ok(RevokeOutcome {
+                revoked: None,
+                drained: 0,
+                forced: false,
+            });
+        };
+        let cancelled = revocation.len();
+        self.deps.board.withdraw(instance);
+        let had_process = {
+            let mut state = self.state();
+            let entry = state.instances.entry(instance.clone()).or_default();
+            let had_process = match entry.current.take() {
+                Some(current) if current.activation == activation => current.running.is_some(),
+                other => {
+                    entry.current = other;
+                    false
+                }
+            };
+            entry.runtime = RuntimeState::Stopping;
+            had_process
+        };
+        self.emit_changed(instance);
+        self.host_line(instance, LogLevel::Info, &format!("stopping ({reason:?})"));
+
+        let budget_end = Instant::now() + STOP_BUDGET;
+        let _ = tokio::time::timeout_at(
+            budget_end,
+            self.deps.transport.drain(&activation, SHUTDOWN_GRACE),
+        )
+        .await;
+        let remaining = budget_end.saturating_duration_since(Instant::now());
+        let mut forced = self.deps.processes.stop(&activation, remaining).await;
+        let settle = budget_end
+            .saturating_duration_since(Instant::now())
+            .max(KILL_SETTLE);
+        if tokio::time::timeout(settle, revocation.drain())
+            .await
+            .is_err()
+        {
+            if self.deps.processes.kill(&activation) > 0 {
+                forced = true;
+            }
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] {activation}: in-flight work did not end within the stop budget"
+            );
+        }
+        if forced {
+            self.host_line(
+                instance,
+                LogLevel::Warn,
+                "process killed: it did not stop within 5 s",
+            );
+        }
+        if reason == RevokeReason::Unlinked {
+            self.deps.dev_watch.unwatch(instance.extension_id());
+        }
+        {
+            let mut state = self.state();
+            if let Some(entry) = state.instances.get_mut(instance) {
+                if entry.current.is_none() && entry.runtime == RuntimeState::Stopping {
+                    entry.runtime = RuntimeState::NotRunning;
+                }
+            }
+        }
+        if had_process {
+            self.deps.observer.detached(&activation);
+        }
+        self.emit_changed(instance);
+        Ok(RevokeOutcome {
+            revoked: Some(activation),
+            drained: cancelled,
+            forced,
+        })
+    }
+
+    async fn start_inner(
+        &self,
+        spec: ActivationSpec,
+        token: SwitchToken,
+    ) -> Result<StartOutcome, LifecycleError> {
+        self.refuse_if_closed()?;
+        if spec.mode != RunMode::Normal {
+            return Err(ExtError::invalid_params("start takes a spec in normal mode").into());
+        }
+        let instance = spec.instance.clone();
+        if let Some(current) = self.deps.gate.current(&instance) {
+            return Err(LifecycleError::AlreadyActive { instance, current });
+        }
+        token.check()?;
+        let turn = self.turn(&instance);
+        let _turn = tokio::select! {
+            held = turn.lock() => held,
+            () = token.revoked() => return Err(LifecycleError::SwitchRevoked { instance }),
+        };
+
+        let activation = ActivationRef::new(instance.clone(), ActivationId::generate());
+        let spec = Arc::new(spec);
+        let resident = spec.manifest.runtime_mode() == Some(RuntimeMode::Resident);
+        if resident {
+            self.set_runtime(&instance, RuntimeState::Starting);
+            let launched = self
+                .launch(Launch {
+                    spec: &spec,
+                    activation: &activation,
+                    mode: SpawnMode::Unpublished,
+                    token: Some(&token),
+                    publish: true,
+                    observe: true,
+                })
+                .await;
+            let launched = match launched {
+                Ok(launched) => launched,
+                Err(error) => {
+                    self.set_runtime(&instance, failure_state(&error));
+                    self.host_line(
+                        &instance,
+                        LogLevel::Warn,
+                        &format!("could not start: {error}"),
+                    );
+                    return Err(error);
+                }
+            };
+            if self.install_running(&activation, launched).is_err() {
+                // Revoked right after it was published (a stop that took the
+                // switch over); that revocation ended the process.
+                return Err(if token.is_valid() {
+                    LifecycleError::NotActive { activation }
+                } else {
+                    LifecycleError::SwitchRevoked { instance }
+                });
+            }
+        } else {
+            self.deps
+                .gate
+                .publish(activation.clone(), || self.publish_check(Some(&token)))
+                .map_err(publish_error)?;
+            self.deps
+                .board
+                .publish(Arc::new(active_from(&spec, &activation)));
+            self.record_published(&spec, &activation);
+            if !self.deps.gate.is_valid(&activation) {
+                self.withdraw_if_current(&activation);
+                return Err(LifecycleError::SwitchRevoked { instance });
+            }
+            self.set_runtime(&instance, RuntimeState::NotRunning);
+            self.emit_changed(&instance);
+        }
+        if let Revision::Dev { link_generation } = &spec.revision {
+            if let Err(error) = self.deps.dev_watch.watch(
+                instance.extension_id(),
+                *link_generation,
+                &spec.package_dir,
+            ) {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[extensions] {instance}: the development folder is not watched: {error}"
+                );
+            }
+        }
+        Ok(StartOutcome {
+            activation,
+            process_started: resident,
+        })
+    }
+
+    async fn ensure_running_inner(
+        &self,
+        activation: &ActivationRef,
+    ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
+        self.refuse_if_closed()?;
+        if !self.deps.gate.is_valid(activation) {
+            return Err(LifecycleError::NotActive {
+                activation: activation.clone(),
+            });
+        }
+        if let Some(handle) = self.running_handle(activation)? {
+            return Ok(handle);
+        }
+        // One start at a time per instance: a caller that waited here finds
+        // the process the previous one started.
+        let turn = self.turn(&activation.instance);
+        let _turn = turn.lock().await;
+        if let Some(handle) = self.running_handle(activation)? {
+            return Ok(handle);
+        }
+        let spec = self.current_spec(activation)?;
+        self.set_runtime(&activation.instance, RuntimeState::Starting);
+        let launched = self
+            .launch(Launch {
+                spec: &spec,
+                activation,
+                mode: SpawnMode::Gated,
+                token: None,
+                publish: false,
+                observe: true,
+            })
+            .await;
+        match launched.and_then(|launched| self.install_running(activation, launched)) {
+            Ok(handle) => Ok(handle),
+            Err(error) => {
+                if self.deps.gate.is_valid(activation) {
+                    self.set_runtime(&activation.instance, failure_state(&error));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_migration_inner(
+        &self,
+        spec: ActivationSpec,
+        request: MigrationRequest,
+        token: SwitchToken,
+    ) -> Result<Map<String, Value>, LifecycleError> {
+        if spec.mode != RunMode::Migrate {
+            return Err(
+                ExtError::invalid_params("run_migration takes a spec in migrate mode").into(),
+            );
+        }
+        self.refuse_if_closed()?;
+        token.check()?;
+        let instance = spec.instance.clone();
+        // Never published: the migration's process serves no activation the
+        // rest of Codeg could see.
+        let activation = ActivationRef::new(instance.clone(), ActivationId::generate());
+        let spec = Arc::new(spec);
+        let launched = self
+            .launch(Launch {
+                spec: &spec,
+                activation: &activation,
+                mode: SpawnMode::Unpublished,
+                token: Some(&token),
+                publish: false,
+                observe: false,
+            })
+            .await?;
+        let serial = launched.serial;
+        let handle = Arc::clone(&launched.attached.handle);
+        let params = SettingsMigrateParams {
+            from_version: request.from_version,
+            value: request.value,
+            set_secret_keys: request.set_secret_keys.into_iter().collect(),
+        };
+        let outcome = match serde_json::to_value(&params) {
+            Err(error) => Err(LifecycleError::MigrationFailed {
+                instance: instance.clone(),
+                message: format!("the settings could not be serialized: {error}"),
+            }),
+            Ok(params) => {
+                let call = handle.request(
+                    SETTINGS_MIGRATE,
+                    params,
+                    RequestOptions::with_timeout(SETTINGS_MIGRATE_TIMEOUT),
+                );
+                tokio::select! {
+                    answer = call => migrated_value(&instance, answer),
+                    () = token.revoked() => Err(LifecycleError::SwitchRevoked {
+                        instance: instance.clone(),
+                    }),
+                    () = self.closing.cancelled() => {
+                        Err(ExtError::unavailable("Codeg is shutting down").into())
+                    }
+                }
+            }
+        };
+        // Done either way: `shutdown`, `exit`, then the process.
+        let _ = tokio::time::timeout(
+            STOP_BUDGET,
+            self.deps.transport.drain(&activation, SHUTDOWN_GRACE),
+        )
+        .await;
+        self.deps
+            .processes
+            .stop_serial(serial, SHUTDOWN_GRACE)
+            .await;
+        outcome
     }
 }
 
@@ -242,9 +1514,7 @@ impl ExtensionLifecycle for Coordinator {
         spec: ActivationSpec,
         token: SwitchToken,
     ) -> Result<StartOutcome, LifecycleError> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (spec, token);
-        Err(ExtError::not_implemented("R1").into())
+        self.start_inner(spec, token).await
     }
 
     async fn revoke_and_drain(
@@ -253,9 +1523,7 @@ impl ExtensionLifecycle for Coordinator {
         expected: ExpectedActivation,
         reason: RevokeReason,
     ) -> Result<RevokeOutcome, LifecycleError> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (instance, expected, reason);
-        Err(ExtError::not_implemented("R1").into())
+        self.revoke_inner(instance, expected, reason).await
     }
 
     async fn run_migration(
@@ -264,31 +1532,399 @@ impl ExtensionLifecycle for Coordinator {
         request: MigrationRequest,
         token: SwitchToken,
     ) -> Result<Map<String, Value>, LifecycleError> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = (spec, request, token);
-        Err(ExtError::not_implemented("R1").into())
+        self.run_migration_inner(spec, request, token).await
     }
 
     async fn ensure_running(
         &self,
         activation: &ActivationRef,
     ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
-        // NOT_IMPLEMENTED(R1)
-        let _ = activation;
-        Err(ExtError::not_implemented("R1").into())
+        self.ensure_running_inner(activation).await
     }
 
     fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {
-        // NOT_IMPLEMENTED(R1)
-        let _ = instance;
-        RuntimeState::NotRunning
+        self.state()
+            .instances
+            .get(instance)
+            .map(|entry| entry.runtime.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The published form of `spec` as `activation`.
+fn active_from(spec: &ActivationSpec, activation: &ActivationRef) -> ActiveExtension {
+    ActiveExtension {
+        activation: activation.clone(),
+        revision: spec.revision.clone(),
+        package_dir: spec.package_dir.clone(),
+        data_dir: spec.data_dir.clone(),
+        manifest: Arc::clone(&spec.manifest),
+        granted: spec.granted.clone(),
+    }
+}
+
+fn publish_error(error: PublishError<LifecycleError>) -> LifecycleError {
+    match error {
+        PublishError::AlreadyActive { instance, current } => {
+            LifecycleError::AlreadyActive { instance, current }
+        }
+        PublishError::Rejected(error) => error,
+    }
+}
+
+fn process_error(instance: &InstanceId, error: ProcessError) -> LifecycleError {
+    match error {
+        ProcessError::NodeUnavailable { required, found } => LifecycleError::NodeUnavailable {
+            instance: instance.clone(),
+            required,
+            found,
+        },
+        ProcessError::NoRuntime { instance } => LifecycleError::NoRuntime { instance },
+        ProcessError::Spawn(message) => LifecycleError::StartFailed {
+            instance: instance.clone(),
+            message,
+        },
+        ProcessError::Revoked(activation) => LifecycleError::NotActive { activation },
+        ProcessError::Ext(error) => LifecycleError::Ext(error),
+    }
+}
+
+/// The runtime state a failed start leaves.
+fn failure_state(error: &LifecycleError) -> RuntimeState {
+    match error {
+        LifecycleError::NodeUnavailable {
+            required, found, ..
+        } => RuntimeState::NeedsNode {
+            required: required.clone(),
+            found: found.clone(),
+        },
+        LifecycleError::StartFailed { message, .. } => RuntimeState::Errored {
+            message: message.clone(),
+        },
+        _ => RuntimeState::NotRunning,
+    }
+}
+
+/// The value a `settings/migrate` answer carries: `{"value": {…}}`.
+fn migrated_value(
+    instance: &InstanceId,
+    answer: Result<Value, ExtError>,
+) -> Result<Map<String, Value>, LifecycleError> {
+    let failed = |message: String| LifecycleError::MigrationFailed {
+        instance: instance.clone(),
+        message,
+    };
+    let answer = answer.map_err(|error| failed(error.to_string()))?;
+    let result: SettingsMigrateResult = serde_json::from_value(answer).map_err(|error| {
+        failed(format!(
+            "the answer to settings/migrate is not an object with a \"value\" object: {error}"
+        ))
+    })?;
+    Ok(result.value)
+}
+
+/// Completes when `token` is revoked; pending forever without one.
+async fn token_revoked(token: Option<&SwitchToken>) {
+    match token {
+        Some(token) => token.revoked().await,
+        None => std::future::pending().await,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use codeg_extension::capability::EventName;
+    use codeg_extension::gate::RevokeError;
+    use codeg_extension::ids::LinkGeneration;
+    use codeg_extension::manifest::Manifest;
+    use codeg_extension::platform_key::PlatformKey;
+    use codeg_extension::runtime::ProcessAttachment;
+    use codeg_extension::testing::{
+        activation, activation_spec, active_extension, minimal_manifest, FakeDevLinkReload,
+        FakeRuntime, FakeTransport, Reply,
+    };
+    use codeg_extension::ExtErrorCode;
+    use futures::FutureExt;
+    use serde_json::json;
+
+    use super::super::process::fakes::FakeProcesses;
+    use super::super::process::{ExtensionLogs, ProcessDeps};
     use super::*;
-    use codeg_extension::testing::{activation, active_extension, minimal_manifest};
+    use crate::web::event_bridge::WebEventBroadcaster;
+
+    // -- doubles ----------------------------------------------------------------
+
+    /// Records what the coordinator tells the contributions store.
+    #[derive(Default)]
+    struct RecordingObserver {
+        attached: Mutex<Vec<(ActivationRef, InitializeResult)>>,
+        detached: Mutex<Vec<ActivationRef>>,
+    }
+
+    impl RuntimeObserver for RecordingObserver {
+        fn attached(&self, active: &ActiveExtension, result: &InitializeResult) {
+            lock(&self.attached).push((active.activation.clone(), result.clone()));
+        }
+
+        fn detached(&self, activation: &ActivationRef) {
+            lock(&self.detached).push(activation.clone());
+        }
+    }
+
+    /// What the transport saw when it was asked to drain.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DrainSeen {
+        activation: ActivationRef,
+        /// The gate still had the activation current.
+        gate_current: bool,
+        /// The board still showed it.
+        on_board: bool,
+        /// Every scripted process had exited already.
+        processes_exited: bool,
+    }
+
+    /// A transport that can hold the handshake until released, answers each
+    /// request method as preset, runs the handshake hook (CCR R1-1) like the
+    /// real one, and records what it was asked.
+    #[derive(Default)]
+    struct TestTransport {
+        hold: AtomicBool,
+        attach_seen: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        initialize: Mutex<InitializeResult>,
+        replies: Mutex<Vec<(String, Reply)>>,
+        attachments: Mutex<Vec<ProcessAttachment>>,
+        modes: Mutex<Vec<RunMode>>,
+        runtimes: Mutex<Vec<Arc<FakeRuntime>>>,
+        /// Whether the activation was current in `gate` right after the hook
+        /// ran, that is when `initialized` would be sent.
+        published_before_initialized: Mutex<Vec<bool>>,
+        drains: Mutex<Vec<DrainSeen>>,
+        gate: Mutex<Option<Arc<RevocationGate>>>,
+        board: Mutex<Option<Arc<ActivationBoard>>>,
+        fakes: Mutex<Option<Arc<FakeProcesses>>>,
+    }
+
+    impl TestTransport {
+        fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+
+        fn hold_handshakes(&self) {
+            self.hold.store(true, Ordering::SeqCst);
+        }
+
+        fn reply(&self, method: &str, reply: Reply) {
+            lock(&self.replies).push((method.to_owned(), reply));
+        }
+
+        fn set_initialize(&self, result: InitializeResult) {
+            *lock(&self.initialize) = result;
+        }
+
+        fn runtimes(&self) -> Vec<Arc<FakeRuntime>> {
+            lock(&self.runtimes).clone()
+        }
+
+        fn attached_activations(&self) -> Vec<ActivationRef> {
+            lock(&self.attachments)
+                .iter()
+                .map(|attachment| attachment.activation.clone())
+                .collect()
+        }
+    }
+
+    #[async_trait]
+    impl TransportLifecycle for TestTransport {
+        async fn attach(
+            &self,
+            attachment: ProcessAttachment,
+            spec: Arc<ActivationSpec>,
+            before_initialized: Option<BeforeInitialized>,
+        ) -> Result<AttachedRuntime, ExtError> {
+            let activation = attachment.activation.clone();
+            lock(&self.attachments).push(attachment);
+            lock(&self.modes).push(spec.mode);
+            self.attach_seen.notify_one();
+            if self.hold.load(Ordering::SeqCst) {
+                self.release.notified().await;
+            }
+            let result = lock(&self.initialize).clone();
+            if let Some(hook) = before_initialized {
+                hook(&result)?;
+            }
+            let gate = lock(&self.gate).clone();
+            if let Some(gate) = gate {
+                lock(&self.published_before_initialized).push(gate.is_valid(&activation));
+            }
+            let runtime = FakeRuntime::new(activation);
+            for (method, reply) in lock(&self.replies).iter() {
+                runtime.set_reply(method, reply.clone());
+            }
+            lock(&self.runtimes).push(Arc::clone(&runtime));
+            Ok(AttachedRuntime {
+                handle: runtime,
+                initialize_result: result,
+            })
+        }
+
+        async fn drain(
+            &self,
+            activation: &ActivationRef,
+            _grace: Duration,
+        ) -> Result<(), ExtError> {
+            let gate = lock(&self.gate).clone();
+            let board = lock(&self.board).clone();
+            let fakes = lock(&self.fakes).clone();
+            lock(&self.drains).push(DrainSeen {
+                activation: activation.clone(),
+                gate_current: gate.is_some_and(|gate| gate.is_valid(activation)),
+                on_board: board.is_some_and(|board| board.current().is_current(activation)),
+                processes_exited: fakes.is_some_and(|fakes| {
+                    fakes.spawned().iter().all(|control| control.has_exited())
+                }),
+            });
+            for runtime in lock(&self.runtimes).iter() {
+                if runtime.activation() == activation {
+                    runtime.close();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // -- the harness --------------------------------------------------------------
+
+    struct Harness {
+        coordinator: Arc<Coordinator>,
+        gate: Arc<RevocationGate>,
+        board: Arc<ActivationBoard>,
+        processes: Arc<ProcessSupervisor>,
+        fakes: Arc<FakeProcesses>,
+        observer: Arc<RecordingObserver>,
+        dev_watch: Arc<DevWatcher>,
+        switch: ExtensionsSwitch,
+    }
+
+    fn harness_with(transport: Arc<dyn TransportLifecycle>, emitter: EventEmitter) -> Harness {
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let fakes = FakeProcesses::new();
+        let processes = ProcessSupervisor::new_for_test(
+            ProcessDeps {
+                gate: Arc::clone(&gate),
+                logs: logs.clone(),
+            },
+            Some(Arc::clone(&fakes)),
+            STOP_BUDGET,
+        );
+        let board = ActivationBoard::new();
+        let observer = Arc::new(RecordingObserver::default());
+        let dev_watch = DevWatcher::new(FakeDevLinkReload::new());
+        let switch = ExtensionsSwitch::new(true);
+        let coordinator = Coordinator::new(CoordinatorDeps {
+            gate: Arc::clone(&gate),
+            board: Arc::clone(&board),
+            transport,
+            processes: Arc::clone(&processes),
+            dev_watch: Arc::clone(&dev_watch),
+            observer: observer.clone(),
+            logs: logs.clone(),
+            emitter,
+            switch: switch.clone(),
+        });
+        Harness {
+            coordinator,
+            gate,
+            board,
+            processes,
+            fakes,
+            observer,
+            dev_watch,
+            switch,
+        }
+    }
+
+    fn harness(transport: Arc<dyn TransportLifecycle>) -> Harness {
+        harness_with(transport, EventEmitter::Noop)
+    }
+
+    /// A test transport that sees the harness's gate, board and processes.
+    fn probed(transport: &Arc<TestTransport>, harness: &Harness) {
+        *lock(&transport.gate) = Some(Arc::clone(&harness.gate));
+        *lock(&transport.board) = Some(Arc::clone(&harness.board));
+        *lock(&transport.fakes) = Some(Arc::clone(&harness.fakes));
+    }
+
+    fn binary_runtime() -> Value {
+        let platform = PlatformKey::current().expect("tests run on a supported platform");
+        let mut binary = Map::new();
+        binary.insert(platform.as_str().to_owned(), json!("bin/ext"));
+        json!({ "binary": binary })
+    }
+
+    fn manifest(id: &str, runtime: Option<Value>, contributes: Value) -> Arc<Manifest> {
+        let mut value = json!({
+            "format": 1,
+            "id": id,
+            "version": "1.0.0",
+            "codeg": ">=0.0.0",
+            "api": 1,
+            "title": { "en": id },
+            "contributes": contributes,
+        });
+        if let Some(runtime) = runtime {
+            value["runtime"] = runtime;
+        }
+        Arc::new(serde_json::from_value(value).expect("a valid manifest"))
+    }
+
+    /// Declares an event: resident.
+    fn resident(id: &str) -> Arc<Manifest> {
+        manifest(
+            id,
+            Some(binary_runtime()),
+            json!({ "events": ["turn.completed"] }),
+        )
+    }
+
+    /// Declares only a command: on demand.
+    fn on_demand(id: &str) -> Arc<Manifest> {
+        manifest(
+            id,
+            Some(binary_runtime()),
+            json!({ "commands": [{ "id": "sync", "title": { "en": "Sync" } }] }),
+        )
+    }
+
+    fn token_for(spec: &ActivationSpec) -> SwitchToken {
+        SwitchToken::new(spec.instance.clone())
+    }
+
+    async fn start(harness: &Harness, spec: ActivationSpec) -> ActivationRef {
+        let token = token_for(&spec);
+        harness
+            .coordinator
+            .start(spec, token)
+            .await
+            .expect("start")
+            .activation
+    }
+
+    /// Lets every ready task run (paused time does not move meanwhile).
+    async fn settle() {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn is_unavailable(error: LifecycleError) -> bool {
+        ExtError::from(error).is(ExtErrorCode::Unavailable)
+    }
+
+    // -- the board ----------------------------------------------------------------
 
     #[tokio::test]
     async fn runtime_activation_board_publish_withdraw_and_subscribe() {
@@ -314,150 +1950,882 @@ mod tests {
         assert_eq!(board.current().version, 2);
     }
 
+    // -- start ----------------------------------------------------------------------
+
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_start_resident_publishes_after_handshake() {
-        // A resident manifest (declares an event) and a FakeTransport whose
-        // attach answers a handshake: start returns process_started = true;
-        // the gate and the board both show the new activation, published only
-        // after attach returned.
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut events = broadcaster.subscribe();
+        let h = harness_with(
+            transport.clone(),
+            EventEmitter::test_web_only(Arc::clone(&broadcaster)),
+        );
+        probed(&transport, &h);
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let instance = spec.instance.clone();
+        let token = token_for(&spec);
+
+        let starting = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            async move { coordinator.start(spec, token).await }
+        });
+        transport.attach_seen.notified().await;
+        // Spawned and handshaking: nothing is published yet.
+        assert_eq!(h.gate.current(&instance), None);
+        assert!(h.board.current().is_empty());
+        assert_eq!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::Starting
+        );
+        assert_eq!(h.fakes.spawned().len(), 1);
+
+        transport.release.notify_one();
+        let outcome = starting.await.expect("the start task").expect("start");
+        assert!(outcome.process_started);
+        assert!(h.gate.is_valid(&outcome.activation));
+        assert!(h.board.current().is_current(&outcome.activation));
+        // Published before `initialized` went out (plan deltas D82).
+        assert_eq!(*lock(&transport.published_before_initialized), [true]);
+        // The process's own in-flight item, handed over after publishing.
+        assert_eq!(h.gate.in_flight(&outcome.activation), 1);
+        assert!(matches!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::Running { pid: Some(_) }
+        ));
+        assert_eq!(
+            transport.attached_activations(),
+            [outcome.activation.clone()]
+        );
+        assert_eq!(*lock(&transport.modes), [RunMode::Normal]);
+
+        // The command: the platform's binary in the package, the whitelisted
+        // environment with the extension's own variables.
+        let commands = h.fakes.commands();
+        assert_eq!(commands.len(), 1);
+        assert!(commands[0].program.ends_with("bin/ext"));
+        assert_eq!(
+            commands[0]
+                .env
+                .get(super::super::process::EXTENSION_ID_ENV)
+                .map(String::as_str),
+            Some("acme.board")
+        );
+
+        // The clients heard about each state change of the row.
+        let mut changed = 0;
+        while let Ok(event) = events.try_recv() {
+            if event.channel == INSTALLS_CHANGED_EVENT {
+                assert_eq!(event.payload["instance"], "acme.board");
+                changed += 1;
+            }
+        }
+        assert!(changed >= 2, "starting and running: {changed}");
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_start_on_demand_publishes_without_a_process() {
-        // A manifest with only a command: start publishes, process_started =
-        // false, no spawn and no attach.
+        let transport = FakeTransport::new();
+        let h = harness(transport.clone());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let instance = spec.instance.clone();
+        let token = token_for(&spec);
+
+        let outcome = h.coordinator.start(spec, token).await.expect("start");
+        assert!(!outcome.process_started);
+        assert!(h.gate.is_valid(&outcome.activation));
+        assert!(h.board.current().is_current(&outcome.activation));
+        assert!(h.fakes.spawned().is_empty());
+        assert!(transport.attached().is_empty());
+        assert_eq!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::NotRunning
+        );
+        assert_eq!(h.coordinator.handlers(&outcome.activation), None);
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_start_with_revoked_token_publishes_nothing() {
-        // The token is revoked while attach is held: start returns
-        // SwitchRevoked, the spawned process is ended, nothing is published.
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let h = harness(transport.clone());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let instance = spec.instance.clone();
+        let token = token_for(&spec);
+
+        let starting = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let token = token.clone();
+            async move { coordinator.start(spec, token).await }
+        });
+        transport.attach_seen.notified().await;
+        token.revoke();
+        let error = starting
+            .await
+            .expect("the start task")
+            .expect_err("the switch was taken over");
+        assert!(
+            matches!(&error, LifecycleError::SwitchRevoked { instance: refused } if refused == &instance),
+            "{error:?}"
+        );
+        // The spawned process was ended, nothing was published.
+        let spawned = h.fakes.spawned();
+        assert_eq!(spawned.len(), 1);
+        assert!(spawned[0].has_exited());
+        assert_eq!(h.gate.current(&instance), None);
+        assert!(h.board.current().is_empty());
+        assert!(lock(&h.observer.attached).is_empty());
+        settle().await;
+        assert!(h.processes.running().is_empty());
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_start_when_already_active_is_already_active() {
-        // A second start for the same instance: AlreadyActive with the current
-        // activation id.
+        let h = harness(FakeTransport::new());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let first = start(&h, spec.clone()).await;
+
+        let error = h
+            .coordinator
+            .start(spec.clone(), token_for(&spec))
+            .await
+            .expect_err("already active");
+        assert_eq!(
+            error,
+            LifecycleError::AlreadyActive {
+                instance: spec.instance.clone(),
+                current: first.activation.clone(),
+            }
+        );
+        assert!(h.gate.is_valid(&first));
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_start_refused_while_switch_off_or_shutting_down() {
-        // switch off, or after begin_shutdown: start fails unavailable and
-        // spawns nothing.
+        let h = harness(TestTransport::new());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+
+        h.switch.set(false);
+        let error = h
+            .coordinator
+            .start(spec.clone(), token_for(&spec))
+            .await
+            .expect_err("the switch is off");
+        assert!(is_unavailable(error));
+
+        h.switch.set(true);
+        h.coordinator.begin_shutdown();
+        let error = h
+            .coordinator
+            .start(spec.clone(), token_for(&spec))
+            .await
+            .expect_err("shutting down");
+        assert!(is_unavailable(error));
+
+        assert!(h.fakes.spawned().is_empty());
+        assert_eq!(h.gate.current(&spec.instance), None);
     }
 
+    // -- revoke ---------------------------------------------------------------------
+
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_revoke_with_wrong_expectation_revokes_nothing() {
-        // revoke_and_drain(Exactly(other id)) fails with Revoke(NotCurrent);
-        // the activation stays current and its process keeps running.
+        let h = harness(TestTransport::new());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let current = start(&h, spec.clone()).await;
+        let other = ActivationId::new("other").expect("valid id");
+
+        let error = h
+            .coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Exactly(other.clone()),
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect_err("not the current activation");
+        assert_eq!(
+            error,
+            LifecycleError::Revoke(RevokeError::NotCurrent {
+                instance: spec.instance.clone(),
+                expected: other,
+                current: Some(current.activation.clone()),
+            })
+        );
+        assert!(h.gate.is_valid(&current));
+        assert!(h.board.current().is_current(&current));
+        let process = &h.fakes.spawned()[0];
+        assert_eq!(process.terminations(), 0);
+        assert!(!process.has_exited());
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_revoke_drains_transport_then_ends_process() {
-        // revoke_and_drain: the gate revokes first, the board withdraws, the
-        // transport's drain runs (shutdown, then exit) and the process group
-        // ends; RevokeOutcome.forced is false for a cooperative process.
+        let transport = TestTransport::new();
+        let h = harness(transport.clone());
+        probed(&transport, &h);
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let current = start(&h, spec.clone()).await;
+
+        let outcome = h
+            .coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Current,
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert_eq!(outcome.revoked, Some(current.clone()));
+        assert_eq!(outcome.drained, 1, "the process's own item");
+        assert!(!outcome.forced);
+
+        // The gate revoked and the board withdrew before the transport
+        // drained; the process was still running then, and ended after.
+        assert_eq!(
+            *lock(&transport.drains),
+            [DrainSeen {
+                activation: current.clone(),
+                gate_current: false,
+                on_board: false,
+                processes_exited: false,
+            }]
+        );
+        let process = &h.fakes.spawned()[0];
+        assert_eq!(process.terminations(), 1);
+        assert_eq!(process.kills(), 0);
+        assert!(process.has_exited());
+        assert_eq!(h.gate.in_flight(&current), 0);
+        assert!(h.processes.running().is_empty());
+        assert_eq!(*lock(&h.observer.detached), [current.clone()]);
+        assert_eq!(
+            h.coordinator.runtime_state(&spec.instance),
+            RuntimeState::NotRunning
+        );
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_revoke_kills_after_the_stop_budget() {
-        // A process ignoring shutdown: after 5 s of paused time the group is
-        // killed and forced = true.
+        let h = harness(TestTransport::new());
+        h.fakes.set_ignore_terminate(true);
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let current = start(&h, spec.clone()).await;
+
+        let began = Instant::now();
+        let outcome = h
+            .coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Exactly(current.activation.clone()),
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert!(outcome.forced);
+        assert!(began.elapsed() >= STOP_BUDGET);
+        let process = &h.fakes.spawned()[0];
+        assert_eq!(process.terminations(), 1);
+        assert!(process.kills() >= 1);
+        assert!(process.has_exited());
+        assert_eq!(h.gate.in_flight(&current), 0);
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_revoke_waits_for_in_flight_items() {
-        // An in-flight McpServer item registered under the activation: revoke
-        // returns only after its guard is dropped (by the task watching its
-        // cancellation).
+        let h = harness(FakeTransport::new());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let current = start(&h, spec.clone()).await;
+
+        // An MCP server registered under the activation, ended by the task
+        // that watches its cancellation, once the test lets it.
+        let (_, guard) = h
+            .gate
+            .commit(
+                std::slice::from_ref(&current),
+                InFlightKind::McpServer,
+                |_| Ok::<(), ExtError>(()),
+            )
+            .expect("commit")
+            .into_parts();
+        let (saw_cancel_tx, saw_cancel) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel::<()>();
+        let holder = tokio::spawn(async move {
+            guard.cancelled().await;
+            let _ = saw_cancel_tx.send(());
+            let _ = release.await;
+            drop(guard);
+        });
+
+        let revoking = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let instance = spec.instance.clone();
+            async move {
+                coordinator
+                    .revoke_and_drain(
+                        &instance,
+                        ExpectedActivation::Current,
+                        RevokeReason::Disabled,
+                    )
+                    .await
+            }
+        });
+        saw_cancel.await.expect("the item was cancelled");
+        settle().await;
+        assert!(!revoking.is_finished(), "revoke waits for the item");
+
+        release_tx.send(()).expect("release the item");
+        let outcome = revoking.await.expect("the revoke task").expect("revoke");
+        assert_eq!(outcome.revoked, Some(current));
+        assert_eq!(outcome.drained, 1);
+        assert!(!outcome.forced);
+        holder.await.expect("the holder task");
     }
 
+    // -- crashes ----------------------------------------------------------------------
+
     #[tokio::test(start_paused = true)]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_crash_restarts_three_times_then_errored() {
-        // A process that exits at once: restarts after 0.5 s, 2 s and 5 s with
-        // the same activation id; after the fourth crash runtime_state is
-        // Errored and nothing restarts.
+        let transport = TestTransport::new();
+        let h = harness(transport.clone());
+        let background = CancellationToken::new();
+        let tasks = h.coordinator.spawn_background(background.clone());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let instance = spec.instance.clone();
+        let current = start(&h, spec).await;
+
+        // From now on every process ends as soon as it starts.
+        h.fakes.set_exit_at_once(true);
+        h.fakes.spawned()[0].crash(1);
+        settle().await;
+        assert_eq!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::Restarting { attempt: 1 }
+        );
+        assert_eq!(h.fakes.spawned().len(), 1);
+
+        tokio::time::advance(Duration::from_millis(499)).await;
+        settle().await;
+        assert_eq!(h.fakes.spawned().len(), 1, "not before 0.5 s");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(h.fakes.spawned().len(), 2);
+        assert_eq!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::Restarting { attempt: 2 }
+        );
+
+        tokio::time::advance(Duration::from_millis(1999)).await;
+        settle().await;
+        assert_eq!(h.fakes.spawned().len(), 2, "not before 2 s");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(h.fakes.spawned().len(), 3);
+        assert_eq!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::Restarting { attempt: 3 }
+        );
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        settle().await;
+        assert_eq!(h.fakes.spawned().len(), 4);
+        assert!(matches!(
+            h.coordinator.runtime_state(&instance),
+            RuntimeState::Errored { .. }
+        ));
+
+        // Nothing restarts any more; the activation stays the same one.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle().await;
+        assert_eq!(h.fakes.spawned().len(), 4);
+        assert!(h.gate.is_valid(&current));
+        assert!(transport
+            .attached_activations()
+            .iter()
+            .all(|attached| attached == &current));
+        let error = h
+            .coordinator
+            .ensure_running(&current)
+            .await
+            .err()
+            .expect("errored until restarted by hand");
+        assert!(
+            matches!(error, LifecycleError::StartFailed { .. }),
+            "{error:?}"
+        );
+
+        background.cancel();
+        for task in tasks {
+            task.await.expect("a background task");
+        }
     }
 
+    // -- ensure_running -----------------------------------------------------------------
+
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_ensure_running_shares_one_start() {
-        // Two concurrent ensure_running calls on an idle on-demand activation:
-        // one spawn, one handshake, both get the same handle.
+        let transport = TestTransport::new();
+        let h = harness(transport.clone());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let current = start(&h, spec.clone()).await;
+
+        let (first, second) = tokio::join!(
+            h.coordinator.ensure_running(&current),
+            h.coordinator.ensure_running(&current)
+        );
+        let first = first.expect("running");
+        let second = second.expect("running");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.activation(), &current);
+        assert_eq!(h.fakes.spawned().len(), 1);
+        assert_eq!(transport.attached_activations().len(), 1);
+        assert!(matches!(
+            h.coordinator.runtime_state(&spec.instance),
+            RuntimeState::Running { .. }
+        ));
+
+        // Running already: the same handle, no new process.
+        let again = h
+            .coordinator
+            .ensure_running(&current)
+            .await
+            .expect("running");
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(h.fakes.spawned().len(), 1);
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_ensure_running_errors() {
-        // Not published: NotActive. No runtime: NoRuntime. Node too old:
-        // NodeUnavailable (runtime_state NeedsNode).
+        let h = harness(TestTransport::new());
+
+        // Not published.
+        let stranger = activation("acme.stranger", "a1");
+        let error = h
+            .coordinator
+            .ensure_running(&stranger)
+            .await
+            .err()
+            .expect("not active");
+        assert!(
+            matches!(error, LifecycleError::NotActive { .. }),
+            "{error:?}"
+        );
+
+        // Declarative: nothing to run.
+        let declarative = activation_spec("acme.plain", minimal_manifest("acme.plain"));
+        let plain = start(&h, declarative).await;
+        let error = h
+            .coordinator
+            .ensure_running(&plain)
+            .await
+            .err()
+            .expect("no runtime");
+        assert!(
+            matches!(error, LifecycleError::NoRuntime { .. }),
+            "{error:?}"
+        );
+
+        // No Node.js this new anywhere: needs Node, nothing downloaded or
+        // spawned.
+        let node = activation_spec(
+            "acme.node",
+            manifest(
+                "acme.node",
+                Some(json!({ "node": ">=999", "main": "index.js" })),
+                json!({ "commands": [{ "id": "sync", "title": { "en": "Sync" } }] }),
+            ),
+        );
+        let node_instance = node.instance.clone();
+        let needs_node = start(&h, node).await;
+        let error = h
+            .coordinator
+            .ensure_running(&needs_node)
+            .await
+            .err()
+            .expect("needs a newer node");
+        assert!(
+            matches!(&error, LifecycleError::NodeUnavailable { required, .. } if required == ">=999"),
+            "{error:?}"
+        );
+        assert!(matches!(
+            h.coordinator.runtime_state(&node_instance),
+            RuntimeState::NeedsNode { required, .. } if required == ">=999"
+        ));
+
+        // The operating system refuses to start it.
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let board = start(&h, spec.clone()).await;
+        h.fakes.fail_next_spawn("no such file");
+        let error = h
+            .coordinator
+            .ensure_running(&board)
+            .await
+            .err()
+            .expect("the spawn failed");
+        assert!(
+            matches!(error, LifecycleError::StartFailed { .. }),
+            "{error:?}"
+        );
+        assert!(matches!(
+            h.coordinator.runtime_state(&spec.instance),
+            RuntimeState::Errored { .. }
+        ));
+        assert!(h.fakes.spawned().is_empty());
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_ensure_running_spawn_is_revocable() {
-        // Revoking the activation while the on-demand spawn is in flight ends
-        // the process; ensure_running fails unavailable.
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let h = harness(transport.clone());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let current = start(&h, spec.clone()).await;
+
+        let ensuring = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let current = current.clone();
+            async move { coordinator.ensure_running(&current).await.map(|_| ()) }
+        });
+        transport.attach_seen.notified().await;
+        assert_eq!(h.gate.in_flight(&current), 1, "the spawn is in flight");
+
+        let outcome = h
+            .coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Current,
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert_eq!(outcome.drained, 1);
+        let error = ensuring
+            .await
+            .expect("the ensure task")
+            .expect_err("revoked while starting");
+        assert!(is_unavailable(error));
+        let spawned = h.fakes.spawned();
+        assert_eq!(spawned.len(), 1);
+        assert!(spawned[0].has_exited());
+        settle().await;
+        assert!(h.processes.running().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_reaps_idle_on_demand_processes_only() {
-        // An on-demand process idle for 5 minutes with nothing in flight is
-        // stopped (activation still published, runtime_state NotRunning); a
-        // resident one never is; one with a call in flight is not.
+        let h = harness(TestTransport::new());
+        let background = CancellationToken::new();
+        let tasks = h.coordinator.spawn_background(background.clone());
+
+        let resident_one = start(
+            &h,
+            activation_spec("acme.resident", resident("acme.resident")),
+        )
+        .await;
+        let idle = start(&h, activation_spec("acme.idle", on_demand("acme.idle"))).await;
+        let busy = start(&h, activation_spec("acme.busy", on_demand("acme.busy"))).await;
+        h.coordinator.ensure_running(&idle).await.expect("running");
+        h.coordinator.ensure_running(&busy).await.expect("running");
+        let spawned = h.fakes.spawned();
+        assert_eq!(spawned.len(), 3);
+        let (resident_process, idle_process, busy_process) =
+            (&spawned[0], &spawned[1], &spawned[2]);
+        // A call in flight on `busy` the whole time.
+        let call = h
+            .gate
+            .commit(std::slice::from_ref(&busy), InFlightKind::ToolCall, |_| {
+                Ok::<(), ExtError>(())
+            })
+            .expect("commit");
+
+        tokio::time::advance(IDLE_RECYCLE_AFTER + REAP_TICK * 2).await;
+        settle().await;
+
+        assert!(idle_process.has_exited(), "idle for 5 minutes: reaped");
+        assert_eq!(
+            h.coordinator.runtime_state(&idle.instance),
+            RuntimeState::NotRunning
+        );
+        assert!(h.gate.is_valid(&idle), "the activation stays published");
+        assert!(!resident_process.has_exited(), "resident: never reaped");
+        assert!(!busy_process.has_exited(), "a call in flight: kept");
+        assert!(h.gate.is_valid(&resident_one));
+        drop(call);
+
+        background.cancel();
+        for task in tasks {
+            task.await.expect("a background task");
+        }
+    }
+
+    // -- run_migration ----------------------------------------------------------------
+
+    fn migrate_spec(id: &str) -> ActivationSpec {
+        let mut spec = activation_spec(id, on_demand(id));
+        spec.mode = RunMode::Migrate;
+        spec
+    }
+
+    fn migration_request() -> MigrationRequest {
+        let mut value = Map::new();
+        value.insert("team".to_owned(), json!("a"));
+        MigrationRequest {
+            from_version: 1,
+            value,
+            set_secret_keys: std::collections::BTreeSet::from(["token".to_owned()]),
+        }
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_run_migration_returns_the_object_and_publishes_nothing() {
-        // run_migration with mode Migrate: settings/migrate is sent with the
-        // request; the returned object is passed back; the process ends; the
-        // gate and the board are unchanged.
+        let transport = TestTransport::new();
+        transport.reply(
+            SETTINGS_MIGRATE,
+            Reply::Value(json!({ "value": { "team": "b", "size": 3 } })),
+        );
+        let h = harness(transport.clone());
+        let spec = migrate_spec("acme.board");
+        let instance = spec.instance.clone();
+        let token = token_for(&spec);
+
+        let migrated = h
+            .coordinator
+            .run_migration(spec, migration_request(), token)
+            .await
+            .expect("migrated");
+        let mut expected = Map::new();
+        expected.insert("team".to_owned(), json!("b"));
+        expected.insert("size".to_owned(), json!(3));
+        assert_eq!(migrated, expected);
+
+        let runtime = &transport.runtimes()[0];
+        assert_eq!(
+            runtime.requests_for(SETTINGS_MIGRATE),
+            [json!({ "fromVersion": 1, "value": { "team": "a" }, "setSecretKeys": ["token"] })]
+        );
+        assert_eq!(*lock(&transport.modes), [RunMode::Migrate]);
+        // The process ended; nothing was published.
+        assert!(h.fakes.spawned()[0].has_exited());
+        settle().await;
+        assert!(h.processes.running().is_empty());
+        assert_eq!(h.gate.current(&instance), None);
+        assert!(h.board.current().is_empty());
+        assert!(lock(&h.observer.attached).is_empty());
     }
 
-    #[tokio::test]
-    #[ignore = "R1: pending"]
+    #[tokio::test(start_paused = true)]
     async fn runtime_coordinator_run_migration_failures() {
-        // A non-object result, an error, a timeout (30 s) and a revoked token
-        // all fail with MigrationFailed or SwitchRevoked and leave no process.
+        let cases = [
+            Reply::Value(json!(5)),
+            Reply::Value(json!({ "team": "b" })),
+            Reply::Error(ExtError::internal("boom")),
+            // Never answers: times out after 30 s (paused time).
+            Reply::Hold,
+        ];
+        for reply in cases {
+            let transport = TestTransport::new();
+            transport.reply(SETTINGS_MIGRATE, reply.clone());
+            let h = harness(transport.clone());
+            let spec = migrate_spec("acme.board");
+            let token = token_for(&spec);
+            let error = h
+                .coordinator
+                .run_migration(spec, migration_request(), token)
+                .await
+                .expect_err("the migration fails");
+            assert!(
+                matches!(error, LifecycleError::MigrationFailed { .. }),
+                "{reply:?}: {error:?}"
+            );
+            assert!(h.fakes.spawned().iter().all(|process| process.has_exited()));
+            settle().await;
+            assert!(h.processes.running().is_empty());
+        }
+
+        // Revoked before: nothing starts.
+        let h = harness(TestTransport::new());
+        let spec = migrate_spec("acme.board");
+        let token = token_for(&spec);
+        token.revoke();
+        let error = h
+            .coordinator
+            .run_migration(spec, migration_request(), token)
+            .await
+            .expect_err("taken over");
+        assert!(
+            matches!(error, LifecycleError::SwitchRevoked { .. }),
+            "{error:?}"
+        );
+        assert!(h.fakes.spawned().is_empty());
+
+        // Revoked while the extension works on it.
+        let transport = TestTransport::new();
+        transport.reply(SETTINGS_MIGRATE, Reply::Hold);
+        let h = harness(transport.clone());
+        let spec = migrate_spec("acme.board");
+        let token = token_for(&spec);
+        let revoker = token.clone();
+        let (result, ()) = tokio::join!(
+            h.coordinator
+                .run_migration(spec, migration_request(), token),
+            async {
+                // Yield (not sleep): paused time must not move meanwhile.
+                for _ in 0..1000 {
+                    let asked = transport
+                        .runtimes()
+                        .first()
+                        .is_some_and(|runtime| !runtime.requests_for(SETTINGS_MIGRATE).is_empty());
+                    if asked {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                revoker.revoke();
+            }
+        );
+        let error = result.expect_err("taken over");
+        assert!(
+            matches!(error, LifecycleError::SwitchRevoked { .. }),
+            "{error:?}"
+        );
+        assert!(h.fakes.spawned().iter().all(|process| process.has_exited()));
     }
 
+    // -- the observer, dev links, everything ----------------------------------------------
+
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_handshake_is_reported_to_the_observer() {
-        // After attach the observer's attached() gets the InitializeResult
-        // (status bar and badges to seed); after the process exits, detached().
+        let transport = TestTransport::new();
+        let handlers = Handlers {
+            commands: vec!["sync".to_owned()],
+            events: vec![EventName::TurnCompleted],
+            ..Handlers::default()
+        };
+        transport.set_initialize(InitializeResult {
+            handlers: handlers.clone(),
+            ..InitializeResult::default()
+        });
+        let h = harness(transport.clone());
+        let background = CancellationToken::new();
+        let tasks = h.coordinator.spawn_background(background.clone());
+        let current = start(&h, activation_spec("acme.board", resident("acme.board"))).await;
+
+        let attached = lock(&h.observer.attached).clone();
+        assert_eq!(attached.len(), 1);
+        assert_eq!(attached[0].0, current);
+        assert_eq!(attached[0].1.handlers, handlers);
+        assert_eq!(h.coordinator.handlers(&current), Some(handlers));
+        assert!(lock(&h.observer.detached).is_empty());
+
+        // The process goes away: the observer hears it.
+        h.fakes.spawned()[0].crash(1);
+        for _ in 0..50 {
+            if !lock(&h.observer.detached).is_empty() {
+                break;
+            }
+            settle().await;
+        }
+        assert_eq!(*lock(&h.observer.detached), [current]);
+
+        background.cancel();
+        for task in tasks {
+            task.await.expect("a background task");
+        }
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_dev_activation_watches_its_folder() {
-        // start with Revision::Dev: the DevWatcher watches the package dir for
-        // that link generation; revoke with reason Unlinked unwatches it.
+        let h = harness(FakeTransport::new());
+        let folder = tempfile::tempdir().expect("tempdir");
+        let mut spec = activation_spec("dev:acme.board", on_demand("acme.board"));
+        spec.package_dir = folder.path().to_path_buf();
+        spec.revision = Revision::Dev {
+            link_generation: LinkGeneration::new(3),
+        };
+        let extension = spec.instance.extension_id().clone();
+        start(&h, spec.clone()).await;
+
+        assert!(h.dev_watch.is_watching(&extension));
+        let watched = h.dev_watch.watched();
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].generation, LinkGeneration::new(3));
+        assert_eq!(watched[0].folder, folder.path());
+
+        h.coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Current,
+                RevokeReason::Unlinked,
+            )
+            .await
+            .expect("revoke");
+        assert!(!h.dev_watch.is_watching(&extension));
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_stop_all_revokes_everything_and_keeps_nothing_running() {
-        // Three activations: stop_all(Disabled, 5 s) revokes all three, the
-        // board is empty, no process is left; revoked = 3.
+        let h = harness(TestTransport::new());
+        let a = start(&h, activation_spec("acme.a", resident("acme.a"))).await;
+        let b = start(&h, activation_spec("acme.b", resident("acme.b"))).await;
+        let c = start(&h, activation_spec("acme.c", on_demand("acme.c"))).await;
+        h.coordinator.ensure_running(&c).await.expect("running");
+        assert_eq!(h.processes.running().len(), 3);
+
+        let report = h
+            .coordinator
+            .stop_all(RevokeReason::Disabled, STOP_BUDGET)
+            .await;
+        assert_eq!(
+            report,
+            ShutdownReport {
+                revoked: 3,
+                forced: 0,
+                timed_out: false,
+            }
+        );
+        assert!(h.board.current().is_empty());
+        for activation in [&a, &b, &c] {
+            assert!(!h.gate.is_valid(activation));
+        }
+        assert!(h.processes.running().is_empty());
+        assert!(h.fakes.spawned().iter().all(|process| process.has_exited()));
+        // Not a shutdown: nothing is counted towards one, and starts go on.
+        assert_eq!(h.coordinator.shutdown_report(), ShutdownReport::default());
+        start(&h, activation_spec("acme.a", resident("acme.a"))).await;
     }
 
     #[tokio::test]
-    #[ignore = "R1: pending"]
     async fn runtime_coordinator_shutdown_is_idempotent_and_refuses_new_starts() {
-        // shutdown twice: the second call returns at once; start afterwards is
-        // unavailable.
+        let h = harness(TestTransport::new());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let current = start(&h, spec.clone()).await;
+
+        let report = h.coordinator.shutdown(STOP_BUDGET).await;
+        assert_eq!(report.revoked, 1);
+        assert_eq!(report.forced, 0);
+        assert!(!h.gate.is_valid(&current));
+        assert!(h.fakes.spawned()[0].has_exited());
+
+        let again = h
+            .coordinator
+            .shutdown(STOP_BUDGET)
+            .now_or_never()
+            .expect("the second shutdown returns at once");
+        assert_eq!(again, report);
+
+        let error = h
+            .coordinator
+            .start(spec.clone(), token_for(&spec))
+            .await
+            .expect_err("shutting down");
+        assert!(is_unavailable(error));
+        let error = h
+            .coordinator
+            .ensure_running(&current)
+            .await
+            .err()
+            .expect("shutting down");
+        assert!(is_unavailable(error));
+        assert_eq!(h.fakes.spawned().len(), 1);
     }
 }
