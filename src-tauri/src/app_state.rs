@@ -98,10 +98,10 @@ pub struct AppState {
     pub update_state: crate::update::AppUpdateStateHandle,
     /// Headless `codeg-cli` runs. Built in both runtimes at startup; its
     /// routes are served under `/api` and on the loopback listener.
-    pub cli_runs: Arc<crate::cli_run::CliRunService>,
+    pub cli_runs: Arc<crate::cli_run::service::CliRunService>,
     /// The loopback listener and discovery file the CLIs of this machine
     /// come in by, and the setting that turns them on and off.
-    pub cli_access: Arc<crate::cli_run::CliAccess>,
+    pub cli_access: Arc<crate::cli_run::listener::CliAccess>,
 }
 
 pub fn default_system_op_lock() -> Arc<tokio::sync::Mutex<()>> {
@@ -177,7 +177,7 @@ pub fn build_delegation_stack(
         db: db_arc.clone(),
     })
         as Arc<dyn crate::acp::connection::AgentAvailabilityLookup>;
-    let assistants = Arc::new(crate::acp::delegation::assistants::DbAssistantLookup {
+    let assistants = Arc::new(crate::personal_agent::assistant_lookup::DbAssistantLookup {
         db: db_arc.clone(),
         data_dir: assistants_dir,
     }) as Arc<dyn crate::acp::delegation::assistants::AssistantLookup>;
@@ -253,7 +253,7 @@ impl AppState {
         let emitter = EventEmitter::web_only(broadcaster.clone(), acp_event_bus.clone());
 
         let connection_manager = default_connection_manager();
-        let cli_runs = crate::cli_run::CliRunService::new(
+        let cli_runs = crate::cli_run::service::CliRunService::new(
             &db,
             &connection_manager,
             emitter.clone(),
@@ -261,7 +261,7 @@ impl AppState {
             data_dir.clone(),
             crate::cli_run::wire::RuntimeKind::Server,
         );
-        let cli_access = crate::cli_run::CliAccess::new(cli_runs.clone(), data_dir.clone());
+        let cli_access = crate::cli_run::listener::CliAccess::new(cli_runs.clone(), data_dir.clone());
         let (
             delegation_broker,
             delegation_tokens,

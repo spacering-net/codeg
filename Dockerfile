@@ -15,13 +15,15 @@ RUN pnpm build
 FROM rust:slim-bookworm AS backend
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/src-tauri
+# The whole Cargo workspace: the server's package and the crates it is split
+# into (`crates/`, `apps/`, `build_support/`).
 COPY src-tauri/ ./
 # codeg-mcp is the stdio MCP companion the runtime injects per session
-# (see acp/delegation/companion.rs). It must ship next to codeg-server so
-# `locate_codeg_mcp_binary()` finds it via the exe-sibling lookup.
-RUN cargo build --release --bin codeg-server --no-default-features --features server-bin \
- && cargo build --release --bin codeg-mcp --no-default-features --features mcp-bin \
- && cargo build --release --bin codeg-cli --no-default-features --features cli-bin
+# (see apps/codeg-mcp/src/companion.rs). It must ship next to codeg-server so
+# `locate_codeg_mcp_binary()` finds it via the exe-sibling lookup. It and
+# codeg-cli are workspace packages of their own, built in one invocation.
+RUN cargo build --release --no-default-features --features server-bin --bin codeg-server \
+ && cargo build --release -p codeg-mcp -p codeg-cli
 
 # Stage 3: Runtime
 FROM node:24-bookworm-slim

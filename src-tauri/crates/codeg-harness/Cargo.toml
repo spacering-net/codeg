@@ -1,0 +1,74 @@
+[package]
+name = "codeg-harness"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+default = []
+# The desktop runtime's code paths (Tauri commands, the tray, …); the root
+# package's `tauri-runtime` turns this on.
+tauri-runtime = ["dep:tauri", "codeg-core/tauri-runtime", "codeg-acp/tauri-runtime"]
+# Test scaffolding the crates above use in their tests.
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-core/test-utils", "codeg-acp/test-utils"]
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+codeg-db-schema = { workspace = true }
+codeg-history = { workspace = true }
+codeg-macros = { workspace = true }
+codeg-core = { workspace = true }
+codeg-acp = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+futures = { workspace = true }
+http = { workspace = true }
+hyper = { workspace = true }
+include_dir = { workspace = true }
+kill_tree = { workspace = true }
+rand = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+sea-orm = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+tauri = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+junction = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+# The companion's tool schema, which tests read (`codeg_mcp::companion`).
+codeg-mcp = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }
+tempfile = { workspace = true }
+temp-env = { workspace = true }
+flate2 = { workspace = true }
+tracing-subscriber = { workspace = true }
+codeg-core = { workspace = true, features = ["test-utils"] }
+codeg-acp = { workspace = true, features = ["test-utils"] }
+codeg-base = { workspace = true, features = ["test-utils"] }
+codeg-protocol = { workspace = true, features = ["test-utils"] }
+codeg-db-schema = { workspace = true, features = ["test-utils"] }
+codeg-history = { workspace = true, features = ["test-utils"] }

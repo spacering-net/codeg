@@ -50,6 +50,7 @@ pub mod domains;
 pub mod local_io;
 pub mod portable_keys;
 pub mod snapshot;
+pub use codeg_core::commands::config_sync::source_device;
 pub mod webdav_sync;
 
 #[cfg(test)]

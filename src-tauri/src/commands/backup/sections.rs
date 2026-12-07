@@ -337,6 +337,62 @@ mod tests {
         assert!(MANAGED_SECTIONS.iter().all(|s| s.id != "harness-mcp.json"));
     }
 
+    /// The copies the MCP engine takes hold tokens, and its lock is per user:
+    /// neither may be swept into codeg's own backup.
+    #[test]
+    fn codegs_backup_takes_neither_the_copies_nor_the_locks() {
+        use crate::commands::mcp_engine::{agents, lock};
+        let codeg = agents::real_codeg_dir();
+        let private = [
+            codeg.join("mcp").join("backups"),
+            codeg.join("locks").join(lock::LOCK_FILE),
+            codeg.join("harness").join("mcp.json"),
+        ];
+        // With the data directory at its default, `~/.codeg` itself.
+        let data_dir = codeg.clone();
+        for section in MANAGED_SECTIONS {
+            let live = (section.live_path)(&data_dir);
+            for path in &private {
+                assert!(
+                    !path.starts_with(&live),
+                    "backup section `{}` ({}) would pack {}",
+                    section.id,
+                    live.display(),
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// The Harness cache is refetchable and must stay out of backups. Backup
+    /// is an allowlist of sections; under one data root, none of them is,
+    /// holds, or lies inside the Harness cache. (Where the cache and its
+    /// entries live is pinned by `harness::cache`'s own tests.)
+    #[test]
+    fn the_harness_cache_is_outside_the_backup() {
+        // the root the sections themselves resolve against in this process
+        let data_dir = crate::paths::codeg_uploads_root()
+            .parent()
+            .expect("uploads has a parent")
+            .to_path_buf();
+        let cache = crate::harness::cache_dir(&data_dir);
+        for section in MANAGED_SECTIONS {
+            let live = (section.live_path)(&data_dir);
+            assert!(
+                !cache.starts_with(&live) && !live.starts_with(&cache),
+                "backup section {:?} ({}) overlaps the Harness cache ({})",
+                section.id,
+                live.display(),
+                cache.display()
+            );
+            assert!(
+                !live.starts_with(data_dir.join("cache")),
+                "backup section {:?} is under cache/",
+                section.id
+            );
+        }
+    }
+
     #[test]
     fn legacy_ids_are_all_real_sections() {
         for id in LEGACY_SECTION_IDS {

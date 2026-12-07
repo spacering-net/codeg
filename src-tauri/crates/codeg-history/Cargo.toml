@@ -1,0 +1,65 @@
+[package]
+name = "codeg-history"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Agents' conversation history: the per-agent session parsers, codeg's own ACP transcripts and turn timings, and the message models they produce."
+
+[features]
+# Test scaffolding for other crates' tests: the parsers' `with_base_dir`
+# constructors, `AgentEnv::with_overrides` and the Antigravity trajectory
+# writers the live path's tests use. Forwarded from the root `test-utils`.
+test-utils = []
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+# Tool-call content and prompt blocks on the ACP wire (`acp::connection`).
+agent-client-protocol = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+jsonc-parser = { workspace = true }
+percent-encoding = { workspace = true }
+prost = { workspace = true }
+regex = { workspace = true }
+# Cursor's `store.db` and Antigravity's trajectories, read synchronously.
+rusqlite = { workspace = true }
+# The Hermes and OpenCode parsers read those agents' own SQLite stores through
+# sea-orm's raw-statement API (no entities, not codeg's database).
+sea-orm = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+# The Hermes and OpenCode parsers block on their sea-orm reads.
+tokio = { workspace = true }
+toml_edit = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+# The nonce of an agent-mention route frame (`acp::agent_mentions`).
+uuid = { workspace = true }
+walkdir = { workspace = true }
+zstd = { workspace = true }
+
+# The parsers' fixture constructors (`with_base_dir`) exist only under
+# `test-utils`; CI runs these with `--features codeg-history/test-utils`.
+[[test]]
+name = "parsers_snapshot"
+required-features = ["test-utils"]
+
+[[test]]
+name = "antigravity_trajectory"
+required-features = ["test-utils"]
+
+[[test]]
+name = "codex_corpus_differential"
+required-features = ["test-utils"]
+
+[dev-dependencies]
+insta = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
