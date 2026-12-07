@@ -23,16 +23,16 @@ use codeg_extension::cli_wire::UpdatePreviewResponse;
 use codeg_extension::ids::ExtensionId;
 // CCR(K0b-rt-1): `ExtensionUpdateStatus` is in `codeg_extension::install::view`.
 use codeg_extension::install::{
-    entry_spec, now_ms, ExtensionUpdateStatus, GitRefResolution, InstallChannel, InstallRecord,
-    NpmSelector, ResolvedSource, SourceKind, SourceSpec, UpdateCheck,
+    now_ms, ExtensionUpdateStatus, GitRefResolution, InstallChannel, InstallRecord, NpmSelector,
+    ResolvedSource, SourceKind, SourceSpec, UpdateCheck,
 };
-use codeg_extension::manifest::PackageVersion;
 
 use crate::harness::types::Installed;
 use crate::harness::updates::ExtensionUpdates;
 
 use super::guard::{self, SrnAnswer};
 use super::install;
+use super::sources::index::version_spec as index_version_spec;
 use super::transition::hold;
 use super::{store, ExtensionInstaller, ExtensionsCtx, InstallError};
 
@@ -198,27 +198,11 @@ pub fn update_spec(record: &InstallRecord, found: &UpdateCheck) -> Option<Source
     }
 }
 
-/// The index entry's `version`, from the last fetch of the index.
-fn index_update_spec(
-    ctx: &Arc<ExtensionsCtx>,
-    index_url: &str,
-    id: &ExtensionId,
-    version: &PackageVersion,
-) -> Result<SourceSpec, InstallError> {
-    let fetched = hold(&ctx.indexes.fetched)
-        .get(index_url)
-        .and_then(|fetch| fetch.outcome.as_ref().ok().cloned());
-    let missing = || InstallError::InvalidRequest {
-        message: format!("{index_url} does not list {id} {version} (refresh the index)"),
-    };
-    let file = fetched.ok_or_else(missing)?;
-    let entry = file.entry(id).ok_or_else(missing)?;
-    let listed = entry.version(version).ok_or_else(missing)?;
-    entry_spec(index_url, entry, listed).map_err(InstallError::from)
-}
-
 /// See `ExtensionInstaller::preview_update`: [`check`] of `id`, then
 /// `install::preview` of [`update_spec`] with the record's original input.
+/// An index entry's newer version is looked up in a fresh fetch of the index
+/// (`sources::index::version_spec`, CCR I5-1): the check cannot fill the
+/// index cache, so the cached copy may not list it yet.
 pub async fn preview_update(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
@@ -258,7 +242,7 @@ pub async fn preview_update(
                 version: Some(version),
                 ..
             },
-        ) => Some(index_update_spec(ctx, index_url, &expect.id, version)?),
+        ) => Some(index_version_spec(ctx, index_url, &expect.id, version).await?),
         _ => update_spec(&record, &found),
     };
     let Some(spec) = spec else {
@@ -307,6 +291,7 @@ mod tests {
     use codeg_extension::install::{
         SourceContext, SourceError, SourceProvenance, SourceRegistry, StagedPackage,
     };
+    use codeg_extension::manifest::PackageVersion;
     use codeg_extension::testing::install::{
         minimal_manifest_json, FakePackage, FakeSourceRegistry, SourceCall,
     };

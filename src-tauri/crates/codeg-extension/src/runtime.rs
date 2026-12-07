@@ -68,7 +68,7 @@ pub enum RunMode {
     Normal,
     /// Settings migration after an update (plan §3.2): the process only
     /// answers `settings/migrate`, sees no secret values, contributes nothing
-    /// and may only call `log`.
+    /// and may only call `log` and `settings/get`.
     Migrate,
 }
 
@@ -813,12 +813,12 @@ pub trait RuntimeHandle: Send + Sync {
 
     /// Sends a request and waits for its answer (plan §4), bounded by
     /// `options.timeout` and cancelled by `options.cancel`; on either the
-    /// host sends `$/cancelRequest`. Waits for queue space rather than failing
-    /// when the queue is full. Never hold a lock across it.
+    /// host sends `$/cancelRequest`. When the host-to-extension queue is
+    /// full the request waits for a free slot (still bounded by the timeout
+    /// and cancellation) instead of failing. Never hold a lock across it.
     ///
     /// Errors: the extension's own error as sent; `timeout`; `unavailable`
-    /// (revoked, process gone, cancelled); `rate_limited` (too many requests
-    /// queued).
+    /// (revoked, process gone, cancelled). Never `rate_limited`.
     async fn request(
         &self,
         method: &str,
@@ -976,7 +976,8 @@ pub struct CallContext {
     /// process is outstanding when the call arrives. Mutating methods then
     /// fail with `invalid_state` (plan §6.3).
     pub in_hook: bool,
-    /// The process's mode; in [`RunMode::Migrate`] only `log` is allowed.
+    /// The process's mode; in [`RunMode::Migrate`] only `log` and
+    /// `settings/get` are allowed.
     pub mode: RunMode,
     /// Fires when the extension cancels the call (`$/cancelRequest`) or its
     /// activation is revoked.
