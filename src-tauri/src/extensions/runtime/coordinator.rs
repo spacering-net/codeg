@@ -1051,83 +1051,65 @@ impl Coordinator {
     }
 
     /// A process of `activation` exited. When it was the running one and
-    /// nobody stopped it, that is a crash.
+    /// nobody stopped it, that is a crash. Clearing it and deciding what
+    /// follows (`retry_pending`, `gave_up`) happen under one lock, so no
+    /// `ensure_running` sees the slot empty without the outcome.
     fn handle_exit(&self, activation: &ActivationRef, serial: u64, exit: ProcessExit) {
-        {
-            let mut state = self.state();
-            let current = state
-                .instances
-                .get_mut(&activation.instance)
-                .and_then(|entry| entry.current.as_mut())
-                .filter(|current| current.activation == *activation);
-            let Some(current) = current else {
-                return;
-            };
-            if !current
-                .running
-                .as_ref()
-                .is_some_and(|running| running.serial == serial)
-            {
-                // Stopped on purpose (reaped, revoked), or an older process.
-                return;
-            }
-            current.running = None;
+        if self.retire_running(activation, Some(serial), &exit) {
+            self.deps.observer.detached(activation);
         }
-        self.deps.observer.detached(activation);
-        self.after_exit(activation, &exit);
     }
 
-    /// Decides what follows an unplanned end of `activation`'s process (an
-    /// exit, or a restart that failed): nothing for an on-demand process that
-    /// left normally, else a restart after the next delay, or `errored` after
-    /// the third.
+    /// Decides what follows an unplanned end of `activation`'s process when
+    /// none is running any more (a restart or a demand start that failed):
+    /// nothing for an on-demand process that left normally, else a restart
+    /// after the next delay, or `errored` after the third.
     fn after_exit(&self, activation: &ActivationRef, exit: &ProcessExit) {
-        enum Next {
-            Idle,
-            Restart { delay: Duration, attempt: u32 },
-            GaveUp { message: String },
-        }
+        self.retire_running(activation, None, exit);
+    }
+
+    /// Under one state lock: when `serial` is given, takes that process out
+    /// of `activation`'s running slot (a no-op returning `false` when it is
+    /// not the one there: stopped on purpose, an older process, or counted
+    /// already); then records what follows `exit` ([`exit_outcome`]). Then,
+    /// outside the lock, tells the clients and logs or schedules the restart.
+    /// Returns whether it took the process out (or, without a serial,
+    /// whether the activation is current).
+    fn retire_running(
+        &self,
+        activation: &ActivationRef,
+        serial: Option<u64>,
+        exit: &ProcessExit,
+    ) -> bool {
         let closing = self.is_closing();
         let next = {
             let mut state = self.state();
             let Some(entry) = state.instances.get_mut(&activation.instance) else {
-                return;
+                return false;
             };
-            let current = match entry.current.as_mut() {
-                Some(current) if current.activation == *activation => current,
-                _ => return,
+            let Some(current) = entry
+                .current
+                .as_mut()
+                .filter(|current| current.activation == *activation)
+            else {
+                return false;
             };
-            let left_normally = current.mode == Some(RuntimeMode::OnDemand) && exit.code == Some(0);
-            if closing || left_normally {
-                entry.runtime = RuntimeState::NotRunning;
-                Next::Idle
-            } else {
-                current.crashes += 1;
-                let attempt = current.crashes;
-                match restart_delay(attempt) {
-                    Some(delay) => {
-                        current.retry_pending = true;
-                        entry.runtime = RuntimeState::Restarting { attempt };
-                        Next::Restart { delay, attempt }
-                    }
-                    None => {
-                        let message = format!(
-                            "the extension process ended {} times in a row (last: {})",
-                            attempt, exit.description
-                        );
-                        current.gave_up = Some(message.clone());
-                        entry.runtime = RuntimeState::Errored {
-                            message: message.clone(),
-                        };
-                        Next::GaveUp { message }
-                    }
+            if let Some(serial) = serial {
+                if !current
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.serial == serial)
+                {
+                    return false;
                 }
+                current.running = None;
             }
+            exit_outcome(entry, closing, exit)
         };
         self.emit_changed(&activation.instance);
         match next {
-            Next::Idle => {}
-            Next::Restart { delay, attempt } => {
+            ExitNext::Idle => {}
+            ExitNext::Restart { delay, attempt } => {
                 self.host_line(
                     &activation.instance,
                     LogLevel::Warn,
@@ -1139,10 +1121,11 @@ impl Coordinator {
                 );
                 self.schedule_restart(activation.clone(), delay);
             }
-            Next::GaveUp { message } => {
+            ExitNext::GaveUp { message } => {
                 self.host_line(&activation.instance, LogLevel::Error, &message);
             }
         }
+        true
     }
 
     /// Restarts `activation`'s process after `delay`, unless Codeg shuts
@@ -1717,32 +1700,12 @@ impl Coordinator {
 
     /// Takes the stale process `serial` out of the table and decides what
     /// follows its `exit` (a crash restart, `errored`, or nothing for a clean
-    /// on-demand exit). A no-op when the exit was handled already (the exit
-    /// notice got there first and counted it): every exit is counted once.
+    /// on-demand exit), in one locked step. A no-op when the exit was handled
+    /// already (the exit notice got there first and counted it): every exit
+    /// is counted once.
     fn charge_stale_exit(&self, activation: &ActivationRef, serial: u64, exit: &ProcessExit) {
-        let taken = {
-            let mut state = self.state();
-            let current = state
-                .instances
-                .get_mut(&activation.instance)
-                .and_then(|entry| entry.current.as_mut())
-                .filter(|current| current.activation == *activation);
-            match current {
-                Some(current)
-                    if current
-                        .running
-                        .as_ref()
-                        .is_some_and(|running| running.serial == serial) =>
-                {
-                    current.running = None;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if taken {
+        if self.retire_running(activation, Some(serial), exit) {
             self.deps.observer.detached(activation);
-            self.after_exit(activation, exit);
         }
     }
 
@@ -1901,6 +1864,49 @@ impl ExtensionLifecycle for Coordinator {
 
     fn migration_is_live(&self, activation: &ActivationRef) -> bool {
         self.migration_live(activation)
+    }
+}
+
+/// What follows an unplanned end of a process (see [`exit_outcome`]).
+enum ExitNext {
+    Idle,
+    Restart { delay: Duration, attempt: u32 },
+    GaveUp { message: String },
+}
+
+/// Records, in `entry` (whose current activation the process served, its
+/// running slot already empty), what follows `exit`: nothing for an
+/// on-demand process that left normally (or while Codeg closes), else one
+/// more crash and a restart after the next delay (`retry_pending`), or
+/// `gave_up`/`errored` after the third. The caller holds the state lock.
+fn exit_outcome(entry: &mut Instance, closing: bool, exit: &ProcessExit) -> ExitNext {
+    let Some(current) = entry.current.as_mut() else {
+        return ExitNext::Idle;
+    };
+    let left_normally = current.mode == Some(RuntimeMode::OnDemand) && exit.code == Some(0);
+    if closing || left_normally {
+        entry.runtime = RuntimeState::NotRunning;
+        return ExitNext::Idle;
+    }
+    current.crashes += 1;
+    let attempt = current.crashes;
+    match restart_delay(attempt) {
+        Some(delay) => {
+            current.retry_pending = true;
+            entry.runtime = RuntimeState::Restarting { attempt };
+            ExitNext::Restart { delay, attempt }
+        }
+        None => {
+            let message = format!(
+                "the extension process ended {} times in a row (last: {})",
+                attempt, exit.description
+            );
+            current.gave_up = Some(message.clone());
+            entry.runtime = RuntimeState::Errored {
+                message: message.clone(),
+            };
+            ExitNext::GaveUp { message }
+        }
     }
 }
 
