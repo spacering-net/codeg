@@ -29,6 +29,10 @@ import {
   browserPickElement,
 } from "@/lib/browser/browser-api"
 import type { PageHandoff } from "@/lib/browser/types"
+import {
+  releaseBrowserDrawerOwner,
+  setBrowserDrawerOwner,
+} from "@/lib/browser/browser-drawer-page"
 
 /**
  * The composer's own "Browser" section: the same hand-offs the browser tab's
@@ -49,6 +53,14 @@ export interface ComposerBrowserTarget {
   id: string
   /** The conversation tab, when the composer is a conversation's. */
   tabId?: string
+  /**
+   * Where this box's pages live, when the box is not a conversation's: the
+   * assistant's page has no file column of its own — the workspace's column sits
+   * under it, off screen — so its pages go to the transcript's side panel, and
+   * both the open row and an armed pick must ask for that panel rather than let
+   * the route decide on a column nobody can see.
+   */
+  placement?: Exclude<BrowserSurfacePlacement, null>
 }
 
 /**
@@ -89,10 +101,25 @@ export function useComposerBrowserHandoff(
 ): ComposerBrowserHandoff {
   const surface = useBrowserSurface()
   const t = useTranslations("Browser.handoff")
+  // What this box's pages go to, when it says so itself (the assistant's panel);
+  // otherwise the route answers, as before.
+  const prefer = target?.placement
   const [picking, setPicking] = useState(false)
   // The backend tab a pick is armed on — what Escape, the menu's own "stop"
   // and this hook going away all take the picker down with.
   const armed = useRef<string | null>(null)
+
+  // The page this box asks for is drawn in the popup, and the popup's own
+  // toolbar has to know whose page it is: with no conversation tab to address,
+  // its "pick an element" would hand the element to whichever chat is on top —
+  // the workspace's, not this box. Said here, where the box exists, and taken
+  // back when it goes.
+  const targetId = target?.id
+  useEffect(() => {
+    if (prefer !== "drawer" || !targetId) return
+    setBrowserDrawerOwner(targetId)
+    return () => releaseBrowserDrawerOwner(targetId)
+  }, [prefer, targetId])
 
   const strings = useMemo<HandoffStrings>(
     () => ({ sent: t("sent"), gone: t("gone"), failed: t("failed") }),
@@ -118,25 +145,28 @@ export function useComposerBrowserHandoff(
       action: (backendTabId: string) => unknown | Promise<unknown>
     ): Promise<void> => {
       try {
-        const acted = await surface.withLivePage(action)
+        const acted = await surface.withLivePage(
+          action,
+          prefer ? { prefer } : undefined
+        )
         if (!acted) toast.error(strings.failed)
       } catch (error) {
         reportPageHandoffFailure(error, strings)
       }
     },
-    [strings, surface]
+    [prefer, strings, surface]
   )
 
   const openTab = useCallback(() => {
     if (!target) return
     // `placement` null means the page would open nowhere at all; the drawer
     // itself answers null from `openPage` and is a perfectly good place.
-    if (!surface.placement) {
+    if (!prefer && !surface.placement) {
       toast.error(strings.failed)
       return
     }
-    surface.openPage()
-  }, [strings.failed, surface, target])
+    surface.openPage(undefined, prefer ? { prefer } : undefined)
+  }, [prefer, strings.failed, surface, target])
 
   const pick = useCallback(() => {
     if (!target || picking) return

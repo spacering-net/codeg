@@ -402,8 +402,13 @@ export interface ScreenshotMarkupRequest {
   /** Where the page was, with anything secret-looking already taken out. */
   uri: string
   /** The conversation it was taken for — not whichever is active by the
-   *  time the person has finished drawing. */
-  conversationTabId: string
+   *  time the person has finished drawing. Omitted when the page belongs to
+   *  a box that is not a conversation (the assistant's own), which is named
+   *  by `targetTabId` instead. */
+  conversationTabId?: string
+  /** The composer that is not a conversation tab, when that is where this
+   *  goes. Same field name as the hand-off event it ends in. */
+  targetTabId?: string
 }
 
 interface PendingMarkup {
@@ -489,6 +494,7 @@ export function BrowserScreenshotMarkupHost() {
         // that went nowhere.
         const accepted = emitAttachPageToSession({
           tabId: request.conversationTabId,
+          targetTabId: request.targetTabId,
           label: result.image ? t("chipMarkedScreenshot") : t("chipScreenshot"),
           text: result.text,
           uri: request.uri,

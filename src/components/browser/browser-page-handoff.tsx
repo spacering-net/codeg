@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
 
 import {
   Bug,
@@ -30,6 +37,10 @@ import {
 } from "@/lib/browser/browser-api"
 import { useBrowserConsoleErrors } from "@/lib/browser/browser-tab-store"
 import { captureFile } from "@/lib/browser/capture-file"
+import {
+  browserDrawerOwnerOf,
+  subscribeBrowserDrawer,
+} from "@/lib/browser/browser-drawer-page"
 import type { BrowserTabState, PageHandoff } from "@/lib/browser/types"
 import { browserTabBackendId } from "@/lib/file-tab-id"
 import { emitAttachPageToSession } from "@/lib/session-attachment-events"
@@ -63,6 +74,19 @@ function useTargetConversation(): string | null {
   const activeTabId = useTabStore((s) => s.activeTabId)
   const active = tabs.find((tab) => tab.id === activeTabId)
   return active && active.kind === "conversation" ? active.id : null
+}
+
+/** The composer the popup's page belongs to, when this tab is that page.
+ *
+ *  A page opened from the assistant's panel belongs to the assistant's box,
+ *  which is not a conversation tab: addressing the active conversation instead
+ *  put the element in a chat the person was not looking at. */
+function useDrawerOwnerOf(workspaceTabId: string): string | null {
+  return useSyncExternalStore(
+    subscribeBrowserDrawer,
+    () => browserDrawerOwnerOf(workspaceTabId),
+    () => null
+  )
 }
 
 /** A `File` for the composer's ordinary image path, when the handoff came
@@ -154,7 +178,14 @@ export function BrowserSendToChatControl({
 }) {
   const t = useTranslations("Browser.handoff")
   const backendId = browserTabBackendId(tab.id)
-  const conversationTabId = useTargetConversation()
+  const drawerOwner = useDrawerOwnerOf(tab.id)
+  const activeConversationTabId = useTargetConversation()
+  // The box this page's hand-offs go to: the one that owns the popup when this
+  // is the popup's page (the assistant's own, which is no conversation tab),
+  // otherwise the conversation on top — what a tab in the file column has
+  // always addressed.
+  const conversationTabId = drawerOwner ? null : activeConversationTabId
+  const targeted = Boolean(drawerOwner || conversationTabId)
   const marked = useBrowserConsoleErrors(tab.id)
   const [picking, setPicking] = useState(false)
   // What the tab's console actually holds, asked when the menu opens. The
@@ -186,19 +217,23 @@ export function BrowserSendToChatControl({
 
   const deliver = useCallback(
     (handoff: PageHandoff, label: string, fileName: string) => {
-      if (!conversationTabId) return
-      // The conversation this was started for, not whichever is active now —
-      // but a person can close it while they are choosing an element, and a
-      // composer that is gone hears nothing. The delivery says whether one
-      // took it, so "added to the chat" is never said about a page that went
-      // nowhere.
+      if (!targeted) return
+      // The box this was started for, not whichever is active now — but a
+      // person can close it while they are choosing an element, and a composer
+      // that is gone hears nothing. The delivery says whether one took it, so
+      // "added to the chat" is never said about a page that went nowhere.
       deliverPageHandoff(
         handoff,
-        { label, fileName, tabId: conversationTabId },
+        {
+          label,
+          fileName,
+          tabId: conversationTabId ?? undefined,
+          targetTabId: drawerOwner ?? undefined,
+        },
         strings
       )
     },
-    [conversationTabId, strings]
+    [conversationTabId, drawerOwner, strings, targeted]
   )
 
   const failed = useCallback(
@@ -209,13 +244,13 @@ export function BrowserSendToChatControl({
   )
 
   const pick = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !targeted) return
     setPicking(true)
     void browserPickElement(backendId)
       .then((handoff) => deliver(handoff, t("chipElement"), "element"))
       .catch(failed)
       .finally(() => setPicking(false))
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, deliver, failed, t, targeted])
 
   const stopPicking = useCallback(() => {
     if (!backendId) return
@@ -245,11 +280,11 @@ export function BrowserSendToChatControl({
   }, [backendId])
 
   const screenshot = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !targeted) return
     void browserPageCapture(backendId)
       .then((handoff) => deliver(handoff, t("chipScreenshot"), "screenshot"))
       .catch(failed)
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, deliver, failed, t, targeted])
 
   // The picture is taken first and marked up after, so what the person draws
   // on is the page as it was when they asked for it — the dialog covers the
@@ -257,8 +292,11 @@ export function BrowserSendToChatControl({
   // meant. The dialog itself lives in the workspace, not in this toolbar (see
   // `BrowserScreenshotMarkupHost`).
   const markUp = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !targeted) return
     const target = conversationTabId
+    // The sheet draws over the page and its marks go to the box that asked,
+    // not to whichever chat is on top when the person is done drawing.
+    const drawer = drawerOwner
     void browserPageCapture(backendId)
       .then((handoff) => {
         // Nothing to draw on — send what there is, as the plain entry would.
@@ -270,14 +308,15 @@ export function BrowserSendToChatControl({
           capture: handoff.image,
           text: handoff.text,
           uri: handoff.url,
-          conversationTabId: target,
+          conversationTabId: target ?? undefined,
+          targetTabId: drawer ?? undefined,
         })
       })
       .catch(failed)
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, conversationTabId, deliver, drawerOwner, failed, t, targeted])
 
   const sendConsole = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !targeted) return
     void browserPageConsole(backendId, true)
       .then((handoff) => {
         if (handoff.count === 0) {
@@ -287,7 +326,7 @@ export function BrowserSendToChatControl({
         deliver(handoff, t("chipConsole", { count: handoff.count }), "console")
       })
       .catch(failed)
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, deliver, failed, t, targeted])
 
   // While a pick is armed every press inside the page belongs to the picker,
   // so the way out has to be outside it. The control becomes that way out —
@@ -320,9 +359,9 @@ export function BrowserSendToChatControl({
         <button
           type="button"
           className={cn(FIELD_BTN, "relative")}
-          title={conversationTabId ? t("send") : t("noConversation")}
+          title={targeted ? t("send") : t("noConversation")}
           aria-label={t("sendLabel")}
-          disabled={!ready || !conversationTabId}
+          disabled={!ready || !targeted}
         >
           <MousePointerClick className="h-3.5 w-3.5" />
           {/* Something on this page threw. Shown without a number: within one

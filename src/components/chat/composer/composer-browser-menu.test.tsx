@@ -161,6 +161,23 @@ describe("the composer's Browser hand-offs", () => {
     expect(api.capture).toHaveBeenCalledWith("backend-1")
   })
 
+  it("asks for the assistant's own panel, whatever the route decides", async () => {
+    // The assistant's box names the panel it draws in: the route answers "tab"
+    // there (the file column is mounted under the page), and a page opened or
+    // armed on that column is a page painted behind the assistant.
+    api.pick.mockResolvedValue(handoff({ label: "button#export" }))
+    const { result } = mount({ id: "personal-agent:7", placement: "drawer" })
+
+    await act(async () => {
+      result.current.pick()
+    })
+
+    await waitFor(() => expect(api.pick).toHaveBeenCalled())
+    expect(surface.withLivePage).toHaveBeenCalledWith(expect.any(Function), {
+      prefer: "drawer",
+    })
+  })
+
   it("says so when no composer took the page", async () => {
     captureAttachEvents(false)
     api.capture.mockResolvedValue(handoff())

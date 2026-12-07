@@ -50,6 +50,11 @@ import {
   resetBrowserTabStoreForTests,
 } from "@/lib/browser/browser-tab-store"
 
+import {
+  setBrowserDrawerOwner,
+  setBrowserDrawerPage,
+} from "@/lib/browser/browser-drawer-page"
+
 import { BrowserSendToChatControl } from "./browser-page-handoff"
 import {
   BrowserScreenshotMarkupHost,
@@ -185,6 +190,8 @@ describe("sending a page to the chat", () => {
   })
   afterEach(() => {
     resetBrowserTabStoreForTests()
+    setBrowserDrawerPage(null)
+    setBrowserDrawerOwner(null)
     for (const listener of listeners.splice(0)) {
       window.removeEventListener(ATTACH_PAGE_TO_SESSION_EVENT, listener)
     }
@@ -536,6 +543,24 @@ describe("marking up a screenshot", () => {
     expect(seen[0].tabId).toBe("conv-1")
   })
 
+  it("sends the marked-up picture to the assistant's box when this is its page", async () => {
+    // The sheet draws over the page and the person may finish minutes later:
+    // the marks still go to the box that asked, not to the chat on top.
+    setBrowserDrawerPage({
+      url: "https://example.com/",
+      workspaceTabId: tab.id,
+    })
+    setBrowserDrawerOwner("personal-agent:7")
+    const seen = captureAttachEvents()
+    mocks.capture.mockResolvedValue(screenshot())
+    mountBoth()
+    await openMarkup()
+    drawBox()
+    await addToChat()
+    expect(seen).toHaveLength(1)
+    expect(seen[0].targetTabId).toBe("personal-agent:7")
+    expect(seen[0].tabId).toBeUndefined()
+  })
   it("sends a capture that came back without a picture as it is", async () => {
     const seen = captureAttachEvents()
     mocks.capture.mockResolvedValue(handoff())
@@ -557,5 +582,43 @@ describe("marking up a screenshot", () => {
       "This page could not be sent to the chat",
       { description: "Error: no pixels" }
     )
+  })
+
+  it("hands it to the assistant's box when this is the popup's page", async () => {
+    // The page is drawn in the transcript's popup for a box that is not a
+    // conversation, while the tab bar's active tab is one — which is how an
+    // element picked from the assistant's own browser used to land in the
+    // workspace chat instead.
+    setBrowserDrawerPage({
+      url: "https://example.com/",
+      workspaceTabId: tab.id,
+    })
+    setBrowserDrawerOwner("personal-agent:7")
+    const seen = captureAttachEvents()
+    mocks.pick.mockResolvedValue(handoff({ label: "button#export" }))
+    wrap()
+    await openMenu()
+    await choose("Pick an element…")
+    expect(seen).toHaveLength(1)
+    expect(seen[0].targetTabId).toBe("personal-agent:7")
+    expect(seen[0].tabId).toBeUndefined()
+    expect(mocks.success).toHaveBeenCalledWith("Added to the chat")
+  })
+
+  it("keeps addressing the conversation for a tab that is not the popup's page", async () => {
+    // The owner is a property of the page on screen, not of the window: a tab
+    // in the file column still hands its element to the chat on top.
+    setBrowserDrawerPage({
+      url: "https://other.test/",
+      workspaceTabId: "browser:other",
+    })
+    setBrowserDrawerOwner("personal-agent:7")
+    const seen = captureAttachEvents()
+    mocks.pick.mockResolvedValue(handoff({ label: "button#export" }))
+    wrap()
+    await openMenu()
+    await choose("Pick an element…")
+    expect(seen[0].tabId).toBe("conv-1")
+    expect(seen[0].targetTabId).toBeUndefined()
   })
 })

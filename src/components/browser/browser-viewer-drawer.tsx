@@ -1,5 +1,6 @@
 "use client"
 
+import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 import { PanelRightOpen } from "lucide-react"
 
@@ -13,6 +14,7 @@ import {
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
+import { setBrowserDrawerPage } from "@/lib/browser/browser-drawer-page"
 
 import { NativeSurfaceBesideRoute } from "./browser-surface-host"
 import { BrowserTabView } from "./browser-tab-view"
@@ -82,6 +84,14 @@ function BrowserViewerBody({
   const { switchFileTab } = useWorkspaceActions()
   const route = useOptionalWorkbenchRoute()
   const { tab, tabId } = useBrowserPageTab(url, remote)
+
+  // The popup is the only surface a page opened from a full-page route is
+  // drawn on, so it says which page that is: the composer's "pick an element"
+  // arms on THIS page rather than on a tab the file column holds off screen.
+  useEffect(() => {
+    setBrowserDrawerPage(tabId ? { url, workspaceTabId: tabId } : null)
+    return () => setBrowserDrawerPage(null)
+  }, [tabId, url])
 
   return (
     <div className="flex h-full min-h-0 flex-col">

@@ -45,7 +45,7 @@ import {
   type ComponentProps,
 } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDown, ChevronLeft } from "lucide-react"
+import { ChevronDown } from "lucide-react"
 import { toast } from "sonner"
 
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
@@ -58,10 +58,7 @@ import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-i
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { FileReferenceMenuContext } from "@/components/message/file-reference-actions"
-import {
-  SessionViewerHost,
-  type SessionViewerRequest,
-} from "@/components/message/session-viewer-host"
+import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -96,7 +93,6 @@ import {
   usePersonalAgent,
   usePersonalAgentSwitch,
 } from "@/contexts/personal-agent-context"
-import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { personalAgentKeepalive, personalAgentNewSession } from "@/lib/api"
@@ -380,34 +376,15 @@ export function PersonalAgentPageTitle() {
  * exactly where a session's maximize toggle sits.
  */
 export function PersonalAgentTitleTrail() {
-  const t = useTranslations("Browser.panel")
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
-  const auxTab = usePersonalAgentUi((s) => s.auxTab)
-  const back = usePersonalAgentUi((s) => s.backToPanelTabs)
   const reserve = rightChromeReserve(
     isDesktop() && (isWindows || isLinux),
     zoomLevel
   )
-  // Owed in both states: the column shows either way, and the panel draws no
-  // tab row in its file view — no chevron here is a dead end.
-  const backButton =
-    auxTab === "browser" ? (
-      <button
-        type="button"
-        aria-label={t("back")}
-        title={t("back")}
-        data-pa-browser-back
-        onClick={back}
-        className="my-auto me-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/8 hover:text-foreground"
-      >
-        <ChevronLeft aria-hidden className="size-3.5" />
-      </button>
-    ) : null
   return (
     <>
       <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
-      {backButton}
       <ChromeReserve width={reserve} />
     </>
   )
@@ -459,24 +436,16 @@ export function PersonalAgentPage() {
     setSessionOpen(false)
     setWorkOpen(false)
   }, [setWorkOpen])
-  // A web page takes the column beside the conversation — the workspace's own
-  // column, showing the workspace's own browser tab for that page, so it is
-  // open in the file column too and its session is the one already signed in.
-  // `true` is the host's "taken" answer: no drawer.
-  const workspaceActions = useOptionalWorkspaceActions()
-  const openBrowserTab = workspaceActions?.openBrowserTab
-  const showAux = usePersonalAgentUi((s) => s.showAux)
-  const onViewerOpen = useCallback(
-    (request: SessionViewerRequest) => {
-      closeOwnDrawers()
-      if (request.kind !== "browser") return false
-      if (!openBrowserTab) return false
-      openBrowserTab(request.url, { activate: true })
-      showAux("browser")
-      return true
-    },
-    [closeOwnDrawers, openBrowserTab, showAux]
-  )
+  // Nothing here takes a viewer request: the host draws its own. A web page
+  // comes back as the transcript's side panel popup over this route — the way
+  // it worked before the panel grew a column of its own, and the only shape in
+  // which one page is drawn in exactly one place. The panel's browser column
+  // was a second host of the same workspace tab: switching between the panel
+  // and a session left that page painted at the other host's bounds, over the
+  // conversation.
+  const onViewerOpen = useCallback(() => {
+    closeOwnDrawers()
+  }, [closeOwnDrawers])
   const [confirmNew, setConfirmNew] = useState(false)
   const [quoting, setQuotingRow] = useState<number | null>(null)
   // The assistant shown (its real id, the primary's too), for the callbacks

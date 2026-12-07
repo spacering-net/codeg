@@ -83,6 +83,10 @@ function browserRecord(id: string, remote: boolean) {
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import {
+  browserDrawerPage,
+  setBrowserDrawerPage,
+} from "@/lib/browser/browser-drawer-page"
 import { resetBrowserTabStoreForTests } from "@/lib/browser/browser-tab-store"
 import { resetNativeSurfaceOcclusionForTests } from "@/lib/browser/native-surface-occlusion"
 
@@ -143,6 +147,7 @@ describe("BrowserViewerDrawer", () => {
     mocks.route = null
     api.browserOpenTab.mockReset()
     api.browserSetVisible.mockClear()
+    setBrowserDrawerPage(null)
     resetBrowserTabStoreForTests()
     resetNativeSurfaceOcclusionForTests()
   })
@@ -195,6 +200,23 @@ describe("BrowserViewerDrawer", () => {
     mocks.openBrowserTab.mockImplementation(() => "browser:local")
     renderDrawer(false)
     expect(new Set(mocks.shown)).toEqual(new Set(["browser:local"]))
+  })
+
+  // A hand-off from the composer ("pick an element", the screenshot, the
+  // console) arms on the page the popup draws — so the popup says which one
+  // that is, and stops saying it when it closes. Without this the picker
+  // waited on "some live tab", which on a full-page route can be a tab the
+  // file column holds off screen.
+  it("says which page it draws, and forgets it when it closes", () => {
+    mocks.fileTabs = [browserRecord("browser:shown", false)]
+    mocks.openBrowserTab.mockImplementation(() => "browser:shown")
+    const { unmount } = renderDrawer()
+    expect(browserDrawerPage()).toEqual({
+      url: "http://localhost:3000/",
+      workspaceTabId: "browser:shown",
+    })
+    unmount()
+    expect(browserDrawerPage()).toBeNull()
   })
 
   // Under a full-page route the transcript a link was clicked in is itself in

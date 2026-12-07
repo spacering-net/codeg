@@ -73,7 +73,7 @@ import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useBotId } from "@/contexts/personal-agent-context"
-import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
+import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 import { personalAgentSend } from "@/lib/api"
@@ -280,10 +280,11 @@ export function PersonalAgentComposer({
   // assistant's, so a page handed to a conversation (or to another assistant's
   // box) is left alone.
   const handoffId = assistantComposerHandoffId(agent)
-  // The column beside the chat is the workspace's own file column: a page
-  // asked for here is a browser tab of the session. Optional, so the composer
-  // still renders where there is no workspace (a preview, a test).
-  const workspace = useOptionalWorkspaceActions()
+  // A page asked for here opens the way a session opens one: the transcript's
+  // side panel popup, over this route, showing the workspace's own browser tab
+  // for that address. Optional, so the composer still renders where there is no
+  // viewer host (a preview, a test).
+  const viewer = useSessionViewerHost()
   usePageHandoffAttachment({
     composerId: handoffId,
     attach,
@@ -737,14 +738,13 @@ export function PersonalAgentComposer({
                   attachOnly
                   disabled={readOnly || busy}
                   attachments={attach}
-                  browserTarget={{ id: handoffId }}
-                  // The column beside the chat is the workspace's own: the page
-                  // is a browser tab of the session, so it opens there (and is
-                  // open in the file column too, signed in as it is).
-                  onOpenBrowser={() => {
-                    workspace?.openBrowserTab(NEW_PAGE_URL, { activate: true })
-                    usePersonalAgentUi.getState().showAux("browser")
-                  }}
+                  browserTarget={{ id: handoffId, placement: "drawer" }}
+                  // The same record, the same session, drawn in the popup:
+                  // the panel no longer keeps a column of its own, so the page
+                  // cannot end up painted over the conversation.
+                  onOpenBrowser={() =>
+                    viewer?.open({ kind: "browser", url: NEW_PAGE_URL })
+                  }
                   // `border-0`: the button's transparent border would clip
                   // the fill a pixel short of the send button's on each side.
                   triggerClassName={cn(

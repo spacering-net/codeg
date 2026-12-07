@@ -6,9 +6,11 @@ import { useSessionViewerHost } from "@/components/message/session-viewer-host-c
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { browserListTabs } from "@/lib/browser/browser-api"
+import { browserDrawerPage } from "@/lib/browser/browser-drawer-page"
 import { requestBrowserAddressFocus } from "@/lib/browser/browser-address-focus"
 import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
 import { useBrowserCapabilities } from "@/lib/browser/use-browser-capabilities"
+import { browserTabBackendId } from "@/lib/file-tab-id"
 
 /**
  * Where a web page can be put on screen from the surface that asks.
@@ -127,7 +129,7 @@ export function useBrowserSurface(): BrowserSurfaceApi {
         return openBrowserTab(url, { activate: true })
       }
       if (where === "drawer" && viewer) {
-        viewer.open({ kind: "browser", url })
+        viewer.open({ kind: "browser", url: url ?? BLANK_PAGE_URL })
         return null
       }
       return null
@@ -145,6 +147,35 @@ export function useBrowserSurface(): BrowserSurfaceApi {
         prefer: options?.prefer,
       })
       if (!where) return false
+
+      // The popup is drawn over whatever the route decided, so a page it is
+      // showing IS the page the person is looking at. On the assistant page the
+      // route still answers "conversations" — the file column is there, under
+      // the assistant — and a pick armed on that column's tab landed in a page
+      // nobody could see: the highlight appeared behind the assistant and the
+      // click that followed went to the chat instead.
+      const drawn = shownDrawerTabId()
+      if (drawn) {
+        await action(drawn)
+        return true
+      }
+
+      // The drawer is the whole of this surface's browser: the page the popup
+      // draws is the page to act on. Armed on "some live tab" instead, a pick
+      // from a full-page route landed on a tab the file column holds off
+      // screen — the picker waited on a page nobody could see.
+      if (where === "drawer") {
+        let backendTabId = shownDrawerTabId()
+        if (!backendTabId) {
+          openPage(options?.url, { prefer: "drawer" })
+          backendTabId = await waitForDrawerTab(
+            options?.timeoutMs ?? PAGE_READY_TIMEOUT_MS
+          )
+        }
+        if (!backendTabId) return false
+        await action(backendTabId)
+        return true
+      }
 
       // A page already on screen is the page the person is looking at.
       const ready = await onScreenBrowserTabId().catch(() => null)
@@ -201,6 +232,25 @@ async function onScreenBrowserTabId(): Promise<string | null> {
   if (tabs.length === 0) return null
   const live = tabs.find((tab) => !tab.loading || tab.url !== "")
   return (live ?? tabs[0]).tabId
+}
+
+/** The backend id of the page the popup is drawing, once its surface exists. */
+function shownDrawerTabId(): string | null {
+  const page = browserDrawerPage()
+  return page ? browserTabBackendId(page.workspaceTabId) : null
+}
+
+/** Wait for the popup to draw a page, then for that page's surface to exist. */
+async function waitForDrawerTab(timeoutMs: number): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, PAGE_READY_POLL_MS))
+    const id = shownDrawerTabId()
+    if (!id) continue
+    const tabs = await browserListTabs().catch(() => [])
+    if (tabs.some((tab) => tab.tabId === id)) return id
+  }
+  return null
 }
 
 async function waitForBrowserTab(timeoutMs: number): Promise<string | null> {

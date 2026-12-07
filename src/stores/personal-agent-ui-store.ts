@@ -81,12 +81,12 @@ export interface ActivityAsk {
 
 /** The side panel's tabs (10.1): its activity (today, its open matters,
  *  its routines — the one it opens on), what it made, the work running now,
- *  its numbers (how it runs, its context, its charts), and the column — the
- *  workspace's own file column, which holds the session's tabs: the browser
- *  tabs the assistant opens among them. That one is there while the session
- *  has a browser tab, and its back button returns to the tab it stood in
- *  place of. */
-export type AuxTab = "activity" | "output" | "workspace" | "stats" | "browser"
+ *  and its numbers (how it runs, its context, its charts).
+ *
+ *  A web page the assistant opens is not one of them: it goes to the
+ *  transcript's side panel popup, the one a session shows, so the page is
+ *  drawn in exactly one place and the panel keeps only its own tabs. */
+export type AuxTab = "activity" | "output" | "workspace" | "stats"
 
 /** Window events the chrome sends the page. */
 export const PERSONAL_AGENT_EVENTS = {
@@ -162,12 +162,6 @@ interface PersonalAgentUiState {
   /** Open the panel on `tab`. */
   showAux: (tab: AuxTab) => void
   setAuxTab: (tab: AuxTab) => void
-  /** The panel tab that was up when the browser column took the panel over:
-   *  what its back button gives back. */
-  browserReturnTab: AuxTab
-  /** Leave the column: back to the panel tab it stood in place of. The tabs
-   *  it was showing are the workspace's own, so they stay open. */
-  backToPanelTabs: () => void
   /** The panel's folding sections the owner opened or closed, by key; one
    *  left out is as its section starts. Kept here so a tab switched away
    *  from and back keeps them. */
@@ -302,17 +296,13 @@ export const usePersonalAgentUi = create<PersonalAgentUiState>((set) => ({
   toggleAux: () => set((s) => ({ auxOpen: !s.auxOpen })),
   // The panel stands beside the conversation: asked for, it brings it back.
   showAux: (auxTab) =>
-    set((s) => ({
+    set({
       auxOpen: true,
-      // Where to come back to: never the column itself.
-      browserReturnTab: s.auxTab === "browser" ? s.browserReturnTab : s.auxTab,
       auxTab,
       settings: null,
       botPage: null,
-    })),
+    }),
   setAuxTab: (auxTab) => set({ auxTab }),
-  browserReturnTab: "activity",
-  backToPanelTabs: () => set((s) => ({ auxTab: s.browserReturnTab })),
   auxFolds: {},
   setAuxFold: (key, open) =>
     set((s) => ({ auxFolds: { ...s.auxFolds, [key]: open } })),

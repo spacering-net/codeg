@@ -3277,83 +3277,77 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           return
         }
       }
-      // Folder-tabs selection is per scope and lives in the store, which the
-      // updater below must not write: it is derived from the scope's
-      // references until the committed close drops them (`pendingForgetRef`).
+      // Folder-tabs selection is per scope and lives in the store, which none
+      // of this may write: it is derived from the scope's references until the
+      // committed close drops them (`pendingForgetRef`).
+      //
+      // Everything here is decided from the committed list and done OUTSIDE the
+      // updater. An updater runs while React renders, and two of these steps
+      // notify other components — recording the closed tab, releasing a
+      // browser tab — which React reports as "cannot update a component while
+      // rendering a different one" and which the dev overlay shows as a crash.
+      const tabs = fileTabsRef.current
+      const idx = tabs.findIndex((tab) => tab.id === tabId)
+      if (idx < 0) return
+      const tab = tabs[idx]
+      if (
+        isDirtyFileTab(tab) &&
+        !window.confirm(t("confirmCloseDirtyTab", { title: tab.title }))
+      ) {
+        return
+      }
+      const closed = snapshotFileTab(tab, idx)
+      if (closed) pushClosedTab(closed)
+      if (tab.kind === "browser") {
+        pushClosedTab(closedBrowserTab(tab, idx))
+        releaseBrowserTab(tab.id)
+      }
+      // Drop any in-flight marker so reopening this path does not get deduped
+      // against a now-orphaned fetch.
+      pendingForgetRef.current.add(tabId)
+      inFlightLoadsRef.current.delete(tabId)
+      setPreviewFileTabIds((prev) => {
+        if (!prev.has(tabId)) return prev
+        const updated = new Set(prev)
+        updated.delete(tabId)
+        return updated
+      })
+      const next = tabs.filter((candidate) => candidate.id !== tabId)
       const scopeRefs = folderTabs.enabled
         ? (folderTabs.fileRefs[folderTabs.scope] ?? [])
         : null
-      setFileTabs((prev) => {
-        const idx = prev.findIndex((tab) => tab.id === tabId)
-        if (idx < 0) return prev
-
-        const tab = prev[idx]
-        if (isDirtyFileTab(tab)) {
-          const confirmed = window.confirm(
-            t("confirmCloseDirtyTab", { title: tab.title })
+      if (scopeRefs) {
+        // Same pane rules as below, judged by what this scope still shows.
+        if (selectedFileIdRef.current === tabId) {
+          const scopeKeepsTabs = scopeRefs.some(
+            (id) =>
+              id !== tabId && next.some((candidate) => candidate.id === id)
           )
-          if (!confirmed) return prev
+          if (!scopeKeepsTabs) activateConversationPane()
+          else if (!conversationMaximizedRef.current) activateFilePane()
         }
-
-        // `pushClosedTab` keys on the tab id and moves an existing entry to the
-        // top, so recording from inside this updater survives React invoking it
-        // more than once (StrictMode, or a discarded render replayed).
-        const closed = snapshotFileTab(tab, idx)
-        if (closed) pushClosedTab(closed)
-        // Idempotent on the backend, so safe under a replayed updater.
-        if (tab.kind === "browser") {
-          pushClosedTab(closedBrowserTab(tab, idx))
-          releaseBrowserTab(tab.id)
-        }
-
-        pendingForgetRef.current.add(tabId)
-        const next = prev.filter((candidate) => candidate.id !== tabId)
-
-        if (scopeRefs) {
-          // Same pane rules as below, judged by what this scope still shows.
-          if (selectedFileIdRef.current === tabId) {
-            const scopeKeepsTabs = scopeRefs.some(
-              (id) =>
-                id !== tabId && next.some((candidate) => candidate.id === id)
-            )
-            if (!scopeKeepsTabs) activateConversationPane()
-            else if (!conversationMaximizedRef.current) activateFilePane()
+      } else {
+        setActiveFileTabId((current) => {
+          if (current !== tabId) return current
+          if (next.length === 0) {
+            activateConversationPane()
+            return null
           }
-        } else {
-          setActiveFileTabId((current) => {
-            if (current !== tabId) return current
-            if (next.length === 0) {
-              activateConversationPane()
-              return null
-            }
-            const nextIdx = Math.min(idx, next.length - 1)
-            // Closing the active file tab (via its X) keeps the user in the file
-            // column, so focus the files pane — mirroring the conversation
-            // closeTab. The section pointer-capture used to do this; the tab strip
-            // now sits outside the pane-activation wrapper, so do it explicitly.
-            // Not while a maximized conversation covers the column: the strip
-            // is hidden then, so the close came from elsewhere (an agent closing
-            // its page, a page closing itself), the user is not in the file
-            // column, and activating it would pull the column out from under
-            // the conversation they are reading.
-            if (!conversationMaximizedRef.current) activateFilePane()
-            return next[nextIdx].id
-          })
-        }
-
-        setPreviewFileTabIds((prev) => {
-          if (!prev.has(tabId)) return prev
-          const updated = new Set(prev)
-          updated.delete(tabId)
-          return updated
+          const nextIdx = Math.min(idx, next.length - 1)
+          // Closing the active file tab (via its X) keeps the user in the file
+          // column, so focus the files pane — mirroring the conversation
+          // closeTab. The section pointer-capture used to do this; the tab strip
+          // now sits outside the pane-activation wrapper, so do it explicitly.
+          // Not while a maximized conversation covers the column: the strip
+          // is hidden then, so the close came from elsewhere (an agent closing
+          // its page, a page closing itself), the user is not in the file
+          // column, and activating it would pull the column out from under
+          // the conversation they are reading.
+          if (!conversationMaximizedRef.current) activateFilePane()
+          return next[nextIdx].id
         })
-
-        // Drop any in-flight marker so reopening this path does not get
-        // deduped against a now-orphaned fetch.
-        inFlightLoadsRef.current.delete(tabId)
-
-        return next
-      })
+      }
+      setFileTabs(next)
     },
     [setActiveFileTabId, activateConversationPane, activateFilePane, t]
   )
@@ -3400,24 +3394,22 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         activateFilePane()
       }
       if (closing.size === 0) return
+      // Decided and done outside the updater: releasing a browser tab notifies
+      // components, which may not happen while React renders (see closeFileTab).
+      const tabs = fileTabsRef.current
       for (const id of closing) pendingForgetRef.current.add(id)
-      setFileTabs((prev) => {
-        if (!prev.some((tab) => closing.has(tab.id))) return prev
-        // `pushClosedTab` is idempotent per tab id, which is what makes this
-        // safe inside an updater React may invoke more than once.
-        for (const [tab, slot] of batchCloseSlots(prev, (tab) =>
-          closing.has(tab.id)
-        )) {
-          const closed = snapshotFileTab(tab, slot)
-          if (closed) pushClosedTab(closed)
-          if (tab.kind === "browser") {
-            pushClosedTab(closedBrowserTab(tab, slot))
-            releaseBrowserTab(tab.id)
-          }
-          inFlightLoadsRef.current.delete(tab.id)
+      for (const [tab, slot] of batchCloseSlots(tabs, (tab) =>
+        closing.has(tab.id)
+      )) {
+        const closed = snapshotFileTab(tab, slot)
+        if (closed) pushClosedTab(closed)
+        if (tab.kind === "browser") {
+          pushClosedTab(closedBrowserTab(tab, slot))
+          releaseBrowserTab(tab.id)
         }
-        return prev.filter((tab) => !closing.has(tab.id))
-      })
+        inFlightLoadsRef.current.delete(tab.id)
+      }
+      setFileTabs((prev) => prev.filter((tab) => !closing.has(tab.id)))
       setPreviewFileTabIds((prev) => {
         if (![...closing].some((id) => prev.has(id))) return prev
         const updated = new Set(prev)
@@ -3434,34 +3426,33 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         closeScopeFileTabs(tabId)
         return
       }
-      setFileTabs((prev) => {
-        const remaining = prev.filter((tab) => tab.id === tabId)
-        if (remaining.length === 0) return prev
-
-        const closingTabs = prev.filter((tab) => tab.id !== tabId)
-        if (closingTabs.some(isDirtyFileTab)) {
-          const confirmed = window.confirm(t("confirmCloseOtherDirtyTabs"))
-          if (!confirmed) return prev
+      // Decided and done outside the updater, as in closeFileTab: the closed-tab
+      // record and the browser release notify other components, which React
+      // must not see happen while it renders.
+      const tabs = fileTabsRef.current
+      const remaining = tabs.filter((tab) => tab.id === tabId)
+      if (remaining.length === 0) return
+      const closingTabs = tabs.filter((tab) => tab.id !== tabId)
+      if (
+        closingTabs.some(isDirtyFileTab) &&
+        !window.confirm(t("confirmCloseOtherDirtyTabs"))
+      ) {
+        return
+      }
+      const slots = batchCloseSlots(tabs, (tab) => tab.id !== tabId)
+      for (const [closing, slot] of slots) {
+        const closed = snapshotFileTab(closing, slot)
+        if (closed) pushClosedTab(closed)
+        if (closing.kind === "browser") {
+          pushClosedTab(closedBrowserTab(closing, slot))
+          releaseBrowserTab(closing.id)
         }
-
-        // `pushClosedTab` is idempotent per tab id, which is what makes this
-        // safe inside an updater React may invoke more than once.
-        const slots = batchCloseSlots(prev, (tab) => tab.id !== tabId)
-        for (const [closing, slot] of slots) {
-          const closed = snapshotFileTab(closing, slot)
-          if (closed) pushClosedTab(closed)
-          if (closing.kind === "browser") {
-            pushClosedTab(closedBrowserTab(closing, slot))
-            releaseBrowserTab(closing.id)
-          }
-          pendingForgetRef.current.add(closing.id)
-          inFlightLoadsRef.current.delete(closing.id)
-        }
-
-        setActiveFileTabId(tabId)
-        activateFilePane()
-        return remaining
-      })
+        pendingForgetRef.current.add(closing.id)
+        inFlightLoadsRef.current.delete(closing.id)
+      }
+      setActiveFileTabId(tabId)
+      activateFilePane()
+      setFileTabs(remaining)
     },
     [setActiveFileTabId, activateFilePane, closeScopeFileTabs, t]
   )
@@ -3471,28 +3462,28 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       closeScopeFileTabs(null)
       return
     }
-    setFileTabs((prev) => {
-      if (prev.some(isDirtyFileTab)) {
-        const confirmed = window.confirm(t("confirmCloseAllDirtyTabs"))
-        if (!confirmed) return prev
+    // Outside the updater, as in closeFileTab (see the note there).
+    const tabs = fileTabsRef.current
+    if (
+      tabs.some(isDirtyFileTab) &&
+      !window.confirm(t("confirmCloseAllDirtyTabs"))
+    ) {
+      return
+    }
+    for (const [tab, slot] of batchCloseSlots(tabs)) {
+      const closed = snapshotFileTab(tab, slot)
+      if (closed) pushClosedTab(closed)
+      if (tab.kind === "browser") {
+        pushClosedTab(closedBrowserTab(tab, slot))
+        releaseBrowserTab(tab.id)
       }
-
-      for (const [tab, slot] of batchCloseSlots(prev)) {
-        const closed = snapshotFileTab(tab, slot)
-        if (closed) pushClosedTab(closed)
-        if (tab.kind === "browser") {
-          pushClosedTab(closedBrowserTab(tab, slot))
-          releaseBrowserTab(tab.id)
-        }
-      }
-
-      for (const tab of prev) pendingForgetRef.current.add(tab.id)
-      inFlightLoadsRef.current.clear()
-      setActiveFileTabId(null)
-      setPreviewFileTabIds(new Set())
-      activateConversationPane()
-      return []
-    })
+    }
+    for (const tab of tabs) pendingForgetRef.current.add(tab.id)
+    inFlightLoadsRef.current.clear()
+    setActiveFileTabId(null)
+    setPreviewFileTabIds(new Set())
+    activateConversationPane()
+    setFileTabs([])
   }, [setActiveFileTabId, activateConversationPane, closeScopeFileTabs, t])
 
   const reorderFileTabs = useCallback((tabs: FileWorkspaceTab[]) => {
