@@ -21,9 +21,11 @@
  * button stays send. Stopping a turn is on the reply being written (its
  * actions) and in the "⋯" menu, which also stops a compaction.
  *
- * Its own box rather than the board's `TaskMessageComposer`: no slash
- * commands (a typed `/compact` would bypass the compaction codeg keeps
- * account of), no quick messages or skills, and a quote above the line.
+ * Its own box rather than the board's `TaskMessageComposer`: the `/` menu is
+ * the same shared one, listing the skills on disk and inserting the badge that
+ * serializes to the skill's `/name` — but not the brain's own session commands,
+ * a typed `/compact` among them, which would bypass the compaction codeg keeps
+ * account of. No quick messages either, and a quote above the line.
  *
  * What is typed is kept as the assistant's draft, as the conversation box
  * keeps its own: saved a moment after the last edit (and when the box goes,
@@ -45,7 +47,10 @@ import type { JSONContent } from "@tiptap/core"
 import { ArrowUp } from "lucide-react"
 import { toast } from "sonner"
 
-import { SyncedSpinner } from "@/components/ui/synced-spinner"
+import {
+  ComposerInvocationsPopup,
+  useComposerInvocations,
+} from "@/components/automations/composer-invocations"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import {
@@ -64,9 +69,11 @@ import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
+import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useBotId } from "@/contexts/personal-agent-context"
+import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 import { personalAgentSend } from "@/lib/api"
@@ -78,6 +85,7 @@ import {
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
 import type {
+  AvailableCommandInfo,
   PersonalAgentInfo,
   PersonalAgentStatus,
   PromptCapabilitiesInfo,
@@ -97,6 +105,12 @@ const ASSUMED_PROMPT_CAPABILITIES: PromptCapabilitiesInfo = {
   embedded_context: true,
 }
 const HEIGHT_MS = 180
+/** The `/` menu's command list, always empty here: this box offers the skills
+ *  on disk and not the brain's own session commands (see the hook call below).
+ *  One shared array, so the menu does not re-derive its rows on every render. */
+const NO_COMMANDS: AvailableCommandInfo[] = []
+/** A fresh browser tab starts here, in the page's own column. */
+const NEW_PAGE_URL = "about:blank"
 /** How long after the last edit the draft is saved. */
 const DRAFT_SAVE_MS = 300
 
@@ -227,6 +241,29 @@ export function PersonalAgentComposer({
     primaryAssistantName,
     folders: mentionFolders,
   })
+  // The brain is the agent this box sends to — not the one the assistant's
+  // work runs on. An assistant converted before there was a primary to copy a
+  // brain from has none: the menu then offers nothing.
+  const brainAgentType = agent.agent_type
+  // The same extracted menu the task composer uses, so a `/` here behaves as it
+  // does in a session: rows from the skills on disk, a pick becomes the badge
+  // that serializes to its literal `/name`, and Enter belongs to the menu while
+  // it is open.
+  //
+  // The rows are skills only, and deliberately so. A session's command list
+  // comes from its probe of the live agent, and for a Claude- or Kimi-class
+  // brain that list is the CLI's own session commands (compact, model, effort,
+  // plugin, mcp …) — commands this box does not own, whose `/compact` would
+  // send a compaction codeg never accounted for. Skills need no such session:
+  // they are read from disk under `/`, which is never what a probe would
+  // advertise, so the trigger is forced rather than derived.
+  const invocations = useComposerInvocations({
+    editorRef,
+    agentType: brainAgentType,
+    folderPath: agent.workdir,
+    availableCommands: NO_COMMANDS,
+    diskSkillsTrigger: "/",
+  })
   const attach = useComposerAttachments({
     editorRef,
     containerRef,
@@ -243,6 +280,10 @@ export function PersonalAgentComposer({
   // assistant's, so a page handed to a conversation (or to another assistant's
   // box) is left alone.
   const handoffId = assistantComposerHandoffId(agent)
+  // The column beside the chat is the workspace's own file column: a page
+  // asked for here is a browser tab of the session. Optional, so the composer
+  // still renders where there is no workspace (a preview, a test).
+  const workspace = useOptionalWorkspaceActions()
   usePageHandoffAttachment({
     composerId: handoffId,
     attach,
@@ -664,6 +705,9 @@ export function PersonalAgentComposer({
             readOnly && "opacity-60"
           )}
         >
+          {/* The `/` menu's panel: portalled by the popup itself, and anchored
+              to this box, the same way the task box hangs it off its own. */}
+          <ComposerInvocationsPopup inv={invocations} />
           {/* Bottom-anchored: while the height eases, what is cut is the top
               of the text, never the buttons on the bottom row. */}
           <div
@@ -694,6 +738,13 @@ export function PersonalAgentComposer({
                   disabled={readOnly || busy}
                   attachments={attach}
                   browserTarget={{ id: handoffId }}
+                  // The column beside the chat is the workspace's own: the page
+                  // is a browser tab of the session, so it opens there (and is
+                  // open in the file column too, signed in as it is).
+                  onOpenBrowser={() => {
+                    workspace?.openBrowserTab(NEW_PAGE_URL, { activate: true })
+                    usePersonalAgentUi.getState().showAux("browser")
+                  }}
                   // `border-0`: the button's transparent border would clip
                   // the fill a pixel short of the send button's on each side.
                   triggerClassName={cn(
@@ -747,12 +798,21 @@ export function PersonalAgentComposer({
                   mentionUiLabels={uiLabels}
                   tabLabels={groupLabels}
                   mentionAnchorRef={containerRef}
+                  // The `/` menu owns Enter/arrows while it is open, and every
+                  // typed or pasted `/name` of one of its rows becomes the same
+                  // badge a pick would insert.
+                  knownInvocations={invocations.knownInvocations}
+                  isExternalMenuOpen={invocations.isOpen}
+                  onExternalMenuKeyDown={invocations.onKeyDown}
                   submitShortcut={shortcuts.send_message}
                   newlineShortcut={shortcuts.newline_in_message}
                   onChange={(next) => {
                     setText(next)
                     if (next.length === 0) setWrapped(false)
                     noteDraft()
+                    // Read the trigger off the caret: typing `/` or `$` opens
+                    // the menu, and a caret that left it closes the menu.
+                    invocations.detect()
                   }}
                   onReady={() => setEditorReady(true)}
                   onSubmit={() => void send()}

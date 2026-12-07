@@ -5947,7 +5947,7 @@
     "proxyUnsupported": "Not available on this version of macOS (14 or later is needed).",
     "proxyUnusable": "The configured proxy is not one browser tabs can use (http and socks5 only).",
     "suspendTitle": "Unload background tabs",
-    "suspendHint": "Release the memory of browser tabs that stay in the background for 30 minutes. They load again when you switch back; scroll position and history are lost.",
+    "suspendHint": "Release the memory of browser tabs that stay in the background for 5 minutes. They load again when you switch back; scroll position and history are lost.",
     "downloadsTitle": "Downloads",
     "downloadsHint": "Files a page downloads are saved to {dir}. Nothing is opened automatically, and an existing file is never replaced.",
     "rulesTitle": "Site rules",
@@ -10067,8 +10067,7 @@
   },
   "Browser": {
     "panel": {
-      "title": "Browser",
-      "close": "Close the page"
+      "back": "Back to the panel"
     },
     "toolbar": {
       "back": "Back",
@@ -10524,7 +10523,12 @@
       "startedValue": "Started {when}",
       "pendingValue": "A new session starts with the next message: {reason}",
       "agent": "Agent",
-      "state": "State"
+      "state": "State",
+      "compactNow": "Compact now",
+      "compactAt": "Auto-compacts at {percent}%",
+      "compactAtOff": "Auto-compaction off",
+      "compactAtHint": "Change where codeg tidies its context",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "Waiting for {name}'s answer: {text}",
@@ -11416,7 +11420,11 @@
       "newSession": "Start a new session…",
       "stopAll": "Stop everything",
       "stopAllHint": "Stop the reply, the work it handed out, and the messages nobody has started on",
-      "stoppedAll": "Stopped everything this assistant had going"
+      "stoppedAll": "Stopped everything this assistant had going",
+      "compactAt": "Auto-compacts at {percent}%",
+      "compactAtOff": "Auto-compaction off",
+      "compactAtHint": "Change where codeg tidies its context",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "Start a new session?",

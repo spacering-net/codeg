@@ -10,7 +10,6 @@ import {
   Minimize2,
   Plus,
   ServerCog,
-  X,
   Globe,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -20,6 +19,11 @@ import {
   useWorkspaceView,
 } from "@/contexts/workspace-context"
 import { AGENT_MARK } from "@/components/browser/browser-agent-access"
+import {
+  BROWSER_TAB_ITEM,
+  BrowserTabChip,
+  BrowserTabSeat,
+} from "@/components/browser/browser-tab-chip"
 import { browserListServices } from "@/lib/browser/browser-api"
 import { useBrowserTabState } from "@/lib/browser/browser-tab-store"
 import {
@@ -58,7 +62,14 @@ import {
 // Rendered only inside the desktop file-column title strip (embedded). The old
 // standalone mobile variant is gone — mobile shows the FileWorkspaceHeader
 // (folder › file breadcrumb) instead and opens files from the file tree.
-export function FileWorkspaceTabBar() {
+export function FileWorkspaceTabBar({
+  /** Draw the column's own controls (the maximize toggle) — off where this bar
+   *  is not the workspace's file column but the panel's copy of it: that
+   *  toggle maximizes the file column, which the panel is not. */
+  controls = true,
+}: {
+  controls?: boolean
+} = {}) {
   const t = useTranslations("Folder.fileWorkspace")
   const { mode, filesMaximized } = useWorkspaceView()
   const { fileTabs, activeFileTabId, previewFileTabIds } =
@@ -193,7 +204,7 @@ export function FileWorkspaceTabBar() {
             and squeeze this region, a grabbable window-drag gap always remains
             between the last tab and the maximize button. */}
         <div data-tauri-drag-region className="h-full min-w-10 flex-1" />
-        {mode === "fusion" && (
+        {mode === "fusion" && controls && (
           <button
             type="button"
             onClick={toggleFilesMaximized}
@@ -428,117 +439,37 @@ const FileWorkspaceTabItem = memo(function FileWorkspaceTabItem({
       className={cn(
         "cursor-grab active:cursor-grabbing",
         // Embedded (browser-style): every tab is EQUAL width (`basis-48` = 12rem,
-        // `grow-0` so they don't stretch to fill) — a long filename and a short one
-        // read uniform instead of one wide / one narrow. They still `shrink`
-        // together (down to `min-w-0`, the label fades) once the row fills; above
-        // that the fixed basis keeps them equal. Leftover row stays a window-drag
-        // region. `browser-tab-item` draws the left-edge hairline separator
-        // (globals.css) as a 1px divider at each shared edge — tabs sit flush (no
-        // gutter) so the line is the only separation, and the inner row owns its
-        // own `overflow-hidden`. The active tab is raised (`z-10`) so its
-        // reverse-corner seat is never covered by a hovered neighbour's flare.
-        // Standalone: rounded pill, intrinsic width (scroll).
-        embedded
-          ? "browser-tab-item min-w-0 grow-0 shrink basis-48 data-[active=true]:z-10"
-          : "rounded-full shrink-0",
+        // `grow-0` so they don't stretch to fill). Standalone: rounded pill,
+        // intrinsic width (scroll). Both shapes live in browser-tab-chip.tsx so
+        // the assistant panel's page strip reads identically.
+        embedded ? BROWSER_TAB_ITEM : "rounded-full shrink-0",
         isTouchSorting && "z-50 opacity-90 shadow-md ring-1 ring-primary/25"
       )}
     >
       {/* Reverse (concave) bottom corners — the browser-tab seat (globals.css).
           Absolute + decorative, so it never affects layout. Rendered for every
           embedded tab; CSS reveals it when the tab is active or hovered. */}
-      {embedded && <span aria-hidden className="browser-tab-seat" />}
+      {embedded && <BrowserTabSeat />}
       <ContextMenu>
         <ContextMenuTrigger asChild disabled={isTouchSorting}>
-          <div
-            role="tab"
-            aria-selected={active}
-            onClick={handleSwitch}
-            onMouseDown={(event) =>
+          {/* One tab, drawn once: the panel's page strip renders this same
+              element, so the two strips cannot drift apart. */}
+          <BrowserTabChip
+            icon={<FileTabIcon label={label} />}
+            title={displayTitle}
+            hint={displayHint}
+            active={active}
+            dirty={isDirty}
+            muted={unloaded}
+            closeLabel={closeLabel}
+            chipId={tab.id}
+            onSelect={handleSwitch}
+            onClose={() => onClose(tab.id)}
+            onAuxClick={(event) =>
               handleMiddleClickClose(event, () => onClose(tab.id))
             }
-            className={cn(
-              "group/filetab relative flex items-center h-full gap-1.5 text-xs",
-              "cursor-pointer select-none transition-colors",
-              embedded
-                ? [
-                    // Browser-style tab: white (bg-background) active fill,
-                    // rounded top, reaching the strip's bottom so it merges into
-                    // the file detail header below. With a workspace background
-                    // image on, the whole strip + all tabs go transparent (reveal
-                    // the image); a hairline bottom border (ws-strip-line) runs
-                    // under every non-active region while the active tab omits it
-                    // and instead is outlined by a top+side "archway" (the
-                    // browser-tab-item `::after`, globals.css) whose reverse-corner
-                    // feet (browser-tab-seat) drop back onto that line — a gap the
-                    // border detours around, not a filled
-                    // box. `overflow-hidden` clips the
-                    // shrunken row. `pb-1.5` balances the group's `pt-1.5` gap so
-                    // the content centers on the h-10 strip midline, not 3px low
-                    // in the shorter tab box (fill still reaches the bottom).
-                    // `browser-tab-content` anchors the label's state-driven fade
-                    // (globals.css `.browser-tab-content:hover` widens the mask so
-                    // the close button never covers the title).
-                    "browser-tab-content w-full min-w-0 overflow-hidden rounded-t-lg px-2 pb-1.5",
-                    active
-                      ? "bg-background ws-transparent-bg text-foreground"
-                      : "isolate browser-tab-hover text-muted-foreground hover:text-foreground ws-strip-line",
-                  ]
-                : [
-                    "shrink-0 rounded-full px-3 hover:bg-primary/8",
-                    active
-                      ? "bg-primary/10 text-foreground"
-                      : "text-muted-foreground",
-                  ]
-            )}
-            title={displayHint}
-          >
-            <FileTabIcon label={label} />
-            <span
-              className={cn(
-                // Embedded: grow + shrink as the tab tightens, but instead of an
-                // ellipsis the overflowing title fades out on the right
-                // (browser-tab-label mask), dissolving toward the close button so
-                // the full width is used. Standalone: ellipsis cap in the scroll row.
-                embedded
-                  ? "min-w-0 flex-1 overflow-hidden whitespace-nowrap browser-tab-label"
-                  : "truncate max-w-[11.25rem]",
-                unloaded && "opacity-60"
-              )}
-            >
-              {displayTitle}
-              {isDirty ? " *" : ""}
-            </span>
-            <button
-              type="button"
-              className={cn(
-                // Round, like the strip's own "+" and maximize buttons.
-                "rounded-full hover:bg-foreground/10",
-                // Embedded: an absolute overlay pinned to the right edge, so it
-                // claims no row space — the label runs the full width and fades
-                // under it (browser-tab-label) instead of stopping short of an
-                // always-reserved in-flow button. Centered via `top-0 bottom-1.5
-                // my-auto` (no transform → crisp on WebKit; `bottom-1.5` mirrors
-                // the content's `pb-1.5`). Pointer events are gated off while
-                // hidden so it can't eat clicks. Standalone: an in-flow chip.
-                embedded
-                  ? "absolute right-2 top-0 bottom-1.5 my-auto flex h-4 w-4 items-center justify-center"
-                  : "shrink-0 p-0.5",
-                active
-                  ? "opacity-100"
-                  : embedded
-                    ? "opacity-0 pointer-events-none group-hover/filetab:opacity-100 group-hover/filetab:pointer-events-auto"
-                    : "opacity-0 group-hover/filetab:opacity-100"
-              )}
-              onClick={(event) => {
-                event.stopPropagation()
-                onClose(tab.id)
-              }}
-              aria-label={closeLabel}
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
+            embedded={embedded}
+          />
         </ContextMenuTrigger>
         <ContextMenuContent>
           <ContextMenuItem onSelect={() => onClose(tab.id)}>

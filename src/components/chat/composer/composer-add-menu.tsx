@@ -77,6 +77,12 @@ export interface ComposerAddMenuProps {
    *  can take one. Omitted (the board's boxes, a surface with no browser)
    *  drops the Browser section entirely. */
   browserTarget?: ComposerBrowserTarget | null
+  /** What "Open browser tab" does, where the surface showing this box has a
+   *  browser of its own (the assistant's page, whose column takes a page)
+   *  rather than the workspace's: the page opens there, so the row never
+   *  sends anyone to another conversation. Omitted, the workspace's own
+   *  placement decides, as before. */
+  onOpenBrowser?: () => void
   /** Open the live-feedback dialog. Conversation-only; omitted elsewhere. */
   onAddFeedback?: () => void
   feedbackAddDisabled?: boolean
@@ -99,6 +105,7 @@ export function ComposerAddMenu({
   slashCommands = NO_COMMANDS,
   attachOnly = false,
   browserTarget = null,
+  onOpenBrowser,
   onAddFeedback,
   feedbackAddDisabled,
   triggerClassName,
@@ -219,11 +226,17 @@ export function ComposerAddMenu({
             </>
           )
         ) : null}
-        {browserTarget && browser.available && browser.placement ? (
+        {browserTarget &&
+        browser.available &&
+        (onOpenBrowser || browser.placement) ? (
           // One click, at the top level: the browser is a thing people look for
           // by name, and it is useless hidden behind a submenu whose trigger
           // reads like a noun ("Browser tab") rather than an action.
-          <DropdownMenuItem onSelect={() => browser.openTab()}>
+          <DropdownMenuItem
+            onSelect={() =>
+              onOpenBrowser ? onOpenBrowser() : browser.openTab()
+            }
+          >
             <Globe className="size-4" />
             {tStatus("browserTab")}
           </DropdownMenuItem>

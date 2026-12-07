@@ -59,6 +59,7 @@ import {
 import {
   WorkbenchRoutePage,
   WorkbenchRouteStrip,
+  WorkbenchRouteTrail,
   useHasWorkbenchRouteStrip,
 } from "@/components/workbench/workbench-content"
 import {
@@ -599,10 +600,14 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
         // conversation beneath is `invisible` so nothing else paints through.
         <div className="absolute inset-0 z-40 flex flex-col bg-background ws-transparent-bg">
           {/* Window-chrome strip: reserves the fixed corner overlays' h-10
-              band, hosts the active route's title on the left, and keeps the
-              empty middle as a window-drag region. With a title present it
-              closes with the sidebar-header hairline (ws-chrome-border keeps
-              it legible over a background image) — which is why its left
+              band, hosts the active route's title on the left, and gives the
+              rest of the row to the route's own trail — its tabs, laid out as
+              a session lays out its file column's strip, or a plain drag region
+              when the route has no trail. One flexible element owns the middle;
+              a drag region beside the chips would leave the tabs a fixed,
+              content-sized block instead of the row they sit in. With a title
+              present it closes with the sidebar-header hairline (ws-chrome-border
+              keeps it legible over a background image) — which is why its left
               reserve, sliding with the sidebar like the tab strips' do, draws
               no strip hairline of its own. */}
           <div
@@ -613,7 +618,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
           >
             <ChromeReserve width={leftCornerWidth} line={false} />
             <WorkbenchRouteStrip />
-            <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+            <WorkbenchRouteTrail />
           </div>
           <div className="min-h-0 flex-1">
             <WorkbenchRoutePage />

@@ -165,6 +165,10 @@ export function snapshotBrowserTabs(
   const out: PersistedBrowserTab[] = []
   for (const tab of fileTabs) {
     if (tab.kind !== "browser") continue
+    // A panel's page stays with the panel that opened it: its chips are the
+    // panel's own state, and a page that came back with no chip over it would
+    // be a tab in the bar nobody asked to keep. It is closed with them.
+    if (tab.browser.panel === true) continue
     const state = stateOf(tab.id)
     const url = [state?.url, state?.requestedUrl, tab.browser.initialUrl].find(
       (candidate) => candidate && isWebUrl(candidate)
@@ -202,9 +206,13 @@ export function samePersistedBrowserTabs(
   return true
 }
 
-/** Idle threshold of the optional background unload: a loaded tab whose
- *  surface host has been unmounted this long is released. */
-export const BROWSER_TAB_SUSPEND_AFTER_MS = 30 * 60 * 1000
+/** Idle threshold of the background unload: a loaded tab whose surface host
+ *  has been unmounted this long is released. Five minutes, not half an hour:
+ *  a released tab costs one reload when it is next shown, and the alternative
+ *  is holding a whole WebView2 environment (browser + GPU + utility, ~120-260
+ *  MB measured) for a page nobody has looked at since. A tab somebody is
+ *  really working in is re-shown constantly, so it never gets here. */
+export const BROWSER_TAB_SUSPEND_AFTER_MS = 5 * 60 * 1000
 
 export interface SuspendCandidate {
   id: string

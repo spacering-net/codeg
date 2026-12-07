@@ -20,8 +20,8 @@ import {
 import {
   buildKnownInvocations,
   commandToReference,
-  diskSkillTrigger,
   skillMarkedCommands,
+  skillTriggerFor,
   skillsForMenu,
   skillToReference,
   type InvocationPrefix,
@@ -47,11 +47,20 @@ const useIsomorphicLayoutEffect =
 
 interface UseComposerInvocationsArgs {
   editorRef: RefObject<RichComposerHandle | null>
-  agentType: AgentType
+  /** The agent whose commands and skills are offered. `null` for a host whose
+   *  assistant never got one: nothing is listed and nothing is inserted. */
+  agentType: AgentType | null
   /** Folder path for project-scoped disk skills (global skills load regardless). */
   folderPath: string | null
   /** Slash commands from the agent-options probe (empty if none / not yet ready). */
   availableCommands: AvailableCommandInfo[]
+  /**
+   * A trigger to list the disk skills under when the agent names none itself
+   * (`diskSkillTrigger` returns null). Only a composer with no live session
+   * needs it — see `skillTriggerFor`; a session composer leaves it unset and
+   * keeps the agent's own answer.
+   */
+  diskSkillsTrigger?: InvocationPrefix | null
 }
 
 export interface ComposerInvocations {
@@ -95,8 +104,11 @@ export function useComposerInvocations({
   agentType,
   folderPath,
   availableCommands,
+  diskSkillsTrigger,
 }: UseComposerInvocationsArgs): ComposerInvocations {
-  const skillTrigger = diskSkillTrigger(agentType)
+  // The agent's own trigger, or the host's fallback for an agent that would
+  // advertise its skills as commands but has no session here to do it.
+  const skillTrigger = skillTriggerFor(agentType, diskSkillsTrigger)
   // Skills from a filesystem scan (no live session needed), only for an agent
   // that does not advertise them as commands itself.
   const skills = useAgentSkills(skillTrigger ? agentType : null, folderPath)

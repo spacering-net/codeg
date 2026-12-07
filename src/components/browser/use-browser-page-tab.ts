@@ -64,9 +64,15 @@ export interface BrowserPageTab {
  * The browser tab to draw for `url`.
  *
  * `url` is a key: a different address is a different surface, so callers give
- * this hook a remount-per-address (the panel renders one per URL).
+ * this hook a remount-per-address (the panel renders one per URL). `panel`
+ * marks a page that belongs to the panel it is drawn in rather than to the
+ * workspace's own tab bar.
  */
-export function useBrowserPageTab(url: string, remote: boolean): BrowserPageTab {
+export function useBrowserPageTab(
+  url: string,
+  remote: boolean,
+  panel = false
+): BrowserPageTab {
   const { openBrowserTab } = useWorkspaceActions()
   const { fileTabs: visibleFileTabs, allFileTabs } = useWorkspaceFileTabs()
   const fileTabs = allFileTabs ?? visibleFileTabs
@@ -78,9 +84,13 @@ export function useBrowserPageTab(url: string, remote: boolean): BrowserPageTab 
   useEffect(() => {
     rememberOpened(
       surfaceKey,
-      openBrowserTab(url, { activate: false, ...(remote ? { remote } : {}) })
+      openBrowserTab(url, {
+        activate: false,
+        ...(remote ? { remote } : {}),
+        ...(panel ? { panel } : {}),
+      })
     )
-  }, [surfaceKey, openBrowserTab, remote, url])
+  }, [surfaceKey, openBrowserTab, panel, remote, url])
   useEffect(() => () => forgetOpened(surfaceKey), [surfaceKey])
   const opened = useSyncExternalStore(
     subscribeOpened,
@@ -106,6 +116,7 @@ export function useBrowserPageTab(url: string, remote: boolean): BrowserPageTab 
       ? fileTabs.find(
           (it) =>
             it.kind === "browser" &&
+            (it.browser.panel === true) === panel &&
             it.browser.profile === wantedProfile &&
             (it.browser.remote === true) === remote &&
             normalizeUrlForDedupe(it.browser.initialUrl) === wanted
