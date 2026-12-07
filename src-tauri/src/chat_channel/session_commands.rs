@@ -1540,15 +1540,17 @@ async fn resume_topic_binding_and_send_followup(
     .await
     {
         // Refused by an extension: nothing changed, and the reply says why.
-        // A connection something already used (the resume reused one that a
-        // tab or an earlier chat session runs) stays as it is, with the topic
-        // on it. One still untouched — started for this resume, linked only by
-        // a first send — is let go as on any failure, and the next message
-        // resumes afresh; the topic stays bound either way.
+        // The topic lets go of the connection as on any failure, so the next
+        // message resumes afresh through a linked send (its admission names
+        // the conversation and folder again); the topic stays bound. Only a
+        // connection still untouched — started for this resume — is
+        // cancelled: one the resume reused (a tab's, an earlier chat
+        // session's) may be running someone else's turn.
         if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-            if unused_session(req.conn_mgr, &connection_id).await.is_some() {
-                req.bridge.lock().await.remove(&connection_id);
-                let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            let untouched = unused_session(req.conn_mgr, &connection_id).await.is_some();
+            req.bridge.lock().await.remove(&connection_id);
+            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            if untouched {
                 let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
             }
             return prompt_denied_message(req.lang, reason);
