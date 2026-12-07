@@ -6,12 +6,12 @@
  * and "not officially reviewed"; "Install" stages the entry's `latest`
  * source and opens the same consent dialog as every other install.
  *
- * The search box above filters the entries here (the catalog's search is
- * the official source's).
+ * Its own search box (`IndexSearchBox`, in place of the catalog's) filters
+ * the entries here: what is typed never goes to the official catalog.
  */
 
-import { useEffect, useState } from "react"
-import { Loader2, Puzzle, RotateCw, SearchX } from "lucide-react"
+import { useEffect, useState, type Ref } from "react"
+import { Loader2, Puzzle, RotateCw, Search, SearchX } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -20,11 +20,11 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { DiscoverMark } from "@/components/harness/discover/discover-card"
 import { FailureNote } from "@/components/harness/skills/skill-bits"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
-import { DISCOVER_FILTERS } from "@/lib/harness/discover-state"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { IndexListingEntry, SourceSpec } from "@/lib/extensions/types.gen"
 import {
   DISCOVER_INDEX_ENTRIES,
+  DISCOVER_INDEX_QUERY,
   extMessageOf,
   loadIndexEntries,
   openPreviewDialog,
@@ -59,7 +59,9 @@ function EntryCard({
   const version = latestVersion(entry)
   const installed = entry.installedVersion ?? null
   const latest = entry.latest ?? null
-  const upToDate =
+  // Installed at this version: offered again all the same — the preview
+  // says whether that is a reinstall or a source replacement.
+  const sameVersion =
     installed !== null && version !== null && installed === version
   return (
     <li
@@ -102,7 +104,7 @@ function EntryCard({
           type="button"
           size="sm"
           variant={installed ? "outline" : "default"}
-          disabled={!latest || installing || upToDate}
+          disabled={!latest || installing}
           title={latest ? undefined : t("discover.noVersion")}
           onClick={() => {
             if (latest) onInstall(latest)
@@ -112,8 +114,8 @@ function EntryCard({
             <Loader2 aria-hidden="true" className="animate-spin" />
           )}
           {installed
-            ? upToDate
-              ? t("discover.upToDate")
+            ? sameVersion
+              ? t("rowActions.reinstall")
               : t("discover.update")
             : t("discover.install")}
         </Button>
@@ -127,7 +129,7 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
   const text = useExtensionText()
   const { slots } = useHarnessView()
   const [state] = useHarnessSlot(DISCOVER_INDEX_ENTRIES)
-  const [filters] = useHarnessSlot(DISCOVER_FILTERS)
+  const [query] = useHarnessSlot(DISCOVER_INDEX_QUERY)
   const [installing, setInstalling] = useState<string | null>(null)
 
   useEffect(() => {
@@ -183,7 +185,7 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
   }
 
   const indexName = listing.name ?? listing.url
-  const needle = filters.text.trim().toLowerCase()
+  const needle = query.trim().toLowerCase()
   const entries = needle
     ? listing.entries.filter((entry) =>
         [entry.entry.id, text(entry.entry.title), text(entry.entry.description)]
@@ -223,5 +225,35 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
         />
       ))}
     </ul>
+  )
+}
+
+/** The search box while an index is listed (in place of the catalog's). */
+export function IndexSearchBox({
+  inputRef,
+}: {
+  inputRef?: Ref<HTMLInputElement>
+}) {
+  const t = useTranslations("extensions.U1")
+  const [query, setQuery] = useHarnessSlot(DISCOVER_INDEX_QUERY)
+  return (
+    <div className="relative min-w-0">
+      <Search
+        aria-hidden="true"
+        className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+      />
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="search"
+        autoComplete="off"
+        spellCheck={false}
+        value={query}
+        aria-label={t("discover.searchLabel")}
+        placeholder={t("discover.searchPlaceholder")}
+        onChange={(event) => setQuery(event.target.value)}
+        className="h-10 w-full min-w-0 rounded-full border border-input bg-background ps-10 pe-4 text-sm shadow-xs outline-none transition-[color,box-shadow,border-color] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ws-msg-chip"
+      />
+    </div>
   )
 }

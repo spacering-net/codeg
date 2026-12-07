@@ -267,10 +267,13 @@ describe("harness extensions section", () => {
         })
       )
     )
-    backend.answer("extensions_set_enabled", (args) => {
-      enabled = args.enabled === true
-      return listItem({ enabled })
-    })
+    backend.answer(
+      "extensions_set_enabled",
+      (args: Record<string, unknown>) => {
+        enabled = args.enabled === true
+        return listItem({ enabled })
+      }
+    )
     renderSection()
     const user = await openDetail("Board")
 

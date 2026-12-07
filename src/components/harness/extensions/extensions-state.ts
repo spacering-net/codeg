@@ -44,6 +44,7 @@ import type {
   SourceSpec,
 } from "@/lib/extensions/types.gen"
 import { defineHarnessSlot, type HarnessSlotStore } from "@/lib/harness-slots"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import type { DiscoverSource } from "./discover-source-switch"
 
 // ---------------------------------------------------------------------------
@@ -101,6 +102,13 @@ function idleLoaded<T>(): Loaded<T> {
 // One counter for every read here, outside the slots (see the file comment).
 let lastRequest = 0
 const newRequest = () => ++lastRequest
+
+/** The switch as this window's `ExtensionsSync` mirrors it. Reads check it
+ *  when they start, so an action that settles after the switch went off
+ *  does not set off another request. */
+function extensionsOn(): boolean {
+  return useExtensionsStore.getState().enabled
+}
 
 /** Installed extensions and development links (`extensions_list`). */
 export const EXTENSIONS_LIST = defineHarnessSlot<Loaded<ExtensionListItem[]>>(
@@ -165,8 +173,17 @@ export const DISCOVER_INDEX_ENTRIES = defineHarnessSlot<IndexEntriesState>(
   () => ({ url: null, ...idleLoaded<IndexListing>() })
 )
 
+/** The search box while an index is listed: kept apart from the catalog's,
+ *  so what is typed to search a private index never goes to the official
+ *  catalog. */
+export const DISCOVER_INDEX_QUERY = defineHarnessSlot<string>(
+  "discover",
+  () => ""
+)
+
 /** Read the extensions list again. */
 export async function reloadExtensions(slots: HarnessSlotStore): Promise<void> {
+  if (!extensionsOn()) return
   const request = newRequest()
   slots.set(
     EXTENSIONS_LIST,
@@ -208,6 +225,7 @@ export async function reloadExtensionDetail(
   slots: HarnessSlotStore,
   instance: InstanceId
 ): Promise<void> {
+  if (!extensionsOn()) return
   const request = newRequest()
   slots.set(
     EXTENSION_DETAIL,
@@ -268,6 +286,7 @@ export function reloadExtensionsView(
 export async function reloadExtensionSources(
   slots: HarnessSlotStore
 ): Promise<void> {
+  if (!extensionsOn()) return
   const request = newRequest()
   slots.set(
     EXTENSION_SOURCES,
@@ -341,6 +360,7 @@ export async function loadIndexEntries(
   url: string,
   force = false
 ): Promise<void> {
+  if (!extensionsOn()) return
   const shown = slots.get(DISCOVER_INDEX_ENTRIES)
   if (
     !force &&
@@ -392,6 +412,7 @@ export async function checkExtensionUpdatesNow(
   slots: HarnessSlotStore,
   id: ExtensionId
 ): Promise<void> {
+  if (!extensionsOn()) return
   const request = newRequest()
   slots.set(
     EXTENSION_UPDATE_CHECKS,
@@ -470,6 +491,26 @@ export type StageResult =
  * (`extensions_preview_install` for a source, `extensions_preview_update`
  * for an update), remembering how, for "preview again".
  */
+/**
+ * The origin to ask again after the backend refused a preview: an index
+ * entry is looked up afresh in its index (the version it pointed at may be
+ * the one that moved); every other origin is asked as it was.
+ */
+export async function refreshedOrigin(
+  origin: PreviewOrigin
+): Promise<PreviewOrigin> {
+  if (origin.kind !== "source" || origin.spec.kind !== "index") return origin
+  const spec = origin.spec
+  const listing = await getExtensionIndexEntries(spec.indexUrl)
+  const entry = listing.entries.find(
+    (candidate) => candidate.entry.id === spec.expect.id
+  )
+  if (!entry?.latest) {
+    throw new Error(`${spec.expect.id} is no longer in ${spec.indexUrl}`)
+  }
+  return { kind: "source", spec: entry.latest }
+}
+
 export async function stagePreview(
   origin: PreviewOrigin
 ): Promise<StageResult> {
@@ -497,7 +538,13 @@ export async function stagePreview(
  * that opens these (task card U1, "弹窗机制").
  */
 export type ExtensionsDialog =
-  | { kind: "installSource"; id: number }
+  | {
+      kind: "installSource"
+      id: number
+      /** "Replace source": the extension whose source this replaces; a
+       *  preview of another extension is refused. */
+      replacing: ExtensionId | null
+    }
   | { kind: "preview"; id: number; staged: InstallPreviewResponse }
   | {
       kind: "uninstall"
@@ -522,8 +569,15 @@ export const EXTENSIONS_DIALOG = defineHarnessSlot<ExtensionsDialog | null>(
 let lastDialog = 0
 const newDialog = () => ++lastDialog
 
-export function openInstallSourceDialog(slots: HarnessSlotStore): void {
-  slots.set(EXTENSIONS_DIALOG, { kind: "installSource", id: newDialog() })
+export function openInstallSourceDialog(
+  slots: HarnessSlotStore,
+  replacing: ExtensionId | null = null
+): void {
+  slots.set(EXTENSIONS_DIALOG, {
+    kind: "installSource",
+    id: newDialog(),
+    replacing,
+  })
 }
 
 export function openPreviewDialog(

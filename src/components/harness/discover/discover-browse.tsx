@@ -35,7 +35,10 @@ import type {
   HarnessItemSummary,
 } from "@/lib/harness/types"
 import { cn } from "@/lib/utils"
-import { DiscoverIndexEntries } from "../extensions/discover-index-entries"
+import {
+  DiscoverIndexEntries,
+  IndexSearchBox,
+} from "../extensions/discover-index-entries"
 import {
   DiscoverSourceSwitch,
   useDiscoverExtensionSource,
@@ -375,11 +378,21 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
           </header>
           <div role="search" className="min-w-0">
             <div className="mx-auto flex w-full max-w-2xl min-w-0 flex-col items-stretch gap-4">
-              <DiscoverSearchBox apply={apply} inputRef={searchRef} />
+              {/* An index has a search box of its own: what is typed to
+                  search it never goes to the official catalog. */}
+              {indexShown ? (
+                <IndexSearchBox inputRef={searchRef} />
+              ) : (
+                <DiscoverSearchBox apply={apply} inputRef={searchRef} />
+              )}
               {extSource.enabled && (
                 <DiscoverSourceSwitch
                   value={extSource.value}
-                  onChange={extSource.onChange}
+                  onChange={(next) => {
+                    // A catalog search still waiting to go is dropped.
+                    apply.cancel()
+                    extSource.onChange(next)
+                  }}
                 />
               )}
               {!indexShown && (

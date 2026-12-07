@@ -66,7 +66,10 @@ describe("harness settings dialog", () => {
     ).toBeInTheDocument()
     expect(screen.getByTestId("settings-form")).toHaveTextContent("acme.board")
     const user = userEvent.setup()
-    await user.click(screen.getByRole("button", { name: m.common.close }))
+    // The footer's Close (the frame's own close button in the header has
+    // the same name).
+    const closes = screen.getAllByRole("button", { name: m.common.close })
+    await user.click(closes[closes.length - 1])
     expect(onClose).toHaveBeenCalled()
   })
 

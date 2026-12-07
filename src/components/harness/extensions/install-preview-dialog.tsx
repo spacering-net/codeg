@@ -39,6 +39,7 @@ import {
   extMessageOf,
   forgetPreviewOrigin,
   previewOriginOf,
+  refreshedOrigin,
   stagePreview,
 } from "./extensions-state"
 
@@ -185,7 +186,7 @@ export function InstallPreviewDialog({
     setBusy("repreviewing")
     const old = current.previewId
     try {
-      const result = await stagePreview(origin)
+      const result = await stagePreview(await refreshedOrigin(origin))
       if (closedRef.current) {
         if (result.kind === "staged") {
           void discardPreview(result.staged.previewId).catch(() => {})
@@ -197,13 +198,36 @@ export function InstallPreviewDialog({
         onClose()
         return
       }
+      if (result.staged.preview.id !== preview.id) {
+        // The source now holds another extension: not this one's preview.
+        forgetPreviewOrigin(result.staged.previewId)
+        void discardPreview(result.staged.previewId).catch(() => {})
+        setFailure((prev) =>
+          prev?.kind === "refused"
+            ? {
+                ...prev,
+                message: t("actions.replaceMismatch", {
+                  found: result.staged.preview.id,
+                  expected: preview.id,
+                }),
+              }
+            : prev
+        )
+        return
+      }
       pendingRef.current = result.staged.previewId
       forgetPreviewOrigin(old)
       void discardPreview(old).catch(() => {})
       setCurrent(result.staged)
       setFailure(null)
     } catch (error) {
-      setFailure({ kind: "failed", message: extMessageOf(error) })
+      // Still refused: "preview again" stays on offer, with the new reason.
+      const message = extMessageOf(error)
+      setFailure((prev) =>
+        prev?.kind === "refused"
+          ? { ...prev, message }
+          : { kind: "failed", message }
+      )
     } finally {
       if (!closedRef.current) setBusy(null)
     }

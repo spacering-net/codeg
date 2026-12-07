@@ -36,6 +36,7 @@ import {
   ensureExtensionSources,
   EXTENSION_SOURCES,
   extMessageOf,
+  forgetPreviewOrigin,
   stagePreview,
 } from "./extensions-state"
 
@@ -170,10 +171,14 @@ export function InstallFromSourceDialog({
   })
   const [previewing, setPreviewing] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
-  // A preview that comes back after the dialog closed is discarded.
+  // A preview that comes back after the dialog closed — or was taken off
+  // the page without ever being told `open={false}` — is discarded.
   const openRef = useRef(open)
   useEffect(() => {
     openRef.current = open
+    return () => {
+      openRef.current = false
+    }
   }, [open])
 
   // Recognize what was typed once typing pauses. Offline: the backend only
@@ -228,6 +233,7 @@ export function InstallFromSourceDialog({
       const result = await stagePreview({ kind: "source", spec })
       if (result.kind !== "staged") return
       if (!openRef.current) {
+        forgetPreviewOrigin(result.staged.previewId)
         void discardPreview(result.staged.previewId).catch(() => {})
         return
       }

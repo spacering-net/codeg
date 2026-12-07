@@ -139,7 +139,8 @@ export function useExtensionActions() {
         }
         await preview({ kind: "source", spec })
       },
-      replaceSource: () => openInstallSourceDialog(slots),
+      replaceSource: (item: ExtensionListItem) =>
+        openInstallSourceDialog(slots, extensionIdOf(item.instance)),
       settings: (item: ExtensionListItem) => openSettingsDialog(slots, item),
       logs: (instance: InstanceId) => openLogsDialog(slots, instance),
       uninstall: (item: ExtensionListItem) => {

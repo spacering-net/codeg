@@ -165,6 +165,11 @@ export function ExtensionRow({ item, selected, onSelect }: ExtensionRowProps) {
                   {t("row.approved")}
                 </DiscoverMark>
               )}
+              {item.channel === "official" && item.approved === false && (
+                <DiscoverMark size="sm" tone="warning">
+                  {t("source.notApproved")}
+                </DiscoverMark>
+              )}
               {item.status.kind === "active" && item.runtimeMode && (
                 <DiscoverMark size="sm">
                   {labels.mode(item.runtimeMode)}

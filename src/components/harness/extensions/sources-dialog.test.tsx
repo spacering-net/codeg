@@ -63,7 +63,7 @@ describe("harness sources dialog", () => {
   it("adds, refreshes and removes an index", async () => {
     let view: ExtensionSourcesView = sourcesView()
     backend.answer("extensions_sources_get", () => view)
-    backend.answer("extensions_index_add", (args) => {
+    backend.answer("extensions_index_add", (args: Record<string, unknown>) => {
       const added = indexStatus(String(args.url), {
         indexName: "ACME internal",
         entries: 12,
@@ -151,22 +151,28 @@ describe("harness sources dialog", () => {
   it("sets and clears the npm registry and its token without showing the token", async () => {
     let view: ExtensionSourcesView = sourcesView()
     backend.answer("extensions_sources_get", () => view)
-    backend.answer("extensions_npm_set_registry", (args) => {
-      const url = (args.url as string | null) ?? null
-      view = {
-        ...view,
-        npm: {
-          ...view.npm,
-          url,
-          effectiveUrl: url ?? "https://registry.npmjs.org",
-        },
+    backend.answer(
+      "extensions_npm_set_registry",
+      (args: Record<string, unknown>) => {
+        const url = (args.url as string | null) ?? null
+        view = {
+          ...view,
+          npm: {
+            ...view.npm,
+            url,
+            effectiveUrl: url ?? "https://registry.npmjs.org",
+          },
+        }
+        return view
       }
-      return view
-    })
-    backend.answer("extensions_npm_set_token", (args) => {
-      view = { ...view, npm: { ...view.npm, tokenSet: args.token != null } }
-      return view
-    })
+    )
+    backend.answer(
+      "extensions_npm_set_token",
+      (args: Record<string, unknown>) => {
+        view = { ...view, npm: { ...view.npm, tokenSet: args.token != null } }
+        return view
+      }
+    )
     renderSources()
     const user = userEvent.setup()
 

@@ -47,12 +47,18 @@ type Step =
   | { kind: "path" }
   /** Asking the backend what the folder holds (the relink's first read). */
   | { kind: "reading" }
-  | { kind: "consent"; preview: ExtensionPreview; again: boolean }
+  | {
+      kind: "consent"
+      /** The folder the preview was read from: the one consent covers. */
+      path: string
+      preview: ExtensionPreview
+      again: boolean
+    }
   | { kind: "linked"; instance: InstanceId; pausedInstalled: boolean }
   | { kind: "unlinked" }
 
 /** What `extensions_dev_link` answered, as the next step. */
-function stepOf(answer: DevLinkResponse, again: boolean): Step {
+function stepOf(answer: DevLinkResponse, path: string, again: boolean): Step {
   if (answer.kind === "linked") {
     return {
       kind: "linked",
@@ -60,7 +66,7 @@ function stepOf(answer: DevLinkResponse, again: boolean): Step {
       pausedInstalled: answer.pausedInstalled,
     }
   }
-  return { kind: "consent", preview: answer.preview, again }
+  return { kind: "consent", path, preview: answer.preview, again }
 }
 
 export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
@@ -83,7 +89,7 @@ export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
     let cancelled = false
     linkDevFolder(relinkPath).then(
       (answer) => {
-        if (!cancelled) setStep(stepOf(answer, false))
+        if (!cancelled) setStep(stepOf(answer, relinkPath, false))
       },
       (failure: unknown) => {
         if (cancelled) return
@@ -103,7 +109,7 @@ export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
     setBusy(true)
     setError(null)
     try {
-      setStep(stepOf(await linkDevFolder(target), false))
+      setStep(stepOf(await linkDevFolder(target), target, false))
     } catch (failure) {
       setError(extMessageOf(failure))
     } finally {
@@ -111,14 +117,16 @@ export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
     }
   }
 
-  const trust = async (preview: ExtensionPreview) => {
+  // Consent goes with the folder its preview was read from, never with
+  // whatever the box holds now.
+  const trust = async (folder: string, preview: ExtensionPreview) => {
     if (busy) return
     setBusy(true)
     setError(null)
     try {
-      const answer = await linkDevFolder(target, preview.consentSha256)
+      const answer = await linkDevFolder(folder, preview.consentSha256)
       // Still asking: the grants changed again in between.
-      setStep(stepOf(answer, true))
+      setStep(stepOf(answer, folder, true))
     } catch (failure) {
       setError(extMessageOf(failure))
     } finally {
@@ -156,6 +164,7 @@ export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
               id={pathId}
               value={path}
               onValueChange={setPath}
+              disabled={busy}
               placeholder={t("dev.placeholder")}
               browseLabel={t("dev.browse")}
             />
@@ -210,7 +219,7 @@ export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
               </span>
             </p>
             <p className="text-xs text-muted-foreground">
-              <MachineText breaks="path">{target}</MachineText>
+              <MachineText breaks="path">{step.path}</MachineText>
             </p>
           </div>
           <div
@@ -278,7 +287,7 @@ export function DevLinkDialog({ relink, onClose }: DevLinkDialogProps) {
           <Button
             type="button"
             disabled={busy}
-            onClick={() => void trust(preview)}
+            onClick={() => void trust(step.path, preview)}
           >
             {spinner}
             {relink ? t("dev.confirm") : t("dev.trustAndLoad")}

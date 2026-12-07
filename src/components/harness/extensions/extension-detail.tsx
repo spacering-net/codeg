@@ -512,7 +512,9 @@ export function ExtensionDetailPane({
                     >
                       {t("actions.update")}
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => actions.replaceSource()}>
+                    <DropdownMenuItem
+                      onSelect={() => actions.replaceSource(item)}
+                    >
                       {t("actions.replaceSource")}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />

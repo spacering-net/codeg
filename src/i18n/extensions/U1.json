@@ -186,7 +186,8 @@
       "noRecordedSource": "There is no recorded source to install it from again.",
       "enableFailed": "Couldn't turn the extension on",
       "disableFailed": "Couldn't turn the extension off",
-      "restartFailed": "Couldn't restart the extension"
+      "restartFailed": "Couldn't restart the extension",
+      "replaceMismatch": "This source holds {found}, not {expected}. Nothing was changed."
     },
     "detail": {
       "back": "Extensions",
@@ -442,13 +443,14 @@
       "installed": "Installed {version}",
       "install": "Install",
       "update": "Update",
-      "upToDate": "Installed",
       "noVersion": "This entry has no version to install",
       "entries": "Extensions in {name}",
       "empty": "This index lists no extensions.",
       "noMatch": "No extension in this index matches the search.",
       "loadFailed": "Couldn't read this index.",
-      "switchOff": "Turn on “Experimental: Extensions” in Settings › General to install extensions."
+      "switchOff": "Turn on “Experimental: Extensions” in Settings › General to install extensions.",
+      "searchLabel": "Search this index",
+      "searchPlaceholder": "Search extensions in this index"
     }
   },
   "zh-CN": {
@@ -638,7 +640,8 @@
       "noRecordedSource": "没有记录可以重新安装的来源。",
       "enableFailed": "启用扩展失败",
       "disableFailed": "停用扩展失败",
-      "restartFailed": "重启扩展失败"
+      "restartFailed": "重启扩展失败",
+      "replaceMismatch": "这个来源里是 {found}，不是 {expected}，没有做任何改动。"
     },
     "detail": {
       "back": "扩展",
@@ -894,13 +897,14 @@
       "installed": "已安装 {version}",
       "install": "安装",
       "update": "更新",
-      "upToDate": "已安装",
       "noVersion": "这个条目没有可安装的版本",
       "entries": "{name} 里的扩展",
       "empty": "这个索引里没有扩展。",
       "noMatch": "这个索引里没有扩展匹配搜索。",
       "loadFailed": "读取这个索引失败。",
-      "switchOff": "在 设置 › 通用 里打开「实验性：扩展」后才能安装扩展。"
+      "switchOff": "在 设置 › 通用 里打开「实验性：扩展」后才能安装扩展。",
+      "searchLabel": "在这个索引里搜索",
+      "searchPlaceholder": "搜索这个索引里的扩展"
     }
   },
   "zh-TW": {
@@ -1090,7 +1094,8 @@
       "noRecordedSource": "沒有記錄可以重新安裝的來源。",
       "enableFailed": "啟用擴充失敗",
       "disableFailed": "停用擴充失敗",
-      "restartFailed": "重新啟動擴充失敗"
+      "restartFailed": "重新啟動擴充失敗",
+      "replaceMismatch": "這個來源裡是 {found}，不是 {expected}，沒有做任何變更。"
     },
     "detail": {
       "back": "擴充",
@@ -1346,13 +1351,14 @@
       "installed": "已安裝 {version}",
       "install": "安裝",
       "update": "更新",
-      "upToDate": "已安裝",
       "noVersion": "這個條目沒有可安裝的版本",
       "entries": "{name} 裡的擴充",
       "empty": "這個索引裡沒有擴充。",
       "noMatch": "這個索引裡沒有擴充符合搜尋。",
       "loadFailed": "讀取這個索引失敗。",
-      "switchOff": "在 設定 › 一般 裡開啟「實驗性：擴充」後才能安裝擴充。"
+      "switchOff": "在 設定 › 一般 裡開啟「實驗性：擴充」後才能安裝擴充。",
+      "searchLabel": "在這個索引裡搜尋",
+      "searchPlaceholder": "搜尋這個索引裡的擴充"
     }
   },
   "ja": {
@@ -1542,7 +1548,8 @@
       "noRecordedSource": "再インストールに使うソースの記録がありません。",
       "enableFailed": "拡張機能をオンにできませんでした",
       "disableFailed": "拡張機能をオフにできませんでした",
-      "restartFailed": "拡張機能を再起動できませんでした"
+      "restartFailed": "拡張機能を再起動できませんでした",
+      "replaceMismatch": "このソースの中身は {expected} ではなく {found} です。何も変更していません。"
     },
     "detail": {
       "back": "拡張機能",
@@ -1798,13 +1805,14 @@
       "installed": "インストール済み {version}",
       "install": "インストール",
       "update": "更新",
-      "upToDate": "インストール済み",
       "noVersion": "この項目にはインストールできるバージョンがありません",
       "entries": "{name} の拡張機能",
       "empty": "このインデックスには拡張機能がありません。",
       "noMatch": "このインデックスに検索に一致する拡張機能はありません。",
       "loadFailed": "このインデックスを読み込めませんでした。",
-      "switchOff": "拡張機能をインストールするには、設定 › 一般 で「試験運用：拡張機能」をオンにしてください。"
+      "switchOff": "拡張機能をインストールするには、設定 › 一般 で「試験運用：拡張機能」をオンにしてください。",
+      "searchLabel": "このインデックスを検索",
+      "searchPlaceholder": "このインデックスの拡張機能を検索"
     }
   },
   "ko": {
@@ -1994,7 +2002,8 @@
       "noRecordedSource": "다시 설치할 소스 기록이 없습니다.",
       "enableFailed": "확장을 켜지 못했습니다",
       "disableFailed": "확장을 끄지 못했습니다",
-      "restartFailed": "확장을 다시 시작하지 못했습니다"
+      "restartFailed": "확장을 다시 시작하지 못했습니다",
+      "replaceMismatch": "이 소스에는 {expected}이(가) 아니라 {found}이(가) 들어 있습니다. 아무것도 바꾸지 않았습니다."
     },
     "detail": {
       "back": "확장",
@@ -2250,13 +2259,14 @@
       "installed": "설치됨 {version}",
       "install": "설치",
       "update": "업데이트",
-      "upToDate": "설치됨",
       "noVersion": "이 항목에는 설치할 버전이 없습니다",
       "entries": "{name}의 확장",
       "empty": "이 인덱스에는 확장이 없습니다.",
       "noMatch": "이 인덱스에 검색과 일치하는 확장이 없습니다.",
       "loadFailed": "이 인덱스를 읽지 못했습니다.",
-      "switchOff": "확장을 설치하려면 설정 › 일반에서 “실험적: 확장”을 켜세요."
+      "switchOff": "확장을 설치하려면 설정 › 일반에서 “실험적: 확장”을 켜세요.",
+      "searchLabel": "이 인덱스에서 검색",
+      "searchPlaceholder": "이 인덱스의 확장 검색"
     }
   },
   "es": {
@@ -2446,7 +2456,8 @@
       "noRecordedSource": "No hay un origen registrado desde el que volver a instalarla.",
       "enableFailed": "No se pudo activar la extensión",
       "disableFailed": "No se pudo desactivar la extensión",
-      "restartFailed": "No se pudo reiniciar la extensión"
+      "restartFailed": "No se pudo reiniciar la extensión",
+      "replaceMismatch": "Este origen contiene {found}, no {expected}. No se cambió nada."
     },
     "detail": {
       "back": "Extensiones",
@@ -2702,13 +2713,14 @@
       "installed": "Instalada {version}",
       "install": "Instalar",
       "update": "Actualizar",
-      "upToDate": "Instalada",
       "noVersion": "Esta entrada no tiene ninguna versión para instalar",
       "entries": "Extensiones de {name}",
       "empty": "Este índice no tiene extensiones.",
       "noMatch": "Ninguna extensión de este índice coincide con la búsqueda.",
       "loadFailed": "No se pudo leer este índice.",
-      "switchOff": "Activa «Experimental: Extensiones» en Ajustes › General para instalar extensiones."
+      "switchOff": "Activa «Experimental: Extensiones» en Ajustes › General para instalar extensiones.",
+      "searchLabel": "Buscar en este índice",
+      "searchPlaceholder": "Buscar extensiones en este índice"
     }
   },
   "de": {
@@ -2898,7 +2910,8 @@
       "noRecordedSource": "Es ist keine Quelle gespeichert, aus der sie neu installiert werden kann.",
       "enableFailed": "Die Erweiterung konnte nicht eingeschaltet werden",
       "disableFailed": "Die Erweiterung konnte nicht ausgeschaltet werden",
-      "restartFailed": "Die Erweiterung konnte nicht neu gestartet werden"
+      "restartFailed": "Die Erweiterung konnte nicht neu gestartet werden",
+      "replaceMismatch": "Diese Quelle enthält {found}, nicht {expected}. Es wurde nichts geändert."
     },
     "detail": {
       "back": "Erweiterungen",
@@ -3154,13 +3167,14 @@
       "installed": "Installiert {version}",
       "install": "Installieren",
       "update": "Aktualisieren",
-      "upToDate": "Installiert",
       "noVersion": "Dieser Eintrag hat keine installierbare Version",
       "entries": "Erweiterungen in {name}",
       "empty": "Dieser Index enthält keine Erweiterungen.",
       "noMatch": "Keine Erweiterung in diesem Index passt zur Suche.",
       "loadFailed": "Dieser Index konnte nicht gelesen werden.",
-      "switchOff": "Schalte „Experimentell: Erweiterungen“ unter Einstellungen › Allgemein ein, um Erweiterungen zu installieren."
+      "switchOff": "Schalte „Experimentell: Erweiterungen“ unter Einstellungen › Allgemein ein, um Erweiterungen zu installieren.",
+      "searchLabel": "Diesen Index durchsuchen",
+      "searchPlaceholder": "Erweiterungen in diesem Index suchen"
     }
   },
   "fr": {
@@ -3350,7 +3364,8 @@
       "noRecordedSource": "Aucune source enregistrée pour la réinstaller.",
       "enableFailed": "Impossible d’activer l’extension",
       "disableFailed": "Impossible de désactiver l’extension",
-      "restartFailed": "Impossible de redémarrer l’extension"
+      "restartFailed": "Impossible de redémarrer l’extension",
+      "replaceMismatch": "Cette source contient {found}, pas {expected}. Rien n’a été modifié."
     },
     "detail": {
       "back": "Extensions",
@@ -3606,13 +3621,14 @@
       "installed": "Installée {version}",
       "install": "Installer",
       "update": "Mettre à jour",
-      "upToDate": "Installée",
       "noVersion": "Cette entrée n’a aucune version à installer",
       "entries": "Extensions de {name}",
       "empty": "Cet index ne contient aucune extension.",
       "noMatch": "Aucune extension de cet index ne correspond à la recherche.",
       "loadFailed": "Impossible de lire cet index.",
-      "switchOff": "Activez « Expérimental : Extensions » dans Réglages › Général pour installer des extensions."
+      "switchOff": "Activez « Expérimental : Extensions » dans Réglages › Général pour installer des extensions.",
+      "searchLabel": "Rechercher dans cet index",
+      "searchPlaceholder": "Rechercher des extensions dans cet index"
     }
   },
   "pt": {
@@ -3802,7 +3818,8 @@
       "noRecordedSource": "Não há uma origem registrada para reinstalá-la.",
       "enableFailed": "Não foi possível ativar a extensão",
       "disableFailed": "Não foi possível desativar a extensão",
-      "restartFailed": "Não foi possível reiniciar a extensão"
+      "restartFailed": "Não foi possível reiniciar a extensão",
+      "replaceMismatch": "Esta origem contém {found}, não {expected}. Nada foi alterado."
     },
     "detail": {
       "back": "Extensões",
@@ -4058,13 +4075,14 @@
       "installed": "Instalada {version}",
       "install": "Instalar",
       "update": "Atualizar",
-      "upToDate": "Instalada",
       "noVersion": "Esta entrada não tem versão para instalar",
       "entries": "Extensões em {name}",
       "empty": "Este índice não tem extensões.",
       "noMatch": "Nenhuma extensão deste índice corresponde à pesquisa.",
       "loadFailed": "Não foi possível ler este índice.",
-      "switchOff": "Ative “Experimental: Extensões” em Configurações › Geral para instalar extensões."
+      "switchOff": "Ative “Experimental: Extensões” em Configurações › Geral para instalar extensões.",
+      "searchLabel": "Pesquisar neste índice",
+      "searchPlaceholder": "Pesquisar extensões neste índice"
     }
   },
   "ar": {
@@ -4254,7 +4272,8 @@
       "noRecordedSource": "لا يوجد مصدر مسجّل لإعادة تثبيتها منه.",
       "enableFailed": "تعذّر تفعيل الإضافة",
       "disableFailed": "تعذّر تعطيل الإضافة",
-      "restartFailed": "تعذّرت إعادة تشغيل الإضافة"
+      "restartFailed": "تعذّرت إعادة تشغيل الإضافة",
+      "replaceMismatch": "يحتوي هذا المصدر على ⁦{found}⁩ وليس ⁦{expected}⁩. لم يُغيَّر شيء."
     },
     "detail": {
       "back": "الإضافات",
@@ -4510,13 +4529,14 @@
       "installed": "مثبّتة ⁦{version}⁩",
       "install": "تثبيت",
       "update": "تحديث",
-      "upToDate": "مثبّتة",
       "noVersion": "لا يوجد لهذا العنصر إصدار قابل للتثبيت",
       "entries": "الإضافات في {name}",
       "empty": "لا يضم هذا الفهرس أي إضافات.",
       "noMatch": "لا توجد إضافة في هذا الفهرس تطابق البحث.",
       "loadFailed": "تعذّرت قراءة هذا الفهرس.",
-      "switchOff": "فعّل «تجريبي: الإضافات» في الإعدادات › عام لتثبيت الإضافات."
+      "switchOff": "فعّل «تجريبي: الإضافات» في الإعدادات › عام لتثبيت الإضافات.",
+      "searchLabel": "البحث في هذا الفهرس",
+      "searchPlaceholder": "ابحث عن إضافات في هذا الفهرس"
     }
   }
 }

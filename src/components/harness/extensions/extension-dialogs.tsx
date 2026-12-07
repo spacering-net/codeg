@@ -7,9 +7,13 @@
  */
 
 import { useCallback } from "react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { discardPreview } from "@/lib/extensions/api"
 import type {
+  ExtensionId,
   InstallConfirmResponse,
   InstallPreviewResponse,
 } from "@/lib/extensions/types.gen"
@@ -18,6 +22,7 @@ import {
   closeExtensionsDialog,
   EXTENSIONS_DIALOG,
   EXTENSIONS_SELECTED,
+  forgetPreviewOrigin,
   openPreviewDialog,
   reloadExtensionsView,
 } from "./extensions-state"
@@ -29,6 +34,7 @@ import { ExtensionSourcesDialog } from "./sources-dialog"
 import { UninstallExtensionDialog } from "./uninstall-dialog"
 
 export function ExtensionDialogs() {
+  const t = useTranslations("extensions.U1")
   const { slots } = useHarnessView()
   const [dialog] = useHarnessSlot(EXTENSIONS_DIALOG)
 
@@ -40,9 +46,37 @@ export function ExtensionDialogs() {
     [slots]
   )
 
+  /** A preview the source dialog `id` staged: shown only while that dialog
+   *  is still the open one (it was not cancelled meanwhile), and, when it
+   *  replaces a source, only for the same extension. */
   const previewed = useCallback(
-    (staged: InstallPreviewResponse) => openPreviewDialog(slots, staged),
-    [slots]
+    (
+      staged: InstallPreviewResponse,
+      id: number,
+      replacing: ExtensionId | null
+    ) => {
+      const drop = () => {
+        forgetPreviewOrigin(staged.previewId)
+        void discardPreview(staged.previewId).catch(() => {})
+      }
+      if (slots.get(EXTENSIONS_DIALOG)?.id !== id) {
+        drop()
+        return
+      }
+      if (replacing !== null && staged.preview.id !== replacing) {
+        drop()
+        closeExtensionsDialog(slots, id)
+        toast.error(
+          t("actions.replaceMismatch", {
+            found: staged.preview.id,
+            expected: replacing,
+          })
+        )
+        return
+      }
+      openPreviewDialog(slots, staged)
+    },
+    [slots, t]
   )
 
   const installed = useCallback(
@@ -62,7 +96,9 @@ export function ExtensionDialogs() {
           onOpenChange={(open) => {
             if (!open) closeExtensionsDialog(slots, dialog.id)
           }}
-          onPreviewed={previewed}
+          onPreviewed={(staged) =>
+            previewed(staged, dialog.id, dialog.replacing)
+          }
         />
       )
     case "preview":
