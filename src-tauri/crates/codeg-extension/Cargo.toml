@@ -1,0 +1,44 @@
+[package]
+name = "codeg-extension"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg's extension contract: manifest and install types, the host API method table and process protocol, hook and runtime traits, the revocation gate, and test doubles for all of them"
+
+[features]
+# Opens `codeg_extension::testing`: a programmable, call-recording double for
+# every frozen trait. The app's and the middle crates' `test-utils` forward to
+# it, and their dev-dependencies switch it on unconditionally.
+test-utils = []
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+async-trait = { workspace = true }
+flate2 = { workspace = true }
+schemars = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# `test-util` is for `tokio::time::pause()` / `start_paused`, the way the
+# sibling crates' tests wait without sleeping.
+tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }

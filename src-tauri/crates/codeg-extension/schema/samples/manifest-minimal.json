@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "acme.hello",
+  "version": "0.1.0",
+  "codeg": ">=0.53.0",
+  "api": 1,
+  "title": {
+    "en": "Hello"
+  }
+}

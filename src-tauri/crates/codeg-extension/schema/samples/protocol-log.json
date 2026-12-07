@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "log",
+  "params": {
+    "level": "warn",
+    "message": "Jira rate limit hit; retrying in 30 s",
+    "data": {
+      "retryAfter": 30
+    }
+  }
+}

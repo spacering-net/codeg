@@ -1,0 +1,1695 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codeg extension frontend contract",
+  "description": "What the Codeg backend gives its frontend about extensions: the contributions snapshot, the seq-numbered deltas, and the frontend events (`x-codeg-events`).",
+  "x-codeg-events": [
+    {
+      "name": "extensions://changed",
+      "payload": {
+        "$ref": "#/$defs/ContributionsChanged"
+      }
+    },
+    {
+      "name": "extensions://delta",
+      "payload": {
+        "$ref": "#/$defs/ContributionDelta"
+      }
+    },
+    {
+      "name": "extensions://open-panel",
+      "payload": {
+        "$ref": "#/$defs/OpenPanelRequest"
+      }
+    },
+    {
+      "name": "extensions://notify",
+      "payload": {
+        "$ref": "#/$defs/ExtensionNotification"
+      }
+    },
+    {
+      "name": "extensions://installs-changed",
+      "payload": {
+        "$ref": "#/$defs/InstallsChanged"
+      }
+    }
+  ],
+  "x-codeg-queries": {
+    "snapshot": {
+      "$ref": "#/$defs/ContributionSnapshot"
+    },
+    "deltasQuery": {
+      "$ref": "#/$defs/ContributionDeltasQuery"
+    },
+    "deltas": {
+      "$ref": "#/$defs/ContributionDeltas"
+    },
+    "frameDocument": {
+      "$ref": "#/$defs/FrameDocument"
+    }
+  },
+  "$defs": {
+    "ActivationChange": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "enabled",
+          "description": "Enabled (or installed, or resumed): a new activation."
+        },
+        {
+          "type": "string",
+          "const": "reloaded",
+          "description": "Reloaded or updated: a new activation replaces the old one."
+        },
+        {
+          "type": "string",
+          "const": "invalidated",
+          "description": "Disabled, removed or failed: no activation any more."
+        }
+      ],
+      "description": "How an instance's activation changed."
+    },
+    "ActivationEntry": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Which copy of which extension."
+        },
+        "activation": {
+          "$ref": "#/$defs/ActivationId",
+          "description": "Its current activation."
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision",
+          "description": "Which bytes it runs."
+        }
+      },
+      "required": [
+        "instance",
+        "activation",
+        "revision"
+      ],
+      "description": "One row of the activation table."
+    },
+    "ActivationId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update."
+    },
+    "AutomationIsolation": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "worktree",
+          "description": "A fresh worktree for each run (the default)."
+        },
+        {
+          "type": "string",
+          "const": "shared",
+          "description": "The folder itself, shared by every run."
+        }
+      ],
+      "description": "Where an automation runs (templates and the `automations/*` host API)."
+    },
+    "AutomationTemplateContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the gallery."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the automation does."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An image in the package or a Lucide icon name."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The prompt the automation sends."
+        },
+        "trigger": {
+          "$ref": "#/$defs/AutomationTrigger",
+          "description": "How it starts."
+        },
+        "cron": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Five-field cron expression; required for `schedule`."
+        },
+        "isolation": {
+          "$ref": "#/$defs/AutomationIsolation",
+          "description": "Where it runs: `worktree` (default) or `shared`.",
+          "default": "worktree"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "prompt",
+        "trigger"
+      ],
+      "description": "A template in the automation gallery: opens the automation editor\nprefilled, never saves by itself."
+    },
+    "AutomationTrigger": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "schedule",
+          "description": "On a cron schedule (`cron` is required)."
+        },
+        {
+          "type": "string",
+          "const": "manual",
+          "description": "Only when run by hand."
+        }
+      ],
+      "description": "How an automation starts (templates and the `automations/*` host API)."
+    },
+    "CommandContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Command id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the command palette."
+        },
+        "keybinding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Keybinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keyboard shortcut, e.g. `Mod+Shift+L`. Codeg's own shortcuts win a\nconflict."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A command the user runs from the command palette or a shortcut; the\nextension's process handles it."
+    },
+    "CommandRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The command's `id` in the manifest."
+        },
+        "args": {
+          "description": "Arguments passed to `command/invoke`."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "One of the extension's commands, with arguments."
+    },
+    "ContentSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Tree hash of an extension package: 64 lowercase hex digits."
+    },
+    "ContributionDelta": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string",
+          "description": "The backend generation the `seq` belongs to."
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "This change's number: one more than the previous change's."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension instance it is about."
+        },
+        "change": {
+          "$ref": "#/$defs/DeltaChange",
+          "description": "The change."
+        }
+      },
+      "required": [
+        "generation",
+        "seq",
+        "instance",
+        "change"
+      ],
+      "description": "One `seq`-numbered change: the payload of `extensions://delta`."
+    },
+    "ContributionDeltas": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string",
+          "description": "The current backend generation."
+        },
+        "deltas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContributionDelta"
+          },
+          "description": "The deltas, in `seq` order."
+        },
+        "complete": {
+          "type": "boolean",
+          "description": "`false` when the generation changed or the buffer no longer reaches\nback to `after + 1`: refetch the snapshot instead."
+        }
+      },
+      "required": [
+        "generation",
+        "deltas",
+        "complete"
+      ],
+      "description": "The deltas after a `seq`, from the backend's recent buffer."
+    },
+    "ContributionDeltasQuery": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string",
+          "description": "The backend generation the frontend knows."
+        },
+        "after": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The last `seq` the frontend applied."
+        }
+      },
+      "required": [
+        "generation",
+        "after"
+      ],
+      "description": "Asks for the deltas after `after` (to fill a gap without refetching the\nsnapshot)."
+    },
+    "ContributionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Id of a contribution, unique within its kind in this manifest."
+    },
+    "ContributionSnapshot": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string",
+          "description": "The backend generation: changes when the backend restarts; `seq`\ncounts within it."
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The last delta this snapshot includes."
+        },
+        "etag": {
+          "type": "string",
+          "description": "A hash of the snapshot's content (not of `seq`): equal etags mean\nequal contributions."
+        },
+        "activations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActivationEntry"
+          },
+          "description": "The activation table: the current activation of every active\ninstance. Instances not listed have none."
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionContributions"
+          },
+          "description": "The active extensions, in hook chain order (by id, the installed copy\nbefore a development link)."
+        }
+      },
+      "required": [
+        "generation",
+        "seq",
+        "etag",
+        "activations",
+        "extensions"
+      ],
+      "description": "The frontend's view of every active extension, taken atomically at one\n`seq`. Result of the snapshot command (`extensions_contributions`)."
+    },
+    "ContributionsChanged": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string",
+          "description": "The backend generation."
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The `seq` at the time of the change; a snapshot at or after it shows\nit."
+        }
+      },
+      "required": [
+        "generation",
+        "seq"
+      ],
+      "description": "The payload of `extensions://changed`: refetch the snapshot."
+    },
+    "DeltaChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "activation": {
+              "$ref": "#/$defs/ActivationId",
+              "description": "The activation that posted it."
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision",
+              "description": "Which bytes that activation runs."
+            },
+            "panel": {
+              "type": "string",
+              "description": "The panel's `id` in the manifest."
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PanelSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The new spec, when it was replaced."
+            },
+            "state": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true,
+              "description": "The panel's whole state after the change, when it changed."
+            },
+            "kind": {
+              "type": "string",
+              "const": "panelPost"
+            }
+          },
+          "required": [
+            "kind",
+            "activation",
+            "revision",
+            "panel"
+          ],
+          "description": "A declarative panel's spec or state changed (`ui/panelPost`)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "activation": {
+              "$ref": "#/$defs/ActivationId",
+              "description": "The activation that set it."
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision",
+              "description": "Which bytes that activation runs."
+            },
+            "item": {
+              "$ref": "#/$defs/StatusBarItem",
+              "description": "The item now."
+            },
+            "kind": {
+              "type": "string",
+              "const": "statusBar"
+            }
+          },
+          "required": [
+            "kind",
+            "activation",
+            "revision",
+            "item"
+          ],
+          "description": "A status bar item changed (`ui/statusBar`)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "activation": {
+              "$ref": "#/$defs/ActivationId",
+              "description": "The activation that set it."
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision",
+              "description": "Which bytes that activation runs."
+            },
+            "badge": {
+              "$ref": "#/$defs/NavBadge",
+              "description": "The badge now."
+            },
+            "kind": {
+              "type": "string",
+              "const": "navBadge"
+            }
+          },
+          "required": [
+            "kind",
+            "activation",
+            "revision",
+            "badge"
+          ],
+          "description": "A navigation badge changed (`ui/navBadge`)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/ActivationChange",
+              "description": "What happened."
+            },
+            "activation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ActivationId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The new activation; absent when invalidated."
+            },
+            "revision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Revision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Which bytes the new activation runs; absent when invalidated."
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RevokeReason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why it was invalidated."
+            },
+            "kind": {
+              "type": "string",
+              "const": "activation"
+            }
+          },
+          "required": [
+            "kind",
+            "change"
+          ],
+          "description": "The instance's activation changed: update the activation table."
+        }
+      ],
+      "description": "What changed."
+    },
+    "ExtensionContributions": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Which copy of which extension."
+        },
+        "activation": {
+          "$ref": "#/$defs/ActivationId",
+          "description": "Its current activation."
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision",
+          "description": "Which bytes it runs."
+        },
+        "version": {
+          "type": "string",
+          "description": "The manifest `version`."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The manifest `title`."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The manifest `icon`."
+        },
+        "media": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Every package image the contributions name as an icon: package path →\n`data:` URL."
+        },
+        "themes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThemeContribution"
+          },
+          "description": "Interface themes."
+        },
+        "terminalThemes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TerminalThemeContribution"
+          },
+          "description": "Terminal color schemes."
+        },
+        "quickMessages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuickMessageContribution"
+          },
+          "description": "Quick messages."
+        },
+        "automationTemplates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationTemplateContribution"
+          },
+          "description": "Automation templates."
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommandContribution"
+          },
+          "description": "Commands, with their keybindings."
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The settings schema, for the settings form."
+        },
+        "panels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PanelView"
+          },
+          "description": "Panels, with their current spec and state."
+        },
+        "statusBar": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatusBarItem"
+          },
+          "description": "Status bar items, in manifest order (items the process has not set\nyet are hidden)."
+        },
+        "navBadges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NavBadge"
+          },
+          "description": "Navigation badges."
+        }
+      },
+      "required": [
+        "instance",
+        "activation",
+        "revision",
+        "version",
+        "title",
+        "media",
+        "themes",
+        "terminalThemes",
+        "quickMessages",
+        "automationTemplates",
+        "commands",
+        "panels",
+        "statusBar",
+        "navBadges"
+      ],
+      "description": "Everything one active extension contributes to the interface.\n\nTexts stay `{locale: text}` (the frontend picks the language). Icons stay\nas the manifest wrote them: a Lucide icon name, or a package file whose\nimage is in `media` as a data URL."
+    },
+    "ExtensionNotification": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension showing it."
+        },
+        "kind": {
+          "$ref": "#/$defs/NotificationKind",
+          "description": "Which host method asked for it: `toast` (`notify/toast`) or `system`\n(`notify/system` on a server backend)."
+        },
+        "message": {
+          "type": "string",
+          "description": "The message (the body of a system notification)."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A title above it (always set for `system`)."
+        },
+        "tone": {
+          "$ref": "#/$defs/ToastTone",
+          "description": "Its tone (`info` for `system`)."
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifyTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What clicking it (or its action button) opens."
+        }
+      },
+      "required": [
+        "instance",
+        "kind",
+        "message",
+        "tone"
+      ],
+      "description": "The payload of `extensions://notify`."
+    },
+    "FrameDocument": {
+      "type": "object",
+      "properties": {
+        "frameId": {
+          "type": "string",
+          "description": "This iframe's id; the port and every `extensions_frame_call` use it."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension the panel belongs to."
+        },
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "activation": {
+          "$ref": "#/$defs/ActivationId",
+          "description": "The activation the frame is bound to: when the contributions'\nactivation table moves on, the frame is revoked."
+        },
+        "html": {
+          "type": "string",
+          "description": "The entry HTML with the host's CSP `<meta>` and the bootstrap\n`<script id=\"codeg-frame-bootstrap\">` already injected."
+        },
+        "credential": {
+          "type": "string",
+          "description": "The one-time credential injected into the document; the hello message\nmust carry it."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The host API methods this frame may call (frame-callable and granted),\nfor `frame/ready`."
+        }
+      },
+      "required": [
+        "frameId",
+        "instance",
+        "panel",
+        "activation",
+        "html",
+        "credential",
+        "methods"
+      ],
+      "description": "What `extensions_frame_open` answers (CCR K0b-rt-1): the panel's\ndocument, ready for `srcdoc`, and what the host needs to accept the\nframe's port."
+    },
+    "IconRef": {
+      "type": "string",
+      "minLength": 1,
+      "description": "An image file in the package (`media/icon.png`; png, jpg, jpeg, webp, gif or svg) or a Lucide icon name (`layout-dashboard`)."
+    },
+    "InstallsChanged": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The instance that changed; absent = refetch everything."
+        }
+      },
+      "description": "The payload of `extensions://installs-changed`."
+    },
+    "InstanceId": {
+      "type": "string",
+      "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
+    },
+    "Keybinding": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A keyboard shortcut such as `Mod+Shift+L`: modifiers (`Mod`, `Alt`, `Shift`) and one key joined by `+`. `Mod` is ⌘ on macOS and Ctrl elsewhere; Mod or Alt is required."
+    },
+    "LinkGeneration": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "description": "The generation of a local development link. Bumped each time the link\nis created or re-created, so a reload request that belongs to an older\nlink is dropped."
+    },
+    "LocalizedText": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string"
+      },
+      "propertyNames": {
+        "pattern": "^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8})*$"
+      },
+      "description": "Text by locale, e.g. {\"en\": \"Board\", \"zh-CN\": \"看板\"}. Shown in the current language, else `en`, else the first entry."
+    },
+    "NavBadge": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The count; `0` = no badge."
+        },
+        "tone": {
+          "$ref": "#/$defs/NavBadgeTone",
+          "description": "The color."
+        }
+      },
+      "required": [
+        "panel",
+        "count",
+        "tone"
+      ],
+      "description": "A navigation badge as the frontend draws it."
+    },
+    "NavBadgeTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "attention",
+          "description": "The accent color on a light background (like the to-do count)."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Red on a light background (like the failed automations count)."
+        }
+      ],
+      "description": "The color of a navigation badge."
+    },
+    "NotificationKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "toast",
+          "description": "`notify/toast`: show a toast."
+        },
+        {
+          "type": "string",
+          "const": "system",
+          "description": "`notify/system` on a server backend: a desktop client shows a system\nnotification, a browser a toast."
+        }
+      ],
+      "description": "Which host method an [`ExtensionNotification`] comes from."
+    },
+    "NotifyTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "conversationId": {
+              "type": "string",
+              "description": "The conversation's id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "conversation"
+            }
+          },
+          "required": [
+            "kind",
+            "conversationId"
+          ],
+          "description": "A conversation."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "taskId": {
+              "type": "string",
+              "description": "The task's id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "task"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId"
+          ],
+          "description": "A board task."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "panel": {
+              "type": "string",
+              "description": "The panel's `id` in the manifest."
+            },
+            "kind": {
+              "type": "string",
+              "const": "panel"
+            }
+          },
+          "required": [
+            "kind",
+            "panel"
+          ],
+          "description": "One of this extension's panels."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "An `http` or `https` URL."
+            },
+            "kind": {
+              "type": "string",
+              "const": "url"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "description": "A web page, in the system browser."
+        }
+      ],
+      "description": "Something a notification or toast opens in Codeg."
+    },
+    "OpenPanelRequest": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/PanelKey",
+          "description": "The panel."
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to open it; omitted = its first placement."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder to open it in (workspace placement)."
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "description": "The payload of `extensions://open-panel`."
+    },
+    "PackagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "A file in the package: a relative path with `/` separators, no `.` or `..` segments, usable as a file name on every platform."
+    },
+    "PanelContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Panel id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Tab and page title."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tab and navigation icon."
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PanelPlacement"
+          },
+          "description": "Where the panel can appear: `workspace`, `page`, or both."
+        },
+        "nav": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelNav"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Adds a sidebar navigation row for the page. Needs the `page`\nplacement; at most one panel per extension."
+        },
+        "ui": {
+          "$ref": "#/$defs/PanelUi",
+          "description": "How the panel is drawn."
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The panel's file: a json-render spec (`.json`) for `declarative`, an\nHTML file under `ui/` for `frame`. A declarative panel without one gets\nits spec from the process."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "placements",
+        "ui"
+      ],
+      "description": "A panel."
+    },
+    "PanelKey": {
+      "type": "string",
+      "pattern": "^ext:(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?:.+$",
+      "description": "Frontend id of an extension panel: `ext:<instance>:<panel>`."
+    },
+    "PanelNav": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "badge": {
+          "type": "boolean",
+          "description": "Whether the process may show a count badge on the row\n(`ui/navBadge`). Needs `runtime`."
+        }
+      },
+      "description": "A row in the sidebar's navigation block that opens the panel's page."
+    },
+    "PanelPlacement": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "A tab of the workspace side panel."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "A full page."
+        }
+      ],
+      "description": "Where a panel can appear."
+    },
+    "PanelSpec": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "The key of the root element."
+        },
+        "elements": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The elements by key: `{type, props, children?, slots?, visible?, on?,\nrepeat?, watch?}` as json-render defines them."
+        },
+        "state": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The initial state the elements read and write."
+        }
+      },
+      "required": [
+        "root",
+        "elements"
+      ],
+      "description": "A json-render spec: a flat map of elements and the key of the root one,\noptionally with an initial state."
+    },
+    "PanelUi": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "declarative",
+          "description": "A json-render spec: from `entry`, or pushed by the process."
+        },
+        {
+          "type": "string",
+          "const": "frame",
+          "description": "A sandboxed iframe: `entry` is a self-contained HTML file under `ui/`."
+        }
+      ],
+      "description": "How a panel is drawn."
+    },
+    "PanelView": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/PanelKey",
+          "description": "The frontend's id of the panel, `ext:<instance>:<panel>`."
+        },
+        "panel": {
+          "$ref": "#/$defs/PanelContribution",
+          "description": "The panel as the manifest declares it."
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The current spec of a declarative panel: the last one pushed, else\nthe one in its `entry` file. Absent for an iframe panel, and for a\ndeclarative panel waiting for its process to push one."
+        },
+        "state": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The current state of a declarative panel (the spec's initial state\nwith every patch since applied)."
+        }
+      },
+      "required": [
+        "key",
+        "panel"
+      ],
+      "description": "A panel and what it shows now."
+    },
+    "QuickMessageContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the list."
+        },
+        "content": {
+          "type": "string",
+          "description": "The text put into the input."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "content"
+      ],
+      "description": "A quick message for the message input."
+    },
+    "Revision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "contentSha256": {
+              "$ref": "#/$defs/ContentSha256",
+              "description": "The revision's tree hash (its directory name)."
+            },
+            "kind": {
+              "type": "string",
+              "const": "installed"
+            }
+          },
+          "required": [
+            "kind",
+            "contentSha256"
+          ],
+          "description": "An installed revision, named by its tree hash."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "linkGeneration": {
+              "$ref": "#/$defs/LinkGeneration",
+              "description": "The link's generation."
+            },
+            "kind": {
+              "type": "string",
+              "const": "dev"
+            }
+          },
+          "required": [
+            "kind",
+            "linkGeneration"
+          ],
+          "description": "A linked development folder, as of one link generation."
+        }
+      ],
+      "description": "Which bytes an activation runs."
+    },
+    "RevokeReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "disabled",
+          "description": "The user disabled the extension."
+        },
+        {
+          "type": "string",
+          "const": "uninstalled",
+          "description": "The extension is being uninstalled."
+        },
+        {
+          "type": "string",
+          "const": "updated",
+          "description": "An update or a source replacement is switching revisions."
+        },
+        {
+          "type": "string",
+          "const": "reloaded",
+          "description": "A local development link is reloading."
+        },
+        {
+          "type": "string",
+          "const": "unlinked",
+          "description": "The development link was removed."
+        },
+        {
+          "type": "string",
+          "const": "paused",
+          "description": "The installed copy is paused while a development link of the same id\nruns."
+        },
+        {
+          "type": "string",
+          "const": "suspended",
+          "description": "The official revision was suspended."
+        },
+        {
+          "type": "string",
+          "const": "approvalWithdrawn",
+          "description": "The official revision's approval was withdrawn."
+        },
+        {
+          "type": "string",
+          "const": "shutdown",
+          "description": "Codeg is shutting down."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "The activation failed (eligibility, settings or start)."
+        }
+      ],
+      "description": "Why an activation is being revoked (logs, and the frontend's activation\nchange delta)."
+    },
+    "SettingField": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SettingKey",
+          "description": "The setting's key: 1 to 128 of `A-Z a-z 0-9 _ . -`."
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType",
+          "description": "The value's type."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Label in the form."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Help text under the field."
+        },
+        "placeholder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Placeholder of an empty input."
+        },
+        "default": {
+          "description": "The value when none is stored. Not allowed on secret fields."
+        },
+        "enum": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": true,
+          "description": "The only values allowed, shown as a choice."
+        },
+        "enumTitles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/LocalizedText"
+          },
+          "description": "Labels for the `enum` values, one per value, same order."
+        },
+        "secret": {
+          "type": "boolean",
+          "description": "A secret string: stored in the system keychain (or an owner-only file\non a server), never shown again, never migrated, never given to the\nprocess in migrate mode."
+        },
+        "multiline": {
+          "type": "boolean",
+          "description": "A string edited in a multi-line box."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "The extension cannot run until this setting has a value."
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Smallest allowed number (number and integer fields)."
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Largest allowed number (number and integer fields)."
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "title"
+      ],
+      "description": "One setting."
+    },
+    "SettingKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "description": "A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`."
+    },
+    "SettingType": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "string",
+          "description": "A JSON string."
+        },
+        {
+          "type": "string",
+          "const": "number",
+          "description": "Any JSON number."
+        },
+        {
+          "type": "string",
+          "const": "integer",
+          "description": "A whole number."
+        },
+        {
+          "type": "string",
+          "const": "boolean",
+          "description": "`true` or `false`."
+        }
+      ],
+      "description": "The type of a setting's value."
+    },
+    "SettingsSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the settings' shape, a positive integer. Raise it when\nstored settings would no longer fit."
+        },
+        "migrate": {
+          "type": "boolean",
+          "description": "Whether the process migrates settings from an older `version`\n(`settings/migrate`) when they no longer validate."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingField"
+          },
+          "description": "The fields, in the order the form shows them.",
+          "default": []
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "description": "The extension's settings: a versioned list of fields."
+    },
+    "StatusBarAlignment": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "left",
+          "description": "The left side."
+        },
+        {
+          "type": "string",
+          "const": "right",
+          "description": "The right side (the default)."
+        }
+      ],
+      "description": "Which side of the status bar an item sits on."
+    },
+    "StatusBarItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The item's `id` in the manifest."
+        },
+        "alignment": {
+          "$ref": "#/$defs/StatusBarAlignment",
+          "description": "Which side it sits on (from the manifest)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text."
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A Lucide icon name."
+        },
+        "tone": {
+          "$ref": "#/$defs/StatusBarTone",
+          "description": "The color."
+        },
+        "tooltip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shown on hover."
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command a click runs."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Whether the item is hidden."
+        }
+      },
+      "required": [
+        "id",
+        "alignment",
+        "text",
+        "tone",
+        "hidden"
+      ],
+      "description": "A status bar item as the frontend draws it."
+    },
+    "StatusBarTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "neutral",
+          "description": "The status bar's own color."
+        },
+        {
+          "type": "string",
+          "const": "attention",
+          "description": "The accent color: something to look at."
+        },
+        {
+          "type": "string",
+          "const": "success",
+          "description": "Green."
+        },
+        {
+          "type": "string",
+          "const": "warning",
+          "description": "Amber."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Red."
+        }
+      ],
+      "description": "The color of a status bar item."
+    },
+    "TerminalColors": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "foreground",
+          "background",
+          "cursor",
+          "cursorAccent",
+          "selectionBackground",
+          "selectionForeground",
+          "selectionInactiveBackground",
+          "scrollbarSliderBackground",
+          "scrollbarSliderHoverBackground",
+          "scrollbarSliderActiveBackground",
+          "overviewRulerBorder",
+          "black",
+          "red",
+          "green",
+          "yellow",
+          "blue",
+          "magenta",
+          "cyan",
+          "white",
+          "brightBlack",
+          "brightRed",
+          "brightGreen",
+          "brightYellow",
+          "brightBlue",
+          "brightMagenta",
+          "brightCyan",
+          "brightWhite"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+      },
+      "description": "xterm theme colors as hex: #rgb, #rrggbb or #rrggbbaa."
+    },
+    "TerminalThemeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Scheme id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the terminal color setting."
+        },
+        "light": {
+          "$ref": "#/$defs/TerminalColors",
+          "description": "Colors in light mode."
+        },
+        "dark": {
+          "$ref": "#/$defs/TerminalColors",
+          "description": "Colors in dark mode."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A terminal color scheme for light mode, dark mode, or both."
+    },
+    "ThemeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Theme id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the theme picker."
+        },
+        "light": {
+          "$ref": "#/$defs/ThemeTokens",
+          "description": "Values in light mode."
+        },
+        "dark": {
+          "$ref": "#/$defs/ThemeTokens",
+          "description": "Values in dark mode."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "An interface theme: token values for light mode, dark mode, or both."
+    },
+    "ThemeTokens": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "primary",
+          "primary-foreground",
+          "background",
+          "foreground",
+          "accent",
+          "border",
+          "sidebar",
+          "radius",
+          "card",
+          "card-foreground",
+          "popover",
+          "popover-foreground",
+          "secondary",
+          "secondary-foreground",
+          "muted",
+          "muted-foreground",
+          "accent-foreground",
+          "destructive",
+          "input",
+          "ring",
+          "chart-1",
+          "chart-2",
+          "chart-3",
+          "chart-4",
+          "chart-5",
+          "sidebar-foreground",
+          "sidebar-primary",
+          "sidebar-primary-foreground",
+          "sidebar-accent",
+          "sidebar-accent-foreground",
+          "sidebar-border",
+          "sidebar-ring"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "description": "Theme token values. `radius` is a length like `0.625rem`; every other token is a color: #rgb, #rrggbb, #rrggbbaa, or rgb(), hsl(), oklch() holding only numbers, %, deg, spaces and /."
+    },
+    "ToastTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "info",
+          "description": "Neutral information."
+        },
+        {
+          "type": "string",
+          "const": "success",
+          "description": "Something worked."
+        },
+        {
+          "type": "string",
+          "const": "warning",
+          "description": "Something needs attention."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Something failed."
+        }
+      ],
+      "description": "The tone of a toast."
+    }
+  }
+}

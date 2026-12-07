@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "conversations/sendPrompt",
+  "params": {
+    "id": "12",
+    "text": "Summarize the failing tests",
+    "attachments": [
+      {
+        "kind": "text",
+        "name": "ci-log.txt",
+        "text": "FAILED tests/login.spec.ts"
+      }
+    ]
+  }
+}

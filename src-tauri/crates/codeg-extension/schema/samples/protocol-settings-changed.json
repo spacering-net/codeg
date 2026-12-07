@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "method": "settings/changed",
+  "params": {
+    "values": {
+      "baseUrl": "https://acme.atlassian.net",
+      "token": "jira-api-token"
+    }
+  }
+}

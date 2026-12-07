@@ -1,0 +1,35 @@
+{
+  "jsonrpc": "2.0",
+  "method": "ui/panelPost",
+  "params": {
+    "panel": "issue",
+    "spec": {
+      "root": "card",
+      "elements": {
+        "card": {
+          "type": "Card",
+          "props": {
+            "title": "PROJ-123"
+          },
+          "children": [
+            "status"
+          ]
+        },
+        "status": {
+          "type": "Badge",
+          "props": {
+            "text": {
+              "$state": "/status"
+            }
+          }
+        }
+      },
+      "state": {
+        "status": "Open"
+      }
+    },
+    "state": {
+      "/status": "In Progress"
+    }
+  }
+}

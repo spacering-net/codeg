@@ -1,0 +1,103 @@
+{
+  "format": 1,
+  "id": "acme.native-tools",
+  "version": "2.0.0-beta.1",
+  "codeg": ">=0.53.0, <1",
+  "api": 1,
+  "title": {
+    "en": "Native tools"
+  },
+  "runtime": {
+    "binary": {
+      "darwin-aarch64": "bin/darwin-aarch64/ext",
+      "darwin-x86_64": "bin/darwin-x86_64/ext",
+      "linux-aarch64": "bin/linux-aarch64/ext",
+      "linux-x86_64": "bin/linux-x86_64/ext",
+      "windows-aarch64": "bin/windows-aarch64/ext.exe",
+      "windows-x86_64": "bin/windows-x86_64/ext.exe"
+    }
+  },
+  "capabilities": [
+    "agents:read",
+    "hooks:hostTool",
+    "permissions:respond"
+  ],
+  "contributes": {
+    "hooks": [
+      {
+        "event": "hostTool.before",
+        "onError": "deny",
+        "timeoutMs": 10000
+      }
+    ],
+    "mcp": [
+      {
+        "id": "files",
+        "command": "bin/mcp-server",
+        "agents": [
+          "claude_code",
+          "codex"
+        ]
+      }
+    ],
+    "agents": [
+      {
+        "id": "fast",
+        "name": "Fast agent",
+        "distribution": {
+          "uvx": {
+            "package": "fast-agent-acp==0.9.24",
+            "cmd": "fast-agent-acp"
+          }
+        }
+      },
+      {
+        "id": "native",
+        "name": "Native agent",
+        "description": "A native ACP agent.",
+        "license": "MIT",
+        "authors": [
+          "ACME"
+        ],
+        "distribution": {
+          "binary": {
+            "darwin-aarch64": {
+              "archive": "https://example.com/native-darwin-aarch64.tar.gz",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "cmd": "./native-agent",
+              "args": [
+                "acp"
+              ]
+            },
+            "linux-x86_64": {
+              "archive": "https://example.com/native-linux-x86_64.tar.gz",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "cmd": "./native-agent",
+              "args": [
+                "acp"
+              ],
+              "env": {
+                "NATIVE_MODE": "acp"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "bundled",
+        "name": "Bundled agent",
+        "distribution": {
+          "bundled": {
+            "node": "dist/agent.js",
+            "args": [
+              "--stdio"
+            ],
+            "env": {
+              "AGENT_MODE": "acp"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

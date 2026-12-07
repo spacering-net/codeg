@@ -1,0 +1,546 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codeg extension iframe bridge",
+  "description": "How an iframe panel and the Codeg window talk: the bootstrap the host injects (element id in `x-codeg-frame`), the hello the frame posts to its parent with a MessagePort, and the JSON-RPC 2.0 messages on that port. Host API methods a frame may call are listed in `x-codeg-host-methods`; their schemas are in api.schema.json.",
+  "x-codeg-frame": {
+    "version": 1,
+    "bootstrapElementId": "codeg-frame-bootstrap",
+    "helloType": "codeg-frame-hello",
+    "maxHeight": 10000,
+    "bootstrap": {
+      "$ref": "#/$defs/FrameBootstrap"
+    },
+    "hello": {
+      "$ref": "#/$defs/FrameWindowMessage"
+    },
+    "portMessage": {
+      "$ref": "#/$defs/Message"
+    }
+  },
+  "x-codeg-methods": [
+    {
+      "name": "frame/ready",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameReadyParams"
+      }
+    },
+    {
+      "name": "frame/context",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameContext"
+      }
+    },
+    {
+      "name": "frame/revoked",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameRevokedParams"
+      }
+    },
+    {
+      "name": "frame/request",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FrameRequestParams"
+      },
+      "result": true
+    },
+    {
+      "name": "frame/resize",
+      "direction": "frameToHost",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameResizeParams"
+      }
+    }
+  ],
+  "x-codeg-host-methods": [
+    "conversations/list",
+    "conversations/get",
+    "conversations/messages",
+    "conversations/create",
+    "conversations/sendPrompt",
+    "conversations/cancel",
+    "folders/list",
+    "folders/get",
+    "git/status",
+    "git/head",
+    "tasks/list",
+    "tasks/get",
+    "tasks/create",
+    "tasks/start",
+    "tasks/cancel",
+    "tasks/addNote",
+    "automations/list",
+    "automations/create",
+    "automations/runNow",
+    "notify/system",
+    "notify/toast",
+    "notify/channel",
+    "ui/openPanel",
+    "storage/get",
+    "storage/set",
+    "storage/delete",
+    "storage/keys",
+    "agents/list",
+    "usage/summary"
+  ],
+  "$defs": {
+    "ApiVersion": {
+      "type": "object",
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Major version; changes only with breaking changes."
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Minor version; grows as methods and fields are added."
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "description": "A host API version: major and minor."
+    },
+    "ExtError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "What kind of failure this is."
+        },
+        "message": {
+          "type": "string",
+          "description": "A short description for people."
+        },
+        "data": {
+          "description": "Structured detail, where the failing method documents one."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "A failed call, as it travels between the host and an extension, an iframe\npanel, the CLI or the frontend: the JSON-RPC 2.0 error object.\n\n`message` is for people (developers reading logs, a toast); programs branch\non `code` and, where a method documents it, on `data`.\n\nNever put a secret, a credential or a launch token into `message` or\n`data`: both reach extension code and logs. Local paths are fine."
+    },
+    "FrameBootstrap": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The bridge version (1)."
+        },
+        "credential": {
+          "type": "string",
+          "description": "A one-time credential: send it in the hello message. It works once,\nfor this iframe only."
+        }
+      },
+      "required": [
+        "version",
+        "credential"
+      ],
+      "description": "What the host injects into the panel's document, as JSON in\n`<script type=\"application/json\" id=\"codeg-frame-bootstrap\">`."
+    },
+    "FrameContext": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "$ref": "#/$defs/FrameTheme",
+          "description": "Codeg's theme."
+        },
+        "locale": {
+          "type": "string",
+          "description": "Codeg's interface language, e.g. `zh-CN`."
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace folder the window shows, if any."
+        },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameConversation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The conversation the window shows, if any."
+        }
+      },
+      "required": [
+        "theme",
+        "locale"
+      ],
+      "description": "What the panel is shown in: the params of `frame/context`, and part of\n`frame/ready`."
+    },
+    "FrameConversation": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its title, once it has one."
+        }
+      },
+      "required": [
+        "conversationId"
+      ],
+      "description": "A conversation, as a frame sees it."
+    },
+    "FrameReadyParams": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "$ref": "#/$defs/ApiVersion",
+          "description": "The host API version."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension the panel belongs to."
+        },
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "frameId": {
+          "type": "string",
+          "description": "This iframe's id (changes when the iframe is rebuilt)."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The host API methods this frame may call (the frame-callable methods\nthe extension holds the capabilities for)."
+        },
+        "context": {
+          "$ref": "#/$defs/FrameContext",
+          "description": "The panel's context."
+        }
+      },
+      "required": [
+        "api",
+        "instance",
+        "panel",
+        "frameId",
+        "methods",
+        "context"
+      ],
+      "description": "Params of `frame/ready`: the port is accepted."
+    },
+    "FrameRequestParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The request's name, chosen by the extension."
+        },
+        "input": {
+          "description": "The request's input."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "Params of `frame/request`: `codeg.request(name, input)` in the frame.\nThe host forwards it to the extension's process as `panel/request` for\nthis panel; the process's result (or error) is the response."
+    },
+    "FrameResizeParams": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The content's height in CSS pixels (at most 10000); the host clamps\nit to what the panel allows.",
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "height"
+      ],
+      "description": "Params of `frame/resize`: the height the frame's content needs."
+    },
+    "FrameRevokeReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "deactivated",
+          "description": "The extension was disabled, updated, reloaded or removed."
+        },
+        {
+          "type": "string",
+          "const": "replaced",
+          "description": "The iframe is being rebuilt; a new one gets a new port."
+        },
+        {
+          "type": "string",
+          "const": "closed",
+          "description": "The panel was closed."
+        }
+      ],
+      "description": "Why a frame's port was revoked."
+    },
+    "FrameRevokedParams": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/FrameRevokeReason",
+          "description": "Why."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "Params of `frame/revoked`: the port is about to close; calls on it fail\nfrom now on."
+    },
+    "FrameTheme": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ThemeMode",
+          "description": "Light or dark."
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Codeg's CSS custom properties and their current values, e.g.\n`{\"--background\": \"oklch(1 0 0)\"}`."
+        }
+      },
+      "required": [
+        "mode",
+        "variables"
+      ],
+      "description": "Codeg's theme, for the panel to match."
+    },
+    "FrameWindowMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The bridge version the frame speaks (1)."
+            },
+            "credential": {
+              "type": "string",
+              "description": "The bootstrap's credential."
+            },
+            "type": {
+              "type": "string",
+              "const": "codeg-frame-hello"
+            }
+          },
+          "required": [
+            "type",
+            "version",
+            "credential"
+          ],
+          "description": "Hands the host one end of a `MessageChannel` (transferred with the\nmessage) and proves which iframe it comes from."
+        }
+      ],
+      "description": "A message the frame posts to its parent window (not on the port)."
+    },
+    "FrameWorkspace": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The folder's id."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its display name."
+        },
+        "path": {
+          "type": "string",
+          "description": "Its absolute path on the backend's machine."
+        }
+      },
+      "required": [
+        "folderId",
+        "name",
+        "path"
+      ],
+      "description": "A workspace folder, as a frame sees it."
+    },
+    "InstanceId": {
+      "type": "string",
+      "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
+    },
+    "Message": {
+      "description": "One line of the protocol: a request, a notification or a response.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Request"
+        },
+        {
+          "$ref": "#/$defs/Notification"
+        },
+        {
+          "$ref": "#/$defs/Response"
+        }
+      ]
+    },
+    "Notification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Always `\"2.0\"`."
+        },
+        "method": {
+          "type": "string",
+          "description": "The method name."
+        },
+        "params": {
+          "description": "The params: an object; may be left out when the method takes none."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "description": "A notification: a call without an `id`, which gets no response."
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Always `\"2.0\"`."
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "Chosen by the sender, unique among its requests still waiting."
+        },
+        "method": {
+          "type": "string",
+          "description": "The method name."
+        },
+        "params": {
+          "description": "The params: an object; may be left out when the method takes none."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ],
+      "description": "A request: a call that gets exactly one response with the same `id`."
+    },
+    "RequestId": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "int64",
+          "description": "An integer id."
+        },
+        {
+          "type": "string",
+          "description": "A string id."
+        }
+      ],
+      "description": "The id of a request: an integer or a string."
+    },
+    "Response": {
+      "description": "The answer to a request: exactly one of `result` (any JSON value, `null` included) and `error`. `id` is `null` only when the request's id could not be read.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "result": true
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "$ref": "#/$defs/ExtError"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "error"
+          ]
+        }
+      ]
+    },
+    "ThemeMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "light",
+          "description": "Light."
+        },
+        {
+          "type": "string",
+          "const": "dark",
+          "description": "Dark."
+        }
+      ],
+      "description": "Light or dark."
+    }
+  }
+}

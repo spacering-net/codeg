@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "tool/call",
+  "params": {
+    "tool": "search-issues",
+    "input": {
+      "query": "login safari"
+    },
+    "conversationId": "12"
+  }
+}

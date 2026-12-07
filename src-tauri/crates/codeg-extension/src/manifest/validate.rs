@@ -1,0 +1,3060 @@
+//! Reading and checking a manifest and its package (plan §3.2, §3.3, §8.2).
+//!
+//! Three layers, each usable alone:
+//!
+//! 1. [`parse_manifest`]: bytes to [`Manifest`]. Names this Codeg does not know
+//!    (a newer `format` or `api`, a contribution kind, capability, hook,
+//!    event or platform) are reported as [`ManifestProblem::NeedsNewerCodeg`]
+//!    before typed parsing; any other mistake is located with a JSON Pointer
+//!    as precisely as the structure allows.
+//! 2. [`validate_manifest`]: the rules a manifest must follow by itself.
+//! 3. [`validate_package`]: the rules that need the package's files (as a
+//!    [`TreeDigest`]): referenced files exist, the current platform has a
+//!    runtime binary, and on the official channel the size limits.
+//!
+//! [`load_package`] runs all three on a directory. Problems are collected,
+//! not stopped at, so the install dialog and `codeg-cli extension validate`
+//! can list them all; every [`ManifestIssue`] says where
+//! ([`ManifestIssue::path`]) and why ([`ManifestIssue::problem`]).
+//!
+//! # Rules and the problem each one reports
+//!
+//! | Rule | Problem |
+//! |---|---|
+//! | the package root has `codeg-extension.json` | `manifestMissing` |
+//! | the manifest is JSON | `notJson` |
+//! | a `format` or `api` newer than this Codeg's, or an unknown contribution kind, capability, hook, event or platform key | `needsNewerCodeg` |
+//! | every field has the right shape (types, required fields, no unknown fields, ids, paths, versions, keybindings, theme literals) | `malformed` |
+//! | `format` is 1 and `api` is 1 | `malformed` (`needsNewerCodeg` when newer) |
+//! | `codeg` matches this Codeg's version | `codegVersionMismatch` |
+//! | hooks, events, commands, tools, status bar items, `nav.badge`, a declarative panel without `entry`, `settings.migrate` need `runtime` | `requiresRuntime` |
+//! | every hook and event has its capability | `missingCapability` |
+//! | a `hooks:*` / `events:*` capability is used (warning) | `unusedCapability` |
+//! | ids (and setting keys, hook events, events) are unique per kind | `duplicateId` |
+//! | a panel has placements, without repeats | `noPlacements`, `duplicatePlacement` |
+//! | `nav` needs the `page` placement | `navWithoutPage` |
+//! | at most one panel has `nav` | `multipleNavPanels` |
+//! | a frame panel's entry is an `.html` file under `ui/`; a declarative entry is `.json` | `frameEntryInvalid`, `declarativeEntryNotJson` |
+//! | a hook's `timeoutMs` is 1–10000 | `hookTimeoutOutOfRange` |
+//! | at most 3 status bar items | `tooManyStatusBarItems` |
+//! | `settings.version` is positive | `settingsVersionNotPositive` |
+//! | each setting field is consistent (secret is a string without default or enum, ranges on numbers, default fits) | `invalidSettingField` |
+//! | a tool's `input` / `output` is an object schema | `toolSchemaNotObject` |
+//! | MCP env names are valid and not `CODEG_*`; `${setting:<key>}` names a declared setting; an agent list is not empty | `invalidMcpServer` |
+//! | agent id charset and `ext~<ext_id>~<agent_id>` ≤ 64; npx and uvx pin an exact version; binary has a sha256, URL and cmd; bundled has one entry | `invalidAgent` |
+//! | a theme sets at least one value | `emptyTheme` |
+//! | a scheduled automation template has a valid cron | `invalidCron` |
+//! | a recommendation is `<publisher>/<name>` | `invalidRecommendation` |
+//! | text locales are Codeg's languages (warning) | `unknownLocale` |
+//! | referenced files exist and are files | `fileMissing`, `notAFile` |
+//! | the runtime has a binary for this platform | `unsupportedPlatform` |
+//! | an agent can run on this platform (warning) | `invalidAgent` (`unavailableOnPlatform`) |
+//! | the tree is a valid package (portable names, links inside, …) | `invalidTree` |
+//! | official channel: package size, file count, per-platform runtime, panel spec | `packageTooLarge`, `tooManyFiles`, `runtimeTooLarge`, `panelSpecTooLarge` |
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::capability::{Capability, EventName, HookEvent};
+use crate::error::ExtError;
+use crate::platform_key::PlatformKey;
+use crate::settings::{check_setting_value, setting_references, SettingsProblem};
+use crate::text::{locale_eq, LocalizedText, APP_LOCALES};
+use crate::tree_hash::{
+    digest_tree, resolve_link_target, ExecutableBits, TreeDigest, TreeEntry, TreeHashError,
+};
+
+use super::{
+    AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, Manifest, McpAgents,
+    PanelPlacement, PanelUi, RuntimeSpec, SettingField, SettingType, CONTRIBUTION_KEYS,
+    HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS, MAX_STATUS_BAR_ITEMS,
+};
+
+/// Longest `ext~<ext_id>~<agent_id>`, the custom agent id rule of
+/// `codeg_protocol::models::agent`.
+pub const MAX_EXTENSION_AGENT_ID_LEN: usize = 64;
+
+// ---------------------------------------------------------------------------
+// Issues
+// ---------------------------------------------------------------------------
+
+/// How bad an issue is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueSeverity {
+    /// The package cannot be installed or run.
+    Error,
+    /// Worth telling the author; the package works.
+    Warning,
+}
+
+/// A name this Codeg does not know.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum UnknownItem {
+    /// The manifest `format`.
+    #[error("manifest format")]
+    Format,
+    /// The host API major version, `api`.
+    #[error("host API version")]
+    Api,
+    /// A key of `contributes`.
+    #[error("contribution kind")]
+    Contribution,
+    /// A capability.
+    #[error("capability")]
+    Capability,
+    /// A hook event.
+    #[error("hook")]
+    HookEvent,
+    /// An event name.
+    #[error("event")]
+    EventName,
+    /// A platform key.
+    #[error("platform")]
+    Platform,
+}
+
+/// A contribution that needs the extension's own process.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum RuntimeOnly {
+    /// `contributes.hooks`.
+    #[error("hooks")]
+    Hooks,
+    /// `contributes.events`.
+    #[error("events")]
+    Events,
+    /// `contributes.commands`.
+    #[error("commands")]
+    Commands,
+    /// `contributes.tools`.
+    #[error("tools")]
+    Tools,
+    /// `contributes.statusBar`.
+    #[error("status bar items")]
+    StatusBar,
+    /// `nav.badge` on a panel.
+    #[error("a navigation badge")]
+    NavBadge,
+    /// A declarative panel without `entry` (its spec would come from the
+    /// process).
+    #[error("a panel without an entry file")]
+    PanelWithoutEntry,
+    /// `settings.migrate`.
+    #[error("settings migration")]
+    SettingsMigration,
+}
+
+/// Which schema of a tool.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolSchemaKind {
+    /// `input`.
+    #[error("input")]
+    Input,
+    /// `output`.
+    #[error("output")]
+    Output,
+}
+
+/// What is wrong with a setting field.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingFieldIssue {
+    /// `default` has another type than the field.
+    #[error("the default value has the wrong type")]
+    DefaultWrongType,
+    /// `default` is not one of `enum`.
+    #[error("the default value is not one of the allowed values")]
+    DefaultNotAllowed,
+    /// `default` is outside `min`/`max`.
+    #[error("the default value is outside min/max")]
+    DefaultOutOfRange,
+    /// A secret field has a default.
+    #[error("a secret field cannot have a default value")]
+    SecretWithDefault,
+    /// A secret field is not a string.
+    #[error("a secret field must be a string")]
+    SecretNotString,
+    /// A secret field has `enum`.
+    #[error("a secret field cannot have allowed values")]
+    SecretWithEnum,
+    /// `multiline` on a non-string field.
+    #[error("only a string field can be multiline")]
+    MultilineNotString,
+    /// `min`/`max` on a field that is not a number or integer.
+    #[error("min and max only apply to number and integer fields")]
+    RangeNotNumeric,
+    /// `min` is greater than `max`.
+    #[error("min is greater than max")]
+    MinAboveMax,
+    /// `min`/`max` of an integer field is not a whole number.
+    #[error("min and max of an integer field must be whole numbers")]
+    BoundNotInteger,
+    /// `enum` is empty.
+    #[error("the list of allowed values is empty")]
+    EmptyEnum,
+    /// A value of `enum` has another type than the field.
+    #[error("an allowed value has the wrong type")]
+    EnumValueWrongType,
+    /// A value appears twice in `enum`.
+    #[error("an allowed value appears twice")]
+    DuplicateEnumValue,
+    /// `enumTitles` without `enum`, or of another length.
+    #[error("enumTitles must have one title per allowed value")]
+    EnumTitlesMismatch,
+}
+
+/// What is wrong with an MCP server declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum McpIssue {
+    /// An environment variable name is not `[A-Za-z_][A-Za-z0-9_]*`.
+    #[error("invalid environment variable name {name:?}")]
+    EnvNameInvalid {
+        /// The name.
+        name: String,
+    },
+    /// An environment variable name starts with `CODEG_`, which Codeg keeps
+    /// for itself.
+    #[error("environment variable {name:?} is reserved for Codeg")]
+    EnvNameReserved {
+        /// The name.
+        name: String,
+    },
+    /// A value has `${` that is not a well-formed `${setting:<key>}`.
+    #[error("environment variable {name:?} has a malformed `${{setting:…}}` reference")]
+    PlaceholderInvalid {
+        /// The variable's name.
+        name: String,
+    },
+    /// `${setting:<key>}` names a setting the manifest does not declare.
+    #[error("environment variable {name:?} refers to undeclared setting {key:?}")]
+    UnknownSetting {
+        /// The variable's name.
+        name: String,
+        /// The setting key referred to.
+        key: String,
+    },
+    /// `agents` is an empty list.
+    #[error("the list of agents is empty")]
+    EmptyAgentList,
+}
+
+/// What is wrong with an agent declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AgentIssue {
+    /// The id is not letters, digits, `.`, `_`, `-` (not starting with `.`).
+    #[error(
+        "the agent id may only have letters, digits, `.`, `_` and `-`, and not start with `.`"
+    )]
+    IdInvalid,
+    /// `ext~<extension id>~<agent id>` is longer than 64 characters.
+    #[error("`ext~<extension id>~<agent id>` is {length} characters, more than {max}")]
+    IdTooLong {
+        /// Its length.
+        length: u32,
+        /// The limit, 64.
+        max: u32,
+    },
+    /// The name is empty.
+    #[error("the agent name is empty")]
+    NameEmpty,
+    /// npx's package does not pin an exact version.
+    #[error("npx package {package:?} must name an exact version, like `@scope/name@1.2.3`")]
+    NpxVersionNotExact {
+        /// The package as written.
+        package: String,
+    },
+    /// uvx's package does not pin an exact version.
+    #[error("uvx package {package:?} must name an exact version, like `name==1.2.3`")]
+    UvxVersionNotExact {
+        /// The package as written.
+        package: String,
+    },
+    /// `binary` lists no platform.
+    #[error("the binary distribution lists no platform")]
+    NoPlatforms,
+    /// A platform's `sha256` is not 64 hex digits.
+    #[error("the {platform} archive's sha256 is not 64 hex digits")]
+    Sha256Invalid {
+        /// The platform.
+        platform: PlatformKey,
+    },
+    /// A platform's archive URL is not http(s).
+    #[error("the {platform} archive URL must be http or https")]
+    ArchiveUrlInvalid {
+        /// The platform.
+        platform: PlatformKey,
+    },
+    /// A platform's `cmd` is empty.
+    #[error("the {platform} archive has no `cmd`")]
+    CmdEmpty {
+        /// The platform.
+        platform: PlatformKey,
+    },
+    /// `bundled` has both or neither of `node` and `binary`.
+    #[error("a bundled distribution has exactly one of `node` and `binary`")]
+    BundledEntry,
+    /// An environment variable name is not `[A-Za-z_][A-Za-z0-9_]*`.
+    #[error("invalid environment variable name {name:?}")]
+    EnvNameInvalid {
+        /// The name.
+        name: String,
+    },
+    /// The agent cannot run on this platform (a warning).
+    #[error("the agent has nothing to run on this platform")]
+    UnavailableOnPlatform,
+}
+
+/// What is wrong, with the details the interface needs to say so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ManifestProblem {
+    /// The package root has no `codeg-extension.json`.
+    #[error("the package has no codeg-extension.json at its root")]
+    ManifestMissing,
+    /// The manifest is not JSON.
+    #[error("the manifest is not valid JSON: {message}")]
+    NotJson {
+        /// The parser's message.
+        message: String,
+    },
+    /// A value has the wrong shape: a type, a missing or unknown field, a
+    /// malformed id, path, version, keybinding or theme literal.
+    #[error("{message}")]
+    Malformed {
+        /// What the parser said.
+        message: String,
+    },
+    /// The manifest uses something this Codeg does not know: it needs a
+    /// newer Codeg.
+    #[error("needs a newer Codeg: unknown {item} {value:?}")]
+    NeedsNewerCodeg {
+        /// What kind of name.
+        item: UnknownItem,
+        /// The name (or number) as written.
+        value: String,
+    },
+    /// The extension's `codeg` range does not include this Codeg.
+    #[error("the extension needs Codeg {required}; this is {host}")]
+    CodegVersionMismatch {
+        /// The `codeg` range.
+        required: String,
+        /// This Codeg's version.
+        host: String,
+    },
+    /// The contribution needs `runtime`.
+    #[error("{what} need the extension to have a runtime")]
+    RequiresRuntime {
+        /// What needs it.
+        what: RuntimeOnly,
+    },
+    /// A hook or event needs a capability the manifest does not declare.
+    #[error("needs the {capability} capability")]
+    MissingCapability {
+        /// The missing capability.
+        capability: Capability,
+    },
+    /// A `hooks:*` or `events:*` capability nothing uses (a warning).
+    #[error("capability {capability} is declared but nothing uses it")]
+    UnusedCapability {
+        /// The capability.
+        capability: Capability,
+    },
+    /// Two contributions of a kind share an id.
+    #[error("{contribution:?} id {id:?} is used twice")]
+    DuplicateId {
+        /// Which kind.
+        contribution: ContributionKind,
+        /// The repeated id.
+        id: String,
+    },
+    /// A panel has no placements.
+    #[error("a panel needs at least one placement")]
+    NoPlacements,
+    /// A panel lists a placement twice.
+    #[error("a placement is listed twice")]
+    DuplicatePlacement,
+    /// `nav` without the `page` placement.
+    #[error("`nav` needs the `page` placement")]
+    NavWithoutPage,
+    /// More than one panel declares `nav`.
+    #[error("only one panel may declare `nav`; these do: {panels:?}")]
+    MultipleNavPanels {
+        /// The panels that declare it.
+        panels: Vec<String>,
+    },
+    /// A frame panel without an `.html` entry under `ui/`.
+    #[error("a frame panel needs an `.html` entry under `ui/`")]
+    FrameEntryInvalid,
+    /// A declarative panel's entry is not a `.json` file.
+    #[error("a declarative panel's entry must be a `.json` spec")]
+    DeclarativeEntryNotJson,
+    /// A hook's `timeoutMs` is 0 or over the limit.
+    #[error("hook timeout {timeout_ms} ms is outside 1–{max} ms")]
+    HookTimeoutOutOfRange {
+        /// The declared limit.
+        timeout_ms: u32,
+        /// The maximum, 10000.
+        max: u32,
+    },
+    /// More status bar items than allowed.
+    #[error("{count} status bar items; at most {max}")]
+    TooManyStatusBarItems {
+        /// How many are declared.
+        count: u32,
+        /// The maximum, 3.
+        max: u32,
+    },
+    /// `settings.version` is 0.
+    #[error("settings.version must be a positive integer")]
+    SettingsVersionNotPositive,
+    /// A setting field is inconsistent.
+    #[error("setting {key:?}: {reason}")]
+    InvalidSettingField {
+        /// The field's key.
+        key: String,
+        /// What is wrong.
+        reason: SettingFieldIssue,
+    },
+    /// A tool schema is not an object schema.
+    #[error("the tool's {schema} must be an object schema (`\"type\": \"object\"`)")]
+    ToolSchemaNotObject {
+        /// Which schema.
+        schema: ToolSchemaKind,
+    },
+    /// An MCP server declaration is invalid.
+    #[error("MCP server {id:?}: {reason}")]
+    InvalidMcpServer {
+        /// The server's id.
+        id: String,
+        /// What is wrong.
+        reason: McpIssue,
+    },
+    /// An agent declaration is invalid.
+    #[error("agent {id:?}: {reason}")]
+    InvalidAgent {
+        /// The agent's id.
+        id: String,
+        /// What is wrong.
+        reason: AgentIssue,
+    },
+    /// A theme or terminal theme sets nothing.
+    #[error("theme {id:?} sets no value")]
+    EmptyTheme {
+        /// The theme's id.
+        id: String,
+    },
+    /// A scheduled automation template without a valid cron expression.
+    #[error("automation template {id:?} needs a valid five-field cron expression")]
+    InvalidCron {
+        /// The template's id.
+        id: String,
+        /// The expression, if any.
+        cron: Option<String>,
+    },
+    /// A recommendation that is not `<publisher>/<name>`.
+    #[error("recommendation {item_ref:?} is not `<publisher>/<name>`")]
+    InvalidRecommendation {
+        /// The reference as written.
+        item_ref: String,
+    },
+    /// Text in a language Codeg does not ship (a warning).
+    #[error("locale {locale:?} is not one of Codeg's languages")]
+    UnknownLocale {
+        /// The locale tag.
+        locale: String,
+    },
+    /// A referenced file is not in the package.
+    #[error("{file:?} is not in the package")]
+    FileMissing {
+        /// The path.
+        file: String,
+    },
+    /// A referenced path is a directory.
+    #[error("{file:?} is a directory, not a file")]
+    NotAFile {
+        /// The path.
+        file: String,
+    },
+    /// The runtime has no binary for this platform.
+    #[error("the package has no runtime binary for this platform")]
+    UnsupportedPlatform {
+        /// This platform, if it has a key.
+        platform: Option<PlatformKey>,
+        /// The platforms the package has.
+        available: Vec<PlatformKey>,
+    },
+    /// The package's files are not a valid package tree.
+    #[error("invalid package tree: {message}")]
+    InvalidTree {
+        /// The tree hash error code (`caseCollision`, `symlinkEscapes`, …).
+        code: String,
+        /// Its message.
+        message: String,
+    },
+    /// A package file could not be read.
+    #[error("cannot read {file:?}: {message}")]
+    Unreadable {
+        /// The file.
+        file: String,
+        /// The I/O error.
+        message: String,
+    },
+    /// Official channel: the package is too large.
+    #[error("the package is {bytes} bytes; the limit is {limit}")]
+    PackageTooLarge {
+        /// Its size.
+        bytes: u64,
+        /// The limit.
+        limit: u64,
+    },
+    /// Official channel: too many files.
+    #[error("the package has {files} files; the limit is {limit}")]
+    TooManyFiles {
+        /// How many.
+        files: u64,
+        /// The limit.
+        limit: u64,
+    },
+    /// Official channel: one platform's runtime binary is too large.
+    #[error("the {platform} runtime is {bytes} bytes; the limit is {limit}")]
+    RuntimeTooLarge {
+        /// The platform.
+        platform: PlatformKey,
+        /// Its size.
+        bytes: u64,
+        /// The limit.
+        limit: u64,
+    },
+    /// Official channel: a panel spec is too large.
+    #[error("panel {panel:?}'s spec is {bytes} bytes; the limit is {limit}")]
+    PanelSpecTooLarge {
+        /// The panel's id.
+        panel: String,
+        /// Its size.
+        bytes: u64,
+        /// The limit.
+        limit: u64,
+    },
+}
+
+/// One problem, where it is, and how bad.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestIssue {
+    /// JSON Pointer into `codeg-extension.json` (`""` for the whole file or
+    /// package, `/contributes/panels/0/entry`, …).
+    pub path: String,
+    /// Error or warning.
+    pub severity: IssueSeverity,
+    /// What is wrong.
+    pub problem: ManifestProblem,
+    /// An English sentence, for logs and as the interface's fallback.
+    pub message: String,
+}
+
+impl ManifestIssue {
+    /// An error at `path`.
+    pub fn error(path: impl Into<String>, problem: ManifestProblem) -> Self {
+        Self::new(path, IssueSeverity::Error, problem)
+    }
+
+    /// A warning at `path`.
+    pub fn warning(path: impl Into<String>, problem: ManifestProblem) -> Self {
+        Self::new(path, IssueSeverity::Warning, problem)
+    }
+
+    fn new(path: impl Into<String>, severity: IssueSeverity, problem: ManifestProblem) -> Self {
+        let path = path.into();
+        let message = if path.is_empty() {
+            problem.to_string()
+        } else {
+            format!("{path}: {problem}")
+        };
+        Self {
+            path,
+            severity,
+            problem,
+            message,
+        }
+    }
+
+    /// Whether this is an error.
+    pub fn is_error(&self) -> bool {
+        self.severity == IssueSeverity::Error
+    }
+}
+
+/// Every issue found, errors and warnings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationReport {
+    /// In the order found.
+    pub issues: Vec<ManifestIssue>,
+}
+
+impl ValidationReport {
+    /// A report with one issue.
+    pub fn single(issue: ManifestIssue) -> Self {
+        Self {
+            issues: vec![issue],
+        }
+    }
+
+    /// Adds an issue.
+    pub fn push(&mut self, issue: ManifestIssue) {
+        self.issues.push(issue);
+    }
+
+    /// Adds an error.
+    pub fn error(&mut self, path: impl Into<String>, problem: ManifestProblem) {
+        self.issues.push(ManifestIssue::error(path, problem));
+    }
+
+    /// Adds a warning.
+    pub fn warning(&mut self, path: impl Into<String>, problem: ManifestProblem) {
+        self.issues.push(ManifestIssue::warning(path, problem));
+    }
+
+    /// Adds every issue of `other`.
+    pub fn extend(&mut self, other: ValidationReport) {
+        self.issues.extend(other.issues);
+    }
+
+    /// Whether any issue is an error.
+    pub fn has_errors(&self) -> bool {
+        self.issues.iter().any(ManifestIssue::is_error)
+    }
+
+    /// The errors.
+    pub fn errors(&self) -> impl Iterator<Item = &ManifestIssue> + '_ {
+        self.issues.iter().filter(|issue| issue.is_error())
+    }
+
+    /// The warnings.
+    pub fn warnings(&self) -> impl Iterator<Item = &ManifestIssue> + '_ {
+        self.issues.iter().filter(|issue| !issue.is_error())
+    }
+
+    /// Whether any issue says the package needs a newer Codeg.
+    pub fn needs_newer_codeg(&self) -> bool {
+        self.issues.iter().any(|issue| {
+            matches!(
+                issue.problem,
+                ManifestProblem::NeedsNewerCodeg { .. }
+                    | ManifestProblem::CodegVersionMismatch { .. }
+            )
+        })
+    }
+
+    /// One line for logs: the first error and how many more.
+    pub fn summary(&self) -> String {
+        let errors: Vec<&ManifestIssue> = self.errors().collect();
+        match errors.as_slice() {
+            [] => "no errors".to_owned(),
+            [only] => only.message.clone(),
+            [first, rest @ ..] => format!("{} (and {} more)", first.message, rest.len()),
+        }
+    }
+
+    /// `Err` with the whole report when there is an error; otherwise the
+    /// warnings.
+    pub fn into_result(self) -> Result<Vec<ManifestIssue>, ManifestError> {
+        if self.has_errors() {
+            Err(ManifestError::Invalid(self))
+        } else {
+            Ok(self.issues)
+        }
+    }
+}
+
+/// Why a manifest or a package could not be accepted.
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    /// The package breaks one or more rules; the report lists them all
+    /// (warnings included).
+    #[error("invalid extension package: {}", .0.summary())]
+    Invalid(ValidationReport),
+    /// Reading the package failed.
+    #[error("cannot read {path}: {source}")]
+    Io {
+        /// What was being read.
+        path: PathBuf,
+        /// Why it failed.
+        #[source]
+        source: io::Error,
+    },
+    /// An extension-boundary error (skeletons return `not_implemented`).
+    #[error(transparent)]
+    Ext(Box<ExtError>),
+}
+
+impl From<ExtError> for ManifestError {
+    fn from(error: ExtError) -> Self {
+        ManifestError::Ext(Box::new(error))
+    }
+}
+
+impl ManifestError {
+    /// The report, when the package itself is at fault.
+    pub fn report(&self) -> Option<&ValidationReport> {
+        match self {
+            ManifestError::Invalid(report) => Some(report),
+            _ => None,
+        }
+    }
+
+    fn invalid(path: &str, problem: ManifestProblem) -> Self {
+        ManifestError::Invalid(ValidationReport::single(ManifestIssue::error(
+            path, problem,
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Context
+// ---------------------------------------------------------------------------
+
+/// The Codeg a manifest is checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCompat {
+    /// This Codeg's version, matched against the manifest's `codeg`.
+    pub version: semver::Version,
+}
+
+impl HostCompat {
+    /// The Codeg this crate was built for (the workspace version).
+    pub fn current() -> Self {
+        Self {
+            version: semver::Version::parse(env!("CARGO_PKG_VERSION"))
+                .unwrap_or_else(|_| semver::Version::new(0, 0, 0)),
+        }
+    }
+
+    /// A given version (tests, the CLI checking for another host).
+    pub fn new(version: semver::Version) -> Self {
+        Self { version }
+    }
+}
+
+/// The official channel's size limits (plan §3.2), as SRN's `/config` gives
+/// them under `extensions.limits`. Self-installed packages have none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionLimits {
+    /// The whole unpacked package, in bytes.
+    pub package_bytes: u64,
+    /// One platform's runtime binary (`runtime.binary.<platform>`), in bytes.
+    pub runtime_bytes: u64,
+    /// Number of files.
+    pub files: u64,
+    /// One declarative panel's spec file, in bytes.
+    pub panel_spec_bytes: u64,
+}
+
+impl ExtensionLimits {
+    /// The plan's provisional limits: 64 MiB, 32 MiB per platform runtime,
+    /// 2000 files, 256 KiB per panel spec.
+    pub const OFFICIAL_DEFAULT: ExtensionLimits = ExtensionLimits {
+        package_bytes: 64 * 1024 * 1024,
+        runtime_bytes: 32 * 1024 * 1024,
+        files: 2000,
+        panel_spec_bytes: 256 * 1024,
+    };
+}
+
+/// What [`validate_package`] checks against.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageRules {
+    /// The platform the package must run on (usually
+    /// [`PlatformKey::current`]); `None` when this host's platform has no key.
+    pub platform: Option<PlatformKey>,
+    /// The official channel's limits; `None` for self-installed packages.
+    pub limits: Option<ExtensionLimits>,
+}
+
+impl PackageRules {
+    /// This platform, no size limits (self-installed sources, local
+    /// development).
+    pub fn self_installed() -> Self {
+        Self {
+            platform: PlatformKey::current(),
+            limits: None,
+        }
+    }
+
+    /// This platform with the official channel's limits.
+    pub fn official(limits: ExtensionLimits) -> Self {
+        Self {
+            platform: PlatformKey::current(),
+            limits: Some(limits),
+        }
+    }
+}
+
+/// A package that passed every check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedPackage {
+    /// Its manifest.
+    pub manifest: Manifest,
+    /// Its tree: hash, entries, totals.
+    pub digest: TreeDigest,
+    /// Warnings (no errors).
+    pub warnings: Vec<ManifestIssue>,
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+/// Parses `codeg-extension.json` (a UTF-8 byte order mark is skipped).
+///
+/// Unknown names are reported as [`ManifestProblem::NeedsNewerCodeg`]; other
+/// shape errors as [`ManifestProblem::Malformed`] at the innermost field or
+/// list item that fails. Does not run [`validate_manifest`].
+pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ManifestError> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let value: Value = serde_json::from_slice(bytes).map_err(|error| {
+        ManifestError::invalid(
+            "",
+            ManifestProblem::NotJson {
+                message: error.to_string(),
+            },
+        )
+    })?;
+    parse_manifest_value(&value)
+}
+
+/// [`parse_manifest`] for an already parsed JSON value.
+pub fn parse_manifest_value(value: &Value) -> Result<Manifest, ManifestError> {
+    let newer = forward_compat_issues(value);
+    if !newer.is_empty() {
+        return Err(ManifestError::Invalid(ValidationReport { issues: newer }));
+    }
+    Manifest::deserialize(value).map_err(|error| {
+        let issue = match first_failure(value) {
+            Some((path, message)) => {
+                ManifestIssue::error(path, ManifestProblem::Malformed { message })
+            }
+            None => ManifestIssue::error(
+                "",
+                ManifestProblem::Malformed {
+                    message: error.to_string(),
+                },
+            ),
+        };
+        ManifestError::Invalid(ValidationReport::single(issue))
+    })
+}
+
+/// One JSON Pointer segment, escaped (`~` → `~0`, `/` → `~1`).
+fn pointer_segment(segment: &str) -> String {
+    segment.replace('~', "~0").replace('/', "~1")
+}
+
+fn needs_newer(pointer: String, item: UnknownItem, value: String) -> ManifestIssue {
+    ManifestIssue::error(pointer, ManifestProblem::NeedsNewerCodeg { item, value })
+}
+
+/// The "this Codeg does not know that name" issues, found on the raw JSON so
+/// they win over shape errors.
+fn forward_compat_issues(value: &Value) -> Vec<ManifestIssue> {
+    let mut issues = Vec::new();
+    let Some(root) = value.as_object() else {
+        return issues;
+    };
+    if let Some(format) = root.get("format").and_then(Value::as_u64) {
+        if format > u64::from(MANIFEST_FORMAT) {
+            // A newer format may change everything else; report only this.
+            issues.push(needs_newer(
+                "/format".to_owned(),
+                UnknownItem::Format,
+                format.to_string(),
+            ));
+            return issues;
+        }
+    }
+    if let Some(api) = root.get("api").and_then(Value::as_u64) {
+        if api > u64::from(HOST_API_MAJOR) {
+            issues.push(needs_newer(
+                "/api".to_owned(),
+                UnknownItem::Api,
+                api.to_string(),
+            ));
+        }
+    }
+    if let Some(list) = root.get("capabilities").and_then(Value::as_array) {
+        for (index, item) in list.iter().enumerate() {
+            if let Some(name) = item.as_str() {
+                if name.parse::<Capability>().is_err() {
+                    issues.push(needs_newer(
+                        format!("/capabilities/{index}"),
+                        UnknownItem::Capability,
+                        name.to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(binary) = root
+        .get("runtime")
+        .and_then(|runtime| runtime.get("binary"))
+        .and_then(Value::as_object)
+    {
+        unknown_platforms(binary, "/runtime/binary", &mut issues);
+    }
+    if let Some(contributes) = root.get("contributes").and_then(Value::as_object) {
+        for key in contributes.keys() {
+            if !CONTRIBUTION_KEYS.contains(&key.as_str()) {
+                issues.push(needs_newer(
+                    format!("/contributes/{}", pointer_segment(key)),
+                    UnknownItem::Contribution,
+                    key.clone(),
+                ));
+            }
+        }
+        if let Some(hooks) = contributes.get("hooks").and_then(Value::as_array) {
+            for (index, hook) in hooks.iter().enumerate() {
+                if let Some(event) = hook.get("event").and_then(Value::as_str) {
+                    if event.parse::<HookEvent>().is_err() {
+                        issues.push(needs_newer(
+                            format!("/contributes/hooks/{index}/event"),
+                            UnknownItem::HookEvent,
+                            event.to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(events) = contributes.get("events").and_then(Value::as_array) {
+            for (index, event) in events.iter().enumerate() {
+                if let Some(name) = event.as_str() {
+                    if name.parse::<EventName>().is_err() {
+                        issues.push(needs_newer(
+                            format!("/contributes/events/{index}"),
+                            UnknownItem::EventName,
+                            name.to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(agents) = contributes.get("agents").and_then(Value::as_array) {
+            for (index, agent) in agents.iter().enumerate() {
+                let distribution = agent.get("distribution");
+                if let Some(binary) = distribution
+                    .and_then(|d| d.get("binary"))
+                    .and_then(Value::as_object)
+                {
+                    unknown_platforms(
+                        binary,
+                        &format!("/contributes/agents/{index}/distribution/binary"),
+                        &mut issues,
+                    );
+                }
+                if let Some(binary) = distribution
+                    .and_then(|d| d.get("bundled"))
+                    .and_then(|b| b.get("binary"))
+                    .and_then(Value::as_object)
+                {
+                    unknown_platforms(
+                        binary,
+                        &format!("/contributes/agents/{index}/distribution/bundled/binary"),
+                        &mut issues,
+                    );
+                }
+            }
+        }
+    }
+    issues
+}
+
+fn unknown_platforms(
+    map: &serde_json::Map<String, Value>,
+    pointer: &str,
+    issues: &mut Vec<ManifestIssue>,
+) {
+    for key in map.keys() {
+        if key.parse::<PlatformKey>().is_err() {
+            issues.push(needs_newer(
+                format!("{pointer}/{}", pointer_segment(key)),
+                UnknownItem::Platform,
+                key.clone(),
+            ));
+        }
+    }
+}
+
+/// The innermost known place where typed parsing fails, with serde's
+/// message.
+fn first_failure(value: &Value) -> Option<(String, String)> {
+    fn check<T: DeserializeOwned>(value: &Value, pointer: &str) -> Option<(String, String)> {
+        let at = value.pointer(pointer)?;
+        match T::deserialize(at) {
+            Ok(_) => None,
+            Err(error) => Some((pointer.to_owned(), error.to_string())),
+        }
+    }
+
+    fn check_items<T: DeserializeOwned>(value: &Value, pointer: &str) -> Option<(String, String)> {
+        let items = value.pointer(pointer)?.as_array()?;
+        items.iter().enumerate().find_map(|(index, item)| {
+            T::deserialize(item)
+                .err()
+                .map(|error| (format!("{pointer}/{index}"), error.to_string()))
+        })
+    }
+
+    check::<u32>(value, "/format")
+        .or_else(|| check::<crate::ids::ExtensionId>(value, "/id"))
+        .or_else(|| check::<super::PackageVersion>(value, "/version"))
+        .or_else(|| check::<super::VersionRange>(value, "/codeg"))
+        .or_else(|| check::<u32>(value, "/api"))
+        .or_else(|| check::<LocalizedText>(value, "/title"))
+        .or_else(|| check::<LocalizedText>(value, "/description"))
+        .or_else(|| check::<super::IconRef>(value, "/icon"))
+        .or_else(|| check::<RuntimeSpec>(value, "/runtime"))
+        .or_else(|| check::<BTreeSet<Capability>>(value, "/capabilities"))
+        .or_else(|| check_items::<SettingField>(value, "/contributes/settings/fields"))
+        .or_else(|| check::<super::SettingsSchema>(value, "/contributes/settings"))
+        .or_else(|| check_items::<super::ToolContribution>(value, "/contributes/tools"))
+        .or_else(|| check_items::<super::CommandContribution>(value, "/contributes/commands"))
+        .or_else(|| check_items::<super::PanelContribution>(value, "/contributes/panels"))
+        .or_else(|| check_items::<super::StatusBarContribution>(value, "/contributes/statusBar"))
+        .or_else(|| check_items::<super::HookContribution>(value, "/contributes/hooks"))
+        .or_else(|| check_items::<EventName>(value, "/contributes/events"))
+        .or_else(|| check_items::<super::McpServerContribution>(value, "/contributes/mcp"))
+        .or_else(|| check_items::<AgentContribution>(value, "/contributes/agents"))
+        .or_else(|| check_items::<super::ThemeContribution>(value, "/contributes/themes"))
+        .or_else(|| {
+            check_items::<super::TerminalThemeContribution>(value, "/contributes/terminalThemes")
+        })
+        .or_else(|| {
+            check_items::<super::QuickMessageContribution>(value, "/contributes/quickMessages")
+        })
+        .or_else(|| {
+            check_items::<super::AutomationTemplateContribution>(
+                value,
+                "/contributes/automationTemplates",
+            )
+        })
+        .or_else(|| check::<super::Contributes>(value, "/contributes"))
+        .or_else(|| check_items::<super::Recommendation>(value, "/recommends"))
+}
+
+// ---------------------------------------------------------------------------
+// Manifest rules
+// ---------------------------------------------------------------------------
+
+/// Checks a manifest's own rules (see the module table). Collects every
+/// issue.
+pub fn validate_manifest(manifest: &Manifest, host: &HostCompat) -> ValidationReport {
+    let mut report = ValidationReport::default();
+
+    if manifest.format > MANIFEST_FORMAT {
+        report.error(
+            "/format",
+            ManifestProblem::NeedsNewerCodeg {
+                item: UnknownItem::Format,
+                value: manifest.format.to_string(),
+            },
+        );
+        return report;
+    }
+    if manifest.format != MANIFEST_FORMAT {
+        report.error(
+            "/format",
+            ManifestProblem::Malformed {
+                message: format!("format must be {MANIFEST_FORMAT}"),
+            },
+        );
+    }
+    if manifest.api > HOST_API_MAJOR {
+        report.error(
+            "/api",
+            ManifestProblem::NeedsNewerCodeg {
+                item: UnknownItem::Api,
+                value: manifest.api.to_string(),
+            },
+        );
+    } else if manifest.api != HOST_API_MAJOR {
+        report.error(
+            "/api",
+            ManifestProblem::Malformed {
+                message: format!("api must be {HOST_API_MAJOR}"),
+            },
+        );
+    }
+    if !manifest.codeg.matches(&host.version) {
+        report.error(
+            "/codeg",
+            ManifestProblem::CodegVersionMismatch {
+                required: manifest.codeg.as_str().to_owned(),
+                host: host.version.to_string(),
+            },
+        );
+    }
+
+    check_locales(&mut report, "/title", &manifest.title);
+    if let Some(description) = &manifest.description {
+        check_locales(&mut report, "/description", description);
+    }
+
+    check_runtime_only(manifest, &mut report);
+    check_capabilities(manifest, &mut report);
+    check_ids(manifest, &mut report);
+    check_panels(manifest, &mut report);
+    check_hooks(manifest, &mut report);
+    check_settings(manifest, &mut report);
+    check_tools(manifest, &mut report);
+    check_mcp(manifest, &mut report);
+    check_agents(manifest, &mut report);
+    check_themes(manifest, &mut report);
+    check_texts(manifest, &mut report);
+    check_automation_templates(manifest, &mut report);
+    check_recommendations(manifest, &mut report);
+    report
+}
+
+fn check_locales(report: &mut ValidationReport, pointer: &str, text: &LocalizedText) {
+    for locale in text.locales() {
+        if !APP_LOCALES.iter().any(|known| locale_eq(known, locale)) {
+            report.warning(
+                format!("{pointer}/{}", pointer_segment(locale)),
+                ManifestProblem::UnknownLocale {
+                    locale: locale.to_owned(),
+                },
+            );
+        }
+    }
+}
+
+fn check_runtime_only(manifest: &Manifest, report: &mut ValidationReport) {
+    if manifest.runtime.is_some() {
+        return;
+    }
+    let contributes = &manifest.contributes;
+    let mut needs = |pointer: String, what: RuntimeOnly| {
+        report.error(pointer, ManifestProblem::RequiresRuntime { what });
+    };
+    if !contributes.hooks.is_empty() {
+        needs("/contributes/hooks".to_owned(), RuntimeOnly::Hooks);
+    }
+    if !contributes.events.is_empty() {
+        needs("/contributes/events".to_owned(), RuntimeOnly::Events);
+    }
+    if !contributes.commands.is_empty() {
+        needs("/contributes/commands".to_owned(), RuntimeOnly::Commands);
+    }
+    if !contributes.tools.is_empty() {
+        needs("/contributes/tools".to_owned(), RuntimeOnly::Tools);
+    }
+    if !contributes.status_bar.is_empty() {
+        needs("/contributes/statusBar".to_owned(), RuntimeOnly::StatusBar);
+    }
+    for (index, panel) in contributes.panels.iter().enumerate() {
+        if panel.nav.is_some_and(|nav| nav.badge) {
+            needs(
+                format!("/contributes/panels/{index}/nav/badge"),
+                RuntimeOnly::NavBadge,
+            );
+        }
+        if panel.ui == PanelUi::Declarative && panel.entry.is_none() {
+            needs(
+                format!("/contributes/panels/{index}"),
+                RuntimeOnly::PanelWithoutEntry,
+            );
+        }
+    }
+    if contributes.settings.as_ref().is_some_and(|s| s.migrate) {
+        needs(
+            "/contributes/settings/migrate".to_owned(),
+            RuntimeOnly::SettingsMigration,
+        );
+    }
+}
+
+fn check_capabilities(manifest: &Manifest, report: &mut ValidationReport) {
+    let declared = &manifest.capabilities;
+    let mut used: BTreeSet<Capability> = BTreeSet::new();
+    for (index, hook) in manifest.contributes.hooks.iter().enumerate() {
+        let needed = hook.event.required_capability();
+        used.insert(needed);
+        if !declared.contains(&needed) {
+            report.error(
+                format!("/contributes/hooks/{index}/event"),
+                ManifestProblem::MissingCapability { capability: needed },
+            );
+        }
+    }
+    for (index, event) in manifest.contributes.events.iter().enumerate() {
+        let needed = event.required_capability();
+        used.insert(needed);
+        if !declared.contains(&needed) {
+            report.error(
+                format!("/contributes/events/{index}"),
+                ManifestProblem::MissingCapability { capability: needed },
+            );
+        }
+    }
+    for capability in declared {
+        if (capability.is_hook() || capability.is_event()) && !used.contains(capability) {
+            report.warning(
+                "/capabilities",
+                ManifestProblem::UnusedCapability {
+                    capability: *capability,
+                },
+            );
+        }
+    }
+}
+
+/// Reports every id that repeats within its kind.
+fn duplicates<'a>(
+    report: &mut ValidationReport,
+    kind: ContributionKind,
+    base: &str,
+    field: &str,
+    ids: impl Iterator<Item = &'a str>,
+) {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (index, id) in ids.enumerate() {
+        if !seen.insert(id) {
+            report.error(
+                format!("{base}/{index}{field}"),
+                ManifestProblem::DuplicateId {
+                    contribution: kind,
+                    id: id.to_owned(),
+                },
+            );
+        }
+    }
+}
+
+fn check_ids(manifest: &Manifest, report: &mut ValidationReport) {
+    let c = &manifest.contributes;
+    if let Some(settings) = &c.settings {
+        duplicates(
+            report,
+            ContributionKind::Setting,
+            "/contributes/settings/fields",
+            "/key",
+            settings.fields.iter().map(|field| field.key.as_str()),
+        );
+    }
+    duplicates(
+        report,
+        ContributionKind::Tool,
+        "/contributes/tools",
+        "/id",
+        c.tools.iter().map(|tool| tool.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Command,
+        "/contributes/commands",
+        "/id",
+        c.commands.iter().map(|command| command.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Panel,
+        "/contributes/panels",
+        "/id",
+        c.panels.iter().map(|panel| panel.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::StatusBar,
+        "/contributes/statusBar",
+        "/id",
+        c.status_bar.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Hook,
+        "/contributes/hooks",
+        "/event",
+        c.hooks.iter().map(|hook| hook.event.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Event,
+        "/contributes/events",
+        "",
+        c.events.iter().map(|event| event.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Mcp,
+        "/contributes/mcp",
+        "/id",
+        c.mcp.iter().map(|server| server.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Agent,
+        "/contributes/agents",
+        "/id",
+        c.agents.iter().map(|agent| agent.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::Theme,
+        "/contributes/themes",
+        "/id",
+        c.themes.iter().map(|theme| theme.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::TerminalTheme,
+        "/contributes/terminalThemes",
+        "/id",
+        c.terminal_themes.iter().map(|theme| theme.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::QuickMessage,
+        "/contributes/quickMessages",
+        "/id",
+        c.quick_messages.iter().map(|message| message.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::AutomationTemplate,
+        "/contributes/automationTemplates",
+        "/id",
+        c.automation_templates
+            .iter()
+            .map(|template| template.id.as_str()),
+    );
+}
+
+fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
+    let panels = &manifest.contributes.panels;
+    for (index, panel) in panels.iter().enumerate() {
+        let base = format!("/contributes/panels/{index}");
+        if panel.placements.is_empty() {
+            report.error(format!("{base}/placements"), ManifestProblem::NoPlacements);
+        }
+        let unique: BTreeSet<PanelPlacement> = panel.placements.iter().copied().collect();
+        if unique.len() != panel.placements.len() {
+            report.error(
+                format!("{base}/placements"),
+                ManifestProblem::DuplicatePlacement,
+            );
+        }
+        if panel.nav.is_some() && !panel.has_placement(PanelPlacement::Page) {
+            report.error(format!("{base}/nav"), ManifestProblem::NavWithoutPage);
+        }
+        match panel.ui {
+            PanelUi::Frame => {
+                let ok = panel.entry.as_ref().is_some_and(|entry| {
+                    entry.is_inside("ui") && entry.extension().as_deref() == Some("html")
+                });
+                if !ok {
+                    report.error(format!("{base}/entry"), ManifestProblem::FrameEntryInvalid);
+                }
+            }
+            PanelUi::Declarative => {
+                if let Some(entry) = &panel.entry {
+                    if entry.extension().as_deref() != Some("json") {
+                        report.error(
+                            format!("{base}/entry"),
+                            ManifestProblem::DeclarativeEntryNotJson,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let with_nav: Vec<String> = panels
+        .iter()
+        .filter(|panel| panel.nav.is_some())
+        .map(|panel| panel.id.as_str().to_owned())
+        .collect();
+    if with_nav.len() > 1 {
+        report.error(
+            "/contributes/panels",
+            ManifestProblem::MultipleNavPanels { panels: with_nav },
+        );
+    }
+    let status_items = manifest.contributes.status_bar.len();
+    if status_items > MAX_STATUS_BAR_ITEMS {
+        report.error(
+            "/contributes/statusBar",
+            ManifestProblem::TooManyStatusBarItems {
+                count: u32::try_from(status_items).unwrap_or(u32::MAX),
+                max: MAX_STATUS_BAR_ITEMS as u32,
+            },
+        );
+    }
+}
+
+fn check_hooks(manifest: &Manifest, report: &mut ValidationReport) {
+    for (index, hook) in manifest.contributes.hooks.iter().enumerate() {
+        if let Some(timeout_ms) = hook.timeout_ms {
+            if timeout_ms == 0 || timeout_ms > MAX_HOOK_TIMEOUT_MS {
+                report.error(
+                    format!("/contributes/hooks/{index}/timeoutMs"),
+                    ManifestProblem::HookTimeoutOutOfRange {
+                        timeout_ms,
+                        max: MAX_HOOK_TIMEOUT_MS,
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn check_settings(manifest: &Manifest, report: &mut ValidationReport) {
+    let Some(settings) = &manifest.contributes.settings else {
+        return;
+    };
+    if settings.version == 0 {
+        report.error(
+            "/contributes/settings/version",
+            ManifestProblem::SettingsVersionNotPositive,
+        );
+    }
+    for (index, field) in settings.fields.iter().enumerate() {
+        for reason in setting_field_issues(field) {
+            report.error(
+                format!("/contributes/settings/fields/{index}"),
+                ManifestProblem::InvalidSettingField {
+                    key: field.key.as_str().to_owned(),
+                    reason,
+                },
+            );
+        }
+    }
+}
+
+/// Everything inconsistent about one setting field.
+pub fn setting_field_issues(field: &SettingField) -> Vec<SettingFieldIssue> {
+    let mut issues = Vec::new();
+    let numeric = matches!(field.value_type, SettingType::Number | SettingType::Integer);
+    if field.secret {
+        if field.value_type != SettingType::String {
+            issues.push(SettingFieldIssue::SecretNotString);
+        }
+        if field.default.is_some() {
+            issues.push(SettingFieldIssue::SecretWithDefault);
+        }
+        if field.allowed.is_some() {
+            issues.push(SettingFieldIssue::SecretWithEnum);
+        }
+    }
+    if field.multiline && field.value_type != SettingType::String {
+        issues.push(SettingFieldIssue::MultilineNotString);
+    }
+    if field.min.is_some() || field.max.is_some() {
+        if !numeric {
+            issues.push(SettingFieldIssue::RangeNotNumeric);
+        } else {
+            if field.value_type == SettingType::Integer {
+                let whole = |n: &serde_json::Number| {
+                    n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
+                };
+                if !field.min.iter().chain(field.max.iter()).all(whole) {
+                    issues.push(SettingFieldIssue::BoundNotInteger);
+                }
+            }
+            if let (Some(min), Some(max)) = (
+                field.min.as_ref().and_then(serde_json::Number::as_f64),
+                field.max.as_ref().and_then(serde_json::Number::as_f64),
+            ) {
+                if min > max {
+                    issues.push(SettingFieldIssue::MinAboveMax);
+                }
+            }
+        }
+    }
+    if let Some(allowed) = &field.allowed {
+        if allowed.is_empty() {
+            issues.push(SettingFieldIssue::EmptyEnum);
+        }
+        let mut typed_ok = true;
+        for value in allowed {
+            if !value_has_type(field.value_type, value) {
+                typed_ok = false;
+            }
+        }
+        if !typed_ok {
+            issues.push(SettingFieldIssue::EnumValueWrongType);
+        }
+        let repeated = allowed.iter().enumerate().any(|(index, value)| {
+            allowed[..index]
+                .iter()
+                .any(|earlier| json_values_equal(earlier, value))
+        });
+        if repeated {
+            issues.push(SettingFieldIssue::DuplicateEnumValue);
+        }
+    }
+    if let Some(titles) = &field.enum_titles {
+        let matches_enum = field
+            .allowed
+            .as_ref()
+            .is_some_and(|allowed| allowed.len() == titles.len());
+        if !matches_enum {
+            issues.push(SettingFieldIssue::EnumTitlesMismatch);
+        }
+    }
+    if let Some(default) = &field.default {
+        if !field.secret {
+            match check_setting_value(field, default) {
+                Ok(()) => {}
+                Err(SettingsProblem::WrongType { .. }) => {
+                    issues.push(SettingFieldIssue::DefaultWrongType)
+                }
+                Err(SettingsProblem::NotAllowed) => {
+                    issues.push(SettingFieldIssue::DefaultNotAllowed)
+                }
+                Err(SettingsProblem::BelowMin { .. }) | Err(SettingsProblem::AboveMax { .. }) => {
+                    issues.push(SettingFieldIssue::DefaultOutOfRange)
+                }
+                Err(_) => issues.push(SettingFieldIssue::DefaultWrongType),
+            }
+        }
+    }
+    issues
+}
+
+/// Whether `value` has the JSON type of `kind` (an integer may be written
+/// `3` or `3.0`).
+pub fn value_has_type(kind: SettingType, value: &Value) -> bool {
+    match kind {
+        SettingType::String => value.is_string(),
+        SettingType::Number => value.is_number(),
+        SettingType::Integer => match value {
+            Value::Number(n) => {
+                n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
+            }
+            _ => false,
+        },
+        SettingType::Boolean => value.is_boolean(),
+    }
+}
+
+/// JSON equality where numbers compare by value (`3` equals `3.0`).
+pub fn json_values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => x == y,
+            _ => x == y,
+        },
+        _ => a == b,
+    }
+}
+
+fn check_tools(manifest: &Manifest, report: &mut ValidationReport) {
+    fn is_object_schema(schema: &Value) -> bool {
+        schema.get("type").and_then(Value::as_str) == Some("object")
+    }
+    for (index, tool) in manifest.contributes.tools.iter().enumerate() {
+        if !is_object_schema(&tool.input) {
+            report.error(
+                format!("/contributes/tools/{index}/input"),
+                ManifestProblem::ToolSchemaNotObject {
+                    schema: ToolSchemaKind::Input,
+                },
+            );
+        }
+        if let Some(output) = &tool.output {
+            if !is_object_schema(output) {
+                report.error(
+                    format!("/contributes/tools/{index}/output"),
+                    ManifestProblem::ToolSchemaNotObject {
+                        schema: ToolSchemaKind::Output,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Whether `name` is a portable environment variable name:
+/// `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn is_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    match bytes.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == b'_' => {}
+        _ => return false,
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn check_mcp(manifest: &Manifest, report: &mut ValidationReport) {
+    let declared: BTreeSet<&str> = manifest
+        .settings_schema()
+        .map(|schema| schema.fields.iter().map(|f| f.key.as_str()).collect())
+        .unwrap_or_default();
+    for (index, server) in manifest.contributes.mcp.iter().enumerate() {
+        let base = format!("/contributes/mcp/{index}");
+        let mut issue = |pointer: String, reason: McpIssue| {
+            report.error(
+                pointer,
+                ManifestProblem::InvalidMcpServer {
+                    id: server.id.as_str().to_owned(),
+                    reason,
+                },
+            );
+        };
+        for (name, value) in &server.env {
+            let pointer = format!("{base}/env/{}", pointer_segment(name));
+            if !is_env_name(name) {
+                issue(
+                    pointer.clone(),
+                    McpIssue::EnvNameInvalid { name: name.clone() },
+                );
+            } else if name.to_ascii_uppercase().starts_with("CODEG_") {
+                issue(
+                    pointer.clone(),
+                    McpIssue::EnvNameReserved { name: name.clone() },
+                );
+            }
+            match setting_references(value) {
+                Ok(keys) => {
+                    for key in keys {
+                        if !declared.contains(key) {
+                            issue(
+                                pointer.clone(),
+                                McpIssue::UnknownSetting {
+                                    name: name.clone(),
+                                    key: key.to_owned(),
+                                },
+                            );
+                        }
+                    }
+                }
+                Err(_) => issue(
+                    pointer.clone(),
+                    McpIssue::PlaceholderInvalid { name: name.clone() },
+                ),
+            }
+        }
+        if let McpAgents::Only(list) = &server.agents {
+            if list.is_empty() {
+                issue(format!("{base}/agents"), McpIssue::EmptyAgentList);
+            }
+        }
+        // A command that is a package file is checked with the package.
+    }
+}
+
+/// Whether an agent's own id has the allowed characters (the rule of
+/// `codeg_protocol::models::agent::is_valid_extension_agent_local_id`).
+pub fn is_agent_local_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn is_hex64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn check_agents(manifest: &Manifest, report: &mut ValidationReport) {
+    for (index, agent) in manifest.contributes.agents.iter().enumerate() {
+        let base = format!("/contributes/agents/{index}");
+        let mut issue = |pointer: String, reason: AgentIssue| {
+            report.error(
+                pointer,
+                ManifestProblem::InvalidAgent {
+                    id: agent.id.clone(),
+                    reason,
+                },
+            );
+        };
+        if !is_agent_local_id(&agent.id) {
+            issue(format!("{base}/id"), AgentIssue::IdInvalid);
+        } else {
+            // `ext~` + extension id + `~` + agent id.
+            let length = 4 + manifest.id.as_str().len() + 1 + agent.id.len();
+            if length > MAX_EXTENSION_AGENT_ID_LEN {
+                issue(
+                    format!("{base}/id"),
+                    AgentIssue::IdTooLong {
+                        length: u32::try_from(length).unwrap_or(u32::MAX),
+                        max: MAX_EXTENSION_AGENT_ID_LEN as u32,
+                    },
+                );
+            }
+        }
+        if agent.name.trim().is_empty() {
+            issue(format!("{base}/name"), AgentIssue::NameEmpty);
+        }
+        let dist = format!("{base}/distribution");
+        let env = match &agent.distribution {
+            AgentDistribution::Npx(npx) => {
+                if npx.exact_version().is_none() {
+                    issue(
+                        format!("{dist}/npx/package"),
+                        AgentIssue::NpxVersionNotExact {
+                            package: npx.package.clone(),
+                        },
+                    );
+                }
+                vec![(format!("{dist}/npx/env"), &npx.env)]
+            }
+            AgentDistribution::Uvx(uvx) => {
+                if uvx.name_and_version().is_none() {
+                    issue(
+                        format!("{dist}/uvx/package"),
+                        AgentIssue::UvxVersionNotExact {
+                            package: uvx.package.clone(),
+                        },
+                    );
+                }
+                vec![(format!("{dist}/uvx/env"), &uvx.env)]
+            }
+            AgentDistribution::Binary(artifacts) => {
+                if artifacts.is_empty() {
+                    issue(format!("{dist}/binary"), AgentIssue::NoPlatforms);
+                }
+                let mut envs = Vec::new();
+                for (platform, artifact) in artifacts {
+                    let at = format!("{dist}/binary/{platform}");
+                    if !is_hex64(&artifact.sha256) {
+                        issue(
+                            format!("{at}/sha256"),
+                            AgentIssue::Sha256Invalid {
+                                platform: *platform,
+                            },
+                        );
+                    }
+                    let url_ok = artifact.archive.starts_with("https://")
+                        || artifact.archive.starts_with("http://");
+                    if !url_ok {
+                        issue(
+                            format!("{at}/archive"),
+                            AgentIssue::ArchiveUrlInvalid {
+                                platform: *platform,
+                            },
+                        );
+                    }
+                    if artifact.cmd.trim().is_empty() {
+                        issue(
+                            format!("{at}/cmd"),
+                            AgentIssue::CmdEmpty {
+                                platform: *platform,
+                            },
+                        );
+                    }
+                    envs.push((format!("{at}/env"), &artifact.env));
+                }
+                envs
+            }
+            AgentDistribution::Bundled(bundled) => {
+                if bundled.node.is_some() == !bundled.binary.is_empty() {
+                    issue(format!("{dist}/bundled"), AgentIssue::BundledEntry);
+                }
+                vec![(format!("{dist}/bundled/env"), &bundled.env)]
+            }
+        };
+        for (pointer, vars) in env {
+            for name in vars.keys() {
+                if !is_env_name(name) {
+                    issue(
+                        format!("{pointer}/{}", pointer_segment(name)),
+                        AgentIssue::EnvNameInvalid { name: name.clone() },
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_themes(manifest: &Manifest, report: &mut ValidationReport) {
+    for (index, theme) in manifest.contributes.themes.iter().enumerate() {
+        if theme.light.is_empty() && theme.dark.is_empty() {
+            report.error(
+                format!("/contributes/themes/{index}"),
+                ManifestProblem::EmptyTheme {
+                    id: theme.id.as_str().to_owned(),
+                },
+            );
+        }
+    }
+    for (index, theme) in manifest.contributes.terminal_themes.iter().enumerate() {
+        if theme.light.is_empty() && theme.dark.is_empty() {
+            report.error(
+                format!("/contributes/terminalThemes/{index}"),
+                ManifestProblem::EmptyTheme {
+                    id: theme.id.as_str().to_owned(),
+                },
+            );
+        }
+    }
+}
+
+/// Every localized text of the contributions: unknown locales are warnings.
+fn check_texts(manifest: &Manifest, report: &mut ValidationReport) {
+    let c = &manifest.contributes;
+    if let Some(settings) = &c.settings {
+        for (index, field) in settings.fields.iter().enumerate() {
+            let base = format!("/contributes/settings/fields/{index}");
+            check_locales(report, &format!("{base}/title"), &field.title);
+            if let Some(text) = &field.description {
+                check_locales(report, &format!("{base}/description"), text);
+            }
+            if let Some(text) = &field.placeholder {
+                check_locales(report, &format!("{base}/placeholder"), text);
+            }
+            for (title_index, text) in field.enum_titles.iter().flatten().enumerate() {
+                check_locales(report, &format!("{base}/enumTitles/{title_index}"), text);
+            }
+        }
+    }
+    for (index, tool) in c.tools.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/tools/{index}/description"),
+            &tool.description,
+        );
+    }
+    for (index, command) in c.commands.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/commands/{index}/title"),
+            &command.title,
+        );
+    }
+    for (index, panel) in c.panels.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/panels/{index}/title"),
+            &panel.title,
+        );
+    }
+    for (index, theme) in c.themes.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/themes/{index}/title"),
+            &theme.title,
+        );
+    }
+    for (index, theme) in c.terminal_themes.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/terminalThemes/{index}/title"),
+            &theme.title,
+        );
+    }
+    for (index, message) in c.quick_messages.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/quickMessages/{index}/title"),
+            &message.title,
+        );
+    }
+    for (index, template) in c.automation_templates.iter().enumerate() {
+        let base = format!("/contributes/automationTemplates/{index}");
+        check_locales(report, &format!("{base}/title"), &template.title);
+        if let Some(text) = &template.description {
+            check_locales(report, &format!("{base}/description"), text);
+        }
+    }
+}
+
+/// Whether `cron` is a five-field cron expression (minute, hour, day of
+/// month, month, day of week) made of the usual characters. The automation
+/// editor checks it fully.
+pub fn is_cron_expression(cron: &str) -> bool {
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    fields.len() == 5
+        && fields.iter().all(|field| {
+            field
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'*' | b',' | b'/' | b'-' | b'?'))
+        })
+}
+
+fn check_automation_templates(manifest: &Manifest, report: &mut ValidationReport) {
+    for (index, template) in manifest.contributes.automation_templates.iter().enumerate() {
+        let valid = match (&template.trigger, &template.cron) {
+            (_, Some(cron)) => is_cron_expression(cron),
+            (AutomationTrigger::Schedule, None) => false,
+            (AutomationTrigger::Manual, None) => true,
+        };
+        if !valid {
+            report.error(
+                format!("/contributes/automationTemplates/{index}/cron"),
+                ManifestProblem::InvalidCron {
+                    id: template.id.as_str().to_owned(),
+                    cron: template.cron.clone(),
+                },
+            );
+        }
+    }
+}
+
+/// Whether `item_ref` is a Harness reference `<publisher>/<name>`.
+pub fn is_harness_ref(item_ref: &str) -> bool {
+    let Some((publisher, name)) = item_ref.split_once('/') else {
+        return false;
+    };
+    let publisher_ok = !publisher.is_empty()
+        && publisher.len() <= 253
+        && publisher.as_bytes()[0].is_ascii_alphanumeric()
+        && publisher
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'));
+    let name_ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    publisher_ok && name_ok
+}
+
+fn check_recommendations(manifest: &Manifest, report: &mut ValidationReport) {
+    for (index, recommendation) in manifest.recommends.iter().enumerate() {
+        if !is_harness_ref(&recommendation.item_ref) {
+            report.error(
+                format!("/recommends/{index}/ref"),
+                ManifestProblem::InvalidRecommendation {
+                    item_ref: recommendation.item_ref.clone(),
+                },
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Package rules
+// ---------------------------------------------------------------------------
+
+/// The package's files, looked up by path.
+struct FileIndex<'a> {
+    files: BTreeMap<&'a str, u64>,
+    links: BTreeMap<&'a str, &'a str>,
+    dirs: BTreeSet<String>,
+}
+
+enum FileLookup {
+    File(u64),
+    Directory,
+    Missing,
+}
+
+impl<'a> FileIndex<'a> {
+    fn new(digest: &'a TreeDigest) -> Self {
+        let mut files = BTreeMap::new();
+        let mut links = BTreeMap::new();
+        let mut dirs = BTreeSet::new();
+        for entry in &digest.entries {
+            let path = entry.path();
+            let mut prefix = String::new();
+            let segments: Vec<&str> = path.split('/').collect();
+            for segment in &segments[..segments.len().saturating_sub(1)] {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(segment);
+                dirs.insert(prefix.clone());
+            }
+            match entry {
+                TreeEntry::File { path, size, .. } => {
+                    files.insert(path.as_str(), *size);
+                }
+                TreeEntry::Symlink { path, target } => {
+                    links.insert(path.as_str(), target.as_str());
+                }
+            }
+        }
+        Self { files, links, dirs }
+    }
+
+    /// What is at `path`, following the package's own links (lexically,
+    /// at most 40 of them).
+    fn lookup(&self, path: &str) -> FileLookup {
+        let mut current = path.to_owned();
+        for _ in 0..40 {
+            if let Some(size) = self.files.get(current.as_str()) {
+                return FileLookup::File(*size);
+            }
+            if self.dirs.contains(&current) || current.is_empty() {
+                return FileLookup::Directory;
+            }
+            let Some(target) = self.links.get(current.as_str()) else {
+                return FileLookup::Missing;
+            };
+            match resolve_link_target(&current, target, |candidate| {
+                self.links.contains_key(candidate)
+            }) {
+                Some(next) => current = next,
+                None => return FileLookup::Missing,
+            }
+        }
+        FileLookup::Missing
+    }
+}
+
+fn require_file(index: &FileIndex<'_>, report: &mut ValidationReport, pointer: &str, file: &str) {
+    match index.lookup(file) {
+        FileLookup::File(_) => {}
+        FileLookup::Directory => report.error(
+            pointer,
+            ManifestProblem::NotAFile {
+                file: file.to_owned(),
+            },
+        ),
+        FileLookup::Missing => report.error(
+            pointer,
+            ManifestProblem::FileMissing {
+                file: file.to_owned(),
+            },
+        ),
+    }
+}
+
+/// Checks the rules that need the package's files, given its tree (see the
+/// module table).
+pub fn validate_package(
+    manifest: &Manifest,
+    digest: &TreeDigest,
+    rules: &PackageRules,
+) -> ValidationReport {
+    let mut report = ValidationReport::default();
+    let index = FileIndex::new(digest);
+
+    if let Some(file) = manifest.icon.as_ref().and_then(|icon| icon.file()) {
+        require_file(&index, &mut report, "/icon", file);
+    }
+    match &manifest.runtime {
+        Some(RuntimeSpec::Node { main, .. }) => {
+            require_file(&index, &mut report, "/runtime/main", main.as_str());
+        }
+        Some(RuntimeSpec::Binary { binary }) => {
+            for (platform, path) in binary {
+                require_file(
+                    &index,
+                    &mut report,
+                    &format!("/runtime/binary/{platform}"),
+                    path.as_str(),
+                );
+            }
+            let supported = rules
+                .platform
+                .is_some_and(|platform| binary.contains_key(&platform));
+            if !supported {
+                report.error(
+                    "/runtime/binary",
+                    ManifestProblem::UnsupportedPlatform {
+                        platform: rules.platform,
+                        available: binary.keys().copied().collect(),
+                    },
+                );
+            }
+        }
+        None => {}
+    }
+    for (position, panel) in manifest.contributes.panels.iter().enumerate() {
+        let base = format!("/contributes/panels/{position}");
+        if let Some(entry) = &panel.entry {
+            require_file(
+                &index,
+                &mut report,
+                &format!("{base}/entry"),
+                entry.as_str(),
+            );
+        }
+        if let Some(file) = panel.icon.as_ref().and_then(|icon| icon.file()) {
+            require_file(&index, &mut report, &format!("{base}/icon"), file);
+        }
+    }
+    for (position, server) in manifest.contributes.mcp.iter().enumerate() {
+        if let Some(path) = server.command.file() {
+            require_file(
+                &index,
+                &mut report,
+                &format!("/contributes/mcp/{position}/command"),
+                path.as_str(),
+            );
+        }
+    }
+    for (position, agent) in manifest.contributes.agents.iter().enumerate() {
+        let base = format!("/contributes/agents/{position}");
+        if let Some(file) = agent.icon.as_ref().and_then(|icon| icon.file()) {
+            require_file(&index, &mut report, &format!("{base}/icon"), file);
+        }
+        if let AgentDistribution::Bundled(bundled) = &agent.distribution {
+            if let Some(node) = &bundled.node {
+                require_file(
+                    &index,
+                    &mut report,
+                    &format!("{base}/distribution/bundled/node"),
+                    node.as_str(),
+                );
+            }
+            for (platform, path) in &bundled.binary {
+                require_file(
+                    &index,
+                    &mut report,
+                    &format!("{base}/distribution/bundled/binary/{platform}"),
+                    path.as_str(),
+                );
+            }
+        }
+        let runs_here = rules
+            .platform
+            .is_some_and(|platform| agent.distribution.supports(platform));
+        if !runs_here {
+            report.warning(
+                format!("{base}/distribution"),
+                ManifestProblem::InvalidAgent {
+                    id: agent.id.clone(),
+                    reason: AgentIssue::UnavailableOnPlatform,
+                },
+            );
+        }
+    }
+    for (position, template) in manifest.contributes.automation_templates.iter().enumerate() {
+        if let Some(file) = template.icon.as_ref().and_then(|icon| icon.file()) {
+            require_file(
+                &index,
+                &mut report,
+                &format!("/contributes/automationTemplates/{position}/icon"),
+                file,
+            );
+        }
+    }
+
+    if let Some(limits) = &rules.limits {
+        if digest.bytes > limits.package_bytes {
+            report.error(
+                "",
+                ManifestProblem::PackageTooLarge {
+                    bytes: digest.bytes,
+                    limit: limits.package_bytes,
+                },
+            );
+        }
+        if digest.files > limits.files {
+            report.error(
+                "",
+                ManifestProblem::TooManyFiles {
+                    files: digest.files,
+                    limit: limits.files,
+                },
+            );
+        }
+        if let Some(RuntimeSpec::Binary { binary }) = &manifest.runtime {
+            for (platform, path) in binary {
+                if let FileLookup::File(bytes) = index.lookup(path.as_str()) {
+                    if bytes > limits.runtime_bytes {
+                        report.error(
+                            format!("/runtime/binary/{platform}"),
+                            ManifestProblem::RuntimeTooLarge {
+                                platform: *platform,
+                                bytes,
+                                limit: limits.runtime_bytes,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        for (position, panel) in manifest.contributes.panels.iter().enumerate() {
+            if panel.ui != PanelUi::Declarative {
+                continue;
+            }
+            let Some(entry) = &panel.entry else {
+                continue;
+            };
+            if let FileLookup::File(bytes) = index.lookup(entry.as_str()) {
+                if bytes > limits.panel_spec_bytes {
+                    report.error(
+                        format!("/contributes/panels/{position}/entry"),
+                        ManifestProblem::PanelSpecTooLarge {
+                            panel: panel.id.as_str().to_owned(),
+                            bytes,
+                            limit: limits.panel_spec_bytes,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    report
+}
+
+/// Reads, parses and checks the package in `root`: manifest rules, tree and
+/// package rules. `executables` says where the files' executable flags come
+/// from (see [`crate::tree_hash`]). Blocking file I/O.
+///
+/// `Err(Invalid)` carries every issue found (warnings too); `Ok` carries the
+/// warnings.
+pub fn load_package(
+    root: &Path,
+    executables: ExecutableBits<'_>,
+    host: &HostCompat,
+    rules: &PackageRules,
+) -> Result<LoadedPackage, ManifestError> {
+    let manifest_path = root.join(MANIFEST_FILE_NAME);
+    let bytes = match fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(ManifestError::invalid("", ManifestProblem::ManifestMissing));
+        }
+        Err(source) => {
+            return Err(ManifestError::Io {
+                path: manifest_path,
+                source,
+            })
+        }
+    };
+    let manifest = parse_manifest(&bytes)?;
+    let mut report = validate_manifest(&manifest, host);
+    let digest = match digest_tree(root, executables) {
+        Ok(digest) => digest,
+        Err(TreeHashError::Io { path, source }) => return Err(ManifestError::Io { path, source }),
+        Err(TreeHashError::NotADirectory { path }) => {
+            return Err(ManifestError::Io {
+                path,
+                source: io::Error::new(io::ErrorKind::NotADirectory, "not a directory"),
+            })
+        }
+        Err(error) => {
+            report.error(
+                "",
+                ManifestProblem::InvalidTree {
+                    code: error.code().to_owned(),
+                    message: error.to_string(),
+                },
+            );
+            return Err(ManifestError::Invalid(report));
+        }
+    };
+    report.extend(validate_package(&manifest, &digest, rules));
+    let warnings = report.into_result()?;
+    Ok(LoadedPackage {
+        manifest,
+        digest,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn host() -> HostCompat {
+        HostCompat::new(semver::Version::new(0, 53, 0))
+    }
+
+    fn base() -> Value {
+        json!({
+            "format": 1,
+            "id": "acme.board",
+            "version": "1.0.0",
+            "codeg": ">=0.53.0",
+            "api": 1,
+            "title": { "en": "Board" }
+        })
+    }
+
+    fn with(mut manifest: Value, key: &str, value: Value) -> Value {
+        manifest
+            .as_object_mut()
+            .expect("object")
+            .insert(key.to_owned(), value);
+        manifest
+    }
+
+    fn problems(manifest: &Value) -> Vec<ManifestProblem> {
+        match parse_manifest_value(manifest) {
+            Ok(parsed) => validate_manifest(&parsed, &host())
+                .issues
+                .into_iter()
+                .map(|issue| issue.problem)
+                .collect(),
+            Err(ManifestError::Invalid(report)) => report
+                .issues
+                .into_iter()
+                .map(|issue| issue.problem)
+                .collect(),
+            Err(other) => panic!("unexpected error {other}"),
+        }
+    }
+
+    fn errors_at(manifest: &Value) -> Vec<(String, ManifestProblem)> {
+        let report = match parse_manifest_value(manifest) {
+            Ok(parsed) => validate_manifest(&parsed, &host()),
+            Err(ManifestError::Invalid(report)) => report,
+            Err(other) => panic!("unexpected error {other}"),
+        };
+        report
+            .issues
+            .into_iter()
+            .filter(|issue| issue.is_error())
+            .map(|issue| (issue.path, issue.problem))
+            .collect()
+    }
+
+    #[test]
+    fn validate_minimal_manifest_is_clean() {
+        let parsed = parse_manifest_value(&base()).expect("parse");
+        let report = validate_manifest(&parsed, &host());
+        assert!(report.issues.is_empty(), "{report:?}");
+        assert!(!parsed.is_code());
+        assert_eq!(parsed.runtime_mode(), None);
+    }
+
+    #[test]
+    fn validate_unknown_names_need_a_newer_codeg() {
+        let newer_format = with(base(), "format", json!(2));
+        assert_eq!(
+            problems(&newer_format),
+            vec![ManifestProblem::NeedsNewerCodeg {
+                item: UnknownItem::Format,
+                value: "2".to_owned()
+            }]
+        );
+        let newer_api = with(base(), "api", json!(2));
+        assert!(matches!(
+            problems(&newer_api).as_slice(),
+            [ManifestProblem::NeedsNewerCodeg {
+                item: UnknownItem::Api,
+                ..
+            }]
+        ));
+        let manifest = with(
+            with(base(), "capabilities", json!(["notify", "timeline:write"])),
+            "contributes",
+            json!({
+                "timelineItems": [],
+                "hooks": [{ "event": "worktree.create.before" }],
+                "events": ["workspace.opened"]
+            }),
+        );
+        let found = errors_at(&manifest);
+        let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/capabilities/1",
+                "/contributes/timelineItems",
+                "/contributes/hooks/0/event",
+                "/contributes/events/0"
+            ]
+        );
+        assert!(found
+            .iter()
+            .all(|(_, problem)| matches!(problem, ManifestProblem::NeedsNewerCodeg { .. })));
+        let platform = with(
+            base(),
+            "runtime",
+            json!({ "binary": { "linux-riscv64": "bin/x" } }),
+        );
+        assert_eq!(
+            errors_at(&platform),
+            vec![(
+                "/runtime/binary/linux-riscv64".to_owned(),
+                ManifestProblem::NeedsNewerCodeg {
+                    item: UnknownItem::Platform,
+                    value: "linux-riscv64".to_owned()
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn validate_malformed_values_are_located() {
+        let bad_panel = with(
+            base(),
+            "contributes",
+            json!({ "panels": [
+                { "id": "ok", "title": { "en": "Ok" }, "placements": ["page"], "ui": "declarative", "entry": "panels/ok.json" },
+                { "id": "bad", "title": { "en": "Bad" }, "placements": ["page"], "ui": "declarative", "entry": "../x.json" }
+            ] }),
+        );
+        let found = errors_at(&with(
+            bad_panel,
+            "runtime",
+            json!({ "node": ">=20", "main": "dist/index.js" }),
+        ));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "/contributes/panels/1");
+        assert!(matches!(found[0].1, ManifestProblem::Malformed { .. }));
+
+        let unknown_field = with(base(), "colour", json!("red"));
+        let found = errors_at(&unknown_field);
+        assert_eq!(found[0].0, "");
+        assert!(matches!(found[0].1, ManifestProblem::Malformed { .. }));
+
+        let not_json = parse_manifest(b"{ nope").expect_err("not JSON");
+        assert!(matches!(
+            not_json.report().map(|r| &r.issues[0].problem),
+            Some(ManifestProblem::NotJson { .. })
+        ));
+        let bom =
+            parse_manifest(&[b"\xEF\xBB\xBF".as_slice(), base().to_string().as_bytes()].concat());
+        assert!(bom.is_ok());
+    }
+
+    #[test]
+    fn validate_codeg_range_and_versions() {
+        let future = with(base(), "codeg", json!(">=0.60.0"));
+        assert!(matches!(
+            problems(&future).as_slice(),
+            [ManifestProblem::CodegVersionMismatch { .. }]
+        ));
+        let format_zero = with(base(), "format", json!(0));
+        assert!(matches!(
+            problems(&format_zero).as_slice(),
+            [ManifestProblem::Malformed { .. }]
+        ));
+    }
+
+    #[test]
+    fn validate_runtime_only_contributions() {
+        let manifest = with(
+            with(
+                base(),
+                "capabilities",
+                json!(["hooks:prompt", "events:turn"]),
+            ),
+            "contributes",
+            json!({
+                "hooks": [{ "event": "prompt.before" }],
+                "events": ["turn.completed"],
+                "commands": [{ "id": "sync", "title": { "en": "Sync" } }],
+                "tools": [{ "id": "t", "description": { "en": "T" }, "input": { "type": "object" } }],
+                "statusBar": [{ "id": "s" }],
+                "panels": [
+                    { "id": "p", "title": { "en": "P" }, "placements": ["page"], "nav": { "badge": true }, "ui": "declarative", "entry": "panels/p.json" },
+                    { "id": "q", "title": { "en": "Q" }, "placements": ["workspace"], "ui": "declarative" }
+                ],
+                "settings": { "version": 2, "migrate": true, "fields": [] }
+            }),
+        );
+        let whats: Vec<RuntimeOnly> = problems(&manifest)
+            .into_iter()
+            .filter_map(|problem| match problem {
+                ManifestProblem::RequiresRuntime { what } => Some(what),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            whats,
+            [
+                RuntimeOnly::Hooks,
+                RuntimeOnly::Events,
+                RuntimeOnly::Commands,
+                RuntimeOnly::Tools,
+                RuntimeOnly::StatusBar,
+                RuntimeOnly::NavBadge,
+                RuntimeOnly::PanelWithoutEntry,
+                RuntimeOnly::SettingsMigration
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_hooks_and_events_need_capabilities() {
+        let manifest = with(
+            with(
+                with(
+                    base(),
+                    "runtime",
+                    json!({ "node": ">=20", "main": "dist/index.js" }),
+                ),
+                "capabilities",
+                json!(["hooks:session", "events:git"]),
+            ),
+            "contributes",
+            json!({
+                "hooks": [{ "event": "prompt.before" }],
+                "events": ["turn.completed"]
+            }),
+        );
+        let report = validate_manifest(&parse_manifest_value(&manifest).expect("parse"), &host());
+        let errors: Vec<&ManifestProblem> = report.errors().map(|i| &i.problem).collect();
+        assert_eq!(
+            errors,
+            [
+                &ManifestProblem::MissingCapability {
+                    capability: Capability::HooksPrompt
+                },
+                &ManifestProblem::MissingCapability {
+                    capability: Capability::EventsTurn
+                }
+            ]
+        );
+        let warnings: Vec<&ManifestProblem> = report.warnings().map(|i| &i.problem).collect();
+        assert_eq!(
+            warnings,
+            [
+                &ManifestProblem::UnusedCapability {
+                    capability: Capability::EventsGit
+                },
+                &ManifestProblem::UnusedCapability {
+                    capability: Capability::HooksSession
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_nav_rules_and_status_bar_limit() {
+        let manifest = with(
+            with(
+                base(),
+                "runtime",
+                json!({ "node": ">=20", "main": "dist/index.js" }),
+            ),
+            "contributes",
+            json!({
+                "panels": [
+                    { "id": "a", "title": { "en": "A" }, "placements": ["page"], "nav": {}, "ui": "declarative", "entry": "panels/a.json" },
+                    { "id": "b", "title": { "en": "B" }, "placements": ["workspace", "workspace"], "nav": {}, "ui": "frame", "entry": "panels/b.html" },
+                    { "id": "c", "title": { "en": "C" }, "placements": [], "ui": "declarative", "entry": "panels/c.js" }
+                ],
+                "statusBar": [{ "id": "1" }, { "id": "2" }, { "id": "3" }, { "id": "4" }]
+            }),
+        );
+        let found = errors_at(&manifest);
+        let expected = [
+            (
+                "/contributes/panels/1/placements",
+                ManifestProblem::DuplicatePlacement,
+            ),
+            ("/contributes/panels/1/nav", ManifestProblem::NavWithoutPage),
+            (
+                "/contributes/panels/1/entry",
+                ManifestProblem::FrameEntryInvalid,
+            ),
+            (
+                "/contributes/panels/2/placements",
+                ManifestProblem::NoPlacements,
+            ),
+            (
+                "/contributes/panels/2/entry",
+                ManifestProblem::DeclarativeEntryNotJson,
+            ),
+            (
+                "/contributes/panels",
+                ManifestProblem::MultipleNavPanels {
+                    panels: vec!["a".to_owned(), "b".to_owned()],
+                },
+            ),
+            (
+                "/contributes/statusBar",
+                ManifestProblem::TooManyStatusBarItems { count: 4, max: 3 },
+            ),
+        ];
+        for (path, problem) in expected {
+            assert!(
+                found.iter().any(|(p, pr)| p == path && *pr == problem),
+                "missing {path} {problem:?} in {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_duplicate_ids_and_hook_timeouts() {
+        let manifest = with(
+            with(
+                with(
+                    base(),
+                    "runtime",
+                    json!({ "node": ">=20", "main": "dist/index.js" }),
+                ),
+                "capabilities",
+                json!(["hooks:prompt"]),
+            ),
+            "contributes",
+            json!({
+                "commands": [
+                    { "id": "sync", "title": { "en": "Sync" } },
+                    { "id": "sync", "title": { "en": "Sync again" } }
+                ],
+                "hooks": [
+                    { "event": "prompt.before", "timeoutMs": 20000 },
+                    { "event": "prompt.before", "timeoutMs": 0 }
+                ]
+            }),
+        );
+        let found = errors_at(&manifest);
+        assert!(found.contains(&(
+            "/contributes/commands/1/id".to_owned(),
+            ManifestProblem::DuplicateId {
+                contribution: ContributionKind::Command,
+                id: "sync".to_owned()
+            }
+        )));
+        assert!(found.contains(&(
+            "/contributes/hooks/1/event".to_owned(),
+            ManifestProblem::DuplicateId {
+                contribution: ContributionKind::Hook,
+                id: "prompt.before".to_owned()
+            }
+        )));
+        assert!(found.contains(&(
+            "/contributes/hooks/0/timeoutMs".to_owned(),
+            ManifestProblem::HookTimeoutOutOfRange {
+                timeout_ms: 20000,
+                max: 10000
+            }
+        )));
+        assert!(found.contains(&(
+            "/contributes/hooks/1/timeoutMs".to_owned(),
+            ManifestProblem::HookTimeoutOutOfRange {
+                timeout_ms: 0,
+                max: 10000
+            }
+        )));
+    }
+
+    #[test]
+    fn validate_setting_keys_and_fields() {
+        let bad_key = with(
+            base(),
+            "contributes",
+            json!({ "settings": { "version": 1, "fields": [
+                { "key": "has space", "type": "string", "title": { "en": "x" } }
+            ] } }),
+        );
+        let found = errors_at(&bad_key);
+        assert_eq!(found[0].0, "/contributes/settings/fields/0");
+        assert!(matches!(found[0].1, ManifestProblem::Malformed { .. }));
+
+        let manifest = with(
+            base(),
+            "contributes",
+            json!({ "settings": { "version": 0, "fields": [
+                { "key": "token", "type": "string", "secret": true, "default": "x", "title": { "en": "Token" } },
+                { "key": "count", "type": "integer", "min": 1.5, "max": 1, "default": 9, "title": { "en": "Count" } },
+                { "key": "team", "type": "string", "enum": ["a", "b", "a"], "default": "c", "title": { "en": "Team" } },
+                { "key": "flag", "type": "boolean", "multiline": true, "min": 1, "title": { "en": "Flag" } }
+            ] } }),
+        );
+        let reasons: Vec<(String, SettingFieldIssue)> = problems(&manifest)
+            .into_iter()
+            .filter_map(|problem| match problem {
+                ManifestProblem::InvalidSettingField { key, reason } => Some((key, reason)),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            ("token", SettingFieldIssue::SecretWithDefault),
+            ("count", SettingFieldIssue::BoundNotInteger),
+            ("count", SettingFieldIssue::MinAboveMax),
+            ("count", SettingFieldIssue::DefaultOutOfRange),
+            ("team", SettingFieldIssue::DuplicateEnumValue),
+            ("team", SettingFieldIssue::DefaultNotAllowed),
+            ("flag", SettingFieldIssue::MultilineNotString),
+            ("flag", SettingFieldIssue::RangeNotNumeric),
+        ] {
+            assert!(
+                reasons
+                    .iter()
+                    .any(|(key, reason)| key == expected.0 && *reason == expected.1),
+                "missing {expected:?} in {reasons:?}"
+            );
+        }
+        assert!(problems(&manifest).contains(&ManifestProblem::SettingsVersionNotPositive));
+    }
+
+    #[test]
+    fn validate_mcp_env_and_setting_references() {
+        let manifest = with(
+            with(
+                base(),
+                "runtime",
+                json!({ "node": ">=20", "main": "dist/index.js" }),
+            ),
+            "contributes",
+            json!({
+                "settings": { "version": 1, "fields": [
+                    { "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }
+                ] },
+                "mcp": [{
+                    "id": "linear", "command": "node", "args": ["mcp/server.js"],
+                    "env": {
+                        "LINEAR_TOKEN": "${setting:token}",
+                        "BEARER": "Bearer ${setting:token}",
+                        "OTHER": "${setting:missing}",
+                        "BROKEN": "${settings:token}",
+                        "CODEG_DATA_DIR": "/tmp",
+                        "1BAD": "x"
+                    },
+                    "agents": []
+                }]
+            }),
+        );
+        let reasons: Vec<McpIssue> = problems(&manifest)
+            .into_iter()
+            .filter_map(|problem| match problem {
+                ManifestProblem::InvalidMcpServer { reason, .. } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert!(reasons.contains(&McpIssue::UnknownSetting {
+            name: "OTHER".to_owned(),
+            key: "missing".to_owned()
+        }));
+        assert!(reasons.contains(&McpIssue::PlaceholderInvalid {
+            name: "BROKEN".to_owned()
+        }));
+        assert!(reasons.contains(&McpIssue::EnvNameReserved {
+            name: "CODEG_DATA_DIR".to_owned()
+        }));
+        assert!(reasons.contains(&McpIssue::EnvNameInvalid {
+            name: "1BAD".to_owned()
+        }));
+        assert!(reasons.contains(&McpIssue::EmptyAgentList));
+        assert_eq!(reasons.len(), 5, "{reasons:?}");
+    }
+
+    #[test]
+    fn validate_agent_rules() {
+        let manifest = with(
+            with(base(), "id", json!("acme.a-rather-long-extension-name")),
+            "contributes",
+            json!({ "agents": [
+                { "id": "helper", "name": "Helper", "distribution": { "npx": { "package": "@acme/helper@latest" } } },
+                { "id": "a-very-long-agent-identifier-here", "name": "Long", "distribution": { "uvx": { "package": "tool>=1" } } },
+                { "id": ".hidden", "name": "", "distribution": { "binary": { "linux-x86_64": { "archive": "ftp://x", "sha256": "abc", "cmd": "" } } } },
+                { "id": "both", "name": "Both", "distribution": { "bundled": { "node": "dist/a.js", "binary": { "linux-x86_64": "bin/a" } } } }
+            ] }),
+        );
+        let reasons: Vec<(String, AgentIssue)> = problems(&manifest)
+            .into_iter()
+            .filter_map(|problem| match problem {
+                ManifestProblem::InvalidAgent { id, reason } => Some((id, reason)),
+                _ => None,
+            })
+            .collect();
+        let has = |id: &str, check: &dyn Fn(&AgentIssue) -> bool| {
+            reasons.iter().any(|(i, reason)| i == id && check(reason))
+        };
+        assert!(has("helper", &|r| matches!(
+            r,
+            AgentIssue::NpxVersionNotExact { .. }
+        )));
+        assert!(has("a-very-long-agent-identifier-here", &|r| matches!(
+            r,
+            AgentIssue::IdTooLong { .. }
+        )));
+        assert!(has("a-very-long-agent-identifier-here", &|r| matches!(
+            r,
+            AgentIssue::UvxVersionNotExact { .. }
+        )));
+        assert!(has(".hidden", &|r| *r == AgentIssue::IdInvalid));
+        assert!(has(".hidden", &|r| *r == AgentIssue::NameEmpty));
+        assert!(has(".hidden", &|r| matches!(
+            r,
+            AgentIssue::Sha256Invalid { .. }
+        )));
+        assert!(has(".hidden", &|r| matches!(
+            r,
+            AgentIssue::ArchiveUrlInvalid { .. }
+        )));
+        assert!(has(".hidden", &|r| matches!(
+            r,
+            AgentIssue::CmdEmpty { .. }
+        )));
+        assert!(has("both", &|r| *r == AgentIssue::BundledEntry));
+    }
+
+    #[test]
+    fn validate_tools_themes_crons_recommendations_and_locales() {
+        let manifest = with(
+            with(
+                with(
+                    base(),
+                    "runtime",
+                    json!({ "node": ">=20", "main": "dist/index.js" }),
+                ),
+                "recommends",
+                json!([{ "ref": "obra/superpowers" }, { "ref": "Not A Ref" }]),
+            ),
+            "contributes",
+            json!({
+                "tools": [{ "id": "t", "description": { "en": "T", "it": "T" }, "input": { "type": "string" }, "output": { "type": "array" } }],
+                "themes": [{ "id": "empty", "title": { "en": "Empty" } }],
+                "automationTemplates": [
+                    { "id": "weekly", "title": { "en": "Weekly" }, "prompt": "Go", "trigger": "schedule" },
+                    { "id": "bad", "title": { "en": "Bad" }, "prompt": "Go", "trigger": "manual", "cron": "every day" },
+                    { "id": "fine", "title": { "en": "Fine" }, "prompt": "Go", "trigger": "schedule", "cron": "0 9 * * 1-5" }
+                ]
+            }),
+        );
+        let report = validate_manifest(&parse_manifest_value(&manifest).expect("parse"), &host());
+        let errors: Vec<&ManifestProblem> = report.errors().map(|i| &i.problem).collect();
+        assert!(errors.contains(&&ManifestProblem::ToolSchemaNotObject {
+            schema: ToolSchemaKind::Input
+        }));
+        assert!(errors.contains(&&ManifestProblem::ToolSchemaNotObject {
+            schema: ToolSchemaKind::Output
+        }));
+        assert!(errors.contains(&&ManifestProblem::EmptyTheme {
+            id: "empty".to_owned()
+        }));
+        assert!(errors.contains(&&ManifestProblem::InvalidCron {
+            id: "weekly".to_owned(),
+            cron: None
+        }));
+        assert!(errors.contains(&&ManifestProblem::InvalidCron {
+            id: "bad".to_owned(),
+            cron: Some("every day".to_owned())
+        }));
+        assert!(errors.contains(&&ManifestProblem::InvalidRecommendation {
+            item_ref: "Not A Ref".to_owned()
+        }));
+        assert_eq!(errors.len(), 6, "{errors:?}");
+        let warnings: Vec<&ManifestIssue> = report.warnings().collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].path, "/contributes/tools/0/description/it");
+    }
+
+    #[test]
+    fn validate_package_files_platform_and_limits() {
+        let manifest = parse_manifest_value(&with(
+            with(
+                base(),
+                "runtime",
+                json!({ "binary": { "linux-x86_64": "bin/linux-x86_64/ext", "darwin-aarch64": "bin/darwin-aarch64/ext" } }),
+            ),
+            "contributes",
+            json!({ "panels": [
+                { "id": "p", "title": { "en": "P" }, "placements": ["page"], "ui": "declarative", "entry": "panels/p.json" },
+                { "id": "q", "title": { "en": "Q" }, "placements": ["page"], "ui": "declarative", "entry": "panels" }
+            ] }),
+        ))
+        .expect("parse");
+        let digest = crate::tree_hash::digest_entries(vec![
+            TreeEntry::file(MANIFEST_FILE_NAME, b"{}"),
+            TreeEntry::executable_file("bin/linux-x86_64/ext", &[0u8; 100]),
+            TreeEntry::file("panels/p.json", &[b' '; 50]),
+        ])
+        .expect("digest");
+        let linux = PackageRules {
+            platform: Some(PlatformKey::LinuxX86_64),
+            limits: None,
+        };
+        let report = validate_package(&manifest, &digest, &linux);
+        let errors: Vec<(&str, &ManifestProblem)> = report
+            .errors()
+            .map(|issue| (issue.path.as_str(), &issue.problem))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                (
+                    "/runtime/binary/darwin-aarch64",
+                    &ManifestProblem::FileMissing {
+                        file: "bin/darwin-aarch64/ext".to_owned()
+                    }
+                ),
+                (
+                    "/contributes/panels/1/entry",
+                    &ManifestProblem::NotAFile {
+                        file: "panels".to_owned()
+                    }
+                ),
+            ]
+        );
+
+        let windows = PackageRules {
+            platform: Some(PlatformKey::WindowsX86_64),
+            limits: Some(ExtensionLimits {
+                package_bytes: 100,
+                runtime_bytes: 99,
+                files: 2,
+                panel_spec_bytes: 49,
+            }),
+        };
+        let report = validate_package(&manifest, &digest, &windows);
+        let kinds: Vec<&ManifestProblem> = report.errors().map(|i| &i.problem).collect();
+        assert!(kinds.iter().any(|p| matches!(
+            p,
+            ManifestProblem::UnsupportedPlatform {
+                platform: Some(PlatformKey::WindowsX86_64),
+                ..
+            }
+        )));
+        assert!(kinds.iter().any(|p| matches!(
+            p,
+            ManifestProblem::PackageTooLarge {
+                bytes: 152,
+                limit: 100
+            }
+        )));
+        assert!(kinds
+            .iter()
+            .any(|p| matches!(p, ManifestProblem::TooManyFiles { files: 3, limit: 2 })));
+        assert!(kinds.iter().any(|p| matches!(
+            p,
+            ManifestProblem::RuntimeTooLarge {
+                platform: PlatformKey::LinuxX86_64,
+                bytes: 100,
+                limit: 99
+            }
+        )));
+        assert!(kinds.iter().any(|p| matches!(
+            p,
+            ManifestProblem::PanelSpecTooLarge {
+                bytes: 50,
+                limit: 49,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn validate_package_follows_internal_links() {
+        let manifest = parse_manifest_value(&with(
+            base(),
+            "runtime",
+            json!({ "node": ">=20", "main": "dist/index.js" }),
+        ))
+        .expect("parse");
+        let digest = crate::tree_hash::digest_entries(vec![
+            TreeEntry::file(MANIFEST_FILE_NAME, b"{}"),
+            TreeEntry::file("dist/real.js", b"x"),
+            TreeEntry::symlink("dist/index.js", "real.js"),
+        ])
+        .expect("digest");
+        let report = validate_package(&manifest, &digest, &PackageRules::self_installed());
+        assert!(!report.has_errors(), "{report:?}");
+    }
+
+    #[test]
+    fn validate_load_package_reads_a_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        assert!(matches!(
+            load_package(
+                root,
+                ExecutableBits::FromDisk,
+                &host(),
+                &PackageRules::self_installed()
+            )
+            .expect_err("no manifest")
+            .report()
+            .map(|r| &r.issues[0].problem),
+            Some(ManifestProblem::ManifestMissing)
+        ));
+        let manifest = with(
+            base(),
+            "contributes",
+            json!({ "themes": [{ "id": "dusk", "title": { "en": "Dusk" }, "dark": { "background": "#1b1d2b" } }] }),
+        );
+        fs::write(
+            root.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).expect("json"),
+        )
+        .expect("write");
+        let loaded = load_package(
+            root,
+            ExecutableBits::FromDisk,
+            &host(),
+            &PackageRules::self_installed(),
+        )
+        .expect("valid package");
+        assert_eq!(loaded.manifest.id.as_str(), "acme.board");
+        assert_eq!(loaded.digest.files, 1);
+        assert!(loaded.warnings.is_empty());
+    }
+
+    /// `schema/samples/manifest-*.json` (shared with the SDK and SRN) are
+    /// valid manifests without warnings, and each writes back as the same
+    /// JSON value: every field a sample shows is one the type keeps.
+    #[test]
+    fn validate_manifest_samples_are_valid_and_round_trip() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("schema")
+            .join("samples");
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .expect("samples dir")
+            .map(|item| {
+                item.expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with("manifest-") && name.ends_with(".json"))
+            .collect();
+        names.sort();
+        assert!(names.len() >= 4, "{names:?}");
+        for name in names {
+            let text = fs::read_to_string(dir.join(&name)).expect("read sample");
+            let value: Value = serde_json::from_str(&text).expect("sample is JSON");
+            let manifest =
+                parse_manifest(text.as_bytes()).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let report = validate_manifest(&manifest, &host());
+            assert!(report.issues.is_empty(), "{name}: {report:?}");
+            assert_eq!(
+                serde_json::to_value(&manifest).expect("serialize"),
+                value,
+                "{name}: writes back differently"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_report_summary_and_result() {
+        let mut report = ValidationReport::default();
+        assert_eq!(report.summary(), "no errors");
+        report.warning(
+            "/title/it",
+            ManifestProblem::UnknownLocale {
+                locale: "it".to_owned(),
+            },
+        );
+        assert!(report.clone().into_result().is_ok());
+        report.error(
+            "/codeg",
+            ManifestProblem::CodegVersionMismatch {
+                required: ">=1".to_owned(),
+                host: "0.53.0".to_owned(),
+            },
+        );
+        report.error("", ManifestProblem::ManifestMissing);
+        assert!(report.needs_newer_codeg());
+        assert!(report.summary().contains("(and 1 more)"));
+        let wire = serde_json::to_value(&report.issues[1]).expect("serialize");
+        assert_eq!(wire["problem"]["kind"], json!("codegVersionMismatch"));
+        assert_eq!(wire["severity"], json!("error"));
+        assert!(report.into_result().is_err());
+    }
+}
