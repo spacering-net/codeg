@@ -80,10 +80,10 @@ const MESSAGES_BUDGET_BYTES: usize = MAX_MESSAGE_BYTES - 256 * 1024;
 const LIST_CURSOR_TAG: &str = "c1";
 const MESSAGES_CURSOR_TAG: &str = "m1";
 
-/// Most text one `conversations/messages` message carries: its text, thinking
-/// and error blocks and its tool previews together, and separately its joined
-/// `text`. Keeps the largest message well under the protocol's 4 MB message
-/// limit; a message cut to it says `truncated: true`.
+/// Most text one `conversations/messages` message carries, in JSON-escaped
+/// bytes: its text, thinking and error blocks and its tool previews together,
+/// and separately its joined `text`. Keeps the largest message well under the
+/// protocol's 4 MB message limit; a message cut to it says `truncated: true`.
 const MAX_MESSAGE_TEXT_BYTES: usize = 1024 * 1024;
 
 /// One lock per conversation for "find its connection or start one", so two
@@ -99,9 +99,11 @@ static LAUNCH_LOCKS: LazyLock<Mutex<HashMap<i32, Weak<tokio::sync::Mutex<()>>>>>
 
 /// `conversations/list`. Lists conversations, newest first, a page at a time (plan deltas D62: the gateway pages the read-only query; `cursor` is opaque). Read-only queries only, never the frontend command wrappers (plan §6.2).
 ///
-/// The set is the sidebar's (`conversation_service::list_all` without
-/// children; loop and personal sessions are left out), ordered by
-/// `updatedAt` then id, both descending. Errors: `invalid_params` (a bad id
+/// With `folderId`: every conversation of that folder
+/// (`conversation_service::list_by_folder`: sub-sessions, ask, loop and
+/// personal ones too). Without: the sidebar's set across folders
+/// (`conversation_service::list_all` without children; loop and personal
+/// sessions are left out). Ordered by `updatedAt` then id, both descending. Errors: `invalid_params` (a bad id
 /// or cursor), `not_found` (an unknown `folderId`).
 pub async fn list(
     cx: &MethodContext<'_>,
@@ -113,17 +115,15 @@ pub async fn list(
         Some(cursor) => Some(decode_list_cursor(cursor)?),
         None => None,
     };
-    let folder_ids = match params.folder_id.as_deref() {
+    let rows = match params.folder_id.as_deref() {
         Some(raw) => {
             let folder_id = parse_id("folderId", raw)?;
             ensure_folder(conn, folder_id).await?;
-            Some(vec![folder_id])
+            conversation_service::list_by_folder(conn, folder_id, None, None, None, None).await
         }
-        None => None,
-    };
-    let rows = conversation_service::list_all(conn, folder_ids, None, None, None, None, false)
-        .await
-        .map_err(db_failure)?;
+        None => conversation_service::list_all(conn, None, None, None, None, None, false).await,
+    }
+    .map_err(db_failure)?;
     let (page, next_cursor) = page_conversations(rows, after, limit);
     Ok(ConversationList {
         conversations: page.iter().map(to_conversation).collect(),
@@ -416,11 +416,16 @@ fn message_page(
     budget: usize,
 ) -> MessageList {
     let skipped = turns.len().saturating_sub(limit);
-    let converted: Vec<ConversationMessage> = turns[skipped..].iter().map(to_message).collect();
+    let mut converted: Vec<ConversationMessage> = turns[skipped..].iter().map(to_message).collect();
     let mut kept = 0;
     let mut used = 0;
-    for message in converted.iter().rev() {
-        let size = serde_json::to_vec(message).map_or(0, |bytes| bytes.len()) + 1;
+    for message in converted.iter_mut().rev() {
+        let mut size = json_size(message) + 1;
+        if kept == 0 && size > budget {
+            // The newest message alone is too large even after its text was
+            // cut (thousands of blocks): drop its last blocks until it fits.
+            size = fit_message(message, budget.saturating_sub(1)) + 1;
+        }
         if kept > 0 && used + size > budget {
             break;
         }
@@ -433,6 +438,25 @@ fn message_page(
         messages: converted.into_iter().skip(dropped).collect(),
         next_cursor: (start > 0).then(|| encode_messages_cursor(start)),
     }
+}
+
+fn json_size<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
+}
+
+/// Drops `message`'s last blocks until its JSON takes at most `budget` bytes
+/// (or it has none left), marking it `truncated`; its new size.
+fn fit_message(message: &mut ConversationMessage, budget: usize) -> usize {
+    let mut size = json_size(message);
+    while size > budget {
+        let Some(block) = message.blocks.pop() else {
+            break;
+        };
+        size = size.saturating_sub(json_size(&block) + 1);
+        // CCR(M1-2)
+        message.truncated = true;
+    }
+    size
 }
 
 // ---------------------------------------------------------------------------
@@ -527,7 +551,33 @@ fn preview(text: &str) -> &str {
     truncate_utf8(text, MAX_MESSAGE_PREVIEW_BYTES).0
 }
 
-/// What is left of one message's [`MAX_MESSAGE_TEXT_BYTES`], spent block by
+/// How many bytes `c` takes inside a JSON string (serde_json's escaping:
+/// two-byte escapes for quotes, backslashes and the common control
+/// characters, `\u00XX` for the other control characters).
+fn json_char_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// `text` cut on a character boundary so its JSON string form (quotes aside)
+/// takes at most `max` bytes; with that size and whether it was cut.
+fn cut_for_json(text: &str, max: usize) -> (&str, usize, bool) {
+    let mut used = 0;
+    for (index, c) in text.char_indices() {
+        let cost = json_char_len(c);
+        if used + cost > max {
+            return (truncate_utf8(text, index).0, used, true);
+        }
+        used += cost;
+    }
+    (text, used, false)
+}
+
+/// What is left of one message's [`MAX_MESSAGE_TEXT_BYTES`] (counted as
+/// JSON-escaped bytes, which is what the frame carries), spent block by
 /// block in order; cut on UTF-8 boundaries.
 struct TextBudget {
     left: usize,
@@ -544,8 +594,8 @@ impl TextBudget {
 
     /// `text`, cut to what is left of the budget.
     fn take(&mut self, text: &str) -> String {
-        let (kept, cut) = truncate_utf8(text, self.left);
-        self.left -= kept.len();
+        let (kept, used, cut) = cut_for_json(text, self.left);
+        self.left -= used;
         self.cut |= cut;
         kept.to_owned()
     }
@@ -639,7 +689,7 @@ fn to_message(turn: &MessageTurn) -> ConversationMessage {
         }
     }
     let joined = texts.join("\n\n");
-    let (text, text_cut) = truncate_utf8(&joined, MAX_MESSAGE_TEXT_BYTES);
+    let (text, _, text_cut) = cut_for_json(&joined, MAX_MESSAGE_TEXT_BYTES);
     ConversationMessage {
         id: turn.id.clone(),
         role: match turn.role {
@@ -887,6 +937,39 @@ async fn open_connection(services: &HostServices, launch: &LaunchRequest) -> Ext
     .map_err(launch_error)
 }
 
+/// The live connection bound to `conversation_id`: linked to it by a prompt
+/// (`conversation_id`), or opened for it and not prompted yet
+/// (`selection_conversation_id`, which `spawn_with_conversation_selection`
+/// binds before it returns; the first prompt links the row only later). The
+/// second kind is what a `sendPrompt` waiting on [`launch_lock`] must see, or
+/// it would start a second agent for the row.
+async fn find_bound_connection(
+    manager: &ConnectionManager,
+    conversation_id: i32,
+) -> Option<String> {
+    if let Some(conn_id) = manager
+        .find_connection_by_conversation_id(conversation_id)
+        .await
+    {
+        return Some(conn_id);
+    }
+    for info in manager.list_connections().await {
+        let Some(state) = manager.get_state(&info.id).await else {
+            continue;
+        };
+        let bound = {
+            let state = state.read().await;
+            !state.selection_finalized
+                && state.conversation_id.is_none()
+                && state.selection_conversation_id == Some(conversation_id)
+        };
+        if bound {
+            return Some(info.id);
+        }
+    }
+    None
+}
+
 /// The lock that serializes finding or starting `conversation_id`'s
 /// connection ([`LAUNCH_LOCKS`]).
 fn launch_lock(conversation_id: i32) -> Arc<tokio::sync::Mutex<()>> {
@@ -919,10 +1002,7 @@ async fn deliver_prompt(
         // conversation waits here, then finds the connection this one started.
         let launch_lock = launch_lock(launch.conversation_id);
         let _starting = launch_lock.lock().await;
-        match manager
-            .find_connection_by_conversation_id(launch.conversation_id)
-            .await
-        {
+        match find_bound_connection(manager, launch.conversation_id).await {
             Some(conn_id) => conn_id,
             None => {
                 ensure_current(gate, activation)?;
@@ -1000,10 +1080,7 @@ fn joined<T>(result: Result<ExtResult<T>, tokio::task::JoinError>) -> ExtResult<
 /// there is none (no connection, an idle one, or one that just went away).
 async fn cancel_turn(services: &HostServices, conversation_id: i32) -> ExtResult<bool> {
     let manager = &services.connections;
-    let Some(conn_id) = manager
-        .find_connection_by_conversation_id(conversation_id)
-        .await
-    else {
+    let Some(conn_id) = find_bound_connection(manager, conversation_id).await else {
         return Ok(false);
     };
     let Some(state) = manager.get_state(&conn_id).await else {
@@ -1700,6 +1777,39 @@ mod tests {
         let wire = serde_json::to_vec(&message).expect("serialize");
         assert!(wire.len() < MAX_MESSAGE_BYTES);
         assert!(!to_message(&text_turn(3)).truncated);
+
+        // The budget counts JSON-escaped bytes: ANSI escapes take six each.
+        let ansi = "\u{1b}".repeat(MAX_MESSAGE_TEXT_BYTES);
+        let escaped = to_message(&turn(
+            2,
+            TurnRole::Assistant,
+            vec![ContentBlock::Text { text: ansi }],
+        ));
+        assert!(escaped.truncated);
+        assert_eq!(escaped.text.len(), MAX_MESSAGE_TEXT_BYTES / 6);
+        let wire = serde_json::to_vec(&escaped).expect("serialize");
+        assert!(wire.len() < 2 * MAX_MESSAGE_TEXT_BYTES + 4096);
+
+        // A lone message still over the page budget loses its last blocks.
+        let crowded = turn(
+            3,
+            TurnRole::Assistant,
+            (0..200)
+                .map(|n| ContentBlock::ToolUse {
+                    tool_use_id: Some(format!("call-{n}")),
+                    tool_name: "Bash".to_owned(),
+                    input_preview: None,
+                    status: None,
+                    meta: None,
+                })
+                .collect(),
+        );
+        let whole = json_size(&to_message(&crowded));
+        let fitted = message_page(std::slice::from_ref(&crowded), 0, 50, whole / 2);
+        assert_eq!(fitted.messages.len(), 1);
+        assert!(fitted.messages[0].truncated);
+        assert!(fitted.messages[0].blocks.len() < 200);
+        assert!(json_size(&fitted.messages[0]) < whole / 2);
     }
 
     #[test]
