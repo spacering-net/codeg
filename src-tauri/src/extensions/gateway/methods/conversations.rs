@@ -12,9 +12,9 @@
 //! request timeout, a `$/cancelRequest` or a revocation only drop the wait
 //! (the pattern of `cli_run::automations`, code map root.md §4.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use codeg_extension::api::conversations::{
@@ -80,6 +80,19 @@ const MESSAGES_BUDGET_BYTES: usize = MAX_MESSAGE_BYTES - 256 * 1024;
 const LIST_CURSOR_TAG: &str = "c1";
 const MESSAGES_CURSOR_TAG: &str = "m1";
 
+/// Most text one `conversations/messages` message carries: its text, thinking
+/// and error blocks and its tool previews together, and separately its joined
+/// `text`. Keeps the largest message well under the protocol's 4 MB message
+/// limit; a message cut to it says `truncated: true`.
+const MAX_MESSAGE_TEXT_BYTES: usize = 1024 * 1024;
+
+/// One lock per conversation for "find its connection or start one", so two
+/// `sendPrompt`s racing on a conversation with no connection start one
+/// connection, not two. Entries are weak: a lock lives while a send holds or
+/// waits for it, and the map drops dead entries as it goes.
+static LAUNCH_LOCKS: LazyLock<Mutex<HashMap<i32, Weak<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 // ---------------------------------------------------------------------------
 // conversations:read
 // ---------------------------------------------------------------------------
@@ -129,8 +142,10 @@ pub async fn get(cx: &MethodContext<'_>, params: GetConversationParams) -> ExtRe
 ///
 /// Without a cursor: the newest page. Within a page the messages are oldest
 /// first; `nextCursor` reaches further back. Tool inputs and outputs are cut
-/// to [`MAX_MESSAGE_PREVIEW_BYTES`], images carry no bytes, and a page that
-/// would not fit the protocol's message limit holds fewer messages. Errors:
+/// to [`MAX_MESSAGE_PREVIEW_BYTES`], a message's text to
+/// [`MAX_MESSAGE_TEXT_BYTES`] (marked `truncated`), images carry no bytes, and
+/// a page that would not fit the protocol's message limit holds fewer
+/// messages. Errors:
 /// `invalid_params`, `not_found` (an unknown conversation).
 pub async fn messages(
     cx: &MethodContext<'_>,
@@ -506,35 +521,79 @@ fn to_conversation(summary: &DbConversationSummary) -> Conversation {
     }
 }
 
-/// A preview cut to [`MAX_MESSAGE_PREVIEW_BYTES`].
-fn preview(text: &str) -> String {
-    truncate_utf8(text, MAX_MESSAGE_PREVIEW_BYTES).0.to_owned()
+/// A preview cut to [`MAX_MESSAGE_PREVIEW_BYTES`] (the contract's documented
+/// cut, not a `truncated` one).
+fn preview(text: &str) -> &str {
+    truncate_utf8(text, MAX_MESSAGE_PREVIEW_BYTES).0
+}
+
+/// What is left of one message's [`MAX_MESSAGE_TEXT_BYTES`], spent block by
+/// block in order; cut on UTF-8 boundaries.
+struct TextBudget {
+    left: usize,
+    cut: bool,
+}
+
+impl TextBudget {
+    fn new() -> Self {
+        Self {
+            left: MAX_MESSAGE_TEXT_BYTES,
+            cut: false,
+        }
+    }
+
+    /// `text`, cut to what is left of the budget.
+    fn take(&mut self, text: &str) -> String {
+        let (kept, cut) = truncate_utf8(text, self.left);
+        self.left -= kept.len();
+        self.cut |= cut;
+        kept.to_owned()
+    }
+}
+
+/// An image's URI, unless it is a `data:` URI: that would be the image's
+/// bytes, which messages leave out.
+fn image_uri(uri: Option<&str>) -> Option<String> {
+    uri.filter(|uri| {
+        !uri.get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    })
+    .map(str::to_owned)
 }
 
 fn image_block(image: &ImageData) -> MessageBlock {
     MessageBlock::Image {
         mime_type: image.mime_type.clone(),
-        uri: image.uri.clone(),
+        uri: image_uri(image.uri.as_deref()),
     }
 }
 
 /// One history turn as a message: text joined, tool input and output cut,
-/// images without their bytes.
+/// images without their bytes. The text of its blocks shares one
+/// [`MAX_MESSAGE_TEXT_BYTES`] budget, its joined `text` another; a message cut
+/// to either says `truncated`.
 fn to_message(turn: &MessageTurn) -> ConversationMessage {
+    let mut budget = TextBudget::new();
     let mut texts: Vec<&str> = Vec::new();
     let mut blocks = Vec::with_capacity(turn.blocks.len());
     for block in &turn.blocks {
         match block {
             ContentBlock::Text { text } => {
-                texts.push(text.as_str());
-                blocks.push(MessageBlock::Text { text: text.clone() });
+                if !text.is_empty() {
+                    texts.push(text.as_str());
+                }
+                blocks.push(MessageBlock::Text {
+                    text: budget.take(text),
+                });
             }
             ContentBlock::Thinking { text } => {
-                blocks.push(MessageBlock::Thinking { text: text.clone() });
+                blocks.push(MessageBlock::Thinking {
+                    text: budget.take(text),
+                });
             }
             ContentBlock::Image { mime_type, uri, .. } => blocks.push(MessageBlock::Image {
                 mime_type: mime_type.clone(),
-                uri: uri.clone(),
+                uri: image_uri(uri.as_deref()),
             }),
             ContentBlock::ImageGeneration { image, .. } => {
                 // Still generating: nothing to show yet.
@@ -551,7 +610,9 @@ fn to_message(turn: &MessageTurn) -> ConversationMessage {
             } => blocks.push(MessageBlock::ToolUse {
                 tool_use_id: tool_use_id.clone(),
                 tool_name: tool_name.clone(),
-                input_preview: input_preview.as_deref().map(preview),
+                input_preview: input_preview
+                    .as_deref()
+                    .map(|input| budget.take(preview(input))),
                 status: status.clone(),
             }),
             ContentBlock::ToolResult {
@@ -564,17 +625,21 @@ fn to_message(turn: &MessageTurn) -> ConversationMessage {
             } => {
                 blocks.push(MessageBlock::ToolResult {
                     tool_use_id: tool_use_id.clone(),
-                    output_preview: output_preview.as_deref().map(preview),
+                    output_preview: output_preview
+                        .as_deref()
+                        .map(|output| budget.take(preview(output))),
                     is_error: *is_error,
                     exit_code: *exit_code,
                 });
                 blocks.extend(images.iter().map(image_block));
             }
             ContentBlock::TurnError { message } => blocks.push(MessageBlock::Error {
-                message: message.clone(),
+                message: budget.take(message),
             }),
         }
     }
+    let joined = texts.join("\n\n");
+    let (text, text_cut) = truncate_utf8(&joined, MAX_MESSAGE_TEXT_BYTES);
     ConversationMessage {
         id: turn.id.clone(),
         role: match turn.role {
@@ -592,8 +657,10 @@ fn to_message(turn: &MessageTurn) -> ConversationMessage {
             cache_read_tokens: usage.cache_read_input_tokens,
         }),
         duration_ms: turn.duration_ms,
-        text: texts.join("\n\n"),
+        text: text.to_owned(),
         blocks,
+        // CCR(M1-2): the contract's marker for a message cut to the budget.
+        truncated: budget.cut || text_cut,
     }
 }
 
@@ -820,6 +887,21 @@ async fn open_connection(services: &HostServices, launch: &LaunchRequest) -> Ext
     .map_err(launch_error)
 }
 
+/// The lock that serializes finding or starting `conversation_id`'s
+/// connection ([`LAUNCH_LOCKS`]).
+fn launch_lock(conversation_id: i32) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = LAUNCH_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lock) = locks.get(&conversation_id).and_then(Weak::upgrade) {
+        return lock;
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(conversation_id, Arc::downgrade(&lock));
+    lock
+}
+
 /// The detached half of `conversations/sendPrompt`: find or start the
 /// connection, then send. Runs on its own task, so a dropped request never
 /// leaves a connection half-started or a prompt half-sent.
@@ -832,14 +914,20 @@ async fn deliver_prompt(
     message_id: String,
 ) -> ExtResult<SendPromptResult> {
     let manager = &services.connections;
-    let conn_id = match manager
-        .find_connection_by_conversation_id(launch.conversation_id)
-        .await
-    {
-        Some(conn_id) => conn_id,
-        None => {
-            ensure_current(gate, activation)?;
-            open_connection(services, &launch).await?
+    let conn_id = {
+        // Held across the lookup and the start: a second send for the same
+        // conversation waits here, then finds the connection this one started.
+        let launch_lock = launch_lock(launch.conversation_id);
+        let _starting = launch_lock.lock().await;
+        match manager
+            .find_connection_by_conversation_id(launch.conversation_id)
+            .await
+        {
+            Some(conn_id) => conn_id,
+            None => {
+                ensure_current(gate, activation)?;
+                open_connection(services, &launch).await?
+            }
         }
     };
     // Checked, not committed: the send awaits, and a gate effect cannot.
@@ -1569,6 +1657,68 @@ mod tests {
         );
         let wire = serde_json::to_string(&message).expect("serialize");
         assert!(!wire.contains("QUJD"), "no image bytes on the wire");
+        // The 16 KB preview cut is the documented one, not `truncated`.
+        assert!(!message.truncated);
+
+        // A message's text is cut to 1 MB on a character boundary and says
+        // so; the blocks share one budget, the joined text has its own.
+        let huge = "看".repeat(MAX_MESSAGE_TEXT_BYTES / 3 + 10);
+        let big = turn(
+            1,
+            TurnRole::Assistant,
+            vec![
+                ContentBlock::Text { text: huge.clone() },
+                ContentBlock::Thinking { text: huge },
+                ContentBlock::Image {
+                    data: "QUJD".to_owned(),
+                    mime_type: "image/png".to_owned(),
+                    uri: Some("data:image/png;base64,QUJD".to_owned()),
+                },
+            ],
+        );
+        let message = to_message(&big);
+        assert!(message.truncated);
+        assert!(message.text.len() <= MAX_MESSAGE_TEXT_BYTES);
+        assert_eq!(message.text.len() % 3, 0, "cut on a character boundary");
+        let block_text: usize = message
+            .blocks
+            .iter()
+            .map(|block| match block {
+                MessageBlock::Text { text } | MessageBlock::Thinking { text } => text.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(block_text <= MAX_MESSAGE_TEXT_BYTES);
+        assert_eq!(
+            message.blocks[2],
+            MessageBlock::Image {
+                mime_type: "image/png".to_owned(),
+                uri: None,
+            },
+            "a data: URI is the image's bytes"
+        );
+        let wire = serde_json::to_vec(&message).expect("serialize");
+        assert!(wire.len() < MAX_MESSAGE_BYTES);
+        assert!(!to_message(&text_turn(3)).truncated);
+    }
+
+    #[test]
+    fn methods_conversations_launch_lock_is_per_conversation() {
+        let first = launch_lock(910_001);
+        assert!(Arc::ptr_eq(&first, &launch_lock(910_001)));
+        assert!(!Arc::ptr_eq(&first, &launch_lock(910_002)));
+        let held = first.try_lock().expect("free");
+        assert!(launch_lock(910_001).try_lock().is_err(), "one lock per id");
+        drop(held);
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        let _other = launch_lock(910_003);
+        assert!(weak.upgrade().is_none());
+        assert!(!LAUNCH_LOCKS
+            .lock()
+            .expect("the lock map")
+            .get(&910_001)
+            .is_some_and(|lock| lock.strong_count() > 0));
     }
 
     #[tokio::test]
