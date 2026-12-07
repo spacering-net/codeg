@@ -16,6 +16,7 @@ import {
   PersonalAgentChromeActions,
   PersonalAgentPage,
   PersonalAgentPageTitle,
+  PersonalAgentTitleTrail,
 } from "@/components/personal-agent/personal-agent-page"
 import { HarnessChromeActions } from "@/components/harness/harness-chrome-actions"
 import {
@@ -81,6 +82,18 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
 }
 
 /**
+ * Optional per-route content for the flexible middle of that same strip: the
+ * tabs a page opens, where a session keeps its file column's chips. The strip
+ * row is `[left reserve][strip][trail][corner reserve]`, and the trail owns the
+ * whole flexible slot — a page that shows tabs there draws them exactly as a
+ * session draws its own strip, chips, "+" and drag tail included.
+ */
+const WORKBENCH_ROUTE_TRAILS: Partial<Record<WorkbenchRouteId, ComponentType>> =
+  {
+    personalAgent: PersonalAgentTitleTrail,
+  }
+
+/**
  * Renders the active non-conversation route page, or nothing when the
  * conversation workspace is active. WorkspaceContent overlays this on top of the
  * (kept-mounted, hidden) conversation surface so live sessions survive the swap.
@@ -96,6 +109,20 @@ export function WorkbenchRouteStrip() {
   const { routeId } = useWorkbenchRoute()
   const Strip = WORKBENCH_ROUTE_STRIPS[routeId]
   return Strip ? <Strip /> : null
+}
+
+/** The active route's flexible strip content (its tabs), or a bare drag
+ *  region. A route with no trail still needs the row's one flexible element:
+ *  without it the window has nothing to drag by in the middle of the strip,
+ *  and the row loses the width the corner reserves do not take. */
+export function WorkbenchRouteTrail() {
+  const { routeId } = useWorkbenchRoute()
+  const Trail = WORKBENCH_ROUTE_TRAILS[routeId]
+  return Trail ? (
+    <Trail />
+  ) : (
+    <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+  )
 }
 
 /** The active route's chrome-cluster buttons, or nothing. Rendered by both

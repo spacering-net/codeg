@@ -5938,7 +5938,7 @@
     "proxyUnsupported": "Auf dieser macOS-Version nicht verfügbar (14 oder neuer erforderlich).",
     "proxyUnusable": "Der konfigurierte Proxy ist kein Typ, den Browser-Tabs verwenden können (nur http und socks5).",
     "suspendTitle": "Hintergrund-Tabs entladen",
-    "suspendHint": "Gibt den Speicher von Browser-Tabs frei, die 30 Minuten im Hintergrund waren. Beim Zurückwechseln werden sie neu geladen; Scrollposition und Verlauf gehen verloren.",
+    "suspendHint": "Gibt den Speicher von Browser-Tabs frei, die 5 Minuten im Hintergrund waren. Beim Zurückwechseln werden sie neu geladen; Scrollposition und Verlauf gehen verloren.",
     "downloadsTitle": "Downloads",
     "downloadsHint": "Von einer Seite geladene Dateien werden in {dir} gespeichert. Nichts wird automatisch geöffnet, und eine vorhandene Datei wird nie ersetzt.",
     "rulesTitle": "Site-Regeln",
@@ -10058,8 +10058,7 @@
   },
   "Browser": {
     "panel": {
-      "title": "Browser",
-      "close": "Seite schließen"
+      "back": "Zurück zum Bereich"
     },
     "toolbar": {
       "back": "Zurück",
@@ -10515,7 +10514,12 @@
       "startedValue": "Begonnen {when}",
       "pendingValue": "Mit der nächsten Nachricht beginnt eine neue Sitzung: {reason}",
       "agent": "Agent",
-      "state": "Status"
+      "state": "Status",
+      "compactNow": "Jetzt kompaktieren",
+      "compactAt": "Auto-Kompaktierung bei {percent}%",
+      "compactAtOff": "Auto-Kompaktierung aus",
+      "compactAtHint": "Ändern, wo codeg seinen Kontext verdichtet",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "Wartet auf die Antwort von {name}: {text}",
@@ -11407,7 +11411,11 @@
       "newSession": "Neue Sitzung starten…",
       "stopAll": "Alles anhalten",
       "stopAllHint": "Hält die Antwort, die vergebene Arbeit und die noch nicht begonnenen Nachrichten an",
-      "stoppedAll": "Alles, was dieser Assistent laufen hatte, wurde angehalten"
+      "stoppedAll": "Alles, was dieser Assistent laufen hatte, wurde angehalten",
+      "compactAt": "Auto-Kompaktierung bei {percent}%",
+      "compactAtOff": "Auto-Kompaktierung aus",
+      "compactAtHint": "Ändern, wo codeg seinen Kontext verdichtet",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "Neue Sitzung starten?",

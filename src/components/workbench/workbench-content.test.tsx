@@ -32,6 +32,7 @@ vi.mock("@/components/canvas/canvas-page", () => ({
 vi.mock("@/components/personal-agent/personal-agent-page", () => ({
   PersonalAgentPage: () => <div>PAGE personalAgent</div>,
   PersonalAgentPageTitle: () => <div>TITLE personalAgent</div>,
+  PersonalAgentTitleTrail: () => <div>TRAIL personalAgent</div>,
   PersonalAgentChromeActions: () => <div>ACTIONS personalAgent</div>,
 }))
 vi.mock("@/components/harness/harness-chrome-actions", () => ({
@@ -52,6 +53,7 @@ import {
   WorkbenchRouteChromeActions,
   WorkbenchRoutePage,
   WorkbenchRouteStrip,
+  WorkbenchRouteTrail,
   useHasWorkbenchRouteStrip,
 } from "./workbench-content"
 
@@ -95,6 +97,9 @@ function renderWorkbench(routes: WorkbenchRouteId[]) {
       </div>
       <div data-testid="page">
         <WorkbenchRoutePage />
+      </div>
+      <div data-testid="trail">
+        <WorkbenchRouteTrail />
       </div>
     </WorkbenchRouteProvider>
   )
@@ -147,6 +152,25 @@ describe("workbench route registry", () => {
     // Control: a route with nothing of its own leaves the slot empty.
     fireEvent.click(screen.getByText("go canvas"))
     expect(screen.getByTestId("actions").textContent).toBe("")
+  })
+
+  it("gives the flexible strip slot a drag region on a route with no trail", () => {
+    // The layout puts exactly one flexible element in the strip row: the
+    // trail. A route with no tabs of its own must still fill it, or the row
+    // loses its window-drag region and the width beside the title.
+    renderWorkbench(["canvas", "personalAgent"])
+
+    fireEvent.click(screen.getByText("go canvas"))
+    expect(
+      screen.getByTestId("trail").querySelector("[data-tauri-drag-region]")
+    ).not.toBeNull()
+    expect(screen.getByTestId("trail").textContent).toBe("")
+
+    fireEvent.click(screen.getByText("go personalAgent"))
+    expect(screen.getByTestId("trail").textContent).toBe("TRAIL personalAgent")
+    expect(
+      screen.getByTestId("trail").querySelector("[data-tauri-drag-region]")
+    ).toBeNull()
   })
 
   it("has a page behind every row the sidebar can show", () => {

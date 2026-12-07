@@ -158,6 +158,11 @@ export interface BrowserTabSeed {
    *  desktop it is, which every tab does until someone picks another — so
    *  records written before this existed read the same. */
   device?: EmulatedBrowserDevice
+  /** Set on a page opened by a panel beside a conversation (the assistant
+   *  page's own column, the transcript's drawer): it lives in that panel, so
+   *  the workspace's own tab bar — the session's tabs — leaves it out. Same
+   *  record underneath either way: one page, one surface. */
+  panel?: true
 }
 
 interface FileWorkspaceTabBase {
@@ -650,8 +655,14 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   const scopeFileRefs = useFolderTabsStore((s) => s.fileRefs)
   const scopeFileSelection = useFolderTabsStore((s) => s.fileSelection)
   const visibleFileTabs = useMemo(() => {
-    if (!tabsFollowFolder) return fileTabs
-    const byId = new Map(fileTabs.map((tab) => [tab.id, tab]))
+    // A panel's page (a browser tab opened by the assistant's own column or
+    // the drawer) is that panel's, not one of the session's tabs: it lives in
+    // its record and is drawn in the panel, never in this bar.
+    const bar = fileTabs.filter(
+      (tab) => !(tab.kind === "browser" && tab.browser.panel === true)
+    )
+    if (!tabsFollowFolder) return bar
+    const byId = new Map(bar.map((tab) => [tab.id, tab]))
     return (scopeFileRefs[tabScope] ?? []).flatMap((id) => {
       const tab = byId.get(id)
       return tab ? [tab] : []
@@ -665,8 +676,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       )
     : normalActiveFileTabId == null
       ? null
-      : (fileTabs.find((tab) => tab.id === normalActiveFileTabId)?.id ??
-        fileTabs[0]?.id ??
+      : (visibleFileTabs.find((tab) => tab.id === normalActiveFileTabId)?.id ??
+        visibleFileTabs[0]?.id ??
         null)
   const selectedFileIdRef = useRef(activeFileTabId)
   useEffect(() => {
@@ -1090,7 +1101,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       profile: string,
       title?: string | null,
       remote?: boolean,
-      device?: EmulatedBrowserDevice
+      device?: EmulatedBrowserDevice,
+      panel?: boolean
     ): BrowserWorkspaceTab => {
       const emulated = parseEmulatedBrowserDevice(device)
       return {
@@ -1116,6 +1128,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           profile,
           ...(remote ? { remote: true as const } : {}),
           ...(emulated ? { device: emulated } : {}),
+          ...(panel ? { panel: true as const } : {}),
         },
       }
     },
@@ -1133,6 +1146,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         profile?: string
         remote?: boolean
         device?: EmulatedBrowserDevice
+        /** A page that belongs to a panel beside a conversation, not to the
+         *  workspace's own tab bar (see `BrowserTabSeed.panel`). */
+        panel?: boolean
       }
     ) => {
       const normalized = normalizeUrlForDedupe(url)
@@ -1195,6 +1211,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           : fileTabsRef.current.find(
               (tab) =>
                 tab.kind === "browser" &&
+                // A panel's page is not the session's: the same address in
+                // both is two pages, and closing one must not close the other.
+                (tab.browser.panel === true) === (options?.panel === true) &&
                 tab.browser.profile === profile &&
                 (tab.browser.remote === true) === remote &&
                 normalizeUrlForDedupe(tab.browser.initialUrl) === normalized
@@ -1221,11 +1240,17 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         profile,
         null,
         remote,
-        options?.device
+        options?.device,
+        options?.panel
       )
-      useFolderTabsStore
-        .getState()
-        .addFile(record.id, targetScope, activate !== false)
+      // A panel's page is not one of the session's tabs: it is not listed in
+      // the workspace's bar and never takes the column. Its record still
+      // exists, for the panel that draws it.
+      if (!options?.panel) {
+        useFolderTabsStore
+          .getState()
+          .addFile(record.id, targetScope, activate !== false)
+      }
       const insert = (prev: FileWorkspaceTab[]) => {
         if (prev.some((tab) => tab.id === record.id)) return prev
         const idx = opener ? prev.findIndex((tab) => tab.id === opener.id) : -1
@@ -1244,8 +1269,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         // Claim the selection only when nothing holds it, exactly as
         // `activateTab`'s background mode does: a strip that holds tabs while
         // the column beside it shows "open a file from the right panel" is a
-        // state the user can only get out of by clicking a tab.
-        setActiveFileTabId((prev) => prev ?? record.id)
+        // state the user can only get out of by clicking a tab. A panel's page
+        // claims nothing: the panel is where it is shown.
+        if (!options?.panel) setActiveFileTabId((prev) => prev ?? record.id)
       } else if (activate === "tab") {
         // Shown, but the pane stays put — the page loads and is there to look
         // at without the workspace jumping out of whatever it was on.
@@ -3781,6 +3807,14 @@ export function useOptionalWorkspaceActions(): WorkspaceActionsValue | null {
  *  `useOptionalWorkspaceActions`, for the same callers. */
 export function useOptionalWorkspaceView(): WorkspaceViewValue | null {
   return useContext(WorkspaceViewContext)
+}
+
+/** The file tabs, or `null` outside a `WorkspaceProvider` — for a strip that
+ *  must draw nothing rather than throw where the workspace is not mounted
+ *  (the assistant's page over its own title row, in tests and in a window
+ *  without a folder open). */
+export function useOptionalWorkspaceFileTabs(): WorkspaceFileTabsValue | null {
+  return useContext(WorkspaceFileTabsContext)
 }
 
 // Low-frequency layout state (mode / activePane / which column is maximized).

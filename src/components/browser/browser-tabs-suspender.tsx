@@ -22,10 +22,10 @@ import { isDesktop } from "@/lib/transport"
 export const SUSPEND_POLL_MS = 60 * 1000
 
 /**
- * The optional background unload (settings → built-in browser): a browser
- * tab that has been off screen for `BROWSER_TAB_SUSPEND_AFTER_MS` has its
- * native surface released; the record stays, on the page the tab was
- * showing, and loads again when the tab is next switched to. Off by default.
+ * The background unload (settings → built-in browser, on by default): a
+ * browser tab that has been off screen for `BROWSER_TAB_SUSPEND_AFTER_MS`
+ * has its native surface released; the record stays, on the page the tab was
+ * showing, and loads again when the tab is next switched to.
  * Renders nothing; mounted next to the events bridge.
  */
 export function BrowserTabsSuspender() {

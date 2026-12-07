@@ -45,8 +45,14 @@ import {
   type ComponentProps,
 } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDown } from "lucide-react"
+import { ChevronDown, ChevronLeft } from "lucide-react"
 import { toast } from "sonner"
+
+import { ChromeReserve } from "@/components/layout/chrome-reserve"
+import { useZoomLevel } from "@/hooks/use-appearance"
+import { usePlatform } from "@/hooks/use-platform"
+import { isDesktop } from "@/lib/platform"
+import { rightChromeReserve } from "@/lib/window-chrome"
 
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
@@ -90,6 +96,7 @@ import {
   usePersonalAgent,
   usePersonalAgentSwitch,
 } from "@/contexts/personal-agent-context"
+import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { personalAgentKeepalive, personalAgentNewSession } from "@/lib/api"
@@ -358,6 +365,54 @@ export function PersonalAgentPageTitle() {
   )
 }
 
+/**
+ * The page's trail: the drag region and the panel's own way back.
+ *
+ * The file tabs are NOT drawn here. They belong to the file column, and the
+ * column draws them — the same strip, over the same tabs, inside the panel
+ * (`panel-file-column.tsx`), exactly as a session draws its column. A copy in
+ * this row was a second bar over one set of tabs, and it left the chips half a
+ * panel away from the page they switch: two browsers on one screen.
+ *
+ * The back chevron does ride here: while a web page fills the column the panel
+ * draws no tab row of its own, so this is the only way back to the panel's
+ * activity, work and numbers. It sits last, against the corner reserve —
+ * exactly where a session's maximize toggle sits.
+ */
+export function PersonalAgentTitleTrail() {
+  const t = useTranslations("Browser.panel")
+  const { isWindows, isLinux } = usePlatform()
+  const { zoomLevel } = useZoomLevel()
+  const auxTab = usePersonalAgentUi((s) => s.auxTab)
+  const back = usePersonalAgentUi((s) => s.backToPanelTabs)
+  const reserve = rightChromeReserve(
+    isDesktop() && (isWindows || isLinux),
+    zoomLevel
+  )
+  // Owed in both states: the column shows either way, and the panel draws no
+  // tab row in its file view — no chevron here is a dead end.
+  const backButton =
+    auxTab === "browser" ? (
+      <button
+        type="button"
+        aria-label={t("back")}
+        title={t("back")}
+        data-pa-browser-back
+        onClick={back}
+        className="my-auto me-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-primary/8 hover:text-foreground"
+      >
+        <ChevronLeft aria-hidden className="size-3.5" />
+      </button>
+    ) : null
+  return (
+    <>
+      <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+      {backButton}
+      <ChromeReserve width={reserve} />
+    </>
+  )
+}
+
 /** The reply row the turn in flight writes into. */
 function liveRowOf(
   rows: readonly TimelineRow[],
@@ -404,20 +459,23 @@ export function PersonalAgentPage() {
     setSessionOpen(false)
     setWorkOpen(false)
   }, [setWorkOpen])
-  // A web page takes the panel's own browser tab rather than the drawer: this
-  // page has a column beside the conversation, so the page belongs in it —
-  // where it stays, next to the conversation that opened it, instead of in a
-  // panel floating over the page that has to be "sent to the workspace" to
-  // become a tab. `true` is the host's "taken" answer: no drawer.
-  const openBrowserPage = usePersonalAgentUi((s) => s.openBrowserPage)
+  // A web page takes the column beside the conversation — the workspace's own
+  // column, showing the workspace's own browser tab for that page, so it is
+  // open in the file column too and its session is the one already signed in.
+  // `true` is the host's "taken" answer: no drawer.
+  const workspaceActions = useOptionalWorkspaceActions()
+  const openBrowserTab = workspaceActions?.openBrowserTab
+  const showAux = usePersonalAgentUi((s) => s.showAux)
   const onViewerOpen = useCallback(
     (request: SessionViewerRequest) => {
       closeOwnDrawers()
       if (request.kind !== "browser") return false
-      openBrowserPage(request.url)
+      if (!openBrowserTab) return false
+      openBrowserTab(request.url, { activate: true })
+      showAux("browser")
       return true
     },
-    [closeOwnDrawers, openBrowserPage]
+    [closeOwnDrawers, openBrowserTab, showAux]
   )
   const [confirmNew, setConfirmNew] = useState(false)
   const [quoting, setQuotingRow] = useState<number | null>(null)
