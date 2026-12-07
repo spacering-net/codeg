@@ -1250,10 +1250,19 @@ const ConversationTabView = memo(function ConversationTabView({
   useEffect(() => {
     const pending = conn.pendingUserMessage
     if (!pending) return
-    appendViewerUserTurn(
-      effectiveConversationId,
-      buildUserTurnFromMessageBlocks(pending.messageId, pending.blocks)
+    const turn = buildUserTurnFromMessageBlocks(
+      pending.messageId,
+      pending.blocks
     )
+    // A held prompt this tab sent by handle, caught up from a snapshot (a
+    // reconnect): what went out replaces the display copy, as on the live echo.
+    if (heldSendIdsRef.current.delete(pending.messageId)) {
+      appendViewerUserTurn(effectiveConversationId, turn, {
+        replacesCopy: true,
+      })
+    } else {
+      appendViewerUserTurn(effectiveConversationId, turn)
+    }
   }, [conn.pendingUserMessage, effectiveConversationId, appendViewerUserTurn])
 
   // Cross-client VIEWER (Bug 2): a `user_message` event for THIS connection

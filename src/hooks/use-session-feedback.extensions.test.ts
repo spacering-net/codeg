@@ -72,12 +72,14 @@ async function mountWith(
 ): Promise<{
   result: { current: ReturnType<typeof useSessionFeedback> }
   onResendAsPrompt: ReturnType<typeof vi.fn>
+  onResendExchange: ReturnType<typeof vi.fn>
 }> {
   backend.answer("acp_get_session_snapshot", {
     feedback_tool_available: true,
     feedback: notes,
   })
   const onResendAsPrompt = vi.fn()
+  const onResendExchange = vi.fn()
   const { result } = renderHook(() =>
     useSessionFeedback({
       connectionId: "c1",
@@ -85,10 +87,11 @@ async function mountWith(
       enabled: true,
       extensionsEnabled,
       onResendAsPrompt,
+      onResendExchange,
     })
   )
   await waitFor(() => expect(result.current.notes).toHaveLength(notes.length))
-  return { result, onResendAsPrompt }
+  return { result, onResendAsPrompt, onResendExchange }
 }
 
 describe("useSessionFeedback", () => {
@@ -141,26 +144,39 @@ describe("useSessionFeedback", () => {
     })
     expect(backend.callsTo("exchange_session_feedback_handle")).toHaveLength(1)
 
-    // No handle to be had at all: the display text is not resent in the
-    // original's place; the note comes back and the user is told.
-    backend.failOnce(
-      "exchange_session_feedback_handle",
-      "prompt handle rejected: the note is gone"
-    )
+    // No handle this time: the display text is never resent in the
+    // original's place, and the user is told. A failure worth a retry brings
+    // the note back and keeps the queue's flush held until the user resends
+    // or dismisses it.
+    backend.failOnce("exchange_session_feedback_handle", "connection reset")
     const failed = await mountWith([note("n3", "check the logs")])
     act(() => failed.result.current.resendNote("n3"))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         "resendFailed",
-        expect.objectContaining({
-          description: "prompt handle rejected: the note is gone",
-        })
+        expect.objectContaining({ description: "connection reset" })
       )
     )
     expect(failed.onResendAsPrompt).not.toHaveBeenCalled()
     await waitFor(() =>
       expect(failed.result.current.notes.map((n) => n.id)).toEqual(["n3"])
     )
+    expect(failed.onResendExchange.mock.calls).toEqual([[true]])
+    act(() => failed.result.current.dismissNote("n3"))
+    expect(failed.onResendExchange.mock.calls).toEqual([[true], [false]])
+
+    // A definitive refusal (the note is gone) lets go and brings nothing back.
+    backend.failOnce(
+      "exchange_session_feedback_handle",
+      "prompt handle rejected: the note is gone"
+    )
+    const gone = await mountWith([note("n4", "and the metrics")])
+    act(() => gone.result.current.resendNote("n4"))
+    await waitFor(() =>
+      expect(gone.onResendExchange.mock.calls).toEqual([[true], [false]])
+    )
+    expect(gone.onResendAsPrompt).not.toHaveBeenCalled()
+    expect(gone.result.current.notes).toHaveLength(0)
   })
 
   it("shows the reason of a denied note", async () => {
