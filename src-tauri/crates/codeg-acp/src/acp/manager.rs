@@ -2244,9 +2244,17 @@ impl ConnectionManager {
                 .await?
             {
                 Ok(guard) => guard,
-                Err(denial) => {
-                    if let Some(reservation) = reservation.as_mut() {
+                Err(mut denial) => {
+                    // A send by handle hands the person's own draft back with
+                    // the refusal (CCR X3-3): its queue row only had the
+                    // display copy.
+                    let original = reservation.as_mut().and_then(|reservation| {
+                        let original = reservation.original().map(<[_]>::to_vec);
                         reservation.consume();
+                        original
+                    });
+                    if let Some(original) = original {
+                        denial.original = Some(prompt_admission::denied_original(&original).await);
                     }
                     return Ok(PromptSendOutcome::Denied(denial));
                 }

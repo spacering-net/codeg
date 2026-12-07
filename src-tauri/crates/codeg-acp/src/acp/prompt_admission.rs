@@ -600,6 +600,14 @@ impl HandleReservation {
             .as_ref()
             .and_then(|kept| kept.retained.conversation_id)
     }
+
+    /// The draft the handle kept, as the person wrote it; `None` once
+    /// consumed.
+    pub fn original(&self) -> Option<&[PromptInputBlock]> {
+        self.kept
+            .as_ref()
+            .map(|kept| kept.retained.original.as_slice())
+    }
 }
 
 impl Drop for HandleReservation {
@@ -997,6 +1005,7 @@ fn apply_result(
         return AdmissionDecision::Deny(PromptDenial {
             reason,
             extension: Some(denial.instance),
+            original: None,
         });
     }
 
@@ -1056,6 +1065,7 @@ fn apply_result(
         return AdmissionDecision::Deny(PromptDenial {
             reason: "an extension left nothing to send".to_string(),
             extension,
+            original: None,
         });
     }
 
@@ -1252,9 +1262,44 @@ pub async fn resolve_prompt_handle(
             AdmissionDecision::Admit(admission)
         }
         // A failure drops the reservation, which puts the handle back.
-        None => readmit_on(manager, conn_id, &retained).await?,
+        None => match readmit_on(manager, conn_id, &retained).await? {
+            // The queue row only had the display copy: the refusal hands the
+            // person's own draft back (CCR X3-3).
+            AdmissionDecision::Deny(mut denial) => {
+                denial.original = Some(denied_original(&retained.original).await);
+                AdmissionDecision::Deny(denial)
+            }
+            admitted => admitted,
+        },
     };
     Ok((decision, reservation))
+}
+
+/// What a send by handle that a re-admission refused gives back to the
+/// composer ([`PromptDenial::original`], CCR X3-3): the draft the handle kept
+/// — not the approved display copy its queue row showed — projected the way a
+/// live `UserMessage` is. Uploaded images (web mode sends them as `file://`
+/// markers, see `prompt_hydration`) are read back in so they carry their
+/// bytes; one that can no longer be read is left out rather than handed back
+/// empty. The text always comes back. Nothing is sent and nothing changes.
+pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy {
+    let mut blocks = original.to_vec();
+    if let Err(e) = crate::acp::prompt_hydration::hydrate_prompt_blocks(
+        &mut blocks,
+        &crate::paths::codeg_uploads_root(),
+    )
+    .await
+    {
+        tracing::debug!(
+            target: "codeg_lib::extensions::hooks",
+            error = %e,
+            "[extensions] a refused prompt's images could not be read back for the composer"
+        );
+    }
+    let mut copy = PromptDisplayCopy::of_blocks(&blocks);
+    copy.blocks
+        .retain(|block| !matches!(block, UserMessageBlock::Image { data, .. } if data.is_empty()));
+    copy
 }
 
 /// Exchange an unread feedback note for a one-shot prompt handle (plan §7.3

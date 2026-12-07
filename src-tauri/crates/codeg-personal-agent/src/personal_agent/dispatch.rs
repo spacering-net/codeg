@@ -1907,6 +1907,18 @@ impl PersonalAgentEngine {
         if let Err(e) = sent {
             self.state.lock().await.dispatch_conns.remove(&conn_id);
             let _ = self.manager.disconnect(&conn_id).await;
+            if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                // An extension refused the work before anything changed (plan
+                // §7.3): the row made for it above holds nothing, so it goes
+                // rather than staying behind empty. The dispatch fails with
+                // the reason.
+                crate::commands::conversation_ops::discard_refused_conversation(
+                    &self.emitter,
+                    &self.db.conn,
+                    conversation_id,
+                )
+                .await;
+            }
             return Err(e.to_string());
         }
         // A stop that came between the check above and the send found an

@@ -122,6 +122,7 @@ import {
 import { TurnBusyError } from "@/lib/turn-busy"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
 import {
+  deniedDraftBlocks,
   draftFromDisplayCopy,
   PromptDeniedError,
   type HeldPrompt,
@@ -1593,7 +1594,7 @@ const ConversationTabView = memo(function ConversationTabView({
           opts.onSendFailed?.()
           return
         }
-        handBackToComposer(draft.blocks)
+        handBackToComposer(deniedDraftBlocks(error, draft.blocks))
         notifyPromptDenied(error, true)
       }
 

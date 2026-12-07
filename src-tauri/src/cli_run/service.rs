@@ -1022,7 +1022,8 @@ impl CliRunService {
             }
         }
 
-        self.manager
+        let sent = self
+            .manager
             .send_prompt_linked_with_suffix(
                 &self.db,
                 &connection_id,
@@ -1034,8 +1035,26 @@ impl CliRunService {
                 crate::acp::prompt_admission::PromptSource::cli(),
             )
             .await
-            .and_then(crate::acp::types::PromptSendOutcome::into_result)
-            .map_err(|e| CliError::execution("prompt_failed", e.to_string()))?;
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
+        if let Err(e) = sent {
+            if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                // An extension refused the prompt before anything changed
+                // (plan §7.3): the row made for this run above holds nothing,
+                // so it goes rather than staying behind empty. Forgotten by
+                // the run too, so the failed launch does not re-announce it
+                // (`fail_launch`) and takes back a worktree nothing ran in.
+                if crate::commands::conversations::discard_refused_conversation(
+                    &self.emitter,
+                    &self.db.conn,
+                    conversation_id,
+                )
+                .await
+                {
+                    run.inner.lock().await.conversation_id = None;
+                }
+            }
+            return Err(CliError::execution("prompt_failed", e.to_string()));
+        }
 
         if req.open {
             if let Some(opener) = self.opener.get() {

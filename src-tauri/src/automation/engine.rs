@@ -627,11 +627,25 @@ impl AutomationEngine {
             Err(e) => {
                 self.index.lock().await.remove(&conn_id);
                 let _ = self.manager.disconnect(&conn_id).await;
-                // The conversation row was created `InProgress`; with the prompt
-                // never sent and the connection gone, no TurnComplete will flip it
-                // and reconcile won't revisit a Failed run — so flip it terminal
-                // here to avoid stranding a stuck-in-progress conversation.
-                self.cancel_conversation(conversation_id).await;
+                if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                    // An extension refused the prompt before anything changed
+                    // (plan §7.3): the row made for it above holds nothing, so
+                    // it goes rather than staying behind empty. The run fails
+                    // with the reason.
+                    crate::commands::conversations::discard_refused_conversation(
+                        &self.emitter,
+                        &self.db.conn,
+                        conversation_id,
+                    )
+                    .await;
+                } else {
+                    // The conversation row was created `InProgress`; with the
+                    // prompt never sent and the connection gone, no
+                    // TurnComplete will flip it and reconcile won't revisit a
+                    // Failed run — so flip it terminal here to avoid stranding
+                    // a stuck-in-progress conversation.
+                    self.cancel_conversation(conversation_id).await;
+                }
                 Err(e.to_string())
             }
         }

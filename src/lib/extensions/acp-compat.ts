@@ -45,13 +45,30 @@ export class PromptDeniedError extends Error {
   readonly reason: string
   /** The refusing extension's instance id, when the backend named it. */
   readonly extension: string | null
+  /** What the person wrote, when the refused send was a held prompt's handle
+   *  (CCR X3-3); `null` otherwise — the caller still has its own draft. */
+  readonly original: PromptDisplayCopy | null
 
   constructor(denial: PromptDenial) {
     super(denial.reason)
     this.name = "PromptDeniedError"
     this.reason = denial.reason
     this.extension = denial.extension ?? null
+    this.original = denial.original ?? null
   }
+}
+
+/**
+ * What goes back into the composer when an extension refused a send: the
+ * person's own draft the backend handed back with a refused handle send
+ * (whose queue row only had the approved display copy), else the blocks that
+ * were sent, as before.
+ */
+export function deniedDraftBlocks(
+  error: PromptDeniedError,
+  sent: PromptInputBlock[]
+): PromptInputBlock[] {
+  return error.original ? draftFromDisplayCopy(error.original).blocks : sent
 }
 
 /**

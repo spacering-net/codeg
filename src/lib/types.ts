@@ -6538,6 +6538,10 @@ export interface PromptDenial {
   reason: string
   /** The refusing extension's instance id. */
   extension?: InstanceId | null
+  /** What the person wrote, for the composer to take back (CCR X3-3): only
+   *  for a send by a held prompt's handle, whose queue row showed the
+   *  approved display copy. Absent for every other refusal. */
+  original?: PromptDisplayCopy | null
 }
 
 /** What `acp_prompt` answers (Rust `PromptSendOutcome`). With the

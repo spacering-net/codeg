@@ -982,6 +982,64 @@ async fn admission_handle_send_readmits_the_original_after_a_revocation() {
 }
 
 #[tokio::test]
+async fn admission_refused_handle_send_hands_back_the_original() {
+    let (_serial, h) = setup().await;
+    let board = publish(h, "acme.board", "b1");
+    h.hooks
+        .on_prompt(prompt_replaced(&board, "fix PROJ-1 (rewritten)"));
+    let mut conn = connection("x2-handle-denied", true).await;
+    conn.send(vec![text("first")], PromptSource::user())
+        .await
+        .expect("sent");
+    let _ = conn.prompts();
+    let held = match conn
+        .send(vec![text("fix it")], PromptSource::user())
+        .await
+        .expect("answered")
+    {
+        PromptSendOutcome::Rerouted(reroute) => reroute,
+        other => panic!("expected a reroute, got {other:?}"),
+    };
+    // The queue row shows the approved copy, not what the person wrote.
+    assert_eq!(held.display.text, "fix PROJ-1 (rewritten)");
+    revoke(h, &board);
+    let guard = publish(h, "acme.guard", "g1");
+    h.hooks.on_prompt(prompt_denied(&guard, "no tickets"));
+    conn.set_turn(false).await;
+    let sent = conn
+        .send_handle(held.handle.expect("an admitted reroute keeps a handle"))
+        .await
+        .expect("answered");
+    match sent {
+        PromptSendOutcome::Denied(denial) => {
+            assert_eq!(denial.reason, "no tickets");
+            let original = denial
+                .original
+                .expect("a refused handle hands back its original");
+            assert_eq!(original.text, "fix it");
+            assert_eq!(
+                original.blocks,
+                vec![UserMessageBlock::Text {
+                    text: "fix it".into()
+                }]
+            );
+        }
+        other => panic!("expected a denial, got {other:?}"),
+    }
+    assert!(conn.prompts().is_empty());
+    // A refusal of a send that came with its own draft carries none.
+    let plain = conn
+        .send(vec![text("again")], PromptSource::user())
+        .await
+        .expect("answered");
+    match plain {
+        PromptSendOutcome::Denied(denial) => assert_eq!(denial.original, None),
+        other => panic!("expected a denial, got {other:?}"),
+    }
+    revoke(h, &guard);
+}
+
+#[tokio::test]
 async fn admission_superseded_handles_are_released_when_the_guide_is_sent() {
     let (_serial, h) = setup().await;
     let by = publish(h, "acme.jira", "j1");

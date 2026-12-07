@@ -673,6 +673,7 @@ pub async fn handle_post_action(
     db: &DatabaseConnection,
     conn_mgr: &ConnectionManager,
     bridge: &Arc<Mutex<SessionBridge>>,
+    emitter: &EventEmitter,
 ) -> Option<(RichMessage, ChannelMessageTarget)> {
     match action {
         CommandPostAction::SendLinkedPrompt {
@@ -706,6 +707,18 @@ pub async fn handle_post_action(
                     let _ = sender_context_service::clear_session(db, channel_id, &sender_id).await;
                 }
                 let _ = conn_mgr.cancel(db, &connection_id).await;
+                // Refused by an extension before anything changed (plan §7.3):
+                // the row `/task` created for this prompt holds nothing, so it
+                // goes rather than staying behind as an empty cancelled task.
+                if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+                    crate::commands::conversations::discard_refused_conversation(
+                        emitter,
+                        db,
+                        conversation_id,
+                    )
+                    .await;
+                    return Some((prompt_denied_message(lang, reason), response_target));
+                }
                 let _ = conversation_service::update_status(
                     db,
                     conversation_id,
@@ -1288,6 +1301,11 @@ pub async fn handle_followup(req: FollowupRequest<'_>) -> RichMessage {
         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
             return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
         }
+        // An extension refused the message before anything changed: the
+        // session is as it was, so it stays bound. Say why.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
+        }
         // Otherwise the connection may have died — clean up.
         req.bridge.lock().await.remove(&connection_id);
         if let Some(binding_id) = session_ref.binding_id {
@@ -1381,6 +1399,9 @@ async fn send_followup_to_session(
     if let Err(e) = send_chat_prompt(req.conn_mgr, &connection_id, req.text).await {
         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
             return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
         }
         req.bridge.lock().await.remove(&connection_id);
         if let Some(binding_id) = session_ref.binding_id {
@@ -1477,6 +1498,11 @@ async fn resume_topic_binding_and_send_followup(
     )
     .await
     {
+        // Refused by an extension: the resumed session is up and bound, and
+        // nothing changed — keep it for the next message, as a follow-up.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
+        }
         req.bridge.lock().await.remove(&connection_id);
         let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
         let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
@@ -1671,6 +1697,13 @@ async fn spawn_chat_connection_for_conversation(
     .map_err(|e| e.to_string())?;
 
     Ok((connection_id, folder))
+}
+
+/// What the user is told when an extension refused their message (plan §7.3):
+/// the refusal and its reason. Informational, like a busy turn — nothing was
+/// sent and the session is untouched.
+fn prompt_denied_message(lang: Lang, reason: &str) -> RichMessage {
+    RichMessage::info(format!("{}{reason}", i18n::prompt_denied_label(lang)))
 }
 
 async fn send_chat_prompt(
@@ -2626,5 +2659,18 @@ mod tests {
         assert_eq!(answered_option(&mut rx), None);
         assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
         assert_eq!(reply.body, i18n::no_reject_once_option(Lang::En));
+    }
+
+    #[test]
+    fn a_refused_message_is_an_info_reply_with_the_extensions_reason() {
+        let reply = prompt_denied_message(Lang::En, "no tickets in prompts");
+        assert_eq!(reply.level, MessageLevel::Info);
+        assert_eq!(
+            reply.body,
+            format!(
+                "{}no tickets in prompts",
+                i18n::prompt_denied_label(Lang::En)
+            )
+        );
     }
 }

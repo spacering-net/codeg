@@ -37,7 +37,8 @@ use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
 use crate::commands::conversation_ops::{
-    create_conversation_core, emit_conversation_upsert, get_folder_conversation_core,
+    create_conversation_core, discard_refused_conversation, emit_conversation_upsert,
+    get_folder_conversation_core,
 };
 use crate::commands::folders::{
     emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add,
@@ -2150,7 +2151,17 @@ impl TaskEngine {
                 self.forget_connection(&conn_id).await;
                 let _ = self.manager.disconnect(&conn_id).await;
                 if !resumed {
-                    self.cancel_conversation(conversation_id).await;
+                    if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                        // An extension refused the prompt before anything
+                        // changed (plan §7.3): the fresh row made for this run
+                        // holds nothing, so it goes rather than staying behind
+                        // empty. A later run of the task starts a new one (a
+                        // deleted conversation is never resumed).
+                        discard_refused_conversation(&self.emitter, &self.db.conn, conversation_id)
+                            .await;
+                    } else {
+                        self.cancel_conversation(conversation_id).await;
+                    }
                 }
                 Err(e.to_string())
             }
