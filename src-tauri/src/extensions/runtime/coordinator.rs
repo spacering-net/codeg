@@ -24,6 +24,9 @@
 //!   transport (`shutdown`, 2 s, `exit`), end the process group (kill after
 //!   5 s), wait for the in-flight items (MCP servers, agent processes, tool
 //!   calls) to end.
+//!   Whatever was bound with [`Coordinator::set_revoked_hook`] (the MCP
+//!   relay forgetting the activation's launch credentials) is told right
+//!   after the activation left the gate, the board and the table.
 //! - **replace_settings** (I0, after a settings write; plan deltas D91):
 //!   swap the published activation's spec for one with the new settings,
 //!   under the state lock every start reads the spec under; hand back the
@@ -52,7 +55,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -197,6 +200,14 @@ pub trait RuntimeObserver: Send + Sync {
     /// activation itself may still be published.
     fn detached(&self, activation: &ActivationRef);
 }
+
+/// Told about every activation the coordinator revoked, right after it left
+/// the gate, the board and the coordinator's table: the MCP relay forgets
+/// the activation's launch credentials. Called synchronously, with no lock
+/// of the coordinator's held and outside any gate effect (also from a drop,
+/// with no runtime around); it must not block nor call back into the
+/// coordinator.
+pub type RevokedHook = Arc<dyn Fn(&ActivationRef) + Send + Sync>;
 
 /// What [`Coordinator`] needs.
 pub struct CoordinatorDeps {
@@ -483,6 +494,9 @@ pub struct Coordinator {
     closing: CancellationToken,
     /// [`Coordinator::shutdown`] ran.
     shutdown_ran: AtomicBool,
+    /// Bound once, after construction ([`Coordinator::set_revoked_hook`]):
+    /// what it tells reaches components built after the coordinator.
+    revoked_hook: OnceLock<RevokedHook>,
 }
 
 impl Coordinator {
@@ -497,7 +511,17 @@ impl Coordinator {
             exits: tokio::sync::Mutex::new(exit_rx),
             closing: CancellationToken::new(),
             shutdown_ran: AtomicBool::new(false),
+            revoked_hook: OnceLock::new(),
         })
+    }
+
+    /// Binds what is told about every activation this coordinator revokes
+    /// (see [`RevokedHook`]), for components built after the coordinator
+    /// (the MCP relay). The first call wins; later ones are ignored. A hook
+    /// that reaches back to something holding the coordinator must hold it
+    /// weakly.
+    pub fn set_revoked_hook(&self, hook: RevokedHook) {
+        let _ = self.revoked_hook.set(hook);
     }
 
     /// The board the coordinator publishes to.
@@ -1707,6 +1731,11 @@ impl Coordinator {
             }
             had_process
         };
+        // Here, not after the drain: this half always runs (a drop runs only
+        // this one, and a stop that runs out of time drops the drain).
+        if let Some(hook) = self.revoked_hook.get() {
+            hook(&activation);
+        }
         self.emit_changed(instance);
         self.host_line(instance, LogLevel::Info, &format!("stopping ({reason:?})"));
         Ok(Some(Revoking {
@@ -2981,6 +3010,45 @@ mod tests {
             h.coordinator.runtime_state(&spec.instance),
             RuntimeState::NotRunning
         );
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_revoke_tells_the_revoked_hook_once() {
+        let h = harness(TestTransport::new());
+        let seen: Arc<Mutex<Vec<ActivationRef>>> = Arc::default();
+        {
+            let seen = Arc::clone(&seen);
+            h.coordinator
+                .set_revoked_hook(Arc::new(move |activation: &ActivationRef| {
+                    lock(&*seen).push(activation.clone());
+                }));
+        }
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let current = start(&h, spec.clone()).await;
+        assert!(lock(&*seen).is_empty(), "starting revokes nothing");
+
+        h.coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Current,
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert_eq!(*lock(&*seen), [current.clone()]);
+
+        // Nothing is current any more: nothing more is told.
+        let outcome = h
+            .coordinator
+            .revoke_and_drain(
+                &spec.instance,
+                ExpectedActivation::Current,
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("nothing to revoke");
+        assert_eq!(outcome.revoked, None);
+        assert_eq!(*lock(&*seen), [current]);
     }
 
     #[tokio::test(start_paused = true)]

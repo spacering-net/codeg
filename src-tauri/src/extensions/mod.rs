@@ -412,6 +412,18 @@ impl ExtensionHost {
             settings: Arc::clone(&settings),
             logs: Arc::clone(&log_sink),
         });
+        // A revoked activation's MCP launch credentials go with it (P1).
+        // Weakly: the relay reaches the coordinator through the settings.
+        {
+            let relay = Arc::downgrade(&mcp_relay);
+            coordinator.set_revoked_hook(Arc::new(
+                move |activation: &codeg_extension::ActivationRef| {
+                    if let Some(relay) = relay.upgrade() {
+                        relay.forget_activation(activation);
+                    }
+                },
+            ));
+        }
         let frames = FrameRegistry::new(FrameDeps {
             gate: Arc::clone(&gate),
             activations: Arc::clone(&activations),

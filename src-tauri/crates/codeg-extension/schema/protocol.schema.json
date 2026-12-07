@@ -2368,7 +2368,7 @@
         {
           "type": "string",
           "const": "migrate",
-          "description": "Settings migration after an update (plan §3.2): the process only\nanswers `settings/migrate`, sees no secret values, contributes nothing\nand may only call `log`."
+          "description": "Settings migration after an update (plan §3.2): the process only\nanswers `settings/migrate`, sees no secret values, contributes nothing\nand may only call `log` and `settings/get`."
         }
       ],
       "description": "How an extension process runs (the `mode` of `initialize`, plan §4)."

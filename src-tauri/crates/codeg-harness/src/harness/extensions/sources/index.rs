@@ -674,9 +674,7 @@ pub async fn entries(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexListing
 /// and a cached copy may be older than the check (missing the version, or
 /// listing it with a source since replaced, which the preview's resolve
 /// would refuse as drift). An index that does not list it is
-/// `InvalidRequest`.
-// CCR(I5-1): for `update::preview_update`, instead of reading
-// `ctx.indexes.fetched` itself.
+/// `InvalidRequest`. Used by `update::preview_update`.
 pub async fn version_spec(
     ctx: &Arc<ExtensionsCtx>,
     index_url: &str,

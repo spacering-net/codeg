@@ -294,9 +294,17 @@ pub fn delete_secret(name: &str) -> Result<(), String> {
 
 #[cfg(not(feature = "tauri-runtime"))]
 pub fn set_secret(name: &str, value: &str) -> Result<(), String> {
-    let mut tokens = read_tokens();
+    set_secret_at(&tokens_file_path(), name, value)
+}
+
+/// [`set_secret`] against the store at `path`. A store that cannot be read
+/// (I/O error, corrupt JSON) is left alone and the write refused: writing
+/// back a map without its other entries would delete every other token.
+#[cfg(not(feature = "tauri-runtime"))]
+fn set_secret_at(path: &std::path::Path, name: &str, value: &str) -> Result<(), String> {
+    let mut tokens = read_tokens_at_checked(path)?;
     tokens.insert(secret_key(name), value.to_string());
-    write_tokens(&tokens)
+    write_tokens_at(path, &tokens)
 }
 
 #[cfg(not(feature = "tauri-runtime"))]
@@ -308,9 +316,16 @@ pub fn get_secret(name: &str) -> Result<Option<String>, String> {
 
 #[cfg(not(feature = "tauri-runtime"))]
 pub fn delete_secret(name: &str) -> Result<(), String> {
-    let mut tokens = read_tokens();
+    delete_secret_at(&tokens_file_path(), name)
+}
+
+/// [`delete_secret`] against the store at `path`; an unreadable store is
+/// refused as in [`set_secret_at`].
+#[cfg(not(feature = "tauri-runtime"))]
+fn delete_secret_at(path: &std::path::Path, name: &str) -> Result<(), String> {
+    let mut tokens = read_tokens_at_checked(path)?;
     tokens.remove(&secret_key(name));
-    write_tokens(&tokens)
+    write_tokens_at(path, &tokens)
 }
 
 // ── Secrets under a service of their own ──
@@ -481,5 +496,35 @@ mod tests {
         let tokens = read_tokens_at(&path);
         assert_eq!(tokens.get("github-token:c").unwrap(), "s3");
         assert_eq!(mode_bits(&path), 0o600);
+    }
+
+    /// A secret write against a store that does not parse is refused and
+    /// leaves the file as it was, instead of replacing every other token
+    /// with a one-entry map (CCR I2-1). A readable store keeps its other
+    /// entries.
+    #[test]
+    fn test_secret_writes_refuse_a_corrupt_store_and_leave_it_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("tokens.json");
+        let corrupt = r#"{"github-token:a":"s1","#;
+        std::fs::write(&path, corrupt).expect("seed corrupt store");
+
+        assert!(set_secret_at(&path, "ext", "v").is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), corrupt);
+        assert!(delete_secret_at(&path, "ext").is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), corrupt);
+
+        std::fs::write(&path, r#"{"github-token:a":"s1"}"#).expect("seed store");
+        set_secret_at(&path, "ext", "v").expect("set");
+        let tokens = read_tokens_at_checked(&path).expect("readable");
+        assert_eq!(tokens.get("github-token:a").map(String::as_str), Some("s1"));
+        assert_eq!(
+            tokens.get(&secret_key("ext")).map(String::as_str),
+            Some("v")
+        );
+        delete_secret_at(&path, "ext").expect("delete");
+        let tokens = read_tokens_at_checked(&path).expect("readable");
+        assert_eq!(tokens.get("github-token:a").map(String::as_str), Some("s1"));
+        assert!(!tokens.contains_key(&secret_key("ext")));
     }
 }

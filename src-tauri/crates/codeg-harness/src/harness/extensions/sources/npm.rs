@@ -707,9 +707,9 @@ enum SecretFailure {
 /// Stores (`Some`) or removes the token under `account`, after reading the
 /// store the checked way. Blocking: called through [`secret_blocking`].
 fn write_token(account: &str, value: Option<&str>) -> Result<(), SecretFailure> {
-    // CCR(I2-1): `keyring_store`'s server `set_secret`/`delete_secret` read
-    // the file again without the check; until they propagate that read's
-    // failure, this check narrows the window to two back-to-back reads.
+    // Read first, the checked way, so an unreadable store is told apart
+    // from a failed write. (The server's `set_secret`/`delete_secret` also
+    // refuse to write over a store they cannot read, CCR I2-1.)
     secret_store::get(account).map_err(SecretFailure::Unreadable)?;
     let written = match value {
         Some(value) => secret_store::set(account, value),

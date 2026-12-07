@@ -34,10 +34,14 @@
 //! Credentials live in memory only. They are dropped lazily: `issue` drops
 //! those of activations that are no longer current, `verify` drops the one it
 //! finds revoked, and [`McpRelay::forget_activation`] drops an activation's
-//! all at once. Correctness never depends on that cleanup: every handshake is
-//! checked against the current activations and again under the gate.
+//! all at once (the coordinator calls it on every revocation). A dropped
+//! credential is kept a while longer in a bounded list of retired ones, so a
+//! launcher reconnecting after its extension was disabled or updated is still
+//! told so (`410`) rather than that its credential is unknown (`401`).
+//! Correctness never depends on that cleanup: every handshake is checked
+//! against the current activations and again under the gate.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -94,6 +98,10 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 /// take to reach the launcher (a descendant may hold the pipe open).
 const OUTPUT_DRAIN: Duration = Duration::from_secs(1);
 
+/// How many dropped credentials (of revoked activations) are still answered
+/// as revoked rather than unknown; the oldest go first.
+const RETIRED_CREDENTIALS: usize = 1024;
+
 /// Most bytes from the launcher the server has not taken yet. Past this the
 /// relay stops reading the launcher (backpressure) until the server takes
 /// some; below it the launcher is read whether or not the server reads, so a
@@ -146,6 +154,11 @@ pub struct McpRelay {
     /// mutex: it is never held across an `.await`, nor while calling the
     /// gate.
     credentials: Mutex<HashMap<String, McpServerRef>>,
+    /// Credentials dropped because their activation was revoked, oldest
+    /// first, at most [`RETIRED_CREDENTIALS`], with the instance they were
+    /// for: `verify` answers them `Revoked`. Only taken while
+    /// `credentials` is held (that lock first).
+    retired: Mutex<VecDeque<(String, InstanceId)>>,
     /// How long a server gets between terminate and kill
     /// ([`STOP_BUDGET`]; shorter in tests).
     stop_budget: Duration,
@@ -189,6 +202,7 @@ impl McpRelay {
             deps,
             port: Mutex::new(None),
             credentials: Mutex::new(HashMap::new()),
+            retired: Mutex::new(VecDeque::new()),
             stop_budget,
             ended: watch::Sender::new(0),
             groups: Mutex::new(HashMap::new()),
@@ -323,7 +337,8 @@ impl McpRelay {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Forgets every credential bound to `activation` (it was revoked).
+    /// Forgets every credential bound to `activation` (it was revoked); they
+    /// stay among the retired ones, still refused as revoked.
     ///
     /// Optional housekeeping: a credential of a revoked activation is refused
     /// whether or not it was forgotten (`verify` checks the current
@@ -331,8 +346,9 @@ impl McpRelay {
     /// takes only the relay's own lock, so it may be called anywhere except
     /// inside a gate effect.
     pub fn forget_activation(&self, activation: &ActivationRef) {
-        self.lock_credentials().retain(|_, server| {
-            !(server.instance == activation.instance && server.activation == activation.activation)
+        let mut credentials = self.lock_credentials();
+        self.retire_where(&mut credentials, |server| {
+            server.instance == activation.instance && server.activation == activation.activation
         });
     }
 
@@ -340,6 +356,49 @@ impl McpRelay {
         self.credentials
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Moves the credentials whose server `retire` picks from `credentials`
+    /// (the caller holds that lock) to the retired list.
+    fn retire_where(
+        &self,
+        credentials: &mut HashMap<String, McpServerRef>,
+        mut retire: impl FnMut(&McpServerRef) -> bool,
+    ) {
+        let gone: Vec<String> = credentials
+            .iter()
+            .filter(|&(_, server)| retire(server))
+            .map(|(credential, _)| credential.clone())
+            .collect();
+        for credential in gone {
+            if let Some(server) = credentials.remove(&credential) {
+                self.push_retired(credential, server.instance);
+            }
+        }
+    }
+
+    /// Keeps `credential` as retired (the caller holds the `credentials`
+    /// lock), dropping the oldest past [`RETIRED_CREDENTIALS`].
+    fn push_retired(&self, credential: String, instance: InstanceId) {
+        let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
+        retired.push_back((credential, instance));
+        while retired.len() > RETIRED_CREDENTIALS {
+            retired.pop_front();
+        }
+    }
+
+    /// The instance a retired `credential` was for, compared in constant
+    /// time against every retired one (the caller holds the `credentials`
+    /// lock).
+    fn retired_instance(&self, credential: &str) -> Option<InstanceId> {
+        let retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
+        retired.iter().fold(None, |found, (gone, instance)| {
+            if same_secret(gone, credential) {
+                Some(instance.clone())
+            } else {
+                found
+            }
+        })
     }
 
     /// Checks a handshake's form, the switch and its credential.
@@ -682,7 +741,9 @@ impl McpLaunchIssuer for McpRelay {
                 server.instance, server.server_id
             )));
         }
-        credentials.retain(|_, issued| set.is_current(&activation_of(issued)));
+        self.retire_where(&mut credentials, |issued| {
+            !set.is_current(&activation_of(issued))
+        });
         credentials.insert(credential.clone(), server.clone());
         drop(credentials);
         Ok(McpLaunchDescriptor::new(port, credential, server))
@@ -703,7 +764,12 @@ impl McpLaunchIssuer for McpRelay {
                     }
                 });
         let Some((issued, server)) = found else {
-            return Err(McpLaunchError::UnknownCredential);
+            // A credential dropped with its revoked activation is still
+            // told apart from one never issued.
+            return Err(match self.retired_instance(credential) {
+                Some(instance) => McpLaunchError::Revoked { instance },
+                None => McpLaunchError::UnknownCredential,
+            });
         };
         if server.server_id != server_id {
             return Err(McpLaunchError::ServerMismatch {
@@ -718,6 +784,7 @@ impl McpLaunchIssuer for McpRelay {
             .is_current(&activation_of(&server))
         {
             credentials.remove(&issued);
+            self.push_retired(issued, server.instance.clone());
             return Err(McpLaunchError::Revoked {
                 instance: server.instance,
             });
@@ -1435,14 +1502,17 @@ pub(crate) mod tests {
             })
         );
 
+        // Forgotten: still refused as revoked (retired), not as unknown.
         h.relay.forget_activation(&h.activation);
         assert_eq!(
             h.relay.verify("sentry", &descriptor.credential),
-            Err(McpLaunchError::UnknownCredential)
+            Err(McpLaunchError::Revoked {
+                instance: h.server.instance.clone()
+            })
         );
 
-        // Revoked without being forgotten: refused as revoked once, then
-        // unknown (verify dropped it); nothing new is issued for it.
+        // Revoked without being forgotten: refused as revoked, also after
+        // verify dropped it (retired); nothing new is issued for it.
         let again = h.relay.issue(&h.server).expect("issued again");
         h.revoke().await;
         assert_eq!(
@@ -1453,12 +1523,39 @@ pub(crate) mod tests {
         );
         assert_eq!(
             h.relay.verify("sentry", &again.credential),
-            Err(McpLaunchError::UnknownCredential)
+            Err(McpLaunchError::Revoked {
+                instance: h.server.instance.clone()
+            })
         );
         assert!(matches!(
             h.relay.issue(&h.server),
             Err(McpLaunchError::Unavailable(_))
         ));
+        assert_eq!(
+            h.relay.verify("sentry", "forged"),
+            Err(McpLaunchError::UnknownCredential)
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_relay_retired_credentials_are_bounded() {
+        let h = harness(ECHO);
+        let instance = h.server.instance.clone();
+        for n in 0..=RETIRED_CREDENTIALS {
+            h.relay.push_retired(format!("gone-{n}"), instance.clone());
+        }
+        // The oldest went first; the newest are still answered as revoked.
+        assert_eq!(h.relay.retired_instance("gone-0"), None);
+        assert_eq!(h.relay.retired_instance("gone-1"), Some(instance.clone()));
+        assert_eq!(
+            h.relay
+                .retired_instance(&format!("gone-{RETIRED_CREDENTIALS}")),
+            Some(instance)
+        );
+        assert_eq!(
+            h.relay.verify("sentry", "gone-0"),
+            Err(McpLaunchError::UnknownCredential)
+        );
     }
 
     /// Replays `schema/mcp-relay.fixture.json` over real TCP. Status codes
