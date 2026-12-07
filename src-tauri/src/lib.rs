@@ -111,8 +111,8 @@ mod tauri_app {
     use crate::acp::manager::ConnectionManager;
     use crate::chat_channel::manager::ChatChannelManager;
     use crate::commands::{
-        browser as browser_commands, delegation as delegation_commands, notification,
-        system_settings, windows, workspace_windows,
+        browser as browser_commands, delegation as delegation_commands, notification, windows,
+        workspace_windows,
     };
     use crate::terminal::manager::TerminalManager;
     use crate::{db, git_credential, network, paths, process, web};
