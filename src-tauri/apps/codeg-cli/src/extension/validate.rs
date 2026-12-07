@@ -155,7 +155,9 @@ pub(super) fn inspect(dir: &Path, official: bool) -> Result<Inspection, Failure>
         (Some(manifest), Some(grants)) if manifest.is_code() => content
             .as_ref()
             .map(|content| consent_sha256(grants, content)),
-        (Some(_), Some(grants)) => Some(grants_sha256(grants)),
+        // No fingerprint for a tree that cannot be hashed (task card), even
+        // though a declarative one needs only the grants.
+        (Some(_), Some(grants)) if content.is_some() => Some(grants_sha256(grants)),
         _ => None,
     };
     let method_problems = method_problems(dir, manifest.as_ref());
