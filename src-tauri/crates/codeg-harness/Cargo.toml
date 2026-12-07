@@ -65,6 +65,8 @@ tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "ti
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 flate2 = { workspace = true }
+# npm, GitHub and `.tgz` source tests build tar.gz fixtures.
+tar = { workspace = true }
 tracing-subscriber = { workspace = true }
 codeg-core = { workspace = true, features = ["test-utils"] }
 codeg-acp = { workspace = true, features = ["test-utils"] }

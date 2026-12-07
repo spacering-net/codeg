@@ -138,6 +138,11 @@ pub struct InstallRecord {
     pub source: SourceProvenance,
     /// The user's choice: enabled or disabled.
     pub enabled: bool,
+    /// The "answer permissions automatically" switch (plan §7.4); only
+    /// meaningful with `hooks:permission` or `permissions:respond`.
+    /// Missing reads as on (the default).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub auto_answer_permissions: bool,
     /// A stop that was decided and written but not yet carried out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_intent: Option<StopIntent>,
@@ -160,6 +165,16 @@ pub struct InstallRecord {
     /// Fields a newer Codeg wrote, kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// serde's `skip_serializing_if` passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl InstallRecord {
@@ -398,6 +413,7 @@ mod tests {
                 },
             },
             enabled: true,
+            auto_answer_permissions: true,
             stop_intent: None,
             suspension: None,
             settings: None,

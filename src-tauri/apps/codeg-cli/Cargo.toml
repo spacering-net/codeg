@@ -32,6 +32,8 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["time", "signal", "io-std"] }
 uuid = { workspace = true }
 which = { workspace = true }
+# `codeg-cli extension pack` writes the SRN upload zip.
+zip = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
