@@ -487,7 +487,9 @@ fn distribution_lines(id: &str, distribution: &AgentDistributionGrant) -> Vec<St
             let env = env_suffix(env_keys);
             let mut lines = Vec::new();
             if let Some(script) = node {
-                let command = command_line(&format!("node {}", quoted(script)), args);
+                let mut words = vec![script.clone()];
+                words.extend(args.iter().cloned());
+                let command = command_line("node", &words);
                 lines.push(format!("  agent {id}: bundled, runs {command}{env}"));
             } else {
                 lines.push(format!(
@@ -517,7 +519,7 @@ fn package_line(
         line.push_str(&format!(" (bin {})", quoted(cmd)));
     }
     if !args.is_empty() {
-        line.push_str(&format!(" args {}", command_line("", args).trim_start()));
+        line.push_str(&format!(" args {}", words_text(args)));
     }
     line.push_str(&env_suffix(env_keys));
     line
@@ -559,17 +561,29 @@ fn schema_text(schema: &Value) -> String {
     serde_json::to_string(schema).unwrap_or_else(|_| schema.to_string())
 }
 
-/// `command` and its arguments, each argument quoted when it is empty or
-/// has spaces or quotes (so where one ends is visible).
+/// `command` and its arguments, the command and each argument quoted when
+/// it is empty or has whitespace or quotes, so where each one ends is
+/// visible (`"bin/my agent"` is not `bin/my agent`).
 fn command_line(command: &str, args: &[String]) -> String {
-    let mut line = command.to_string();
-    for arg in args {
+    let mut line = quoted(command);
+    if !args.is_empty() {
         line.push(' ');
-        line.push_str(&quoted(arg));
+        line.push_str(&words_text(args));
     }
     line
 }
 
+/// Words separated by spaces, each [`quoted`].
+fn words_text(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|word| quoted(word))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `word` as is, or in double quotes with `"` and `\` escaped (Rust's
+/// string form) when it is empty or has whitespace or quotes.
 fn quoted(word: &str) -> String {
     if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
         format!("{word:?}")
@@ -1009,11 +1023,32 @@ mod tests {
             "agent acme-bundled: bundled binary for 1 platform(s)",
             "darwin-aarch64: runs bin/darwin/agent",
             "tool lookup: Look up an issue",
-            r#"input schema: {"properties":{"issue":{"type":"string"}},"type":"object"}"#,
-            r#"output schema: {"type":"string"}"#,
         ] {
             assert!(text.contains(expected), "{expected:?} missing in:\n{text}");
         }
+        let schema = |label: &str| -> Value {
+            let line = text
+                .lines()
+                .find_map(|line| line.trim_start().strip_prefix(label))
+                .unwrap_or_else(|| panic!("{label:?} missing in:\n{text}"));
+            serde_json::from_str(line).expect("schema JSON")
+        };
+        assert_eq!(
+            schema("input schema: "),
+            json!({ "type": "object", "properties": { "issue": { "type": "string" } } })
+        );
+        assert_eq!(schema("output schema: "), json!({ "type": "string" }));
+
+        // An executable with a space is not the same text as the executable
+        // with an argument.
+        let spaced = command_line("bin/my agent", &[]);
+        let split = command_line("bin/my", &["agent".to_string()]);
+        assert_eq!(spaced, "\"bin/my agent\"");
+        assert_eq!(split, "bin/my agent");
+        assert_eq!(
+            command_line("node", &["a b.js".to_string(), String::new()]),
+            "node \"a b.js\" \"\""
+        );
 
         // Another archive (or SHA-256, or executable) is another text.
         let mut moved = preview.clone();

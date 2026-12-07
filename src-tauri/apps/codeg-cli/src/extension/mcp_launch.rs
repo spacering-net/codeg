@@ -188,8 +188,9 @@ struct AnswerHead {
     status: u16,
     /// `HTTP/1.1`, a `Connection` header with the `upgrade` token and the
     /// `Upgrade` header(s) naming exactly [`RELAY_UPGRADE`] (names and
-    /// tokens case-insensitive, as HTTP has them), every header line well
-    /// formed: only then is the connection the relay's pipe.
+    /// tokens case-insensitive, as HTTP has them), and the whole head well
+    /// formed (status line and every header line, RFC 9112): only then is
+    /// the connection the relay's pipe.
     switches_to_relay: bool,
 }
 
@@ -200,7 +201,7 @@ fn parse_answer(head: &[u8]) -> Option<AnswerHead> {
     let mut lines = text.split("\r\n");
     let mut parts = lines.next()?.splitn(3, ' ');
     let version = parts.next()?;
-    if !version.starts_with("HTTP/1.") {
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
         return None;
     }
     let code = parts.next()?;
@@ -208,38 +209,70 @@ fn parse_answer(head: &[u8]) -> Option<AnswerHead> {
         return None;
     }
     let status: u16 = code.parse().ok()?;
-    let mut well_formed = true;
+    // reason-phrase: optional, no control characters but tab.
+    let mut well_formed = parts.next().is_none_or(field_text);
     let mut connection_upgrade = false;
     let mut protocols: Vec<&str> = Vec::new();
+    let mut ended = false;
     for line in lines {
         if line.is_empty() {
+            ended = true;
             break;
         }
         let Some((name, value)) = line.split_once(':') else {
             well_formed = false;
             continue;
         };
+        if !is_token(name) || !field_text(value) {
+            well_formed = false;
+            continue;
+        }
         if name.eq_ignore_ascii_case("connection") {
             connection_upgrade |= value
                 .split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+                .any(|token| http_trim(token).eq_ignore_ascii_case("upgrade"));
         } else if name.eq_ignore_ascii_case("upgrade") {
             protocols.extend(
                 value
                     .split(',')
-                    .map(str::trim)
+                    .map(http_trim)
                     .filter(|token| !token.is_empty()),
             );
         }
     }
     let switches_to_relay = well_formed
+        && ended
         && version == "HTTP/1.1"
         && connection_upgrade
-        && matches!(protocols.as_slice(), [only] if only.eq_ignore_ascii_case(RELAY_UPGRADE));
+        && matches!(
+            protocols.as_slice(),
+            [only] if is_token(only) && only.eq_ignore_ascii_case(RELAY_UPGRADE)
+        );
     Some(AnswerHead {
         status,
         switches_to_relay,
     })
+}
+
+/// An HTTP token (RFC 9110 `tchar`s, at least one): header names and
+/// protocol names.
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+/// A field value or reason phrase: no control characters but tab (bytes
+/// past ASCII are `obs-text`).
+fn field_text(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte == b'\t' || !byte.is_ascii_control())
+}
+
+/// `text` without the optional whitespace (space and tab only) around it.
+fn http_trim(text: &str) -> &str {
+    text.trim_matches(|c| c == ' ' || c == '\t')
 }
 
 /// What a refused handshake means for the person reading the agent's log.
@@ -731,6 +764,14 @@ mod tests {
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nbroken\r\n\r\n",
             "HTTP/1.0 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
             "HTTP/1.1 1010 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: \u{b}codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\u{a0}\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\u{c}\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection : Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n Upgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nX-Bad\u{1}: 1\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching\u{0}Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\nX: y\r\n\r\n",
         ] {
             let (port, runtime) = answering(answer.as_bytes().to_vec()).await;
             let descriptor = McpLaunchDescriptor::new(port, "cred", &server_ref("sentry"));
@@ -739,10 +780,10 @@ mod tests {
             runtime.await.expect("runtime");
         }
 
-        // Header names and tokens are case-insensitive, and Connection may
-        // carry more tokens.
-        let answer = "HTTP/1.1 101 Switching Protocols\r\nconnection: keep-alive, upgrade\r\n\
-                      UPGRADE: Codeg-Ext-Mcp\r\n\r\n";
+        // Header names and tokens are case-insensitive, Connection may
+        // carry more tokens, and spaces and tabs may surround them.
+        let answer = "HTTP/1.1 101 Switching Protocols\r\nconnection: keep-alive,\tupgrade\r\n\
+                      UPGRADE: \t Codeg-Ext-Mcp \r\n\r\n";
         let (port, runtime) = answering(answer.as_bytes().to_vec()).await;
         let descriptor = McpLaunchDescriptor::new(port, "cred", &server_ref("sentry"));
         handshake(&descriptor).await.expect("switched");
