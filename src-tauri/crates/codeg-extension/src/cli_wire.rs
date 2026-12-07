@@ -401,7 +401,10 @@ pub enum LogSource {
 // ---------------------------------------------------------------------------
 
 /// Body of [`route::EMIT`]: deliver an event to one instance, as if it
-/// happened (only to that instance; it must subscribe to the event).
+/// happened (only to that instance). The instance need not subscribe to the
+/// event (`contributes.events`), so a handler can be tried before it is
+/// declared; it must be active and running and hold the event's `events:*`
+/// capability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EmitRequest {
@@ -417,8 +420,9 @@ pub struct EmitRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EmitResponse {
-    /// Whether the event was queued for the process (`false`: the instance
-    /// does not subscribe to it).
+    /// Whether the event was queued for the process. An instance that is
+    /// not active, not running or lacks the capability is an error, not
+    /// `false`.
     pub delivered: bool,
 }
 
