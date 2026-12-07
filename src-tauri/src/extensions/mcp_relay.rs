@@ -94,11 +94,19 @@ const STDERR_DRAIN: Duration = Duration::from_secs(1);
 /// take to reach the launcher (a descendant may hold the pipe open).
 const OUTPUT_DRAIN: Duration = Duration::from_secs(1);
 
-/// Most bytes from the launcher the server has not taken yet. A server that
-/// stops reading its input while the launcher keeps writing is ended past
-/// this, so the relay keeps reading the launcher (and sees it leave) without
-/// buffering without bound.
+/// Most bytes from the launcher the server has not taken yet. Past this the
+/// relay stops reading the launcher (backpressure) until the server takes
+/// some; below it the launcher is read whether or not the server reads, so a
+/// launcher that leaves is seen.
 const MAX_PENDING_INPUT: usize = 8 * 1024 * 1024;
+
+/// How long a full input queue may go without the server taking a byte
+/// before the server counts as stuck and is ended.
+const INPUT_STALL: Duration = Duration::from_secs(30);
+
+/// How long what the launcher sent before it closed may still take to reach
+/// the server.
+const INPUT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Longest stderr line logged as one; longer ones are split (as the
 /// runtime's own stderr reader does).
@@ -504,43 +512,48 @@ impl McpRelay {
         let RunningServer {
             server,
             serial,
-            child,
+            mut child,
             guard,
             stderr,
         } = running;
         let pid = child.id();
         let group = child.group();
-        match child.shutdown(self.stop_budget).await {
-            Ok(status) => tracing::info!(
-                target: "codeg_lib::extensions::mcp_relay",
-                ext_id = %server.instance,
-                server = %server.server_id,
-                pid = ?pid,
-                %status,
-                "extension MCP server ended: {why}"
-            ),
+        // `OwnedChild::shutdown`'s sequence, kept here so the child stays
+        // waitable whatever fails: the item is released only once the root
+        // is confirmed gone.
+        match stop_tree(&mut child, &group, self.stop_budget).await {
+            Ok(status) => {
+                tracing::info!(
+                    target: "codeg_lib::extensions::mcp_relay",
+                    ext_id = %server.instance,
+                    server = %server.server_id,
+                    pid = ?pid,
+                    %status,
+                    "extension MCP server ended: {why}"
+                );
+                self.lock_groups().remove(&serial);
+            }
             Err(error) => {
+                // Not confirmed gone: it stays registered, so the exit path's
+                // `kill_all` tries again.
                 tracing::warn!(
                     target: "codeg_lib::extensions::mcp_relay",
                     ext_id = %server.instance,
                     server = %server.server_id,
                     pid = ?pid,
-                    "ending extension MCP server failed ({why}): {error}; killing it"
+                    "extension MCP server could not be confirmed ended ({why}): {error}"
                 );
-                // Not confirmed gone: kill the whole tree before the guard is
-                // released.
-                if let Err(error) = group.kill() {
-                    tracing::warn!(
-                        target: "codeg_lib::extensions::mcp_relay",
-                        ext_id = %server.instance,
-                        server = %server.server_id,
-                        pid = ?pid,
-                        "killing extension MCP server failed: {error}"
-                    );
-                }
+                self.deps.logs.append(
+                    &server.instance,
+                    LogLevel::Warn,
+                    LogSource::Host,
+                    &format!(
+                        "MCP server {:?} could not be confirmed ended: {error}",
+                        server.server_id
+                    ),
+                );
             }
         }
-        self.lock_groups().remove(&serial);
         self.deps.logs.append(
             &server.instance,
             LogLevel::Info,
@@ -912,11 +925,71 @@ enum RelayEnd {
     Exited,
 }
 
-/// Feeds what the launcher sends (`from`) to the server's stdin (`to`),
-/// reading the launcher whether or not the server is taking its input, up to
-/// [`MAX_PENDING_INPUT`] bytes not yet taken. Returns why it stopped: the
-/// launcher closed (EOF or error), the server closed its input, or the server
-/// stopped reading.
+/// Ends `child`'s whole tree: terminate, up to `grace` for the root to exit,
+/// then kill and wait (again up to `grace`); what the root left in its group
+/// is killed after it. Returns the root's exit status once it is confirmed
+/// gone; an error when it could not be (a kill that failed and a root still
+/// running after the second `grace`, or a wait that failed).
+async fn stop_tree(
+    child: &mut OwnedChild,
+    group: &OwnedGroup,
+    grace: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    // A process waiting for its input to end may leave on that alone.
+    drop(child.stdin.take());
+    let status = match child.try_wait()? {
+        Some(status) => status,
+        None => {
+            // A failed polite request is not fatal: the kill below follows.
+            let _ = group.terminate();
+            match tokio::time::timeout(grace, child.wait()).await {
+                Ok(waited) => waited?,
+                Err(_elapsed) => {
+                    let killed = group.kill();
+                    match tokio::time::timeout(grace, child.wait()).await {
+                        Ok(waited) => waited?,
+                        Err(_elapsed) => {
+                            return Err(match killed {
+                                Err(error) => error,
+                                Ok(()) => std::io::Error::other(
+                                    "the server was still running after it was killed",
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let _ = group.kill();
+    Ok(status)
+}
+
+/// Writes some of `pending` to `to`, or with nothing pending flushes it:
+/// `Some(written)`, or `None` once flushed. (A child's stdin may accept a
+/// write before it reaches the pipe — tokio's Windows pipes do — and report
+/// a broken pipe only on the next write or flush.)
+async fn push_input<W>(to: &mut W, pending: &[u8]) -> std::io::Result<Option<usize>>
+where
+    W: AsyncWrite + Unpin,
+{
+    if pending.is_empty() {
+        to.flush().await.map(|()| None)
+    } else {
+        to.write(pending).await.map(Some)
+    }
+}
+
+/// Feeds what the launcher sends (`from`) to the server's stdin (`to`).
+///
+/// The launcher is read whether or not the server is taking its input, up to
+/// [`MAX_PENDING_INPUT`] bytes not yet taken; past that, reading waits for
+/// the server (backpressure), and a server that takes nothing for
+/// [`INPUT_STALL`] meanwhile counts as stuck. When the launcher closes, what
+/// it sent still gets [`INPUT_DRAIN`] to reach the server. Writes are
+/// flushed while the queue is empty, so a server that closed its input is
+/// seen on every platform. Returns why it stopped: the launcher closed (EOF
+/// or error), the server closed its input, or the server is stuck.
 async fn pump_input<R, W>(from: &mut R, to: &mut W) -> &'static str
 where
     R: AsyncRead + Unpin,
@@ -924,24 +997,42 @@ where
 {
     let mut pending: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 16 * 1024];
+    let mut unflushed = false;
+    let mut progress = tokio::time::Instant::now();
     loop {
+        let full = pending.len() >= MAX_PENDING_INPUT;
         tokio::select! {
-            read = from.read(&mut chunk) => match read {
-                Ok(0) | Err(_) => return "the launcher closed the connection",
+            read = from.read(&mut chunk), if !full => match read {
+                Ok(0) | Err(_) => {
+                    let _ = tokio::time::timeout(INPUT_DRAIN, async {
+                        to.write_all(&pending).await?;
+                        to.flush().await
+                    })
+                    .await;
+                    return "the launcher closed the connection";
+                }
                 Ok(read) => {
-                    if pending.len() + read > MAX_PENDING_INPUT {
-                        return "the server stopped reading its input";
-                    }
                     pending.extend_from_slice(&chunk[..read]);
+                    // The stall is counted from the later of the last write
+                    // and the read that filled the queue.
+                    progress = tokio::time::Instant::now();
                 }
             },
-            written = to.write(&pending), if !pending.is_empty() => match written {
-                Ok(0) | Err(_) => return "the server closed its input",
-                Ok(written) => {
-                    let rest = pending.len() - written;
-                    pending.copy_within(written.., 0);
-                    pending.truncate(rest);
+            pushed = push_input(to, &pending), if !pending.is_empty() || unflushed => {
+                match pushed {
+                    Ok(Some(0)) | Err(_) => return "the server closed its input",
+                    Ok(Some(written)) => {
+                        let rest = pending.len() - written;
+                        pending.copy_within(written.., 0);
+                        pending.truncate(rest);
+                        unflushed = true;
+                        progress = tokio::time::Instant::now();
+                    }
+                    Ok(None) => unflushed = false,
                 }
+            },
+            _ = tokio::time::sleep_until(progress + INPUT_STALL), if full => {
+                return "the server stopped reading its input";
             },
         }
     }
@@ -1644,7 +1735,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn mcp_relay_splits_long_stderr_lines() {
         let h = harness(
-            "#!/bin/sh\nhead -c 40000 /dev/zero | tr '\\0' 'e' >&2\necho ready\nexec cat\n",
+            "#!/bin/sh\nhead -c 40000 /dev/zero | tr '\\0' 'e' >&2\necho >&2\necho ready\nexec cat\n",
         );
         let port = serve_relay(&h.relay).await;
         let descriptor = h.relay.issue(&h.server).expect("issued");
