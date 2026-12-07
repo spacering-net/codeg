@@ -39,6 +39,7 @@ import {
 import {
   extMessageOf,
   forgetPreviewOrigin,
+  PreviewAbandoned,
   previewOriginOf,
   refreshedOrigin,
   stagePreview,
@@ -184,15 +185,17 @@ export function InstallPreviewDialog({
   }
 
   const origin = previewOriginOf(current.previewId)
+  const keepGoing = () =>
+    !closedRef.current && useExtensionsStore.getState().enabled
   const repreview = async () => {
     if (busy || !origin) return
     setBusy("repreviewing")
     const old = current.previewId
     try {
-      const fresh = await refreshedOrigin(origin)
+      const fresh = await refreshedOrigin(origin, keepGoing)
       // Closed, or extensions switched off, while the index was read: stage
       // nothing.
-      if (closedRef.current || !useExtensionsStore.getState().enabled) return
+      if (!keepGoing()) return
       const result = await stagePreview(fresh)
       if (closedRef.current) {
         if (result.kind === "staged") {
@@ -228,6 +231,7 @@ export function InstallPreviewDialog({
       setCurrent(result.staged)
       setFailure(null)
     } catch (error) {
+      if (error instanceof PreviewAbandoned || !keepGoing()) return
       // Still refused: "preview again" stays on offer, with the new reason.
       const message = extMessageOf(error)
       setFailure((prev) =>

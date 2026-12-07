@@ -407,6 +407,15 @@ export async function loadIndexEntries(
   }
 }
 
+/** `refreshedOrigin` stopped because its asker went away. Not a failure to
+ *  show. */
+export class PreviewAbandoned extends Error {
+  constructor() {
+    super("preview abandoned")
+    this.name = "PreviewAbandoned"
+  }
+}
+
 /** Fetch one index again on the backend; its fetch failure is thrown. */
 async function fetchIndexAgain(url: string): Promise<void> {
   const statuses = await refreshExtensionIndexes(url)
@@ -451,6 +460,17 @@ export async function refreshIndexEntries(
   }
   const state = slots.get(DISCOVER_INDEX_ENTRIES)
   if (state.request !== request || state.url !== url) return
+  if (!extensionsOn()) {
+    // Switched off meanwhile: leave the slot readable again, not loading.
+    slots.set(
+      DISCOVER_INDEX_ENTRIES,
+      (prev): IndexEntriesState => ({
+        ...prev,
+        phase: prev.value ? "ready" : "idle",
+      })
+    )
+    return
+  }
   await loadIndexEntries(slots, url, true)
 }
 
@@ -545,13 +565,17 @@ export type StageResult =
  * the one that moved); every other origin is asked as it was.
  */
 export async function refreshedOrigin(
-  origin: PreviewOrigin
+  origin: PreviewOrigin,
+  /** Whether to go on (the asker is still open, extensions still on):
+   *  checked before every further request. */
+  keepGoing: () => boolean = extensionsOn
 ): Promise<PreviewOrigin> {
   if (origin.kind !== "source" || origin.spec.kind !== "index") return origin
   const spec = origin.spec
   // Fetched again on the backend first: `extensions_index_entries` answers
   // from the last fetch.
   await fetchIndexAgain(spec.indexUrl)
+  if (!keepGoing()) throw new PreviewAbandoned()
   const listing = await getExtensionIndexEntries(spec.indexUrl)
   const entry = listing.entries.find(
     (candidate) => candidate.entry.id === spec.expect.id

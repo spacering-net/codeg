@@ -195,16 +195,28 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
       )
     : listing.entries
 
+  // A refresh that failed: what was read before stays listed, under this.
+  const refreshFailure =
+    shown?.phase === "error" && shown.failure ? (
+      <FailureNote>
+        <p className="font-medium">{t("discover.loadFailed")}</p>
+        <p>{shown.failure.message}</p>
+      </FailureNote>
+    ) : null
+
   if (entries.length === 0) {
     return (
-      <div className="flex min-h-64 items-center justify-center p-6">
-        <div className="flex max-w-md flex-col items-center gap-2 text-center">
-          <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-            <SearchX aria-hidden="true" className="size-5" />
-          </span>
-          <p className="text-sm font-medium">
-            {needle ? t("discover.noMatch") : t("discover.empty")}
-          </p>
+      <div className="space-y-3">
+        {refreshFailure}
+        <div className="flex min-h-64 items-center justify-center p-6">
+          <div className="flex max-w-md flex-col items-center gap-2 text-center">
+            <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+              <SearchX aria-hidden="true" className="size-5" />
+            </span>
+            <p className="text-sm font-medium">
+              {needle ? t("discover.noMatch") : t("discover.empty")}
+            </p>
+          </div>
         </div>
       </div>
     )
@@ -212,13 +224,7 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
 
   return (
     <div className="space-y-3">
-      {shown?.phase === "error" && shown.failure && (
-        // A refresh that failed: what was read before stays listed.
-        <FailureNote>
-          <p className="font-medium">{t("discover.loadFailed")}</p>
-          <p>{shown.failure.message}</p>
-        </FailureNote>
-      )}
+      {refreshFailure}
       <ul
         aria-label={t("discover.entries", { name: indexName })}
         className={GRID_CLASS}
