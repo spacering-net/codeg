@@ -121,9 +121,9 @@ export interface UseSessionFeedbackArgs {
   extensionsEnabled?: boolean
   /** A resend is trading its note for a handle (`true`) or is done (`false`).
    *  The host holds its queue's flush meanwhile: a turn starting would clear
-   *  the note before the backend kept its original. A resend that failed in
-   *  a way worth retrying keeps holding until it is resent or dismissed (or
-   *  its turn is over), so the queue cannot clear it from under the user. */
+   *  the note before the backend kept its original. Only while the exchange
+   *  is in flight: a note whose exchange failed is an unread note again, and
+   *  like every unread note it lasts until the next turn. */
   onResendExchange?: (pending: boolean) => void
 }
 
@@ -236,34 +236,10 @@ export function useSessionFeedback({
   // Both "latest value" refs are synced in a layout effect rather than during
   // render; every reader runs after an await or in a click handler, so always
   // after the commit.
-  // Failed resends restored for a retry, each still holding the host's
-  // flush (`onResendExchange`); read through a ref so the callbacks that
-  // release them keep their identities.
-  const heldResendsRef = useRef<Set<string>>(new Set())
-  const onResendExchangeRef = useRef(onResendExchange)
-  // What a failed resend checks before it holds the flush: a turn started,
-  // or extensions turned off, means there is nothing left to hold it for.
-  const connStatusRef = useRef(connStatus)
-  const extensionsEnabledRef = useRef(extensionsEnabled)
   useLayoutEffect(() => {
     connectionIdRef.current = connectionId
     notesRef.current = notes
-    onResendExchangeRef.current = onResendExchange
-    connStatusRef.current = connStatus
-    extensionsEnabledRef.current = extensionsEnabled
   })
-  const releaseHeldResends = useCallback(() => {
-    const held = heldResendsRef.current
-    if (held.size === 0) return
-    heldResendsRef.current = new Set()
-    for (let i = 0; i < held.size; i += 1) onResendExchangeRef.current?.(false)
-  }, [])
-  // A turn running (it cleared the notes on the backend, whether or not its
-  // `user_message` reached this client — a reattach skips it) or extensions
-  // turned off: no failed resend is waiting for a retry any more.
-  useEffect(() => {
-    if (!extensionsEnabled || connStatus === "prompting") releaseHeldResends()
-  }, [extensionsEnabled, connStatus, releaseHeldResends])
   // Bumped on every new turn (`user_message`). A snapshot fetch captures the
   // generation it started in; if a new turn lands before it resolves, its
   // (previous-turn) notes are discarded — feedback is turn-scoped and the new
@@ -288,7 +264,6 @@ export function useSessionFeedback({
     /* eslint-enable react-hooks/set-state-in-effect */
     steeringDowngradedRef.current = false
     consumedRef.current = new Map()
-    releaseHeldResends()
     // `dismissedRef` deliberately survives this reset: note ids are uuids, so a
     // carried-over tombstone can never suppress another connection's row, and
     // keeping it is what stops a re-hydrate (same connection, feature flag
@@ -327,7 +302,7 @@ export function useSessionFeedback({
     return () => {
       cancelled = true
     }
-  }, [connectionId, enabled, releaseHeldResends])
+  }, [connectionId, enabled])
 
   // Self-heal capability flags. The hydrate above is keyed on `connectionId`,
   // which appears the moment a NEW conversation's connection is created — while
@@ -379,13 +354,7 @@ export function useSessionFeedback({
           case "feedback_consumed": {
             const ids = new Set(envelope.ids)
             const at = envelope.delivered_at
-            for (const id of envelope.ids) {
-              consumedRef.current.set(id, at)
-              // The agent read it after all: nothing to retry.
-              if (heldResendsRef.current.delete(id)) {
-                onResendExchangeRef.current?.(false)
-              }
-            }
+            for (const id of envelope.ids) consumedRef.current.set(id, at)
             setNotes((prev) =>
               prev.map((n) =>
                 ids.has(n.id)
@@ -405,12 +374,11 @@ export function useSessionFeedback({
             // The backend cleared these notes too, so their tombstones have
             // nothing left to guard — dropping them bounds the set.
             dismissedRef.current = new Set()
-            releaseHeldResends()
             break
           }
         }
       },
-      [connectionId, releaseHeldResends]
+      [connectionId]
     )
   )
 
@@ -570,7 +538,6 @@ export function useSessionFeedback({
   const dismissNote = useCallback((id: string) => {
     dismissedRef.current.add(id)
     setNotes((prev) => prev.filter((n) => n.id !== id))
-    if (heldResendsRef.current.delete(id)) onResendExchangeRef.current?.(false)
   }, [])
 
   // Salvage an expired row as an ordinary message. `onResendAsPrompt` is the
@@ -595,15 +562,13 @@ export function useSessionFeedback({
       dismissedRef.current.add(id)
       setNotes((prev) => prev.filter((n) => n.id !== id))
       const resend = onResendAsPrompt
-      // A retry of a failed resend: its hold on the flush carries over.
-      const retrying = heldResendsRef.current.delete(id)
-      if (!resend || !extensionsEnabled || !connectionId) {
-        resend?.(plainResend(note.text))
-        if (retrying) onResendExchangeRef.current?.(false)
+      if (!resend) return
+      if (!extensionsEnabled || !connectionId) {
+        resend(plainResend(note.text))
         return
       }
       const startGen = turnGenRef.current
-      if (!retrying) onResendExchangeRef.current?.(true)
+      onResendExchange?.(true)
       void exchangeSessionFeedbackHandle(connectionId, id)
         .then(
           (reroute) =>
@@ -614,9 +579,9 @@ export function useSessionFeedback({
             // No handle this time. The note's text is the display copy,
             // extension additions included, so it is never resent in the
             // original's place; the user is told. A failure worth a retry
-            // brings the note back (while its turn lasts) and keeps holding
-            // the flush until it is resent or dismissed; a definitive one
-            // (the note is gone or consumed) lets go.
+            // brings the note back as the unread note it still is (while its
+            // turn and connection last, and unless the agent read it
+            // meanwhile); a definitive one (the note is gone) does not.
             console.error("[LiveFeedback] exchange feedback handle:", error)
             notify({
               level: "error",
@@ -628,25 +593,18 @@ export function useSessionFeedback({
               !isPromptHandleRejection(error) &&
               turnGenRef.current === startGen &&
               connectionIdRef.current === connectionId &&
-              extensionsEnabledRef.current &&
-              connStatusRef.current !== "prompting" &&
               !consumedRef.current.has(id)
             ) {
               dismissedRef.current.delete(id)
               setNotes((prev) =>
                 prev.some((n) => n.id === id) ? prev : [...prev, note]
               )
-              heldResendsRef.current.add(id)
             }
           }
         )
-        .finally(() => {
-          if (!heldResendsRef.current.has(id)) {
-            onResendExchangeRef.current?.(false)
-          }
-        })
+        .finally(() => onResendExchange?.(false))
     },
-    [onResendAsPrompt, extensionsEnabled, connectionId, tExt]
+    [onResendAsPrompt, extensionsEnabled, connectionId, onResendExchange, tExt]
   )
 
   // `connectionId` belongs here, not only in `canSubmit`: a note rides

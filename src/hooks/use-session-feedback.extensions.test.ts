@@ -152,8 +152,8 @@ describe("useSessionFeedback", () => {
 
     // No handle this time: the display text is never resent in the
     // original's place, and the user is told. A failure worth a retry brings
-    // the note back and keeps the queue's flush held until the user resends
-    // or dismisses it.
+    // the note back as the unread note it still is; the queue's flush was
+    // held only while the exchange was in flight.
     backend.failOnce("exchange_session_feedback_handle", "connection reset")
     // (A resend is offered once the turn is over: the session is idle.)
     const failed = await mountWith(
@@ -172,11 +172,11 @@ describe("useSessionFeedback", () => {
     await waitFor(() =>
       expect(failed.result.current.notes.map((n) => n.id)).toEqual(["n3"])
     )
-    expect(failed.onResendExchange.mock.calls).toEqual([[true]])
-    act(() => failed.result.current.dismissNote("n3"))
-    expect(failed.onResendExchange.mock.calls).toEqual([[true], [false]])
+    await waitFor(() =>
+      expect(failed.onResendExchange.mock.calls).toEqual([[true], [false]])
+    )
 
-    // A definitive refusal (the note is gone) lets go and brings nothing back.
+    // A definitive refusal (the note is gone) brings nothing back.
     backend.failOnce(
       "exchange_session_feedback_handle",
       "prompt handle rejected: the note is gone"
