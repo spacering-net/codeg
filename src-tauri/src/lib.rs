@@ -637,6 +637,10 @@ mod tauri_app {
         // can run alongside an installed release build of codeg during
         // development. Debug desktop builds use an isolated SQLite file, but
         // they still share other `app.codeg` data-dir artifacts with release.
+        // (A debug build still names the crate, or Cargo reports the
+        // dependency unused.)
+        #[cfg(debug_assertions)]
+        use tauri_plugin_single_instance as _;
         #[cfg(not(debug_assertions))]
         let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // Second launches on Windows/Linux carry `codeg://…` on argv.
