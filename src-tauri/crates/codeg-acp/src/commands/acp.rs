@@ -12908,6 +12908,40 @@ pub async fn acp_prompt(
     Ok(outcome)
 }
 
+/// "View original" for a prompt an extension rewrote (plan §7.3 "显示"):
+/// the person's own text and the rewriting extensions, for the conversation's
+/// send id (`MessageTurn::send_id`, the `prompt_rewritten` event's
+/// `send_id`). Looked up exactly by `(conversation_id, send_id)`; a row that
+/// is not there (never rewritten, the conversation deleted) is `None`, not an
+/// error. Shared by the Tauri command and the web handler.
+pub async fn acp_get_prompt_original_core(
+    db: &AppDatabase,
+    conversation_id: i32,
+    send_id: &str,
+) -> Result<Option<crate::acp::types::PromptOriginal>, AcpError> {
+    let record = crate::acp::prompt_admission::load_prompt_rewrite(&db.conn, conversation_id, send_id)
+        .await
+        .map_err(AcpError::from)?;
+    Ok(record.map(|record| crate::acp::types::PromptOriginal {
+        original: record.original_text,
+        extensions: record
+            .extensions
+            .iter()
+            .map(|instance| instance.to_string())
+            .collect(),
+    }))
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_get_prompt_original(
+    conversation_id: i32,
+    send_id: String,
+    db: State<'_, AppDatabase>,
+) -> Result<Option<crate::acp::types::PromptOriginal>, AcpError> {
+    acp_get_prompt_original_core(&db, conversation_id, &send_id).await
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_set_mode(
@@ -16063,6 +16097,64 @@ mod zcode_skills_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "View original" reads the rewrite a send id names, exactly; an unknown
+    /// send id, or one of another conversation, is `None`.
+    #[tokio::test]
+    async fn admission_get_prompt_original_reads_the_original_by_send_id() {
+        use crate::acp::prompt_admission::{record_prompt_rewrite, PromptRewriteRecord};
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/x2-original").await;
+        let conversation_id =
+            test_helpers::seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        let other = test_helpers::seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        record_prompt_rewrite(
+            &db.conn,
+            &PromptRewriteRecord {
+                conversation_id,
+                send_id: "sr-1".into(),
+                rewritten_text_sha256: "0".repeat(64),
+                original_text: "fix it".into(),
+                original_blocks: None,
+                extensions: vec![
+                    "acme.board".parse().expect("an instance id"),
+                    "dev:acme.jira".parse().expect("an instance id"),
+                ],
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .expect("recorded");
+
+        let original = acp_get_prompt_original_core(&db, conversation_id, "sr-1")
+            .await
+            .expect("read");
+        assert_eq!(
+            original,
+            Some(crate::acp::types::PromptOriginal {
+                original: "fix it".into(),
+                extensions: vec!["acme.board".into(), "dev:acme.jira".into()],
+            })
+        );
+        let wire = serde_json::to_value(original.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"original": "fix it", "extensions": ["acme.board", "dev:acme.jira"]})
+        );
+        assert_eq!(
+            acp_get_prompt_original_core(&db, conversation_id, "sr-2")
+                .await
+                .expect("read"),
+            None
+        );
+        assert_eq!(
+            acp_get_prompt_original_core(&db, other, "sr-1")
+                .await
+                .expect("read"),
+            None
+        );
+    }
 
     /// A Codex model catalog refresh that fails after an install is logged
     /// and leaves the install as it went: the install path awaits nothing it

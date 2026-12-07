@@ -2459,6 +2459,19 @@ impl PromptSendOutcome {
     }
 }
 
+/// The original of a prompt an extension rewrote ("view original", plan §7.3
+/// "显示"): what `acp_get_prompt_original` answers for a conversation's send id
+/// (`MessageTurn::send_id`, the `prompt_rewritten` event's `send_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptOriginal {
+    /// What the person wrote: the visible text blocks joined with a blank line.
+    pub original: String,
+    /// The rewriting extension instances (`acme.board`, `dev:acme.board`), in
+    /// chain order — the same list the `prompt_rewritten` event names.
+    pub extensions: Vec<String>,
+}
+
 #[cfg(test)]
 mod prompt_outcome_tests {
     use super::*;

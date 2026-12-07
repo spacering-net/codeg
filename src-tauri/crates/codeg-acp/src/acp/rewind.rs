@@ -224,6 +224,8 @@ mod tests {
 
     fn turn(id: &str, role: TurnRole, text: &str, agent_message_id: Option<&str>) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.to_string(),
             role,
             blocks: vec![ContentBlock::Text {

@@ -303,4 +303,31 @@ pub struct MessageTurn {
     /// `before:<id>`. Absent on a user message that opens no turn of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message_id: Option<String>,
+    /// The host-generated send id of a USER turn an extension rewrote
+    /// (extensions plan §7.3): read off the turn's own `send-ref v1` frame
+    /// before the history strips it, and the key of the turn's
+    /// `prompt_rewrites` row ("view original"). `None` on every other turn,
+    /// and whenever the frame did not come back — a turn is never matched to
+    /// a rewrite by its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_id: Option<String>,
+    /// Hidden context an extension attached to this USER turn that the agent
+    /// did not keep as Codeg's frame (its separators or line breaks gone), so
+    /// it could not be stripped silently: taken out of the turn's text and
+    /// listed here in order, for the "added by an extension" marker. Empty
+    /// when every frame came back intact (it is then simply stripped).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extension_appended: Vec<ExtensionAppendedText>,
+}
+
+/// One piece of hidden extension context a user turn carried, recovered from
+/// a frame the agent did not keep byte for byte (see
+/// [`MessageTurn::extension_appended`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionAppendedText {
+    /// The extension instance that added it, as its id is written
+    /// (`acme.board`, `dev:acme.board`).
+    pub extension: String,
+    /// The text it added (without the frame's own lines).
+    pub text: String,
 }

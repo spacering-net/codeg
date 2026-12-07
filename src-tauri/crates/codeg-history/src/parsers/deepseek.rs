@@ -945,6 +945,8 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                 }
                 blocks.extend(images);
                 sp.turns.push(MessageTurn {
+                    send_id: None,
+                    extension_appended: Vec::new(),
                     id: format!("turn-{}", sp.turns.len()),
                     role: TurnRole::User,
                     blocks,
@@ -1326,6 +1328,8 @@ fn ensure_assistant<'a>(
         Some(idx) => *idx,
         None => {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::Assistant,
                 blocks: Vec::new(),

@@ -1849,7 +1849,13 @@ impl SessionState {
                 // starts with a clean slate. The previous turn's notes (read or
                 // not) are history at this point; the frontend's "agent didn't
                 // read your note → resend" fallback already had its post-turn
-                // window before this next prompt arrives.
+                // window before this next prompt arrives. What prompt
+                // admission kept beside a pulled note goes with it (a note
+                // exchanged for a resend keeps its original under its handle).
+                crate::acp::prompt_admission::forget_pending_feedback(
+                    &self.connection_id,
+                    self.feedback.iter().map(|note| note.id.as_str()),
+                );
                 self.feedback.clear();
                 // A new user turn supersedes any stale pending question.
                 self.pending_question = None;
@@ -4118,6 +4124,8 @@ mod tests {
         use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
         fn turn(role: TurnRole, blocks: Vec<ContentBlock>) -> MessageTurn {
             MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "bg-0-0".into(),
                 role,
                 blocks,

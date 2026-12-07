@@ -952,6 +952,8 @@ mod tests {
         input_preview: Option<&str>,
     ) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: "t1".into(),
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::ToolUse {
@@ -1172,6 +1174,8 @@ mod tests {
 
     fn tool_result_turn(tool_use_id: &str, output: &str) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: "t2".into(),
             // Tool results are folded into the assistant turn that owns them.
             role: TurnRole::Assistant,
@@ -1433,6 +1437,8 @@ mod tests {
         // snapshot path could carry a live broker write. Don't clobber it.
         let pre_existing = serde_json::json!({ "codeg.delegation": { "status": "running", "child_conversation_id": 999 } });
         let mut turns = vec![MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: "t1".into(),
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::ToolUse {

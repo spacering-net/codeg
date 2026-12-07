@@ -71,20 +71,33 @@
 //! - **D4**: the `UserMessage` / `UserPromptSent` events name an extension's
 //!   prompt by its origin ([`PromptSource::event_origin`]); every other send's
 //!   events are unchanged.
-
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use codeg_extension::hooks::{HookDeps, HookTraceEntry};
+use codeg_extension::gate::{InFlightKind, RevocationGate};
+use codeg_extension::hooks::{
+    ExtensionHooks, ExtensionText, HookAction, HookDeps, HookTraceEntry, PromptAttachment,
+    PromptAttachmentKind, PromptBeforeInput, PromptHookResult, MAX_EXTENSION_CONTEXT_BYTES,
+};
 use codeg_extension::{ExtError, InstanceId};
-use sea_orm::DatabaseConnection;
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, DatabaseConnection,
+    EntityTrait, QueryFilter, QueryOrder,
+};
+use sha2::{Digest, Sha256};
 
+use crate::acp::agent_mentions::{self, strip_route_separator_from_prompt, ROUTE_FRAME_SEPARATOR};
 use crate::acp::error::AcpError;
-use crate::acp::feedback::PendingFeedback;
+use crate::acp::feedback::{FeedbackStatus, PendingFeedback};
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{
     AcpEvent, PromptDenial, PromptDisplayCopy, PromptHandle, PromptInputBlock, PromptReroute,
+    UserMessageBlock,
 };
+use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
 
 pub use codeg_extension::hooks::{Origin, PromptKind};
 
@@ -93,6 +106,12 @@ pub use codeg_extension::hooks::{Origin, PromptKind};
 /// read a reroute as `TurnInProgress`). The composer resends a queued row as
 /// soon as the turn ends, so a day only bounds what is never coming back.
 pub const PROMPT_HANDLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many times one send re-admits because an activation its admission
+/// depended on changed before it took the prompt lock. Each round is a whole
+/// chain; past this the extensions are being reloaded in a loop and the send
+/// fails rather than spin.
+pub const MAX_READMISSIONS: usize = 3;
 
 // ---------------------------------------------------------------------------
 // Inputs
@@ -195,6 +214,13 @@ impl PromptSource {
         self.origin.is_some()
     }
 
+    /// Whether an extension sent it through the host API. Such a prompt is
+    /// never kept under a handle: nobody queues it, and the extension is told
+    /// the connection is busy instead.
+    pub fn is_extension(&self) -> bool {
+        matches!(self.origin, Some(Origin::Extension { .. }))
+    }
+
     /// The origin the send's `UserMessage` and `UserPromptSent` events carry
     /// (deltas D4): an extension's, so every viewer can tell which extension
     /// sent it; `None` for every other source, whose events stay as they were.
@@ -202,6 +228,15 @@ impl PromptSource {
         match &self.origin {
             Some(origin @ Origin::Extension { .. }) => Some(origin.clone()),
             _ => None,
+        }
+    }
+
+    /// The source as an admission keeps it: who sent it, without the handles
+    /// this one send released.
+    fn kept(&self) -> Self {
+        Self {
+            origin: self.origin.clone(),
+            supersedes: Vec::new(),
         }
     }
 }
@@ -215,15 +250,26 @@ pub struct PromptAdmissionRequest<'a> {
     pub kind: PromptKind,
     /// Who sends it.
     pub source: &'a PromptSource,
-    /// The draft as the caller hands it over, already scrubbed of the route
-    /// separator; uploaded images are still `file://` markers (hydration runs
-    /// after admission).
+    /// The draft as the caller hands it over; uploaded images are still
+    /// `file://` markers (hydration runs after admission). Admission scrubs the
+    /// route separator itself (deltas D6), so an unscrubbed draft is fine.
     pub blocks: &'a [PromptInputBlock],
-    /// The folder the caller names, if any (the connection's own otherwise).
+    /// The folder the caller names, if any (the connection's own wins).
     pub folder_id: Option<i32>,
     /// The conversation row the caller names, if any (the connection's bound
-    /// row otherwise).
+    /// row wins).
     pub conversation_id: Option<i32>,
+}
+
+/// Where a send was admitted: what its `prompt.before` input named, kept so a
+/// re-admission (a revoked activation, a handle, a pulled note) asks the same
+/// question again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AdmissionContext {
+    /// The agent's wire id (`claude_code`, `custom:goose`).
+    agent: String,
+    conversation_id: Option<i32>,
+    folder_id: Option<i32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -250,8 +296,15 @@ pub struct PromptAdmission {
     pub deps: HookDeps,
     /// What each extension did, for the conversation's activity record.
     pub trace: Vec<HookTraceEntry>,
-    /// The draft as it came in, kept for re-admission.
+    /// The draft as it came in (scrubbed of the route separator), kept for
+    /// re-admission.
     pub original: Vec<PromptInputBlock>,
+    /// Who sent it (without the handles it released).
+    pub source: PromptSource,
+    /// What it was admitted as.
+    pub kind: PromptKind,
+    /// What its `prompt.before` input named.
+    context: AdmissionContext,
 }
 
 impl PromptAdmission {
@@ -266,6 +319,9 @@ impl PromptAdmission {
             deps: HookDeps::new(),
             trace: Vec::new(),
             original: blocks.to_vec(),
+            source: PromptSource::internal(),
+            kind: PromptKind::Prompt,
+            context: AdmissionContext::default(),
         }
     }
 
@@ -277,6 +333,11 @@ impl PromptAdmission {
     /// The approved visible blocks and the hidden frames, for the send.
     pub fn into_send_parts(self) -> (Vec<PromptInputBlock>, Vec<PromptInputBlock>) {
         (self.visible, self.extension_frames)
+    }
+
+    /// The conversation it was admitted for, as far as admission knew.
+    pub fn conversation_id(&self) -> Option<i32> {
+        self.context.conversation_id
     }
 }
 
@@ -366,6 +427,11 @@ pub enum AdmissionError {
     /// Unknown, already used, expired, or bound to another conversation.
     #[error("prompt handle rejected: {0}")]
     HandleRejected(String),
+    /// An activation the admission depended on was revoked between the
+    /// re-check and the use (the revocation gate's commit refused it):
+    /// nothing was used, nothing was sent.
+    #[error("{0}")]
+    Revoked(String),
 }
 
 impl From<AdmissionError> for AcpError {
@@ -375,6 +441,7 @@ impl From<AdmissionError> for AcpError {
             AdmissionError::HandleRejected(why) => AcpError::PromptHandleRejected(why),
             AdmissionError::Ext(error) => AcpError::protocol(error.to_string()),
             AdmissionError::Db(error) => AcpError::protocol(error.to_string()),
+            AdmissionError::Revoked(why) => AcpError::protocol(why),
         }
     }
 }
@@ -402,6 +469,176 @@ pub fn enabled() -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// The two stores: one-shot handles, and pulled notes' admissions
+// ---------------------------------------------------------------------------
+//
+// Both are process-wide maps behind `std::sync::Mutex`es that are only ever
+// taken in synchronous code — never across an `.await`, never while another
+// lock of this module is held — and both sweep what outlived
+// `PROMPT_HANDLE_TTL` whenever they are written. Each keeps its size in an
+// atomic so the paths that run while extensions are off (a turn clearing its
+// notes, a connection going away) skip the lock entirely when nothing is kept.
+
+struct KeptHandle {
+    retained: RetainedPrompt,
+    /// Admit the original again whatever the activations say: a feedback
+    /// note exchanged for a resend goes out as an ordinary prompt (plan §7.3
+    /// "重发").
+    always_readmit: bool,
+}
+
+struct KeptNote {
+    /// The note's admission: its approved text and frames (the wire payload),
+    /// its original, its activations.
+    admission: PromptAdmission,
+    /// A re-admission refused the note: it is not handed to the agent.
+    denied: bool,
+    kept_at: Instant,
+}
+
+static HANDLES: LazyLock<Mutex<HashMap<PromptHandle, KeptHandle>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static HANDLE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Keyed by `(connection id, feedback id)`.
+static NOTES: LazyLock<Mutex<HashMap<(String, String), KeptNote>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Plain maps every critical section leaves consistent: a poisoned lock
+    // (a panic elsewhere while holding it) is recovered, not propagated.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn expired(at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(at) >= PROMPT_HANDLE_TTL
+}
+
+fn keep_handle(retained: RetainedPrompt, always_readmit: bool, now: Instant) -> PromptHandle {
+    let handle = retained.handle.clone();
+    let mut handles = lock(&HANDLES);
+    handles.retain(|_, kept| !expired(kept.retained.retained_at, now));
+    handles.insert(
+        handle.clone(),
+        KeptHandle {
+            retained,
+            always_readmit,
+        },
+    );
+    HANDLE_COUNT.store(handles.len(), Ordering::Relaxed);
+    handle
+}
+
+/// Take what `handle` keeps for a send on `conversation_id` (the connection's
+/// bound row, or the row the send names). One-shot: a taken handle is gone. A
+/// handle bound to another conversation is left in place and refused.
+fn take_handle(
+    handle: &PromptHandle,
+    conversation_id: Option<i32>,
+    now: Instant,
+) -> Result<KeptHandle, AdmissionError> {
+    let mut handles = lock(&HANDLES);
+    handles.retain(|_, kept| !expired(kept.retained.retained_at, now));
+    let taken = match handles.get(handle) {
+        None => Err(AdmissionError::HandleRejected(format!(
+            "{handle} is unknown, already used or expired"
+        ))),
+        Some(kept) => match (kept.retained.conversation_id, conversation_id) {
+            (Some(bound), Some(asked)) if bound != asked => Err(AdmissionError::HandleRejected(
+                format!("{handle} belongs to conversation {bound}, not {asked}"),
+            )),
+            _ => handles
+                .remove(handle)
+                .ok_or_else(|| AdmissionError::HandleRejected(format!("{handle} is unknown"))),
+        },
+    };
+    HANDLE_COUNT.store(handles.len(), Ordering::Relaxed);
+    taken
+}
+
+fn retain_prompt(
+    admission: PromptAdmission,
+    conn_id: &str,
+    conversation_id: Option<i32>,
+    always_readmit: bool,
+) -> PromptHandle {
+    let now = Instant::now();
+    let retained = RetainedPrompt {
+        handle: PromptHandle::generate(),
+        conn_id: conn_id.to_string(),
+        conversation_id: conversation_id.or(admission.context.conversation_id),
+        // Whatever it was admitted as, a handle goes out as a prompt.
+        kind: PromptKind::Prompt,
+        source: admission.source.clone(),
+        original: admission.original.clone(),
+        admission,
+        retained_at: now,
+    };
+    keep_handle(retained, always_readmit, now)
+}
+
+/// Put back what a send by handle took and then could not send (the
+/// connection went away, the row could not be linked, …): the queued row
+/// stays sendable under the same handle. A send that was refused by an
+/// extension, or that was rerouted under a fresh handle, does not come here.
+pub fn restore_prompt_handle(
+    handle: PromptHandle,
+    conn_id: &str,
+    conversation_id: Option<i32>,
+    admission: PromptAdmission,
+) {
+    let now = Instant::now();
+    let retained = RetainedPrompt {
+        handle,
+        conn_id: conn_id.to_string(),
+        conversation_id: conversation_id.or(admission.context.conversation_id),
+        kind: PromptKind::Prompt,
+        source: admission.source.clone(),
+        original: admission.original.clone(),
+        admission,
+        retained_at: now,
+    };
+    keep_handle(retained, false, now);
+}
+
+/// Drop what the pull-channel notes `ids` of `conn_id` keep: the turn they
+/// belonged to is over (the next prompt's `UserMessage` cleared them,
+/// `SessionState::apply_event`). Synchronous and cheap; takes no lock when
+/// nothing is kept, so it is safe under the session state's write lock. A
+/// note already exchanged for a prompt handle keeps its original there.
+pub fn forget_pending_feedback<'a>(conn_id: &str, ids: impl IntoIterator<Item = &'a str>) {
+    if NOTE_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let mut notes = lock(&NOTES);
+    for id in ids {
+        notes.remove(&(conn_id.to_string(), id.to_string()));
+    }
+    NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
+}
+
+/// Drop what `conn_id` keeps that nothing else can use once it is gone: its
+/// pulled notes' admissions, and the handles admitted on it with no
+/// conversation to be sent into. Handles bound to a conversation stay — a
+/// reconnect sends them on its new connection (re-admitted there) — until
+/// they are used, released or expire. Takes no lock when nothing is kept.
+pub fn forget_connection(conn_id: &str) {
+    if NOTE_COUNT.load(Ordering::Relaxed) != 0 {
+        let mut notes = lock(&NOTES);
+        notes.retain(|(conn, _), _| conn != conn_id);
+        NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
+    }
+    if HANDLE_COUNT.load(Ordering::Relaxed) != 0 {
+        let mut handles = lock(&HANDLES);
+        handles.retain(|_, kept| {
+            kept.retained.conn_id != conn_id || kept.retained.conversation_id.is_some()
+        });
+        HANDLE_COUNT.store(handles.len(), Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Seams in the manager
 // ---------------------------------------------------------------------------
 
@@ -422,17 +659,406 @@ pub async fn admit_prompt(
     manager: &ConnectionManager,
     request: PromptAdmissionRequest<'_>,
 ) -> Result<AdmissionDecision, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = manager;
-    Ok(AdmissionDecision::Admit(PromptAdmission::unchanged(
+    if !request.source.is_admitted()
+        || request.blocks.is_empty()
+        || !crate::acp::ext_bridge::is_installed()
+    {
+        release_prompt_handles(request.source.supersedes());
+        return Ok(AdmissionDecision::Admit(PromptAdmission::unchanged(
+            request.blocks,
+        )));
+    }
+    let context = admission_context(
+        manager,
+        request.conn_id,
+        request.folder_id,
+        request.conversation_id,
+    )
+    .await?;
+    let hooks = crate::acp::ext_bridge::current().hooks.clone();
+    let decision = admit_with(
+        hooks.as_ref(),
+        request.kind,
+        request.source,
         request.blocks,
-    )))
+        &context,
+    )
+    .await;
+    // Whether it went through or not, this send stands in for them.
+    release_prompt_handles(request.source.supersedes());
+    Ok(decision)
+}
+
+/// What `conn_id`'s `prompt.before` input names: its agent, and its bound row
+/// and folder (or, before the first link, the ones the caller names).
+async fn admission_context(
+    manager: &ConnectionManager,
+    conn_id: &str,
+    folder_id: Option<i32>,
+    conversation_id: Option<i32>,
+) -> Result<AdmissionContext, AdmissionError> {
+    let state = manager
+        .get_state(conn_id)
+        .await
+        .ok_or_else(|| AdmissionError::Acp(AcpError::ConnectionNotFound(conn_id.to_string())))?;
+    let s = state.read().await;
+    let context = AdmissionContext {
+        agent: s.agent_type.as_wire().into_owned(),
+        conversation_id: s.conversation_id.or(conversation_id),
+        folder_id: s.folder_id.or(folder_id),
+    };
+    drop(s);
+    Ok(context)
+}
+
+/// The chain for one draft, applied: the part of admission that needs no
+/// manager (unit tests drive it with a fake chain).
+async fn admit_with(
+    hooks: &dyn ExtensionHooks,
+    kind: PromptKind,
+    source: &PromptSource,
+    draft: &[PromptInputBlock],
+    context: &AdmissionContext,
+) -> AdmissionDecision {
+    let Some(origin) = source.origin().cloned() else {
+        return AdmissionDecision::Admit(PromptAdmission::unchanged(draft));
+    };
+    // Deltas D6: what the hooks see, and everything built from it, carries
+    // no route separator — a steer's and a note's text included.
+    let mut original = draft.to_vec();
+    strip_route_separator_from_prompt(&mut original);
+    let input = PromptBeforeInput {
+        conversation_id: context.conversation_id.map(|id| id.to_string()),
+        folder_id: context.folder_id.map(|id| id.to_string()),
+        agent: context.agent.clone(),
+        kind,
+        origin,
+        text: joined_text(&original),
+        attachments: attachments_of(&original)
+            .into_iter()
+            .map(|(_, attachment)| attachment)
+            .collect(),
+    };
+    let result = hooks.prompt_before(input).await;
+    apply_result(result, original, kind, source.kept(), context.clone())
+}
+
+/// The prompt's text blocks, in order, joined with a blank line: the hook
+/// input's `text`, the display copy's text, what a rewrite's hash covers.
+fn joined_text(blocks: &[PromptInputBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            PromptInputBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The prompt's attachments as the hook sees them — every block that is not
+/// text, in order, numbered from 1 — each with its index in `blocks`.
+fn attachments_of(blocks: &[PromptInputBlock]) -> Vec<(usize, PromptAttachment)> {
+    fn file_name(uri: &str) -> Option<String> {
+        uri.rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+    fn known(value: &str) -> Option<String> {
+        (!value.is_empty()).then(|| value.to_string())
+    }
+    let mut attachments = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let (kind, name, mime_type, uri) = match block {
+            PromptInputBlock::Text { .. } => continue,
+            PromptInputBlock::Image { mime_type, uri, .. } => (
+                PromptAttachmentKind::Image,
+                None,
+                known(mime_type),
+                uri.clone(),
+            ),
+            PromptInputBlock::Resource { uri, mime_type, .. } => (
+                PromptAttachmentKind::Resource,
+                file_name(uri),
+                mime_type.clone(),
+                Some(uri.clone()),
+            ),
+            PromptInputBlock::ResourceLink {
+                uri,
+                name,
+                mime_type,
+                ..
+            } => (
+                PromptAttachmentKind::ResourceLink,
+                known(name),
+                mime_type.clone(),
+                Some(uri.clone()),
+            ),
+        };
+        attachments.push((
+            index,
+            PromptAttachment {
+                id: (attachments.len() + 1).to_string(),
+                kind,
+                name,
+                mime_type,
+                uri,
+            },
+        ));
+    }
+    attachments
+}
+
+fn has_content(blocks: &[PromptInputBlock]) -> bool {
+    blocks.iter().any(|block| match block {
+        PromptInputBlock::Text { text } => !text.trim().is_empty(),
+        _ => true,
+    })
+}
+
+fn scrubbed(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c != ROUTE_FRAME_SEPARATOR)
+        .collect()
+}
+
+/// `text` cut to at most `max` bytes, on a character boundary.
+fn clipped(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+fn sha256_hex(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// A fresh send id: `sr-` and a uuid — letters, digits and `-`, 39 characters.
+fn new_send_id() -> String {
+    format!("sr-{}", uuid::Uuid::new_v4())
+}
+
+/// The extensions that changed what the person sees, in chain order: from the
+/// trace when it says so, else whoever appended visibly, else every
+/// participant.
+fn rewriting_instances(
+    trace: &[HookTraceEntry],
+    visible_appends: &[ExtensionText],
+    deps: &HookDeps,
+) -> Vec<InstanceId> {
+    let mut instances: Vec<InstanceId> = Vec::new();
+    let mut add = |instance: &InstanceId| {
+        if !instances.contains(instance) {
+            instances.push(instance.clone());
+        }
+    };
+    for entry in trace {
+        if matches!(
+            entry.action,
+            HookAction::Rewrote
+                | HookAction::Appended { visible: true }
+                | HookAction::RemovedAttachments { .. }
+        ) {
+            add(&entry.instance);
+        }
+    }
+    if instances.is_empty() {
+        for append in visible_appends {
+            add(&append.instance);
+        }
+    }
+    if instances.is_empty() {
+        for activation in deps.iter() {
+            add(&activation.instance);
+        }
+    }
+    instances
+}
+
+/// Apply the chain's merged result to the (scrubbed) draft — the rules of
+/// `codeg_extension::hooks::prompt`'s module documentation.
+fn apply_result(
+    result: PromptHookResult,
+    original: Vec<PromptInputBlock>,
+    kind: PromptKind,
+    source: PromptSource,
+    context: AdmissionContext,
+) -> AdmissionDecision {
+    let PromptHookResult {
+        replace_text,
+        removed_attachments,
+        visible_appends,
+        hidden_appends,
+        deny,
+        deps,
+        trace,
+    } = result;
+    if let Some(denial) = deny {
+        tracing::info!(
+            target: "codeg_lib::extensions::hooks",
+            extension = %denial.instance,
+            kind = ?kind,
+            "[extensions] prompt.before refused a send"
+        );
+        let reason = if denial.reason.trim().is_empty() {
+            format!("refused by the extension {}", denial.instance)
+        } else {
+            denial.reason
+        };
+        return AdmissionDecision::Deny(PromptDenial {
+            reason,
+            extension: Some(denial.instance),
+        });
+    }
+
+    // Visible: the replacement at the first text block's place (first when
+    // there was none), the other text blocks gone; attachments kept in order
+    // unless removed — never added; visible appends after, in chain order.
+    // Extension-produced text is scrubbed of the separator again (plan §7.3).
+    let removed: HashSet<usize> = attachments_of(&original)
+        .into_iter()
+        .filter(|(_, attachment)| removed_attachments.iter().any(|id| *id == attachment.id))
+        .map(|(index, _)| index)
+        .collect();
+    let replacement = replace_text.map(|text| scrubbed(&text));
+    let mut visible = Vec::with_capacity(original.len() + visible_appends.len());
+    let mut replaced = false;
+    if let Some(text) = replacement.as_ref() {
+        if !original
+            .iter()
+            .any(|block| matches!(block, PromptInputBlock::Text { .. }))
+        {
+            if !text.trim().is_empty() {
+                visible.push(PromptInputBlock::Text { text: text.clone() });
+            }
+            replaced = true;
+        }
+    }
+    for (index, block) in original.iter().enumerate() {
+        match block {
+            PromptInputBlock::Text { .. } => match replacement.as_ref() {
+                None => visible.push(block.clone()),
+                Some(text) if !replaced => {
+                    replaced = true;
+                    if !text.trim().is_empty() {
+                        visible.push(PromptInputBlock::Text { text: text.clone() });
+                    }
+                }
+                Some(_) => {}
+            },
+            _ => {
+                if !removed.contains(&index) {
+                    visible.push(block.clone());
+                }
+            }
+        }
+    }
+    for append in &visible_appends {
+        let text = scrubbed(&append.text);
+        if !text.trim().is_empty() {
+            visible.push(PromptInputBlock::Text { text });
+        }
+    }
+    strip_route_separator_from_prompt(&mut visible);
+    if !has_content(&visible) {
+        let extension = rewriting_instances(&trace, &visible_appends, &deps)
+            .into_iter()
+            .next();
+        return AdmissionDecision::Deny(PromptDenial {
+            reason: "an extension left nothing to send".to_string(),
+            extension,
+        });
+    }
+
+    // Hidden: each extension's texts, joined, in one `extension-context v1`
+    // frame of at most 32 KB, in chain order.
+    let mut hidden: Vec<(InstanceId, String)> = Vec::new();
+    for append in &hidden_appends {
+        let text = scrubbed(&append.text);
+        if text.trim().is_empty() {
+            continue;
+        }
+        match hidden
+            .iter_mut()
+            .find(|(instance, _)| *instance == append.instance)
+        {
+            Some((_, body)) => {
+                body.push_str("\n\n");
+                body.push_str(&text);
+            }
+            None => hidden.push((append.instance.clone(), text)),
+        }
+    }
+    let mut extension_frames = Vec::new();
+    for (instance, body) in hidden {
+        let body = clipped(body, MAX_EXTENSION_CONTEXT_BYTES);
+        match agent_mentions::render_extension_context_frame(&instance.to_string(), &body) {
+            Some(frame) => extension_frames.push(PromptInputBlock::Text { text: frame }),
+            None => tracing::warn!(
+                target: "codeg_lib::extensions::hooks",
+                extension = %instance,
+                "[extensions] hidden prompt context could not be framed; dropped"
+            ),
+        }
+    }
+
+    // A rewrite of what the person sees: a send id, in a `send-ref v1` frame
+    // after the context frames (deltas D12), and the record of it.
+    let rewrite = if visible != original {
+        let send_id = new_send_id();
+        if let Some(frame) = agent_mentions::render_send_ref_frame(&send_id) {
+            extension_frames.push(PromptInputBlock::Text { text: frame });
+        }
+        Some(PromptRewrite {
+            send_id,
+            extensions: rewriting_instances(&trace, &visible_appends, &deps),
+            rewritten_text_sha256: sha256_hex(&joined_text(&visible)),
+            original_text: joined_text(&original),
+        })
+    } else {
+        None
+    };
+    if !trace.is_empty() {
+        tracing::debug!(
+            target: "codeg_lib::extensions::hooks",
+            kind = ?kind,
+            steps = trace.len(),
+            rewritten = rewrite.is_some(),
+            frames = extension_frames.len(),
+            "[extensions] prompt.before admitted a send"
+        );
+    }
+    let display = PromptDisplayCopy::of_blocks(&visible);
+    AdmissionDecision::Admit(PromptAdmission {
+        visible,
+        extension_frames,
+        display,
+        rewrite,
+        deps,
+        trace,
+        original,
+        source,
+        kind,
+        context,
+    })
 }
 
 /// A prompt that was admitted and then found a turn running — the prompt
 /// lock's early check, or the send gate in `send_prompt_inner` — kept under a
 /// fresh one-shot handle for the composer to queue (plan §7.3 "转道").
-/// `None` when there is nothing to keep (no admission ran): the caller then
+/// `None` when there is nothing to keep (no admission ran) and for a prompt an
+/// extension sent through the host API, which nobody queues: the caller then
 /// fails with `TurnInProgress`, as it always did. Synchronous: safe under the
 /// prompt lock.
 pub fn reroute_prompt(
@@ -440,9 +1066,16 @@ pub fn reroute_prompt(
     conn_id: &str,
     conversation_id: Option<i32>,
 ) -> Option<PromptReroute> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (admission, conn_id, conversation_id);
-    None
+    let admission = admission?;
+    if !admission.source.is_admitted() || admission.source.is_extension() {
+        return None;
+    }
+    let display = admission.display.clone();
+    let handle = retain_prompt(admission, conn_id, conversation_id, false);
+    Some(PromptReroute {
+        handle: Some(handle),
+        display,
+    })
 }
 
 /// A steer or note that was not taken — every way `submit_feedback` used to
@@ -461,10 +1094,16 @@ pub fn reroute_feedback(
             display,
         };
     };
-    // NOT_IMPLEMENTED(X2)
-    let _ = (admission, conn_id);
+    if !admission.source.is_admitted() || admission.source.is_extension() {
+        return PromptReroute {
+            handle: None,
+            display,
+        };
+    }
+    let display = admission.display.clone();
+    let handle = retain_prompt(admission, conn_id, None, false);
     PromptReroute {
-        handle: None,
+        handle: Some(handle),
         display,
     }
 }
@@ -476,8 +1115,18 @@ pub fn reroute_feedback(
 /// or the turn's notes are cleared. Synchronous: called right after the gated
 /// emit that queued the note.
 pub fn retain_pending_feedback(conn_id: &str, feedback_id: &str, admission: PromptAdmission) {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (conn_id, feedback_id, admission);
+    let now = Instant::now();
+    let mut notes = lock(&NOTES);
+    notes.retain(|_, kept| !expired(kept.kept_at, now));
+    notes.insert(
+        (conn_id.to_string(), feedback_id.to_string()),
+        KeptNote {
+            admission,
+            denied: false,
+            kept_at: now,
+        },
+    );
+    NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
 }
 
 /// What a send by `handle` stands for (`acp_prompt` with `promptHandle`,
@@ -492,9 +1141,28 @@ pub async fn resolve_prompt_handle(
     conversation_id: Option<i32>,
     handle: &PromptHandle,
 ) -> Result<AdmissionDecision, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (manager, conn_id, conversation_id, handle);
-    Err(ExtError::not_implemented("X2").into())
+    let bound = match manager.get_state(conn_id).await {
+        // The arm body is a temporary scope: the read guard ends here.
+        Some(state) => state.read().await.conversation_id,
+        None => {
+            return Err(AdmissionError::Acp(AcpError::ConnectionNotFound(
+                conn_id.to_string(),
+            )))
+        }
+    };
+    let kept = take_handle(handle, bound.or(conversation_id), Instant::now())?;
+    let reuse = !kept.always_readmit
+        && kept.retained.conn_id == conn_id
+        && still_current(&kept.retained.admission);
+    if reuse {
+        return Ok(AdmissionDecision::Admit(kept.retained.admission));
+    }
+    let readmitted = readmit_on(manager, conn_id, &kept.retained).await;
+    if readmitted.is_err() {
+        // Not used: the queued row stays sendable.
+        keep_handle(kept.retained, kept.always_readmit, Instant::now());
+    }
+    readmitted
 }
 
 /// Exchange an unread feedback note for a one-shot prompt handle (plan §7.3
@@ -508,25 +1176,112 @@ pub async fn exchange_feedback_handle(
     conn_id: &str,
     feedback_id: &str,
 ) -> Result<PromptReroute, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (manager, conn_id, feedback_id);
-    Err(ExtError::not_implemented("X2").into())
+    let state = manager
+        .get_state(conn_id)
+        .await
+        .ok_or_else(|| AdmissionError::Acp(AcpError::ConnectionNotFound(conn_id.to_string())))?;
+    let s = state.read().await;
+    let note = s
+        .feedback
+        .iter()
+        .find(|note| note.id == feedback_id)
+        .cloned();
+    let context = AdmissionContext {
+        agent: s.agent_type.as_wire().into_owned(),
+        conversation_id: s.conversation_id,
+        folder_id: s.folder_id,
+    };
+    drop(s);
+    let Some(note) = note else {
+        return Err(AdmissionError::HandleRejected(format!(
+            "feedback {feedback_id} is no longer there to resend"
+        )));
+    };
+    if note.status != FeedbackStatus::Pending {
+        return Err(AdmissionError::HandleRejected(format!(
+            "feedback {feedback_id} was already read by the agent"
+        )));
+    }
+    let display = PromptDisplayCopy {
+        text: note.text.clone(),
+        blocks: note.blocks.clone().unwrap_or_else(|| {
+            vec![UserMessageBlock::Text {
+                text: note.text.clone(),
+            }]
+        }),
+    };
+    if !enabled() {
+        return Ok(PromptReroute {
+            handle: None,
+            display,
+        });
+    }
+    // The person's own note: its kept original when it was admitted, its
+    // text otherwise (queued while extensions were off).
+    let kept = {
+        let notes = lock(&NOTES);
+        notes
+            .get(&(conn_id.to_string(), feedback_id.to_string()))
+            .map(|kept| {
+                (
+                    kept.admission.original.clone(),
+                    kept.admission.source.clone(),
+                )
+            })
+    };
+    let (original, source) = kept.unwrap_or_else(|| {
+        (
+            vec![PromptInputBlock::Text {
+                text: note.text.clone(),
+            }],
+            PromptSource::user(),
+        )
+    });
+    let placeholder = PromptAdmission {
+        visible: original.clone(),
+        extension_frames: Vec::new(),
+        display: display.clone(),
+        rewrite: None,
+        deps: HookDeps::new(),
+        trace: Vec::new(),
+        original,
+        source,
+        kind: PromptKind::Prompt,
+        context,
+    };
+    let conversation_id = placeholder.context.conversation_id;
+    let handle = retain_prompt(placeholder, conn_id, conversation_id, true);
+    Ok(PromptReroute {
+        handle: Some(handle),
+        display,
+    })
 }
 
 /// Drop what `handles` keep (a queued row cancelled, a superseding send
 /// admitted). Unknown handles are ignored.
 pub fn release_prompt_handles(handles: &[PromptHandle]) {
-    // NOT_IMPLEMENTED(X2)
-    let _ = handles;
+    if handles.is_empty() || HANDLE_COUNT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let mut kept = lock(&HANDLES);
+    for handle in handles {
+        kept.remove(handle);
+    }
+    HANDLE_COUNT.store(kept.len(), Ordering::Relaxed);
 }
 
 /// Whether every activation `admission` depends on is still current — the
 /// re-check after the prompt lock is taken (plan §7.3 "准入阶段" 3). A
 /// snapshot: the use itself goes through [`commit_admitted`].
 pub fn still_current(admission: &PromptAdmission) -> bool {
-    // NOT_IMPLEMENTED(X2)
-    let _ = admission;
-    true
+    if admission.deps.is_empty() || !crate::acp::ext_bridge::is_installed() {
+        return true;
+    }
+    deps_current(&crate::acp::ext_bridge::current().gate, &admission.deps)
+}
+
+fn deps_current(gate: &RevocationGate, deps: &HookDeps) -> bool {
+    deps.iter().all(|activation| gate.is_valid(activation))
 }
 
 /// Admit `retained`'s original again, as the send it was kept for (a handle
@@ -535,23 +1290,110 @@ pub async fn readmit(
     manager: &ConnectionManager,
     retained: &RetainedPrompt,
 ) -> Result<AdmissionDecision, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (manager, retained);
-    Err(ExtError::not_implemented("X2").into())
+    readmit_on(manager, &retained.conn_id, retained).await
+}
+
+/// [`readmit`] for a send going out on `conn_id` (a handle may be sent on a
+/// reconnected connection of the same conversation).
+async fn readmit_on(
+    manager: &ConnectionManager,
+    conn_id: &str,
+    retained: &RetainedPrompt,
+) -> Result<AdmissionDecision, AdmissionError> {
+    readmit_draft(
+        manager,
+        conn_id,
+        retained.kind,
+        &retained.source,
+        &retained.original,
+        &retained.admission.context,
+    )
+    .await
+}
+
+/// Admit `previous`'s original again on `conn_id`, as what it was admitted as:
+/// the prompt lock's re-check found an activation it depended on changed.
+pub async fn readmit_admission(
+    manager: &ConnectionManager,
+    conn_id: &str,
+    previous: &PromptAdmission,
+) -> Result<AdmissionDecision, AdmissionError> {
+    readmit_draft(
+        manager,
+        conn_id,
+        previous.kind,
+        &previous.source,
+        &previous.original,
+        &previous.context,
+    )
+    .await
+}
+
+async fn readmit_draft(
+    manager: &ConnectionManager,
+    conn_id: &str,
+    kind: PromptKind,
+    source: &PromptSource,
+    original: &[PromptInputBlock],
+    previous: &AdmissionContext,
+) -> Result<AdmissionDecision, AdmissionError> {
+    if !source.is_admitted() || original.is_empty() || !crate::acp::ext_bridge::is_installed() {
+        return Ok(AdmissionDecision::Admit(PromptAdmission::unchanged(
+            original,
+        )));
+    }
+    let context = admission_context(
+        manager,
+        conn_id,
+        previous.folder_id,
+        previous.conversation_id,
+    )
+    .await?;
+    let hooks = crate::acp::ext_bridge::current().hooks.clone();
+    Ok(admit_with(hooks.as_ref(), kind, source, original, &context).await)
 }
 
 /// Use an admission's result inside the revocation gate (plan §7.1): check
 /// that its activations are current, run `effect`, register the use — one
 /// critical section. `effect` is synchronous (the enqueue); a revoked
-/// activation runs nothing and fails, and the caller admits again. Without an
-/// admission, or with one no extension took part in, it just runs `effect`.
+/// activation runs nothing and fails with [`AdmissionError::Revoked`], and
+/// the caller admits again. Without an admission, or with one no extension
+/// took part in, it just runs `effect`.
+///
+/// Lock order: the gate comes first (`codeg_extension::gate`), so the effect
+/// takes no lock of its own that some other effect could hold; the caller may
+/// hold the session state's write guard and lend it to `effect`.
 pub fn commit_admitted<T>(
     admission: Option<&PromptAdmission>,
     effect: impl FnOnce() -> T,
 ) -> Result<T, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = admission;
-    Ok(effect())
+    match admission {
+        Some(admitted) if !admitted.deps.is_empty() && crate::acp::ext_bridge::is_installed() => {
+            commit_in(
+                &crate::acp::ext_bridge::current().gate,
+                &admitted.deps,
+                effect,
+            )
+        }
+        _ => Ok(effect()),
+    }
+}
+
+fn commit_in<T>(
+    gate: &RevocationGate,
+    deps: &HookDeps,
+    effect: impl FnOnce() -> T,
+) -> Result<T, AdmissionError> {
+    gate.commit(deps.as_slice(), InFlightKind::HookResult, |_| {
+        Ok::<T, ExtError>(effect())
+    })
+    .map(|committed| committed.into_value())
+    .map_err(|error| {
+        AdmissionError::Revoked(format!(
+            "{}; nothing was sent — send it again",
+            ExtError::from(error)
+        ))
+    })
 }
 
 /// The `prompt_rewritten` event for a send admitted as `admission`, echoed
@@ -567,6 +1409,55 @@ pub fn rewrite_event(message_id: &str, admission: &PromptAdmission) -> Option<Ac
     })
 }
 
+/// The `prompt_rewrites` row of a rewritten send that went out on
+/// `conversation_id`; `None` when nothing was rewritten. The original draft is
+/// kept whole only when it carried attachments, with uploaded images reduced
+/// to their markers and embedded blobs dropped (never their bytes).
+pub fn rewrite_record(
+    conversation_id: i32,
+    admission: &PromptAdmission,
+) -> Option<PromptRewriteRecord> {
+    let rewrite = admission.rewrite.as_ref()?;
+    let has_attachments = admission
+        .original
+        .iter()
+        .any(|block| !matches!(block, PromptInputBlock::Text { .. }));
+    let original_blocks = has_attachments.then(|| {
+        admission
+            .original
+            .iter()
+            .map(|block| match block {
+                PromptInputBlock::Image { mime_type, uri, .. } => PromptInputBlock::Image {
+                    data: String::new(),
+                    mime_type: mime_type.clone(),
+                    uri: uri.clone(),
+                },
+                PromptInputBlock::Resource {
+                    uri,
+                    mime_type,
+                    text,
+                    ..
+                } => PromptInputBlock::Resource {
+                    uri: uri.clone(),
+                    mime_type: mime_type.clone(),
+                    text: text.clone(),
+                    blob: None,
+                },
+                other => other.clone(),
+            })
+            .collect()
+    });
+    Some(PromptRewriteRecord {
+        conversation_id,
+        send_id: rewrite.send_id.clone(),
+        rewritten_text_sha256: rewrite.rewritten_text_sha256.clone(),
+        original_text: rewrite.original_text.clone(),
+        original_blocks,
+        extensions: rewrite.extensions.clone(),
+        created_at: chrono::Utc::now(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Seam in the delegation listener
 // ---------------------------------------------------------------------------
@@ -576,14 +1467,99 @@ pub fn rewrite_event(message_id: &str, admission: &PromptAdmission) -> Option<Ac
 /// [`retain_pending_feedback`] gets its wire payload, after its activations
 /// are checked — admitted again from the original when they changed. Notes
 /// with nothing kept go as they are. Same ids, same order: `_commit_ids` stay
-/// the note ids. Call only when [`enabled`]; holds no lock.
+/// the note ids — except a note a re-admission refused, which is left out
+/// (it stays pending, unread, and the person can resend it). Call only when
+/// [`enabled`]; holds no lock across its awaits.
 pub async fn recheck_pending_feedback(
     conn_id: &str,
     pending: Vec<PendingFeedback>,
 ) -> Vec<PendingFeedback> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = conn_id;
-    pending
+    if !crate::acp::ext_bridge::is_installed() || NOTE_COUNT.load(Ordering::Relaxed) == 0 {
+        return pending;
+    }
+    let bridge = crate::acp::ext_bridge::current();
+    let hooks = bridge.hooks.clone();
+    let gate = bridge.gate.clone();
+    recheck_pending_feedback_with(hooks.as_ref(), &gate, conn_id, pending).await
+}
+
+async fn recheck_pending_feedback_with(
+    hooks: &dyn ExtensionHooks,
+    gate: &RevocationGate,
+    conn_id: &str,
+    pending: Vec<PendingFeedback>,
+) -> Vec<PendingFeedback> {
+    let kept: Vec<Option<(PromptAdmission, bool)>> = {
+        let notes = lock(&NOTES);
+        pending
+            .iter()
+            .map(|note| {
+                notes
+                    .get(&(conn_id.to_string(), note.id.clone()))
+                    .map(|kept| (kept.admission.clone(), kept.denied))
+            })
+            .collect()
+    };
+    let mut handed = Vec::with_capacity(pending.len());
+    for (mut note, kept) in pending.into_iter().zip(kept) {
+        let Some((admission, denied)) = kept else {
+            handed.push(note);
+            continue;
+        };
+        if denied {
+            continue;
+        }
+        if deps_current(gate, &admission.deps) {
+            note.text = note_wire_text(&admission);
+            handed.push(note);
+            continue;
+        }
+        let decision = admit_with(
+            hooks,
+            PromptKind::Feedback,
+            &admission.source,
+            &admission.original,
+            &admission.context,
+        )
+        .await;
+        let key = (conn_id.to_string(), note.id.clone());
+        match decision {
+            AdmissionDecision::Admit(fresh) => {
+                note.text = note_wire_text(&fresh);
+                if let Some(kept) = lock(&NOTES).get_mut(&key) {
+                    kept.admission = fresh;
+                }
+                handed.push(note);
+            }
+            AdmissionDecision::Deny(denial) => {
+                tracing::info!(
+                    target: "codeg_lib::extensions::hooks",
+                    feedback_id = %note.id,
+                    reason = %denial.reason,
+                    "[extensions] a pulled note was refused on re-admission; not handed over"
+                );
+                if let Some(kept) = lock(&NOTES).get_mut(&key) {
+                    kept.denied = true;
+                }
+            }
+        }
+    }
+    handed
+}
+
+/// What the agent reads for a pulled note: the approved text, then its
+/// extension frames, joined like the text blocks.
+fn note_wire_text(admission: &PromptAdmission) -> String {
+    admission
+        .visible
+        .iter()
+        .chain(admission.extension_frames.iter())
+        .filter_map(|block| match block {
+            PromptInputBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -624,15 +1600,61 @@ pub fn steer_wire_blocks(
 // `prompt_rewrites`
 // ---------------------------------------------------------------------------
 
+fn json_error(error: serde_json::Error) -> AdmissionError {
+    AdmissionError::Acp(AcpError::protocol(error.to_string()))
+}
+
 /// Store a rewritten prompt's original. Written when the rewritten prompt is
 /// admitted into a bound conversation, keyed by `(conversation_id, send_id)`.
 pub async fn record_prompt_rewrite(
     db: &DatabaseConnection,
     record: &PromptRewriteRecord,
 ) -> Result<(), AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (db, record);
-    Err(ExtError::not_implemented("X2").into())
+    use crate::db::entities::prompt_rewrites;
+    let extensions: Vec<String> = record
+        .extensions
+        .iter()
+        .map(|instance| instance.to_string())
+        .collect();
+    let extensions = serde_json::to_string(&extensions).map_err(json_error)?;
+    let original_blocks = match record.original_blocks.as_ref() {
+        Some(blocks) => Some(serde_json::to_string(blocks).map_err(json_error)?),
+        None => None,
+    };
+    prompt_rewrites::ActiveModel {
+        id: NotSet,
+        conversation_id: Set(record.conversation_id),
+        send_id: Set(record.send_id.clone()),
+        rewritten_text_sha256: Set(record.rewritten_text_sha256.clone()),
+        original_text: Set(record.original_text.clone()),
+        original_blocks: Set(original_blocks),
+        extensions: Set(extensions),
+        created_at: Set(record.created_at),
+    }
+    .insert(db)
+    .await?;
+    Ok(())
+}
+
+fn record_of(row: crate::db::entities::prompt_rewrites::Model) -> PromptRewriteRecord {
+    let extensions = serde_json::from_str::<Vec<String>>(&row.extensions)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|id| id.parse::<InstanceId>().ok())
+        .collect();
+    let original_blocks = row
+        .original_blocks
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<Vec<PromptInputBlock>>(json).ok());
+    PromptRewriteRecord {
+        conversation_id: row.conversation_id,
+        send_id: row.send_id,
+        rewritten_text_sha256: row.rewritten_text_sha256,
+        original_text: row.original_text,
+        original_blocks,
+        extensions,
+        created_at: row.created_at,
+    }
 }
 
 /// Every rewrite kept for `conversation_id`, oldest first — for a history
@@ -642,9 +1664,13 @@ pub async fn load_prompt_rewrites(
     db: &DatabaseConnection,
     conversation_id: i32,
 ) -> Result<Vec<PromptRewriteRecord>, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (db, conversation_id);
-    Err(ExtError::not_implemented("X2").into())
+    use crate::db::entities::prompt_rewrites;
+    let rows = prompt_rewrites::Entity::find()
+        .filter(prompt_rewrites::Column::ConversationId.eq(conversation_id))
+        .order_by_asc(prompt_rewrites::Column::Id)
+        .all(db)
+        .await?;
+    Ok(rows.into_iter().map(record_of).collect())
 }
 
 /// The rewrite `send_id` names in `conversation_id` ("view original").
@@ -653,9 +1679,72 @@ pub async fn load_prompt_rewrite(
     conversation_id: i32,
     send_id: &str,
 ) -> Result<Option<PromptRewriteRecord>, AdmissionError> {
-    // NOT_IMPLEMENTED(X2)
-    let _ = (db, conversation_id, send_id);
-    Err(ExtError::not_implemented("X2").into())
+    use crate::db::entities::prompt_rewrites;
+    let row = prompt_rewrites::Entity::find()
+        .filter(prompt_rewrites::Column::ConversationId.eq(conversation_id))
+        .filter(prompt_rewrites::Column::SendId.eq(send_id))
+        .one(db)
+        .await?;
+    Ok(row.map(record_of))
+}
+
+/// A reloaded conversation's user turns against its rewrites (plan §7.3): a
+/// turn keeps the `send_id` its parser read off its `send-ref v1` frame only
+/// when that id has a row here AND the row's hash matches the turn's visible
+/// text (its text blocks joined with a blank line); otherwise the id is
+/// cleared and the turn shows no rewrite marker. Never pairs by text alone.
+pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRewriteRecord]) {
+    for turn in turns.iter_mut() {
+        let Some(send_id) = turn.send_id.as_deref() else {
+            continue;
+        };
+        let paired = matches!(turn.role, TurnRole::User)
+            && records.iter().any(|record| {
+                record.send_id == send_id
+                    && record.rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn))
+            });
+        if !paired {
+            turn.send_id = None;
+        }
+    }
+}
+
+/// [`pair_prompt_rewrites_with`] against `conversation_id`'s stored rewrites,
+/// for the detail a history load hands out. Reads nothing when no turn carries
+/// a send id; when the rows cannot be read, every send id is cleared (no
+/// marker beats a wrong one).
+pub async fn pair_prompt_rewrites(
+    db: &DatabaseConnection,
+    conversation_id: i32,
+    turns: &mut [MessageTurn],
+) {
+    if !turns.iter().any(|turn| turn.send_id.is_some()) {
+        return;
+    }
+    let records = match load_prompt_rewrites(db, conversation_id).await {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::hooks",
+                conversation_id,
+                error = %error,
+                "[extensions] could not read the conversation's prompt rewrites"
+            );
+            Vec::new()
+        }
+    };
+    pair_prompt_rewrites_with(turns, &records);
+}
+
+fn turn_visible_text(turn: &MessageTurn) -> String {
+    turn.blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 #[cfg(test)]
@@ -741,317 +1830,639 @@ mod tests {
         ));
     }
 
-    // ── Plan §7.3 and §11.10 ("提示词各种来源", "慢钩子"); X2 ──────────────
+    // ── Plan §7.3 and §11.10 ("提示词各种来源"); X2 ─────────────────────────
+    //
+    // The tests that need the manager's seams live in the integration binary
+    // `tests/ext_x2_seams.rs`, which installs a programmable bridge once for
+    // its process (a unit test binary must never install one). These drive
+    // the admission itself with the doubles.
 
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_is_skipped_entirely_while_extensions_are_off() {
-        // A programmable fake `ExtensionHooks` with `enabled() == false`
-        // installed through `ext_bridge`: no `prompt_before` call for a send
-        // from any entry point, a steer or a pull note; outcomes are
-        // `Admitted` / `Submitted` exactly as before, and a steer that finds no
-        // turn is `Rerouted` with `handle: None`.
+    use codeg_extension::gate::ExpectedActivation;
+    use codeg_extension::hooks::{ExtensionText, HookAction};
+    use codeg_extension::ids::ActivationRef;
+    use codeg_extension::testing::hooks::{
+        prompt_denied, prompt_replaced, prompt_with_hidden_context, trace,
+    };
+    use codeg_extension::testing::{activation, FakeHooks, HookCall};
+    use codeg_extension::HookEvent;
+
+    fn ctx() -> AdmissionContext {
+        AdmissionContext {
+            agent: "claude_code".into(),
+            conversation_id: Some(7),
+            folder_id: Some(3),
+        }
+    }
+
+    fn image(name: &str) -> PromptInputBlock {
+        PromptInputBlock::Image {
+            data: "AAAA".into(),
+            mime_type: "image/png".into(),
+            uri: Some(format!("file:///uploads/{name}")),
+        }
+    }
+
+    fn link(name: &str) -> PromptInputBlock {
+        PromptInputBlock::ResourceLink {
+            uri: format!("file:///repo/{name}"),
+            name: name.into(),
+            mime_type: None,
+            description: None,
+        }
+    }
+
+    fn admitted(decision: AdmissionDecision) -> PromptAdmission {
+        match decision {
+            AdmissionDecision::Admit(admission) => admission,
+            AdmissionDecision::Deny(denial) => panic!("unexpectedly denied: {denial:?}"),
+        }
+    }
+
+    async fn admit(
+        hooks: &FakeHooks,
+        kind: PromptKind,
+        draft: &[PromptInputBlock],
+    ) -> PromptAdmission {
+        admitted(admit_with(hooks, kind, &PromptSource::user(), draft, &ctx()).await)
+    }
+
+    fn last_input(hooks: &FakeHooks) -> PromptBeforeInput {
+        match hooks.calls().pop() {
+            Some(HookCall::Prompt(input)) => input,
+            other => panic!("expected a prompt.before call, got {other:?}"),
+        }
+    }
+
+    fn texts(blocks: &[PromptInputBlock]) -> Vec<String> {
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                PromptInputBlock::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn publish(gate: &RevocationGate, by: &ActivationRef) {
+        gate.publish(by.clone(), || Ok::<(), ExtError>(()))
+            .expect("the activation publishes");
+    }
+
+    fn revoke(gate: &RevocationGate, by: &ActivationRef) {
+        let revocation = gate
+            .revoke(&by.instance, &ExpectedActivation::Current)
+            .expect("the activation revokes");
+        drop(revocation);
+    }
+
+    #[tokio::test]
+    async fn admission_replace_keeps_attachments_in_order_and_rescrubs_the_separator() {
+        let hooks = FakeHooks::new();
+        let by = activation("acme.board", "a1");
+        hooks.on_prompt(prompt_replaced(&by, "fix \u{1e}PROJ-1 (Login fails)"));
+        let draft = vec![
+            text("fix PROJ-1"),
+            image("shot.png"),
+            text("and this"),
+            link("main.rs"),
+        ];
+        let admission = admit(&hooks, PromptKind::Prompt, &draft).await;
+        assert_eq!(
+            admission.visible,
+            vec![
+                text("fix PROJ-1 (Login fails)"),
+                image("shot.png"),
+                link("main.rs"),
+            ],
+            "one text block where the first was, the attachments in order"
+        );
+        assert_eq!(admission.original, draft);
+        let rewrite = admission.rewrite.as_ref().expect("a visible rewrite");
+        assert_eq!(rewrite.extensions, vec![by.instance.clone()]);
+        assert_eq!(rewrite.original_text, "fix PROJ-1\n\nand this");
+
+        let input = last_input(&hooks);
+        assert_eq!(input.text, "fix PROJ-1\n\nand this");
+        assert_eq!(input.kind, PromptKind::Prompt);
+        assert_eq!(input.origin, Origin::User);
+        assert_eq!(input.agent, "claude_code");
+        assert_eq!(input.conversation_id.as_deref(), Some("7"));
+        assert_eq!(input.folder_id.as_deref(), Some("3"));
+        let attachments: Vec<(&str, PromptAttachmentKind)> = input
+            .attachments
+            .iter()
+            .map(|a| (a.id.as_str(), a.kind))
+            .collect();
+        assert_eq!(
+            attachments,
+            vec![
+                ("1", PromptAttachmentKind::Image),
+                ("2", PromptAttachmentKind::ResourceLink),
+            ]
+        );
+        assert_eq!(input.attachments[1].name.as_deref(), Some("main.rs"));
+
+        // A replacement with no text block in the draft goes first.
+        hooks.on_prompt(prompt_replaced(&by, "describe it"));
+        let only_image = admit(&hooks, PromptKind::Prompt, &[image("a.png")]).await;
+        assert_eq!(
+            only_image.visible,
+            vec![text("describe it"), image("a.png")]
+        );
+    }
+
+    #[tokio::test]
+    async fn admission_removed_attachments_are_not_sent_and_none_can_be_added() {
+        let hooks = FakeHooks::new();
+        let by = activation("acme.guard", "a1");
+        hooks.on_prompt(PromptHookResult {
+            removed_attachments: vec!["1".into(), "9".into()],
+            deps: std::iter::once(by.clone()).collect(),
+            trace: vec![trace(
+                &by,
+                HookEvent::PromptBefore,
+                HookAction::RemovedAttachments { count: 1 },
+            )],
+            ..PromptHookResult::default()
+        });
+        let draft = [text("look"), image("secret.png"), link("main.rs")];
+        let admission = admit(&hooks, PromptKind::Prompt, &draft).await;
+        assert_eq!(admission.visible, vec![text("look"), link("main.rs")]);
+        assert!(admission
+            .display
+            .blocks
+            .iter()
+            .all(|block| !matches!(block, UserMessageBlock::Image { .. })));
+        assert_eq!(
+            admission.rewrite.as_ref().map(|r| r.extensions.clone()),
+            Some(vec![by.instance.clone()])
+        );
+        // Removing everything there is leaves nothing to send: refused.
+        hooks.on_prompt(PromptHookResult {
+            replace_text: Some("  ".into()),
+            removed_attachments: vec!["1".into()],
+            deps: std::iter::once(by.clone()).collect(),
+            ..PromptHookResult::default()
+        });
+        let decision = admit_with(
+            &*hooks,
+            PromptKind::Prompt,
+            &PromptSource::user(),
+            &[text("x"), image("a.png")],
+            &ctx(),
+        )
+        .await;
+        assert!(matches!(decision, AdmissionDecision::Deny(_)));
+    }
+
+    #[tokio::test]
+    async fn admission_visible_appends_become_text_blocks_in_chain_order() {
+        let hooks = FakeHooks::new();
+        let a = activation("acme.alpha", "a1");
+        let b = activation("acme.beta", "b1");
+        hooks.on_prompt(PromptHookResult {
+            visible_appends: vec![
+                ExtensionText {
+                    instance: a.instance.clone(),
+                    text: "(alpha: PROJ-1)".into(),
+                },
+                ExtensionText {
+                    instance: b.instance.clone(),
+                    text: "(beta: \u{1e}ok)".into(),
+                },
+            ],
+            deps: [a.clone(), b.clone()].into_iter().collect(),
+            ..PromptHookResult::default()
+        });
+        let admission = admit(&hooks, PromptKind::Prompt, &[text("ship it")]).await;
+        assert_eq!(
+            admission.visible,
+            vec![text("ship it"), text("(alpha: PROJ-1)"), text("(beta: ok)")]
+        );
+        assert_eq!(
+            admission.display.text,
+            "ship it\n\n(alpha: PROJ-1)\n\n(beta: ok)"
+        );
+        assert_eq!(
+            admission.rewrite.as_ref().map(|r| r.extensions.clone()),
+            Some(vec![a.instance.clone(), b.instance.clone()])
+        );
+        assert!(admission.deps.contains(&a) && admission.deps.contains(&b));
+    }
+
+    #[tokio::test]
+    async fn admission_hidden_appends_ride_an_extension_context_frame() {
+        let hooks = FakeHooks::new();
+        let jira = activation("acme.jira", "j1");
+        let sentry = activation("acme.sentry", "s1");
+        let huge = "x".repeat(MAX_EXTENSION_CONTEXT_BYTES + 100);
+        hooks.on_prompt(PromptHookResult {
+            hidden_appends: vec![
+                ExtensionText {
+                    instance: jira.instance.clone(),
+                    text: "PROJ-1: Login fails".into(),
+                },
+                ExtensionText {
+                    instance: sentry.instance.clone(),
+                    text: huge,
+                },
+                ExtensionText {
+                    instance: jira.instance.clone(),
+                    text: "PROJ-2: Logout fails".into(),
+                },
+            ],
+            deps: [jira.clone(), sentry.clone()].into_iter().collect(),
+            ..PromptHookResult::default()
+        });
+        let admission = admit(&hooks, PromptKind::Prompt, &[text("fix login")]).await;
+        assert_eq!(
+            admission.visible,
+            vec![text("fix login")],
+            "nothing visible changed"
+        );
+        assert!(
+            admission.rewrite.is_none(),
+            "hidden context alone is no rewrite"
+        );
+        assert_eq!(admission.display.text, "fix login");
+        assert_eq!(
+            admission.extension_frames.len(),
+            2,
+            "one frame per extension"
+        );
+        let frames = texts(&admission.extension_frames);
+        let first = agent_mentions::extension_contexts_in(&frames[0]);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].extension, "acme.jira");
+        assert_eq!(first[0].body, "PROJ-1: Login fails\n\nPROJ-2: Logout fails");
+        let second = agent_mentions::extension_contexts_in(&frames[1]);
+        assert_eq!(second[0].extension, "acme.sentry");
+        assert_eq!(
+            second[0].body.len(),
+            MAX_EXTENSION_CONTEXT_BYTES,
+            "cut to the budget"
+        );
+
+        // On the wire (deltas D12): the frames, then the internal suffix.
+        let suffix = agent_bound_suffix(vec![text("brief")], admission.extension_frames.clone());
+        assert_eq!(suffix.len(), 3);
+        assert_eq!(suffix[2], text("brief"));
+        assert_eq!(&suffix[..2], admission.extension_frames.as_slice());
+    }
+
+    #[tokio::test]
+    async fn admission_scrubs_the_route_separator_from_steers_and_pulled_notes() {
+        let hooks = FakeHooks::new();
+        for kind in [PromptKind::Steer, PromptKind::Feedback] {
+            let admission = admit(&hooks, kind, &[text("use \u{1e}the v2 API")]).await;
+            let input = last_input(&hooks);
+            assert_eq!(input.kind, kind);
+            assert_eq!(
+                input.text, "use the v2 API",
+                "the hooks never see the separator"
+            );
+            assert_eq!(admission.visible, vec![text("use the v2 API")]);
+            assert!(
+                admission.rewrite.is_none(),
+                "the scrub itself is no rewrite"
+            );
+        }
+        let by = activation("acme.board", "a1");
+        hooks.on_prompt(PromptHookResult {
+            visible_appends: vec![ExtensionText {
+                instance: by.instance.clone(),
+                text: "\u{1e}(PROJ-1)\u{1e}".into(),
+            }],
+            deps: std::iter::once(by).collect(),
+            ..PromptHookResult::default()
+        });
+        let admission = admit(&hooks, PromptKind::Steer, &[text("go")]).await;
+        assert_eq!(admission.visible, vec![text("go"), text("(PROJ-1)")]);
+    }
+
+    #[tokio::test]
+    async fn admission_leaves_a_receipts_operation_frame_intact() {
+        let hooks = FakeHooks::new();
+        let by = activation("acme.jira", "j1");
+        hooks.on_prompt(prompt_with_hidden_context(&by, "PROJ-1"));
+        let admission = admit(&hooks, PromptKind::Prompt, &[text("follow up")]).await;
+        let operation = agent_mentions::render_operation_frame("pa-0123abc").expect("an op frame");
+        let suffix = agent_bound_suffix(vec![text(&operation)], admission.extension_frames.clone());
+        assert_eq!(
+            suffix.last(),
+            Some(&text(&operation)),
+            "byte-identical and last"
+        );
+        let wire = texts(&suffix).concat();
+        assert_eq!(
+            agent_mentions::operation_ids_in(&wire),
+            vec!["pa-0123abc".to_string()]
+        );
+        assert_eq!(agent_mentions::extension_contexts_in(&wire).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn admission_display_copy_is_projected_from_the_approved_blocks() {
+        let hooks = FakeHooks::new();
+        let by = activation("acme.board", "a1");
+        hooks.on_prompt(prompt_replaced(&by, "fix PROJ-1 (Login fails)"));
+        let admission = admit(
+            &hooks,
+            PromptKind::Prompt,
+            &[text("fix it"), image("a.png")],
+        )
+        .await;
+        assert_eq!(
+            admission.display.blocks,
+            crate::acp::types::user_blocks_from_prompt(&admission.visible)
+        );
+        assert_eq!(
+            admission.display,
+            PromptDisplayCopy::of_blocks(&admission.visible)
+        );
+        assert_eq!(admission.display.text, "fix PROJ-1 (Login fails)");
+    }
+
+    #[tokio::test]
+    async fn admission_rewrite_records_the_original_and_a_send_ref_frame() {
+        use crate::db::test_helpers;
+        let hooks = FakeHooks::new();
+        let by = activation("acme.board", "a1");
+        hooks.on_prompt(prompt_replaced(&by, "fix PROJ-1 (Login fails)"));
+        let admission = admit(
+            &hooks,
+            PromptKind::Prompt,
+            &[text("fix it"), image("a.png")],
+        )
+        .await;
+        let rewrite = admission.rewrite.clone().expect("rewritten");
+        let wire = texts(&admission.extension_frames).concat();
+        assert_eq!(
+            agent_mentions::send_ref_ids_in(&wire),
+            vec![rewrite.send_id.clone()]
+        );
+        assert_eq!(
+            rewrite.rewritten_text_sha256,
+            sha256_hex("fix PROJ-1 (Login fails)")
+        );
+        assert_eq!(rewrite.rewritten_text_sha256.len(), 64);
+        // The event echoes it under the prompt's own message id.
+        match rewrite_event("optimistic-1", &admission) {
+            Some(AcpEvent::PromptRewritten {
+                message_id,
+                display,
+                send_id,
+                extensions,
+            }) => {
+                assert_eq!(message_id, "optimistic-1");
+                assert_eq!(display, admission.display);
+                assert_eq!(send_id, rewrite.send_id);
+                assert_eq!(extensions, vec![by.instance.clone()]);
+            }
+            other => panic!("expected a PromptRewritten event, got {other:?}"),
+        }
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/x2-rewrites").await;
+        let conversation_id = test_helpers::seed_conversation(
+            &db,
+            folder_id,
+            crate::models::agent::AgentType::ClaudeCode,
+        )
+        .await;
+        let record = rewrite_record(conversation_id, &admission).expect("a record");
+        assert_eq!(record.original_text, "fix it");
+        let kept_blocks = record
+            .original_blocks
+            .clone()
+            .expect("attachments keep the draft");
+        assert!(matches!(
+            &kept_blocks[1],
+            PromptInputBlock::Image { data, .. } if data.is_empty()
+        ));
+        record_prompt_rewrite(&db.conn, &record)
+            .await
+            .expect("recorded");
+
+        let all = load_prompt_rewrites(&db.conn, conversation_id)
+            .await
+            .expect("loaded");
+        assert_eq!(all.len(), 1);
+        let row = &all[0];
+        assert_eq!(row.send_id, rewrite.send_id);
+        assert_eq!(row.rewritten_text_sha256, rewrite.rewritten_text_sha256);
+        assert_eq!(row.original_text, "fix it");
+        assert_eq!(row.extensions, vec![by.instance.clone()]);
+        assert_eq!(row.original_blocks, record.original_blocks);
+        let one = load_prompt_rewrite(&db.conn, conversation_id, &rewrite.send_id)
+            .await
+            .expect("loaded");
+        assert_eq!(one.map(|r| r.original_text), Some("fix it".to_string()));
+        assert!(load_prompt_rewrite(&db.conn, conversation_id, "sr-other")
+            .await
+            .expect("loaded")
+            .is_none());
+    }
+
+    fn user_turn(text: &str, send_id: Option<&str>) -> MessageTurn {
+        MessageTurn {
+            id: "turn-1".into(),
+            role: TurnRole::User,
+            blocks: vec![ContentBlock::Text { text: text.into() }],
+            timestamp: chrono::Utc::now(),
+            usage: None,
+            duration_ms: None,
+            model: None,
+            completed_at: None,
+            agent_message_id: None,
+            send_id: send_id.map(str::to_string),
+            extension_appended: Vec::new(),
+        }
     }
 
     #[test]
-    #[ignore = "X2: pending"]
-    fn admission_runs_before_any_state_change() {
-        // A denying hook on an edited (rewind) send into an unlinked
-        // connection: `Denied` comes back, the agent saw no `_session/rewind`,
-        // no conversation row was created or linked, the row is not
-        // `InProgress`, no `UserMessage` / `ConversationLinked` was emitted,
-        // `turn_in_flight` is false.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_runs_without_the_prompt_lock() {
-        // A hook that parks until released: while it is parked a fork and a
-        // "move conversation" on the same connection (both take the prompt
-        // lock) complete; the parked send then proceeds and re-checks
-        // `turn_in_flight` under the lock.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_keeps_the_turn_in_flight_invariant() {
-        // Drop a send future at every await point after admission (cancel
-        // injection): `turn_in_flight` is never left `true` without a queued
-        // `Prompt`, and the result is used through `commit_admitted` inside
-        // the send gate with no await between the flag and the enqueue.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_readmits_when_an_activation_changed_under_the_lock() {
-        // The hook's extension is revoked between admission and the prompt
-        // lock: `still_current` is false, the send admits again (second
-        // `prompt_before` call) and goes out with the second result; the
-        // revoked activation's appended text is not on the wire.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_denied_send_returns_denied_and_changes_nothing() {
-        // `deny {reason}` on a UI send: `PromptSendOutcome::Denied` with the
-        // reason and the denying instance; no command on the channel; the
-        // trace is recorded as visible activity in the conversation.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_replace_keeps_attachments_in_order_and_rescrubs_the_separator() {
-        // `replace` with text containing U+001E: the text blocks become one
-        // block at the first text block's place, the separator is stripped
-        // again, image/resource blocks keep their order.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_removed_attachments_are_not_sent_and_none_can_be_added() {
-        // `removeAttachments: [id]` drops exactly that block from the wire and
-        // from the display copy; an output naming an unknown id adds nothing.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_visible_appends_become_text_blocks_in_chain_order() {
-        // Two extensions each appending visible text: two text blocks after
-        // the prompt, in extension id order, in the wire payload, the
-        // `UserMessage` and the display copy.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_hidden_appends_ride_an_extension_context_frame() {
-        // A hidden append: one `extension-context v1` frame per extension in
-        // `extension_frames`, on the wire in the D12 order (visible blocks →
-        // route frames → extension-context → send-ref → `internal_suffix`),
-        // absent from the `UserMessage`, the row, the ledger and the title
-        // seed; over 32 KB per extension is cut to the budget.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_scrubs_the_route_separator_from_steers_and_pulled_notes() {
-        // Deltas D6: a steer and a pull note whose text carries U+001E reach
-        // the hooks and the wire without it, as a prompt's already do; so does
-        // any visible text a hook produced.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_leaves_a_receipts_operation_frame_intact() {
-        // An assistant follow-up with a receipt and a hidden append: the
-        // operation frame is byte-identical and still first in the suffix,
-        // `ReceiptVia::UserMessageEcho` still fires from the agent's echo.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_display_copy_is_projected_from_the_approved_blocks() {
-        // The `UserMessage` blocks and `PromptAdmission::display` both equal
-        // `user_blocks_from_prompt(approved visible blocks)`.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_rewrite_echoes_the_same_message_id_with_the_approved_copy() {
-        // A rewrite of a UI send with clientMessageId `optimistic-1`: the
-        // `UserMessage` and the `PromptRewritten` event both carry
-        // `optimistic-1`; the event's display is the approved copy, its
-        // extensions the rewriting instances in chain order.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_rewrite_records_the_original_and_a_send_ref_frame() {
-        // The rewritten send carries a `send-ref v1` frame with the event's
-        // send id, and `prompt_rewrites` holds `(conversation, send id, sha256
-        // of the rewritten visible text, original text, extensions)`.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
     fn admission_reload_pairs_a_turn_with_its_rewrite_by_send_id() {
-        // After a reload the parsed turn's send id (read before the frames are
-        // stripped) finds its row; a second turn with the same rewritten text
-        // but no frame gets no marker (no guessing by text); a hash mismatch
-        // drops the marker.
+        let record = PromptRewriteRecord {
+            conversation_id: 7,
+            send_id: "sr-1".into(),
+            rewritten_text_sha256: sha256_hex("fix PROJ-1 (Login fails)"),
+            original_text: "fix it".into(),
+            original_blocks: None,
+            extensions: vec![activation("acme.board", "a1").instance],
+            created_at: chrono::Utc::now(),
+        };
+        let mut turns = [
+            user_turn("fix PROJ-1 (Login fails)", Some("sr-1")),
+            // The same rewritten text, but no frame came back: no guessing.
+            user_turn("fix PROJ-1 (Login fails)", None),
+            // Its frame, but not its text: the hash check drops the marker.
+            user_turn("something else", Some("sr-1")),
+            // A send id with no row.
+            user_turn("fix PROJ-1 (Login fails)", Some("sr-gone")),
+        ];
+        pair_prompt_rewrites_with(&mut turns, std::slice::from_ref(&record));
+        let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
+        assert_eq!(ids, vec![Some("sr-1"), None, None, None]);
     }
 
     #[test]
-    #[ignore = "X2: pending"]
-    fn admission_an_extensions_prompt_names_it_in_its_echo() {
-        // Deltas D4: a send with `PromptSource::extension(instance)` emits its
-        // `UserMessage` and `UserPromptSent` with `origin` set to that
-        // extension; a UI send's events serialize without an `origin` key.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_each_source_carries_its_origin() {
-        // `prompt_before` sees the right origin for: the UI (Tauri and web,
-        // plain and edited), automation, board launch / compaction / guidance,
-        // IM linked and unlinked, assistant delivery / flush / compaction /
-        // dispatch / follow-up / guidance, delegation first and resume, CLI
-        // runs, and an extension's `conversations/sendPrompt`.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_one_shot_prompts_are_not_admitted() {
-        // `one_shot::run` (commit message, PR text) sends with
-        // `PromptSource::internal()`: no `prompt_before` call even when an
-        // extension handles `prompt.before`.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_steer_is_admitted_before_the_precheck() {
-        // A native steer: `prompt_before` runs with kind `steer` before the
-        // turn precheck and before hydration; the `Steer` command carries the
-        // admission's frames, which follow the blocks on the
-        // `_session/steering` wire (`steer_wire_blocks`) and in the custom
-        // agent transcript (`record_steer`).
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_steer_prompt_required_reroutes_with_a_handle() {
-        // The adapter answers `promptRequired`: the outcome is `Rerouted` with
-        // a handle and the approved display copy; sending the handle starts a
-        // turn with the kept admission (no second `prompt_before`).
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_steer_on_an_idle_loop_reroutes_with_a_handle() {
-        // The loop's idle arm (and a `turns_completed` mismatch) answers
-        // `NoActiveTurn` after admission: `Rerouted` with a handle, not an
-        // error.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_prompt_finding_a_turn_running_reroutes_with_a_handle() {
-        // Two admitted sends racing on one connection: the one that finds
-        // `turn_in_flight` (the lock's early check or the send gate) comes back
-        // `Rerouted` with a handle; with no admission it stays
-        // `TurnInProgress`.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_handle_send_uses_the_kept_result_while_activations_hold() {
-        // Send by a rerouted handle with every activation unchanged: the kept
-        // visible blocks and frames go out, `prompt_before` is not called
-        // again (an appending hook does not apply twice).
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_handle_send_readmits_the_original_after_a_revocation() {
-        // Revoke the extension that appended text, then send the handle: the
-        // original is admitted again and the revoked activation's text never
-        // goes out.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
     fn admission_handle_is_one_shot_and_bound_to_its_conversation() {
-        // A second send of the same handle, a send for another conversation,
-        // and an expired handle (`PROMPT_HANDLE_TTL`, paused clock) are
-        // `PromptHandleRejected`; nothing is enqueued.
+        let now = Instant::now();
+        let mut admission = PromptAdmission::unchanged(&[text("queued")]);
+        admission.source = PromptSource::user();
+        let handle = retain_prompt(admission.clone(), "conn-x2-handle", Some(7), false);
+        let foreign = take_handle(&handle, Some(8), now);
+        assert!(matches!(foreign, Err(AdmissionError::HandleRejected(_))));
+        let taken = take_handle(&handle, Some(7), now).expect("its own conversation");
+        assert_eq!(taken.retained.original, vec![text("queued")]);
+        assert_eq!(taken.retained.kind, PromptKind::Prompt);
+        assert!(matches!(
+            take_handle(&handle, Some(7), now),
+            Err(AdmissionError::HandleRejected(_))
+        ));
+        // Expired.
+        let stale = retain_prompt(admission.clone(), "conn-x2-handle", Some(7), false);
+        let later = now + PROMPT_HANDLE_TTL + Duration::from_secs(1);
+        assert!(matches!(
+            take_handle(&stale, Some(7), later),
+            Err(AdmissionError::HandleRejected(_))
+        ));
+        // Released.
+        let released = retain_prompt(admission, "conn-x2-handle", Some(7), false);
+        release_prompt_handles(std::slice::from_ref(&released));
+        assert!(matches!(
+            take_handle(&released, Some(7), Instant::now()),
+            Err(AdmissionError::HandleRejected(_))
+        ));
+        // An extension's prompt is never kept under a handle.
+        let mut from_extension = PromptAdmission::unchanged(&[text("x")]);
+        from_extension.source = PromptSource::extension(activation("acme.board", "a1").instance);
+        assert!(reroute_prompt(Some(from_extension), "conn-x2-handle", Some(7)).is_none());
+        assert!(reroute_prompt(None, "conn-x2-handle", Some(7)).is_none());
+    }
+
+    #[tokio::test]
+    async fn admission_pull_feedback_keeps_display_wire_and_original_apart() {
+        let hooks = FakeHooks::new();
+        let gate = RevocationGate::new();
+        let by = activation("acme.jira", "j1");
+        publish(&gate, &by);
+        hooks.on_prompt(PromptHookResult {
+            visible_appends: vec![ExtensionText {
+                instance: by.instance.clone(),
+                text: "(PROJ-1)".into(),
+            }],
+            hidden_appends: vec![ExtensionText {
+                instance: by.instance.clone(),
+                text: "PROJ-1: Login fails".into(),
+            }],
+            deps: std::iter::once(by.clone()).collect(),
+            ..PromptHookResult::default()
+        });
+        let admission = admit(&hooks, PromptKind::Feedback, &[text("use v2")]).await;
+        // The display copy is what the note records and shows.
+        assert_eq!(admission.display.text, "use v2\n\n(PROJ-1)");
+        assert_eq!(admission.original, vec![text("use v2")]);
+        retain_pending_feedback("conn-x2-pull", "note-1", admission.clone());
+        let pending = vec![PendingFeedback {
+            id: "note-1".into(),
+            text: admission.display.text.clone(),
+            created_at: chrono::Utc::now(),
+        }];
+        let handed = recheck_pending_feedback_with(&*hooks, &gate, "conn-x2-pull", pending).await;
+        assert_eq!(handed.len(), 1);
+        assert!(handed[0].text.starts_with("use v2\n\n(PROJ-1)\n\n"));
+        let contexts = agent_mentions::extension_contexts_in(&handed[0].text);
+        assert_eq!(contexts[0].body, "PROJ-1: Login fails");
+        forget_pending_feedback("conn-x2-pull", ["note-1"]);
+    }
+
+    #[tokio::test]
+    async fn admission_listener_rechecks_activations_before_handing_feedback() {
+        let hooks = FakeHooks::new();
+        let gate = RevocationGate::new();
+        let first = activation("acme.jira", "j1");
+        publish(&gate, &first);
+        hooks.on_prompt(prompt_with_hidden_context(&first, "stale context"));
+        let admission = admit(&hooks, PromptKind::Feedback, &[text("use v2")]).await;
+        retain_pending_feedback("conn-x2-listen", "kept", admission);
+        let pending = || {
+            vec![
+                PendingFeedback {
+                    id: "kept".into(),
+                    text: "use v2".into(),
+                    created_at: chrono::Utc::now(),
+                },
+                PendingFeedback {
+                    id: "plain".into(),
+                    text: "not admitted".into(),
+                    created_at: chrono::Utc::now(),
+                },
+            ]
+        };
+        let calls = hooks.call_count(HookEvent::PromptBefore);
+        let handed =
+            recheck_pending_feedback_with(&*hooks, &gate, "conn-x2-listen", pending()).await;
+        assert_eq!(
+            hooks.call_count(HookEvent::PromptBefore),
+            calls,
+            "still current: no re-run"
+        );
+        assert!(handed[0].text.contains("stale context"));
+        assert_eq!(handed[1].text, "not admitted");
+
+        // The extension is reloaded: the note is admitted again from its
+        // original, and the revoked activation's text never goes out.
+        revoke(&gate, &first);
+        let second = activation("acme.jira", "j2");
+        publish(&gate, &second);
+        hooks.on_prompt(prompt_with_hidden_context(&second, "fresh context"));
+        let handed =
+            recheck_pending_feedback_with(&*hooks, &gate, "conn-x2-listen", pending()).await;
+        assert_eq!(hooks.call_count(HookEvent::PromptBefore), calls + 1);
+        let ids: Vec<&str> = handed.iter().map(|note| note.id.as_str()).collect();
+        assert_eq!(ids, vec!["kept", "plain"], "same ids, same order");
+        assert!(handed[0].text.contains("fresh context"));
+        assert!(!handed[0].text.contains("stale context"));
+        assert_eq!(last_input(&hooks).kind, PromptKind::Feedback);
+        assert_eq!(last_input(&hooks).text, "use v2");
+
+        // Refused on re-admission: left out, and not asked again.
+        revoke(&gate, &second);
+        let third = activation("acme.jira", "j3");
+        publish(&gate, &third);
+        hooks.on_prompt(prompt_denied(&third, "no"));
+        let handed =
+            recheck_pending_feedback_with(&*hooks, &gate, "conn-x2-listen", pending()).await;
+        assert_eq!(handed.len(), 1);
+        assert_eq!(handed[0].id, "plain");
+        let asked = hooks.call_count(HookEvent::PromptBefore);
+        let handed =
+            recheck_pending_feedback_with(&*hooks, &gate, "conn-x2-listen", pending()).await;
+        assert_eq!(handed.len(), 1);
+        assert_eq!(hooks.call_count(HookEvent::PromptBefore), asked);
+        forget_connection("conn-x2-listen");
     }
 
     #[test]
-    #[ignore = "X2: pending"]
-    fn admission_superseded_handles_are_released_when_the_guide_is_sent() {
-        // A board / assistant guidance rerouted with a handle and sent as the
-        // next turn with `PromptSource::...().superseding([handle])`: the
-        // handle is released (a later send of it is rejected) and the
-        // guidance prompt is admitted on its own.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_pull_feedback_is_admitted_when_queued_as_feedback() {
-        // A pull-channel note: `prompt_before` runs with kind `feedback`,
-        // origin `user`, before `FeedbackSubmitted` is emitted; a deny emits
-        // nothing and answers `Denied`.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_pull_feedback_keeps_display_wire_and_original_apart() {
-        // The queued `FeedbackItem.text` is the display copy; the kept
-        // admission holds the approved text plus its extension context frame
-        // (handed to the agent) and the original with its activations.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_listener_rechecks_activations_before_handing_feedback() {
-        // Revoke the extension between queueing and `check_user_feedback`:
-        // `recheck_pending_feedback` re-admits the original; the response
-        // carries the re-admitted text, the same ids in `_commit_ids`, and
-        // nothing is committed on a failed write.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_feedback_resend_exchanges_the_note_for_a_prompt_handle() {
-        // `exchange_feedback_handle` on an unread note: a prompt handle bound
-        // to the conversation; the next turn's `UserMessage` clears the notes
-        // but the kept original survives; sending the handle admits it again
-        // as a prompt (kind `prompt`).
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_queued_resends_keep_their_originals_one_after_another() {
-        // Two exchanged notes queued back to back: sending the first does not
-        // drop the second's original; both go out with their own text.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_concurrent_sends_on_one_connection_each_admit_once() {
-        // Several concurrent sends (two windows, an IM message) on one
-        // connection: each runs `prompt_before` once, exactly one starts the
-        // turn, the rest are rerouted with handles; nothing is double-sent.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_cancelled_caller_leaves_nothing_behind() {
-        // Drop the caller's future while `prompt_before` runs (an HTTP client
-        // disconnecting): no command, no row change, no kept handle.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_slow_hook_does_not_stall_the_connection() {
-        // A `prompt_before` that takes 8 s on a send into a busy connection:
-        // the running turn's `session/update`s keep being applied and
-        // emitted, a permission answer and a cancel go through meanwhile; the
-        // hook never runs on the connection loop.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_edited_resend_is_admitted_before_the_rewind() {
-        // An edited message (rewind target): admission runs first; a deny
-        // leaves the session uncut; an admitted edit is the cut session's
-        // next turn, with the approved blocks.
-    }
-
-    #[test]
-    #[ignore = "X2: pending"]
-    fn admission_receipt_is_delivered_with_extension_frames_attached() {
-        // An assistant follow-up with a receipt and an extension frame: the
-        // receipt is asked before the write and told when the agent answered,
-        // exactly as without the frame.
+    fn admission_commit_runs_the_effect_only_while_every_activation_holds() {
+        let gate = RevocationGate::new();
+        let by = activation("acme.board", "a1");
+        publish(&gate, &by);
+        let deps: HookDeps = std::iter::once(by.clone()).collect();
+        assert!(deps_current(&gate, &deps));
+        assert_eq!(commit_in(&gate, &deps, || 7).expect("current"), 7);
+        revoke(&gate, &by);
+        assert!(!deps_current(&gate, &deps));
+        let mut ran = false;
+        let refused = commit_in(&gate, &deps, || ran = true);
+        assert!(matches!(refused, Err(AdmissionError::Revoked(_))));
+        assert!(!ran, "a revoked result is never used");
+        // No dependency: always runs.
+        assert_eq!(
+            commit_in(&gate, &HookDeps::new(), || 1).expect("no deps"),
+            1
+        );
+        assert_eq!(commit_admitted(None, || 2).expect("no admission"), 2);
     }
 }

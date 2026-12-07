@@ -76,6 +76,40 @@ const CONFIRM_GONE_POLL: Duration = Duration::from_millis(50);
 /// exited but that nobody has reaped yet never zeroes its cell.
 const SIGKILL_SETTLE: Duration = Duration::from_millis(200);
 
+/// Why [`ConnectionManager::send_prompt_gated`] did not queue a prompt.
+#[derive(Debug)]
+enum SendGateError {
+    /// The concurrency gate turned it away: a turn is in flight, or the
+    /// session is held for an edited message. `TurnInProgress` to a caller
+    /// with nothing admitted; a reroute for one with an admission.
+    Busy,
+    /// An activation the prompt's admission depended on was revoked between
+    /// the caller's re-check and the enqueue: nothing was queued.
+    Revoked(String),
+    /// Any other failure, as it always was.
+    Failed(AcpError),
+}
+
+impl From<AcpError> for SendGateError {
+    fn from(error: AcpError) -> Self {
+        SendGateError::Failed(error)
+    }
+}
+
+impl From<SendGateError> for AcpError {
+    fn from(error: SendGateError) -> Self {
+        match error {
+            SendGateError::Busy => AcpError::TurnInProgress,
+            SendGateError::Revoked(why) => AcpError::protocol(why),
+            SendGateError::Failed(error) => error,
+        }
+    }
+}
+
+/// The prompt lock for a send an extension admission let through, or the
+/// refusal its re-admission came to (see `ConnectionManager::lock_admitted`).
+type AdmittedLock = Result<tokio::sync::OwnedMutexGuard<()>, crate::acp::types::PromptDenial>;
+
 /// What one pass of [`kill_tree_pass`] established about the target itself.
 #[derive(Debug, PartialEq, Eq)]
 enum KillPass {
@@ -1481,10 +1515,49 @@ impl ConnectionManager {
     /// Forwards a prompt to the connection's command channel without
     /// touching `prompt_lock`. Internal helper — both `send_prompt` and
     /// `send_prompt_linked` acquire the lock externally and then call
-    /// this. Re-entering through `send_prompt` from `send_prompt_linked`
-    /// while holding the lock would deadlock, hence the split.
+    /// [`Self::send_prompt_gated`], of which this is the form without an
+    /// admission (the gate's tests drive it). Re-entering through
+    /// `send_prompt` from `send_prompt_linked` while holding the lock would
+    /// deadlock, hence the split.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn send_prompt_inner(
+        &self,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        user_message: Option<(String, Vec<crate::acp::UserMessageBlock>)>,
+        internal_suffix: Vec<PromptInputBlock>,
+        reply_token: Option<String>,
+        receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
+        hold_token: Option<&str>,
+        extras: PromptExtras,
+    ) -> Result<(), AcpError> {
+        self.send_prompt_gated(
+            conn_id,
+            blocks,
+            user_message,
+            internal_suffix,
+            reply_token,
+            receipt,
+            hold_token,
+            extras,
+            None,
+        )
+        .await
+        .map_err(AcpError::from)
+    }
+
+    /// [`Self::send_prompt_inner`] for a prompt an extension admission let
+    /// through (plan §7.3 "准入阶段" 3): `admission`'s result is used inside
+    /// the revocation gate together with the enqueue — the flag, the hold
+    /// release and `permit.send` run as the gate's synchronous effect, so the
+    /// "no await between `turn_in_flight` and the enqueue" invariant holds and
+    /// a result whose activation was revoked after the caller's re-check is
+    /// never sent ([`SendGateError::Revoked`]). The gate turning it away is
+    /// [`SendGateError::Busy`], for the caller to reroute. `None` is exactly
+    /// `send_prompt_inner`.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_prompt_gated(
         &self,
         conn_id: &str,
         mut blocks: Vec<PromptInputBlock>,
@@ -1497,7 +1570,9 @@ impl ConnectionManager {
         // What admission adds to the command (frames, the echo's origin);
         // `Default` when no extension touched the prompt.
         extras: PromptExtras,
-    ) -> Result<(), AcpError> {
+        // The admission whose result this enqueue uses, if any.
+        admission: Option<&PromptAdmission>,
+    ) -> Result<(), SendGateError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
         // — so enqueuing one with the gate set would wedge the connection into
@@ -1505,9 +1580,9 @@ impl ConnectionManager {
         // input blocks is the only way the loop could see an empty prompt; we
         // stop it here at the single shared enqueue path.
         if blocks.is_empty() {
-            return Err(AcpError::protocol(
+            return Err(SendGateError::Failed(AcpError::protocol(
                 "prompt must contain at least one content block".to_string(),
-            ));
+            )));
         }
         if strip_route_separator_from_prompt(&mut blocks) {
             tracing::debug!(target: "codeg_lib::acp::manager", 
@@ -1539,34 +1614,30 @@ impl ConnectionManager {
             .reserve()
             .await
             .map_err(|_| AcpError::ProcessExited)?;
-        {
-            let mut s = state_arc.write().await;
-            if s.turn_in_flight {
-                // Names the gate, not just the outcome: the linked path checks
-                // the same flag once before its side effects and again here, and
-                // the two lines share a module target with no file/line in the
-                // default format — identical text would be unattributable.
-                tracing::debug!(target: "codeg_lib::acp::manager", 
-                    connection_id = %conn_id,
-                    "[ACP] prompt rejected at the send gate: a turn is already in flight"
-                );
-                return Err(AcpError::TurnInProgress);
-            }
-            // A rewound session is reserved for its edited message (see
-            // `RewindHold`); that message releases it.
-            let message_id =
-                hold_token.or_else(|| user_message.as_ref().map(|(id, _)| id.as_str()));
-            if crate::acp::rewind::hold_blocks(s.rewind_hold.as_ref(), message_id) {
-                tracing::debug!(target: "codeg_lib::acp::manager", 
-                    connection_id = %conn_id,
-                    "[ACP] prompt rejected at the send gate: the session waits for an edited message"
-                );
-                return Err(AcpError::TurnInProgress);
-            }
-            s.rewind_hold = None;
-            s.turn_in_flight = true;
+        let mut s = state_arc.write().await;
+        if s.turn_in_flight {
+            // Names the gate, not just the outcome: the linked path checks
+            // the same flag once before its side effects and again here, and
+            // the two lines share a module target with no file/line in the
+            // default format — identical text would be unattributable.
+            tracing::debug!(target: "codeg_lib::acp::manager", 
+                connection_id = %conn_id,
+                "[ACP] prompt rejected at the send gate: a turn is already in flight"
+            );
+            return Err(SendGateError::Busy);
         }
-        permit.send(ConnectionCommand::Prompt {
+        // A rewound session is reserved for its edited message (see
+        // `RewindHold`); that message releases it.
+        let message_id =
+            hold_token.or_else(|| user_message.as_ref().map(|(id, _)| id.as_str()));
+        if crate::acp::rewind::hold_blocks(s.rewind_hold.as_ref(), message_id) {
+            tracing::debug!(target: "codeg_lib::acp::manager", 
+                connection_id = %conn_id,
+                "[ACP] prompt rejected at the send gate: the session waits for an edited message"
+            );
+            return Err(SendGateError::Busy);
+        }
+        let command = ConnectionCommand::Prompt {
             blocks,
             user_message,
             internal_suffix,
@@ -1574,7 +1645,20 @@ impl ConnectionManager {
             receipt,
             extension_frames: extras.extension_frames,
             origin: extras.origin,
-        });
+        };
+        // Set the flag, release the hold and enqueue — synchronously, with no
+        // await in between — as ONE effect: under the extensions' revocation
+        // gate when an admission's result is being used (plan §7.1: checked,
+        // used and registered in one critical section), plainly otherwise.
+        // The state write guard is lent to the effect; the gate takes no
+        // session lock, so holding it here cannot invert the lock order.
+        prompt_admission::commit_admitted(admission, || {
+            s.rewind_hold = None;
+            s.turn_in_flight = true;
+            permit.send(command);
+        })
+        .map_err(|e| SendGateError::Revoked(e.to_string()))?;
+        drop(s);
         Ok(())
     }
 
@@ -1610,7 +1694,7 @@ impl ConnectionManager {
         // Extensions' `prompt.before` (plan §7.3): before the prompt lock and
         // before anything is queued. Skipped outright while extensions are
         // off — no input built, no lock, no await.
-        let mut extension_frames = Vec::new();
+        let mut admission = None;
         if prompt_admission::enabled() && source.is_admitted() && !blocks.is_empty() {
             match prompt_admission::admit_prompt(
                 self,
@@ -1625,21 +1709,104 @@ impl ConnectionManager {
             )
             .await?
             {
-                AdmissionDecision::Admit(admitted) => {
-                    (blocks, extension_frames) = admitted.into_send_parts();
-                }
+                AdmissionDecision::Admit(admitted) => admission = Some(admitted),
                 AdmissionDecision::Deny(denial) => return Ok(PromptSendOutcome::Denied(denial)),
             }
         }
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let _guard = prompt_lock.lock_owned().await;
+        // With an admission: re-checked under the lock, admitted again when
+        // an activation it depended on changed meanwhile (plan §7.3 "准入阶段"
+        // 3). Without one: the lock, exactly as before.
+        let _guard = if admission.is_some() {
+            match self
+                .lock_admitted(conn_id, &prompt_lock, &mut admission)
+                .await?
+            {
+                Ok(guard) => guard,
+                Err(denial) => return Ok(PromptSendOutcome::Denied(denial)),
+            }
+        } else {
+            prompt_lock.lock_owned().await
+        };
+        let mut extension_frames = Vec::new();
+        if let Some(admitted) = admission.as_ref() {
+            blocks = admitted.visible.clone();
+            extension_frames = admitted.extension_frames.clone();
+        }
         let extras = PromptExtras {
             extension_frames,
             origin: source.event_origin(),
         };
-        self.send_prompt_inner(conn_id, blocks, None, Vec::new(), None, None, None, extras)
-            .await?;
-        Ok(PromptSendOutcome::admitted(None))
+        let sent = self
+            .send_prompt_gated(
+                conn_id,
+                blocks,
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+                extras,
+                admission.as_ref(),
+            )
+            .await;
+        match sent {
+            Ok(()) => Ok(PromptSendOutcome::admitted(None)),
+            // Admitted, then a turn took the connection first: kept under a
+            // handle for the caller to queue — unless nothing was admitted
+            // (or an extension sent it), which is the rejection it always was.
+            Err(SendGateError::Busy) => {
+                match prompt_admission::reroute_prompt(admission, conn_id, None) {
+                    Some(reroute) => Ok(PromptSendOutcome::Rerouted(reroute)),
+                    None => Err(AcpError::TurnInProgress),
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Take `prompt_lock` for a send `admission` let through, re-checking the
+    /// admission under it (plan §7.3 "准入阶段" 3): while every activation it
+    /// depends on is current, the guard comes back with the admission as it
+    /// was; when one changed between the admission and the lock, the lock is
+    /// let go, the original is admitted again (no lock held: the chain may
+    /// take seconds) and the lock taken anew. A re-admission that refuses is
+    /// `Ok(Err(denial))` — nothing has changed yet. Gives up after
+    /// [`prompt_admission::MAX_READMISSIONS`] rounds.
+    async fn lock_admitted(
+        &self,
+        conn_id: &str,
+        prompt_lock: &Arc<tokio::sync::Mutex<()>>,
+        admission: &mut Option<PromptAdmission>,
+    ) -> Result<AdmittedLock, AcpError> {
+        let mut readmissions = 0usize;
+        loop {
+            let guard = prompt_lock.clone().lock_owned().await;
+            let previous = match admission.take() {
+                Some(admitted) if !prompt_admission::still_current(&admitted) => admitted,
+                current => {
+                    *admission = current;
+                    return Ok(Ok(guard));
+                }
+            };
+            drop(guard);
+            readmissions += 1;
+            if readmissions > prompt_admission::MAX_READMISSIONS {
+                return Err(AcpError::protocol(
+                    "the extensions that admit this prompt kept changing while it was sent; \
+                     nothing was sent"
+                        .to_string(),
+                ));
+            }
+            tracing::debug!(target: "codeg_lib::acp::manager",
+                connection_id = %conn_id,
+                "[ACP] an extension changed while a prompt waited for the lock; admitting it again"
+            );
+            match prompt_admission::readmit_admission(self, conn_id, &previous).await? {
+                AdmissionDecision::Admit(fresh) => *admission = Some(fresh),
+                AdmissionDecision::Deny(denial) => return Ok(Err(denial)),
+            }
+        }
     }
 
     /// Send a prompt while ensuring a `Conversation` DB row is bound to this
@@ -1766,22 +1933,31 @@ impl ConnectionManager {
                 AdmissionDecision::Admit(admitted) => admitted,
                 AdmissionDecision::Deny(denial) => return Ok(PromptSendOutcome::Denied(denial)),
             };
-        self.send_prompt_linked_full(
-            db,
-            conn_id,
-            admitted.visible.clone(),
-            folder_id,
-            conversation_id,
-            None,
-            client_message_id,
-            Vec::new(),
-            None,
-            None,
-            None,
-            PromptSource::user(),
-            Some(admitted),
-        )
-        .await
+        // Kept to put the handle back should the send fail before it went
+        // out (a refusal, or a reroute under a fresh handle, is not that).
+        let kept = admitted.clone();
+        let source = admitted.source.clone();
+        let sent = self
+            .send_prompt_linked_full(
+                db,
+                conn_id,
+                admitted.visible.clone(),
+                folder_id,
+                conversation_id,
+                None,
+                client_message_id,
+                Vec::new(),
+                None,
+                None,
+                None,
+                source,
+                Some(admitted),
+            )
+            .await;
+        if sent.is_err() {
+            prompt_admission::restore_prompt_handle(handle, conn_id, conversation_id, kept);
+        }
+        sent
     }
 
     /// The personal agent engine's send: as [`Self::send_prompt_linked`],
@@ -2006,11 +2182,6 @@ impl ConnectionManager {
             }
             None => None,
         };
-        let mut extension_frames = Vec::new();
-        if let Some(admitted) = admission.as_ref() {
-            blocks = admitted.visible.clone();
-            extension_frames = admitted.extension_frames.clone();
-        }
 
         // Acquire the per-connection prompt lock for the entire link-check
         // + DB write + emit + cmd_tx.send sequence. Two concurrent prompts
@@ -2018,8 +2189,27 @@ impl ConnectionManager {
         // racing the UI) are now strictly serialized — the second waiter
         // observes `already_linked == true` after the first commits, so
         // it can't double-create a conversation row.
+        //
+        // An admitted prompt is re-checked under the lock (plan §7.3 "准入阶段"
+        // 3): an activation that changed while the chain ran voids its result,
+        // and the prompt is admitted again before anything below happens.
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let _prompt_guard = prompt_lock.lock_owned().await;
+        let _prompt_guard = if admission.is_some() {
+            match self
+                .lock_admitted(conn_id, &prompt_lock, &mut admission)
+                .await?
+            {
+                Ok(guard) => guard,
+                Err(denial) => return Ok(PromptSendOutcome::Denied(denial)),
+            }
+        } else {
+            prompt_lock.lock_owned().await
+        };
+        let mut extension_frames = Vec::new();
+        if let Some(admitted) = admission.as_ref() {
+            blocks = admitted.visible.clone();
+            extension_frames = admitted.extension_frames.clone();
+        }
 
         // Snapshot what we need from the connection map under one short lock.
         // The conversation-linked check happens INSIDE the prompt lock so
@@ -2543,8 +2733,15 @@ impl ConnectionManager {
             extension_frames,
             origin: source.event_origin(),
         };
-        match self
-            .send_prompt_inner(
+        // An extension rewrote what the person sees: the same message id
+        // echoes the approved copy (`prompt_rewritten`, below).
+        let rewrite_message_id = admission
+            .as_ref()
+            .and_then(|admitted| admitted.rewrite.as_ref())
+            .and(user_message.as_ref())
+            .map(|(id, _)| id.clone());
+        let sent = self
+            .send_prompt_gated(
                 conn_id,
                 blocks,
                 user_message,
@@ -2553,9 +2750,10 @@ impl ConnectionManager {
                 receipt,
                 hold_token.as_deref(),
                 extras,
+                admission.as_ref(),
             )
-            .await
-        {
+            .await;
+        match sent {
             Ok(()) => {
                 // The prompt reached the agent: surface it to the chat-channel
                 // "user message" event feed. Notification-only — never gates the
@@ -2597,9 +2795,40 @@ impl ConnectionManager {
                         ),
                     }
                 }
+                if let Some(admitted) = admission.as_ref() {
+                    // Rewritten by an extension (plan §7.3 "显示"): the
+                    // sender's optimistic copy and every viewer's echo are
+                    // replaced by the approved copy, under the same id.
+                    if let Some(message_id) = rewrite_message_id.as_deref() {
+                        if let Some(event) = prompt_admission::rewrite_event(message_id, admitted)
+                        {
+                            emit_with_state(&state_arc, &emitter, event).await;
+                        }
+                    }
+                }
+                // The original is kept for "view original" — after the
+                // enqueue and outside the prompt lock; a failed write costs
+                // the marker, never the send.
+                drop(_prompt_guard);
+                if let (Some(cid), Some(admitted)) = (conversation_id_for_status, admission.as_ref())
+                {
+                    if let Some(record) = prompt_admission::rewrite_record(cid, admitted) {
+                        if let Err(e) =
+                            prompt_admission::record_prompt_rewrite(&db.conn, &record).await
+                        {
+                            tracing::warn!(target: "codeg_lib::acp::manager",
+                                conversation_id = cid,
+                                error = %e,
+                                "[manager] could not keep a rewritten prompt's original"
+                            );
+                        }
+                    }
+                }
                 Ok(PromptSendOutcome::admitted(conversation_id_for_status))
             }
-            Err(send_err) => {
+            Err(gate_err) => {
+                let busy = matches!(gate_err, SendGateError::Busy);
+                let send_err = AcpError::from(gate_err);
                 if let Some(cid) = conversation_id_for_status {
                     match conversation_service::update_status(
                         &db.conn,
@@ -2627,6 +2856,19 @@ impl ConnectionManager {
                                  after send failure (original={send_err}): {rollback_err}"
                             );
                         }
+                    }
+                }
+                // Admitted, then the send gate found a turn running: kept
+                // under a handle for the composer's queue. Nothing admitted
+                // (extensions off) or an extension's own send: the rejection
+                // it always was.
+                if busy {
+                    if let Some(reroute) = prompt_admission::reroute_prompt(
+                        admission.take(),
+                        conn_id,
+                        conversation_id_for_status.or(conversation_id),
+                    ) {
+                        return Ok(PromptSendOutcome::Rerouted(reroute));
                     }
                 }
                 Err(send_err)
@@ -3785,6 +4027,9 @@ impl ConnectionManager {
             tracing::info!(target: "codeg_lib::acp::manager", "[ACP] disconnect connection={}", conn_id);
             // A dying process may never report its turn's end.
             crate::agent_turn_files::end_turn(conn_id, false, std::time::SystemTime::now());
+            // What prompt admission kept for this connection alone (plan
+            // §7.3): its pulled notes' payloads, its unbound handles.
+            crate::acp::prompt_admission::forget_connection(conn_id);
             // First: a connection still in its handshake is not reading
             // `cmd_tx`, and a full channel would hold the send below until it
             // did. Cancelled, it stops and drops the receiver instead.
@@ -4717,8 +4962,8 @@ impl ConnectionManager {
                 "note exceeds {MAX_FEEDBACK_CHARS} characters"
             )));
         }
-        let text = trimmed.to_string();
-        let blocks = blocks.filter(|b| !b.is_empty());
+        let mut text = trimmed.to_string();
+        let mut blocks = blocks.filter(|b| !b.is_empty());
         let (state, cmd_tx, emitter) = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -4779,6 +5024,29 @@ impl ConnectionManager {
                 }
             }
         }
+        // Admitted: the note goes as what the extensions approved — its text
+        // is the display copy (what the note records and every viewer sees),
+        // its blocks the approved visible blocks whenever a draft carried
+        // attachments, or a steer's approved prompt is more than one text
+        // block. A text-only note keeps the text-only shape: a steer that
+        // stayed one block, a pulled note (the pull tool reads text; its wire
+        // payload, frames included, is kept beside it).
+        if let Some(admitted) = admission.as_ref() {
+            text = admitted.display.text.clone();
+            let text_only = admitted
+                .visible
+                .iter()
+                .all(|block| matches!(block, PromptInputBlock::Text { .. }));
+            let one_text_block = matches!(
+                admitted.visible.as_slice(),
+                [PromptInputBlock::Text { .. }]
+            );
+            blocks = if blocks.is_none() && text_only && (!native || one_text_block) {
+                None
+            } else {
+                Some(admitted.visible.clone())
+            };
+        }
         // What a note that is not taken is shown as in the composer's queue.
         let note_text = text.clone();
 
@@ -4816,6 +5084,13 @@ impl ConnectionManager {
                 text,
                 chrono::Utc::now(),
             );
+            // An admitted note keeps its admission (wire payload, original,
+            // activations) beside it, keyed by its id — kept BEFORE the note
+            // becomes readable, so the agent can never pull it without them,
+            // and dropped again if the gate below turns it away.
+            if let Some(admitted) = admission.as_ref() {
+                prompt_admission::retain_pending_feedback(conn_id, &item.id, admitted.clone());
+            }
             // Gate on `turn_in_flight` and append in ONE critical section (via the
             // gated emit): a `TurnComplete` (flips the flag) or `UserMessage`
             // (clears `feedback`) can't slip between the gate and the append+seq, so
@@ -4830,21 +5105,14 @@ impl ConnectionManager {
             if applied {
                 Ok(item)
             } else {
+                if admission.is_some() {
+                    prompt_admission::forget_pending_feedback(conn_id, [item.id.as_str()]);
+                }
                 Err(AcpError::NoActiveTurn)
             }
         };
         match submitted {
-            Ok(item) => {
-                // A note queued on the pull channel keeps its admission (wire
-                // payload, original, activations) beside it until the agent
-                // reads it.
-                if item.status == FeedbackStatus::Pending {
-                    if let Some(admitted) = admission {
-                        prompt_admission::retain_pending_feedback(conn_id, &item.id, admitted);
-                    }
-                }
-                Ok(FeedbackSubmitOutcome::Submitted { item })
-            }
+            Ok(item) => Ok(FeedbackSubmitOutcome::Submitted { item }),
             // Not taken, nothing written: the caller sends it as a prompt
             // instead — by a one-shot handle when it was admitted.
             Err(AcpError::NoActiveTurn) => Ok(FeedbackSubmitOutcome::Rerouted(

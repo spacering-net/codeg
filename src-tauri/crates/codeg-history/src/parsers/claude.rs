@@ -4226,6 +4226,8 @@ pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             }
 
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id,
                 role: TurnRole::Assistant,
                 blocks,
@@ -4238,6 +4240,8 @@ pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             });
         } else if matches!(msg.role, MessageRole::System) {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::System,
                 blocks: msg.content.clone(),
@@ -4251,6 +4255,8 @@ pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             i += 1;
         } else {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::User,
                 blocks: msg.content.clone(),
@@ -5420,6 +5426,8 @@ mod tests {
     #[test]
     fn compaction_post_tokens_become_the_context_gauge() {
         let usage_turn = |id: &str, prompt: u64| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::Text {
@@ -5438,6 +5446,8 @@ mod tests {
             agent_message_id: Some(id.into()),
         };
         let compaction = |post: u64| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: "turn-c".into(),
             role: TurnRole::Assistant,
             blocks: compaction_blocks(
@@ -6505,6 +6515,8 @@ mod tests {
         let timestamp = Utc::now();
         let turns = vec![
             MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "turn-0".to_string(),
                 role: TurnRole::Assistant,
                 blocks: vec![],
@@ -6521,6 +6533,8 @@ mod tests {
             agent_message_id: None,
             },
             MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "turn-1".to_string(),
                 role: TurnRole::Assistant,
                 blocks: vec![],

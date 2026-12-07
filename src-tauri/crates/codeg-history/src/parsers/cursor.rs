@@ -989,6 +989,8 @@ fn build_turns(
                 user_blocks.extend(decode_user_images(conn, &msg));
                 if !user_blocks.is_empty() {
                     turns.push(MessageTurn {
+                        send_id: None,
+                        extension_appended: Vec::new(),
                         id: String::new(),
                         role: TurnRole::User,
                         blocks: user_blocks,
@@ -1006,6 +1008,8 @@ fn build_turns(
                     store_clocked.insert(turns.len());
                 }
                 turns.push(MessageTurn {
+                    send_id: None,
+                    extension_appended: Vec::new(),
                     id: String::new(),
                     role: TurnRole::Assistant,
                     blocks,
@@ -1039,6 +1043,8 @@ fn build_turns(
                 continue;
             }
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: String::new(),
                 role: TurnRole::User,
                 blocks: vec![ContentBlock::Text {
@@ -1062,6 +1068,8 @@ fn build_turns(
                 store_clocked.insert(turns.len());
             }
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: String::new(),
                 role: TurnRole::Assistant,
                 blocks: vec![
