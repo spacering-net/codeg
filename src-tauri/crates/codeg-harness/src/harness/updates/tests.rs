@@ -1354,8 +1354,10 @@ fn both_runtimes_start_the_check() {
     let router = include_str!("../../../../../src/web/router.rs");
     assert!(router.contains("handlers::harness_updates::harness_updates)"));
     assert!(router.contains("handlers::harness_updates::harness_check_updates)"));
-    assert!(desktop.contains("crate::commands::harness_updates::harness_updates,"));
-    assert!(desktop.contains("crate::commands::harness_updates::harness_check_updates,"));
+    // (the desktop registers its commands in `invoke_handler.rs`)
+    let commands = include_str!("../../../../../src/invoke_handler.rs");
+    assert!(commands.contains("crate::commands::harness_updates::harness_updates,"));
+    assert!(commands.contains("crate::commands::harness_updates::harness_check_updates,"));
 }
 
 #[test]
