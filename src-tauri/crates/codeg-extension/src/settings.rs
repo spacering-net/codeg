@@ -50,6 +50,28 @@ pub fn is_valid_setting_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+/// Setting keys a manifest may not declare (CCR U4 follow-up): the settings
+/// travel to Codeg's interface as JSON objects keyed by setting key, and these
+/// names do not survive that trip. `__proto__` becomes the object's prototype
+/// where a JavaScript object literal or a plain object reads it (Tauri's
+/// postMessage fallback evaluates small answers as literals);
+/// `constructor` and `prototype` are refused for the same reason everywhere a
+/// key is a path into a JavaScript object (as in panel state pointers);
+/// `__TAURI_TO_IPC_KEY__` makes Tauri's IPC serializer call the value as a
+/// function. Compared exactly (JavaScript keys are case-sensitive).
+pub const RESERVED_SETTING_KEYS: [&str; 4] = [
+    "__proto__",
+    "constructor",
+    "prototype",
+    "__TAURI_TO_IPC_KEY__",
+];
+
+/// Whether a manifest may not declare `key` as a setting field
+/// ([`RESERVED_SETTING_KEYS`]).
+pub fn is_reserved_setting_key(key: &str) -> bool {
+    RESERVED_SETTING_KEYS.contains(&key)
+}
+
 /// A value that is not a valid setting or secret key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid key {value:?}: 1 to 128 letters, digits, `_`, `.` or `-`")]

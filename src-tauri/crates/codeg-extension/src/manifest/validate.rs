@@ -177,6 +177,11 @@ pub enum ToolSchemaKind {
 )]
 #[serde(rename_all = "camelCase")]
 pub enum SettingFieldIssue {
+    /// The key is one Codeg's interface cannot carry
+    /// (`crate::settings::RESERVED_SETTING_KEYS`: `__proto__`,
+    /// `constructor`, `prototype`, `__TAURI_TO_IPC_KEY__`).
+    #[error("the key is reserved")]
+    KeyReserved,
     /// `default` has another type than the field.
     #[error("the default value has the wrong type")]
     DefaultWrongType,
@@ -1464,6 +1469,9 @@ fn check_settings(manifest: &Manifest, report: &mut ValidationReport) {
 /// Everything inconsistent about one setting field.
 pub fn setting_field_issues(field: &SettingField) -> Vec<SettingFieldIssue> {
     let mut issues = Vec::new();
+    if crate::settings::is_reserved_setting_key(field.key.as_str()) {
+        issues.push(SettingFieldIssue::KeyReserved);
+    }
     let numeric = matches!(field.value_type, SettingType::Number | SettingType::Integer);
     if field.secret {
         if field.value_type != SettingType::String {
@@ -2690,6 +2698,45 @@ mod tests {
             );
         }
         assert!(problems(&manifest).contains(&ManifestProblem::SettingsVersionNotPositive));
+    }
+
+    #[test]
+    fn validate_setting_keys_reserved_for_the_interface() {
+        let manifest = with(
+            base(),
+            "contributes",
+            json!({ "settings": { "version": 1, "fields": [
+                { "key": "__proto__", "type": "string", "title": { "en": "a" } },
+                { "key": "constructor", "type": "string", "title": { "en": "b" } },
+                { "key": "prototype", "type": "string", "title": { "en": "c" } },
+                { "key": "__TAURI_TO_IPC_KEY__", "type": "string", "title": { "en": "d" } },
+                { "key": "Constructor", "type": "string", "title": { "en": "e" } },
+                { "key": "proto", "type": "string", "title": { "en": "f" } }
+            ] } }),
+        );
+        let reserved: Vec<String> = problems(&manifest)
+            .into_iter()
+            .filter_map(|problem| match problem {
+                ManifestProblem::InvalidSettingField {
+                    key,
+                    reason: SettingFieldIssue::KeyReserved,
+                } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reserved,
+            [
+                "__proto__",
+                "constructor",
+                "prototype",
+                "__TAURI_TO_IPC_KEY__"
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(SettingFieldIssue::KeyReserved).expect("serialize"),
+            json!("keyReserved")
+        );
     }
 
     #[test]
