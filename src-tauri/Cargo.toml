@@ -111,15 +111,23 @@ tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
 toml = { version = "0.8" }
 zip = { version = "2" }
 
-# The root crate's release codegen ran out of memory on the 7.5 GB macOS
-# runners: its 16 default codegen units are huge LLVM modules (the Tauri
-# commands' IPC glue and the app's async state machines), three optimized at
-# once, and for 40+ minutes the memory compressor held ~3.6 GB while swap
-# churned. Lowering the root crate's opt-level to 1 saved only 6%, so the cost
-# was the memory, not the optimization. Smaller units keep less IR in flight;
-# the crate-local ThinLTO pass still inlines across them.
-[profile.release.package.codeg]
-codegen-units = 256
+# Tauri boxes an async command's future before spawning it only when tauri
+# itself is compiled with debug assertions (`InvokeResolver::
+# respond_async_serialized`). Otherwise each of the ~750 async commands
+# monomorphizes its own tokio task in the root crate, twice (one per scheduler
+# flavor): a quarter of the root crate's LLVM IR. With it they share one. On
+# the Linux runner the root crate's release rebuild went from 652 s to 362 s
+# and its rustc's peak memory from 13.5 GB to 9.2 GB; the macOS runners, with
+# 7.5 GB, spent most of their 45-minute rebuild swapping. tauri-utils must
+# match: tauri reads ACL fields that exist only under debug assertions. What
+# else changes in tauri: an ACL rejection names the missing permission, a few
+# failure paths also print to stderr, and a string over 1 GiB sent to the
+# webview panics. (Dev mode is `custom-protocol`, not debug assertions.)
+[profile.release.package.tauri]
+debug-assertions = true
+
+[profile.release.package.tauri-utils]
+debug-assertions = true
 
 [package]
 name = "codeg"
