@@ -155,10 +155,32 @@ impl LaunchRegistry {
     }
 
     /// The tool `name` bound to `token`.
+    #[cfg(test)]
     fn tool(&self, token: &str, name: &str) -> Option<ExtensionTool> {
         lock(&self.launches)
             .get(token)
             .and_then(|launch| launch.snapshot().get(name).cloned())
+    }
+
+    /// Resolves `name` in `token`'s binding and registers the call under
+    /// (token, handle), as one step with respect to [`Self::release`]: the
+    /// binding's lock is held while the call is registered, so a release
+    /// either comes first (no binding: `None`) or finds the call and cancels
+    /// it. Lock order: `launches`, then `calls`; nothing takes them the other
+    /// way round.
+    fn begin_call(
+        &self,
+        token: &str,
+        name: &str,
+        handle: &str,
+    ) -> Option<(ExtensionTool, CallRegistration<'_>)> {
+        let launches = lock(&self.launches);
+        let tool = launches
+            .get(token)
+            .and_then(|launch| launch.snapshot().get(name).cloned())?;
+        let registration = self.register_call(token, handle, CancellationToken::new());
+        drop(launches);
+        Some((tool, registration))
     }
 
     /// Records a running call. The returned registration removes the entry
@@ -380,8 +402,9 @@ pub async fn call_launch_tool(
 ///
 /// Order: the token, then the caller's sandbox (refused before anything is
 /// looked up for it), then the binding. The call is registered under
-/// (token, handle) for [`cancel_launch_tool`] and [`release_launch_tools`];
-/// the registration's drop cancels the call when this future is dropped.
+/// (token, handle) for [`cancel_launch_tool`] and [`release_launch_tools`]
+/// together with the binding lookup; the registration's drop cancels the
+/// call when this future is dropped.
 async fn call_with(
     registry: &LaunchRegistry,
     provider: &dyn ExtensionToolProvider,
@@ -395,16 +418,18 @@ async fn call_with(
     if entry.agent_hosts_tools {
         return call_outcome(Err(ToolCallError::SandboxDenied));
     }
-    let Some(tool) = registry.tool(&request.token, &request.tool) else {
+    // Registered before the first await below, so a teardown during it
+    // cancels this call instead of missing it.
+    let Some((tool, registration)) =
+        registry.begin_call(&request.token, &request.tool, &request.external_handle)
+    else {
         return unknown_tool(&request.tool);
     };
+    let cancel = registration.cancel.clone();
     let conversation_id = parents
         .current_conversation_id(&entry.parent_connection_id)
         .await
         .map(|id| id.to_string());
-    let cancel = CancellationToken::new();
-    let _registration =
-        registry.register_call(&request.token, &request.external_handle, cancel.clone());
     let result = provider
         .call(
             &tool,
@@ -416,6 +441,7 @@ async fn call_with(
             },
         )
         .await;
+    drop(registration);
     call_outcome(result)
 }
 
@@ -520,6 +546,23 @@ mod tests {
     impl ParentSessionLookup for StaticParents {
         async fn current_conversation_id(&self, _parent_connection_id: &str) -> Option<i32> {
             self.0
+        }
+    }
+
+    /// A parent lookup that waits until the test lets it go: the call is
+    /// then between resolving its binding and reaching the provider.
+    #[derive(Default)]
+    struct GatedParents {
+        entered: tokio::sync::Notify,
+        go: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl ParentSessionLookup for GatedParents {
+        async fn current_conversation_id(&self, _parent_connection_id: &str) -> Option<i32> {
+            self.entered.notify_one();
+            self.go.notified().await;
+            Some(7)
         }
     }
 
@@ -1049,6 +1092,43 @@ mod tests {
         // Releasing again, or a token never bound, is a no-op.
         registry.release(TOKEN);
         registry.release("never-bound");
+
+        // Teardown while a call is between its binding lookup and the
+        // provider (awaiting the conversation id): the call is already
+        // registered, so the release cancels it and the provider gets a
+        // cancelled token.
+        let provider = FakeToolProvider::new();
+        provider.hold(SEARCH);
+        registry.bind(TOKEN, tools(vec![tool(SEARCH, "acme.jira", "a1")]));
+        let parents = Arc::new(GatedParents::default());
+        let task = {
+            let registry = Arc::clone(&registry);
+            let provider = Arc::clone(&provider);
+            let tokens = Arc::clone(&tokens);
+            let parents = Arc::clone(&parents);
+            tokio::spawn(async move {
+                call_with(
+                    &registry,
+                    provider.as_ref(),
+                    &tokens,
+                    parents.as_ref(),
+                    call_request(SEARCH, "h3", json!({})),
+                )
+                .await
+            })
+        };
+        parents.entered.notified().await;
+        let cancel = registry.running_call(TOKEN, "h3").expect("registered");
+        registry.release(TOKEN);
+        assert!(cancel.is_cancelled());
+        parents.go.notify_one();
+        assert_eq!(
+            task.await.expect("call task"),
+            ExtensionToolCallOutcome::Failed {
+                message: ToolCallError::Cancelled.to_string()
+            }
+        );
+        assert_eq!(registry.running_calls(), 0);
     }
 
     #[tokio::test]

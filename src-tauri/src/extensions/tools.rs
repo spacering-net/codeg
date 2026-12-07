@@ -17,7 +17,8 @@
 //!   in one `RevocationGate::commit(&[tool.activation], ToolCall, …)`
 //!   reserves `tool/call` on the handle (`RuntimeHandle::reserve_call`), and
 //!   awaits the pending call outside the gate, at most
-//!   `TOOL_CALL_TIMEOUT`; validates the output.
+//!   `TOOL_CALL_TIMEOUT`; validates the output (a tool that declares an
+//!   output schema must answer with a matching object).
 //!
 //! Descriptions are resolved to English for now: the provider has no
 //! interface-language source of its own (see the P2 report).
@@ -189,6 +190,13 @@ impl ExtensionToolProvider for ToolProvider {
             instance: tool.activation.instance.clone(),
         };
 
+        // 0. A call of a launch whose activation is gone is refused as such
+        //    whatever its arguments (a snapshot check; the commit below is
+        //    the one that counts).
+        if !self.gate.is_valid(&tool.activation) {
+            return Err(revoked());
+        }
+
         // 1. The input, before anything else and outside any lock.
         {
             let compiled = self.compiled(tool)?;
@@ -207,7 +215,14 @@ impl ExtensionToolProvider for ToolProvider {
             _ = cancel.cancelled() => return Err(ToolCallError::Cancelled),
             started = self.lifecycle.ensure_running(&tool.activation) => started,
         };
-        let handle = started.map_err(|error| lifecycle_error(tool, error))?;
+        let handle = match started {
+            Ok(handle) => handle,
+            // Revoked while starting: `NotActive`, or a start that failed
+            // because the activation went away under it.
+            Err(LifecycleError::NotActive { .. }) => return Err(revoked()),
+            Err(_) if !self.gate.is_valid(&tool.activation) => return Err(revoked()),
+            Err(error) => return Err(ToolCallError::Ext(error.into())),
+        };
 
         // 3. One critical section: the activation is still the bound one,
         //    the request is queued, the call is in flight under it.
@@ -249,8 +264,10 @@ impl ExtensionToolProvider for ToolProvider {
             Wait::Answered(Ok(value)) => value,
             Wait::Answered(Err(error)) => {
                 // The transport settles a revoked activation's calls with
-                // `unavailable`; say what really happened.
-                if guard.is_cancelled() {
+                // `unavailable`, possibly before the guard is cancelled (the
+                // gate marks the activation gone first); say what really
+                // happened.
+                if guard.is_cancelled() || !self.gate.is_valid(&tool.activation) {
                     return Err(revoked());
                 }
                 return Err(ToolCallError::Ext(error));
@@ -273,9 +290,19 @@ impl ExtensionToolProvider for ToolProvider {
         drop(pending);
         guard.finish();
 
-        // 5. The output: a declared output schema applies to an object
-        //    result (a string result is plain text).
-        if tool.output_schema.is_some() && value.is_object() {
+        // 5. The output. A tool that declares an output schema advertises it
+        //    to the agent (`outputSchema`), and MCP clients then require
+        //    structured content matching it: such a tool must answer with a
+        //    matching object. Without one, a string is plain text.
+        if tool.output_schema.is_some() {
+            if !value.is_object() {
+                return Err(ToolCallError::InvalidOutput {
+                    tool: tool.name.clone(),
+                    message: "the tool declares an output schema, so its result must be an \
+                              object matching it"
+                        .to_owned(),
+                });
+            }
             let compiled = self.compiled(tool)?;
             if let Some(index) = compiled.output {
                 compiled
@@ -287,17 +314,6 @@ impl ExtensionToolProvider for ToolProvider {
             }
         }
         Ok(ToolCallOutput::from_result(value))
-    }
-}
-
-/// `ensure_running`'s failure as the agent sees it: an activation that is no
-/// longer published is the "start a new session" refusal.
-fn lifecycle_error(tool: &ExtensionTool, error: LifecycleError) -> ToolCallError {
-    match error {
-        LifecycleError::NotActive { .. } => ToolCallError::Revoked {
-            instance: tool.activation.instance.clone(),
-        },
-        other => ToolCallError::Ext(other.into()),
     }
 }
 
@@ -728,11 +744,21 @@ mod tests {
             }
         );
         assert!(error.to_string().contains("start a new session"));
+        // Arguments the schema refuses do not hide that: still Revoked.
+        let error = f
+            .provider
+            .call(
+                &tool,
+                request(json!("not an object"), CancellationToken::new()),
+            )
+            .await
+            .expect_err("revoked");
+        assert!(matches!(error, ToolCallError::Revoked { .. }), "{error:?}");
         assert!(old_runtime.requests().is_empty());
         assert!(new_runtime.requests().is_empty());
 
-        // A handle obtained before the revocation: the gate refuses the
-        // commit, so nothing is queued.
+        // A lifecycle that would still hand out the old handle: the gate
+        // refuses the call, so nothing is queued.
         let g = fixture(true, false);
         let old = g.publish(
             "acme.jira",
@@ -842,15 +868,18 @@ mod tests {
         assert_eq!(output.structured, Some(json!({ "hits": 2 })));
         assert_eq!(output.text, r#"{"hits":2}"#);
 
-        // A string result is text: the output schema does not apply to it.
+        // With an output schema declared, a string result is refused too:
+        // the agent was promised structured content.
         runtime.reply(TOOL_CALL, json!("two hits"));
-        let output = f
+        let error = f
             .provider
             .call(&tool, request(json!({}), CancellationToken::new()))
             .await
-            .expect("text output");
-        assert_eq!(output.text, "two hits");
-        assert_eq!(output.structured, None);
+            .expect_err("not an object");
+        assert!(
+            matches!(error, ToolCallError::InvalidOutput { .. }),
+            "{error:?}"
+        );
 
         // The extension's own error is passed on.
         runtime.fail(TOOL_CALL, ExtError::not_found("no such issue"));

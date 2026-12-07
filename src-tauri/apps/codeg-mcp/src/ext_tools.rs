@@ -104,12 +104,19 @@ pub fn tool_entry(descriptor: &ExtensionToolDescriptor) -> Value {
 }
 
 /// The broker request for one call of `tool` with `arguments`, under this
-/// launch's token, with a fresh handle.
+/// launch's token, with a fresh handle. MCP lets a client leave `arguments`
+/// out (the dispatcher then passes `null`): that is an empty argument object,
+/// which the parent checks against the tool's input schema like any other.
 pub fn call_request(
     ctx: &CompanionContext,
     tool: &str,
     arguments: Value,
 ) -> BrokerCallExtensionToolRequest {
+    let arguments = if arguments.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        arguments
+    };
     BrokerCallExtensionToolRequest {
         token: ctx.token.clone(),
         tool: tool.to_owned(),
@@ -398,11 +405,20 @@ mod tests {
             }
             other => panic!("expected CallExtensionTool, got {other:?}"),
         }
-        // A fresh handle per call.
+        // A fresh handle per call; omitted arguments are an empty object.
         let ctx_b = ctx_on("/nonexistent", "extension_tools");
         let first = call_request(&ctx_b, "ext_a__b", Value::Null);
-        let second = call_request(&ctx_b, "ext_a__b", Value::Null);
+        let second = call_request(&ctx_b, "ext_a__b", json!({ "k": 1 }));
         assert_ne!(first.external_handle, second.external_handle);
+        assert_eq!(first.arguments, json!({}));
+        assert_eq!(second.arguments, json!({ "k": 1 }));
+    }
+
+    #[test]
+    fn ext_tools_companion_namespace_is_the_ext_prefix() {
+        assert!(is_extension_tool_name("ext_board__search"));
+        assert!(!is_extension_tool_name("delegate_to_agent"));
+        assert!(!is_extension_tool_name("extension"));
     }
 
     #[test]
