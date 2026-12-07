@@ -71,6 +71,8 @@ pub struct HostToolQueue {
 #[derive(Default)]
 struct QueueInner {
     next: AtomicU64,
+    /// Tickets taken and not yet finished (dropped). Read without a lock.
+    outstanding: AtomicU64,
     order: Mutex<Order>,
     /// Woken whenever a ticket finishes.
     advanced: Notify,
@@ -111,6 +113,7 @@ impl HostToolQueue {
     /// turn. Synchronous and never waits (one short `std` lock): take it in
     /// the request handler itself, in arrival order.
     pub fn ticket(&self) -> HostToolTicket {
+        self.inner.outstanding.fetch_add(1, Ordering::SeqCst);
         let place = self.inner.next.fetch_add(1, Ordering::SeqCst);
         let cancel = self.inner.lock().turn.child_token();
         HostToolTicket {
@@ -120,9 +123,20 @@ impl HostToolQueue {
         }
     }
 
+    /// Whether a call holds a ticket that has not finished. Lock-free: the
+    /// request handlers ask it while no hook is active, so a call arriving
+    /// then still waits behind the calls admitted while one was.
+    pub fn has_outstanding(&self) -> bool {
+        self.inner.outstanding.load(Ordering::SeqCst) > 0
+    }
+
     /// The session's turn was cancelled: every call admitted so far that has
-    /// not started its I/O is cancelled; later calls are not.
+    /// not started its I/O is cancelled; later calls are not. Lock-free and
+    /// a no-op while no call holds a ticket (none can be pending then).
     pub fn cancel_pending(&self) {
+        if !self.has_outstanding() {
+            return;
+        }
         let fired = {
             let mut order = self.inner.lock();
             if order.closed {
@@ -212,6 +226,7 @@ impl Drop for HostToolTicket {
                 order.finished.insert(self.place);
             }
         }
+        self.inner.outstanding.fetch_sub(1, Ordering::SeqCst);
         self.inner.advanced.notify_waiters();
     }
 }
@@ -228,8 +243,28 @@ pub fn hooks_host_tools() -> bool {
     if !crate::acp::ext_bridge::is_installed() {
         return false;
     }
-    let hooks = &crate::acp::ext_bridge::current().hooks;
-    hooks.enabled() && hooks.handles(HookEvent::HostToolBefore)
+    bridge_hooks_host_tools(crate::acp::ext_bridge::current())
+}
+
+/// [`hooks_host_tools`] for `bridge`.
+fn bridge_hooks_host_tools(bridge: &ExtensionBridge) -> bool {
+    bridge.hooks.enabled() && bridge.hooks.handles(HookEvent::HostToolBefore)
+}
+
+/// Seam, the `fs/write_text_file` and `terminal/create` handlers: whether
+/// the call goes through [`dispatch_write`] / [`dispatch_terminal`] — while
+/// a `hostTool.before` hook is active ([`hooks_host_tools`]), and also while
+/// calls admitted when one was are still unfinished, so a call arriving just
+/// after the last hook went away waits behind them instead of overtaking
+/// them inline (D68). Its chain is then skipped.
+///
+/// Synchronous, lock-free and await-free; `false` while no bridge is
+/// installed (asked first).
+pub fn dispatches_host_tool(queue: &HostToolQueue) -> bool {
+    if !crate::acp::ext_bridge::is_installed() {
+        return false;
+    }
+    hooks_host_tools() || queue.has_outstanding()
 }
 
 /// Seam, the `fs/write_text_file` handler: takes the call's ticket in
@@ -383,9 +418,13 @@ async fn write_after_hooks(
     let tool = HostToolCall::WriteFile {
         path: request.path.to_string_lossy().into_owned(),
     };
-    let input = host_tool_input(state, agent_type, tool).await;
-    if let Some(refusal) = hook_refusal(bridge, state, emitter, input).await {
-        return Err(refusal);
+    // No hook any more (turned off since the call came in): only its place
+    // in the order is kept.
+    if bridge_hooks_host_tools(bridge) {
+        let input = host_tool_input(state, agent_type, tool).await;
+        if let Some(refusal) = hook_refusal(bridge, state, emitter, input).await {
+            return Err(refusal);
+        }
     }
     ticket.wait_turn().await;
     let result = runtime
@@ -416,9 +455,12 @@ async fn terminal_after_hooks(
             .as_ref()
             .map(|cwd| cwd.to_string_lossy().into_owned()),
     };
-    let input = host_tool_input(state, agent_type, tool).await;
-    if let Some(refusal) = hook_refusal(bridge, state, emitter, input).await {
-        return Err(refusal);
+    // As for a write: no hook any more, only the order is kept.
+    if bridge_hooks_host_tools(bridge) {
+        let input = host_tool_input(state, agent_type, tool).await;
+        if let Some(refusal) = hook_refusal(bridge, state, emitter, input).await {
+            return Err(refusal);
+        }
     }
     ticket.wait_turn().await;
     if ticket.is_cancelled() {

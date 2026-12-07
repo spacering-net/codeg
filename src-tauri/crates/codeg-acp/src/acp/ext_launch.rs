@@ -637,7 +637,8 @@ async fn stash_instructions(
 /// Seam, the idle loop's `Prompt` arm (`connection.rs`), where the prompt's
 /// state is first written: takes the instructions waiting for the first
 /// prompt that goes out. Nothing to take, and no lock, while no bridge is
-/// installed.
+/// installed; nothing given (what waited is dropped) once extensions were
+/// turned off after the launch staged it.
 ///
 /// Called with `state` already write-locked by the caller, so it costs no
 /// extra lock.
@@ -645,7 +646,13 @@ pub fn take_pending_instructions(state: &mut SessionState) -> Vec<PromptInputBlo
     if !crate::acp::ext_bridge::is_installed() {
         return Vec::new();
     }
-    std::mem::take(&mut state.pending_extension_instructions)
+    let taken = std::mem::take(&mut state.pending_extension_instructions);
+    // Extensions turned off since the launch staged them: they are not
+    // given to the agent (and not kept for a later prompt either).
+    if !crate::acp::ext_bridge::current().hooks.enabled() {
+        return Vec::new();
+    }
+    taken
 }
 
 /// The prompt's extension frames with the waiting instructions ahead of them
@@ -730,9 +737,11 @@ pub async fn open_fork(
 /// current (`RevocationGate::commit`), and drops the parts of extensions that
 /// are not — their servers and instructions — without running the hook
 /// again. Synchronous; hands `fork` back untouched while no bridge is
-/// installed.
+/// installed, and when the fork's result depends on no activation.
 pub fn commit_fork(fork: LaunchExtensions) -> Result<LaunchExtensions, AcpError> {
-    if !crate::acp::ext_bridge::is_installed() {
+    // A neutral fork (the hook did not run, or no extension took part)
+    // depends on nothing: the gate is not entered.
+    if !crate::acp::ext_bridge::is_installed() || fork.opened.deps.as_slice().is_empty() {
         return Ok(fork);
     }
     Ok(commit_fork_with(
@@ -1673,6 +1682,8 @@ mod tests {
             panic!("a text frame");
         };
         assert!(frame.contains("Use the board."));
+        // Owned: `delivery.frames` is moved into the stash below.
+        let frame = frame.clone();
 
         let state = Arc::new(RwLock::new(SessionState::new(
             "conn".to_owned(),
@@ -1692,9 +1703,7 @@ mod tests {
         assert_eq!(wire.len(), 2);
         assert_eq!(
             &wire[0],
-            &PromptInputBlock::Text {
-                text: frame.clone()
-            }
+            &PromptInputBlock::Text { text: frame }
         );
         // The second prompt finds nothing waiting.
         let second = std::mem::take(&mut state.write().await.pending_extension_instructions);
