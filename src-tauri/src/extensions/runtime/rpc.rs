@@ -412,6 +412,20 @@ impl Shared {
         }
     }
 
+    /// The error for a caller's frame refused because the queue's slots are
+    /// closed: by draining, or by closing.
+    fn refused_error(&self) -> ExtError {
+        let draining = {
+            let state = self.lock();
+            state.draining && !state.closed
+        };
+        if draining {
+            self.stopping_error()
+        } else {
+            self.closed_error()
+        }
+    }
+
     /// The error for new work while draining.
     fn stopping_error(&self) -> ExtError {
         ExtError::unavailable(format!(
@@ -461,7 +475,7 @@ impl Shared {
                     "too many messages are queued for extension {} (at most {})",
                     self.activation.instance, self.limits.max_queued_outbound
                 )),
-                TryAcquireError::Closed => self.closed_error(),
+                TryAcquireError::Closed => self.refused_error(),
             })
     }
 
@@ -627,6 +641,9 @@ impl Shared {
                 .collect();
             taken
         };
+        // A `request` waiting for a slot is refused at once, not when a slot
+        // frees up.
+        self.outbound_slots.close();
         for entry in unwritten {
             entry.done.cancel();
             let _ = entry
@@ -1388,6 +1405,9 @@ pub struct RpcConnection {
     activation: ActivationRef,
     mode: RunMode,
     shared: Arc<Shared>,
+    /// The activation's notification delivery lane (also held by this
+    /// connection's notification worker while it delivers).
+    lane: Arc<DeliveryLane>,
 }
 
 impl std::fmt::Debug for RpcConnection {
@@ -1456,11 +1476,16 @@ impl RpcConnection {
         });
         runtime.spawn(write_frames(Arc::clone(&shared), frame_rx, stdin));
         runtime.spawn(read_frames(Arc::clone(&shared), stdout, notes));
-        runtime.spawn(deliver_notifications(Arc::clone(&shared), notes_rx, lane));
+        runtime.spawn(deliver_notifications(
+            Arc::clone(&shared),
+            notes_rx,
+            Arc::clone(&lane),
+        ));
         Ok(Arc::new(Self {
             activation,
             mode,
             shared,
+            lane,
         }))
     }
 
@@ -1526,6 +1551,18 @@ impl RpcConnection {
             },
             false,
         )
+    }
+
+    /// Completes once no earlier connection of this activation is delivering
+    /// a notification: takes the delivery lane once and lets it go. Earlier
+    /// connections are closed before a restarted process's connection opens,
+    /// so their workers deliver nothing after this; this connection's own
+    /// worker delivers nothing before `initialized`. The handshake waits for
+    /// it before the `before_initialized` hook, so a delivery of the crashed
+    /// process cannot land after the hook seeded the new process's state.
+    /// Cancel safe.
+    pub(super) async fn earlier_deliveries_finished(&self) {
+        drop(self.lane.lock().await);
     }
 
     /// Completes once `initialized` has been written. Cancel safe.
@@ -1624,7 +1661,7 @@ impl RuntimeHandle for RpcConnection {
             _ = cancelled(cancel.as_ref()) => return Err(cancelled_error(method)),
             slot = Arc::clone(&self.shared.outbound_slots).acquire_owned() => match slot {
                 Ok(slot) => slot,
-                Err(_) => return Err(self.shared.closed_error()),
+                Err(_) => return Err(self.shared.refused_error()),
             },
             _ = tokio::time::sleep_until(deadline) => return Err(timeout_error(method, timeout)),
         };

@@ -14,8 +14,10 @@
 //!
 //! 1. `initialize` (the interface language is looked up first);
 //! 2. the extension's answer, parsed as `InitializeResult`;
-//! 3. the caller's [`BeforeInitialized`] hook, if any (the coordinator
-//!    publishes a resident extension's activation there), with no lock held;
+//! 3. once no earlier connection of the activation is still delivering a
+//!    notification (a restart), the caller's [`BeforeInitialized`] hook, if
+//!    any (the coordinator publishes a resident extension's activation
+//!    there, or seeds a restarted one's state), with no lock held;
 //! 4. `initialized`, queued and **written** by the writer.
 //!
 //! One deadline, [`HANDSHAKE_TIMEOUT`] from the start of `attach`, covers all
@@ -316,6 +318,10 @@ async fn run_handshake(
             "the extension's answer to initialize is malformed: {error}"
         ))
     })?;
+    // A restart: whatever the crashed process's connection was delivering
+    // has finished (its worker stops at close; this waits out a delivery in
+    // progress). The lane is released again before the hook.
+    connection.earlier_deliveries_finished().await;
     // D82: the coordinator publishes here. No lock is held.
     if let Some(hook) = before_initialized {
         hook(&result)?;
