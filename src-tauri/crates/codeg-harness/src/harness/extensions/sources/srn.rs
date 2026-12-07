@@ -1026,7 +1026,7 @@ mod tests {
 
     #[tokio::test]
     async fn srn_fetch_applies_official_size_limits_from_config() {
-        let files = vec![
+        let files = [
             manifest_file(&minimal_manifest_json(ID)),
             file("README.md", "readme\n", false),
             file("LICENSE", "license\n", false),
@@ -1288,7 +1288,7 @@ mod tests {
         // Nor is one that needs a newer Codeg than this one (0.53.0).
         let mut manifest = minimal_manifest_json(ID);
         manifest["codeg"] = json!(">=9.0.0");
-        let files = vec![manifest_file(&manifest)];
+        let files = [manifest_file(&manifest)];
         let extension = extension_info(&files);
         let state = decision(&extension, true);
         fx.publish(5, "extension", &files, extension, state);
