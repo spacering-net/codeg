@@ -86,10 +86,6 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 /// How often the idle reaper looks at the on-demand processes.
 const REAP_TICK: Duration = Duration::from_secs(30);
 
-/// A process that ran this long before it crashed starts the crash count
-/// afresh: three restarts are for a crash loop, not for a lifetime.
-const CRASH_RESET_AFTER: Duration = Duration::from_secs(60);
-
 /// After a revocation killed what was left, how long it still waits for the
 /// killed processes' in-flight items to end.
 const KILL_SETTLE: Duration = Duration::from_secs(1);
@@ -235,7 +231,8 @@ struct Current {
     /// From the last handshake.
     handlers: Option<Handlers>,
     running: Option<Running>,
-    /// Crashes since the last reset (restarts so far).
+    /// Crashes of this activation (restarts so far). Never reset: at most
+    /// three restarts per activation (plan §5), then `errored`.
     crashes: u32,
     /// Set once it crashed too often: no restart, no `ensure_running`.
     gave_up: Option<String>,
@@ -247,12 +244,14 @@ struct Current {
 struct Running {
     serial: u64,
     handle: Arc<dyn RuntimeHandle>,
-    started: Instant,
 }
 
 #[derive(Default)]
 struct State {
     instances: HashMap<InstanceId, Instance>,
+    /// The settings migration runs in progress and the switch token each
+    /// was given (CCR G0-1: `migration_is_live`).
+    migrations: HashMap<ActivationRef, SwitchToken>,
     /// What the stops since `begin_shutdown` did.
     totals: ShutdownReport,
 }
@@ -302,6 +301,74 @@ enum Abort {
     Revoked,
     /// Codeg is shutting down.
     Closing,
+}
+
+/// Cleans up after a process start (or a migration run) that was dropped
+/// before it was decided: kills the process, tells the observer it is gone
+/// when it was told about the handshake, and revokes a publication the
+/// handshake hook made (in a task: a drop cannot await).
+struct Abandoned<'a> {
+    coordinator: &'a Coordinator,
+    serial: u64,
+    activation: &'a ActivationRef,
+    outcome: Arc<Mutex<HookOutcome>>,
+    armed: bool,
+}
+
+impl Abandoned<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Abandoned<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let coordinator = self.coordinator;
+        coordinator.deps.processes.kill_serial(self.serial);
+        let (published, observed) = {
+            let outcome = lock(&*self.outcome);
+            (outcome.published(), outcome.observed)
+        };
+        if observed {
+            coordinator.deps.observer.detached(self.activation);
+        }
+        if !published {
+            return;
+        }
+        let Some(this) = coordinator.me.upgrade() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let instance = self.activation.instance.clone();
+        let expected = ExpectedActivation::Exactly(self.activation.activation.clone());
+        runtime.spawn(async move {
+            let _ = this
+                .revoke_inner(&instance, expected, RevokeReason::Failed)
+                .await;
+        });
+    }
+}
+
+/// Keeps a settings migration run in [`State::migrations`] while
+/// `run_migration` runs; removes it on every way out, a dropped future
+/// included (CCR G0-1).
+struct MigrationRegistration<'a> {
+    coordinator: &'a Coordinator,
+    activation: &'a ActivationRef,
+}
+
+impl Drop for MigrationRegistration<'_> {
+    fn drop(&mut self) {
+        self.coordinator
+            .state()
+            .migrations
+            .remove(self.activation);
+    }
 }
 
 /// The lifecycle coordinator. One per host.
@@ -384,18 +451,31 @@ impl Coordinator {
     /// once, within `budget`; kills what is still running when it runs out.
     /// Used when the experimental switch turns off (the records are kept) and
     /// by [`Coordinator::shutdown`].
+    ///
+    /// Call it after the switch was turned off (or after
+    /// [`Coordinator::begin_shutdown`]): from then on no publication passes
+    /// its check, so what is current in the gate now is everything there is
+    /// to stop. It takes that from the gate (for every instance the
+    /// coordinator has seen; every start registers its instance before it
+    /// publishes), not from the board or the table: a resident start whose
+    /// handshake hook has published in the gate but not yet reached the
+    /// board would otherwise be missed.
     pub async fn stop_all(&self, reason: RevokeReason, budget: Duration) -> ShutdownReport {
         let instances: Vec<InstanceId> = {
             let mut all: Vec<InstanceId> =
                 self.deps.board.current().active.keys().cloned().collect();
             let state = self.state();
-            for (instance, entry) in &state.instances {
-                if entry.current.is_some() && !all.contains(instance) {
+            for instance in state.instances.keys() {
+                if !all.contains(instance) {
                     all.push(instance.clone());
                 }
             }
             all
         };
+        let instances: Vec<InstanceId> = instances
+            .into_iter()
+            .filter(|instance| self.deps.gate.current(instance).is_some())
+            .collect();
         let mut report = ShutdownReport::default();
         if !instances.is_empty() {
             let revokes = instances
@@ -575,6 +655,11 @@ impl Coordinator {
         } = launch;
         let instance = &spec.instance;
         let command = self.prepare_command(spec).await?;
+        // The Node probe awaited: check again right before spawning, so a
+        // start whose token was revoked, or a shutdown (or switch-off) begun
+        // meanwhile, launches nothing. Nothing awaits between this check and
+        // the spawn; anything later is caught by the select below.
+        self.publish_check(token)?;
         let SpawnedProcess {
             serial,
             pid,
@@ -588,6 +673,15 @@ impl Coordinator {
             .map_err(|error| process_error(instance, error))?;
 
         let outcome = Arc::new(Mutex::new(HookOutcome::default()));
+        // Until this start is decided, dropping it (a caller that timed out)
+        // must not strand the process or a publication the hook made.
+        let mut abandoned = Abandoned {
+            coordinator: self,
+            serial,
+            activation,
+            outcome: Arc::clone(&outcome),
+            armed: true,
+        };
         let hook = (publish || observe).then(|| {
             self.handshake_hook(activation, spec, token.cloned(), serial, publish, &outcome)
         });
@@ -622,6 +716,8 @@ impl Coordinator {
             }
         };
         drop(attach);
+        // Decided: from here on this function cleans up itself.
+        abandoned.disarm();
 
         let (published, observed) = {
             let outcome = lock(&*outcome);
@@ -829,7 +925,6 @@ impl Coordinator {
                         current.running = Some(Running {
                             serial,
                             handle: Arc::clone(&handle),
-                            started: now,
                         });
                         current.last_used = now;
                         entry.runtime = RuntimeState::Running { pid };
@@ -897,6 +992,27 @@ impl Coordinator {
             .map(|running| Arc::clone(&running.handle)))
     }
 
+    /// Takes `activation`'s running process out of the table when its
+    /// connection has closed; returns its serial. Its exit, when it comes, is
+    /// then not matched to it.
+    fn take_stale(&self, activation: &ActivationRef) -> Option<u64> {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation)?;
+        if current
+            .running
+            .as_ref()
+            .is_some_and(|running| !running.handle.is_open())
+        {
+            current.running.take().map(|running| running.serial)
+        } else {
+            None
+        }
+    }
+
     fn current_spec(
         &self,
         activation: &ActivationRef,
@@ -916,7 +1032,7 @@ impl Coordinator {
     /// A process of `activation` exited. When it was the running one and
     /// nobody stopped it, that is a crash.
     fn handle_exit(&self, activation: &ActivationRef, serial: u64, exit: ProcessExit) {
-        let ran_for = {
+        {
             let mut state = self.state();
             let current = state
                 .instances
@@ -934,25 +1050,17 @@ impl Coordinator {
                 // Stopped on purpose (reaped, revoked), or an older process.
                 return;
             }
-            current
-                .running
-                .take()
-                .map(|running| running.started.elapsed())
-        };
+            current.running = None;
+        }
         self.deps.observer.detached(activation);
-        self.after_exit(activation, &exit, ran_for);
+        self.after_exit(activation, &exit);
     }
 
     /// Decides what follows an unplanned end of `activation`'s process (an
     /// exit, or a restart that failed): nothing for an on-demand process that
     /// left normally, else a restart after the next delay, or `errored` after
     /// the third.
-    fn after_exit(
-        &self,
-        activation: &ActivationRef,
-        exit: &ProcessExit,
-        ran_for: Option<Duration>,
-    ) {
+    fn after_exit(&self, activation: &ActivationRef, exit: &ProcessExit) {
         enum Next {
             Idle,
             Restart { delay: Duration, attempt: u32 },
@@ -973,9 +1081,6 @@ impl Coordinator {
                 entry.runtime = RuntimeState::NotRunning;
                 Next::Idle
             } else {
-                if ran_for.is_some_and(|ran| ran >= CRASH_RESET_AFTER) {
-                    current.crashes = 0;
-                }
                 current.crashes += 1;
                 let attempt = current.crashes;
                 match restart_delay(attempt) {
@@ -1079,7 +1184,7 @@ impl Coordinator {
                     code: None,
                     description: error.to_string(),
                 };
-                self.after_exit(activation, &exit, None);
+                self.after_exit(activation, &exit);
             }
         }
     }
@@ -1216,6 +1321,12 @@ impl Coordinator {
         // Not `RevocationGate::revoke_and_drain`: the process's own item is
         // only dropped once the process has been stopped below.
         let revocation = self.deps.gate.revoke(instance, &expected)?;
+        if reason == RevokeReason::Unlinked {
+            // The link is gone, whether or not anything was active (a reload
+            // that waits for consent leaves the link watched with nothing
+            // active): no more reload requests for it.
+            self.deps.dev_watch.unwatch(instance.extension_id());
+        }
         let Some(activation) = revocation.activation().cloned() else {
             return Ok(RevokeOutcome {
                 revoked: None,
@@ -1270,9 +1381,6 @@ impl Coordinator {
                 LogLevel::Warn,
                 "process killed: it did not stop within 5 s",
             );
-        }
-        if reason == RevokeReason::Unlinked {
-            self.deps.dev_watch.unwatch(instance.extension_id());
         }
         {
             let mut state = self.state();
@@ -1403,6 +1511,24 @@ impl Coordinator {
         if let Some(handle) = self.running_handle(activation)? {
             return Ok(handle);
         }
+        if let Some(serial) = self.take_stale(activation) {
+            // Its connection closed, yet the process may live on: end it
+            // before starting another (never two for one activation), and
+            // count it as a crash, so the cap of three restarts holds.
+            self.deps.processes.kill_serial(serial);
+            self.deps.observer.detached(activation);
+            self.after_exit(
+                activation,
+                &ProcessExit {
+                    code: None,
+                    description: "its connection to Codeg closed".to_owned(),
+                },
+            );
+            // `Err` once that was one crash too many.
+            if let Some(handle) = self.running_handle(activation)? {
+                return Ok(handle);
+            }
+        }
         let spec = self.current_spec(activation)?;
         self.set_runtime(&activation.instance, RuntimeState::Starting);
         let launched = self
@@ -1443,6 +1569,15 @@ impl Coordinator {
         // Never published: the migration's process serves no activation the
         // rest of Codeg could see.
         let activation = ActivationRef::new(instance.clone(), ActivationId::generate());
+        // CCR(G0-1): registered before the launch (the process may log during
+        // its handshake), removed on every way out.
+        self.state()
+            .migrations
+            .insert(activation.clone(), token.clone());
+        let _registered = MigrationRegistration {
+            coordinator: self,
+            activation: &activation,
+        };
         let spec = Arc::new(spec);
         let launched = self
             .launch(Launch {
@@ -1456,6 +1591,14 @@ impl Coordinator {
             .await?;
         let serial = launched.serial;
         let handle = Arc::clone(&launched.attached.handle);
+        // Dropped before it ends the process below: kill it.
+        let mut abandoned = Abandoned {
+            coordinator: self,
+            serial,
+            activation: &activation,
+            outcome: Arc::new(Mutex::new(HookOutcome::default())),
+            armed: true,
+        };
         let params = SettingsMigrateParams {
             from_version: request.from_version,
             value: request.value,
@@ -1493,7 +1636,19 @@ impl Coordinator {
             .processes
             .stop_serial(serial, SHUTDOWN_GRACE)
             .await;
+        abandoned.disarm();
         outcome
+    }
+
+    /// [`ExtensionLifecycle::migration_is_live`] (CCR G0-1): one short lock,
+    /// no await, no gate.
+    fn migration_live(&self, activation: &ActivationRef) -> bool {
+        !self.is_closing()
+            && self
+                .state()
+                .migrations
+                .get(activation)
+                .is_some_and(SwitchToken::is_valid)
     }
 }
 
@@ -1548,6 +1703,10 @@ impl ExtensionLifecycle for Coordinator {
             .get(instance)
             .map(|entry| entry.runtime.clone())
             .unwrap_or_default()
+    }
+
+    fn migration_is_live(&self, activation: &ActivationRef) -> bool {
+        self.migration_live(activation)
     }
 }
 
@@ -2689,6 +2848,67 @@ mod tests {
             "{error:?}"
         );
         assert!(h.fakes.spawned().iter().all(|process| process.has_exited()));
+    }
+
+    // CCR(G0-1)
+    #[tokio::test(start_paused = true)]
+    async fn runtime_coordinator_migration_is_live_only_while_its_run_owns_it() {
+        let transport = TestTransport::new();
+        transport.reply(SETTINGS_MIGRATE, Reply::Hold);
+        let h = harness(transport.clone());
+        // A published activation is never a live migration.
+        let published = start(&h, activation_spec("acme.other", on_demand("acme.other"))).await;
+        assert!(!h.coordinator.migration_is_live(&published));
+
+        let spec = migrate_spec("acme.board");
+        let token = token_for(&spec);
+        let revoker = token.clone();
+        let coordinator = &h.coordinator;
+        let (result, migration) = tokio::join!(
+            coordinator.run_migration(spec, migration_request(), token),
+            async {
+                // Yield (not sleep): paused time must not move meanwhile.
+                let mut migration = None;
+                for _ in 0..1000 {
+                    migration = transport
+                        .runtimes()
+                        .first()
+                        .filter(|runtime| !runtime.requests_for(SETTINGS_MIGRATE).is_empty())
+                        .map(|runtime| runtime.activation().clone());
+                    if migration.is_some() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                let migration = migration.expect("the migration was asked for");
+                assert!(coordinator.migration_is_live(&migration));
+                revoker.revoke();
+                // At once, before `run_migration` returned.
+                assert!(!coordinator.migration_is_live(&migration));
+                migration
+            }
+        );
+        assert!(
+            matches!(result, Err(LifecycleError::SwitchRevoked { .. })),
+            "{result:?}"
+        );
+        assert!(!h.coordinator.migration_is_live(&migration));
+        assert!(h.coordinator.state().migrations.is_empty());
+
+        // A run that ends normally is deregistered too.
+        let transport = TestTransport::new();
+        transport.reply(SETTINGS_MIGRATE, Reply::Value(json!({ "value": {} })));
+        let h = harness(transport.clone());
+        let spec = migrate_spec("acme.board");
+        let token = token_for(&spec);
+        h.coordinator
+            .run_migration(spec, migration_request(), token.clone())
+            .await
+            .expect("migrated");
+        let migration = transport.runtimes()[0].activation().clone();
+        assert!(token.is_valid());
+        assert!(!h.coordinator.migration_is_live(&migration));
+        assert!(h.coordinator.state().migrations.is_empty());
     }
 
     // -- the observer, dev links, everything ----------------------------------------------

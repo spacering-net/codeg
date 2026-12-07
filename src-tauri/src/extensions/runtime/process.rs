@@ -165,11 +165,21 @@ pub struct NodeRuntime {
 ///
 /// Errors: [`ProcessError::NodeUnavailable`] with the version found, if any.
 pub async fn find_node(required: &VersionRange) -> Result<NodeRuntime, ProcessError> {
-    check_node(required, which::which("node").ok()).await
+    // `which` joins a relative `PATH` entry as it is: anchor it to the
+    // current directory here, so the version probe (run from here) and the
+    // launch (run from the package folder) use the same executable.
+    let found = which::which("node").ok().and_then(|path| {
+        if path.is_absolute() {
+            Some(path)
+        } else {
+            std::env::current_dir().ok().map(|cwd| cwd.join(path))
+        }
+    });
+    check_node(required, found).await
 }
 
-/// [`find_node`] for the `node` already looked up (`None`: none on the
-/// search path).
+/// [`find_node`] for the `node` already looked up (absolute; `None`: none on
+/// the search path).
 async fn check_node(
     required: &VersionRange,
     found: Option<PathBuf>,
@@ -1389,20 +1399,29 @@ pub struct ServerShutdownReport {
 /// The server's one shutdown path (plan §5, deltas D54), once the
 /// [`ExitTrigger`] fired: stop new launches; give the extension subsystem its
 /// 5 s budget (`ExtensionHost::shutdown`, which force-ends what is left);
-/// then disconnect every agent connection (`ConnectionManager::disconnect_all`)
+/// disconnect every agent connection (`ConnectionManager::disconnect_all`)
 /// and kill every terminal (`TerminalManager::kill_all`) — the server used to
 /// leave both behind. The caller then removes the discovery file and exits.
+///
+/// The extension host is told first (its first step, refusing new starts,
+/// is synchronous), but the agents and terminals do not wait for its budget:
+/// Windows ends the process about 5 s after a console close, logoff or
+/// shutdown event, and the extension processes are the only ones that die
+/// with it anyway (their Jobs close with their handles).
 pub async fn shut_down_server(
     host: &crate::extensions::ExtensionHost,
     connections: &ConnectionManager,
     terminals: &TerminalManager,
 ) -> ServerShutdownReport {
-    host.shutdown().await;
+    // `join!` polls in order: the host's shutdown starts before the rest.
+    let ((), agents_disconnected, terminals_killed) = tokio::join!(
+        host.shutdown(),
+        connections.disconnect_all(),
+        async { terminals.kill_all() },
+    );
     // `ExtensionHost::shutdown` returns nothing; the coordinator keeps what
     // its stops did since shutdown began.
     let extensions = host.coordinator().shutdown_report();
-    let agents_disconnected = connections.disconnect_all().await;
-    let terminals_killed = terminals.kill_all();
     let report = ServerShutdownReport {
         extensions_revoked: extensions.revoked,
         extensions_forced: extensions.forced,

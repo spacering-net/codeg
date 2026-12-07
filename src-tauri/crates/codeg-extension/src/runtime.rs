@@ -565,6 +565,22 @@ pub trait ExtensionLifecycle: Send + Sync {
 
     /// What the runtime is doing for `instance`. Cheap and synchronous.
     fn runtime_state(&self, instance: &InstanceId) -> RuntimeState;
+
+    /// Whether `activation` is a settings migration run that is still live:
+    /// [`ExtensionLifecycle::run_migration`] minted it and has not returned,
+    /// the switch token it was given is still valid, and the lifecycle is
+    /// not shutting down. The gateway admits a migrating process's calls
+    /// (`log`, `settings/get`) with it, so a call that arrives after the
+    /// switch lost ownership is refused at once, while the transport is
+    /// still winding down.
+    ///
+    /// Cheap and synchronous: a brief lock, safe under any lock (it reads
+    /// the token's state; it never waits). The default (no migration runs)
+    /// refuses every migration call.
+    fn migration_is_live(&self, activation: &ActivationRef) -> bool {
+        let _ = activation;
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
