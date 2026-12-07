@@ -99,10 +99,10 @@ use codeg_extension::install::{
 use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::manifest::HostCompat;
 use codeg_extension::runtime::{
-    DevLinkReload, DevLinkReloadRequest, ExtensionLifecycle, LifecycleError,
+    DevLinkReload, DevLinkReloadRequest, ExtensionLifecycle, LifecycleError, Revision,
 };
 use codeg_extension::settings::{
-    SecretValue, SettingsAccess, SettingsError, SettingsTarget, SettingsView,
+    SecretValue, SettingKey, SettingsAccess, SettingsError, SettingsTarget, SettingsView,
 };
 use codeg_extension::ExtError;
 use sea_orm::DatabaseConnection;
@@ -524,6 +524,53 @@ impl ExtensionInstaller {
         target: &SettingsTarget,
     ) -> Result<SettingsView, SettingsError> {
         settings::reset(&self.ctx, instance, target).await
+    }
+
+    // ── The extension's own secrets (`secrets/*`, CCR M3-1, M3-3) ─────
+
+    /// `secrets/get` of a running extension: the value of `key` in the
+    /// instance's own store (`SecretStore::Secrets`). `Ok(None)` when it is
+    /// not set; an unreadable store is an error, never `None`. Runs the
+    /// backend off the async threads. No lock.
+    pub async fn get_own_secret(
+        &self,
+        instance: &InstanceId,
+        key: &SettingKey,
+    ) -> Result<Option<SecretValue>, InstallError> {
+        secrets_index::get_own_secret(&self.ctx, instance, key).await
+    }
+
+    /// `secrets/set`: on the blocking pool, under `extensions.lock`:
+    /// refuses while the instance is pending cleanup (`PendingCleanup`);
+    /// refuses with `NotFound` when `still_current()` is false (this host
+    /// revoked the caller) or, for `Revision::Installed`, when
+    /// `records.json` has no record of the id or one of another revision;
+    /// records `key` in the secret key index, then writes the value through
+    /// the installer's own `SecretBackend`, the lock held until it is
+    /// written. A development link needs no record. `still_current` must be
+    /// quick and must not take `extensions.lock`. Errors never carry the
+    /// value.
+    pub async fn set_own_secret(
+        &self,
+        instance: &InstanceId,
+        key: &SettingKey,
+        value: SecretValue,
+        revision: Revision,
+        still_current: Box<dyn Fn() -> bool + Send>,
+    ) -> Result<(), InstallError> {
+        secrets_index::set_own_secret(&self.ctx, instance, key, value, revision, still_current)
+            .await
+    }
+
+    /// `secrets/delete`: `Ok(true)` when a value was there and is gone,
+    /// `Ok(false)` when there was none. The key stays in the index. No
+    /// `extensions.lock`.
+    pub async fn delete_own_secret(
+        &self,
+        instance: &InstanceId,
+        key: &SettingKey,
+    ) -> Result<bool, InstallError> {
+        secrets_index::delete_own_secret(&self.ctx, instance, key).await
     }
 
     // ── Local development ─────────────────────────────────────────────

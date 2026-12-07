@@ -32,14 +32,15 @@ use codeg_extension::ids::InstanceId;
 use codeg_extension::install::{CleanupFailure, CleanupReplay};
 use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::platform;
+use codeg_extension::runtime::Revision;
 use codeg_extension::settings::{
     secret_account, SecretKeyIndex, SecretStore, SecretValue, SecretsFile, SettingKey,
     SETTINGS_FILES_FORMAT,
 };
 use codeg_extension::ExtError;
 
-use super::store::{io_at, StoreGuard};
-use super::InstallError;
+use super::store::{self, io_at, StoreGuard};
+use super::{ExtensionsCtx, InstallError};
 
 /// The two stores, in the order a cleanup walks them.
 const STORES: [SecretStore; 2] = [SecretStore::Settings, SecretStore::Secrets];
@@ -560,6 +561,99 @@ pub fn replay_all(
     Ok(replay)
 }
 
+// ── The extension's own secrets (`secrets/*`, CCR M3-1, M3-3) ─────────
+
+/// `secrets/get`: the value of `key` in `instance`'s own store
+/// (`SecretStore::Secrets`); `Ok(None)` when it is not set, an unreadable
+/// store is an error. No lock; the backend runs off the async threads.
+pub async fn get_own_secret(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    key: &SettingKey,
+) -> Result<Option<SecretValue>, InstallError> {
+    let secrets = Arc::clone(&ctx.secrets);
+    let owner = instance.clone();
+    let key = key.clone();
+    store::off_thread(move || {
+        secrets
+            .get(&owner, SecretStore::Secrets, &key)
+            .map_err(InstallError::from)
+    })
+    .await
+}
+
+/// `secrets/set` (CCR M3-1 as amended by M3-3), all on the blocking pool:
+/// takes `extensions.lock` (waiting `ctx.lock_wait`); refuses while the id
+/// is pending cleanup ([`InstallError::PendingCleanup`]); refuses with
+/// [`InstallError::NotFound`] when `still_current()` is false or, for
+/// `Revision::Installed`, when `records.json` has no record of the id or
+/// one of another revision; records `key` in the index; writes the value
+/// through the installer's backend; only then releases the lock. A
+/// development link needs no record. Errors never carry the value.
+pub async fn set_own_secret(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    key: &SettingKey,
+    value: SecretValue,
+    revision: Revision,
+    still_current: Box<dyn Fn() -> bool + Send>,
+) -> Result<(), InstallError> {
+    let layout = ctx.layout.clone();
+    let wait = ctx.lock_wait;
+    let secrets = Arc::clone(&ctx.secrets);
+    let owner = instance.clone();
+    let key = key.clone();
+    store::off_thread(move || {
+        let guard = store::lock_blocking(&layout, wait)?;
+        if is_pending_cleanup(&layout, &owner)? {
+            return Err(InstallError::PendingCleanup {
+                id: owner.extension_id().clone(),
+            });
+        }
+        let gone = || InstallError::NotFound {
+            instance: owner.to_string(),
+        };
+        if !still_current() {
+            return Err(gone());
+        }
+        if let Revision::Installed { content_sha256 } = &revision {
+            let records = store::load_records_blocking(&layout)?;
+            let same = records
+                .get(owner.extension_id())
+                .is_some_and(|record| record.content_sha256 == *content_sha256);
+            if !same {
+                return Err(gone());
+            }
+        }
+        record_key(&layout, &guard, &owner, SecretStore::Secrets, &key)?;
+        secrets.set(&owner, SecretStore::Secrets, &key, &value)?;
+        drop(guard);
+        Ok(())
+    })
+    .await
+}
+
+/// `secrets/delete`: `Ok(true)` when a value was there and is gone,
+/// `Ok(false)` when there was none. The key stays in the index (a cleanup
+/// counts an absent key as deleted). No `extensions.lock`.
+pub async fn delete_own_secret(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    key: &SettingKey,
+) -> Result<bool, InstallError> {
+    let secrets = Arc::clone(&ctx.secrets);
+    let owner = instance.clone();
+    let key = key.clone();
+    store::off_thread(move || {
+        if secrets.get(&owner, SecretStore::Secrets, &key)?.is_none() {
+            return Ok(false);
+        }
+        secrets.delete(&owner, SecretStore::Secrets, &key)?;
+        Ok(true)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
@@ -856,5 +950,156 @@ mod tests {
             SecretStore::Secrets.keyring_service()
         );
         assert_eq!(secret_account(&board, &key("token")), "acme.board:token");
+    }
+
+    fn own(raw: &str) -> SecretValue {
+        SecretValue::new(raw)
+    }
+
+    #[tokio::test]
+    async fn secrets_index_own_secrets_round_trip_and_go_at_uninstall() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        let revision = Revision::Installed {
+            content_sha256: kit.record("acme.board").content_sha256,
+        };
+        assert_eq!(
+            get_own_secret(&kit.ctx, &board, &key("token"))
+                .await
+                .expect("get"),
+            None
+        );
+        set_own_secret(
+            &kit.ctx,
+            &board,
+            &key("token"),
+            own("s3cret"),
+            revision.clone(),
+            Box::new(|| true),
+        )
+        .await
+        .expect("set");
+        let index = read_index(kit.layout()).expect("index");
+        assert_eq!(
+            recorded_keys(&index, &board, SecretStore::Secrets),
+            ["token"]
+        );
+        assert_eq!(
+            get_own_secret(&kit.ctx, &board, &key("token"))
+                .await
+                .expect("get")
+                .map(SecretValue::into_inner),
+            Some("s3cret".to_owned())
+        );
+        assert!(delete_own_secret(&kit.ctx, &board, &key("token"))
+            .await
+            .expect("delete"));
+        assert!(!delete_own_secret(&kit.ctx, &board, &key("token"))
+            .await
+            .expect("again"));
+        set_own_secret(
+            &kit.ctx,
+            &board,
+            &key("token"),
+            own("s3cret"),
+            revision,
+            Box::new(|| true),
+        )
+        .await
+        .expect("set again");
+        kit.installer
+            .uninstall(&crate::harness::extensions::transition::test_kit::id(
+                "acme.board",
+            ))
+            .await
+            .expect("uninstall");
+        assert!(kit.secrets.is_empty(), "the uninstall deleted it");
+    }
+
+    #[tokio::test]
+    async fn secrets_index_own_secret_write_needs_a_caller_that_still_stands() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        let current = kit.record("acme.board").content_sha256;
+        let installed = |content| Revision::Installed {
+            content_sha256: content,
+        };
+        let refused = |result: Result<(), InstallError>| match result {
+            Err(error) => {
+                assert!(!error.to_string().contains("s3cret"), "{error}");
+                error
+            }
+            Ok(()) => panic!("the write was refused"),
+        };
+
+        // This host revoked the caller.
+        let error = refused(
+            set_own_secret(
+                &kit.ctx,
+                &board,
+                &key("a"),
+                own("s3cret"),
+                installed(current.clone()),
+                Box::new(|| false),
+            )
+            .await,
+        );
+        assert!(matches!(error, InstallError::NotFound { .. }));
+        // Another revision is installed now.
+        let other = codeg_extension::ids::ContentSha256::new("f".repeat(64)).expect("hex");
+        let error = refused(
+            set_own_secret(
+                &kit.ctx,
+                &board,
+                &key("a"),
+                own("s3cret"),
+                installed(other),
+                Box::new(|| true),
+            )
+            .await,
+        );
+        assert!(matches!(error, InstallError::NotFound { .. }));
+        assert!(kit.secrets.is_empty(), "nothing written");
+        assert!(read_index(kit.layout())
+            .expect("index")
+            .instances
+            .is_empty());
+
+        // A development link needs no record.
+        let dev = instance("dev:acme.other");
+        set_own_secret(
+            &kit.ctx,
+            &dev,
+            &key("a"),
+            own("v"),
+            Revision::Dev {
+                link_generation: codeg_extension::ids::LinkGeneration::new(1),
+            },
+            Box::new(|| true),
+        )
+        .await
+        .expect("a link writes");
+
+        // Pending cleanup: refused.
+        {
+            let guard = lock_blocking(kit.layout(), Duration::from_secs(5)).expect("lock");
+            begin_cleanup(kit.layout(), &guard, &board).expect("pending");
+        }
+        let error = refused(
+            set_own_secret(
+                &kit.ctx,
+                &board,
+                &key("a"),
+                own("s3cret"),
+                installed(current),
+                Box::new(|| true),
+            )
+            .await,
+        );
+        assert!(matches!(error, InstallError::PendingCleanup { .. }));
     }
 }
