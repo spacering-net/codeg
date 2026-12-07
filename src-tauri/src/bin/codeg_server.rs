@@ -391,7 +391,9 @@ async fn async_main(
         ),
         extensions_switch.clone(),
     );
-    extensions.install_process_bridges(None);
+    // IM channel sessions are under the channel's own permission policy
+    // (plan deltas D11).
+    extensions.install_process_bridges(Some(chat_channel_manager.explicit_permission_policy()));
     cli_access.attach_extensions(extensions.clone());
     let (
         delegation_broker,
