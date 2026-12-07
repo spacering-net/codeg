@@ -111,6 +111,16 @@ tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
 toml = { version = "0.8" }
 zip = { version = "2" }
 
+# The root crate's release codegen ran out of memory on the 7.5 GB macOS
+# runners: its 16 default codegen units are huge LLVM modules (the Tauri
+# commands' IPC glue and the app's async state machines), three optimized at
+# once, and for 40+ minutes the memory compressor held ~3.6 GB while swap
+# churned. Lowering the root crate's opt-level to 1 saved only 6%, so the cost
+# was the memory, not the optimization. Smaller units keep less IR in flight;
+# the crate-local ThinLTO pass still inlines across them.
+[profile.release.package.codeg]
+codegen-units = 256
+
 [package]
 name = "codeg"
 version.workspace = true
