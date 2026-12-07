@@ -775,6 +775,13 @@ impl ExtensionHost {
                     target: "codeg_lib::extensions",
                     "[extensions] started: {report:?}"
                 );
+                // Plan deltas D30: from now on the Harness update check asks
+                // about the official extensions with the other categories and
+                // runs the self-installed ones' checks. Only the first call
+                // counts (a later run's start changes nothing).
+                let updates: Arc<dyn crate::harness::updates::ExtensionUpdates> =
+                    self.installer.clone();
+                crate::harness::updates::install_extension_updates(updates);
                 Ok(())
             }
             Err(error) => Err(HostError::Startup(error.to_string())),
