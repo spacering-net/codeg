@@ -1901,7 +1901,8 @@ impl PersonalAgentEngine {
                 suffix,
                 message_id,
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.state.lock().await.dispatch_conns.remove(&conn_id);
             let _ = self.manager.disconnect(&conn_id).await;
@@ -4240,8 +4241,10 @@ impl PersonalAgentEngine {
                 Some(op_id.to_string()),
                 vec![PromptInputBlock::Text { text: frame }],
                 receipt,
+                crate::acp::prompt_admission::PromptSource::assistant(),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.state.lock().await.dispatch_conns.remove(&conn_id);
             // Never handed to the connection: certainly not sent.

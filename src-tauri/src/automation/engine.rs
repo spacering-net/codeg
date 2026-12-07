@@ -617,8 +617,10 @@ impl AutomationEngine {
                 Some(conversation_id),
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::automation(),
             )
             .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result)
         {
             Ok(_) => Ok(()),
             Err(e) => {

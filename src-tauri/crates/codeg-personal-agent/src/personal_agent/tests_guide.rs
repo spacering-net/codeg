@@ -150,6 +150,7 @@ async fn running_work_takes_guidance_into_its_turn_when_its_agent_can() {
                     blocks,
                     expect_turns_completed,
                     reply,
+                    ..
                 }) => {
                     let _ = reply.send(Ok(SteerOutcome::Injected));
                     return (blocks, expect_turns_completed, rx);

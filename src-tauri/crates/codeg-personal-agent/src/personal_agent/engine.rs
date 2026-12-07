@@ -3037,7 +3037,8 @@ impl PersonalAgentEngine {
                 session.segment.conversation_id,
                 None,
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.clear_turn(batch.id).await;
             let _ = svc::finish_batch(
@@ -3241,8 +3242,10 @@ impl PersonalAgentEngine {
                 session.segment.conversation_id,
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::assistant(),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.clear_turn(batch.id).await;
             let _ = svc::finish_batch(
@@ -4061,7 +4064,8 @@ impl PersonalAgentEngine {
                 session.segment.conversation_id,
                 (reply.is_some() || internal.is_some()).then(|| token.clone()),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.clear_turn(batch.id).await;
             // Nothing reached the agent: everything goes back as it was —
@@ -5541,8 +5545,15 @@ impl PersonalAgentEngine {
             all
         });
         self.manager
-            .submit_feedback_for_turn(conn_id, text, more, Some(turns_completed))
+            .submit_feedback_for_turn(
+                conn_id,
+                text,
+                more,
+                Some(turns_completed),
+                crate::acp::prompt_admission::PromptSource::assistant(),
+            )
             .await
+            .and_then(crate::acp::feedback::FeedbackSubmitOutcome::into_item)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

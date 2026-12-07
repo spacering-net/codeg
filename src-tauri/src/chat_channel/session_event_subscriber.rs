@@ -276,7 +276,15 @@ async fn handle_acp_envelope(
                     let blocks = vec![PromptInputBlock::Text {
                         text: prompt_text.clone(),
                     }];
-                    if let Err(e) = conn_mgr.send_prompt(connection_id, blocks).await {
+                    if let Err(e) = conn_mgr
+                        .send_prompt(
+                            connection_id,
+                            blocks,
+                            crate::acp::prompt_admission::PromptSource::chat_channel(),
+                        )
+                        .await
+                        .and_then(crate::acp::types::PromptSendOutcome::into_result)
+                    {
                         // A turn is already in flight on this shared connection
                         // (another client raced this kickoff between
                         // SessionStarted and here). Transient, not a failure —
@@ -670,7 +678,15 @@ async fn handle_acp_envelope(
                     let blocks = vec![PromptInputBlock::Text {
                         text: prompt_text.clone(),
                     }];
-                    if let Err(e) = conn_mgr.send_prompt(connection_id, blocks).await {
+                    if let Err(e) = conn_mgr
+                        .send_prompt(
+                            connection_id,
+                            blocks,
+                            crate::acp::prompt_admission::PromptSource::chat_channel(),
+                        )
+                        .await
+                        .and_then(crate::acp::types::PromptSendOutcome::into_result)
+                    {
                         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
                             let mut g = bridge.lock().await;
                             if let Some(s) = g.get_mut(connection_id) {

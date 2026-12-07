@@ -1571,8 +1571,11 @@ async fn send_chat_prompt(
             vec![PromptInputBlock::Text {
                 text: text.to_string(),
             }],
+            crate::acp::prompt_admission::PromptSource::chat_channel(),
         )
         .await
+        .and_then(crate::acp::types::PromptSendOutcome::into_result)
+        .map(|_| ())
 }
 
 async fn send_chat_prompt_linked(
@@ -1584,7 +1587,7 @@ async fn send_chat_prompt_linked(
     text: &str,
 ) -> Result<(), crate::acp::error::AcpError> {
     conn_mgr
-        .send_prompt_linked(
+        .send_prompt_linked_with_message_id(
             &AppDatabase { conn: db.clone() },
             connection_id,
             vec![PromptInputBlock::Text {
@@ -1593,8 +1596,11 @@ async fn send_chat_prompt_linked(
             Some(folder_id),
             Some(conversation_id),
             None,
+            None,
+            crate::acp::prompt_admission::PromptSource::chat_channel(),
         )
         .await
+        .and_then(crate::acp::types::PromptSendOutcome::into_result)
         .map(|_| ())
 }
 

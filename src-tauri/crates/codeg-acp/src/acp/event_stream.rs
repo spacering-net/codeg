@@ -437,13 +437,21 @@ fn estimate_envelope_size(envelope: &EventEnvelope) -> usize {
         // Can carry a base64 `UserMessageBlock::Image` from a pasted prompt
         // image, so it is sized structurally too — otherwise a multi-MB user
         // image would be fully serialized under the write lock via the fallback.
-        AcpEvent::UserMessage { message_id, blocks } => {
+        AcpEvent::UserMessage {
+            message_id,
+            blocks,
+            origin,
+        } => {
             // `"blocks":[` + block objects + `,` between them + `]` (the
             // `message_id`/`blocks` keys themselves are covered by the base).
+            // An extension's prompt also names it: small, and sized exactly.
             json_str_len(message_id)
                 + 2
                 + blocks.len().saturating_sub(1)
                 + blocks.iter().map(user_block_size).sum::<usize>()
+                + origin.as_ref().map_or(0, |origin| {
+                    serde_json::to_vec(origin).map_or(256, |v| v.len() + 16)
+                })
         }
         // Carries whole parsed transcript turns (tool outputs, rebuilt diffs —
         // potentially large), so it is sized structurally like the other large
@@ -645,6 +653,7 @@ mod tests {
                     data: base64,
                     mime_type: "image/png".into(),
                 }],
+                origin: None,
             },
         })
     }
@@ -977,6 +986,7 @@ mod tests {
                             text: String::new(),
                         })
                         .collect(),
+                    origin: None,
                 },
             }),
             user_message_with_image(8, "A".repeat(1000)),
@@ -1264,6 +1274,7 @@ mod tests {
             payload: AcpEvent::UserMessage {
                 message_id: "u".into(),
                 blocks,
+                origin: None,
             },
         });
         let serialized = serde_json::to_vec(&*env).expect("serialize").len();
