@@ -685,6 +685,7 @@ async fn write_snapshot(
                     &links,
                     &owner,
                     expected,
+                    &token,
                     SettingsBinding {
                         generation,
                         schema_version,
@@ -708,14 +709,23 @@ async fn write_snapshot(
 }
 
 /// Points the link of `instance` at a new snapshot, when it is still the
-/// link generation the form was read at.
+/// link generation the form was read at and the write still owns the
+/// instance (checked under the links' mutex, which an unlink removes the
+/// link under after taking the switch over: a write that binds here
+/// happened before the unlink).
 fn bind_dev_settings(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
     expected: SettingsTarget,
+    token: &SwitchToken,
     binding: SettingsBinding,
 ) -> Result<(), SettingsError> {
     let mut links = hold(&ctx.dev_links.links);
+    if !token.is_valid() {
+        return Err(SettingsError::NotFound {
+            instance: instance.clone(),
+        });
+    }
     let link = links
         .get_mut(instance.extension_id())
         .ok_or_else(|| SettingsError::NotFound {
@@ -849,14 +859,16 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
             ctx.lifecycle.runtime_state(instance),
             RuntimeState::Running { .. }
         );
-        if running && settings_fit(ctx, instance).await {
-            notify_changed(ctx, instance).await;
+        // Told only when the process is running, the values still fit and
+        // the notification was queued; otherwise (reaped meanwhile, say) the
+        // activation is renewed below.
+        if running && settings_fit(ctx, instance).await && notify_changed(ctx, instance).await {
             return;
         }
         if !lease.token.is_valid() {
             return;
         }
-        transition::drain_logged(ctx, instance, RevokeReason::Reloaded).await;
+        transition::drain_logged(ctx, lease, RevokeReason::Reloaded).await;
     }
     let should_run = match instance {
         InstanceId::Installed(id) => {
@@ -948,17 +960,18 @@ async fn clear_repair_if_fits(
 }
 
 /// Tells a running process its settings changed (`settings/changed`, every
-/// current value). Best effort: a process that is not running reads them
-/// when it starts.
-async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) {
+/// current value). `true` when the notification was queued to the running
+/// process; `false` when it is not running (it reads them when it starts)
+/// or the notification could not be sent.
+async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> bool {
     let Some(activation) = transition::current_activation(ctx, instance) else {
-        return;
+        return false;
     };
     if !matches!(
         ctx.lifecycle.runtime_state(instance),
         RuntimeState::Running { .. }
     ) {
-        return;
+        return false;
     }
     let values = match resolve_values(ctx, instance, SecretInclusion::Include).await {
         Ok(values) => values,
@@ -968,28 +981,33 @@ async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) {
                 %instance,
                 "[extensions] settings/changed not sent: {error}"
             );
-            return;
+            return false;
         }
     };
     let params = match serde_json::to_value(SettingsValues { values }) {
         Ok(params) => params,
-        Err(_) => return,
+        Err(_) => return false,
     };
     match ctx.lifecycle.ensure_running(&activation).await {
-        Ok(handle) => {
-            if let Err(error) = handle.notify(SETTINGS_CHANGED, params) {
+        Ok(handle) => match handle.notify(SETTINGS_CHANGED, params) {
+            Ok(_) => true,
+            Err(error) => {
                 tracing::debug!(
                     target: "codeg_lib::harness::extensions::settings",
                     %instance,
                     "[extensions] settings/changed not queued: {error}"
                 );
+                false
             }
+        },
+        Err(error) => {
+            tracing::debug!(
+                target: "codeg_lib::harness::extensions::settings",
+                %instance,
+                "[extensions] settings/changed not sent: {error}"
+            );
+            false
         }
-        Err(error) => tracing::debug!(
-            target: "codeg_lib::harness::extensions::settings",
-            %instance,
-            "[extensions] settings/changed not sent: {error}"
-        ),
     }
 }
 

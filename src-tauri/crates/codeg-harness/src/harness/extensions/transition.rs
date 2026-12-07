@@ -558,10 +558,15 @@ pub async fn deactivate(
     Ok(outcome)
 }
 
-/// Drains whatever runs for `instance`: the activation it was last
+/// Drains whatever runs for `lease`'s instance: the activation it was last
 /// published with when known, else the current one. Waits for a drain of
 /// the instance already in progress first (an overlapping stop does not go
-/// on while the process of the first is still ending).
+/// on while the process of the first is still ending). A switch that is
+/// not a stop and was taken over while it waited drains nothing (the new
+/// owner decides; what runs now may be a newer activation): that is
+/// [`InstallError::Busy`]. A stop drains even when another stop took over
+/// (both want it gone, and only stops take over; a stop's intent keeps any
+/// later activation from passing the eligibility check).
 ///
 /// When the remembered activation is no longer the current one, only a stop
 /// (`reason` disable, uninstall, unlink, pause, suspension) drains the
@@ -569,15 +574,21 @@ pub async fn deactivate(
 /// it alone: it belongs to a newer owner.
 pub(super) async fn drain(
     ctx: &Arc<ExtensionsCtx>,
-    instance: &InstanceId,
+    lease: &SwitchLease,
     reason: RevokeReason,
 ) -> Result<RevokeOutcome, InstallError> {
+    let instance = &lease.instance;
     let serial = Arc::clone(
         hold(&ctx.switches.drains)
             .entry(instance.clone())
             .or_default(),
     );
     let _draining = serial.lock().await;
+    if !lease.token.is_valid() && !is_stop_reason(reason) {
+        return Err(InstallError::Busy {
+            instance: instance.to_string(),
+        });
+    }
     let expected = match current_activation(ctx, instance) {
         Some(activation) => ExpectedActivation::Exactly(activation.activation),
         None => ExpectedActivation::Current,
@@ -608,36 +619,40 @@ fn is_stop_reason(reason: RevokeReason) -> bool {
 }
 
 /// [`drain`], logging a failure (a stop goes on either way: the activation
-/// is already invalid in the gate).
+/// is already invalid in the gate). A lease taken over meanwhile is not a
+/// failure.
 pub(super) async fn drain_logged(
     ctx: &Arc<ExtensionsCtx>,
-    instance: &InstanceId,
+    lease: &SwitchLease,
     reason: RevokeReason,
 ) {
-    if let Err(error) = drain(ctx, instance, reason).await {
-        tracing::warn!(
+    match drain(ctx, lease, reason).await {
+        Ok(_) | Err(InstallError::Busy { .. }) => {}
+        Err(error) => tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
-            %instance,
+            instance = %lease.instance,
             ?reason,
             "[extensions] draining the activation failed: {error}"
-        );
+        ),
     }
 }
 
 /// Writes `intent` into `id`'s record (atomic, under `extensions.lock`) and
 /// returns the new record. The answer to the user waits for this write.
 ///
-/// A stronger intent already written is kept ([`intent_rank`]: an
-/// uninstall over everything, a disable over a suspension or a pause), so
-/// the stop it stands for still finishes; an equal one is replaced. The
-/// record returned says which intent is in effect.
+/// An intent already written that is as strong or stronger is kept
+/// ([`intent_rank`]: an uninstall over everything, a disable over a
+/// suspension or a pause), so the stop it stands for still finishes, by
+/// whichever request gets there first (a second uninstall or disable
+/// finishes the first one's intent). The record returned says which intent
+/// is in effect.
 pub async fn write_stop_intent(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     intent: StopIntent,
 ) -> Result<InstallRecord, InstallError> {
     let record = store::modify_record(ctx, id, move |record| {
-        if intent_rank(&intent) >= record.stop_intent.as_ref().map_or(0, intent_rank) {
+        if intent_rank(&intent) > record.stop_intent.as_ref().map_or(0, intent_rank) {
             record.stop_intent = Some(intent);
         }
         Ok(())
@@ -698,17 +713,31 @@ pub async fn set_enabled(
         // The intent first, durably; the drain happens even when the write
         // failed (the activation stays invalid in memory), and the failure
         // is reported.
-        let intent = StopIntent::Disable {
-            requested_at_ms: now_ms(),
-        };
-        let written = write_stop_intent(ctx, id, intent.clone()).await;
-        drain_logged(ctx, &instance, RevokeReason::Disabled).await;
+        let written = write_stop_intent(
+            ctx,
+            id,
+            StopIntent::Disable {
+                requested_at_ms: now_ms(),
+            },
+        )
+        .await;
+        drain_logged(ctx, &lease, RevokeReason::Disabled).await;
         let written = written?;
-        // Finished only while the record still carries this intent: an
-        // enable, a second disable or an uninstall meanwhile (here or in
-        // another Codeg on the data directory) changed it, and that
-        // operation decides; a stronger intent kept by the write (an
-        // uninstall) finishes by itself.
+        // The intent in effect: this one, or a disable already pending
+        // (finished by whichever request gets there first). A stronger one
+        // kept by the write (an uninstall) finishes by itself.
+        let Some(intent) = written
+            .stop_intent
+            .clone()
+            .filter(|intent| matches!(intent, StopIntent::Disable { .. }))
+        else {
+            announce(ctx, Some(&instance));
+            drop(lease);
+            return view::list_item(ctx, &instance).await;
+        };
+        // Finished only while the record still carries that intent: an
+        // enable or an uninstall meanwhile (here or in another Codeg on the
+        // data directory) changed it, and that operation decides.
         let finished = store::update_records(ctx, move |_layout, _guard, records| {
             let Some(record) = records
                 .extensions
@@ -754,7 +783,7 @@ pub async fn uninstall(
         },
     )
     .await;
-    drain_logged(ctx, &instance, RevokeReason::Uninstalled).await;
+    drain_logged(ctx, &lease, RevokeReason::Uninstalled).await;
     let written = written?;
     // The intent in effect (an uninstall already pending keeps its own).
     if let Some(intent) = written.stop_intent {
@@ -768,52 +797,36 @@ pub async fn uninstall(
 /// `Uninstall` stop intent), all under one `extensions.lock` acquisition and
 /// only while the record still carries `intent` (an overlapping uninstall
 /// that finished first, or a reinstall after it, leaves nothing for this one
-/// to do): the instance's storage rows (the lock keeps a reinstall of the id
-/// by any Codeg on this data directory out until they are gone), then the
-/// cleanup log entry, the secrets, the files and the record.
+/// to do): the cleanup log entry, the secrets, the files and the record are
+/// committed first; then the instance's storage rows are deleted with the
+/// lock still held (it keeps a reinstall of the id by any Codeg on this data
+/// directory out until they are gone). Runs as its own task, which owns the
+/// lock: a dropped request neither stops it half-way nor releases the lock
+/// while the delete is still queued in the database.
 async fn finish_uninstall(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     intent: StopIntent,
 ) -> Result<(), InstallError> {
-    let instance = InstanceId::installed(id.clone());
     if !matches!(intent, StopIntent::Uninstall { .. }) {
         return Ok(());
     }
+    let owner = Arc::clone(ctx);
+    let id = id.clone();
+    let task = tokio::spawn(async move { finish_uninstall_owned(&owner, &id, intent).await });
+    task.await.map_err(|error| InstallError::Storage {
+        message: format!("the uninstall did not finish: {error}"),
+    })?
+}
+
+/// [`finish_uninstall`]'s work, in its own task.
+async fn finish_uninstall_owned(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    intent: StopIntent,
+) -> Result<(), InstallError> {
+    let instance = InstanceId::installed(id.clone());
     let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
-    let ours = {
-        let layout = ctx.layout.clone();
-        let target = id.clone();
-        let wanted = intent.clone();
-        store::locked(&guard, move || {
-            Ok(store::load_records_blocking(&layout)?
-                .get(&target)
-                .is_some_and(|record| record.stop_intent.as_ref() == Some(&wanted)))
-        })
-        .await?
-    };
-    if !ours {
-        drop(guard);
-        tracing::info!(
-            target: "codeg_lib::harness::extensions::transition",
-            %instance,
-            "[extensions] the uninstall was finished by another operation"
-        );
-        return Ok(());
-    }
-    // The storage rows have no owner any more; a failure here does not undo
-    // the uninstall.
-    let deleted = extension_storage::Entity::delete_many()
-        .filter(extension_storage::Column::InstanceId.eq(instance.to_string()))
-        .exec(&ctx.db)
-        .await;
-    if let Err(error) = deleted {
-        tracing::warn!(
-            target: "codeg_lib::harness::extensions::transition",
-            %instance,
-            "[extensions] the storage rows of an uninstalled extension were not deleted: {error}"
-        );
-    }
     let secrets = Arc::clone(&ctx.secrets);
     let probe = instance.clone();
     let target = id.clone();
@@ -830,20 +843,36 @@ async fn finish_uninstall(
         records.extensions.remove(&target);
         Ok(Some(finished))
     })
-    .await;
-    drop(guard);
-    match finished? {
-        None => tracing::info!(
+    .await?;
+    let Some(finished) = finished else {
+        drop(guard);
+        tracing::info!(
             target: "codeg_lib::harness::extensions::transition",
             %instance,
             "[extensions] the uninstall was finished by another operation"
-        ),
-        Some(false) => tracing::warn!(
+        );
+        return Ok(());
+    };
+    // The storage rows have no owner any more; a failure here does not undo
+    // the uninstall.
+    let deleted = extension_storage::Entity::delete_many()
+        .filter(extension_storage::Column::InstanceId.eq(instance.to_string()))
+        .exec(&ctx.db)
+        .await;
+    drop(guard);
+    if let Err(error) = deleted {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::transition",
+            %instance,
+            "[extensions] the storage rows of an uninstalled extension were not deleted: {error}"
+        );
+    }
+    if !finished {
+        tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
             %instance,
             "[extensions] uninstalled; some secrets wait for the next cleanup replay"
-        ),
-        Some(true) => {}
+        );
     }
     forget_activation(ctx, &instance);
     set_blocked(ctx, &instance, None);
@@ -866,7 +895,7 @@ pub async fn restart(
         });
     }
     let lease = acquire(ctx, instance, SwitchOp::Restart).await?;
-    drain_logged(ctx, instance, RevokeReason::Reloaded).await;
+    drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
     if let Err(error) = activate(ctx, &lease, ActivationCause::Restart).await {
         tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
@@ -916,7 +945,7 @@ pub async fn switch_revision(
 
     // Steps 1–3 of the runtime state switch: the old activation is gone
     // before anything of the new revision runs.
-    drain_logged(ctx, &instance, RevokeReason::Updated).await;
+    drain_logged(ctx, lease, RevokeReason::Updated).await;
 
     let committed = match commit_switch(ctx, lease, &pending, &old).await {
         Ok(committed) => committed,
@@ -1347,13 +1376,17 @@ fn spawn_background(ctx: &Arc<ExtensionsCtx>) {
 }
 
 /// See `ExtensionInstaller::shutdown`: cancels `ctx.shutdown`, joins
-/// `ctx.tasks`, discards every staged preview.
+/// `ctx.tasks` and every confirm in progress, discards every staged
+/// preview.
 pub async fn shutdown(ctx: &Arc<ExtensionsCtx>) {
     ctx.shutdown.cancel();
     let tasks = std::mem::take(&mut *hold(&ctx.tasks));
     for task in tasks {
         let _ = task.await;
     }
+    // Every confirm admitted before the cancel has finished (or rolled
+    // back); none is admitted after it.
+    drop(ctx.previews.in_flight.write().await);
     let previews = std::mem::take(&mut *hold(&ctx.previews.entries));
     for preview in previews.into_values() {
         install::drop_preview(ctx, preview).await;

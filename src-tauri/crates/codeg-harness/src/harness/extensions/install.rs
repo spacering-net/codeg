@@ -116,6 +116,10 @@ impl PendingPreview {
 pub struct PreviewTable {
     /// The previews.
     pub entries: Mutex<BTreeMap<String, PendingPreview>>,
+    /// Held (read) by every confirm in progress; `transition::shutdown`
+    /// takes it (write) after cancelling, so it returns only once every
+    /// started confirm has finished or rolled back.
+    pub in_flight: Arc<tokio::sync::RwLock<()>>,
 }
 
 /// Plan §10.3 steps 1–3. See `ExtensionInstaller::preview_install`.
@@ -407,12 +411,20 @@ pub async fn confirm(
             Err(expired())
         }
         Taken::Ready(pending) => {
+            // Admitted only before shutdown, and joined by it.
+            let admitted = Arc::clone(&ctx.previews.in_flight).read_owned().await;
+            if ctx.shutdown.is_cancelled() {
+                drop(admitted);
+                drop_preview(ctx, pending).await;
+                return Err(expired());
+            }
             // The commit runs as the installer's own task: once it has begun
             // (it may have drained the running revision), a dropped request
             // does not stop it half-way; it finishes or rolls back.
             let owner = Arc::clone(ctx);
             let consent = consent.clone();
             let task = tokio::spawn(async move {
+                let _admitted = admitted;
                 // Step 8: the staging directory goes on every outcome (after
                 // a successful move it holds nothing any more).
                 let staging = StagingGuard::new(&owner, pending.staging.clone(), None);
@@ -482,7 +494,7 @@ async fn commit(
                 instance: instance.to_string(),
             });
         }
-        transition::drain(ctx, &instance, RevokeReason::Updated).await?;
+        transition::drain(ctx, &lease, RevokeReason::Updated).await?;
     }
     if let Err(error) = place(ctx, &lease, &pending).await {
         if drained {

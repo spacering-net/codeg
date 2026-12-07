@@ -63,6 +63,14 @@ pub struct DevLinks {
     /// The last link generation handed out (generations never repeat in a
     /// process, across ids).
     pub last_generation: AtomicU64,
+    /// One link or unlink of an id at a time, from placing (or removing)
+    /// the link through pausing (or resuming) the installed copy.
+    pub ops: Mutex<BTreeMap<ExtensionId, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The lock that orders the links and unlinks of `id`.
+fn op_lock(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> Arc<tokio::sync::Mutex<()>> {
+    Arc::clone(hold(&ctx.dev_links.ops).entry(id.clone()).or_default())
 }
 
 /// Reload requests from R1's watcher, waiting for the worker.
@@ -289,9 +297,11 @@ pub async fn link(
 
     let instance = InstanceId::dev(id.clone());
     let lease = transition::acquire(ctx, &instance, SwitchOp::DevLink).await?;
+    let op = op_lock(ctx, &id);
+    let ordered = op.lock().await;
     if link_record(ctx, &id).is_some() {
         // Linked again: the earlier link's activation goes.
-        transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+        transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
     }
     let generation = LinkGeneration::new(
         ctx.dev_links
@@ -319,15 +329,19 @@ pub async fn link(
             linked_at_ms: now_ms(),
         },
     );
-    let paused_installed = match pause_installed(ctx, &id, generation).await {
+    let paused_installed = match pause_installed(ctx, &id, generation, &lease).await {
         Ok(paused) => paused,
         Err(error) => {
             remove_link_of(ctx, &id, generation);
+            drop(ordered);
             transition::announce(ctx, Some(&instance));
             return Err(error);
         }
     };
     set_paused_installed(ctx, &id, generation, paused_installed);
+    // An unlink waiting for this link sees it complete (link and pause),
+    // and undoes both.
+    drop(ordered);
     transition::set_blocked(ctx, &instance, None);
     transition::announce(ctx, Some(&instance));
     let activation = match transition::activate(ctx, &lease, ActivationCause::DevLink).await {
@@ -378,15 +392,21 @@ async fn latest_dev_settings(
 }
 
 /// Pauses the installed copy of `id` for the link of `generation` (already
-/// in place): takes its switch over (an install, enable or update in flight
+/// in place), while the link's `lease` still owns `dev:<id>`: takes the
+/// installed copy's switch over (an install, enable or update in flight
 /// gives up without publishing), writes the `PauseForDevLink` intent when it
 /// is enabled and has no stop pending (the intent first), then drains what
-/// runs. `Ok(true)` when it was paused.
+/// runs. `Ok(true)` when it was paused. Runs under the id's link/unlink
+/// order, so an unlink sees the pause it must undo.
 async fn pause_installed(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     generation: LinkGeneration,
+    lease: &transition::SwitchLease,
 ) -> Result<bool, InstallError> {
+    if !lease.token.is_valid() {
+        return Ok(false);
+    }
     let installed = InstanceId::installed(id.clone());
     let pause = transition::take_over(ctx, &installed, SwitchOp::DevLink);
     let record = store::load_records(ctx).await?.get(id).cloned();
@@ -407,7 +427,7 @@ async fn pause_installed(
         None => false,
     };
     if paused || transition::current_activation(ctx, &installed).is_some() {
-        transition::drain_logged(ctx, &installed, RevokeReason::Paused).await;
+        transition::drain_logged(ctx, &pause, RevokeReason::Paused).await;
     }
     drop(pause);
     Ok(paused)
@@ -452,12 +472,19 @@ pub async fn unlink(
     id: &ExtensionId,
 ) -> Result<DevUnlinkResponse, InstallError> {
     let instance = InstanceId::dev(id.clone());
+    if link_record(ctx, id).is_none() {
+        return Ok(DevUnlinkResponse { unlinked: false });
+    }
+    let lease = transition::take_over(ctx, &instance, SwitchOp::DevUnlink);
+    // After a link in progress has placed its link and paused the
+    // installed copy (its activation gives up: the switch was taken over).
+    let op = op_lock(ctx, id);
+    let ordered = op.lock().await;
     let Some(link) = link_record(ctx, id) else {
         return Ok(DevUnlinkResponse { unlinked: false });
     };
-    let lease = transition::take_over(ctx, &instance, SwitchOp::DevUnlink);
-    transition::drain_logged(ctx, &instance, RevokeReason::Unlinked).await;
-    // Only the link this unlink was asked for.
+    transition::drain_logged(ctx, &lease, RevokeReason::Unlinked).await;
+    // Only the link this unlink found.
     let removed = remove_link_of(ctx, id, link.generation).map(|state| state.record.generation);
     drop(lease);
     transition::set_blocked(ctx, &instance, None);
@@ -465,6 +492,7 @@ pub async fn unlink(
     // The installed copy runs again if it should: paused by this link, or
     // installed or enabled while the link was in place.
     resume_installed(ctx, id, removed).await;
+    drop(ordered);
     Ok(DevUnlinkResponse { unlinked: true })
 }
 
@@ -609,7 +637,7 @@ pub async fn handle_reload(
     let package = match inspected {
         Ok(package) if package.manifest.id == id => package,
         Ok(package) => {
-            transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+            transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
             transition::announce(ctx, Some(&instance));
             return Ok(stopped(format!(
                 "the linked folder now holds {}, not {id}",
@@ -617,19 +645,19 @@ pub async fn handle_reload(
             )));
         }
         Err(error) => {
-            transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+            transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
             transition::announce(ctx, Some(&instance));
             return Ok(stopped(error.to_string()));
         }
     };
     let grants = package.manifest.grants();
     if let Some(changes) = eligibility::dev_grant_change(link.confirmed_grants.as_ref(), &grants) {
-        transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+        transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
         require_consent(ctx, &id, request.generation);
         transition::announce(ctx, Some(&instance));
         return Ok(ReloadOutcome::ConsentRequired { changes });
     }
-    transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+    transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
     if !lease.token.is_valid() {
         return Ok(ReloadOutcome::Stale);
     }

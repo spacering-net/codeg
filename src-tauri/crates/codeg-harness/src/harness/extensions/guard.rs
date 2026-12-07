@@ -245,11 +245,10 @@ async fn suspend(
     let Candidate { id, reason, answer } = candidate;
     let at_ms = now_ms();
     let target = id.clone();
-    let intent = StopIntent::Suspend {
+    let written_intent = StopIntent::Suspend {
         reason: reason.clone(),
         requested_at_ms: at_ms,
     };
-    let written_intent = intent.clone();
     let checked = answer.clone();
     let written = store::update_records(ctx, move |_layout, _guard, records| {
         let Some(record) = records.extensions.get_mut(&target) else {
@@ -269,7 +268,7 @@ async fn suspend(
             .stop_intent
             .as_ref()
             .map_or(0, transition::intent_rank);
-        if transition::intent_rank(&written_intent) >= existing {
+        if transition::intent_rank(&written_intent) > existing {
             record.stop_intent = Some(written_intent);
             store::commit_change(record);
         }
@@ -295,13 +294,13 @@ async fn suspend(
         SuspensionReason::ApprovalWithdrawn => RevokeReason::ApprovalWithdrawn,
         _ => RevokeReason::Suspended,
     };
-    transition::drain_logged(ctx, &instance, revoke).await;
+    transition::drain_logged(ctx, &lease, revoke).await;
     let suspension = Suspension {
         reason: reason.clone(),
         revision: answer.asked.revision,
         at_ms,
     };
-    let recorded = record_suspension(ctx, &id, &answer, &suspension, &intent).await;
+    let recorded = record_suspension(ctx, &id, &answer, &suspension).await;
     drop(lease);
     if let Err(error) = recorded {
         transition::set_blocked(
@@ -311,7 +310,7 @@ async fn suspend(
                 reason: reason.clone(),
             }),
         );
-        spawn_persist_retry(ctx, id.clone(), answer, suspension, intent);
+        spawn_persist_retry(ctx, id.clone(), answer, suspension);
         transition::announce(ctx, Some(&instance));
         return Err(failed.unwrap_or(error));
     }
@@ -328,18 +327,16 @@ async fn suspend(
 /// The last write of a suspension, under the lock: only while the record is
 /// still the official install `answer` was asked about (an uninstall and a
 /// reinstall, or an update, during the drain make it another one), the
-/// suspension is set; the intent is cleared only when it is still `intent`.
+/// suspension is set and a suspension intent cleared.
 async fn record_suspension(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     answer: &SrnAnswer,
     suspension: &Suspension,
-    intent: &StopIntent,
 ) -> Result<(), InstallError> {
     let target = id.clone();
     let answer = answer.clone();
     let suspension = suspension.clone();
-    let intent = intent.clone();
     store::update_records(ctx, move |_layout, _guard, records| {
         let Some(record) = records
             .extensions
@@ -352,7 +349,10 @@ async fn record_suspension(
         if record.suspension.is_none() {
             record.suspension = Some(suspension);
         }
-        if record.stop_intent.as_ref() == Some(&intent) {
+        // Any suspension intent is carried out once the suspension is
+        // recorded (this one, or an earlier one kept by the first write);
+        // a disable or an uninstall intent stays for its own operation.
+        if matches!(record.stop_intent, Some(StopIntent::Suspend { .. })) {
             record.stop_intent = None;
         }
         if *record != before {
@@ -371,7 +371,6 @@ fn spawn_persist_retry(
     id: ExtensionId,
     answer: SrnAnswer,
     suspension: Suspension,
-    intent: StopIntent,
 ) {
     let ctx = Arc::clone(ctx);
     tokio::spawn(async move {
@@ -380,7 +379,7 @@ fn spawn_persist_retry(
                 _ = ctx.shutdown.cancelled() => return,
                 _ = tokio::time::sleep(PERSIST_RETRY_EVERY) => {}
             }
-            match record_suspension(&ctx, &id, &answer, &suspension, &intent).await {
+            match record_suspension(&ctx, &id, &answer, &suspension).await {
                 Ok(()) => {
                     transition::announce(&ctx, Some(&InstanceId::installed(id.clone())));
                     return;

@@ -197,6 +197,13 @@ where
         let before = records.clone();
         let out = work(&layout, guard, &mut records)?;
         if records != before {
+            // A record removed by `work` still counts for the high-water
+            // mark (a file without one, from an older Codeg, gets it here).
+            let high_water = generation_high_water(&before).max(generation_high_water(&records));
+            records.extra.insert(
+                GENERATION_HIGH_WATER.to_owned(),
+                serde_json::Value::from(high_water.get()),
+            );
             save_records(&layout, guard, &records)?;
             // Published while the lock still orders the writers, so two
             // commits never refresh the memory in the reverse order.
