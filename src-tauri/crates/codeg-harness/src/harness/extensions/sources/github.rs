@@ -1,16 +1,18 @@
 //! GitHub and GitHub Enterprise repositories (extensions plan §10.1
 //! "GitHub", "凭据"; plan deltas D20, D40). Stream I3.
 //!
-//! - Credentials: `GitCredentialProvider::credential_for(host)` at the start
-//!   of every operation, before its first API call. `Ok(None)` → anonymous
+//! - Credentials: `GitCredentialProvider::credential_for(host)` before
+//!   every API request and every download. `Ok(None)` → anonymous
 //!   (rate-limited; the error suggests adding an account); an `Err` (an
 //!   account whose token cannot be read) fails, never falls back to
 //!   anonymous (D40). A private repository without an account answers 404,
 //!   reported as `AuthRequired`.
 //! - API base: the credential's `api_base`, else
-//!   `credentials::github_api_base(host, overrides)`; for github.com the
-//!   test override `CODEG_EXT_GITHUB_API_BASE` wins over both (D29). The
-//!   token goes only to the API's own origin.
+//!   `credentials::github_api_base(host, overrides)` (which applies the test
+//!   override `CODEG_EXT_GITHUB_API_BASE` for github.com, D29). An
+//!   account's token goes only to its own API's origin: the override never
+//!   replaces an account's API, so a debug build never sends a stored token
+//!   to it.
 //! - Source tarballs: anonymous github.com downloads from
 //!   `overrides.codeload_base()` (`/{owner}/{repo}/tar.gz/{sha}`, no token);
 //!   with an account, or on Enterprise, from the API's
@@ -113,19 +115,14 @@ impl GithubSource {
     async fn access(&self, host: &str) -> Result<Access, SourceError> {
         let host = host.trim().to_ascii_lowercase();
         let credential = self.credentials.credential_for(&host).await?;
-        let configured = credential
+        // An account's own API base, never the test override: the token is
+        // sent to that origin.
+        let api_base = credential
             .as_ref()
             .map(|credential| credential.api_base.trim().trim_end_matches('/'))
             .filter(|base| !base.is_empty())
-            .map(str::to_owned);
-        let api_base = match (&self.overrides.github_api_base, configured) {
-            // The test override (debug and test builds only, D29) replaces
-            // github.com's API whoever asks, so a fake GitHub sees the
-            // account's requests too.
-            (Some(base), _) if host == GITHUB_HOST => base.clone(),
-            (_, Some(base)) => base,
-            _ => github_api_base(&host, &self.overrides),
-        };
+            .map(str::to_owned)
+            .unwrap_or_else(|| github_api_base(&host, &self.overrides));
         Ok(Access {
             host,
             api_base,
@@ -146,24 +143,25 @@ impl Source for GithubSource {
         ctx: &SourceContext,
     ) -> Result<ResolvedSource, SourceError> {
         let target = Target::of(spec)?;
-        let access = self.access(&target.host).await?;
-        let cancel = &ctx.cancel;
         let (owner, repo) = (target.owner, target.repo);
+        let api = RepoApi {
+            source: self,
+            host: target.host.clone(),
+            owner,
+            repo,
+            cancel: &ctx.cancel,
+        };
         // The repository first: a private one answers 404 to anonymous
         // requests (told apart from a missing ref), and it names the
         // default branch.
-        let default_branch = repository_default_branch(&access, owner, repo, cancel).await?;
+        let default_branch = api.default_branch().await?;
         let (git_ref, commit, asset) = match target.git_ref {
             Some(git_ref) if is_commit_sha(git_ref) => {
-                let commit =
-                    confirm_commit(&access, owner, repo, &git_ref.to_ascii_lowercase(), cancel)
-                        .await?;
+                let commit = api.confirm_commit(&git_ref.to_ascii_lowercase()).await?;
                 (GitRefResolution::Commit, commit, None)
             }
             Some(git_ref) => {
-                if let Some(commit) =
-                    ref_commit(&access, owner, repo, RefKind::Branch, git_ref, cancel).await?
-                {
+                if let Some(commit) = api.ref_commit(RefKind::Branch, git_ref).await? {
                     (
                         GitRefResolution::Branch {
                             name: git_ref.to_owned(),
@@ -171,9 +169,7 @@ impl Source for GithubSource {
                         commit,
                         None,
                     )
-                } else if let Some(commit) =
-                    ref_commit(&access, owner, repo, RefKind::Tag, git_ref, cancel).await?
-                {
+                } else if let Some(commit) = api.ref_commit(RefKind::Tag, git_ref).await? {
                     (
                         GitRefResolution::Tag {
                             name: git_ref.to_owned(),
@@ -183,10 +179,7 @@ impl Source for GithubSource {
                     )
                 } else {
                     return Err(SourceError::NotFound {
-                        message: format!(
-                            "{owner}/{repo} on {} has no branch or tag {git_ref:?}",
-                            access.host
-                        ),
+                        message: format!("{} has no branch or tag {git_ref:?}", api.name()),
                     });
                 }
             }
@@ -195,7 +188,7 @@ impl Source for GithubSource {
                 // spec naming a subdirectory asks for that directory's
                 // source instead.
                 let release = if target.subdir.is_none() {
-                    latest_release(&access, owner, repo, cancel).await?
+                    api.latest_release().await?
                 } else {
                     None
                 };
@@ -204,7 +197,8 @@ impl Source for GithubSource {
                         tag,
                         asset: Some(asset),
                     }) => {
-                        let commit = ref_commit(&access, owner, repo, RefKind::Tag, &tag, cancel)
+                        let commit = api
+                            .ref_commit(RefKind::Tag, &tag)
                             .await?
                             .ok_or_else(|| SourceError::NotFound {
                                 message: format!(
@@ -214,21 +208,15 @@ impl Source for GithubSource {
                         (GitRefResolution::LatestRelease { tag }, commit, Some(asset))
                     }
                     _ => {
-                        let commit = ref_commit(
-                            &access,
-                            owner,
-                            repo,
-                            RefKind::Branch,
-                            &default_branch,
-                            cancel,
-                        )
-                        .await?
-                        .ok_or_else(|| SourceError::NotFound {
-                            message: format!(
-                                "{owner}/{repo} on {} has no default branch {default_branch:?}",
-                                access.host
-                            ),
-                        })?;
+                        let commit = api
+                            .ref_commit(RefKind::Branch, &default_branch)
+                            .await?
+                            .ok_or_else(|| SourceError::NotFound {
+                                message: format!(
+                                    "{} has no default branch {default_branch:?}",
+                                    api.name()
+                                ),
+                            })?;
                         (
                             GitRefResolution::DefaultBranch {
                                 name: default_branch,
@@ -242,16 +230,15 @@ impl Source for GithubSource {
         };
         tracing::debug!(
             target: "codeg_lib::extensions::sources",
-            host = %access.host,
+            host = %api.host,
             owner = %owner,
             repo = %repo,
             commit = %commit,
             release_asset = asset.is_some(),
-            anonymous = access.credential.is_none(),
             "resolved a GitHub source"
         );
         Ok(ResolvedSource::Github {
-            host: access.host.clone(),
+            host: api.host.clone(),
             owner: owner.to_owned(),
             repo: repo.to_owned(),
             subdir: target.subdir.cloned(),
@@ -296,6 +283,8 @@ impl Source for GithubSource {
                 message: format!("{commit:?} is not a commit SHA"),
             });
         }
+        // Asked right before the download (D40: an unusable account fails
+        // here, nothing goes out anonymously).
         let access = self.access(host).await?;
         let root = staging.join(PACKAGE_DIR);
         let (download, outcome) = match asset {
@@ -553,35 +542,6 @@ fn same_origin(url: &str, base: &str) -> bool {
     }
 }
 
-/// A GET of the API.
-async fn api_get(
-    access: &Access,
-    url: &str,
-    cancel: &CancellationToken,
-) -> Result<Value, SourceError> {
-    fetch::get_json(
-        url,
-        access.bearer_for(url),
-        METADATA_TIMEOUT,
-        METADATA_CAP,
-        cancel,
-    )
-    .await
-}
-
-/// [`api_get`], `None` on 404.
-async fn api_get_optional(
-    access: &Access,
-    url: &str,
-    cancel: &CancellationToken,
-) -> Result<Option<Value>, SourceError> {
-    match api_get(access, url, cancel).await {
-        Ok(value) => Ok(Some(value)),
-        Err(SourceError::NotFound { .. }) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 /// The non-empty string at `pointer` of an API answer.
 fn text_at<'v>(value: &'v Value, pointer: &str, what: &str) -> Result<&'v str, SourceError> {
     value
@@ -609,40 +569,6 @@ fn commit_sha(text: &str, what: &str) -> Result<String, SourceError> {
     }
 }
 
-/// `GET /repos/{owner}/{repo}`: its default branch.
-async fn repository_default_branch(
-    access: &Access,
-    owner: &str,
-    repo: &str,
-    cancel: &CancellationToken,
-) -> Result<String, SourceError> {
-    let url = access.repo_url(owner, repo, "");
-    let answer = api_get(access, &url, cancel)
-        .await
-        .map_err(|error| access.explain(error, true))?;
-    Ok(text_at(&answer, "/default_branch", "the repository")?.to_owned())
-}
-
-/// `GET /repos/{owner}/{repo}/git/commits/{sha}`: the commit exists.
-async fn confirm_commit(
-    access: &Access,
-    owner: &str,
-    repo: &str,
-    sha: &str,
-    cancel: &CancellationToken,
-) -> Result<String, SourceError> {
-    let url = access.repo_url(owner, repo, &format!("/git/commits/{sha}"));
-    let answer = api_get(access, &url, cancel)
-        .await
-        .map_err(|error| match error {
-            SourceError::NotFound { .. } => SourceError::NotFound {
-                message: format!("{owner}/{repo} on {} has no commit {sha}", access.host),
-            },
-            other => access.explain(other, false),
-        })?;
-    commit_sha(text_at(&answer, "/sha", "the commit")?, "the commit")
-}
-
 /// Which namespace a ref name is looked up in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RefKind {
@@ -667,98 +593,151 @@ fn encode_ref(name: &str) -> String {
         .join("/")
 }
 
-/// The commit `refs/{heads|tags}/{name}` points at, `None` when there is no
-/// such ref (`GET …/git/ref/…` answers 404, or a list of refs that merely
-/// start with the name). Annotated tags are followed to their commit.
-async fn ref_commit(
-    access: &Access,
-    owner: &str,
-    repo: &str,
-    kind: RefKind,
-    name: &str,
-    cancel: &CancellationToken,
-) -> Result<Option<String>, SourceError> {
-    let what = format!("refs/{}/{name}", kind.segment());
-    let url = access.repo_url(
-        owner,
-        repo,
-        &format!("/git/ref/{}/{}", kind.segment(), encode_ref(name)),
-    );
-    let Some(answer) = api_get_optional(access, &url, cancel)
-        .await
-        .map_err(|error| access.explain(error, false))?
-    else {
-        return Ok(None);
-    };
-    if !answer.is_object() {
-        return Ok(None);
-    }
-    let mut object_type = text_at(&answer, "/object/type", &what)?.to_owned();
-    let mut sha = commit_sha(text_at(&answer, "/object/sha", &what)?, &what)?;
-    for _ in 0..MAX_TAG_DEPTH {
-        if object_type != "tag" {
-            break;
-        }
-        let url = access.repo_url(owner, repo, &format!("/git/tags/{sha}"));
-        let tag = api_get(access, &url, cancel)
-            .await
-            .map_err(|error| access.explain(error, false))?;
-        object_type = text_at(&tag, "/object/type", &what)?.to_owned();
-        sha = commit_sha(text_at(&tag, "/object/sha", &what)?, &what)?;
-    }
-    if object_type != "commit" {
-        return Err(SourceError::NotFound {
-            message: format!("{what} of {owner}/{repo} points at a {object_type}, not a commit"),
-        });
-    }
-    Ok(Some(sha))
-}
-
 /// The latest release: its tag and its [`RELEASE_ASSET_NAME`] asset.
 struct Release {
     tag: String,
     asset: Option<ReleaseAsset>,
 }
 
-/// `GET /repos/{owner}/{repo}/releases/latest` (drafts and prereleases are
-/// not "latest"); `None` when there is no release.
-async fn latest_release(
-    access: &Access,
-    owner: &str,
-    repo: &str,
-    cancel: &CancellationToken,
-) -> Result<Option<Release>, SourceError> {
-    let url = access.repo_url(owner, repo, "/releases/latest");
-    let Some(answer) = api_get_optional(access, &url, cancel)
-        .await
-        .map_err(|error| access.explain(error, false))?
-    else {
-        return Ok(None);
-    };
-    let tag = text_at(&answer, "/tag_name", "the latest release")?.to_owned();
-    let asset = answer
-        .get("assets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|asset| asset.get("name").and_then(Value::as_str) == Some(RELEASE_ASSET_NAME))
-        .and_then(|asset| {
-            // `url` is the API's address of the asset (it sends the file
-            // with `Accept: application/octet-stream`, private repositories
-            // included); the browser address is the fallback.
-            let url = asset
-                .get("url")
-                .and_then(Value::as_str)
-                .or_else(|| asset.get("browser_download_url").and_then(Value::as_str))
-                .filter(|url| !url.is_empty())?;
-            Some(ReleaseAsset {
-                name: RELEASE_ASSET_NAME.to_owned(),
-                url: url.to_owned(),
-                size: asset.get("size").and_then(Value::as_u64),
-                sha256: None,
-            })
-        });
-    Ok(Some(Release { tag, asset }))
+/// One repository's REST API. Every request first asks the provider for
+/// the host's account (D40: an unusable account fails before anything goes
+/// out; an account added or removed meanwhile is used from the next
+/// request on).
+struct RepoApi<'s> {
+    source: &'s GithubSource,
+    /// Lowercase.
+    host: String,
+    owner: &'s str,
+    repo: &'s str,
+    cancel: &'s CancellationToken,
+}
+
+impl RepoApi<'_> {
+    /// `owner/repo on host`, for messages.
+    fn name(&self) -> String {
+        format!("{}/{} on {}", self.owner, self.repo, self.host)
+    }
+
+    /// `GET {api}/repos/{owner}/{repo}{tail}`: the answer, or `None` on
+    /// 404. At the repository step (`repository_step`) without an account a
+    /// 404 is a private repository: `AuthRequired`.
+    async fn get(&self, tail: &str, repository_step: bool) -> Result<Option<Value>, SourceError> {
+        let access = self.source.access(&self.host).await?;
+        let url = access.repo_url(self.owner, self.repo, tail);
+        let answer = fetch::get_json(
+            &url,
+            access.bearer_for(&url),
+            METADATA_TIMEOUT,
+            METADATA_CAP,
+            self.cancel,
+        )
+        .await;
+        match answer {
+            Ok(value) => Ok(Some(value)),
+            Err(SourceError::NotFound { .. })
+                if !(repository_step && access.credential.is_none()) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(access.explain(error, repository_step)),
+        }
+    }
+
+    /// `GET /repos/{owner}/{repo}`: its default branch.
+    async fn default_branch(&self) -> Result<String, SourceError> {
+        let answer = self
+            .get("", true)
+            .await?
+            .ok_or_else(|| SourceError::NotFound {
+                message: format!(
+                    "{} does not exist or the account cannot see it",
+                    self.name()
+                ),
+            })?;
+        Ok(text_at(&answer, "/default_branch", "the repository")?.to_owned())
+    }
+
+    /// `GET /repos/{owner}/{repo}/git/commits/{sha}`: the commit exists.
+    async fn confirm_commit(&self, sha: &str) -> Result<String, SourceError> {
+        let answer = self
+            .get(&format!("/git/commits/{sha}"), false)
+            .await?
+            .ok_or_else(|| SourceError::NotFound {
+                message: format!("{} has no commit {sha}", self.name()),
+            })?;
+        commit_sha(text_at(&answer, "/sha", "the commit")?, "the commit")
+    }
+
+    /// The commit `refs/{heads|tags}/{name}` points at, `None` when there
+    /// is no such ref (`GET …/git/ref/…` answers 404, or a list of refs
+    /// that merely start with the name). Annotated tags are followed to
+    /// their commit (`GET …/git/tags/{sha}`).
+    async fn ref_commit(&self, kind: RefKind, name: &str) -> Result<Option<String>, SourceError> {
+        let what = format!("refs/{}/{name}", kind.segment());
+        let tail = format!("/git/ref/{}/{}", kind.segment(), encode_ref(name));
+        let Some(answer) = self.get(&tail, false).await? else {
+            return Ok(None);
+        };
+        if !answer.is_object() {
+            return Ok(None);
+        }
+        let mut object_type = text_at(&answer, "/object/type", &what)?.to_owned();
+        let mut sha = commit_sha(text_at(&answer, "/object/sha", &what)?, &what)?;
+        for _ in 0..MAX_TAG_DEPTH {
+            if object_type != "tag" {
+                break;
+            }
+            let tag = self
+                .get(&format!("/git/tags/{sha}"), false)
+                .await?
+                .ok_or_else(|| SourceError::NotFound {
+                    message: format!("{} has no tag object {sha} ({what})", self.name()),
+                })?;
+            object_type = text_at(&tag, "/object/type", &what)?.to_owned();
+            sha = commit_sha(text_at(&tag, "/object/sha", &what)?, &what)?;
+        }
+        if object_type != "commit" {
+            return Err(SourceError::NotFound {
+                message: format!(
+                    "{what} of {} points at a {object_type}, not a commit",
+                    self.name()
+                ),
+            });
+        }
+        Ok(Some(sha))
+    }
+
+    /// `GET /repos/{owner}/{repo}/releases/latest` (drafts and prereleases
+    /// are not "latest"); `None` when there is no release.
+    async fn latest_release(&self) -> Result<Option<Release>, SourceError> {
+        let Some(answer) = self.get("/releases/latest", false).await? else {
+            return Ok(None);
+        };
+        let tag = text_at(&answer, "/tag_name", "the latest release")?.to_owned();
+        let asset = answer
+            .get("assets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|asset| asset.get("name").and_then(Value::as_str) == Some(RELEASE_ASSET_NAME))
+            .and_then(|asset| {
+                // `url` is the API's address of the asset (it sends the file
+                // with `Accept: application/octet-stream`, private repositories
+                // included); the browser address is the fallback.
+                let url = asset
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .or_else(|| asset.get("browser_download_url").and_then(Value::as_str))
+                    .filter(|url| !url.is_empty())?;
+                Some(ReleaseAsset {
+                    name: RELEASE_ASSET_NAME.to_owned(),
+                    url: url.to_owned(),
+                    size: asset.get("size").and_then(Value::as_u64),
+                    sha256: None,
+                })
+            });
+        Ok(Some(Release { tag, asset }))
+    }
 }
 
 /// Where the source tarball of `commit` is downloaded from: codeload for
@@ -1342,6 +1321,23 @@ mod tests {
         GithubSource::new(credentials, overrides_for(github))
     }
 
+    /// An account for `host` whose API is the fake's (`prefix` included).
+    fn account_on(
+        github: &FakeGithub,
+        host: &str,
+        prefix: &str,
+        token: &str,
+    ) -> Arc<FakeGitCredentials> {
+        let credentials = Arc::new(FakeGitCredentials::new());
+        credentials.insert(GitCredential {
+            host: host.to_owned(),
+            api_base: format!("{}{prefix}", github.api.origin),
+            username: "me".to_owned(),
+            token: SecretValue::new(token),
+        });
+        credentials
+    }
+
     fn source_ctx() -> SourceContext {
         SourceContext::new(CancellationToken::new())
     }
@@ -1808,11 +1804,7 @@ mod tests {
             }
 
             let anonymous_requests = github.api.seen().len();
-            let credentials = Arc::new(FakeGitCredentials::with_token(
-                GITHUB_HOST,
-                "me",
-                "ghp_private",
-            ));
+            let credentials = account_on(&github, GITHUB_HOST, "", "ghp_private");
             let source = with_accounts(&github, &credentials);
             let resolved = source
                 .resolve(&spec(input), &source_ctx())
@@ -1842,7 +1834,10 @@ mod tests {
             assert!(with_account
                 .iter()
                 .any(|seen| seen.path() == format!("/repos/acme/board/tarball/{main}")));
-            assert!(credentials.asked().iter().all(|host| host == GITHUB_HOST));
+            // The provider is asked before every request (D40).
+            let asked = credentials.asked();
+            assert_eq!(asked.len(), with_account.len(), "{asked:?}");
+            assert!(asked.iter().all(|host| host == GITHUB_HOST));
         })
         .await;
     }
@@ -1964,13 +1959,7 @@ mod tests {
                 Vec::new(),
             )
             .await;
-            let credentials = Arc::new(FakeGitCredentials::new());
-            credentials.insert(GitCredential {
-                host: "ghe.example".to_owned(),
-                api_base: format!("{}/api/v3", github.api.origin),
-                username: "me".to_owned(),
-                token: SecretValue::new("ghe_token"),
-            });
+            let credentials = account_on(&github, "ghe.example", "/api/v3", "ghe_token");
             // The github.com overrides point at the same server without the
             // prefix: used for Enterprise, every request would miss.
             let source = with_accounts(&github, &credentials);
@@ -2024,11 +2013,7 @@ mod tests {
                 Vec::new(),
             )
             .await;
-            let credentials = Arc::new(FakeGitCredentials::with_token(
-                GITHUB_HOST,
-                "me",
-                "ghp_public",
-            ));
+            let credentials = account_on(&github, GITHUB_HOST, "", "ghp_public");
             let source = with_accounts(&github, &credentials);
             let input = "github:acme/board#main";
             let resolved = source
@@ -2052,6 +2037,27 @@ mod tests {
             assert_eq!(downloads.len(), 1);
             assert_eq!(downloads[0].path(), format!("/acme/board/tar.gz/{main}"));
             assert_eq!(downloads[0].header("authorization"), None);
+
+            // The test override never replaces an account's own API: a
+            // stored github.com token is not sent to the override's host.
+            let real = Arc::new(FakeGitCredentials::with_token(
+                GITHUB_HOST,
+                "me",
+                "ghp_real",
+            ));
+            let access = with_accounts(&github, &real)
+                .access(GITHUB_HOST)
+                .await
+                .expect("access");
+            assert_eq!(access.api_base, "https://api.github.com");
+            assert!(access
+                .bearer_for(&format!("{}/repos/acme/board", github.api.origin))
+                .is_none());
+            let anonymous_access = anonymous(&github)
+                .access(GITHUB_HOST)
+                .await
+                .expect("access");
+            assert_eq!(anonymous_access.api_base, github.api.origin);
         })
         .await;
     }
