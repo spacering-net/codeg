@@ -458,35 +458,40 @@ pub async fn download(
         .await
         .map_err(io_at(&partial))?;
     // The total timeout covers the request, the body and getting it onto
-    // the disk.
+    // the disk; the rename after it is checked against the same deadline.
+    let deadline = request
+        .total_timeout
+        .map(|limit| tokio::time::Instant::now() + limit);
+    let took_too_long = || SourceError::Network {
+        message: format!(
+            "downloading {} took longer than {} s",
+            location(&url),
+            request.total_timeout.unwrap_or_default().as_secs()
+        ),
+    };
     let received = within(request.total_timeout, async {
         let downloaded = receive(&request, &url, &mut file, cancel).await?;
         persist(&mut file, &partial).await?;
         Ok::<Downloaded, SourceError>(downloaded)
     })
     .await
-    .unwrap_or_else(|| {
-        Err(SourceError::Network {
-            message: format!(
-                "downloading {} took longer than {} s",
-                location(&url),
-                request.total_timeout.unwrap_or_default().as_secs()
-            ),
-        })
-    });
+    .unwrap_or_else(|| Err(took_too_long()));
     let outcome = match received {
-        // A cancel that came while the file was being synced still wins.
-        Ok(_) if cancel.is_cancelled() => {
-            drop(file);
-            Err(SourceError::Cancelled)
-        }
         Ok(downloaded) => {
             // Closed before the rename (Windows renames open files poorly).
             drop(file);
-            tokio::fs::rename(&partial, dest)
-                .await
-                .map(|()| downloaded)
-                .map_err(io_at(dest))
+            // The rename is awaited to the end, so nothing is in flight when
+            // a late cancel or the deadline removes the file below.
+            match tokio::fs::rename(&partial, dest).await {
+                Err(error) => Err(io_at(dest)(error)),
+                // A cancel that came while the file was synced or renamed
+                // still wins, and so does the deadline.
+                Ok(()) if cancel.is_cancelled() => Err(SourceError::Cancelled),
+                Ok(()) if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) => {
+                    Err(took_too_long())
+                }
+                Ok(()) => Ok(downloaded),
+            }
         }
         Err(error) => {
             // A write the timeout cut off may still be in flight: wait for it

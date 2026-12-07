@@ -26,7 +26,7 @@ use codeg_extension::install::{
 use codeg_extension::manifest::{HostCompat, PackageRules, MANIFEST_FILE_NAME};
 use codeg_extension::tree_hash::ExecutableBits;
 use codeg_extension::unpack::{
-    list_archive_entries, unpack_archive_file, ArchiveFormat, UnpackOptions,
+    common_top_dir, list_archive_entries, unpack_archive_file, ArchiveFormat, UnpackOptions,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -213,20 +213,20 @@ fn unpack_and_inspect(
 }
 
 /// Whether the package root is the archive's one top directory: the
-/// manifest is not at the top, every entry is that directory or inside it,
-/// and the manifest is directly in it (an archive made by zipping a
-/// folder).
+/// manifest is not at the top, every entry is inside one directory, and the
+/// manifest is directly in it (an archive made by zipping a folder).
 ///
-/// Names are compared by their first segment, not by a trailing `/`: a tar
-/// may write a directory entry without one (`tar::Builder::append_dir`
-/// does). A one-segment entry named like the top directory is therefore
-/// taken for it; were it a file, the strip would leave it out.
+/// `list_archive_entries` ends every directory entry with `/` (tar entries
+/// written without one, zip entries marked only by their mode), so a
+/// one-segment name without `/` is a file and there is no wrapper: a file
+/// named like the directory is then refused by the unpacker as a conflict
+/// instead of being stripped away.
 fn wrapped_in_top_dir(names: &[String]) -> bool {
-    let normalized: Vec<String> = names
+    let slashed: Vec<String> = names.iter().map(|name| name.replace('\\', "/")).collect();
+    let normalized: Vec<String> = slashed
         .iter()
         .map(|name| {
-            name.replace('\\', "/")
-                .split('/')
+            name.split('/')
                 .filter(|segment| !segment.is_empty() && *segment != ".")
                 .collect::<Vec<_>>()
                 .join("/")
@@ -235,16 +235,7 @@ fn wrapped_in_top_dir(names: &[String]) -> bool {
     if normalized.iter().any(|name| name == MANIFEST_FILE_NAME) {
         return false;
     }
-    let mut top: Option<&str> = None;
-    for name in normalized.iter().filter(|name| !name.is_empty()) {
-        let first = name.split('/').next().unwrap_or(name.as_str());
-        match top {
-            Some(seen) if seen != first => return false,
-            Some(_) => {}
-            None => top = Some(first),
-        }
-    }
-    match top {
+    match common_top_dir(slashed.iter().map(String::as_str)) {
         Some(top) => {
             let wanted = format!("{top}/{MANIFEST_FILE_NAME}");
             normalized.iter().any(|name| *name == wanted)
@@ -584,6 +575,21 @@ mod tests {
             .expect("tgz with directory entries");
             assert_eq!(from_dirs.content_sha256, from_zip.content_sha256);
             assert!(from_dirs.root.join("codeg-extension.json").is_file());
+            // A file named like the wrapper is no wrapper: the unpacker
+            // refuses the file and the directory as a conflict.
+            let clash: &[u8] = b"clash";
+            let clash_server = TestServer::serving(zip_of(&[
+                ("acme-board-1.0.0", clash),
+                ("acme-board-1.0.0/codeg-extension.json", manifest.as_slice()),
+            ]))
+            .await;
+            let clash_staging = staging_in(&base.path().join("clash"));
+            let outcome = install(&clash_server.url("/clash.zip"), None, &clash_staging).await;
+            assert!(
+                matches!(outcome, Err(SourceError::Unpack(_))),
+                "{outcome:?}"
+            );
+            assert!(listing(&clash_staging).is_empty());
             // An archive without a wrapper directory unpacks as it is.
             let flat = install(
                 &flat_server.url("/flat.zip"),

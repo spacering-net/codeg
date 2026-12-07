@@ -337,6 +337,16 @@ fn is_macos_zip_metadata(raw: &str, is_dir: bool) -> bool {
     }
 }
 
+/// Whether a zip entry is a directory: its name ends with a separator, or
+/// its Unix mode says so. Listing, the `__MACOSX/` check and unpacking all
+/// use this one rule.
+fn zip_entry_is_dir(file: &zip::read::ZipFile<'_>) -> bool {
+    file.is_dir()
+        || file
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o040000)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Dir,
@@ -817,7 +827,7 @@ pub fn unpack_zip<R: Read + Seek>(
         extractor.check_cancel()?;
         let mut file = archive.by_index(index).map_err(archive_error)?;
         let raw = file.name().to_owned();
-        let is_dir = file.is_dir();
+        let is_dir = zip_entry_is_dir(&file);
         if is_macos_zip_metadata(&raw, is_dir) {
             if !is_dir {
                 extractor.report.skipped += 1;
@@ -888,8 +898,10 @@ pub fn unpack_archive_file(
 
 /// The entry names of an archive file (`/`-separated, unchecked), to decide
 /// [`UnpackOptions::strip_components`] (see [`common_top_dir`]) before
-/// unpacking. A zip's top-level `__MACOSX/` entries are left out, as
-/// [`unpack_zip`] skips them.
+/// unpacking. A directory entry's name always ends with `/` (a tar may
+/// write one without it; a zip may mark one only by its mode), so a
+/// one-segment name without `/` is a file. A zip's top-level `__MACOSX/`
+/// entries are left out, as [`unpack_zip`] skips them.
 pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> {
     let mut file = fs::File::open(archive).map_err(io_at(archive))?;
     let mut head = [0u8; 512];
@@ -910,10 +922,15 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
             let mut zip = zip::ZipArchive::new(reader).map_err(archive_error)?;
             for index in 0..zip.len() {
                 let entry = zip.by_index(index).map_err(archive_error)?;
-                if is_macos_zip_metadata(entry.name(), entry.is_dir()) {
+                let is_dir = zip_entry_is_dir(&entry);
+                if is_macos_zip_metadata(entry.name(), is_dir) {
                     continue;
                 }
-                names.push(entry.name().replace('\\', "/"));
+                let mut name = entry.name().replace('\\', "/");
+                if is_dir && !name.ends_with('/') {
+                    name.push('/');
+                }
+                names.push(name);
             }
         }
         Some(format) => {
@@ -930,7 +947,11 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
                 if entry_type.is_pax_global_extensions() || entry_type.is_pax_local_extensions() {
                     continue;
                 }
-                names.push(utf8(entry.path_bytes().into_owned())?);
+                let mut name = utf8(entry.path_bytes().into_owned())?;
+                if entry_type.is_dir() && !name.ends_with('/') {
+                    name.push('/');
+                }
+                names.push(name);
             }
         }
         None => {
