@@ -21,7 +21,7 @@ use crate::models::token_usage::{TokenUsageBreakdownItem, TokenUsageFilter, Toke
 /// `usage/summary`. A read-only token usage summary over `range`.
 ///
 /// The range is `[start, end)` in Unix epoch milliseconds, each end within
-/// 1970-01-01 … 9999-12-31 UTC. An open end is resolved to the moment of the
+/// the years 0000 … 9999 UTC. An open end is resolved to the moment of the
 /// call; an open start stays open (from the first recorded turn) and is
 /// reported as the first turn found, or left absent when there is none.
 /// `folderId` includes the worktree folders created under it (the report
@@ -29,7 +29,8 @@ use crate::models::token_usage::{TokenUsageBreakdownItem, TokenUsageFilter, Toke
 ///
 /// The dashboard's scan keeps the newest turns when a range holds more than
 /// it sums (`truncated`); the reported `range.start` is then the earliest
-/// turn actually summed (CCR M3-2). `conversationCount` counts the distinct
+/// turn actually summed, and other turns at that same millisecond may be
+/// left out (CCR M3-2). `conversationCount` counts the distinct
 /// conversations of the summed turns (the dashboard's headline count follows
 /// the workspace list instead, which is not what the contract describes).
 /// Errors: `invalid_params` (a time out of range, `start` after `end`, a
@@ -94,16 +95,19 @@ pub async fn summary(
     })
 }
 
+/// 0000-01-01T00:00:00Z.
+const MIN_RANGE_MILLIS: i64 = -62_167_219_200_000;
 /// The last millisecond of 9999-12-31 UTC.
 const MAX_RANGE_MILLIS: i64 = 253_402_300_799_999;
 
-/// A range end as a time. Only 1970-01-01 … 9999-12-31 UTC: the dashboard's
-/// chart bucketing steps a millisecond back from the end and shifts by the
-/// time zone with unchecked arithmetic, which panics at chrono's limits.
+/// A range end as a time. Only the years 0000 … 9999 UTC (signed epoch
+/// milliseconds, pre-1970 included): the dashboard's chart bucketing steps a
+/// millisecond back from the end and shifts by the time zone with unchecked
+/// arithmetic, which panics at chrono's own limits, far outside these years.
 fn at_millis(millis: i64) -> ExtResult<DateTime<Utc>> {
-    if !(0..=MAX_RANGE_MILLIS).contains(&millis) {
+    if !(MIN_RANGE_MILLIS..=MAX_RANGE_MILLIS).contains(&millis) {
         return Err(ExtError::invalid_params(format!(
-            "{millis} is outside 1970-01-01 … 9999-12-31 UTC"
+            "{millis} is outside the years 0000 … 9999 UTC"
         )));
     }
     DateTime::<Utc>::from_timestamp_millis(millis)
@@ -304,15 +308,31 @@ mod tests {
         .expect_err("start after end");
         assert!(backwards.is(ExtErrorCode::InvalidParams));
 
-        // Times outside 1970 … 9999 are refused before the report runs (its
-        // chart bucketing would overflow at chrono's limits).
+        // Pre-1970 times are ordinary signed epoch milliseconds.
+        let early = super::summary(
+            &cx,
+            UsageSummaryParams {
+                range: UsageRange {
+                    start: Some(-1),
+                    end: Some(start),
+                },
+                folder_id: None,
+                agent: None,
+            },
+        )
+        .await
+        .expect("a pre-1970 start");
+        assert_eq!(early.totals.total_tokens, 0);
+
+        // Times outside the years 0000 … 9999 are refused before the report
+        // runs (its chart bucketing would overflow at chrono's limits).
         for range in [
             UsageRange {
                 start: None,
                 end: Some(i64::MIN),
             },
             UsageRange {
-                start: Some(-1),
+                start: Some(super::MIN_RANGE_MILLIS - 1),
                 end: None,
             },
             UsageRange {

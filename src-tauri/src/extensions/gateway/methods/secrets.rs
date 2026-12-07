@@ -50,8 +50,9 @@ pub async fn get(cx: &MethodContext<'_>, params: SecretGetParams) -> ExtResult<S
 ///
 /// Errors: `invalid_params` for a value over [`MAX_SECRET_VALUE_BYTES`]
 /// bytes; `invalid_state` while the extension waits for its uninstall
-/// cleanup; `not_found` when the calling activation was revoked before the
-/// write got `extensions.lock`; `conflict` when `extensions.lock` stays busy;
+/// cleanup; `not_found` when, by the time the write got `extensions.lock`,
+/// the calling activation was revoked or its installed revision is gone;
+/// `conflict` when `extensions.lock` stays busy;
 /// `internal` when the store fails.
 pub async fn set(cx: &MethodContext<'_>, params: SecretSetParams) -> ExtResult<EmptyResult> {
     let SecretSetParams { key, value } = params;
@@ -63,15 +64,24 @@ pub async fn set(cx: &MethodContext<'_>, params: SecretSetParams) -> ExtResult<E
     }
     // CCR(M3-1), amended by CCR(M3-3): `ExtensionInstaller::set_own_secret`
     // records the key in the index (under `extensions.lock`) before it writes
-    // the value, and first asks `still_current` under that lock: a write whose
-    // call was dropped on revocation may reach the lock only after an
+    // the value, and first re-checks under that lock that the caller still
+    // stands: `still_current` (this host's gate) and, for an installed
+    // instance, a record whose revision is the caller's (another host sharing
+    // the data directory may have uninstalled or reinstalled it). A write
+    // whose call was dropped on revocation may reach the lock only after an
     // uninstall finished its cleanup, and must not put the secret back.
     let gate = Arc::clone(&cx.deps.gate);
     let activation = cx.activation().clone();
     let still_current: Box<dyn Fn() -> bool + Send> = Box::new(move || gate.is_valid(&activation));
     cx.deps
         .installer
-        .set_own_secret(cx.instance(), &key, SecretValue::new(value), still_current)
+        .set_own_secret(
+            cx.instance(),
+            &key,
+            SecretValue::new(value),
+            cx.active.revision.clone(),
+            still_current,
+        )
         .await
         .map_err(ExtError::from)?;
     Ok(EmptyResult {})
@@ -94,12 +104,16 @@ pub async fn delete(cx: &MethodContext<'_>, params: SecretDeleteParams) -> ExtRe
 
 // These tests run the server backend: they rely on CCR M3-1's test build of
 // the installer using `FileSecrets` (never the system keyring), and on I0's
-// `FileSecrets` and own-secret methods.
+// `FileSecrets` and own-secret methods. The writers are development links
+// (`dev:`): the fixture keeps no install records, and `set_own_secret` wants
+// an installed caller's record to still hold its revision (CCR M3-3), while a
+// link (in memory, one host's) only needs the gate.
 #[cfg(test)]
 mod tests {
     use codeg_extension::api::storage::{
         SecretDeleteParams, SecretGetParams, SecretSetParams, MAX_SECRET_VALUE_BYTES,
     };
+    use codeg_extension::gate::ExpectedActivation;
     use codeg_extension::runtime::InboundDispatcher;
     use codeg_extension::settings::{SecretStore, SettingKey};
     use codeg_extension::testing::instance;
@@ -116,8 +130,8 @@ mod tests {
     async fn methods_secrets_round_trip_on_server_file() {
         // Server mode: set/get/delete in data/<ext>/secrets.json, created private.
         let fx = fixture().await;
-        let board = fx.activate("acme.board", &[]);
-        let other = fx.activate("acme.other", &[]);
+        let board = fx.activate("dev:acme.board", &[]);
+        let other = fx.activate("dev:acme.other", &[]);
         let call = fx.call(&board);
         let other_call = fx.call(&other);
         let cx = fx.method_cx(&call);
@@ -146,7 +160,7 @@ mod tests {
             .state
             .extensions
             .layout()
-            .secrets_file(&instance("acme.board"), SecretStore::Secrets);
+            .secrets_file(&instance("dev:acme.board"), SecretStore::Secrets);
         assert!(file.is_file(), "{} was written", file.display());
         #[cfg(unix)]
         {
@@ -179,13 +193,31 @@ mod tests {
                 .value,
             None
         );
+
+        // A write from a revoked activation (its call dropped on revocation,
+        // the write still queued) is refused under the lock (CCR M3-3).
+        let _ = fx
+            .gateway
+            .deps()
+            .gate
+            .revoke(&instance("dev:acme.board"), &ExpectedActivation::Current);
+        let error = super::set(
+            &cx,
+            SecretSetParams {
+                key: key("late"),
+                value: "late".to_owned(),
+            },
+        )
+        .await
+        .expect_err("a revoked activation writes nothing");
+        assert!(error.is(ExtErrorCode::NotFound), "{error:?}");
     }
 
     #[tokio::test]
     async fn methods_secrets_concurrent_writes_do_not_lose_keys() {
         // Ten concurrent sets of different keys: all ten present afterwards.
         let fx = fixture().await;
-        let board = fx.activate("acme.board", &[]);
+        let board = fx.activate("dev:acme.board", &[]);
         let call = fx.call(&board);
         let cx = fx.method_cx(&call);
 
