@@ -150,7 +150,10 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<RuntimeSpec>,
     /// What the extension may do through Codeg.
+    // Read as a set, so a repeated capability is taken once; the schema says
+    // a list for the same reason (CCR S1-1).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[schemars(with = "Vec<Capability>")]
     pub capabilities: BTreeSet<Capability>,
     /// What the extension adds to Codeg.
     #[serde(default, skip_serializing_if = "Contributes::is_empty")]
