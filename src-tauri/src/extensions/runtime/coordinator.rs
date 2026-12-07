@@ -278,6 +278,12 @@ struct Current {
     /// two on its data directory). Kept here, not by the start that ended
     /// it, so a later start waits for it too when that one was dropped.
     retiring: Option<(u64, watch::Receiver<Option<ProcessExit>>)>,
+    /// The current crash restart already launched once more because its
+    /// process did not take settings replaced while it started. Kept while
+    /// that same retry is put back ([`Coordinator::keep_retry_pending`]);
+    /// cleared only when the next crash restart is scheduled
+    /// ([`exit_outcome`]): one such relaunch per crash attempt.
+    retry_relaunched: bool,
 }
 
 /// The running process of a published activation.
@@ -965,6 +971,7 @@ impl Coordinator {
             retry_pending: false,
             last_used: Instant::now(),
             retiring: None,
+            retry_relaunched: false,
         });
     }
 
@@ -1326,7 +1333,6 @@ impl Coordinator {
             return;
         }
         self.host_line(&activation.instance, LogLevel::Info, "restarting");
-        let mut relaunched = false;
         let installed = loop {
             // A process a previous round (or a dropped start) ended must be
             // gone before another starts. Not gone within the budget: this
@@ -1362,9 +1368,13 @@ impl Coordinator {
                 Err(NotInstalled::Failed(error)) => break Err(error),
                 // Its settings changed while it started and it did not take
                 // them: once more, from the current spec, before anything
-                // is charged.
-                Err(NotInstalled::Relaunch) if !relaunched => relaunched = true,
-                Err(NotInstalled::Relaunch) => break Err(not_taken(activation)),
+                // is charged (once per crash attempt, also across the
+                // retry being put back).
+                Err(NotInstalled::Relaunch) => {
+                    if !self.take_relaunch(activation) {
+                        break Err(not_taken(activation));
+                    }
+                }
             }
         };
         match installed {
@@ -1378,6 +1388,25 @@ impl Coordinator {
                 };
                 self.after_exit(activation, &exit);
             }
+        }
+    }
+
+    /// Takes the one settings relaunch of `activation`'s current crash
+    /// attempt ([`Current::retry_relaunched`]): `true` when it was still
+    /// there.
+    fn take_relaunch(&self, activation: &ActivationRef) -> bool {
+        let mut state = self.state();
+        let current = state
+            .instances
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        match current {
+            Some(current) if !current.retry_relaunched => {
+                current.retry_relaunched = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2258,6 +2287,8 @@ fn exit_outcome(entry: &mut Instance, closing: bool, exit: &ProcessExit) -> Exit
     match restart_delay(attempt) {
         Some(delay) => {
             current.retry_pending = true;
+            // A new crash attempt: its own settings relaunch.
+            current.retry_relaunched = false;
             entry.runtime = RuntimeState::Restarting { attempt };
             ExitNext::Restart { delay, attempt }
         }
@@ -3494,6 +3525,42 @@ mod tests {
             "{:?}",
             h.coordinator.runtime_state(&spec.instance)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_coordinator_settings_relaunch_allowance_survives_a_put_back_retry() {
+        let h = harness(TestTransport::new());
+        let spec = activation_spec("acme.feed", on_demand("acme.feed"));
+        let current = start(&h, spec.clone()).await;
+        let crash = ProcessExit {
+            code: Some(1),
+            description: "exit status: 1".to_owned(),
+        };
+        // A crash: restart 1 is scheduled.
+        h.coordinator.after_exit(&current, &crash);
+        assert_eq!(
+            h.coordinator.runtime_state(&spec.instance),
+            RuntimeState::Restarting { attempt: 1 }
+        );
+        assert!(h.coordinator.take_relaunch(&current), "restart 1 has one");
+        // Its wait for a process it ended timed out: the same retry is put
+        // back, nothing charged, and the relaunch stays spent.
+        h.coordinator.keep_retry_pending(&current);
+        assert_eq!(
+            h.coordinator.runtime_state(&spec.instance),
+            RuntimeState::Restarting { attempt: 1 }
+        );
+        assert!(
+            !h.coordinator.take_relaunch(&current),
+            "still spent after the retry was put back"
+        );
+        // The next crash attempt gets its own.
+        h.coordinator.after_exit(&current, &crash);
+        assert_eq!(
+            h.coordinator.runtime_state(&spec.instance),
+            RuntimeState::Restarting { attempt: 2 }
+        );
+        assert!(h.coordinator.take_relaunch(&current), "restart 2 has one");
     }
 
     // -- run_migration ----------------------------------------------------------------
