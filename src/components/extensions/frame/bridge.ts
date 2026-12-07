@@ -127,6 +127,13 @@ export interface FrameBridgeOptions {
   call: FrameCall
   /** The frame asked for a height (unclamped, a finite number). */
   onResize: (height: number) => void
+  /**
+   * Whether the frame's activation is still the current one, read when an
+   * answer is about to be posted: an answer that comes back after the
+   * extension was disabled or updated revokes the port instead of reaching
+   * the frame, even before the component has re-rendered.
+   */
+  isCurrent: () => boolean
 }
 
 /** The error a command failure (not the extension's) answers with. */
@@ -250,7 +257,11 @@ export class FrameBridge {
     } catch (error) {
       answer = { jsonrpc: JSONRPC, id, error: commandFailure(error) }
     }
-    // A late answer after revocation is dropped (`post` checks).
+    if (this.revokedFlag) return
+    if (!this.options.isCurrent()) {
+      this.revoke("deactivated")
+      return
+    }
     this.post(answer)
   }
 }

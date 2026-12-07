@@ -22,7 +22,14 @@
  *   the local IPC (plan §8.4 "Windows 桌面上的已知差异").
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { AlertCircle, Globe, Loader2 } from "lucide-react"
 
@@ -212,8 +219,10 @@ function FramePanel({
     }
   }, [panelKey, attempt])
 
-  // Accept this document's port, once, from this iframe only.
-  useEffect(() => {
+  // Accept this document's port, once, from this iframe only. A layout
+  // effect: the listener is in place in the same task that commits the
+  // iframe, before its document can load and post its one hello.
+  useLayoutEffect(() => {
     if (!frameDocument) return
     const doc = frameDocument
     let bridge: FrameBridge | null = null
@@ -238,6 +247,9 @@ function FramePanel({
         panelContext: () => panelContextRef.current,
         call: callFrame,
         onResize: setRequestedHeight,
+        isCurrent: () =>
+          (useExtensionsStore.getState().extensions.get(doc.instance)
+            ?.activation ?? null) === doc.activation,
       })
       bridgeRef.current = bridge
       bridge.start()

@@ -146,12 +146,15 @@ impl FrameRegistry {
             key: key.clone(),
             activation: active.activation.clone(),
         };
-        let set = self.deps.activations.current();
         {
             let mut frames = self.lock_frames();
             // Forget frames whose activation is gone: a window that closed
             // without `extensions_frame_close` must not leave its entry
-            // behind for good.
+            // behind for good. The set is read under the registry lock, so
+            // it is at least as new as the one any registered frame was
+            // checked against: a concurrent open for a newer activation is
+            // never pruned by an older snapshot.
+            let set = self.deps.activations.current();
             frames.retain(|_, frame| set.is_current(&frame.activation));
             frames.insert(frame_id.clone(), registered);
         }
@@ -277,7 +280,7 @@ impl FrameRegistry {
                 RequestOptions::with_timeout(PANEL_REQUEST_TIMEOUT),
             )
             .await;
-        CallOutcome::from(result)
+        self.settle(frame_id, entry, result)
     }
 
     /// A frame-callable host method, through the gateway, as the frame's
@@ -317,7 +320,25 @@ impl FrameRegistry {
             .dispatch(ctx, method, params.unwrap_or(Value::Null))
             .await;
         drop(guard);
-        CallOutcome::from(result)
+        self.settle(frame_id, entry, result)
+    }
+
+    /// The answer to a call that was admitted while the activation was
+    /// current: once the activation has moved on, the port is revoked, so
+    /// even an answer that was already on its way is `unavailable` (and the
+    /// frame is forgotten).
+    fn settle(
+        &self,
+        frame_id: &str,
+        entry: &FrameEntry,
+        result: Result<Value, ExtError>,
+    ) -> CallOutcome {
+        if self.is_current(&entry.activation) {
+            CallOutcome::from(result)
+        } else {
+            self.close(frame_id);
+            revoked(entry)
+        }
     }
 }
 
@@ -442,16 +463,17 @@ fn granted_frame_methods(active: &ActiveExtension) -> Vec<String> {
         .collect()
 }
 
-/// Injects `csp` and the bootstrap JSON into `html`: right after `<head>`
-/// (case-insensitive), or at the start when the document has none. The
-/// bootstrap's JSON is escaped so `</script>` cannot end the element.
+/// Injects `csp` and the bootstrap JSON into `html` as the first markup the
+/// HTML parser meets: right after a doctype that opens the document (only
+/// whitespace before it), else at the very start. The bootstrap's JSON is
+/// escaped so `</script>` cannot end the element.
 ///
-/// Only a `<head>` that the HTML parser would take as the document's head
-/// counts: one preceded by nothing but whitespace, comments, the doctype and
-/// `<html>`. A `<head>` text later in the document (in a comment, a script,
-/// the body) is never the injection point, so the CSP always lands in the
-/// real head. Without a head the injection goes right after a leading
-/// doctype (keeping the document out of quirks mode), else first.
+/// Nothing the extension wrote is interpreted to find the spot: its
+/// comments, `<html>`, `<head>` and any malformed markup all come after the
+/// injection, so the parser always puts the CSP `<meta>` into the document's
+/// head before it sees a single tag of the extension's (an explicit `<head>`
+/// that follows is merged into that head). Skipping the doctype keeps the
+/// document out of quirks mode; a doctype token always ends at its first `>`.
 pub fn inject_into_document(html: &str, csp: &str, bootstrap_json: &str) -> String {
     let injection = format!(
         "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\
@@ -459,7 +481,7 @@ pub fn inject_into_document(html: &str, csp: &str, bootstrap_json: &str) -> Stri
         escape_attribute(csp),
         escape_script_json(bootstrap_json),
     );
-    let at = head_insert_position(html);
+    let at = injection_point(html);
     let mut out = String::with_capacity(html.len() + injection.len());
     out.push_str(&html[..at]);
     out.push_str(&injection);
@@ -485,90 +507,21 @@ fn escape_script_json(json: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-/// Where [`inject_into_document`] inserts: the byte offset right after the
-/// document's `<head …>` start tag, else right after a leading doctype, else
-/// 0. Every offset is right after an ASCII `>`, so it is a char boundary.
-fn head_insert_position(html: &str) -> usize {
-    let bytes = html.as_bytes();
-    let mut after_doctype = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let byte = bytes[i];
-        if byte.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if byte != b'<' {
-            // Text before the head opens the body.
-            break;
-        }
-        let rest = &bytes[i..];
-        if rest.starts_with(b"<!--") {
-            match find(&bytes[i + 4..], b"-->") {
-                Some(end) => {
-                    i += 4 + end + 3;
-                    continue;
-                }
-                None => break,
-            }
-        }
-        let Some(end) = tag_end(bytes, i) else {
-            break;
-        };
-        if rest.len() > 1 && (rest[1] == b'!' || rest[1] == b'?') {
-            if after_doctype.is_none() && starts_with_ignore_case(&rest[2..], b"doctype") {
-                after_doctype = Some(end);
-            }
-            i = end;
-            continue;
-        }
-        if is_start_tag(rest, b"html") {
-            i = end;
-            continue;
-        }
-        if is_start_tag(rest, b"head") {
-            return end;
-        }
-        break;
+/// Where [`inject_into_document`] inserts: the byte offset right after a
+/// doctype that opens the document, else 0. The offset is right after an
+/// ASCII `>`, so it is a char boundary.
+fn injection_point(html: &str) -> usize {
+    let trimmed = html.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let start = html.len() - trimmed.len();
+    let bytes = trimmed.as_bytes();
+    let doctype = b"<!doctype";
+    if bytes.len() < doctype.len() || !bytes[..doctype.len()].eq_ignore_ascii_case(doctype) {
+        return 0;
     }
-    after_doctype.unwrap_or(0)
-}
-
-/// The offset right after the `>` closing the tag that starts at `start`,
-/// skipping quoted attribute values.
-fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut quote = None;
-    for (offset, &byte) in bytes[start..].iter().enumerate() {
-        match quote {
-            Some(open) if byte == open => quote = None,
-            Some(_) => {}
-            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
-            None if byte == b'>' => return Some(start + offset + 1),
-            None => {}
-        }
+    match bytes.iter().position(|&byte| byte == b'>') {
+        Some(end) => start + end + 1,
+        None => 0,
     }
-    None
-}
-
-/// Whether `rest` starts with the start tag `<name` (case-insensitive),
-/// followed by `>`, `/` or whitespace.
-fn is_start_tag(rest: &[u8], name: &[u8]) -> bool {
-    rest.len() > name.len() + 1
-        && starts_with_ignore_case(&rest[1..], name)
-        && matches!(
-            rest[name.len() + 1],
-            b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'
-        )
-}
-
-fn starts_with_ignore_case(haystack: &[u8], prefix: &[u8]) -> bool {
-    haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 #[cfg(test)]
@@ -580,7 +533,8 @@ mod tests {
     use codeg_extension::gate::ExpectedActivation;
     use codeg_extension::testing::install::{minimal_manifest_json, write_package};
     use codeg_extension::testing::{
-        activation, active_extension, instance, FakeActivationSource, FakeDispatcher, FakeLifecycle,
+        activation, active_extension, instance, FakeActivationSource, FakeDispatcher,
+        FakeLifecycle, Reply,
     };
     use codeg_extension::{Capability, ExtErrorCode};
     use serde_json::json;
@@ -693,12 +647,10 @@ mod tests {
         assert_eq!(document.panel, "board");
         assert_eq!(document.activation, fx.activation.activation);
         assert!(!document.credential.is_empty());
-        let csp_meta =
-            format!("<head><meta http-equiv=\"Content-Security-Policy\" content=\"{FRAME_CSP}\">");
-        assert!(document.html.contains(&csp_meta), "{}", document.html);
-        assert!(document
-            .html
-            .starts_with("<!doctype html><html><head><meta"));
+        let csp_meta = format!(
+            "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"{FRAME_CSP}\">"
+        );
+        assert!(document.html.starts_with(&csp_meta), "{}", document.html);
         assert!(document.html.contains("<title>Board</title>"));
         let bootstrap = bootstrap_of(&document.html);
         assert_eq!(bootstrap.version, FRAME_PROTOCOL_VERSION);
@@ -798,18 +750,18 @@ mod tests {
     #[test]
     fn frame_inject_escapes_script_end_and_handles_missing_head() {
         let bootstrap = r#"{"version":1,"credential":"</script><script>alert(1)</script><!--"}"#;
+        let meta = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">";
 
-        let with_head = inject_into_document(
-            "<!DOCTYPE html><HTML lang=\"en\"><HEAD data-x=\">\"><title>t</title></HEAD>\
-             <body>x</body></HTML>",
-            "default-src 'none'",
-            bootstrap,
-        );
-        let (_, injected) = with_head
-            .split_once("<HEAD data-x=\">\">")
-            .expect("head kept");
-        assert!(injected.starts_with(
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">"
+        // Right after the doctype (any case, leading whitespace), before the
+        // extension's own <html> and <head>.
+        let page = "<!DOCTYPE html><HTML lang=\"en\"><HEAD><title>t</title></HEAD>\
+                    <body>x</body></HTML>";
+        let with_head =
+            inject_into_document(&format!("\n {page}"), "default-src 'none'", bootstrap);
+        let (before, after) = with_head.split_once(meta).expect("meta injected");
+        assert_eq!(before, "\n <!DOCTYPE html>");
+        assert!(after.ends_with(
+            "</script><HTML lang=\"en\"><HEAD><title>t</title></HEAD><body>x</body></HTML>"
         ));
         // Exactly one `</script>`: the one closing the bootstrap element.
         assert_eq!(with_head.matches("</script>").count(), 1);
@@ -817,24 +769,30 @@ mod tests {
         let parsed = bootstrap_of(&with_head);
         assert_eq!(parsed.credential, "</script><script>alert(1)</script><!--");
 
-        // No head at all: the injection comes first.
+        // No head (and no doctype): the injection comes first.
         let bare = inject_into_document("<p>hello</p>", FRAME_CSP, bootstrap);
         assert!(bare.starts_with("<meta http-equiv=\"Content-Security-Policy\""));
         assert!(bare.ends_with("</script><p>hello</p>"));
 
-        // A doctype stays first; a `<header>` is not a head.
-        let doctype =
-            inject_into_document("<!doctype html><header>h</header>", FRAME_CSP, bootstrap);
-        assert!(doctype.starts_with("<!doctype html><meta http-equiv="));
-
-        // A `<head>` inside a comment or later in the body is not the head.
-        let tricked = inject_into_document(
+        // Nothing before the injection is the extension's markup: comments
+        // (well-formed or not) and `<head>` text never move it.
+        for tricky in [
             "<!-- <head> --><body><script>var s = '<head>';</script></body>",
+            "<!--><script>leak()</script><!-- --><head></head>",
+            "<!--!><script>leak()</script>--><head></head>",
+            "<html><script>leak()</script><head></head>",
+        ] {
+            let injected = inject_into_document(tricky, FRAME_CSP, bootstrap);
+            assert!(injected.starts_with("<meta http-equiv="), "{tricky}");
+            assert!(injected.ends_with(tricky), "{tricky}");
+            assert_eq!(injected.matches("http-equiv=").count(), 1);
+        }
+        let doctype = inject_into_document(
+            "<!doctype html><!--><script>leak()</script>",
             FRAME_CSP,
             bootstrap,
         );
-        assert!(tricked.starts_with("<meta http-equiv="));
-        assert_eq!(tricked.matches("http-equiv=").count(), 1);
+        assert!(doctype.starts_with("<!doctype html><meta http-equiv="));
 
         // The CSP is attribute-escaped.
         let quoted = inject_into_document("<head>", "a\"b&c", "{}");
@@ -1026,6 +984,36 @@ mod tests {
         assert!(fx.registry.get(&second.frame_id).is_none());
         // The panel cannot be opened while the extension is off.
         assert!(fx.registry.open(&fx.key("board")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn frame_answer_after_revocation_is_unavailable() {
+        let fx = fixture(&[], &[]);
+        let document = fx.registry.open(&fx.key("board")).await.expect("open");
+        // The handler finishes with a result just as the activation is
+        // revoked under it.
+        let gate = Arc::clone(&fx.gate);
+        let source = Arc::clone(&fx.source);
+        let revoked_instance = fx.activation.instance.clone();
+        fx.dispatcher.set_reply(
+            "conversations/list",
+            Reply::With(Arc::new(move |_params: &Value| {
+                drop(
+                    gate.revoke(&revoked_instance, &ExpectedActivation::Current)
+                        .expect("revoke"),
+                );
+                source.deactivate(&revoked_instance);
+                Ok(json!({ "conversations": [] }))
+            })),
+        );
+        let outcome = fx
+            .registry
+            .call(&document.frame_id, "conversations/list", None, None)
+            .await
+            .expect("never a command error");
+        assert!(error_of(outcome).is(ExtErrorCode::Unavailable));
+        assert_eq!(fx.dispatcher.calls().len(), 1);
+        assert!(fx.registry.get(&document.frame_id).is_none());
     }
 
     #[tokio::test]
