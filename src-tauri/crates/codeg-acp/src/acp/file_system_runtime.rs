@@ -1085,9 +1085,34 @@ impl FileSystemRuntime {
         &self,
         request: &WriteTextFileRequest,
     ) -> Result<(), FileSystemRuntimeError> {
-        // NOT_IMPLEMENTED(X1)
-        let _ = request;
-        Ok(())
+        // The same refusals, with the same texts, `write_text_file` gives
+        // before it takes an I/O slot.
+        if !request.path.is_absolute() {
+            return Err(FileSystemRuntimeError::InvalidParams(
+                "fs/write_text_file requires an absolute path".to_string(),
+            ));
+        }
+        if request.content.len() > FS_MAX_WRITE_BYTES {
+            return Err(FileSystemRuntimeError::InvalidParams(format!(
+                "write payload too large ({} bytes, limit {} bytes)",
+                request.content.len(),
+                FS_MAX_WRITE_BYTES
+            )));
+        }
+        if self.policy.write_roots.is_empty() {
+            // No write roots: the worker's containment check passes every
+            // path too, so there is nothing to look at on disk.
+            return Ok(());
+        }
+        // The containment check resolves the path on disk, so it runs on the
+        // blocking pool like the worker's. It takes no I/O slot: a hook that
+        // is slow to answer afterwards must not hold one.
+        let policy = self.policy.clone();
+        let path = request.path.clone();
+        run_blocking_with_timeout("fs/write_text_file", move || {
+            ensure_path_allowed(&path, &policy.write_roots, true)
+        })
+        .await
     }
 }
 
