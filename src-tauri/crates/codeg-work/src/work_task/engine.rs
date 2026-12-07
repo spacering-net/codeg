@@ -37,7 +37,8 @@ use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
 use crate::commands::conversation_ops::{
-    create_conversation_core, emit_conversation_upsert, get_folder_conversation_core,
+    create_conversation_core, discard_refused_conversation, emit_conversation_upsert,
+    get_folder_conversation_core,
 };
 use crate::commands::folders::{
     emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add,
@@ -2145,6 +2146,48 @@ impl TaskEngine {
                     }
                 }
                 Err(crate::acp::error::AcpError::TurnInProgress.to_string())
+            }
+            // An extension refused the prompt of a fresh run before anything
+            // changed (plan §7.3). The row is `running` on this generation
+            // already, which the launcher's own failure write (queued /
+            // preparing only) cannot reach: it is failed here first, with the
+            // extension's reason, as a busy session is above — so no
+            // reconcile pass reads the generation while it is unwound. Then
+            // the fresh row made for it, which holds nothing, goes rather
+            // than staying behind empty, and the task names what it named
+            // before.
+            Err(e @ crate::acp::error::AcpError::PromptDenied(_)) if !resumed => {
+                if !matches!(mode, LaunchMode::Merge { .. }) {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task_id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(run_seq),
+                        "setup_error",
+                        Some(e.to_string()),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if failed {
+                        self.emit_upsert(task_id);
+                    }
+                }
+                self.forget_connection(&conn_id).await;
+                let _ = self.manager.disconnect(&conn_id).await;
+                if discard_refused_conversation(&self.emitter, &self.db.conn, conversation_id, None)
+                    .await
+                    && work_task_service::restore_conversation(
+                        &self.db.conn,
+                        task_id,
+                        conversation_id,
+                        task.conversation_id,
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
+                    self.emit_upsert(task_id);
+                }
+                Err(e.to_string())
             }
             Err(e) => {
                 self.forget_connection(&conn_id).await;

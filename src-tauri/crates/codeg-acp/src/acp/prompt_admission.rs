@@ -600,6 +600,14 @@ impl HandleReservation {
             .as_ref()
             .and_then(|kept| kept.retained.conversation_id)
     }
+
+    /// The draft the handle kept, as the person wrote it; `None` once
+    /// consumed.
+    pub fn original(&self) -> Option<&[PromptInputBlock]> {
+        self.kept
+            .as_ref()
+            .map(|kept| kept.retained.original.as_slice())
+    }
 }
 
 impl Drop for HandleReservation {
@@ -997,6 +1005,7 @@ fn apply_result(
         return AdmissionDecision::Deny(PromptDenial {
             reason,
             extension: Some(denial.instance),
+            original: None,
         });
     }
 
@@ -1056,6 +1065,7 @@ fn apply_result(
         return AdmissionDecision::Deny(PromptDenial {
             reason: "an extension left nothing to send".to_string(),
             extension,
+            original: None,
         });
     }
 
@@ -1252,9 +1262,108 @@ pub async fn resolve_prompt_handle(
             AdmissionDecision::Admit(admission)
         }
         // A failure drops the reservation, which puts the handle back.
-        None => readmit_on(manager, conn_id, &retained).await?,
+        None => match readmit_on(manager, conn_id, &retained).await? {
+            // The queue row only had the display copy: the refusal hands the
+            // person's own draft back (CCR X3-3).
+            AdmissionDecision::Deny(mut denial) => {
+                denial.original = Some(denied_original(&retained.original).await);
+                AdmissionDecision::Deny(denial)
+            }
+            admitted => admitted,
+        },
     };
     Ok((decision, reservation))
+}
+
+/// What a send by handle that a re-admission refused gives back to the
+/// composer ([`PromptDenial::original`], CCR X3-3): the draft the handle kept
+/// — not the approved display copy its queue row showed — projected the way a
+/// live `UserMessage` is. Uploaded images (web mode sends them as `file://`
+/// markers, see `prompt_hydration`) are read back in so they carry their
+/// bytes, under the same checks and the same per-prompt total as a send; when
+/// the draft as a whole cannot be, each image is read on its own, so one that
+/// can no longer be read costs only itself — it is left out rather than
+/// handed back empty. The text always comes back. Nothing is sent and nothing
+/// changes.
+pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy {
+    use crate::acp::prompt_hydration::{
+        file_uri_to_path, hydrate_prompt_blocks, HYDRATION_TOTAL_MAX_BYTES,
+    };
+
+    /// The upload a block stands in for, when it is an image marker
+    /// (`prompt_hydration`'s two shapes).
+    fn marker_uri(block: &PromptInputBlock) -> Option<&str> {
+        match block {
+            PromptInputBlock::Image {
+                data,
+                uri: Some(uri),
+                ..
+            } if data.is_empty() => Some(uri),
+            PromptInputBlock::Resource {
+                uri,
+                mime_type: Some(mime),
+                blob: Some(blob),
+                ..
+            } if blob.is_empty() && mime.starts_with("image/") => Some(uri),
+            _ => None,
+        }
+    }
+
+    /// The raw bytes a hydrated image block carries (its base64, decoded
+    /// length).
+    fn payload_bytes(block: &PromptInputBlock) -> u64 {
+        let encoded = match block {
+            PromptInputBlock::Image { data, .. } => data.as_str(),
+            PromptInputBlock::Resource {
+                blob: Some(blob), ..
+            } => blob.as_str(),
+            _ => return 0,
+        };
+        let padding = encoded.bytes().rev().take_while(|b| *b == b'=').count();
+        ((encoded.len() / 4 * 3).saturating_sub(padding)) as u64
+    }
+
+    let root = crate::paths::codeg_uploads_root();
+    let mut blocks = original.to_vec();
+    if let Err(e) = hydrate_prompt_blocks(&mut blocks, &root).await {
+        tracing::debug!(
+            target: "codeg_lib::extensions::hooks",
+            error = %e,
+            "[extensions] a refused prompt's images are read back one by one"
+        );
+        blocks = original.to_vec();
+        // Raw bytes taken so far, checked against the per-prompt total
+        // before each read.
+        let mut total: u64 = 0;
+        for block in blocks.iter_mut() {
+            let Some(path) = marker_uri(block).and_then(file_uri_to_path) else {
+                continue;
+            };
+            let Ok(meta) = tokio::fs::metadata(&path).await else {
+                continue;
+            };
+            if total.saturating_add(meta.len()) > HYDRATION_TOTAL_MAX_BYTES {
+                continue;
+            }
+            let mut one = [block.clone()];
+            if hydrate_prompt_blocks(&mut one, &root).await.is_err() {
+                continue;
+            }
+            let [filled] = one;
+            // Charged what was actually read (the file may have changed since
+            // it was looked at); one that no longer fits is left out.
+            let read = payload_bytes(&filled);
+            if total.saturating_add(read) > HYDRATION_TOTAL_MAX_BYTES {
+                continue;
+            }
+            total = total.saturating_add(read);
+            *block = filled;
+        }
+    }
+    let mut copy = PromptDisplayCopy::of_blocks(&blocks);
+    copy.blocks
+        .retain(|block| !matches!(block, UserMessageBlock::Image { data, .. } if data.is_empty()));
+    copy
 }
 
 /// Exchange an unread feedback note for a one-shot prompt handle (plan §7.3

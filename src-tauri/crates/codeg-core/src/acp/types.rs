@@ -2416,6 +2416,15 @@ pub struct PromptDenial {
     /// The refusing extension instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<codeg_extension::InstanceId>,
+    /// What the person wrote, for the composer to take back (CCR X3-3): only
+    /// for a send by a one-shot handle that a re-admission refused. Its queue
+    /// row showed the approved display copy — which may carry an extension's
+    /// text and lack an attachment it removed — while the original stayed
+    /// with the host. Projected the way a live `UserMessage` is, images with
+    /// their bytes. Absent for every other refusal: the caller still holds
+    /// its own draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<PromptDisplayCopy>,
 }
 
 /// What became of one prompt send: every `ConnectionManager` prompt entry
@@ -2524,6 +2533,7 @@ mod prompt_outcome_tests {
         let anonymous = PromptSendOutcome::Denied(PromptDenial {
             reason: "no".into(),
             extension: None,
+            original: None,
         });
         assert_eq!(
             serde_json::to_value(&anonymous).unwrap(),
@@ -2532,10 +2542,49 @@ mod prompt_outcome_tests {
         let named = PromptSendOutcome::Denied(PromptDenial {
             reason: "no".into(),
             extension: Some(guard()),
+            original: None,
         });
         assert_eq!(
             serde_json::to_value(&named).unwrap(),
             json!({ "kind": "denied", "reason": "no", "extension": "acme.guard" })
+        );
+    }
+
+    #[test]
+    fn a_denial_hands_back_the_original_only_when_it_carries_one() {
+        let refused = PromptSendOutcome::Denied(PromptDenial {
+            reason: "no".into(),
+            extension: Some(guard()),
+            original: Some(PromptDisplayCopy::of_blocks(&[PromptInputBlock::Text {
+                text: "fix PROJ-1".into(),
+            }])),
+        });
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "kind": "denied",
+                "reason": "no",
+                "extension": "acme.guard",
+                "original": {
+                    "text": "fix PROJ-1",
+                    "blocks": [{ "type": "text", "text": "fix PROJ-1" }]
+                }
+            })
+        );
+        let back: PromptSendOutcome = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, refused);
+        // An answer without the field (every other refusal, an older host)
+        // reads as carrying none.
+        let bare: PromptSendOutcome =
+            serde_json::from_value(json!({ "kind": "denied", "reason": "no" })).unwrap();
+        assert_eq!(
+            bare,
+            PromptSendOutcome::Denied(PromptDenial {
+                reason: "no".into(),
+                extension: None,
+                original: None,
+            })
         );
     }
 
@@ -2556,6 +2605,7 @@ mod prompt_outcome_tests {
         let denied = PromptSendOutcome::Denied(PromptDenial {
             reason: "secrets".into(),
             extension: Some(guard()),
+            original: None,
         });
         assert!(matches!(
             denied.into_result(),

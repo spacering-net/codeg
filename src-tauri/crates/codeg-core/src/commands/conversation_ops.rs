@@ -650,6 +650,68 @@ pub async fn emit_preserved_conversation(
     }
 }
 
+/// Take back the conversation row a caller created for a first prompt that an
+/// extension's `prompt.before` then refused (plan §7.3, admission step 4: a
+/// refused send changes nothing, so it must not leave an empty conversation
+/// behind). Call it only with the row the caller itself created for that
+/// send: it is soft-deleted only while no agent session other than
+/// `own_session` (the caller's own connection's, which never got a prompt)
+/// was ever bound to it ([`conversation_service::discard_unbound`]), and every
+/// client is told. A
+/// nested row's parent is re-announced (its child count dropped), and a
+/// hidden chat folder that now backs nothing is retired, as a user's delete
+/// does. Best effort; `true` when the row was dropped.
+///
+/// Never reached while extensions are off: only an extension refuses a send.
+pub async fn discard_refused_conversation(
+    emitter: &EventEmitter,
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    own_session: Option<&str>,
+) -> bool {
+    let (folder_id, parent_id) =
+        match conversation_service::discard_unbound(conn, conversation_id, own_session).await {
+            Ok(Some(dropped)) => dropped,
+            Ok(None) => return false,
+            Err(e) => {
+                tracing::warn!(
+                    target: "codeg_lib::commands::conversations",
+                    "[conversations] could not drop the row of a refused prompt \
+                     (conversation {conversation_id}): {e}"
+                );
+                return false;
+            }
+        };
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::ConversationChanged {
+            conversation_id,
+            change: codeg_extension::events::ConversationChangeKind::Deleted,
+            status: None,
+        },
+    );
+    emit_event(
+        emitter,
+        CONVERSATION_CHANGED_EVENT,
+        ConversationChange::Deleted {
+            id: conversation_id,
+        },
+    );
+    if let Some(parent_id) = parent_id {
+        emit_conversation_upsert(emitter, conn, parent_id).await;
+    }
+    if let Ok(Some(folder)) = folder_service::get_folder_by_id(conn, folder_id).await {
+        if folder.kind == crate::db::entities::folder::FolderKind::Chat {
+            if let Err(e) = folder_service::retire_folder_if_unused(conn, folder.id).await {
+                tracing::warn!(
+                    target: "codeg_lib::commands::conversations",
+                    "[conversations] chat folder cleanup failed (folder {folder_id}): {e}"
+                );
+            }
+        }
+    }
+    true
+}
+
 /// Core logic for creating a conversation with git branch detection.
 /// Shared by both the Tauri command and the web handler.
 pub async fn create_conversation_core(
@@ -1834,6 +1896,55 @@ mod tests {
                 change: ConversationChangeKind::Updated,
                 status: Some(stored),
             }]
+        );
+    }
+
+    /// A refused first prompt's row goes, every client is told, and the hidden
+    /// chat folder it made goes with it; a second call finds nothing.
+    #[tokio::test]
+    async fn discard_refused_conversation_drops_the_row_and_its_chat_folder() {
+        use codeg_extension::events::{capture, BackendEvent, ConversationChangeKind};
+
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let created =
+            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
+                .await
+                .expect("create chat conversation");
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+        let (recorder, _guard) = capture::record();
+
+        assert!(
+            discard_refused_conversation(&emitter, &db.conn, created.conversation_id, None).await
+        );
+
+        let evt = rx.try_recv().expect("the deletion is broadcast");
+        assert_eq!(evt.channel, CONVERSATION_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "deleted");
+        assert_eq!(evt.payload["id"], created.conversation_id);
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::ConversationChanged {
+                conversation_id: created.conversation_id,
+                change: ConversationChangeKind::Deleted,
+                status: None,
+            }]
+        );
+        assert!(
+            conversation_service::get_by_id(&db.conn, created.conversation_id)
+                .await
+                .is_err()
+        );
+        assert!(
+            folder_service::get_folder_by_id(&db.conn, created.folder_id)
+                .await
+                .expect("folder lookup")
+                .is_none(),
+            "the hidden chat folder backs nothing now"
+        );
+        assert!(
+            !discard_refused_conversation(&emitter, &db.conn, created.conversation_id, None).await
         );
     }
 }

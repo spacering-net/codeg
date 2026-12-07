@@ -2244,8 +2244,17 @@ impl ConnectionManager {
                 .await?
             {
                 Ok(guard) => guard,
-                Err(denial) => {
+                Err(mut denial) => {
+                    // A send by handle hands the person's own draft back with
+                    // the refusal (CCR X3-3): its queue row only had the
+                    // display copy. The reservation is consumed only once the
+                    // answer is ready, so a caller going away meanwhile puts
+                    // the handle back.
                     if let Some(reservation) = reservation.as_mut() {
+                        if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                            denial.original =
+                                Some(prompt_admission::denied_original(&original).await);
+                        }
                         reservation.consume();
                     }
                     return Ok(PromptSendOutcome::Denied(denial));

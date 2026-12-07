@@ -673,6 +673,7 @@ pub async fn handle_post_action(
     db: &DatabaseConnection,
     conn_mgr: &ConnectionManager,
     bridge: &Arc<Mutex<SessionBridge>>,
+    emitter: &EventEmitter,
 ) -> Option<(RichMessage, ChannelMessageTarget)> {
     match action {
         CommandPostAction::SendLinkedPrompt {
@@ -695,6 +696,13 @@ pub async fn handle_post_action(
             )
             .await
             {
+                // Refused by an extension: whether the session `/task` started
+                // for this prompt is still untouched, read before the teardown.
+                let unused = if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                    unused_session(conn_mgr, &connection_id).await
+                } else {
+                    None
+                };
                 bridge.lock().await.remove(&connection_id);
                 if response_target.is_telegram_forum_topic() {
                     if let Ok(Some(binding)) =
@@ -706,6 +714,52 @@ pub async fn handle_post_action(
                     let _ = sender_context_service::clear_session(db, channel_id, &sender_id).await;
                 }
                 let _ = conn_mgr.cancel(db, &connection_id).await;
+                // Refused by an extension before anything changed (plan §7.3):
+                // while nothing else used its session, the row `/task` created
+                // for this prompt holds nothing, so it goes rather than staying
+                // behind as an empty cancelled task, and so does the topic's
+                // binding to it (the topic then asks for a new `/task`, as an
+                // unbound one does). Otherwise it is cancelled, as before.
+                if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+                    // Checked again after the teardown's awaits: a send that
+                    // took the session meanwhile keeps the row.
+                    let still = match unused {
+                        Some(_) => unused_session(conn_mgr, &connection_id).await,
+                        None => None,
+                    };
+                    let discarded = match unused.filter(|before| still.as_ref() == Some(before)) {
+                        Some(own_session) => {
+                            crate::commands::conversations::discard_refused_conversation(
+                                emitter,
+                                db,
+                                conversation_id,
+                                own_session.as_deref(),
+                            )
+                            .await
+                        }
+                        None => false,
+                    };
+                    if !discarded {
+                        let _ = conversation_service::update_status(
+                            db,
+                            conversation_id,
+                            conversation::ConversationStatus::Cancelled,
+                        )
+                        .await;
+                    } else if response_target.is_telegram_forum_topic() {
+                        if let Ok(Some(binding)) =
+                            thread_binding_service::get_by_target(db, &response_target).await
+                        {
+                            if binding.conversation_id == conversation_id {
+                                let _ =
+                                    chat_channel_thread_binding::Entity::delete_by_id(binding.id)
+                                        .exec(db)
+                                        .await;
+                            }
+                        }
+                    }
+                    return Some((prompt_denied_message(lang, reason), response_target));
+                }
                 let _ = conversation_service::update_status(
                     db,
                     conversation_id,
@@ -1288,6 +1342,11 @@ pub async fn handle_followup(req: FollowupRequest<'_>) -> RichMessage {
         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
             return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
         }
+        // An extension refused the message before anything changed: the
+        // session is as it was, so it stays bound. Say why.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
+        }
         // Otherwise the connection may have died — clean up.
         req.bridge.lock().await.remove(&connection_id);
         if let Some(binding_id) = session_ref.binding_id {
@@ -1381,6 +1440,9 @@ async fn send_followup_to_session(
     if let Err(e) = send_chat_prompt(req.conn_mgr, &connection_id, req.text).await {
         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
             return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
         }
         req.bridge.lock().await.remove(&connection_id);
         if let Some(binding_id) = session_ref.binding_id {
@@ -1477,6 +1539,34 @@ async fn resume_topic_binding_and_send_followup(
     )
     .await
     {
+        // Refused by an extension: nothing changed, and the reply says why.
+        // The topic lets go of the connection as on any failure, so the next
+        // message resumes afresh through a linked send (its admission names
+        // the conversation and folder again); the topic stays bound. Only a
+        // connection still untouched — started for this resume — is
+        // cancelled: one the resume reused (a tab's, an earlier chat
+        // session's) may be running someone else's turn.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            let untouched = unused_session(req.conn_mgr, &connection_id).await.is_some();
+            req.bridge.lock().await.remove(&connection_id);
+            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            if untouched {
+                let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
+            }
+            return prompt_denied_message(req.lang, reason);
+        }
+        // With extensions on, a message refused on a busy reused connection
+        // comes back here on its next try (above, the topic let go of the
+        // connection): a turn still running there is someone else's, so it
+        // is not stopped — the topic lets go again and the user retries, as
+        // on a busy follow-up. Extensions off: as it always was.
+        if matches!(e, crate::acp::error::AcpError::TurnInProgress)
+            && crate::acp::prompt_admission::enabled()
+        {
+            req.bridge.lock().await.remove(&connection_id);
+            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
         req.bridge.lock().await.remove(&connection_id);
         let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
         let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
@@ -1671,6 +1761,30 @@ async fn spawn_chat_connection_for_conversation(
     .map_err(|e| e.to_string())?;
 
     Ok((connection_id, folder))
+}
+
+/// The session `connection_id` runs, while it is still untouched: no send
+/// linked the connection to a row and no turn ran or runs on it. `Some` with
+/// its session id (which the subscriber may already have bound the `/task`
+/// row to, `SessionStarted`), or `Some(None)` before it has one; `None` once
+/// anything used it, or when the connection is gone.
+async fn unused_session(
+    conn_mgr: &ConnectionManager,
+    connection_id: &str,
+) -> Option<Option<String>> {
+    let state = conn_mgr.get_state(connection_id).await?;
+    let s = state.read().await;
+    let unused = s.conversation_id.is_none() && !s.turn_in_flight && s.turns_completed == 0;
+    let session = s.external_id.clone();
+    drop(s);
+    unused.then_some(session)
+}
+
+/// What the user is told when an extension refused their message (plan §7.3):
+/// the refusal and its reason. Informational, like a busy turn — nothing was
+/// sent and the session is untouched.
+fn prompt_denied_message(lang: Lang, reason: &str) -> RichMessage {
+    RichMessage::info(format!("{}{reason}", i18n::prompt_denied_label(lang)))
 }
 
 async fn send_chat_prompt(
@@ -2626,5 +2740,18 @@ mod tests {
         assert_eq!(answered_option(&mut rx), None);
         assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
         assert_eq!(reply.body, i18n::no_reject_once_option(Lang::En));
+    }
+
+    #[test]
+    fn a_refused_message_is_an_info_reply_with_the_extensions_reason() {
+        let reply = prompt_denied_message(Lang::En, "no tickets in prompts");
+        assert_eq!(reply.level, MessageLevel::Info);
+        assert_eq!(
+            reply.body,
+            format!(
+                "{}no tickets in prompts",
+                i18n::prompt_denied_label(Lang::En)
+            )
+        );
     }
 }

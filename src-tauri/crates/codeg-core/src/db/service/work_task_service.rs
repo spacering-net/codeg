@@ -2595,6 +2595,26 @@ pub async fn mark_merging_live(
 /// `from` (any of) → failed with a reason. `run_seq: Some(n)` guards
 /// engine-driven failures against stale generations; `None` is used by the
 /// boot/reconcile sweeps that own the whole DB.
+/// Point task `id` back at `previous` while it still names `discarded` — the
+/// fresh row a launch made for a prompt an extension then refused, discarded
+/// since — so the task does not link a deleted conversation. `previous` is
+/// what the task named before that launch (an earlier run's conversation, or
+/// none). Returns whether it did.
+pub async fn restore_conversation(
+    conn: &DatabaseConnection,
+    id: i32,
+    discarded: i32,
+    previous: Option<i32>,
+) -> Result<bool, DbError> {
+    let res = work_task::Entity::update_many()
+        .col_expr(work_task::Column::ConversationId, Expr::value(previous))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(work_task::Column::ConversationId.eq(discarded))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 pub async fn fail(
     conn: &DatabaseConnection,
     id: i32,

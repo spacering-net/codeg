@@ -169,7 +169,10 @@ pub fn spawn_command_dispatcher(
 
             if let Some(action) = response.post_action {
                 if let Some((message, target)) =
-                    session_commands::handle_post_action(action, &db_conn, &conn_mgr, &bridge).await
+                    session_commands::handle_post_action(
+                        action, &db_conn, &conn_mgr, &bridge, &emitter,
+                    )
+                    .await
                 {
                     send_dispatch_message(
                         &db_conn,

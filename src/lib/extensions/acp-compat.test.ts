@@ -5,6 +5,7 @@ import type { FeedbackItem } from "@/lib/types"
 
 import {
   admittedOrThrow,
+  deniedDraftBlocks,
   draftFromDisplayCopy,
   feedbackItemOrThrow,
   heldPromptOf,
@@ -69,6 +70,31 @@ describe("prompt outcome", () => {
     expect(thrown).toBeInstanceOf(PromptDeniedError)
     expect((thrown as PromptDeniedError).message).toBe("blocked by policy")
     expect((thrown as PromptDeniedError).extension).toBe("acme.guard")
+  })
+
+  it("hands a refused handle send's original back to the composer (CCR X3-3)", () => {
+    const sent = [{ type: "text" as const, text: "fix PROJ-1 (rewritten)" }]
+    const withOriginal = new PromptDeniedError({
+      reason: "no tickets",
+      extension: "acme.guard",
+      original: {
+        text: "fix it",
+        blocks: [
+          { type: "text", text: "fix it" },
+          { type: "image", data: "AAAA", mime_type: "image/png" },
+        ],
+      },
+    })
+    expect(withOriginal.original?.text).toBe("fix it")
+    expect(deniedDraftBlocks(withOriginal, sent)).toEqual([
+      { type: "text", text: "fix it" },
+      { type: "image", data: "AAAA", mime_type: "image/png" },
+    ])
+
+    // Any other refusal carries none: the blocks that were sent go back.
+    const plain = new PromptDeniedError({ reason: "no tickets" })
+    expect(plain.original).toBeNull()
+    expect(deniedDraftBlocks(plain, sent)).toBe(sent)
   })
 
   it("rejects a rerouted send as a busy turn, so the draft is queued", () => {
