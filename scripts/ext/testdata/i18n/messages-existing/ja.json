@@ -1,0 +1,19 @@
+{
+  "HtmlCodePreview": {
+    "code": "コード",
+    "preview": "プレビュー",
+    "title": "HTML プレビュー"
+  },
+  "Language": {
+    "followSystem": "システムに従う",
+    "english": "英語"
+  },
+  "extensions": {
+    "OLD": {
+      "gone": "古い"
+    },
+    "U1": {
+      "install": "古いインストール"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+# step	status	seconds	kind	repo	finished	note
+check-desktop	fail	612	cargo	codeg	2026-12-07 20:30:00	错误 5，警告 1
+check-server	fail	301	cargo	codeg	2026-12-07 20:30:00	错误 2，警告 0
+clippy-desktop	fail	95	cargo	codeg	2026-12-07 20:30:00	错误 2，警告 0
+clippy-server	skip	0	cargo	codeg	2026-12-07 20:30:00	check-server 失败，跳过
+boundaries	fail	8	boundaries	codeg	2026-12-07 20:30:00	
+tracing	fail	2	tracing	codeg	2026-12-07 20:30:00	
+tsc	fail	88	tsc	codeg	2026-12-07 20:30:00	
+lint	fail	61	eslint	codeg	2026-12-07 20:30:00	
+sdk-typecheck	skip	0	js-typecheck	sdk	2026-12-07 20:30:00	sdk 没有 package.json
+examples-typecheck	skip	0	js-typecheck	examples	2026-12-07 20:30:00	examples 没有 package.json
+srn-typecheck	fail	40	js-typecheck	srn	2026-12-07 20:30:00	pnpm run check
+test-desktop	fail	1500	cargo-test	codeg	2026-12-07 20:30:00	错误 0，警告 0，失败的测试 6
+test-server	skip	0	cargo-test	codeg	2026-12-07 20:30:00	check-server 失败，跳过
+test-server-integration	skip	0	cargo-test	codeg	2026-12-07 20:30:00	check-server 失败，跳过
+test-crates	pass	400	cargo-test	codeg	2026-12-07 20:30:00	错误 0，警告 0
+vitest	fail	120	vitest	codeg	2026-12-07 20:30:00	
+sdk-test	fail	15	js-test	sdk	2026-12-07 20:30:00	pnpm run test
+examples-test	skip	0	js-test	examples	2026-12-07 20:30:00	examples 没有 package.json
+srn-test	pass	30	js-test	srn	2026-12-07 20:30:00	pnpm run test
+schema-check	skip	0	schema-check	codeg	2026-12-07 20:30:00	没有可比对的

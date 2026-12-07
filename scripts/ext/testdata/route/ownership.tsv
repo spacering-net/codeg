@@ -1,0 +1,240 @@
+# 仓库	路径或 glob	开发流	起止	说明
+# 起止：W0＝只在第 0 波（到 CP0 通过为止）；W1-＝CP0 之后；空＝一直有效。
+# 一个文件匹配多行时：先按起止筛，再取最具体的一行。INT＝整合者。
+# 初稿按 contract-draft/OUTLINE.md §5 和方案 §11.5、§11.6；骨架开发流交了 skeleton/*.tsv 之后按实际文件核对。
+#
+# ── 契约包 ─────────────────────────────────────────────
+codeg	src-tauri/crates/codeg-extension/**	K0a-3	W0	兜底
+codeg	src-tauri/crates/codeg-extension/Cargo.toml	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/lib.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/error.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/ids.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/capability.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/text.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/hooks/**	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/runtime.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/runtime/**	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/gate.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/tools.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/agents.rs	K0a-3	W0
+codeg	src-tauri/crates/codeg-extension/src/testing/**	K0a-3	W0	兜底
+codeg	src-tauri/crates/codeg-extension/src/testing/install.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/testing/settings.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/testing/cli_wire.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/testing/mcp.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/manifest/**	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/platform_key.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/grants.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/tree_hash.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/unpack.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/atomic.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/layout.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/platform/**	K0a-1	W0	签名；函数体归 PF
+codeg	src-tauri/crates/codeg-extension/src/settings.rs	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/install/**	K0a-1	W0
+codeg	src-tauri/crates/codeg-extension/src/api/**	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/protocol/**	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/events.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/contrib.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/frame.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/cli_wire.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/mcp_launch.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/src/schema.rs	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/examples/**	K0a-2	W0
+codeg	src-tauri/crates/codeg-extension/schema/**	K0a-2	W0	向量各归写它的人
+codeg	src-tauri/crates/codeg-extension/**	INT	W1-	契约冻结；变更走 CCR
+codeg	src-tauri/crates/codeg-extension/src/platform/**	PF	W1-	平台模块
+#
+# ── ACP（codeg-protocol、codeg-core、codeg-history、codeg-acp）─────────
+codeg	src-tauri/crates/codeg-protocol/**	K0b-L	W0
+codeg	src-tauri/crates/codeg-protocol/**	INT	W1-
+codeg	src-tauri/crates/codeg-core/src/process_tree.rs	K0b-L	W0	spawn_owned 的签名
+codeg	src-tauri/crates/codeg-core/src/process_tree.rs	R1	W1-	平台模块
+codeg	src-tauri/crates/codeg-core/**	K0b-P	W0	兜底：提示词和反馈的类型
+codeg	src-tauri/crates/codeg-acp/src/acp/mod.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/mod.rs	INT	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_bridge.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_bridge.rs	INT	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_launch.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_launch.rs	X1	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_permission.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_permission.rs	X1	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_host_tool.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_host_tool.rs	X1	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_agent.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_agent.rs	P3	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_tools.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/ext_tools.rs	P2	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/prompt_admission.rs	K0b-P	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/prompt_admission.rs	X2	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/connection.rs	K0b-L	W0	共有：提示词载荷组装、Steer 归 K0b-P
+codeg	src-tauri/crates/codeg-acp/src/acp/connection.rs	X1	W1-	P2、P3、X2 只经接缝
+codeg	src-tauri/crates/codeg-acp/src/acp/manager.rs	K0b-P	W0	共有：spawn、权限应答、fork 归 K0b-L
+codeg	src-tauri/crates/codeg-acp/src/acp/manager.rs	X2	W1-	X1、P2 只经接缝
+codeg	src-tauri/crates/codeg-acp/src/acp/delegation/listener.rs	K0b-L	W0	共有：反馈交接归 K0b-P
+codeg	src-tauri/crates/codeg-acp/src/acp/delegation/listener.rs	X2	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/delegation/**	K0b-L	W0	兜底
+codeg	src-tauri/crates/codeg-acp/src/commands/acp.rs	K0b-P	W0	共有：权限应答、agent 列表归 K0b-L
+codeg	src-tauri/crates/codeg-acp/src/commands/acp.rs	X2	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/session_state.rs	K0b-L	W0	共有：反馈的部分归 K0b-P
+codeg	src-tauri/crates/codeg-acp/src/acp/session_state.rs	X1	W1-	反馈的部分归 X2
+codeg	src-tauri/crates/codeg-acp/src/acp/fork.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/fork.rs	X1	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/file_system_runtime.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/file_system_runtime.rs	X1	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/agent_process.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/acp/agent_process.rs	P3	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/binary_cache.rs	P3	W1-
+codeg	src-tauri/crates/codeg-acp/src/acp/one_shot.rs	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/src/cli_run/**	K0b-L	W0
+codeg	src-tauri/crates/codeg-acp/**	K0b-L	W0	兜底
+codeg	src-tauri/crates/codeg-history/src/acp/agent_mentions.rs	K0b-P	W0
+codeg	src-tauri/crates/codeg-history/src/acp/agent_mentions.rs	X2	W1-
+codeg	src-tauri/crates/codeg-history/src/parsers/**	X2	W1-	只改帧剥离相关的地方
+codeg	src-tauri/crates/codeg-history/src/acp_transcript.rs	P3	W1-
+codeg	src-tauri/crates/codeg-work/src/work_task/engine/guide.rs	K0b-P	W0
+codeg	src-tauri/crates/codeg-work/**	K0b-P	W0	兜底：send_prompt 的调用方
+codeg	src-tauri/crates/codeg-personal-agent/**	K0b-P	W0	兜底：引导和 send_prompt 的调用方
+codeg	src-tauri/apps/codeg-mcp/**	K0b-L	W0
+codeg	src-tauri/apps/codeg-mcp/**	P2	W1-	工具的部分
+#
+# ── Harness 和 CLI ───────────────────────────────────────
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/**	K0b-hc	W0
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/mod.rs	INT	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/mod.rs	INT	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/*.rs	I0	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/srn.rs	I1	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/npm.rs	I2	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/github.rs	I3	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/dir.rs	I4	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/archive.rs	I4	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/fetch.rs	I4	W1-
+codeg	src-tauri/crates/codeg-harness/src/harness/extensions/sources/index.rs	I5	W1-
+codeg	src-tauri/crates/codeg-harness/**	K0b-hc	W0	兜底：类别枚举和穷尽匹配
+codeg	src-tauri/crates/codeg-harness/**	INT	W1-	兜底
+codeg	src-tauri/apps/codeg-cli/src/extension/**	K0b-hc	W0
+codeg	src-tauri/apps/codeg-cli/src/extension/mod.rs	INT	W1-
+codeg	src-tauri/apps/codeg-cli/src/extension/init.rs	C1	W1-
+codeg	src-tauri/apps/codeg-cli/src/extension/validate.rs	C1	W1-
+codeg	src-tauri/apps/codeg-cli/src/extension/pack.rs	C1	W1-
+codeg	src-tauri/apps/codeg-cli/src/extension/templates/**	C1	W1-
+codeg	src-tauri/apps/codeg-cli/src/extension/**	C2	W1-	其余
+codeg	src-tauri/apps/codeg-cli/src/standalone.rs	R1	W1-	停止期限 5 s → 15 s（方案 §5）
+codeg	src-tauri/apps/codeg-cli/**	K0b-hc	W0	兜底：子命令注册
+codeg	src-tauri/apps/codeg-cli/**	INT	W1-	兜底
+#
+# ── 根包 ───────────────────────────────────────────────
+codeg	src-tauri/src/extensions/**	K0b-rt	W0
+codeg	src-tauri/src/extensions/mod.rs	INT	W1-
+codeg	src-tauri/src/extensions/agent_catalog.rs	INT	W1-
+codeg	src-tauri/src/extensions/git_credentials.rs	INT	W1-
+codeg	src-tauri/src/extensions/runtime/mod.rs	INT	W1-
+codeg	src-tauri/src/extensions/runtime/process.rs	R1	W1-
+codeg	src-tauri/src/extensions/runtime/dev_watch.rs	R1	W1-
+codeg	src-tauri/src/extensions/runtime/coordinator.rs	R1	W1-
+codeg	src-tauri/src/extensions/runtime/transport.rs	R2	W1-
+codeg	src-tauri/src/extensions/runtime/rpc.rs	R2	W1-
+codeg	src-tauri/src/extensions/gateway/mod.rs	G0	W1-
+codeg	src-tauri/src/extensions/gateway/methods/mod.rs	INT	W1-
+codeg	src-tauri/src/extensions/gateway/methods/conversations.rs	M1	W1-
+codeg	src-tauri/src/extensions/gateway/methods/folders.rs	M2	W1-
+codeg	src-tauri/src/extensions/gateway/methods/tasks.rs	M2	W1-
+codeg	src-tauri/src/extensions/gateway/methods/automations.rs	M2	W1-
+codeg	src-tauri/src/extensions/gateway/methods/notify.rs	M3	W1-
+codeg	src-tauri/src/extensions/gateway/methods/ui.rs	M3	W1-
+codeg	src-tauri/src/extensions/gateway/methods/storage.rs	M3	W1-
+codeg	src-tauri/src/extensions/gateway/methods/settings.rs	M3	W1-
+codeg	src-tauri/src/extensions/gateway/methods/secrets.rs	M3	W1-
+codeg	src-tauri/src/extensions/gateway/methods/agents.rs	M3	W1-
+codeg	src-tauri/src/extensions/gateway/methods/usage.rs	M3	W1-
+codeg	src-tauri/src/extensions/events.rs	EV	W1-
+codeg	src-tauri/src/extensions/hooks/**	H	W1-
+codeg	src-tauri/src/extensions/contributions.rs	U2	W1-
+codeg	src-tauri/src/extensions/settings_form.rs	U4	W1-
+codeg	src-tauri/src/extensions/mcp_relay.rs	P1	W1-
+codeg	src-tauri/src/extensions/frame.rs	FR	W1-
+codeg	src-tauri/src/commands/extensions.rs	K0b-rt	W0
+codeg	src-tauri/src/commands/extensions.rs	INT	W1-
+codeg	src-tauri/src/web/handlers/extensions.rs	K0b-rt	W0
+codeg	src-tauri/src/web/handlers/extensions.rs	INT	W1-
+codeg	src-tauri/src/cli_run/extensions.rs	K0b-rt	W0
+codeg	src-tauri/src/cli_run/extensions.rs	C3	W1-
+codeg	src-tauri/src/cli_run/listener.rs	K0b-root	W0
+codeg	src-tauri/src/cli_run/listener.rs	P1	W1-
+codeg	src-tauri/src/cli_run/service.rs	K0b-L	W0	权限策略的调用方
+codeg	src-tauri/src/chat_channel/**	K0b-L	W0	共有：send_prompt 的调用方归 K0b-P
+codeg	src-tauri/src/commands/config_sync/**	K0b-L	W0
+codeg	src-tauri/src/commands/custom_agents.rs	K0b-L	W0
+codeg	src-tauri/src/web/handlers/acp.rs	K0b-P	W0	共有：权限应答归 K0b-L
+codeg	src-tauri/src/web/handlers/acp.rs	X2	W1-
+codeg	src-tauri/src/web/handlers/feedback.rs	K0b-P	W0
+codeg	src-tauri/src/web/handlers/feedback.rs	X2	W1-
+codeg	src-tauri/src/commands/feedback.rs	K0b-P	W0
+codeg	src-tauri/src/commands/feedback.rs	X2	W1-
+codeg	src-tauri/src/automation/**	K0b-P	W0	send_prompt 的调用方
+codeg	src-tauri/src/automation/engine.rs	EV	W1-	事件发射点
+codeg	src-tauri/src/commands/backup/**	K0b-root	W0
+codeg	src-tauri/src/commands/backup/**	BK	W1-
+codeg	src-tauri/src/lib.rs	K0b-root	W0
+codeg	src-tauri/src/bin/codeg_server.rs	K0b-root	W0
+codeg	src-tauri/src/app_state.rs	K0b-root	W0
+codeg	src-tauri/src/web/router.rs	K0b-root	W0
+codeg	src-tauri/src/invoke_handler.rs	K0b-root	W0
+codeg	src-tauri/Cargo.toml	K0b-root	W0
+codeg	src-tauri/crates/*/Cargo.toml	K0b-root	W0
+codeg	src-tauri/apps/*/Cargo.toml	K0b-root	W0
+codeg	src-tauri/scripts/**	K0b-root	W0
+codeg	src-tauri/crates/codeg-db-schema/**	K0b-root	W0
+codeg	.github/workflows/**	K0b-root	W0
+codeg	CLAUDE.md	K0b-root	W0
+codeg	src-tauri/src/**	K0b-root	W0	兜底
+codeg	src-tauri/**	INT	W1-	兜底：注册、迁移、依赖、热点文件
+codeg	src-tauri/crates/codeg-core/src/commands/folders.rs	EV	W1-	git 提交和推送的发射点
+codeg	src-tauri/crates/codeg-work/src/work_task/**	EV	W1-	任务变化的发射点
+#
+# ── 前端 ───────────────────────────────────────────────
+codeg	src/lib/extensions/**	F0	W0
+codeg	src/lib/extensions/**	INT	W1-
+codeg	src/stores/extensions-store.ts	F0	W0
+codeg	src/stores/extensions-store.ts	U2	W1-
+codeg	src/stores/extensions-store.test.ts	U2	W1-
+codeg	src/components/extensions/**	F0	W0
+codeg	src/components/extensions/panel-host.tsx	INT	W1-
+codeg	src/components/extensions/settings-form/**	U4	W1-
+codeg	src/components/extensions/declarative-panel/**	U5	W1-
+codeg	src/components/extensions/frame/**	FR	W1-
+codeg	src/components/extensions/**	U3	W1-	其余：命令面板、全页、导航行、状态栏项
+codeg	src/components/harness/extensions/**	F0	W0
+codeg	src/components/harness/extensions/**	U1	W1-
+codeg	src/i18n/extensions/*.json	F0	W0
+codeg	src/i18n/extensions/X3.json	X3	W1-
+codeg	src/i18n/extensions/U1.json	U1	W1-
+codeg	src/i18n/extensions/U3.json	U3	W1-
+codeg	src/i18n/extensions/U4.json	U4	W1-
+codeg	src/i18n/extensions/U5.json	U5	W1-
+codeg	src/i18n/extensions/U6.json	U6	W1-
+codeg	src/i18n/extensions/FR.json	FR	W1-
+codeg	src/i18n/messages/*.json	INT		只归整合者
+codeg	src/lib/api.ts	F0	W0	兼容适配
+codeg	src/contexts/acp-connections-context.tsx	F0	W0	权限卡片的清除
+codeg	src/components/chat/message-input.tsx	X3	W1-
+codeg	src/stores/conversation-runtime-store.ts	X3	W1-
+codeg	src/hooks/use-session-feedback.ts	X3	W1-
+codeg	src/components/conversations/conversation-detail-panel.tsx	X3	W1-
+codeg	src/lib/aux-panel-tab-order.ts	U3	W1-
+codeg	src/lib/sidebar-view-mode-storage.ts	U3	W1-
+codeg	src/lib/json-render/**	U5	W1-	扩展相关的部分
+codeg	scripts/ext/gen-extension-types.mjs	F0	W0
+codeg	scripts/ext/**	INT
+codeg	package.json	F0	W0
+codeg	src/**	F0	W0	兜底：实验性开关的界面
+codeg	src/**	INT	W1-	兜底；U3、U6 的现有文件接入点按 MAP4 和 F0 的报告逐个补
+#
+# ── 其他仓库 ────────────────────────────────────────────
+sdk	**	SDK0	W0
+sdk	**	SDK	W1-
+examples	**	SDK0	W0
+examples	**	EX	W1-
+srn	**	S0	W0
+srn	**	S1	W1-
+docs	**	D1	W1-

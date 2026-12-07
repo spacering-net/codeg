@@ -1,0 +1,19 @@
+{
+  "HtmlCodePreview": {
+    "code": "代码",
+    "preview": "预览",
+    "title": "HTML 预览"
+  },
+  "Language": {
+    "followSystem": "跟随系统",
+    "english": "英语"
+  },
+  "extensions": {
+    "OLD": {
+      "gone": "旧的"
+    },
+    "U1": {
+      "install": "旧的安装"
+    }
+  }
+}

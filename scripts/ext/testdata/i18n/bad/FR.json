@@ -1,0 +1,5 @@
+{
+  "en": {"title": "A", "title": "B", "panel": {"x": "y"}},
+  "ja": {"title": "A", "panel": "flat"},
+  "zh-CN": {"title": "A", "panel": {"x": "y"}}
+}
