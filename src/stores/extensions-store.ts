@@ -173,6 +173,10 @@ let pendingChanged: ContributionsChanged | null = null
 let catchUpRequest = 0
 /** A gap was seen while the catch-up was in flight: catch up once more. */
 let catchUpAgain = false
+/** A snapshot read voided a catch-up in flight and no catch-up has started
+ *  since: a snapshot read that fails still owes it (kept across reads that
+ *  supersede each other). */
+let catchUpOwed = false
 /** The deltas heard while the snapshot read in flight was sent: its answer
  *  may predate some of them (and the state may already show them), so they
  *  are folded onto it before it is shown. */
@@ -201,6 +205,7 @@ function forgetRequests(): void {
   pendingChanged = null
   catchUpRequest = 0
   catchUpAgain = false
+  catchUpOwed = false
   heldDeltas = []
   rolloverStreak = 0
   cancelRecovery()
@@ -213,6 +218,7 @@ function voidReads(): void {
   pendingChanged = null
   catchUpRequest = 0
   catchUpAgain = false
+  catchUpOwed = false
   heldDeltas = []
   cancelRecovery()
   const state = useExtensionsStore.getState()
@@ -472,7 +478,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     const epoch = switchEpoch
     // This read covers whatever a spaced-out read or a catch-up still in
     // flight was for: both are void now (a failed read catches up again).
-    const displacedCatchUp = catchUpRequest !== 0
+    if (catchUpRequest !== 0) catchUpOwed = true
     cancelRecovery()
     catchUpRequest = 0
     catchUpAgain = false
@@ -495,9 +501,9 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       }
       console.error("[Extensions] snapshot read failed:", error)
       set({ request: 0, phase: "error", loadError: failureText(error) })
-      // The previous snapshot stays; the catch-up this read displaced is
-      // still owed.
-      if (displacedCatchUp) void get().catchUp()
+      // The previous snapshot stays; a catch-up this read (or one it
+      // superseded) displaced is still owed.
+      if (catchUpOwed) void get().catchUp()
       return
     }
     if (!current()) return
@@ -628,6 +634,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     const epoch = switchEpoch
     catchUpRequest = token
     catchUpAgain = false
+    catchUpOwed = false
     let batch: ContributionDeltas
     try {
       batch = await getContributionDeltas(generation, seq)

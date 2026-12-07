@@ -915,6 +915,35 @@ describe("extensions store: interrupted reads", () => {
     })
   })
 
+  it("still owes a displaced catch-up after a superseding snapshot read fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    await ready(snapshot(5, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    const displaced = backend.defer(DELTAS_COMMAND)
+    const catching = store().catchUp()
+    await waitFor(() => expect(displaced.called).toBe(true))
+
+    // A read voids the catch-up; a reconnect's read supersedes that one.
+    const first = backend.defer(SNAPSHOT_COMMAND)
+    const second = backend.defer(SNAPSHOT_COMMAND)
+    const firstRead = store().fetchSnapshot()
+    const secondRead = store().fetchSnapshot()
+    backend.answer(
+      DELTAS_COMMAND,
+      batch([delta(6, "acme.a", activationChange("invalidated"))])
+    )
+    second.reject({ code: "network_error", message: "offline" })
+    await secondRead
+    first.reject({ code: "network_error", message: "offline" })
+    await firstRead
+    displaced.resolve(batch([]))
+    await catching
+    await settle()
+
+    expect(store().seq).toBe(6)
+    expect([...store().extensions.keys()]).toEqual(["acme.b"])
+    expect(backend.callsTo(DELTAS_COMMAND)).toHaveLength(3)
+  })
+
   it("voids reads still in flight on unmount", async () => {
     backend.answer(DELTAS_COMMAND, batch([]))
     const pending = backend.defer(SNAPSHOT_COMMAND)
