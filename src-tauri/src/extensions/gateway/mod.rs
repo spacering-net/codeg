@@ -18,10 +18,13 @@
 //!    without (`invalid_request`). Params are not read yet.
 //! 4. **The caller is admitted**:
 //!    - a process in settings migration mode (plan §4) has no published
-//!      activation (the lifecycle never publishes one): it may call `log`
-//!      and `settings/get` only (`invalid_state` otherwise) while its
-//!      connection lives, and the gateway serves both itself, `settings/get`
-//!      without secret values;
+//!      activation (the lifecycle never publishes one): it is admitted while
+//!      the lifecycle's migration run holds its activation and the switch
+//!      behind the run still owns the instance
+//!      (`ExtensionLifecycle::migration_is_live`, read synchronously as the
+//!      call arrives, `unavailable` otherwise); it may then call `log` and
+//!      `settings/get` only (`invalid_state` otherwise), and the gateway
+//!      serves both itself, `settings/get` without secret values;
 //!    - anyone else: the call's activation is the published one (the
 //!      activation source and the gate agree), else `unavailable`; then
 //!      `MethodSpec::authorize_call` against the caller's grants:
@@ -202,6 +205,29 @@ impl Gateway {
         Ok(active)
     }
 
+    /// Admits a call from a process in settings migration mode (check 4 of
+    /// the module docs): the switch is on, the call's connection lives, and
+    /// `ctx.activation` is a migration run the lifecycle still holds —
+    /// `run_migration` has not returned and the switch that started it still
+    /// owns the instance ([`ExtensionLifecycle::migration_is_live`]).
+    ///
+    /// The switch token is read as the call arrives, so a call made after
+    /// the switch lost ownership is refused even while the transport is
+    /// still being torn down (its `ctx.cancel` only fires then).
+    /// Synchronous: a brief lock in the lifecycle, no service lock.
+    ///
+    /// Errors: `unavailable`.
+    fn admit_migration(&self, ctx: &CallContext) -> ExtResult<()> {
+        if !self.deps.switch.is_on() {
+            return Err(extensions_disabled());
+        }
+        // CCR(G0-1)
+        if ctx.cancel.is_cancelled() || !self.deps.lifecycle.migration_is_live(&ctx.activation) {
+            return Err(migration_ended(ctx));
+        }
+        Ok(())
+    }
+
     /// The method table's rules for `spec` against `active`'s grants
     /// (`MethodSpec::authorize_call`: the surface, the capability, the hook
     /// rule, the migration rule), with the gateway's own logging of refused
@@ -274,19 +300,13 @@ impl Gateway {
         }
         if ctx.mode == RunMode::Migrate {
             // The lifecycle never publishes a migration's activation (it is
-            // `ExtensionLifecycle::run_migration`'s own process), so there is
-            // nothing to admit against: the context is the transport's
-            // authenticated connection to that process, and its token fires
-            // when the connection ends. The table's migration rule runs
+            // `ExtensionLifecycle::run_migration`'s own process): the
+            // lifecycle's migration run is what admits it, checked first as
+            // `admit` is for everyone else. The table's migration rule runs
             // before any capability is looked at, so no grants are needed.
+            self.admit_migration(ctx)?;
             spec.authorize_call(ctx, |_| false)
                 .map_err(|error| self.refused(ctx, spec, error, log_refusal))?;
-            if ctx.cancel.is_cancelled() {
-                return Err(ExtError::unavailable(format!(
-                    "the settings migration of extension {} has ended",
-                    ctx.instance()
-                )));
-            }
             return parse_call(spec, params, kind).map(Admitted::Migration);
         }
         let active = self.admit(ctx)?;
@@ -359,6 +379,9 @@ impl Gateway {
             .settings
             .resolve(ctx.instance(), SecretInclusion::Exclude)
             .await?;
+        // The run may have been taken over while the values were read: they
+        // go to a live migration only.
+        self.admit_migration(ctx)?;
         Ok(match params.keys {
             None => values,
             Some(keys) => values
@@ -428,6 +451,15 @@ fn extensions_disabled() -> ExtError {
 /// revoked.
 fn call_cancelled() -> ExtError {
     ExtError::unavailable("the call was cancelled")
+}
+
+/// What a call from a settings migration gets once the run is over: it
+/// returned, its switch lost ownership, or its connection ended.
+fn migration_ended(ctx: &CallContext) -> ExtError {
+    ExtError::unavailable(format!(
+        "the settings migration of extension {} has ended",
+        ctx.instance()
+    ))
 }
 
 /// The error for a request sent as a notification, or the other way round.
@@ -733,6 +765,7 @@ mod tests {
     // `SecretInclusion`, `json`, …).
     use codeg_extension::api::Method;
     use codeg_extension::gate::ExpectedActivation;
+    use codeg_extension::runtime::SwitchToken;
     use codeg_extension::settings::SettingsTarget;
     use codeg_extension::testing::settings::SettingsCall;
     use codeg_extension::{Capability, ExtErrorCode, LinkGeneration};
@@ -1160,6 +1193,37 @@ mod tests {
         fx.settings.set_values(&migration.instance, stored);
         fx.settings
             .set_secret(&migration.instance, "token", "s3cret-value");
+        let log_lines_of = |message: &str| {
+            fx.logs
+                .lines()
+                .iter()
+                .filter(|line| line.2 == LogSource::Log && line.3.contains(message))
+                .count()
+        };
+
+        // Before the lifecycle runs it: nothing.
+        let result = fx
+            .gateway
+            .dispatch(migrating(), "settings/get", json!({}))
+            .await;
+        assert_eq!(
+            code_of(&result),
+            Some(ExtErrorCode::Unavailable),
+            "{result:?}"
+        );
+        fx.gateway
+            .notify(
+                migrating(),
+                "log",
+                json!({ "level": "info", "message": "too early" }),
+            )
+            .await;
+        assert_eq!(log_lines_of("too early"), 0);
+
+        // CCR(G0-1): the run, as `run_migration` holds it.
+        let token = SwitchToken::new(migration.instance.clone());
+        fx.lifecycle
+            .begin_migration(migration.clone(), token.clone());
 
         for method in [
             "storage/get",
@@ -1235,6 +1299,62 @@ mod tests {
             Some(ExtErrorCode::Unavailable),
             "{result:?}"
         );
+
+        // Once the switch has lost ownership, nothing more either, though
+        // the connection (and its contexts' tokens) is still up.
+        token.revoke();
+        let result = fx
+            .gateway
+            .dispatch(migrating(), "settings/get", json!({}))
+            .await;
+        assert_eq!(
+            code_of(&result),
+            Some(ExtErrorCode::Unavailable),
+            "{result:?}"
+        );
+        fx.gateway
+            .notify(
+                migrating(),
+                "log",
+                json!({ "level": "info", "message": "after the takeover" }),
+            )
+            .await;
+        assert_eq!(log_lines_of("after the takeover"), 0);
+
+        // Nor once `run_migration` has returned.
+        let finished = codeg_extension::testing::activation("dev:acme.board", "migration-2");
+        fx.lifecycle.begin_migration(
+            finished.clone(),
+            SwitchToken::new(finished.instance.clone()),
+        );
+        let finishing = || CallContext {
+            mode: RunMode::Migrate,
+            ..fx.call(&finished)
+        };
+        let result = fx
+            .gateway
+            .dispatch(finishing(), "settings/get", json!({}))
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        fx.lifecycle.end_migration(&finished);
+        let result = fx
+            .gateway
+            .dispatch(finishing(), "settings/get", json!({}))
+            .await;
+        assert_eq!(
+            code_of(&result),
+            Some(ExtErrorCode::Unavailable),
+            "{result:?}"
+        );
+        fx.gateway
+            .notify(
+                finishing(),
+                "log",
+                json!({ "level": "info", "message": "after the run" }),
+            )
+            .await;
+        assert_eq!(log_lines_of("after the run"), 0);
+        // The queries are not lifecycle calls.
         assert!(fx.lifecycle.calls().is_empty());
     }
 
