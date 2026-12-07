@@ -69,6 +69,7 @@ use codeg_extension::runtime::{
 };
 use codeg_extension::settings::{SecretInclusion, SettingsAccess};
 use codeg_extension::{ExtError, ExtResult};
+use codeg_harness::harness::extensions::ExtensionInstaller;
 use serde_json::{json, Map, Value};
 
 use super::contributions::ContributionStore;
@@ -110,6 +111,10 @@ pub struct GatewayDeps {
     pub auto_answer: AutoAnswerLookup,
     /// The extensions' logs (`log`).
     pub logs: Arc<dyn LogSink>,
+    /// The installer: the extension's own secrets (`secrets/*`) go through
+    /// it, so the key index, `extensions.lock` and the one secret backend
+    /// are shared with settings and uninstall (CCR M3-1).
+    pub installer: Arc<ExtensionInstaller>,
 }
 
 /// What one method handler gets: who is calling (already checked) and the
@@ -677,6 +682,7 @@ pub(crate) mod testkit {
             contributions,
             auto_answer,
             logs: log_sink,
+            installer: Arc::clone(state.extensions.installer()),
         });
 
         GatewayFixture {

@@ -32,6 +32,7 @@
 //! `schema/mcp-relay.fixture.json` holds a complete handshake and its
 //! rejections, byte for byte; P1 and C2 test against it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
@@ -90,6 +91,14 @@ pub struct McpServerRef {
     pub activation: ActivationId,
     /// The server's `id` in the manifest's `contributes.mcp`.
     pub server_id: String,
+    /// Environment overrides `session.open.before` gave this server for this
+    /// session (`McpInjection::env`), applied over the manifest's declared
+    /// `env` before `${setting:…}` expansion. Bound to the credential like
+    /// the rest: [`McpLaunchIssuer::verify`] hands back the reference as
+    /// issued, so the relay spawns the server with it. The descriptor never
+    /// carries it (the agent could change it there). Empty when no hook
+    /// parameterized the server.
+    pub env: BTreeMap<String, String>,
 }
 
 /// What the launcher needs to reach its server: the JSON in
@@ -141,12 +150,15 @@ impl McpLaunchDescriptor {
         }
     }
 
-    /// The server this descriptor reaches.
+    /// The server this descriptor reaches, without the hook's environment
+    /// overrides (the descriptor does not carry them; the issuer's `verify`
+    /// returns the reference as issued, overrides included).
     pub fn server(&self) -> McpServerRef {
         McpServerRef {
             instance: self.ext.clone(),
             activation: self.activation.clone(),
             server_id: self.server_id.clone(),
+            env: BTreeMap::new(),
         }
     }
 
@@ -476,8 +488,9 @@ pub trait McpLaunchIssuer: Send + Sync {
     /// session).
     fn issue(&self, server: &McpServerRef) -> Result<McpLaunchDescriptor, McpLaunchError>;
 
-    /// The server a handshake's credential is bound to, checked against the
-    /// server id the handshake asked for.
+    /// The server a handshake's credential is bound to, as it was issued
+    /// (its `env` included), checked against the server id the handshake
+    /// asked for.
     ///
     /// # Errors
     ///
@@ -514,6 +527,7 @@ mod tests {
             instance: "acme.sentry".parse().expect("valid instance"),
             activation: ActivationId::new("a1").expect("valid activation"),
             server_id: "sentry".to_owned(),
+            env: BTreeMap::new(),
         }
     }
 

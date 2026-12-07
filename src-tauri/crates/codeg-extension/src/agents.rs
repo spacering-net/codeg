@@ -20,9 +20,12 @@
 //!   implements). The spawn itself happens in `agent_process.rs`, inside a
 //!   [`crate::gate::RevocationGate::commit`] against the entry's activation.
 //!
-//! The id rules mirror `codeg_protocol::models::agent` (the extension id part
-//! here is the stricter [`ExtensionId`]); the protocol crate's functions are
-//! the ones `AgentType` uses.
+//! The prefix, separator, length limit and agent-part rule are
+//! `codeg_protocol::models::agent`'s own, re-exported here; the extension id
+//! part is the stricter [`ExtensionId`] (the protocol crate checks only its
+//! shape). So every [`ExtensionAgentId`] is an id `AgentType` accepts, and
+//! the two agree on any id whose extension part is a valid [`ExtensionId`]
+//! (tested below).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -33,6 +36,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use codeg_protocol::models::agent::CUSTOM_AGENT_WIRE_PREFIX;
+pub use codeg_protocol::models::agent::{
+    is_valid_extension_agent_local_id, EXTENSION_AGENT_ID_PREFIX, EXTENSION_AGENT_ID_SEPARATOR,
+    MAX_CUSTOM_AGENT_ID_LEN as MAX_EXTENSION_AGENT_ID_LEN,
+};
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio_util::sync::CancellationToken;
@@ -41,30 +48,9 @@ use crate::error::ExtError;
 use crate::ids::{ActivationRef, ExtensionId, IdError};
 use crate::manifest::Manifest;
 
-/// What an extension agent's id starts with.
-pub const EXTENSION_AGENT_ID_PREFIX: &str = "ext~";
-
-/// Between the parts of an extension agent's id.
-pub const EXTENSION_AGENT_ID_SEPARATOR: char = '~';
-
-/// Longest extension agent id (the whole `ext~…~…`), in bytes. The id is a
-/// directory name (binary cache, transcripts), so the bound is on the whole.
-pub const MAX_EXTENSION_AGENT_ID_LEN: usize = 64;
-
 /// JSON Schema `pattern` of an [`ExtensionAgentId`] (the length limit is
 /// checked on top of it).
 pub const EXTENSION_AGENT_ID_PATTERN: &str = r"^ext~[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?~[A-Za-z0-9_-][A-Za-z0-9._-]*$";
-
-/// Whether `agent_id` may be the last part of an extension agent id: ASCII
-/// letters, digits, `-`, `_`, `.`, not starting with `.` (one safe path
-/// component without the `~` separator).
-pub fn is_valid_extension_agent_local_id(agent_id: &str) -> bool {
-    !agent_id.is_empty()
-        && agent_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-        && !agent_id.starts_with('.')
-}
 
 fn agent_id_error(value: &str, reason: &'static str) -> IdError {
     IdError {
@@ -503,6 +489,65 @@ mod tests {
         assert!(!is_valid_extension_agent_local_id(".x"));
         assert!(!is_valid_extension_agent_local_id("a~b"));
         assert!(!is_valid_extension_agent_local_id("a/b"));
+    }
+
+    #[test]
+    fn agents_id_agrees_with_the_protocol_rule() {
+        use codeg_protocol::models::agent::{
+            format_extension_agent_id, is_valid_extension_agent_id, parse_extension_agent_id,
+        };
+        let at_limit = format!("ext~a.b~{}", "x".repeat(MAX_EXTENSION_AGENT_ID_LEN - 8));
+        let too_long = format!("{at_limit}x");
+        let cases = [
+            "ext~acme.board~helper",
+            "ext~a1.b-2~My_Agent.v2",
+            at_limit.as_str(),
+            too_long.as_str(),
+            "",
+            "ext~",
+            "ext~~",
+            "ext~acme.board",
+            "ext~acme.board~",
+            "ext~~agent",
+            "ext~acme~agent",
+            "ext~acme.board.extra~agent",
+            "ext~Acme.board~agent",
+            "ext~acme.bo_ard~agent",
+            "ext~acme.board~agent~more",
+            "ext~acme.board~.hidden",
+            "ext~acme.board~a b",
+            "ext~dev:acme.board~helper",
+            "acme.board~helper",
+            // Shapes the protocol accepts and `ExtensionId` refuses.
+            "ext~-acme.board~helper",
+            "ext~acme.board-~helper",
+            "ext~con.board~helper",
+        ];
+        for id in cases {
+            let ours = id.parse::<ExtensionAgentId>().ok();
+            let protocol = parse_extension_agent_id(id);
+            match (&ours, protocol) {
+                (Some(ours), Some(parts)) => {
+                    assert_eq!(ours.extension().as_str(), parts.extension_id, "{id}");
+                    assert_eq!(ours.agent(), parts.agent_id, "{id}");
+                    assert_eq!(
+                        format_extension_agent_id(parts.extension_id, parts.agent_id),
+                        Some(ours.to_string()),
+                        "{id}"
+                    );
+                }
+                // Stricter only in the extension id part.
+                (None, Some(parts)) => {
+                    assert!(parts.extension_id.parse::<ExtensionId>().is_err(), "{id}");
+                }
+                (Some(_), None) => panic!("{id}: the protocol refuses an id we accept"),
+                (None, None) => {}
+            }
+            assert_eq!(
+                ours.is_some() && is_valid_extension_agent_id(id),
+                ours.is_some()
+            );
+        }
     }
 
     #[test]

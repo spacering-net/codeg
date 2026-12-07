@@ -1,22 +1,27 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use codeg_lib::app_state::AppState;
+use codeg_lib::extensions::runtime::process::{
+    listen_for_exit_signals, shut_down_server, ExitCause, ExitTrigger,
+};
 use codeg_lib::web::event_bridge::{EventEmitter, WebEventBroadcaster};
 use codeg_lib::web::{
     addresses_for_bind, advertise_host, find_static_dir_standalone, resolve_persisted_server_token,
     WebServerState,
 };
 
-/// This process's extension host and the runtime it runs on, for the stdin
-/// watchdog's exit: a plain thread, spawned before either exists, that ends
-/// the process without returning through `async_main`. Set once the host is
-/// built.
-static EXTENSIONS_AT_EXIT: std::sync::OnceLock<(
-    Arc<codeg_lib::extensions::ExtensionHost>,
-    tokio::runtime::Handle,
-)> = std::sync::OnceLock::new();
+/// Where the process is between startup and the hand-over to the shutdown
+/// path (see `async_main`): [`STARTING`] until `async_main` reaches it
+/// ([`SERVING`]), or [`EXITING`] once the standalone stdin watchdog ended the
+/// process during startup. Each side moves it out of `STARTING` with one
+/// compare-and-swap, so exactly one of them owns the exit.
+static PHASE: AtomicU8 = AtomicU8::new(STARTING);
+const STARTING: u8 = 0;
+const SERVING: u8 = 1;
+const EXITING: u8 = 2;
 
 fn main() -> ExitCode {
     // Capture our own executable path before anything can rename it (an
@@ -198,9 +203,16 @@ fn main() -> ExitCode {
         }
     };
 
+    // Once the server is about to serve, every way it is asked to end fires
+    // this one trigger, and `async_main` then takes the one shutdown path
+    // (plan §5, deltas D54). Before that, an exit ends the process at once,
+    // as it always did: startup may wait on the network or a lock far longer
+    // than a container's stop grace.
+    let exit = ExitTrigger::new();
     // A `codeg-cli --standalone` server ends with the codeg-cli that started
     // it: its stdin closes when that process is gone, a crash included.
     if std::env::var(codeg_lib::runtime_lock::EXIT_ON_STDIN_EOF_ENV).is_ok_and(|v| v == "1") {
+        let trigger = exit.clone();
         let endpoint =
             codeg_lib::cli_run::discovery::file_for(&resolved_data_dir, std::process::id());
         std::thread::spawn(move || {
@@ -208,12 +220,16 @@ fn main() -> ExitCode {
             let mut stdin = std::io::stdin();
             let mut sink = [0u8; 256];
             while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
-            // The extensions' processes end with this one (at once when none ran).
-            if let Some((host, runtime)) = EXTENSIONS_AT_EXIT.get() {
-                runtime.block_on(host.shutdown());
+            if PHASE
+                .compare_exchange(STARTING, EXITING, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                trigger.trigger(ExitCause::StdinClosed);
+                return;
             }
-            // No CLI may find this process once it is gone, and its broker
-            // socket goes with it: `exit` runs no destructor to remove either.
+            // Still starting: nothing the shutdown path ends has started yet
+            // (CLI access and the extensions start at the hand-over). The
+            // files `exit` would leave behind go first.
             let _ = std::fs::remove_file(&endpoint);
             #[cfg(unix)]
             let _ = std::fs::remove_file(
@@ -229,11 +245,12 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
         .expect("Failed to build tokio runtime")
-        .block_on(async_main(proxy_auth_config))
+        .block_on(async_main(proxy_auth_config, exit))
 }
 
 async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
+    exit: ExitTrigger,
 ) -> ExitCode {
     // The personal agent's hooks into the ACP layer and the board.
     // Process-wide and stateless until the agent's host is built, so first,
@@ -400,9 +417,10 @@ async fn async_main(
         ),
         extensions_switch.clone(),
     );
-    extensions.install_process_bridges(None);
+    // IM channel sessions are under the channel's own permission policy
+    // (plan deltas D11).
+    extensions.install_process_bridges(Some(chat_channel_manager.explicit_permission_policy()));
     cli_access.attach_extensions(extensions.clone());
-    let _ = EXTENSIONS_AT_EXIT.set((extensions.clone(), tokio::runtime::Handle::current()));
     let (
         delegation_broker,
         delegation_tokens,
@@ -857,6 +875,21 @@ async fn async_main(
         );
     }
 
+    // The hand-over: from here on SIGTERM / SIGINT (Windows: Ctrl+C, console
+    // close, logoff, shutdown) and a closed standalone stdin fire the trigger
+    // instead of ending the process on the spot, and the serve loop below
+    // takes it (one that comes before the loop is kept by the trigger). The
+    // listeners are in place when this returns; the task ends once the
+    // trigger fires.
+    let _signals = listen_for_exit_signals(exit.clone());
+    if PHASE
+        .compare_exchange(STARTING, SERVING, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // The stdin watchdog is ending the process; start nothing more.
+        std::future::pending::<()>().await;
+    }
+
     // Command-line access, unless the setting is off. Every return after this
     // point stops it again (the serve error path and the end of `main`).
     state.cli_access.start_if_enabled(&state.db.conn).await;
@@ -914,21 +947,57 @@ async fn async_main(
         tracing::info!("  {}", addr);
     }
 
-    // Start serving
-    if let Err(e) = axum::serve(listener, router).await {
-        tracing::error!("[SERVER] Server error: {}", e);
-        state.cli_access.stop().await;
-        state.extensions.shutdown().await;
-        return ExitCode::from(1);
+    // Serve until the server fails or anything asks it to stop: a signal, the
+    // standalone parent going away. Not `with_graceful_shutdown`: an open
+    // WebSocket would keep it waiting.
+    let failed = tokio::select! {
+        served = axum::serve(listener, router) => match served {
+            Ok(()) => false,
+            Err(e) => {
+                tracing::error!("[SERVER] Server error: {}", e);
+                true
+            }
+        },
+        cause = exit.fired() => {
+            tracing::info!("[SERVER] stopping ({cause:?})");
+            false
+        }
+    };
+    exit.trigger(ExitCause::Requested);
+    finish_server(&state).await;
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
-    // No CLI may find this process once it is gone.
+}
+
+/// The server's one shutdown path once its [`ExitTrigger`] fired (plan §5,
+/// deltas D54).
+async fn finish_server(state: &Arc<AppState>) {
+    // Open WebSocket handlers end with the server.
+    state.web_server_state.shutdown_signal().trigger();
+    // No CLI may find this process once it is going, so nothing starts new
+    // agents or terminals behind the shutdown below (this also removes the
+    // discovery file).
     state.cli_access.stop().await;
-    // Then the extensions' processes (plan §5; at once when none ran).
-    state.extensions.shutdown().await;
-    // Graceful shutdown: release any live office watch preview servers
-    // (kill_on_drop is the backstop, but this frees their ports promptly).
+    // No new extension starts, extensions get 5 s (then are killed), and
+    // side by side every agent connection and every terminal goes (CCR
+    // R1-2: takes the shared state).
+    shut_down_server(state).await;
+    // The discovery file once more (gone already when `cli_access` had
+    // published it) and the broker socket: nothing else removes them.
+    let _ = std::fs::remove_file(codeg_lib::cli_run::discovery::file_for(
+        &state.data_dir,
+        std::process::id(),
+    ));
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(codeg_lib::acp::delegation::listener::default_socket_path(
+        &std::env::temp_dir(),
+    ));
+    // Release any live office watch preview servers (kill_on_drop is the
+    // backstop, but this frees their ports promptly).
     codeg_lib::office_watch::stop_all_office_watches();
-    ExitCode::SUCCESS
 }
 
 /// Whether whoever runs this server lets it share the screen it runs on with

@@ -938,7 +938,11 @@ mod tauri_app {
                     ),
                     extensions_switch.clone(),
                 );
-                extension_host.install_process_bridges(None);
+                // IM channel sessions are under the channel's own permission
+                // policy (plan deltas D11).
+                extension_host.install_process_bridges(Some(
+                    app.state::<ChatChannelManager>().explicit_permission_policy(),
+                ));
                 app.manage(extension_host.clone());
 
                 // The `codeg-cli` startup put first on PATH (`cli_run::shim`),

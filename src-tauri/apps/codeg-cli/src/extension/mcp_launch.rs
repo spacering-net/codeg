@@ -488,6 +488,7 @@ mod tests {
             instance: "acme.sentry".parse().expect("valid instance"),
             activation: ActivationId::new("a1").expect("valid activation"),
             server_id: id.to_string(),
+            env: Default::default(),
         }
     }
 

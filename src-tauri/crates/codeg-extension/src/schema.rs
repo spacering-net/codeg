@@ -4,7 +4,7 @@
 //! | File | Root | Extra sections |
 //! |---|---|---|
 //! | `manifest.schema.json` | the manifest (`codeg-extension.json`) | — |
-//! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes) |
+//! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes), `x-codeg-panel-host-actions` (the actions a declarative panel can bind) |
 //! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events` |
 //! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call) |
 //! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result) |
@@ -34,8 +34,8 @@ use crate::cli_wire::{
 use crate::contrib::{
     ContributionDelta, ContributionDeltas, ContributionDeltasQuery, ContributionSnapshot,
     ContributionsChanged, ExtensionNotification, InstallsChanged, OpenPanelRequest,
-    CONTRIBUTIONS_CHANGED_EVENT, CONTRIBUTIONS_DELTA_EVENT, INSTALLS_CHANGED_EVENT, NOTIFY_EVENT,
-    OPEN_PANEL_EVENT,
+    PanelHostAction, CONTRIBUTIONS_CHANGED_EVENT, CONTRIBUTIONS_DELTA_EVENT,
+    INSTALLS_CHANGED_EVENT, NOTIFY_EVENT, OPEN_PANEL_EVENT,
 };
 use crate::error::ExtErrorCode;
 use crate::frame::{
@@ -199,6 +199,7 @@ pub fn api_schema() -> Value {
         .iter()
         .map(|code| json!({ "code": code.code(), "name": code.name() }))
         .collect();
+    let host_actions = named::<PanelHostAction>(&mut generator);
     document(
         &mut generator,
         "Codeg extension host API",
@@ -211,6 +212,7 @@ pub fn api_schema() -> Value {
             ),
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-errors", Value::Array(errors)),
+            ("x-codeg-panel-host-actions", host_actions),
         ],
     )
 }

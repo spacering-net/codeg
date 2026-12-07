@@ -20,8 +20,9 @@
 //!   `TOOL_CALL_TIMEOUT`; validates the output (a tool that declares an
 //!   output schema must answer with a matching object).
 //!
-//! Descriptions are resolved to English for now: the provider has no
-//! interface-language source of its own (see the P2 report).
+//! Descriptions are resolved to Codeg's interface language, read
+//! synchronously from the host's cached value ([`LocaleSource`]) when a
+//! launch takes its snapshot.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -42,9 +43,10 @@ use serde_json::Value;
 
 use crate::commands::experimental::ExtensionsSwitch;
 
-/// The language tool descriptions are resolved to (`LocalizedText::resolve`
-/// falls back to `en`, then to the first entry).
-const DESCRIPTION_LOCALE: &str = "en";
+/// Where the provider reads the interface language tool descriptions are
+/// resolved to (`LocalizedText::resolve` falls back to `en`, then to the
+/// first entry). Synchronous and cheap: it is asked on the launch path.
+pub type LocaleSource = Arc<dyn Fn() -> String + Send + Sync>;
 
 /// Where a tool's schemas are said to live while compiled: a `$ref` to
 /// anything outside them resolves elsewhere and is refused ([`NoLoads`]).
@@ -69,6 +71,8 @@ pub struct ToolProvider {
     gate: Arc<RevocationGate>,
     activations: Arc<dyn ActivationSource>,
     lifecycle: Arc<dyn ExtensionLifecycle>,
+    /// The interface language of the descriptions.
+    locale: LocaleSource,
     /// Compiled schemas by (activation, tool id). Locked only to look up or
     /// insert; compiling and validating happen outside it. Entries of
     /// activations no longer current are dropped on insert.
@@ -76,18 +80,21 @@ pub struct ToolProvider {
 }
 
 impl ToolProvider {
-    /// A provider over the host's gate, activations and coordinator.
+    /// A provider over the host's gate, activations and coordinator, with
+    /// descriptions in the language `locale` answers.
     pub fn new(
         switch: ExtensionsSwitch,
         gate: Arc<RevocationGate>,
         activations: Arc<dyn ActivationSource>,
         lifecycle: Arc<dyn ExtensionLifecycle>,
+        locale: LocaleSource,
     ) -> Arc<Self> {
         Arc::new(Self {
             switch,
             gate,
             activations,
             lifecycle,
+            locale,
             schemas: Mutex::new(HashMap::new()),
         })
     }
@@ -124,9 +131,10 @@ impl ToolProvider {
     }
 }
 
-/// Every tool the extensions in `set` declare, named for one launch.
-/// Deterministic: chain order, then declaration order.
-pub fn snapshot_of(set: &ActivationSet) -> ToolSnapshot {
+/// Every tool the extensions in `set` declare, named for one launch, the
+/// descriptions in `locale`. Deterministic: chain order, then declaration
+/// order.
+pub fn snapshot_of(set: &ActivationSet, locale: &str) -> ToolSnapshot {
     let actives = set.in_chain_order();
     let mut keys: Vec<ToolNameKey> = Vec::new();
     let mut declared = Vec::new();
@@ -147,7 +155,7 @@ pub fn snapshot_of(set: &ActivationSet) -> ToolSnapshot {
             name,
             activation: active.activation.clone(),
             tool_id: tool.id.as_str().to_owned(),
-            description: tool.description.resolve(DESCRIPTION_LOCALE).to_owned(),
+            description: tool.description.resolve(locale).to_owned(),
             input_schema: tool.input.clone(),
             output_schema: tool.output.clone(),
         })
@@ -169,7 +177,8 @@ impl ExtensionToolProvider for ToolProvider {
         if launch.agent_sandbox || !self.switch.is_on() {
             return ToolSnapshot::empty();
         }
-        snapshot_of(&self.activations.current())
+        let locale = (self.locale)();
+        snapshot_of(&self.activations.current(), &locale)
     }
 
     async fn call(
@@ -457,6 +466,8 @@ mod tests {
         source: Arc<FakeActivationSource>,
         lifecycle: Arc<FakeLifecycle>,
         provider: Arc<ToolProvider>,
+        /// What the provider's locale source answers (`en` to start with).
+        locale: Arc<Mutex<String>>,
     }
 
     /// A provider over a real gate; `lifecycle_checks_gate`: whether the
@@ -470,17 +481,23 @@ mod tests {
         } else {
             FakeLifecycle::new()
         };
+        let locale = Arc::new(Mutex::new("en".to_owned()));
         let provider = ToolProvider::new(
             ExtensionsSwitch::new(on),
             Arc::clone(&gate),
             source.clone(),
             lifecycle.clone(),
+            {
+                let locale = Arc::clone(&locale);
+                Arc::new(move || lock(&locale).clone())
+            },
         );
         Fixture {
             gate,
             source,
             lifecycle,
             provider,
+            locale,
         }
     }
 
@@ -597,6 +614,28 @@ mod tests {
             ]
         );
         assert_eq!(snapshot.activations().len(), 3);
+    }
+
+    #[test]
+    fn tools_provider_snapshot_descriptions_follow_the_interface_locale() {
+        let f = fixture(true, true);
+        let mut manifest = (*manifest_with_tool("acme.jira", "search", any_input(), None)).clone();
+        manifest.contributes.tools[0].description =
+            serde_json::from_value(json!({ "en": "Search issues", "zh-CN": "搜索问题" }))
+                .expect("localized text");
+        f.publish("acme.jira", "j1", Arc::new(manifest));
+        let description = |f: &Fixture| {
+            f.snapshot()
+                .iter()
+                .map(|tool| tool.description.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(description(&f), ["Search issues"]);
+        *lock(&f.locale) = "zh-CN".to_owned();
+        assert_eq!(description(&f), ["搜索问题"]);
+        // A language the tool has no text for falls back to `en`.
+        *lock(&f.locale) = "ja".to_owned();
+        assert_eq!(description(&f), ["Search issues"]);
     }
 
     #[test]

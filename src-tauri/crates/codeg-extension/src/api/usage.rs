@@ -47,7 +47,9 @@ pub struct UsageSummary {
     /// The totals per model, largest first.
     pub by_model: Vec<UsageBreakdown>,
     /// Whether the range held more records than one query sums: the numbers
-    /// then cover only the start of the range.
+    /// then cover only the most recent part of the range, `range.start` is
+    /// the earliest turn summed, and other turns at that same millisecond
+    /// may be left out.
     pub truncated: bool,
 }
 

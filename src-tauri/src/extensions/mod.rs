@@ -77,8 +77,7 @@ use codeg_extension::runtime::{
 use codeg_extension::settings::SettingsAccess;
 use codeg_extension::ExtError;
 use codeg_harness::harness::extensions::{
-    default_secret_backend, harness_from_env, ExtensionInstaller, InstallerDeps, Sources,
-    StandardSources,
+    harness_from_env, ExtensionInstaller, InstallerDeps, Sources, StandardSources,
 };
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -162,6 +161,10 @@ pub struct HostServices {
     pub data_dir: PathBuf,
     /// The extensions root and its files ([`extensions_root`]).
     pub layout: ExtensionsLayout,
+    /// The interface language last read by [`HostServices::interface_locale`]
+    /// (`en` until then), for readers that cannot await. A leaf lock, held
+    /// only to copy or replace the value.
+    locale: Mutex<String>,
 }
 
 impl HostServices {
@@ -191,15 +194,35 @@ impl HostServices {
             terminals: terminals.clone_ref(),
             data_dir,
             layout,
+            locale: Mutex::new("en".to_owned()),
         }
+    }
+
+    /// The interface language as last read by
+    /// [`HostServices::interface_locale`] (which every activation's start,
+    /// the host's start and every language change through the settings
+    /// do), `en` before the first read. Synchronous and cheap: for the model
+    /// tool descriptions, built where nothing may await.
+    pub fn cached_interface_locale(&self) -> String {
+        self.locale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The interface language for `initialize.locale` (BCP 47, as the
     /// message files name it: `en`, `zh-CN`, …; plan deltas D42), read from
     /// the stored language settings; `en` when they cannot be read. In
     /// "follow the system" mode the backend has no system language of its
-    /// own and answers `en`.
+    /// own and answers `en`. Also keeps the answer for
+    /// [`HostServices::cached_interface_locale`].
     pub async fn interface_locale(&self) -> String {
+        let locale = self.read_interface_locale().await;
+        *self.locale.lock().unwrap_or_else(PoisonError::into_inner) = locale.clone();
+        locale
+    }
+
+    async fn read_interface_locale(&self) -> String {
         use crate::commands::system_settings_store::load_system_language_settings;
         use crate::models::system::{AppLocale, LanguageMode};
 
@@ -404,6 +427,7 @@ impl ExtensionHost {
             contributions: Arc::clone(&contributions),
             auto_answer: Arc::clone(&auto_answer),
             logs: Arc::clone(&log_sink),
+            installer: Arc::clone(&installer),
         });
         let mcp_relay = McpRelay::new(McpRelayDeps {
             switch: switch.clone(),
@@ -436,6 +460,10 @@ impl ExtensionHost {
             Arc::clone(&gate),
             Arc::clone(&activations),
             Arc::clone(&lifecycle),
+            {
+                let services = Arc::clone(&services);
+                Arc::new(move || services.cached_interface_locale())
+            },
         );
         let agent_launch = AgentLauncher::new(Arc::clone(&gate), services.layout.clone());
         let agent_catalog = ActiveAgentCatalog::new(switch.clone(), Arc::clone(&activations));
@@ -597,6 +625,17 @@ impl ExtensionHost {
         let _transition = self.transition.lock().await;
         self.stop_run(RevokeReason::Shutdown).await;
         let report = self.coordinator.shutdown(SHUTDOWN_BUDGET).await;
+        // Every activation is revoked and its budget is spent: an MCP server
+        // that ignored the terminate signal would otherwise outlive Codeg
+        // until its relay's own grace ends (Unix leaves it running).
+        let mcp_killed = self.mcp_relay.kill_all();
+        if mcp_killed > 0 {
+            tracing::warn!(
+                target: "codeg_lib::extensions",
+                count = mcp_killed,
+                "[extensions] extension MCP servers still running at shutdown were killed"
+            );
+        }
         self.installer.shutdown().await;
         self.dev_watch.stop_all();
         self.transport.close_all("Codeg is shutting down");
@@ -770,12 +809,22 @@ impl ExtensionHost {
             state.run = Some(run);
             state.tasks = tasks;
         }
+        // The interface language for what is built where nothing may await
+        // (model tool descriptions), before anything is activated.
+        self.services.interface_locale().await;
         match self.installer.startup().await {
             Ok(report) => {
                 tracing::info!(
                     target: "codeg_lib::extensions",
                     "[extensions] started: {report:?}"
                 );
+                // Plan deltas D30: from now on the Harness update check asks
+                // about the official extensions with the other categories and
+                // runs the self-installed ones' checks. Only the first call
+                // counts (a later run's start changes nothing).
+                let updates: Arc<dyn crate::harness::updates::ExtensionUpdates> =
+                    self.installer.clone();
+                crate::harness::updates::install_extension_updates(updates);
                 Ok(())
             }
             Err(error) => Err(HostError::Startup(error.to_string())),
@@ -897,7 +946,16 @@ fn build_installer(
         lifecycle,
         sources,
         git_credentials,
-        secrets: default_secret_backend(&services.layout),
+        // Tests never reach the system keyring: the server backend over the
+        // test's temporary data directory (CCR M3-1).
+        #[cfg(test)]
+        secrets: Arc::new(
+            codeg_harness::harness::extensions::secrets_index::FileSecrets::new(
+                services.layout.clone(),
+            ),
+        ),
+        #[cfg(not(test))]
+        secrets: codeg_harness::harness::extensions::default_secret_backend(&services.layout),
         overrides,
         host: HostCompat::current(),
     })

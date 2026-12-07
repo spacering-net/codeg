@@ -1578,6 +1578,12 @@ pub async fn get_folder_conversation_with_live_core(
         detail.in_flight_user_turn_id =
             apply_in_flight_message_id(&mut detail.turns, &pending, started_at);
     }
+    // A user turn keeps the send id its frame names only when the
+    // conversation holds that extension rewrite and its text still matches
+    // (no stored rewrite, no "view original" marker). Reads nothing when no
+    // turn carries one.
+    crate::acp::prompt_admission::pair_prompt_rewrites(conn, conversation_id, &mut detail.turns)
+        .await;
     if let Some(req) = window {
         apply_turn_window(&mut detail, req);
     }
@@ -1596,7 +1602,9 @@ pub async fn get_folder_conversation_turns_core(
 ) -> Result<ConversationTurnsPage, AppCommandError> {
     use crate::commands::turn_window;
     let (detail, _parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
-    let turns = detail.turns;
+    let mut turns = detail.turns;
+    // Same pairing as the detail fetch, so a page shows the same markers.
+    crate::acp::prompt_admission::pair_prompt_rewrites(conn, conversation_id, &mut turns).await;
     let (start, end) = turn_window::resolve_page_bounds(&turns, before_index, limit);
     let meta = turn_window::window_meta(&turns, start);
     let seam = turn_window::window_meta(&turns, before_index.min(turns.len()));

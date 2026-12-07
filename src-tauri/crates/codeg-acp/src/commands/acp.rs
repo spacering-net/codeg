@@ -13684,6 +13684,8 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
             // today, customs only when the user declared the shared
             // `.agents/skills` store.
             skills_capable: skill_storage_spec(agent_type).is_some(),
+            // Extension agents are merged in afterwards (`ext_agent`).
+            extension: None,
         });
     }
     // Extension seam (§3.3): the agents active extensions contribute, which

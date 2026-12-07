@@ -25,6 +25,10 @@
     "setSecretKeys": [
       "token"
     ],
+    "secretSettingKeys": [
+      "token",
+      "webhook"
+    ],
     "locale": "zh-CN",
     "platform": "darwin-aarch64",
     "mode": "migrate"

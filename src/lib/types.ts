@@ -6992,6 +6992,12 @@ export interface AcpAgentInfo {
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
   icon_url: string | null
+  /**
+   * The extension instance contributing this agent (`acme.board`, or
+   * `dev:acme.board` for a development link); absent for every other agent.
+   * Such an agent's `distribution_type` is `"extension"`.
+   */
+  extension?: InstanceId
 }
 
 /** Parsed sandbox / approval keys from ~/.codex/config.toml. Serialized

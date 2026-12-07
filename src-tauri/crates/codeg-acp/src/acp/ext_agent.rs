@@ -59,9 +59,9 @@ use crate::process_tree::OwnedGroup;
 /// `AcpAgentInfo::distribution_type` of an extension agent. The settings
 /// page offers install, upgrade and uninstall actions only for `npx`,
 /// `binary` and `uvx`, so an extension agent (prepared on demand, removed
-/// with its extension) gets none of them. Until `AcpAgentInfo` carries the
-/// contributing instance (CCR P3-1) this value is also how the list marks an
-/// agent as an extension's.
+/// with its extension) gets none of them. Which extension contributes it is
+/// `AcpAgentInfo::extension`; tell an extension agent by that, not by this
+/// value.
 pub const EXTENSION_DISTRIBUTION_TYPE: &str = "extension";
 
 /// How long an extension agent's process tree gets between the polite stop
@@ -661,8 +661,6 @@ pub(crate) fn merge_from(
                 .trim()
                 .to_string(),
             available: runs_on(&declared.distribution, platform),
-            // CCR(P3-1): with `AcpAgentInfo::extension` this also gets
-            // `extension: Some(entry.activation.instance.to_string())`.
             distribution_type: EXTENSION_DISTRIBUTION_TYPE.to_string(),
             is_acp_adapter: false,
             install_url: None,
@@ -699,6 +697,7 @@ pub(crate) fn merge_from(
             }),
             model_provider_model: setting.and_then(|row| row.model_provider_model.clone()),
             icon_url: None,
+            extension: Some(entry.activation.instance.to_string()),
         });
     }
 }
@@ -901,6 +900,11 @@ mod tests {
         assert_eq!(info.registry_id, AGENT);
         assert_eq!(info.agent_type, AgentType::Custom(AGENT));
         assert_eq!(info.distribution_type, EXTENSION_DISTRIBUTION_TYPE);
+        assert_eq!(info.extension.as_deref(), Some("acme.board"));
+        assert_eq!(
+            serde_json::to_value(info).expect("serialize")["extension"],
+            serde_json::json!("acme.board")
+        );
         assert_eq!(info.name, "Board Helper");
         assert!(info.available);
         assert!(info.enabled);

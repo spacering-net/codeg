@@ -591,11 +591,15 @@ impl JsonSchema for McpAgents {
     }
 
     fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        // The list is read as any list of strings (repeats and empty ids
+        // included; the grant set sorts and dedups it), and the schema says
+        // no more than the deserializer does (CCR S1-1). An empty list is
+        // refused by the validator.
         json_schema!({
             "description": "`\"all\"` (the default), or the wire ids of the agents that get this server.",
             "anyOf": [
                 { "const": "all" },
-                { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+                { "type": "array", "items": { "type": "string" } }
             ]
         })
     }
@@ -784,8 +788,9 @@ impl UvxDistribution {
 /// One platform's archive of `distribution.binary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = binary_artifact_url_alias)]
 pub struct BinaryArtifact {
-    /// Download URL of the archive.
+    /// Download URL of the archive (`url` is read as another name for it).
     #[serde(alias = "url")]
     pub archive: String,
     /// SHA-256 of the archive, 64 hex digits. Required: the download is
@@ -799,6 +804,29 @@ pub struct BinaryArtifact {
     /// Environment variables.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+}
+
+/// [`BinaryArtifact`]'s schema says what its deserializer reads (CCR S1-1):
+/// the archive URL under `archive` or its alias `url`, exactly one of the
+/// two (serde refuses both as a duplicate field).
+fn binary_artifact_url_alias(schema: &mut Schema) {
+    let object = schema.ensure_object();
+    if let Some(Value::Object(properties)) = object.get_mut("properties") {
+        properties.insert(
+            "url".to_owned(),
+            serde_json::json!({
+                "type": "string",
+                "description": "Another name for `archive`."
+            }),
+        );
+    }
+    if let Some(Value::Array(required)) = object.get_mut("required") {
+        required.retain(|key| key.as_str() != Some("archive"));
+    }
+    object.insert(
+        "oneOf".to_owned(),
+        serde_json::json!([{ "required": ["archive"] }, { "required": ["url"] }]),
+    );
 }
 
 /// `distribution.bundled`: the agent ships in this package. Exactly one of
@@ -946,6 +974,46 @@ mod tests {
         .expect("hook");
         assert_eq!(slow.on_error, HookOnError::Deny);
         assert_eq!(slow.timeout(), Duration::from_millis(10_000));
+    }
+
+    #[test]
+    fn contributes_schema_reads_like_the_deserializer() {
+        let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+        let artifact = BinaryArtifact::json_schema(&mut generator).to_value();
+        assert_eq!(artifact["properties"]["url"]["type"], json!("string"));
+        assert_eq!(artifact["required"], json!(["sha256", "cmd"]));
+        assert_eq!(
+            artifact["oneOf"],
+            json!([{ "required": ["archive"] }, { "required": ["url"] }])
+        );
+        assert_eq!(artifact["additionalProperties"], json!(false));
+        // The deserializer: either name, not both.
+        let by_url: BinaryArtifact = serde_json::from_value(
+            json!({ "url": "https://x/a.tgz", "sha256": "a", "cmd": "./a" }),
+        )
+        .expect("url");
+        assert_eq!(by_url.archive, "https://x/a.tgz");
+        assert!(serde_json::from_value::<BinaryArtifact>(json!({
+            "url": "https://x/a.tgz", "archive": "https://x/b.tgz", "sha256": "a", "cmd": "./a"
+        }))
+        .is_err());
+
+        let agents = McpAgents::json_schema(&mut generator).to_value();
+        let list = &agents["anyOf"][1];
+        assert_eq!(
+            list,
+            &json!({ "type": "array", "items": { "type": "string" } })
+        );
+        let manifest = crate::manifest::Manifest::json_schema(&mut generator).to_value();
+        let capabilities = &manifest["properties"]["capabilities"];
+        assert_eq!(capabilities["type"], json!("array"));
+        assert!(capabilities.get("uniqueItems").is_none(), "{capabilities}");
+        let repeated: McpAgents =
+            serde_json::from_value(json!(["codex", "", "codex"])).expect("any list");
+        assert_eq!(
+            repeated,
+            McpAgents::Only(vec!["codex".to_owned(), String::new(), "codex".to_owned()])
+        );
     }
 
     #[test]
