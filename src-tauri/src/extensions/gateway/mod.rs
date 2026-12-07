@@ -9,17 +9,28 @@
 //!
 //! # The checks, in order (all before any service lock is taken)
 //!
-//! 1. **The method exists**: `HostCall::parse` finds it in the method table
-//!    and reads its params (`method_not_found`, `invalid_params`).
-//! 2. **The caller may call it from there**, **has the capability**, is
-//!    **not in a hook** for a mutating method (plan §6.3; `ui/*` is allowed
-//!    in a hook, plan deltas D73: it starts no agent and sends no prompt),
-//!    and is **not migrating** for anything but `log` and `settings/get`:
-//!    `MethodSpec::authorize_call` against the caller's granted set (the
-//!    table's `allowed_in_hook` already encodes D73).
-//! 3. **The extension is enabled and its consent current**: the experimental
-//!    switch is on, and the call's activation is the published one (the
-//!    activation source and the gate agree); otherwise `unavailable`.
+//! 1. **Extensions are on**: the experimental switch (`unavailable` with
+//!    `{"extensionsDisabled": true}` for every call, known method or not).
+//! 2. **The method exists** and **the caller may call it from there**
+//!    (process or iframe): `method_not_found` either way, whatever the state
+//!    of the caller's activation.
+//! 3. **It is sent as what it is**: a request with an id, a notification
+//!    without (`invalid_request`). Params are not read yet.
+//! 4. **The caller is admitted**:
+//!    - a process in settings migration mode (plan §4) has no published
+//!      activation (the lifecycle never publishes one): it may call `log`
+//!      and `settings/get` only (`invalid_state` otherwise) while its
+//!      connection lives, and the gateway serves both itself, `settings/get`
+//!      without secret values;
+//!    - anyone else: the call's activation is the published one (the
+//!      activation source and the gate agree), else `unavailable`; then
+//!      `MethodSpec::authorize_call` against the caller's grants:
+//!      **the capability** (`capability_denied`) and **not in a hook** for a
+//!      mutating method (`invalid_state`; plan §6.3, and `ui/*` is allowed
+//!      in a hook, deltas D73, already encoded in the table's
+//!      `allowed_in_hook`).
+//! 5. **The params** read as the method's params type (`invalid_params`), so
+//!    a caller without the capability always gets `capability_denied`.
 //!
 //! The caller's identity is always the [`CallContext`] the transport or the
 //! frame bridge built from the authenticated connection — never anything in
@@ -43,18 +54,19 @@ pub mod methods;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeg_extension::api::logging::LogLevel;
-use codeg_extension::api::{surface_name, HostCall, MethodKind, MethodSpec, METHODS};
+use codeg_extension::api::logging::{LogLevel, LogParams, MAX_LOG_MESSAGE_BYTES};
+use codeg_extension::api::storage::{SettingsGetParams, SettingsValues};
+use codeg_extension::api::{method_spec, surface_name, HostCall, MethodKind, MethodSpec, METHODS};
 use codeg_extension::cli_wire::LogSource;
 use codeg_extension::gate::RevocationGate;
 use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::runtime::{
     ActivationSource, ActiveExtension, CallContext, CallSurface, ExtensionLifecycle,
-    InboundDispatcher,
+    InboundDispatcher, RunMode,
 };
-use codeg_extension::settings::SettingsAccess;
+use codeg_extension::settings::{SecretInclusion, SettingsAccess};
 use codeg_extension::{ExtError, ExtResult};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::contributions::ContributionStore;
 use super::hooks::AutoAnswerLookup;
@@ -145,15 +157,16 @@ impl Gateway {
         &self.deps
     }
 
-    /// Check 3 of the module docs for a call already authorized against the
-    /// method table: the switch is on and `ctx.activation` is the published
-    /// activation of its instance (in the activation set and valid in the
-    /// gate). Returns the caller's active extension.
+    /// Admits a call from a published activation (check 4 of the module
+    /// docs, normal mode): the switch is on and `ctx.activation` is the
+    /// published activation of its instance (in the activation set and valid
+    /// in the gate). Returns the caller's active extension.
     ///
-    /// Synchronous and lock-free (the switch, the activation set and the gate
-    /// are snapshots): safe to call before any service lock is taken. A
-    /// snapshot can go stale right after; whatever the handler starts still
-    /// commits through the gate against `ctx.activation`.
+    /// Synchronous and short: it only takes the brief read locks that copy
+    /// the switch, the activation set and the gate's current entry, so it is
+    /// safe to call before any service lock is taken. The snapshot can go
+    /// stale right after; whatever the handler starts still commits through
+    /// the gate against `ctx.activation`.
     ///
     /// Errors: `unavailable` ("extensions are off", with data
     /// `{"extensionsDisabled": true}`; "the extension was disabled or
@@ -189,16 +202,15 @@ impl Gateway {
         Ok(active)
     }
 
-    /// Checks 1–2 for `spec` against `active`'s grants
-    /// (`MethodSpec::authorize_call`), with the gateway's own logging of
-    /// refused calls.
+    /// The method table's rules for `spec` against `active`'s grants
+    /// (`MethodSpec::authorize_call`: the surface, the capability, the hook
+    /// rule, the migration rule), with the gateway's own logging of refused
+    /// calls.
     ///
-    /// Pure apart from the log lines: the surface, the capability, the hook
-    /// rule (deltas D73 is in the table's `allowed_in_hook`) and the
-    /// migration rule all come from the method table. A refusal writes one
-    /// line to the extension's log and one to Codeg's (target
-    /// `codeg_lib::extensions::gateway`), naming the method, never the
-    /// params.
+    /// Pure apart from the log lines (deltas D73 is in the table's
+    /// `allowed_in_hook`). A refusal writes one line to the extension's log
+    /// and one to Codeg's (target `codeg_lib::extensions::gateway`), naming
+    /// the method, never the params.
     ///
     /// Errors: `method_not_found` (the surface may not call it),
     /// `capability_denied`, `invalid_state` (in a hook, or migrating).
@@ -208,7 +220,95 @@ impl Gateway {
         spec: &MethodSpec,
         active: &ActiveExtension,
     ) -> ExtResult<()> {
-        check_grants(ctx, spec, active).inspect_err(|error| {
+        check_grants(ctx, spec, active).map_err(|error| self.refused(ctx, spec, error, true))
+    }
+
+    /// The host methods `active`'s iframe panels may call: callable from a
+    /// frame and granted (for `FrameDocument.methods` and `frame/ready`), in
+    /// method table order.
+    pub fn frame_methods(&self, active: &ActiveExtension) -> Vec<String> {
+        METHODS
+            .iter()
+            .filter(|spec| spec.allows_surface(CallSurface::Frame))
+            .filter(|spec| match spec.capability {
+                None => true,
+                Some(capability) => active.has_capability(capability),
+            })
+            .map(|spec| spec.name.to_owned())
+            .collect()
+    }
+
+    /// Every check of a call, in the order of the module docs, before any
+    /// handler runs and before any service lock is taken.
+    ///
+    /// `log_refusal`: whether a refusal by the table's rules (surface,
+    /// capability, hook, migration) is logged here as by
+    /// [`Gateway::authorize`]; notifications log every failure once
+    /// themselves.
+    fn check_call(
+        &self,
+        ctx: &CallContext,
+        method: &str,
+        params: Value,
+        kind: MethodKind,
+        log_refusal: bool,
+    ) -> ExtResult<Admitted> {
+        if !self.deps.switch.is_on() {
+            return Err(extensions_disabled());
+        }
+        let Some(spec) = method_spec(method) else {
+            return Err(ExtError::method_not_found(format!(
+                "Codeg has no host method `{method}`"
+            )));
+        };
+        if !spec.allows_surface(ctx.surface) {
+            let error = ExtError::method_not_found(format!(
+                "`{}` cannot be called from {}",
+                spec.name,
+                surface_name(ctx.surface)
+            ));
+            return Err(self.refused(ctx, spec, error, log_refusal));
+        }
+        if spec.kind != kind {
+            return Err(wrong_kind(spec));
+        }
+        if ctx.mode == RunMode::Migrate {
+            // The lifecycle never publishes a migration's activation (it is
+            // `ExtensionLifecycle::run_migration`'s own process), so there is
+            // nothing to admit against: the context is the transport's
+            // authenticated connection to that process, and its token fires
+            // when the connection ends. The table's migration rule runs
+            // before any capability is looked at, so no grants are needed.
+            spec.authorize_call(ctx, |_| false)
+                .map_err(|error| self.refused(ctx, spec, error, log_refusal))?;
+            if ctx.cancel.is_cancelled() {
+                return Err(ExtError::unavailable(format!(
+                    "the settings migration of extension {} has ended",
+                    ctx.instance()
+                )));
+            }
+            return parse_call(spec, params, kind).map(Admitted::Migration);
+        }
+        let active = self.admit(ctx)?;
+        if log_refusal {
+            self.authorize(ctx, spec, &active)?;
+        } else {
+            check_grants(ctx, spec, &active)?;
+        }
+        let call = parse_call(spec, params, kind)?;
+        Ok(Admitted::Active { call, active })
+    }
+
+    /// `error` for a call the table's rules refused, logged first when `log`
+    /// (see [`Gateway::authorize`]).
+    fn refused(
+        &self,
+        ctx: &CallContext,
+        spec: &MethodSpec,
+        error: ExtError,
+        log: bool,
+    ) -> ExtError {
+        if log {
             self.deps.logs.append(
                 ctx.instance(),
                 LogLevel::Warn,
@@ -229,57 +329,74 @@ impl Gateway {
                 "[extensions] refused a host call: {}",
                 error.message
             );
+        }
+        error
+    }
+
+    /// Serves a request from a process in settings migration mode: only
+    /// `settings/get`, and only the non-secret values (plan §4).
+    async fn migration_request(&self, ctx: &CallContext, call: HostCall) -> ExtResult<Value> {
+        match call {
+            HostCall::SettingsGet(params) => {
+                let values = self.migration_settings(ctx, params).await?;
+                serde_json::to_value(SettingsValues { values }).map_err(|error| {
+                    ExtError::internal(format!("serializing the settings failed: {error}"))
+                })
+            }
+            other => Err(not_in_migration(other.spec())),
+        }
+    }
+
+    /// The instance's settings without secret values, limited to
+    /// `params.keys` when given.
+    async fn migration_settings(
+        &self,
+        ctx: &CallContext,
+        params: SettingsGetParams,
+    ) -> ExtResult<Map<String, Value>> {
+        let values = self
+            .deps
+            .settings
+            .resolve(ctx.instance(), SecretInclusion::Exclude)
+            .await?;
+        Ok(match params.keys {
+            None => values,
+            Some(keys) => values
+                .into_iter()
+                .filter(|(key, _)| keys.iter().any(|wanted| wanted.as_str() == key.as_str()))
+                .collect(),
         })
     }
 
-    /// The host methods `active`'s iframe panels may call: callable from a
-    /// frame and granted (for `FrameDocument.methods` and `frame/ready`), in
-    /// method table order.
-    pub fn frame_methods(&self, active: &ActiveExtension) -> Vec<String> {
-        METHODS
-            .iter()
-            .filter(|spec| spec.allows_surface(CallSurface::Frame))
-            .filter(|spec| match spec.capability {
-                None => true,
-                Some(capability) => active.has_capability(capability),
-            })
-            .map(|spec| spec.name.to_owned())
-            .collect()
+    /// Handles a notification from a process in settings migration mode:
+    /// only `log`, into the instance's log.
+    fn migration_notification(&self, ctx: &CallContext, call: HostCall) -> ExtResult<()> {
+        match call {
+            HostCall::Log(params) => {
+                self.deps.logs.append(
+                    ctx.instance(),
+                    params.level,
+                    LogSource::Log,
+                    &log_line(&params),
+                );
+                Ok(())
+            }
+            other => Err(not_in_migration(other.spec())),
+        }
     }
+}
 
-    /// Every check of a call, in order, before any handler runs and before
-    /// any service lock is taken: the switch (first, so every call is
-    /// refused the same way while extensions are off), the method and its
-    /// params, the kind (request or notification), the activation, then the
-    /// table's rules for the caller.
-    ///
-    /// `log_refusal`: whether a refusal by the table's rules is logged here
-    /// ([`Gateway::authorize`]); notifications log every failure once
-    /// themselves.
-    fn check_call(
-        &self,
-        ctx: &CallContext,
-        method: &str,
-        params: Value,
-        kind: MethodKind,
-        log_refusal: bool,
-    ) -> ExtResult<(HostCall, Arc<ActiveExtension>)> {
-        if !self.deps.switch.is_on() {
-            return Err(extensions_disabled());
-        }
-        let call = HostCall::parse(method, Some(params))?;
-        let spec = call.spec();
-        if spec.kind != kind {
-            return Err(wrong_kind(spec));
-        }
-        let active = self.admit(ctx)?;
-        if log_refusal {
-            self.authorize(ctx, spec, &active)?;
-        } else {
-            check_grants(ctx, spec, &active)?;
-        }
-        Ok((call, active))
-    }
+/// A call that passed every check.
+enum Admitted {
+    /// A call from a published activation, for its handler.
+    Active {
+        call: HostCall,
+        active: Arc<ActiveExtension>,
+    },
+    /// A call from a process in settings migration mode (`log`,
+    /// `settings/get`), served by the gateway itself: there is no published
+    /// activation to hand a handler.
+    Migration(HostCall),
 }
 
 /// The table's rules for `ctx` calling `spec` with `active`'s grants.
@@ -287,11 +404,30 @@ fn check_grants(ctx: &CallContext, spec: &MethodSpec, active: &ActiveExtension) 
     spec.authorize_call(ctx, |capability| active.has_capability(capability))
 }
 
+/// Reads `params` as `spec`'s params type. A request gets serde's reason
+/// back; a notification's failure is only logged, and serde's reason can
+/// quote the offending value, so it gets a fixed message instead.
+fn parse_call(spec: &MethodSpec, params: Value, kind: MethodKind) -> ExtResult<HostCall> {
+    HostCall::parse(spec.name, Some(params)).map_err(|error| match kind {
+        MethodKind::Request => error,
+        MethodKind::Notification => ExtError::new(
+            error.code,
+            format!("the params do not match `{}`'s params type", spec.name),
+        ),
+    })
+}
+
 /// What every call gets while "Experimental: Extensions" is off (the same
 /// error and data as the command shells' `disabled_error`).
 fn extensions_disabled() -> ExtError {
     ExtError::unavailable("Experimental: Extensions is off")
         .with_data(json!({ "extensionsDisabled": true }))
+}
+
+/// What a request gets when the extension cancels it or its activation is
+/// revoked.
+fn call_cancelled() -> ExtError {
+    ExtError::unavailable("the call was cancelled")
 }
 
 /// The error for a request sent as a notification, or the other way round.
@@ -307,6 +443,39 @@ fn wrong_kind(spec: &MethodSpec) -> ExtError {
     }
 }
 
+/// The error for a method a migrating process may not call (the table's
+/// migration rule already refuses it; this guards the gateway's own
+/// migration handlers).
+fn not_in_migration(spec: &MethodSpec) -> ExtError {
+    ExtError::invalid_state(format!(
+        "`{}` cannot be called while the extension migrates its settings",
+        spec.name
+    ))
+}
+
+/// A `log` notification as one log line: the message cut to
+/// [`MAX_LOG_MESSAGE_BYTES`], then the data as JSON.
+fn log_line(params: &LogParams) -> String {
+    let message = cut_to_char_boundary(&params.message, MAX_LOG_MESSAGE_BYTES);
+    match &params.data {
+        Some(data) => format!("{message} {data}"),
+        None => message.to_owned(),
+    }
+}
+
+/// `text`'s longest prefix of at most `max` bytes that ends on a character
+/// boundary.
+fn cut_to_char_boundary(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 #[async_trait]
 impl InboundDispatcher for Gateway {
     async fn dispatch(
@@ -315,20 +484,30 @@ impl InboundDispatcher for Gateway {
         method: &str,
         params: Value,
     ) -> Result<Value, ExtError> {
-        let (call, active) = self.check_call(&ctx, method, params, MethodKind::Request, true)?;
-        let cx = MethodContext {
-            call: &ctx,
-            active,
-            deps: &self.deps,
-        };
-        // The handler first: a call that finishes as it is cancelled still
-        // answers with its result. A handler that must not stop half-way
-        // moves that part into a task of its own (M1, M2); dropping its
-        // future here only stops waiting for it.
-        tokio::select! {
-            biased;
-            result = methods::dispatch_request(&cx, call) => result,
-            () = ctx.cancel.cancelled() => Err(ExtError::unavailable("the call was cancelled")),
+        // The handler first in each race: a call that finishes as it is
+        // cancelled still answers with its result. A handler that must not
+        // stop half-way moves that part into a task of its own (M1, M2);
+        // dropping its future here only stops waiting for it.
+        match self.check_call(&ctx, method, params, MethodKind::Request, true)? {
+            Admitted::Active { call, active } => {
+                let cx = MethodContext {
+                    call: &ctx,
+                    active,
+                    deps: &self.deps,
+                };
+                tokio::select! {
+                    biased;
+                    result = methods::dispatch_request(&cx, call) => result,
+                    () = ctx.cancel.cancelled() => Err(call_cancelled()),
+                }
+            }
+            Admitted::Migration(call) => {
+                tokio::select! {
+                    biased;
+                    result = self.migration_request(&ctx, call) => result,
+                    () = ctx.cancel.cancelled() => Err(call_cancelled()),
+                }
+            }
         }
     }
 
@@ -337,13 +516,16 @@ impl InboundDispatcher for Gateway {
         // in arrival order, and never answered.
         let outcome = self
             .check_call(&ctx, method, params, MethodKind::Notification, false)
-            .and_then(|(call, active)| {
-                let cx = MethodContext {
-                    call: &ctx,
-                    active,
-                    deps: &self.deps,
-                };
-                methods::dispatch_notification(&cx, call)
+            .and_then(|admitted| match admitted {
+                Admitted::Active { call, active } => {
+                    let cx = MethodContext {
+                        call: &ctx,
+                        active,
+                        deps: &self.deps,
+                    };
+                    methods::dispatch_notification(&cx, call)
+                }
+                Admitted::Migration(call) => self.migration_notification(&ctx, call),
             });
         if let Err(error) = outcome {
             self.deps.logs.append(
@@ -547,11 +729,13 @@ pub(crate) mod testkit {
 #[cfg(test)]
 mod tests {
     // `super::*` brings the gateway's own imports (`HostCall`, `METHODS`,
-    // `LogLevel`, `LogSource`, `CallSurface`, `json`, …).
-    use codeg_extension::api::{method_spec, Method};
+    // `method_spec`, `LogLevel`, `LogSource`, `CallSurface`, `RunMode`,
+    // `SecretInclusion`, `json`, …).
+    use codeg_extension::api::Method;
     use codeg_extension::gate::ExpectedActivation;
-    use codeg_extension::runtime::RunMode;
-    use codeg_extension::{Capability, ExtErrorCode};
+    use codeg_extension::settings::SettingsTarget;
+    use codeg_extension::testing::settings::SettingsCall;
+    use codeg_extension::{Capability, ExtErrorCode, LinkGeneration};
     use sea_orm::EntityTrait;
 
     use super::testkit::{fixture, GatewayFixture};
@@ -616,20 +800,6 @@ mod tests {
 
     fn code_of(result: &Result<Value, ExtError>) -> Option<ExtErrorCode> {
         result.as_ref().err().map(|error| error.code)
-    }
-
-    /// Whether the gateway itself refused the call (a code only its checks
-    /// produce for a published, fully granted caller).
-    fn refused_by_gateway(result: &Result<Value, ExtError>) -> bool {
-        matches!(
-            code_of(result),
-            Some(
-                ExtErrorCode::MethodNotFound
-                    | ExtErrorCode::CapabilityDenied
-                    | ExtErrorCode::InvalidState
-                    | ExtErrorCode::InvalidRequest
-            )
-        )
     }
 
     async fn conversation_rows(fx: &GatewayFixture) -> usize {
@@ -755,6 +925,17 @@ mod tests {
             assert!(message.contains(method), "{message}");
             assert!(!message.contains(marker), "{message}");
         }
+
+        // The capability is checked before the params are read.
+        let result = fx
+            .gateway
+            .dispatch(
+                fx.call(&activation),
+                "tasks/create",
+                json!({ "folderId": 5 }),
+            )
+            .await;
+        assert_eq!(code_of(&result), Some(ExtErrorCode::CapabilityDenied));
         assert!(fx.lifecycle.calls().is_empty());
     }
 
@@ -826,6 +1007,37 @@ mod tests {
             );
         }
         assert!(fx.settings.calls().is_empty(), "settings/get never ran");
+
+        // The surface comes before anything about the caller: a frame of an
+        // activation that is no longer published gets `method_not_found`
+        // too, and so does a process-only notification sent as a request.
+        let stale = codeg_extension::testing::activation("acme.board", "gone");
+        let result = fx
+            .gateway
+            .dispatch(
+                frame_call(&fx, &stale),
+                "secrets/get",
+                params_of("secrets/get"),
+            )
+            .await;
+        assert_eq!(
+            code_of(&result),
+            Some(ExtErrorCode::MethodNotFound),
+            "{result:?}"
+        );
+        let result = fx
+            .gateway
+            .dispatch(
+                frame_call(&fx, &activation),
+                "ui/statusBar",
+                params_of("ui/statusBar"),
+            )
+            .await;
+        assert_eq!(
+            code_of(&result),
+            Some(ExtErrorCode::MethodNotFound),
+            "{result:?}"
+        );
 
         // A process-only notification from a frame is dropped and logged.
         let before = fx.logs.lines().len();
@@ -929,11 +1141,25 @@ mod tests {
     #[tokio::test]
     async fn gateway_migrate_mode_allows_only_log_and_settings_get() {
         let fx = fixture().await;
-        let activation = fx.activate("acme.board", Capability::ALL);
+        // A migration's process serves an activation the lifecycle never
+        // publishes (`ExtensionLifecycle::run_migration`).
+        let migration = codeg_extension::testing::activation("dev:acme.board", "migration-1");
         let migrating = || CallContext {
             mode: RunMode::Migrate,
-            ..fx.call(&activation)
+            ..fx.call(&migration)
         };
+        fx.settings.add_instance(
+            migration.instance.clone(),
+            SettingsTarget::Dev {
+                link: LinkGeneration::new(1),
+            },
+            None,
+        );
+        let mut stored = Map::new();
+        stored.insert("color".to_owned(), json!("blue"));
+        fx.settings.set_values(&migration.instance, stored);
+        fx.settings
+            .set_secret(&migration.instance, "token", "s3cret-value");
 
         for method in [
             "storage/get",
@@ -960,15 +1186,31 @@ mod tests {
         assert_eq!(lines.len(), before + 1, "{lines:?}");
         assert!(lines[before].3.contains("migrates"), "{lines:?}");
 
-        // settings/get reaches the settings service.
+        // settings/get: the non-secret values only.
         let result = fx
             .gateway
             .dispatch(migrating(), "settings/get", json!({}))
             .await;
-        assert!(!refused_by_gateway(&result), "{result:?}");
-        assert!(!fx.settings.calls().is_empty(), "settings/get ran");
+        assert_eq!(result.ok(), Some(json!({ "values": { "color": "blue" } })));
+        let result = fx
+            .gateway
+            .dispatch(migrating(), "settings/get", json!({ "keys": ["token"] }))
+            .await;
+        assert_eq!(result.ok(), Some(json!({ "values": {} })));
+        let calls = fx.settings.calls();
+        assert!(!calls.is_empty());
+        assert!(
+            calls.iter().all(|call| matches!(
+                call,
+                SettingsCall::Resolve {
+                    secrets: SecretInclusion::Exclude,
+                    ..
+                }
+            )),
+            "{calls:?}"
+        );
 
-        // log reaches the extension's log as its own line.
+        // log: one line in the instance's log.
         let before = fx.logs.lines().len();
         fx.gateway
             .notify(
@@ -979,8 +1221,21 @@ mod tests {
             .await;
         let lines = fx.logs.lines();
         assert_eq!(lines.len(), before + 1, "{lines:?}");
+        assert_eq!(lines[before].0, migration.instance);
+        assert_eq!(lines[before].1, LogLevel::Info);
         assert_eq!(lines[before].2, LogSource::Log);
         assert!(lines[before].3.contains("migrating now"), "{lines:?}");
+
+        // Once the migration's connection has ended, nothing more.
+        let ended = migrating();
+        ended.cancel.cancel();
+        let result = fx.gateway.dispatch(ended, "settings/get", json!({})).await;
+        assert_eq!(
+            code_of(&result),
+            Some(ExtErrorCode::Unavailable),
+            "{result:?}"
+        );
+        assert!(fx.lifecycle.calls().is_empty());
     }
 
     #[tokio::test]
@@ -1227,6 +1482,34 @@ mod tests {
         assert!(lines[0].3.contains("invalid_request"), "{lines:?}");
         assert!(lines[1].3.contains("storage/set"), "{lines:?}");
         assert!(storage_rows(&fx).await.is_empty(), "storage/set never ran");
+
+        // A request sent as a notification is refused before its params are
+        // read, and a malformed notification is logged without them: no
+        // param value reaches a log.
+        fx.gateway
+            .notify(
+                fx.call(&activation),
+                "secrets/set",
+                json!({ "key": "token", "value": 987_654_321 }),
+            )
+            .await;
+        fx.gateway
+            .notify(
+                fx.call(&activation),
+                "log",
+                json!({ "level": "info", "message": 123_456_789 }),
+            )
+            .await;
+        let lines = fx.logs.lines();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[2].3.contains("invalid_request"), "{lines:?}");
+        assert!(lines[3].3.contains("invalid_params"), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.3.contains("987654321") && !line.3.contains("123456789")),
+            "{lines:?}"
+        );
     }
 
     #[tokio::test]
