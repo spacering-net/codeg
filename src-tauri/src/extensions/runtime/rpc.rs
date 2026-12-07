@@ -670,12 +670,14 @@ impl Shared {
             }
             state.closed = true;
             state.close_reason = Some(reason.to_owned());
+            // Fired under the same lock, so whoever sees the connection
+            // closed (`is_open`, the state flag) also finds the token fired.
+            self.closed.cancel();
             (
                 std::mem::take(&mut state.pending),
                 std::mem::take(&mut state.inbound),
             )
         };
-        self.closed.cancel();
         self.outbound_slots.close();
         self.response_slots.close();
         self.inbound_slots.close();
@@ -1378,8 +1380,11 @@ async fn deliver_notifications(
             turn = lane.lock() => turn,
         };
         // Closed while waiting for the lane: a restarted process's
-        // connection may be delivering by now.
-        if shared.closed.is_cancelled() {
+        // connection may be delivering by now. Checked on the state flag
+        // while holding the lane: a close that a replacement's handshake
+        // could have seen has set it, so this delivery either finished
+        // before that handshake took the lane or is skipped here.
+        if shared.lock().closed {
             break;
         }
         let InboundNote {
