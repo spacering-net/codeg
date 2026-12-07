@@ -1170,6 +1170,7 @@ dependencies = [
  "codeg-computer-helper",
  "codeg-core",
  "codeg-db-schema",
+ "codeg-extension",
  "codeg-harness",
  "codeg-history",
  "codeg-mcp",
@@ -1282,6 +1283,7 @@ dependencies = [
  "codeg-computer-helper",
  "codeg-core",
  "codeg-db-schema",
+ "codeg-extension",
  "codeg-history",
  "codeg-mcp",
  "codeg-protocol",
@@ -1347,6 +1349,7 @@ name = "codeg-cli"
 version = "0.52.0"
 dependencies = [
  "clap",
+ "codeg-extension",
  "codeg-protocol",
  "dirs 6.0.0",
  "libc",
@@ -1397,6 +1400,7 @@ dependencies = [
  "chrono-tz",
  "codeg-base",
  "codeg-db-schema",
+ "codeg-extension",
  "codeg-history",
  "codeg-mcp",
  "codeg-protocol",
@@ -1448,6 +1452,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeg-extension"
+version = "0.52.0"
+dependencies = [
+ "async-trait",
+ "codeg-base",
+ "codeg-protocol",
+ "flate2",
+ "libc",
+ "schemars 1.2.1",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "windows-sys 0.59.0",
+ "zip 2.4.2",
+]
+
+[[package]]
 name = "codeg-harness"
 version = "0.52.0"
 dependencies = [
@@ -1459,6 +1488,7 @@ dependencies = [
  "codeg-base",
  "codeg-core",
  "codeg-db-schema",
+ "codeg-extension",
  "codeg-history",
  "codeg-mcp",
  "codeg-protocol",
@@ -1617,6 +1647,7 @@ dependencies = [
  "codeg-base",
  "codeg-core",
  "codeg-db-schema",
+ "codeg-extension",
  "codeg-history",
  "codeg-protocol",
  "dirs 6.0.0",
@@ -6080,7 +6111,7 @@ checksum = "3fbf2ae1b8bc8e02df939598064d22402220cd5bbcca1c76f7d6a310974d5615"
 dependencies = [
  "dyn-clone",
  "indexmap 1.9.3",
- "schemars_derive",
+ "schemars_derive 0.8.22",
  "serde",
  "serde_json",
  "url",
@@ -6107,6 +6138,7 @@ checksum = "a2b42f36aa1cd011945615b92222f6bf73c599a102a300334cd7f8dbeec726cc"
 dependencies = [
  "dyn-clone",
  "ref-cast",
+ "schemars_derive 1.2.1",
  "serde",
  "serde_json",
 ]
@@ -6116,6 +6148,18 @@ name = "schemars_derive"
 version = "0.8.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32e265784ad618884abaea0600a9adf15393368d840e0222d101a072f3f7534d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 2.0.114",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d115b50f4aaeea07e79c1912f645c7513d81715d0420f8bc77a18c6260b307f"
 dependencies = [
  "proc-macro2",
  "quote",

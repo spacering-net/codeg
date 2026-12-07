@@ -93,6 +93,7 @@ pub(crate) async fn create_backup_core(
 
     let live_roots = inputs.live_roots.clone();
     let include_external = options.include_external_transcripts;
+    let data_dir_c = inputs.data_dir.to_path_buf();
 
     let zip_tmp_c = zip_tmp.clone();
     let db_snapshot_c = db_snapshot.clone();
@@ -146,6 +147,15 @@ pub(crate) async fn create_backup_core(
             }
         }
         let mut manifest = manifest_template;
+        // The extensions' part, snapshotted under their own lock (see
+        // `extensions`); adds nothing while there is none.
+        super::extensions::pack_extensions(
+            &mut builder,
+            &mut manifest,
+            &data_dir_c,
+            &cancel_c,
+            &mut prog,
+        )?;
         if include_external {
             let pack = external::add_external_sources(
                 &mut builder,

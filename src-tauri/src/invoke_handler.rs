@@ -90,7 +90,7 @@ fn command_names(commands: &'static str) -> impl Iterator<Item = &'static str> {
 groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
-    group_19, group_20, group_21, group_22, group_23, group_24,
+    group_19, group_20, group_21, group_22, group_23, group_24, extensions,
 ];
 
 /// `crate::commands::browser`
@@ -550,6 +550,7 @@ mod group_12 {
         crate::commands::feedback::get_feedback_settings,
         crate::commands::feedback::set_feedback_settings,
         crate::commands::feedback::submit_session_feedback,
+        crate::commands::feedback::exchange_session_feedback_handle,
         crate::commands::question::get_question_settings,
         crate::commands::question::set_question_settings,
         crate::commands::session_info::get_session_info_settings,
@@ -1005,7 +1006,7 @@ mod group_23 {
     }
 }
 
-/// `crate::web`, `crate::commands::cli_access`
+/// `crate::web`, `crate::commands::cli_access`, `crate::commands::experimental`
 mod group_24 {
     command_group! {
         crate::web::start_web_server,
@@ -1018,6 +1019,47 @@ mod group_24 {
         crate::commands::cli_access::cli_access_set_enabled,
         crate::commands::cli_access::cli_tool_status,
         crate::commands::cli_access::cli_tool_install,
+        crate::commands::experimental::get_experimental_settings,
+        crate::commands::experimental::set_experimental_feature,
+    }
+}
+
+/// `crate::commands::extensions`, the extension system's commands
+mod extensions {
+    command_group! {
+        crate::commands::extensions::extensions_contributions,
+        crate::commands::extensions::extensions_contribution_deltas,
+        crate::commands::extensions::extensions_panel_request,
+        crate::commands::extensions::extensions_command_invoke,
+        crate::commands::extensions::extensions_frame_open,
+        crate::commands::extensions::extensions_frame_call,
+        crate::commands::extensions::extensions_frame_close,
+        crate::commands::extensions::extensions_list,
+        crate::commands::extensions::extensions_get,
+        crate::commands::extensions::extensions_parse_source,
+        crate::commands::extensions::extensions_preview_install,
+        crate::commands::extensions::extensions_preview_update,
+        crate::commands::extensions::extensions_confirm_install,
+        crate::commands::extensions::extensions_discard_preview,
+        crate::commands::extensions::extensions_set_enabled,
+        crate::commands::extensions::extensions_uninstall,
+        crate::commands::extensions::extensions_restart,
+        crate::commands::extensions::extensions_check_updates,
+        crate::commands::extensions::extensions_logs,
+        crate::commands::extensions::extensions_settings_get,
+        crate::commands::extensions::extensions_settings_save,
+        crate::commands::extensions::extensions_settings_reset,
+        crate::commands::extensions::extensions_settings_set_secret,
+        crate::commands::extensions::extensions_set_auto_answer_permissions,
+        crate::commands::extensions::extensions_sources_get,
+        crate::commands::extensions::extensions_index_add,
+        crate::commands::extensions::extensions_index_remove,
+        crate::commands::extensions::extensions_index_refresh,
+        crate::commands::extensions::extensions_index_entries,
+        crate::commands::extensions::extensions_npm_set_registry,
+        crate::commands::extensions::extensions_npm_set_token,
+        crate::commands::extensions::extensions_dev_link,
+        crate::commands::extensions::extensions_dev_unlink,
     }
 }
 

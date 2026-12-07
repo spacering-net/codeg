@@ -102,6 +102,14 @@ pub struct AppState {
     /// The loopback listener and discovery file the CLIs of this machine
     /// come in by, and the setting that turns them on and off.
     pub cli_access: Arc<crate::cli_run::listener::CliAccess>,
+    /// "Experimental: Extensions", live: read from the database once at
+    /// startup, moved by `set_experimental_feature`. The extension host
+    /// keeps a clone of the same switch.
+    pub extensions_switch: crate::commands::experimental::ExtensionsSwitch,
+    /// The extension system of this process (`crate::extensions`): built at
+    /// startup with `extensions_switch`, dormant while it is off. On the
+    /// desktop the same host is also `manage`d as `Arc<ExtensionHost>`.
+    pub extensions: Arc<crate::extensions::ExtensionHost>,
 }
 
 pub fn default_system_op_lock() -> Arc<tokio::sync::Mutex<()>> {
@@ -253,6 +261,23 @@ impl AppState {
         let emitter = EventEmitter::web_only(broadcaster.clone(), acp_event_bus.clone());
 
         let connection_manager = default_connection_manager();
+        let terminal_manager = default_terminal_manager();
+        let chat_channel_manager = default_chat_channel_manager();
+        // Off, as in a database nobody turned it on in; a test turns it on
+        // with `state.extensions_switch.set(true)` (the host follows it).
+        let extensions_switch = crate::commands::experimental::ExtensionsSwitch::default();
+        let extensions = crate::extensions::ExtensionHost::new(
+            crate::extensions::HostServices::new(
+                &db,
+                emitter.clone(),
+                acp_event_bus.clone(),
+                &connection_manager,
+                &chat_channel_manager,
+                &terminal_manager,
+                data_dir.clone(),
+            ),
+            extensions_switch.clone(),
+        );
         let cli_runs = crate::cli_run::service::CliRunService::new(
             &db,
             &connection_manager,
@@ -277,13 +302,13 @@ impl AppState {
         Self {
             db,
             connection_manager,
-            terminal_manager: default_terminal_manager(),
+            terminal_manager,
             event_broadcaster: broadcaster,
             acp_event_bus,
             emitter,
             data_dir,
             web_server_state: crate::web::WebServerState::new(),
-            chat_channel_manager: default_chat_channel_manager(),
+            chat_channel_manager,
             workspace_transfer: Arc::new(
                 crate::workspace_transfer::WorkspaceTransferManager::new_for_tests(
                     std::time::Duration::from_secs(60),
@@ -304,6 +329,8 @@ impl AppState {
             update_state: default_update_state(),
             cli_runs,
             cli_access,
+            extensions_switch,
+            extensions,
         }
     }
 }

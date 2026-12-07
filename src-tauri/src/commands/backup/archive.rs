@@ -272,10 +272,18 @@ pub fn extract_all(
             return Err(corrupted_error());
         }
         let out = dest_root.join(&rel);
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(AppCommandError::io)?;
-        }
-        let mut w = BufWriter::new(File::create(&out).map_err(AppCommandError::io)?);
+        // An extension's private data is created owner-only from the start
+        // (`super::extensions`); every other entry as it always was.
+        let file = match super::extensions::create_restored_file(&rel_str, &out)? {
+            Some(file) => file,
+            None => {
+                if let Some(parent) = out.parent() {
+                    std::fs::create_dir_all(parent).map_err(AppCommandError::io)?;
+                }
+                File::create(&out).map_err(AppCommandError::io)?
+            }
+        };
+        let mut w = BufWriter::new(file);
         // Bound the decompressed output to the declared size (+1 to detect
         // overflow); `verify_checksums` then confirms the exact size + digest.
         let mut limited = entry.by_ref().take(expected + 1);
