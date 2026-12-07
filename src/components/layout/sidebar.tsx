@@ -20,6 +20,7 @@ import {
   Map as MapIcon,
   Menu,
   MessagesSquare,
+  Puzzle,
   SquarePen,
   Zap,
   type LucideIcon,
@@ -38,6 +39,12 @@ import {
   type SidebarConversationListHandle,
 } from "@/components/conversations/sidebar-conversation-list"
 import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import {
+  ExtensionNavBadge,
+  ExtensionNavVisibilityItems,
+  ExtensionSidebarNavRows,
+} from "@/components/extensions/nav-rows"
 import { LabelWithHint } from "@/components/layout/label-with-hint"
 import { Button } from "@/components/ui/button"
 import {
@@ -80,8 +87,10 @@ import {
   saveShowWorktrees,
   saveSortMode,
   saveSectionOrder,
+  withExtensionNavItem,
   DEFAULT_SECTION_ORDER,
   SIDEBAR_NAV_ITEM_IDS,
+  type ExtensionNavItemKey,
   type SidebarNavItemId,
   type SidebarNavItemVisibility,
   type SidebarSectionId,
@@ -314,6 +323,17 @@ export function Sidebar() {
     (id: SidebarNavItemId, visible: boolean) => {
       setNavItems((prev) => {
         const next = { ...prev, [id]: visible }
+        saveNavItemVisibility(next)
+        return next
+      })
+    },
+    []
+  )
+
+  const handleSetExtensionNavItem = useCallback(
+    (key: ExtensionNavItemKey, visible: boolean) => {
+      setNavItems((prev) => {
+        const next = withExtensionNavItem(prev, key, visible)
         saveNavItemVisibility(next)
         return next
       })
@@ -565,6 +585,12 @@ export function Sidebar() {
                       </DropdownMenuCheckboxItem>
                     )
                   })}
+                  {/* The extension pages' rows: under their own heading,
+                      kept while the extension is away. */}
+                  <ExtensionNavVisibilityItems
+                    visibility={navItems}
+                    onChange={handleSetExtensionNavItem}
+                  />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSeparator />
@@ -730,6 +756,39 @@ export function Sidebar() {
             }
           />
         )}
+        {/* Extension pages, after the built-in routes, one per extension by
+            id. The icon is the panel's own (a packaged image or a lucide
+            name), in the glyph's slot; the extension name follows the
+            title in grey unless the two are the same. */}
+        <ExtensionSidebarNavRows
+          visibility={navItems}
+          renderRow={({ row, active, onOpen }) => (
+            <SidebarNavButton
+              icon={Puzzle}
+              leading={
+                <ExtensionIcon
+                  icon={row.icon}
+                  extension={row.extension}
+                  fallback={Puzzle}
+                  className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
+                />
+              }
+              label={row.title}
+              hint={row.hint ?? undefined}
+              active={active}
+              onClick={onOpen}
+              trailing={
+                row.badge ? (
+                  <ExtensionNavBadge
+                    count={row.badge.count}
+                    tone={row.badge.tone}
+                    className="ml-auto"
+                  />
+                ) : null
+              }
+            />
+          )}
+        />
       </div>
 
       {/* On mobile, clicking a conversation card auto-closes the Drawer */}

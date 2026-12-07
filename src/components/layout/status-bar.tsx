@@ -9,6 +9,7 @@ import { StatusBarUpdate } from "@/components/layout/status-bar-update"
 import { StatusBarWebService } from "@/components/layout/status-bar-web-service"
 import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
+import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
 import { useIsMobile } from "@/hooks/use-mobile"
 
 export function StatusBar() {
@@ -29,6 +30,9 @@ export function StatusBar() {
           <StatusBarStats />
         </div>
         <div className="flex items-center gap-3">
+          {/* Extensions' items lead the right cluster, so the built-in ones
+              keep the edge. Nothing while extensions are off. */}
+          <StatusBarExtensions compact />
           <StatusBarUpdate />
           <CommandDropdown />
           {/* Narrow is a viewport width, not a browser: a desktop window
@@ -75,6 +79,9 @@ export function StatusBar() {
         <StatusBarStats />
       </div>
       <div className="flex items-center gap-4">
+        {/* Extensions' items (plan deltas D53): left of the built-in right
+            items, which keep the edge. Nothing while extensions are off. */}
+        <StatusBarExtensions />
         <StatusBarUpdate />
         <StatusBarTasks />
         {/* Command launcher (moved from the aux "session details" tab), taking
