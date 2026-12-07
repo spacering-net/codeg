@@ -3,9 +3,16 @@
 //! relay is handed to the component that calls through it, and bound to its
 //! target once, at the end of `ExtensionHost::new`.
 //!
+//! A relay holds its target weakly: the target (the gateway, the installer)
+//! reaches the coordinator, which holds the transport and the dev folder
+//! watcher, which hold the relays. A strong edge would close that cycle and
+//! keep the whole host, with its database pool and Codeg's managers, alive
+//! after the last `ExtensionHost` is dropped. The host owns the targets; once
+//! they are gone a relay answers as if it had never been bound.
+//!
 //! Owner: integrator (real implementation, not a skeleton).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
 use codeg_extension::runtime::{
@@ -16,7 +23,7 @@ use serde_json::Value;
 
 /// The gateway, as the transport sees it before the gateway exists.
 pub struct LateDispatcher {
-    target: OnceLock<Arc<dyn InboundDispatcher>>,
+    target: OnceLock<Weak<dyn InboundDispatcher>>,
 }
 
 impl LateDispatcher {
@@ -27,9 +34,14 @@ impl LateDispatcher {
         })
     }
 
-    /// Binds the relay. The first call wins; later ones are ignored.
-    pub fn bind(&self, target: Arc<dyn InboundDispatcher>) {
-        let _ = self.target.set(target);
+    /// Binds the relay to `target`, held weakly: the caller keeps it alive.
+    /// The first call wins; later ones are ignored.
+    pub fn bind(&self, target: &Arc<dyn InboundDispatcher>) {
+        let _ = self.target.set(Arc::downgrade(target));
+    }
+
+    fn target(&self) -> Option<Arc<dyn InboundDispatcher>> {
+        self.target.get().and_then(Weak::upgrade)
     }
 }
 
@@ -41,14 +53,17 @@ impl InboundDispatcher for LateDispatcher {
         method: &str,
         params: Value,
     ) -> Result<Value, ExtError> {
-        match self.target.get() {
+        match self.target() {
             Some(target) => target.dispatch(ctx, method, params).await,
+            None if self.target.get().is_some() => {
+                Err(ExtError::unavailable("Codeg is shutting down"))
+            }
             None => Err(ExtError::unavailable("Codeg is still starting")),
         }
     }
 
     async fn notify(&self, ctx: CallContext, method: &str, params: Value) {
-        if let Some(target) = self.target.get() {
+        if let Some(target) = self.target() {
             target.notify(ctx, method, params).await;
         }
     }
@@ -57,7 +72,7 @@ impl InboundDispatcher for LateDispatcher {
 /// The installer's reload handling, as the dev folder watcher sees it before
 /// the installer exists.
 pub struct LateDevLinkReload {
-    target: OnceLock<Arc<dyn DevLinkReload>>,
+    target: OnceLock<Weak<dyn DevLinkReload>>,
 }
 
 impl LateDevLinkReload {
@@ -68,20 +83,21 @@ impl LateDevLinkReload {
         })
     }
 
-    /// Binds the relay. The first call wins; later ones are ignored.
-    pub fn bind(&self, target: Arc<dyn DevLinkReload>) {
-        let _ = self.target.set(target);
+    /// Binds the relay to `target`, held weakly: the caller keeps it alive.
+    /// The first call wins; later ones are ignored.
+    pub fn bind(&self, target: &Arc<dyn DevLinkReload>) {
+        let _ = self.target.set(Arc::downgrade(target));
     }
 }
 
 impl DevLinkReload for LateDevLinkReload {
     fn request_reload(&self, request: DevLinkReloadRequest) {
-        match self.target.get() {
+        match self.target.get().and_then(Weak::upgrade) {
             Some(target) => target.request_reload(request),
             None => tracing::debug!(
                 target: "codeg_lib::extensions::runtime",
                 extension = %request.extension,
-                "[extensions] dropped a dev reload request before the installer was bound"
+                "[extensions] dropped a dev reload request: the installer is not bound or is gone"
             ),
         }
     }
@@ -102,9 +118,17 @@ mod tests {
         };
         relay.request_reload(request.clone());
         let fake = FakeDevLinkReload::new();
-        relay.bind(fake.clone());
+        let target: Arc<dyn DevLinkReload> = fake.clone();
+        relay.bind(&target);
         relay.request_reload(request.clone());
-        assert_eq!(fake.requests(), vec![request]);
+        assert_eq!(fake.requests(), vec![request.clone()]);
+
+        // Held weakly: once the target is gone the request is dropped.
+        drop(target);
+        let weak = Arc::downgrade(&fake);
+        drop(fake);
+        assert!(weak.upgrade().is_none());
+        relay.request_reload(request);
     }
 
     #[tokio::test]
@@ -116,7 +140,18 @@ mod tests {
             .await
             .expect_err("unbound");
         assert!(error.is(codeg_extension::ExtErrorCode::Unavailable));
-        relay.bind(FakeDispatcher::new());
-        let _ = relay.dispatch(ctx, "storage/keys", Value::Null).await;
+        let target: Arc<dyn InboundDispatcher> = FakeDispatcher::new();
+        relay.bind(&target);
+        let _ = relay
+            .dispatch(ctx.clone(), "storage/keys", Value::Null)
+            .await;
+
+        // Held weakly: once the target is gone calls are unavailable again.
+        drop(target);
+        let error = relay
+            .dispatch(ctx, "log", Value::Null)
+            .await
+            .expect_err("target dropped");
+        assert!(error.is(codeg_extension::ExtErrorCode::Unavailable));
     }
 }

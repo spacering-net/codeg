@@ -36,7 +36,9 @@
 //! out. Two edges would close a cycle at construction time (transport →
 //! gateway → installer → coordinator → transport, and the dev folder watcher
 //! → installer); they go through the late-bound relays in [`late`], bound at
-//! the end of [`ExtensionHost::new`].
+//! the end of [`ExtensionHost::new`]. The relays hold their targets weakly,
+//! so dropping the last `ExtensionHost` frees every component (and the
+//! database pool and managers they share with `AppState`).
 //!
 //! # The experimental switch
 //!
@@ -69,7 +71,9 @@ use codeg_extension::gate::RevocationGate;
 use codeg_extension::install::{GitCredentialProvider, SourceOverrides, SourceRegistry};
 use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::manifest::HostCompat;
-use codeg_extension::runtime::{ActivationSource, ExtensionLifecycle, RevokeReason};
+use codeg_extension::runtime::{
+    ActivationSource, DevLinkReload, ExtensionLifecycle, InboundDispatcher, RevokeReason,
+};
 use codeg_extension::settings::SettingsAccess;
 use codeg_extension::ExtError;
 use codeg_harness::harness::extensions::{
@@ -272,6 +276,10 @@ struct LifecycleState {
     watcher_task: Option<JoinHandle<()>>,
     /// `shutdown` was called: nothing starts any more.
     shutting_down: bool,
+    /// A run was started at some point (the installer's startup ran, the
+    /// coordinator, the installer or the dev folder watcher may hold
+    /// something to drain). While it is false `shutdown` returns at once.
+    ran: bool,
 }
 
 impl ExtensionHost {
@@ -391,8 +399,12 @@ impl ExtensionHost {
         let agent_launch = AgentLauncher::new(Arc::clone(&gate), services.layout.clone());
         let agent_catalog = ActiveAgentCatalog::new(switch.clone(), Arc::clone(&activations));
 
-        late_dispatcher.bind(gateway.clone());
-        late_reload.bind(installer.clone());
+        // Bound weakly (see `late`): `Self` holds the gateway and the
+        // installer, the relays only reach them while it lives.
+        let dispatcher: Arc<dyn InboundDispatcher> = gateway.clone();
+        late_dispatcher.bind(&dispatcher);
+        let reload: Arc<dyn DevLinkReload> = installer.clone();
+        late_reload.bind(&reload);
 
         Arc::new(Self {
             switch,
@@ -512,25 +524,34 @@ impl ExtensionHost {
     /// Stops everything (plan §5 "停止流程"): no new starts; every
     /// activation is revoked and drained within [`SHUTDOWN_BUDGET`], what is
     /// left is killed; the background tasks and the switch watcher end; the
-    /// dev folder watchers stop. Idempotent; returns at once when nothing
-    /// runs. The desktop's synchronous exit path drives it with
-    /// `tauri::async_runtime::block_on`.
+    /// dev folder watchers stop. Idempotent. The desktop's synchronous exit
+    /// path drives it with `tauri::async_runtime::block_on`.
+    ///
+    /// When no run was ever started and the switch is off it awaits
+    /// nothing: it marks the host as shutting down, cancels the switch
+    /// watcher without waiting for it and returns, so the exit paths take
+    /// no longer than without extensions.
     pub async fn shutdown(&self) {
-        let watcher = {
+        let (watcher, watcher_task, ran) = {
             let mut state = self.state();
             state.shutting_down = true;
-            state
-                .watcher
-                .take()
-                .map(|token| (token, state.watcher_task.take()))
+            (state.watcher.take(), state.watcher_task.take(), state.ran)
         };
         // First thing on every exit path, synchronously: nothing new starts.
         self.coordinator.begin_shutdown();
-        if let Some((token, task)) = watcher {
+        if let Some(token) = &watcher {
             token.cancel();
-            if let Some(task) = task {
-                let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
-            }
+        }
+        if !ran && !self.is_enabled() {
+            // Nothing was ever started, and with the switch off no command
+            // staged anything. `start_run` refuses once `shutting_down` is
+            // set (checked under the same lock that read `ran`), so nothing
+            // can start behind this. The watcher sees the cancellation, or
+            // `shutting_down` after taking `transition`, and ends on its own.
+            return;
+        }
+        if let Some(task) = watcher_task {
+            let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
         }
         let _transition = self.transition.lock().await;
         self.stop_run(RevokeReason::Shutdown).await;
@@ -688,14 +709,19 @@ impl ExtensionHost {
     }
 
     /// Starts the background tasks and runs the installer's startup sequence.
-    /// Called with `transition` held, the switch on, not shutting down. A
-    /// no-op when a run is already going.
+    /// Called with `transition` held and the switch on. A no-op when a run
+    /// is already going; refused once `shutdown` was called (checked under
+    /// the state lock, which `shutdown` reads `ran` under).
     async fn start_run(&self) -> Result<(), HostError> {
         {
             let mut state = self.state();
+            if state.shutting_down {
+                return Err(HostError::ShuttingDown);
+            }
             if state.run.is_some() {
                 return Ok(());
             }
+            state.ran = true;
             let run = CancellationToken::new();
             let mut tasks = self.coordinator.spawn_background(run.clone());
             tasks.extend(self.contributions.spawn_background(run.clone()));
@@ -834,4 +860,64 @@ fn build_installer(
         overrides,
         host: HostCompat::current(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use futures::FutureExt;
+
+    use super::HostError;
+    use crate::app_state::AppState;
+    use crate::db::test_helpers::fresh_in_memory_db;
+
+    /// The late-bound relays hold the gateway and the installer weakly, so
+    /// dropping the `AppState` frees the host and every component (and the
+    /// database pool and managers they share with it).
+    #[tokio::test]
+    async fn extensions_host_is_freed_with_its_app_state() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::new_for_test(db, dir.path().to_path_buf());
+        let host = Arc::downgrade(&state.extensions);
+        let gateway = Arc::downgrade(state.extensions.gateway());
+        let installer = Arc::downgrade(state.extensions.installer());
+        let coordinator = Arc::downgrade(state.extensions.coordinator());
+        let transport = Arc::downgrade(state.extensions.transport());
+        let dev_watch = Arc::downgrade(state.extensions.dev_watch());
+        drop(state);
+        assert!(host.upgrade().is_none(), "host");
+        assert!(gateway.upgrade().is_none(), "gateway");
+        assert!(installer.upgrade().is_none(), "installer");
+        assert!(coordinator.upgrade().is_none(), "coordinator");
+        assert!(transport.upgrade().is_none(), "transport");
+        assert!(dev_watch.upgrade().is_none(), "dev folder watcher");
+    }
+
+    /// With the switch off and nothing ever started, `shutdown` completes on
+    /// its first poll: it cancels the switch watcher `start` spawned without
+    /// waiting for it, and nothing starts afterwards.
+    #[tokio::test(flavor = "current_thread")]
+    async fn extensions_shutdown_with_the_switch_off_awaits_nothing() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::new_for_test(db, dir.path().to_path_buf());
+        let host = Arc::clone(&state.extensions);
+        assert!(!host.is_enabled());
+        host.start().await.expect("start with the switch off");
+
+        assert!(
+            host.shutdown().now_or_never().is_some(),
+            "shutdown waited for something"
+        );
+        assert!(host.is_shutting_down());
+        assert!(matches!(host.start().await, Err(HostError::ShuttingDown)));
+
+        // The switch watcher holds the host weakly: still freed.
+        let weak = Arc::downgrade(&host);
+        drop(host);
+        drop(state);
+        assert!(weak.upgrade().is_none());
+    }
 }
