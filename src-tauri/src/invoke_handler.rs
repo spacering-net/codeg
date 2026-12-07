@@ -614,6 +614,7 @@ mod group_14 {
         crate::commands::acp::acp_qoder_auth_status,
         crate::commands::acp::acp_connect,
         crate::commands::acp::acp_prompt,
+        crate::commands::acp::acp_get_prompt_original,
         crate::commands::acp::acp_set_mode,
         crate::commands::acp::acp_set_config_option,
         crate::commands::acp::acp_set_composer_mode,
