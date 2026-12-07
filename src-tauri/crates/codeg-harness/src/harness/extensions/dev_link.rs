@@ -25,18 +25,21 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use codeg_extension::cli_wire::{DevLinkResponse, DevUnlinkResponse};
-use codeg_extension::grants::GrantDiff;
-use codeg_extension::ids::{ActivationRef, ConsentSha256, ExtensionId};
-use codeg_extension::install::DevLinkRecord;
-use codeg_extension::manifest::{HostCompat, LoadedPackage};
-use codeg_extension::runtime::DevLinkReloadRequest;
-use codeg_extension::ExtError;
+use codeg_extension::cli_wire::{DevLinkResponse, DevUnlinkResponse, ExtensionPreview, SourceView};
+use codeg_extension::grants::{diff_grants, grants_sha256, GrantDiff, GrantSet};
+use codeg_extension::ids::{ActivationRef, ConsentSha256, ExtensionId, InstanceId, LinkGeneration};
+use codeg_extension::install::{now_ms, DevLinkRecord, SettingsBinding, SourceError, StopIntent};
+use codeg_extension::manifest::{load_package, HostCompat, LoadedPackage, Manifest, PackageRules};
+use codeg_extension::runtime::{DevLinkReloadRequest, RevokeReason};
+use codeg_extension::tree_hash::ExecutableBits;
 use tokio::sync::mpsc;
 
+use super::eligibility;
+use super::store;
+use super::transition::{self, hold, ActivationCause, ActivationResult, SwitchOp};
 use super::{ExtensionsCtx, InstallError};
 
 /// One development link.
@@ -107,17 +110,148 @@ pub enum ReloadOutcome {
 
 /// The current links.
 pub fn records(ctx: &Arc<ExtensionsCtx>) -> Vec<DevLinkRecord> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = ctx;
-    Vec::new()
+    hold(&ctx.dev_links.links)
+        .values()
+        .map(|state| state.record.clone())
+        .collect()
+}
+
+/// The link of `id`, if there is one.
+pub(super) fn link_record(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> Option<DevLinkRecord> {
+    hold(&ctx.dev_links.links)
+        .get(id)
+        .map(|state| state.record.clone())
+}
+
+/// Every link with its in-memory state, by id.
+pub(super) fn link_states(ctx: &Arc<ExtensionsCtx>) -> Vec<DevLinkState> {
+    hold(&ctx.dev_links.links).values().cloned().collect()
+}
+
+/// The link of `id` with its in-memory state.
+pub(super) fn link_state(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> Option<DevLinkState> {
+    hold(&ctx.dev_links.links).get(id).cloned()
+}
+
+/// Whether the link of `id` exists and may be activated (its grants were
+/// not changed since the user confirmed them).
+pub(super) fn may_run(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> bool {
+    hold(&ctx.dev_links.links)
+        .get(id)
+        .is_some_and(|state| !state.consent_required)
+}
+
+/// Sets the auto-answer switch of the link of `id`; `false` when there is
+/// none.
+pub(super) fn set_auto_answer(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId, enabled: bool) -> bool {
+    match hold(&ctx.dev_links.links).get_mut(id) {
+        Some(state) => {
+            state.auto_answer_permissions = enabled;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Puts `record` in place of any link of its id (keeping the auto-answer
+/// switch of the one it replaces).
+fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
+    let mut links = hold(&ctx.dev_links.links);
+    let auto_answer_permissions = links
+        .get(&record.id)
+        .is_none_or(|previous| previous.auto_answer_permissions);
+    links.insert(
+        record.id.clone(),
+        DevLinkState {
+            record,
+            consent_required: false,
+            reloaded_at_ms: None,
+            auto_answer_permissions,
+        },
+    );
+}
+
+fn remove_link(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> Option<DevLinkState> {
+    hold(&ctx.dev_links.links).remove(id)
+}
+
+/// Whether the link of `id` is still the one of `generation`.
+fn is_generation(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId, generation: LinkGeneration) -> bool {
+    hold(&ctx.dev_links.links)
+        .get(id)
+        .is_some_and(|state| state.record.generation == generation)
+}
+
+/// Marks the link of `id` (still of `generation`) as waiting for the user
+/// to confirm its changed grants.
+fn require_consent(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId, generation: LinkGeneration) {
+    if let Some(state) = hold(&ctx.dev_links.links)
+        .get_mut(id)
+        .filter(|state| state.record.generation == generation)
+    {
+        state.consent_required = true;
+    }
+}
+
+fn mark_reloaded(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) {
+    if let Some(state) = hold(&ctx.dev_links.links).get_mut(id) {
+        state.reloaded_at_ms = Some(now_ms());
+    }
 }
 
 /// Reads and checks the folder as a package (execute bits from disk, no
 /// size limits). Blocking.
 pub fn inspect_folder(host: &HostCompat, path: &Path) -> Result<LoadedPackage, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (host, path);
-    Err(ExtError::not_implemented("I0").into())
+    load_package(
+        path,
+        ExecutableBits::FromDisk,
+        host,
+        &PackageRules::self_installed(),
+    )
+    .map_err(|error| InstallError::from(SourceError::Manifest(error)))
+}
+
+/// What the user is asked to trust when linking `folder`.
+fn dev_preview(
+    manifest: &Manifest,
+    folder: &Path,
+    grants: &GrantSet,
+    fingerprint: ConsentSha256,
+    confirmed: Option<&GrantSet>,
+    pauses_installed: bool,
+) -> ExtensionPreview {
+    let mut notes = vec![
+        "A linked folder runs its code as it changes; only changed grants ask again.".to_owned(),
+    ];
+    if pauses_installed {
+        notes.push(format!(
+            "The installed copy of {} is paused while the link is in place.",
+            manifest.id
+        ));
+    }
+    ExtensionPreview {
+        id: manifest.id.clone(),
+        version: manifest.version.to_string(),
+        title: manifest.title.clone(),
+        description: manifest.description.clone(),
+        source: SourceView {
+            kind: "dev".to_owned(),
+            spec: folder.display().to_string(),
+            resolved: None,
+            index: None,
+            official: false,
+        },
+        runs_code: grants.is_code(),
+        grants: grants.clone(),
+        high_impact: grants.high_impact().into_iter().collect(),
+        content_sha256: None,
+        consent_sha256: fingerprint,
+        existing: None,
+        grant_changes: confirmed
+            .map(|old| diff_grants(old, grants))
+            .filter(|changes: &GrantDiff| !changes.is_empty()),
+        notes,
+    }
 }
 
 /// See `ExtensionInstaller::dev_link`.
@@ -126,9 +260,118 @@ pub async fn link(
     path: &Path,
     consent: Option<&ConsentSha256>,
 ) -> Result<DevLinkResponse, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, path, consent);
-    Err(ExtError::not_implemented("I0").into())
+    let folder = checked_folder(path)?;
+    let host = ctx.host.clone();
+    let inspected = folder.clone();
+    let package = store::off_thread(move || inspect_folder(&host, &inspected)).await?;
+    let manifest = package.manifest;
+    let id = manifest.id.clone();
+    let grants = manifest.grants();
+    let fingerprint = grants_sha256(&grants);
+    let installed = store::load_records(ctx).await?.get(&id).cloned();
+    let installed_runs = installed
+        .as_ref()
+        .is_some_and(|record| record.enabled && record.stop_intent.is_none());
+    if consent != Some(&fingerprint) {
+        let confirmed = link_record(ctx, &id).and_then(|link| link.confirmed_grants);
+        return Ok(DevLinkResponse::ConsentRequired {
+            preview: dev_preview(
+                &manifest,
+                &folder,
+                &grants,
+                fingerprint,
+                confirmed.as_ref(),
+                installed_runs,
+            ),
+        });
+    }
+
+    let instance = InstanceId::dev(id.clone());
+    let lease = transition::acquire(ctx, &instance, SwitchOp::DevLink).await?;
+    if link_record(ctx, &id).is_some() {
+        // Linked again: the earlier link's activation goes.
+        transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+    }
+    let generation = LinkGeneration::new(
+        ctx.dev_links
+            .last_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1),
+    );
+
+    // The installed copy of the id pauses: the intent first, then the drain.
+    let paused_installed = match &installed {
+        Some(_) if installed_runs => {
+            transition::write_stop_intent(
+                ctx,
+                &id,
+                StopIntent::PauseForDevLink {
+                    link: generation,
+                    requested_at_ms: now_ms(),
+                },
+            )
+            .await?;
+            let installed_instance = InstanceId::installed(id.clone());
+            let pause = transition::take_over(ctx, &installed_instance, SwitchOp::DevLink);
+            transition::drain_logged(ctx, &installed_instance, RevokeReason::Paused).await;
+            drop(pause);
+            true
+        }
+        Some(record) => matches!(record.stop_intent, Some(StopIntent::PauseForDevLink { .. })),
+        None => false,
+    };
+
+    // A link keeps the settings of the links before it.
+    let layout = ctx.layout.clone();
+    let probe = instance.clone();
+    let settings = store::off_thread(move || {
+        let Some(generation) = store::latest_settings_generation(&layout, &probe)? else {
+            return Ok(None);
+        };
+        Ok(
+            store::load_settings_snapshot(&layout, &probe, generation)?.map(|snapshot| {
+                SettingsBinding {
+                    generation,
+                    schema_version: snapshot.schema_version,
+                }
+            }),
+        )
+    })
+    .await?;
+    insert_link(
+        ctx,
+        DevLinkRecord {
+            id: id.clone(),
+            path: folder,
+            generation,
+            confirmed_grants: Some(grants),
+            paused_installed,
+            settings,
+            linked_at_ms: now_ms(),
+        },
+    );
+    transition::set_blocked(ctx, &instance, None);
+    transition::announce(ctx, Some(&instance));
+    let activation = match transition::activate(ctx, &lease, ActivationCause::DevLink).await {
+        Ok(ActivationResult::Activated(outcome)) => Some(outcome.activation.activation),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::dev_link",
+                %instance,
+                "[extensions] linked, but not running: {error}"
+            );
+            None
+        }
+    };
+    drop(lease);
+    Ok(DevLinkResponse::Linked {
+        runtime: ctx.lifecycle.runtime_state(&instance),
+        instance,
+        generation,
+        activation,
+        paused_installed,
+    })
 }
 
 /// See `ExtensionInstaller::dev_unlink`.
@@ -136,23 +379,113 @@ pub async fn unlink(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
 ) -> Result<DevUnlinkResponse, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, id);
-    Err(ExtError::not_implemented("I0").into())
+    let instance = InstanceId::dev(id.clone());
+    if link_record(ctx, id).is_none() {
+        return Ok(DevUnlinkResponse { unlinked: false });
+    }
+    let lease = transition::take_over(ctx, &instance, SwitchOp::DevUnlink);
+    transition::drain_logged(ctx, &instance, RevokeReason::Unlinked).await;
+    let removed = remove_link(ctx, id);
+    drop(lease);
+    transition::set_blocked(ctx, &instance, None);
+    transition::announce(ctx, Some(&instance));
+    if removed.is_some_and(|state| state.record.paused_installed) {
+        resume_installed(ctx, id).await;
+    }
+    Ok(DevUnlinkResponse { unlinked: true })
+}
+
+/// The installed copy a link paused: its intent cleared, activated again
+/// through the eligibility check when it is enabled.
+async fn resume_installed(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) {
+    let installed = InstanceId::installed(id.clone());
+    let cleared = store::modify_record(ctx, id, |record| {
+        if matches!(record.stop_intent, Some(StopIntent::PauseForDevLink { .. })) {
+            record.stop_intent = None;
+        }
+        Ok(())
+    })
+    .await;
+    let record = match cleared {
+        Ok(record) => record,
+        Err(InstallError::NotFound { .. }) => return,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::dev_link",
+                %id,
+                "[extensions] the installed copy stays paused: {error}"
+            );
+            return;
+        }
+    };
+    transition::announce(ctx, Some(&installed));
+    if !record.enabled || record.stop_intent.is_some() {
+        return;
+    }
+    let started = match transition::acquire(ctx, &installed, SwitchOp::Enable).await {
+        Ok(lease) => transition::activate(ctx, &lease, ActivationCause::Enable)
+            .await
+            .map(|_| ()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = started {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::dev_link",
+            %id,
+            "[extensions] the installed copy did not start again: {error}"
+        );
+    }
 }
 
 /// Queues a reload request (the `DevLinkReload` implementation).
 /// Synchronous, never blocks; bursts may be coalesced by the worker.
 pub fn queue_reload(ctx: &Arc<ExtensionsCtx>, request: DevLinkReloadRequest) {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, request);
+    // A closed queue means the worker is gone (shutdown): nothing to do.
+    let _ = ctx.reloads.sender.send(request);
 }
 
 /// Handles queued reloads one at a time until `ctx.shutdown` fires.
 /// Spawned by `transition::startup`.
+///
+/// A burst is coalesced: of the requests waiting together, the last one of
+/// each extension is handled.
 pub async fn run_reload_worker(ctx: Arc<ExtensionsCtx>) {
-    // NOT_IMPLEMENTED(I0)
-    let _ = ctx;
+    let receiver = hold(&ctx.reloads.receiver).take();
+    let Some(mut receiver) = receiver else {
+        return;
+    };
+    loop {
+        let first = tokio::select! {
+            _ = ctx.shutdown.cancelled() => return,
+            request = receiver.recv() => match request {
+                Some(request) => request,
+                None => return,
+            },
+        };
+        let mut batch: BTreeMap<ExtensionId, DevLinkReloadRequest> = BTreeMap::new();
+        batch.insert(first.extension.clone(), first);
+        while let Ok(more) = receiver.try_recv() {
+            batch.insert(more.extension.clone(), more);
+        }
+        for request in batch.into_values() {
+            if ctx.shutdown.is_cancelled() {
+                return;
+            }
+            let extension = request.extension.clone();
+            match handle_reload(&ctx, request).await {
+                Ok(outcome) => tracing::debug!(
+                    target: "codeg_lib::harness::extensions::dev_link",
+                    %extension,
+                    "[extensions] reload: {outcome:?}"
+                ),
+                Err(error) => tracing::warn!(
+                    target: "codeg_lib::harness::extensions::dev_link",
+                    %extension,
+                    "[extensions] reload failed: {error}"
+                ),
+            }
+        }
+    }
 }
 
 /// One reload, under switch ownership of `dev:<extension>`.
@@ -160,78 +493,341 @@ pub async fn handle_reload(
     ctx: &Arc<ExtensionsCtx>,
     request: DevLinkReloadRequest,
 ) -> Result<ReloadOutcome, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, request);
-    Err(ExtError::not_implemented("I0").into())
+    let id = request.extension.clone();
+    let instance = InstanceId::dev(id.clone());
+    if !is_generation(ctx, &id, request.generation) {
+        return Ok(ReloadOutcome::Stale);
+    }
+    let lease = transition::acquire(ctx, &instance, SwitchOp::DevReload).await?;
+    // Checked again under ownership: an unlink or a new link in between
+    // makes this request stale.
+    let Some(link) = link_record(ctx, &id).filter(|link| link.generation == request.generation)
+    else {
+        return Ok(ReloadOutcome::Stale);
+    };
+    let host = ctx.host.clone();
+    let folder = link.path.clone();
+    let inspected = store::off_thread(move || inspect_folder(&host, &folder)).await;
+    let stopped = |message: String| ReloadOutcome::Stopped { message };
+    let package = match inspected {
+        Ok(package) if package.manifest.id == id => package,
+        Ok(package) => {
+            transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+            transition::announce(ctx, Some(&instance));
+            return Ok(stopped(format!(
+                "the linked folder now holds {}, not {id}",
+                package.manifest.id
+            )));
+        }
+        Err(error) => {
+            transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+            transition::announce(ctx, Some(&instance));
+            return Ok(stopped(error.to_string()));
+        }
+    };
+    let grants = package.manifest.grants();
+    if let Some(changes) = eligibility::dev_grant_change(link.confirmed_grants.as_ref(), &grants) {
+        transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+        require_consent(ctx, &id, request.generation);
+        transition::announce(ctx, Some(&instance));
+        return Ok(ReloadOutcome::ConsentRequired { changes });
+    }
+    transition::drain_logged(ctx, &instance, RevokeReason::Reloaded).await;
+    if !lease.token.is_valid() {
+        return Ok(ReloadOutcome::Stale);
+    }
+    let outcome = match transition::activate(ctx, &lease, ActivationCause::DevReload).await {
+        Ok(ActivationResult::Activated(outcome)) => {
+            mark_reloaded(ctx, &id);
+            ReloadOutcome::Restarted {
+                activation: outcome.activation,
+            }
+        }
+        Ok(ActivationResult::Blocked(reason)) => stopped(format!("{reason:?}")),
+        Ok(ActivationResult::Superseded) => ReloadOutcome::Stale,
+        Err(error) => stopped(error.to_string()),
+    };
+    drop(lease);
+    Ok(outcome)
 }
 
 /// The folder of a link, absolute and canonical; refuses a relative path
 /// or one that is not a directory ([`InstallError::InvalidRequest`]).
 pub fn checked_folder(path: &Path) -> Result<PathBuf, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = path;
-    Err(ExtError::not_implemented("I0").into())
+    if !path.is_absolute() {
+        return Err(InstallError::InvalidRequest {
+            message: format!("{} is not an absolute path", path.display()),
+        });
+    }
+    let folder = std::fs::canonicalize(path).map_err(|error| InstallError::InvalidRequest {
+        message: format!("{} cannot be used: {error}", path.display()),
+    })?;
+    if !folder.is_dir() {
+        return Err(InstallError::InvalidRequest {
+            message: format!("{} is not a directory", path.display()),
+        });
+    }
+    Ok(folder)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use codeg_extension::runtime::RevokeReason;
+    use codeg_extension::settings::{SecretValue, SettingKey};
+    use codeg_extension::testing::install::{code_manifest_json, write_package};
+    use serde_json::json;
+
+    use super::super::transition::test_kit::{id, instance, with_settings, Kit};
+    use super::super::transition::{self, SwitchOp};
+    use super::*;
+
+    fn folder(kit: &Kit, manifest: &serde_json::Value) -> PathBuf {
+        kit.package(
+            "board",
+            manifest,
+            &[("dist/index.js", b"process.stdin.resume();\n".as_slice())],
+        )
+    }
+
+    async fn consent_for(kit: &Kit, dir: &Path) -> ConsentSha256 {
+        match link(&kit.ctx, dir, None).await.expect("preview") {
+            DevLinkResponse::ConsentRequired { preview } => preview.consent_sha256,
+            other => panic!("consent first: {other:?}"),
+        }
+    }
+
+    /// Links `dir` with the consent it asks for; the link generation.
+    async fn linked(kit: &Kit, dir: &Path) -> LinkGeneration {
+        let consent = consent_for(kit, dir).await;
+        match link(&kit.ctx, dir, Some(&consent)).await.expect("link") {
+            DevLinkResponse::Linked { generation, .. } => generation,
+            other => panic!("linked: {other:?}"),
+        }
+    }
+
+    fn reload(generation: LinkGeneration) -> DevLinkReloadRequest {
+        DevLinkReloadRequest {
+            extension: id("acme.board"),
+            generation,
+            changed: Vec::new(),
+        }
+    }
+
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_first_link_needs_consent() {
-        // link without consent: ConsentRequired with a preview whose
-        // consentSha256 is the grants fingerprint; link again with it:
-        // Linked { instance: dev:<id>, generation 1 }.
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let manifest = store::read_manifest(&dir).expect("manifest");
+        let preview = match link(&kit.ctx, &dir, None).await.expect("preview") {
+            DevLinkResponse::ConsentRequired { preview } => preview,
+            other => panic!("consent first: {other:?}"),
+        };
+        assert_eq!(preview.consent_sha256, grants_sha256(&manifest.grants()));
+        assert!(preview.content_sha256.is_none());
+        assert!(records(&kit.ctx).is_empty(), "nothing linked yet");
+        match link(&kit.ctx, &dir, Some(&preview.consent_sha256))
+            .await
+            .expect("link")
+        {
+            DevLinkResponse::Linked {
+                instance: linked_instance,
+                generation,
+                ..
+            } => {
+                assert_eq!(linked_instance, instance("dev:acme.board"));
+                assert_eq!(generation, LinkGeneration::new(1));
+            }
+            other => panic!("linked: {other:?}"),
+        }
+        assert_eq!(kit.starts("dev:acme.board"), 1);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_hot_reload_restarts_without_new_consent() {
-        // §11.10 本地开发 "热重载生效": change dist/index.js and send a
-        // reload for the current generation: the old activation is drained,
-        // FakeLifecycle.start is called again with a new token, no consent
-        // asked.
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let generation = linked(&kit, &dir).await;
+        fs::write(dir.join("dist/index.js"), b"console.log('changed');\n").expect("code");
+        let outcome = handle_reload(&kit.ctx, reload(generation))
+            .await
+            .expect("reload");
+        assert!(
+            matches!(outcome, ReloadOutcome::Restarted { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(kit.starts("dev:acme.board"), 2);
+        assert!(kit
+            .revokes("dev:acme.board")
+            .iter()
+            .any(|(_, reason)| *reason == RevokeReason::Reloaded));
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_grant_change_on_reload_needs_confirmation() {
-        // §11.10 指纹 "本地开发…授权变化要": add a capability and reload:
-        // ConsentRequired, the activation drained, the row shows
-        // consent_required; linking again with the new consent restarts it.
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let generation = linked(&kit, &dir).await;
+        let mut changed = code_manifest_json("acme.board");
+        changed["capabilities"] = json!(["notify"]);
+        write_package(&dir, &changed, &[]).expect("grant change");
+        let outcome = handle_reload(&kit.ctx, reload(generation))
+            .await
+            .expect("reload");
+        assert!(
+            matches!(outcome, ReloadOutcome::ConsentRequired { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(kit.starts("dev:acme.board"), 1, "drained, not restarted");
+        let row = kit
+            .installer
+            .list()
+            .await
+            .expect("list")
+            .into_iter()
+            .find(|row| row.instance == instance("dev:acme.board"))
+            .expect("row");
+        assert!(row.dev.expect("dev").consent_required);
+        linked(&kit, &dir).await;
+        assert_eq!(kit.starts("dev:acme.board"), 2, "confirmed and started");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_stale_generation_reload_is_dropped() {
-        // Re-link (generation 2), then a reload for generation 1: Stale;
-        // nothing restarts.
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let first = linked(&kit, &dir).await;
+        let second = linked(&kit, &dir).await;
+        assert!(second > first);
+        let starts = kit.starts("dev:acme.board");
+        let outcome = handle_reload(&kit.ctx, reload(first))
+            .await
+            .expect("reload");
+        assert_eq!(outcome, ReloadOutcome::Stale);
+        assert_eq!(kit.starts("dev:acme.board"), starts);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_pauses_and_resumes_the_installed_copy() {
-        // An enabled installed acme.board: linking writes PauseForDevLink
-        // then drains it; unlink clears the intent and starts it again.
+        let kit = Kit::new().await;
+        kit.install_manifest(
+            "installed",
+            &code_manifest_json("acme.board"),
+            &[("dist/index.js", b"x".as_slice())],
+        )
+        .await;
+        let installed_starts = kit.starts("acme.board");
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        linked(&kit, &dir).await;
+        assert!(matches!(
+            kit.record("acme.board").stop_intent,
+            Some(StopIntent::PauseForDevLink { .. })
+        ));
+        assert!(kit
+            .revokes("acme.board")
+            .iter()
+            .any(|(_, reason)| *reason == RevokeReason::Paused));
+        assert!(matches!(
+            kit.lifecycle.intents().last(),
+            Some(Some(StopIntent::PauseForDevLink { .. }))
+        ));
+        let unlinked = unlink(&kit.ctx, &id("acme.board")).await.expect("unlink");
+        assert!(unlinked.unlinked);
+        assert_eq!(kit.record("acme.board").stop_intent, None);
+        assert_eq!(
+            kit.starts("acme.board"),
+            installed_starts + 1,
+            "running again"
+        );
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_uses_its_own_namespace() {
-        // dev:<id> data, settings and secrets are separate from the
-        // installed copy's (layout data/dev/<id>, settings/dev/<id>, secret
-        // accounts `dev:<id>:<key>`).
+        let kit = Kit::new().await;
+        let settings = json!({ "version": 1, "fields": [
+            { "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }
+        ] });
+        let dir = folder(
+            &kit,
+            &with_settings(code_manifest_json("acme.board"), settings),
+        );
+        linked(&kit, &dir).await;
+        let dev = instance("dev:acme.board");
+        let installed = instance("acme.board");
+        assert_ne!(
+            kit.layout().data_dir(&dev),
+            kit.layout().data_dir(&installed)
+        );
+        assert!(kit.layout().data_dir(&dev).ends_with("data/dev/acme.board"));
+        assert!(kit
+            .layout()
+            .settings_dir(&dev)
+            .ends_with("settings/dev/acme.board"));
+        let access = kit.installer.settings_access();
+        let view = access.view(&dev).await.expect("view");
+        access
+            .write_secret(
+                &dev,
+                &view.target,
+                &SettingKey::new("token").expect("key"),
+                Some(SecretValue::new("v")),
+            )
+            .await
+            .expect("secret");
+        let slots: Vec<String> = kit
+            .secrets
+            .values
+            .lock()
+            .expect("values")
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(slots, ["codeg-ext-settings/dev:acme.board:token"]);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_unlink_during_reload_never_restarts() {
-        // A reload in progress when unlink takes ownership over: the reload
-        // gives up (token revoked) and nothing runs for dev:<id> afterwards.
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let generation = linked(&kit, &dir).await;
+        let starts = kit.starts("dev:acme.board");
+        // The unlink takes the switch over while the reload drains.
+        kit.lifecycle
+            .at_next_revoke(Box::new(|ctx: &Arc<ExtensionsCtx>| {
+                let dev = InstanceId::dev(ctx_id());
+                let lease = transition::take_over(ctx, &dev, SwitchOp::DevUnlink);
+                remove_link(ctx, &ctx_id());
+                drop(lease);
+            }));
+        let outcome = handle_reload(&kit.ctx, reload(generation))
+            .await
+            .expect("reload");
+        assert_eq!(outcome, ReloadOutcome::Stale);
+        assert_eq!(
+            kit.starts("dev:acme.board"),
+            starts,
+            "nothing runs any more"
+        );
+        assert!(records(&kit.ctx).is_empty());
+    }
+
+    fn ctx_id() -> ExtensionId {
+        id("acme.board")
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn dev_link_relative_or_missing_folder_is_refused() {
-        // A relative path or a missing directory: InvalidRequest.
+        let kit = Kit::new().await;
+        let relative = link(&kit.ctx, Path::new("relative/board"), None).await;
+        assert!(matches!(relative, Err(InstallError::InvalidRequest { .. })));
+        let missing = link(&kit.ctx, &kit.root.join("no-such-folder"), None).await;
+        assert!(matches!(missing, Err(InstallError::InvalidRequest { .. })));
+        let file = kit.root.join("file");
+        fs::write(&file, b"x").expect("file");
+        assert!(matches!(
+            checked_folder(&file),
+            Err(InstallError::InvalidRequest { .. })
+        ));
     }
 }

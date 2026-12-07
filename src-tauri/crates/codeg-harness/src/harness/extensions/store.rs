@@ -26,18 +26,26 @@
 //! [`load_records`] and [`locked`]; call the others off the async threads
 //! (through [`locked`] when the lock is held).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use codeg_extension::ids::{ContentSha256, ExtensionId, InstanceId};
-use codeg_extension::install::InstallRecords;
-use codeg_extension::layout::ExtensionsLayout;
+use codeg_extension::atomic;
+use codeg_extension::ids::{ContentSha256, ExtensionId, InstanceId, RecordGeneration};
+use codeg_extension::install::{
+    now_ms, InstallRecord, InstallRecords, SourceError, RECORDS_FORMAT,
+};
+use codeg_extension::layout::{new_op_id, ExtensionsLayout, DEV_DIR_NAME};
+use codeg_extension::manifest::{parse_manifest, Manifest, MANIFEST_FILE_NAME};
 use codeg_extension::settings::{SettingsGeneration, SettingsSnapshot};
-use codeg_extension::ExtError;
+use codeg_extension::tree_hash::{digest_tree, ExecutableBits, TreeHashError};
 
-use crate::commands::mcp_engine::lock::McpWriteGuard;
+use crate::commands::mcp_engine::lock::{
+    acquire_at, acquire_blocking_at, McpLockError, McpWriteGuard,
+};
 
 use super::{ExtensionsCtx, InstallError};
 
@@ -77,15 +85,35 @@ pub struct RecoveryReport {
     pub skipped: Option<String>,
 }
 
+/// The `InstallError` of a failed file operation on `path`.
+pub(super) fn io_at(path: &Path) -> impl FnOnce(io::Error) -> InstallError + '_ {
+    move |error| InstallError::Io {
+        path: path.to_path_buf(),
+        error,
+    }
+}
+
+fn lock_error(error: McpLockError) -> InstallError {
+    match error {
+        McpLockError::Busy => InstallError::Busy {
+            instance: "extensions.lock".to_owned(),
+        },
+        other => InstallError::Lock {
+            message: other.to_string(),
+        },
+    }
+}
+
 /// Takes `extensions.lock`, waiting at most `wait` (usually
 /// `ctx.lock_wait`). The guard may be held across awaits.
 ///
 /// Errors: [`InstallError::Busy`] (held for the whole wait),
 /// [`InstallError::Lock`].
 pub async fn lock(layout: &ExtensionsLayout, wait: Duration) -> Result<StoreGuard, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, wait);
-    Err(ExtError::not_implemented("I0").into())
+    acquire_at(layout.lock_file(), wait)
+        .await
+        .map(|inner| StoreGuard { _inner: inner })
+        .map_err(lock_error)
 }
 
 /// [`lock`] for synchronous callers (backup, restore, the cleanup replay at
@@ -94,9 +122,22 @@ pub fn lock_blocking(
     layout: &ExtensionsLayout,
     wait: Duration,
 ) -> Result<StoreGuard, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, wait);
-    Err(ExtError::not_implemented("I0").into())
+    acquire_blocking_at(layout.lock_file(), wait)
+        .map(|inner| StoreGuard { _inner: inner })
+        .map_err(lock_error)
+}
+
+/// Runs blocking `work` on the blocking pool (no lock involved).
+pub(super) async fn off_thread<T, F>(work: F) -> Result<T, InstallError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, InstallError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| InstallError::Storage {
+            message: format!("a blocking task of the extension installer failed: {error}"),
+        })?
 }
 
 /// Runs blocking `work` on the blocking pool while `guard` stays held, even
@@ -106,24 +147,119 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, InstallError> + Send + 'static,
 {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (guard, work);
-    Err(ExtError::not_implemented("I0").into())
+    let held = Arc::clone(guard);
+    off_thread(move || {
+        let _held = held;
+        work()
+    })
+    .await
+}
+
+/// Reads, changes and (when changed) writes `records.json` under
+/// `extensions.lock` (waiting `ctx.lock_wait`), off the async threads.
+/// `work` gets the layout and the guard for other writes under the same
+/// lock. The lock is released when this returns; a committed change
+/// refreshes the in-memory view of the records
+/// (`transition::remember_records`).
+pub(super) async fn update_records<T, F>(
+    ctx: &Arc<ExtensionsCtx>,
+    work: F,
+) -> Result<T, InstallError>
+where
+    T: Send + 'static,
+    F: FnOnce(&ExtensionsLayout, &StoreGuard, &mut InstallRecords) -> Result<T, InstallError>
+        + Send
+        + 'static,
+{
+    let guard = Arc::new(lock(&ctx.layout, ctx.lock_wait).await?);
+    let held = Arc::clone(&guard);
+    let layout = ctx.layout.clone();
+    let (out, records) = locked(&guard, move || {
+        let guard: &StoreGuard = &held;
+        let mut records = load_for_write(&layout, guard)?;
+        let before = records.clone();
+        let out = work(&layout, guard, &mut records)?;
+        if records == before {
+            return Ok((out, None));
+        }
+        save_records(&layout, guard, &records)?;
+        Ok((out, Some(records)))
+    })
+    .await?;
+    drop(guard);
+    if let Some(records) = records {
+        super::transition::remember_records(ctx, &records);
+    }
+    Ok(out)
+}
+
+/// Changes the record of `id` with `change` and commits it (generation
+/// bumped, `updatedAtMs` set) under the lock. Returns the new record.
+///
+/// Errors: [`InstallError::NotFound`], those of the lock and the records.
+pub(super) async fn modify_record<F>(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    change: F,
+) -> Result<InstallRecord, InstallError>
+where
+    F: FnOnce(&mut InstallRecord) -> Result<(), InstallError> + Send + 'static,
+{
+    let id = id.clone();
+    update_records(ctx, move |_layout, _guard, records| {
+        let record = records
+            .extensions
+            .get_mut(&id)
+            .ok_or_else(|| InstallError::NotFound {
+                instance: id.to_string(),
+            })?;
+        let before = record.clone();
+        change(record)?;
+        if *record != before {
+            commit_change(record);
+        }
+        Ok(record.clone())
+    })
+    .await
+}
+
+/// Marks `record` as changed: the next generation, now as its change time.
+pub(super) fn commit_change(record: &mut InstallRecord) {
+    record.generation = record.generation.next();
+    record.updated_at_ms = now_ms();
+}
+
+/// The first generation of a fresh record.
+pub(super) const FIRST_GENERATION: RecordGeneration = RecordGeneration::new(1);
+
+/// The manifest in the package root `dir`, parsed (not validated against
+/// this Codeg: the eligibility check does that).
+pub fn read_manifest(dir: &Path) -> Result<Manifest, InstallError> {
+    let path = dir.join(MANIFEST_FILE_NAME);
+    let bytes = fs::read(&path).map_err(io_at(&path))?;
+    parse_manifest(&bytes).map_err(|error| InstallError::from(SourceError::Manifest(error)))
+}
+
+fn parse_records(bytes: &[u8], path: &Path) -> Result<InstallRecords, InstallError> {
+    serde_json::from_slice(bytes).map_err(|error| InstallError::Storage {
+        message: format!("{} cannot be read: {error}", path.display()),
+    })
 }
 
 /// `records.json` without the lock (atomic replace keeps reads whole): a
 /// missing file is no extensions; a newer format is returned as read.
 pub fn load_records_blocking(layout: &ExtensionsLayout) -> Result<InstallRecords, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = layout;
-    Err(ExtError::not_implemented("I0").into())
+    let path = layout.records_file();
+    match atomic::read_if_exists(&path).map_err(io_at(&path))? {
+        None => Ok(InstallRecords::empty()),
+        Some(bytes) => parse_records(&bytes, &path),
+    }
 }
 
 /// [`load_records_blocking`] off the async threads.
 pub async fn load_records(ctx: &Arc<ExtensionsCtx>) -> Result<InstallRecords, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = ctx;
-    Err(ExtError::not_implemented("I0").into())
+    let layout = ctx.layout.clone();
+    off_thread(move || load_records_blocking(&layout)).await
 }
 
 /// `records.json` for a change, under the lock. A newer format is
@@ -132,9 +268,12 @@ pub fn load_for_write(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
 ) -> Result<InstallRecords, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    let records = load_records_blocking(layout)?;
+    if records.is_newer_format() {
+        return Err(InstallError::NewerRecords);
+    }
+    Ok(records)
 }
 
 /// Writes `records.json` whole and atomically, under the lock. Refuses to
@@ -144,16 +283,49 @@ pub fn save_records(
     guard: &StoreGuard,
     records: &InstallRecords,
 ) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, records);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    if records.is_newer_format() {
+        return Err(InstallError::NewerRecords);
+    }
+    let path = layout.records_file();
+    // What is on disk now decides too: a newer Codeg may have written it
+    // since it was read, and an unreadable file is not replaced blindly.
+    if let Some(bytes) = atomic::read_if_exists(&path).map_err(io_at(&path))? {
+        if parse_records(&bytes, &path)?.is_newer_format() {
+            return Err(InstallError::NewerRecords);
+        }
+    }
+    let root = layout.root();
+    atomic::create_dir_all_durable(root).map_err(io_at(root))?;
+    let mut out = records.clone();
+    out.format = RECORDS_FORMAT;
+    atomic::write_json(&path, &out).map_err(io_at(&path))
 }
 
 /// A fresh, empty `.staging/<op>/` on the extensions root's file system.
 pub fn new_staging(layout: &ExtensionsLayout) -> Result<PathBuf, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = layout;
-    Err(ExtError::not_implemented("I0").into())
+    let dir = layout.staging_dir(&new_op_id());
+    atomic::create_dir_all_durable(&dir).map_err(io_at(&dir))?;
+    Ok(dir)
+}
+
+/// The tree hash of `dir` as installed (execute bits from `executables`).
+/// `Ok(None)` when it is missing or not a valid package tree.
+fn installed_hash(
+    dir: &Path,
+    executables: &BTreeSet<String>,
+) -> Result<Option<ContentSha256>, InstallError> {
+    match digest_tree(dir, ExecutableBits::Listed(executables)) {
+        Ok(digest) => Ok(Some(digest.content_sha256)),
+        Err(TreeHashError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(TreeHashError::Io { path, source }) => Err(InstallError::Io {
+            path,
+            error: source,
+        }),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Plan §10.3 step 5: puts the staged package root at
@@ -170,9 +342,22 @@ pub fn place_revision(
     content: &ContentSha256,
     executables: &BTreeSet<String>,
 ) -> Result<Placement, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, id, staged_root, content, executables);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    let parent = layout.install_dir(id);
+    atomic::create_dir_all_durable(&parent).map_err(io_at(&parent))?;
+    let target = layout.revision_dir(id, content);
+    let placement = if fs::symlink_metadata(&target).is_ok() {
+        if installed_hash(&target, executables)?.as_ref() == Some(content) {
+            trash(layout, staged_root)?;
+            return Ok(Placement::Reused);
+        }
+        trash(layout, &target)?;
+        Placement::Replaced
+    } else {
+        Placement::Moved
+    };
+    atomic::move_dir(staged_root, &target).map_err(io_at(&target))?;
+    Ok(placement)
 }
 
 /// Whether `installs/<id>/<content>/` is still the tree it was installed as
@@ -183,17 +368,14 @@ pub fn revision_intact(
     content: &ContentSha256,
     executables: &BTreeSet<String>,
 ) -> Result<bool, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, id, content, executables);
-    Err(ExtError::not_implemented("I0").into())
+    let dir = layout.revision_dir(id, content);
+    Ok(installed_hash(&dir, executables)?.as_ref() == Some(content))
 }
 
 /// Moves `path` (a staging or revision directory) into `.trash/` and
 /// deletes it; a missing path is fine.
 pub fn trash(layout: &ExtensionsLayout, path: &Path) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, path);
-    Err(ExtError::not_implemented("I0").into())
+    atomic::discard_dir(path, &layout.trash_dir()).map_err(io_at(path))
 }
 
 /// Removes everything of an uninstalled extension under the lock: its
@@ -203,22 +385,134 @@ pub fn remove_extension_files(
     guard: &StoreGuard,
     id: &ExtensionId,
 ) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, id);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    let instance = InstanceId::installed(id.clone());
+    trash(layout, &layout.install_dir(id))?;
+    trash(layout, &layout.data_dir(&instance))?;
+    trash(layout, &layout.settings_dir(&instance))
+}
+
+/// The names of the entries of `dir` (none when it is missing).
+fn child_names(dir: &Path) -> Result<Vec<String>, InstallError> {
+    let listing = match fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(InstallError::Io {
+                path: dir.to_path_buf(),
+                error,
+            })
+        }
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        let entry = entry.map_err(io_at(dir))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// The generation a snapshot file name stands for (`<n>.json`).
+fn snapshot_generation(name: &str) -> Option<SettingsGeneration> {
+    name.strip_suffix(".json")?
+        .parse::<u64>()
+        .ok()
+        .map(SettingsGeneration)
 }
 
 /// Startup recovery under the lock: empties `.staging/` and `.trash/`,
 /// removes revision directories and settings snapshots that no record
 /// names (the current and the `previous` revision are kept). Removes
 /// nothing when `records.json` cannot be read or is a newer Codeg's.
+///
+/// Development links' snapshots (`settings/dev/`) are kept: a link made
+/// again picks its settings up.
 pub fn recover(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
 ) -> Result<RecoveryReport, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    let mut report = RecoveryReport::default();
+    let records = match load_records_blocking(layout) {
+        Ok(records) if records.is_newer_format() => {
+            report.skipped = Some("the records were written by a newer Codeg".to_owned());
+            return Ok(report);
+        }
+        Ok(records) => records,
+        Err(error) => {
+            report.skipped = Some(error.to_string());
+            return Ok(report);
+        }
+    };
+
+    let staging = layout.staging_root();
+    report.staging_removed = child_names(&staging)?.len();
+    atomic::remove_dir_all_if_exists(&staging).map_err(io_at(&staging))?;
+    let trash_dir = layout.trash_dir();
+    atomic::remove_dir_all_if_exists(&trash_dir).map_err(io_at(&trash_dir))?;
+
+    // Revisions: keep what each record names (current and previous).
+    let mut kept: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (id, record) in &records.extensions {
+        let revisions = kept.entry(id.as_str().to_owned()).or_default();
+        revisions.insert(record.content_sha256.as_str().to_owned());
+        if let Some(previous) = &record.previous {
+            revisions.insert(previous.content_sha256.as_str().to_owned());
+        }
+    }
+    let installs = layout.installs_dir();
+    for id in child_names(&installs)? {
+        let dir = installs.join(&id);
+        let revisions = child_names(&dir)?;
+        match kept.get(&id) {
+            None => {
+                for revision in &revisions {
+                    report.revisions_removed.push(format!("{id}/{revision}"));
+                }
+                trash(layout, &dir)?;
+            }
+            Some(names) => {
+                for revision in revisions.iter().filter(|name| !names.contains(*name)) {
+                    trash(layout, &dir.join(revision))?;
+                    report.revisions_removed.push(format!("{id}/{revision}"));
+                }
+            }
+        }
+    }
+
+    // Settings snapshots: keep the one each record names.
+    let settings = layout
+        .root()
+        .join(codeg_extension::layout::SETTINGS_DIR_NAME);
+    for name in child_names(&settings)? {
+        if name == DEV_DIR_NAME {
+            continue;
+        }
+        let dir = settings.join(&name);
+        let files = child_names(&dir)?;
+        let record = ExtensionId::new(&name)
+            .ok()
+            .and_then(|id| records.get(&id).cloned());
+        let Some(record) = record else {
+            report.snapshots_removed += files.len();
+            trash(layout, &dir)?;
+            continue;
+        };
+        let current = record.settings.map(|binding| binding.generation);
+        for file in files {
+            if snapshot_generation(&file).is_some() && snapshot_generation(&file) == current {
+                continue;
+            }
+            let path = dir.join(&file);
+            match fs::remove_file(&path) {
+                Ok(()) => report.snapshots_removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(InstallError::Io { path, error }),
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Writes one settings snapshot file under the lock (never referenced until
@@ -230,9 +524,28 @@ pub fn save_settings_snapshot(
     generation: SettingsGeneration,
     snapshot: &SettingsSnapshot,
 ) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, instance, generation, snapshot);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    let dir = layout.settings_dir(instance);
+    atomic::create_dir_all_durable(&dir).map_err(io_at(&dir))?;
+    let path = layout.settings_snapshot_file(instance, generation);
+    atomic::write_json(&path, snapshot).map_err(io_at(&path))
+}
+
+/// Deletes one settings snapshot file (a snapshot written for a switch
+/// that did not commit); a missing file is fine.
+pub(super) fn remove_settings_snapshot(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    instance: &InstanceId,
+    generation: SettingsGeneration,
+) -> Result<(), InstallError> {
+    let _ = guard;
+    let path = layout.settings_snapshot_file(instance, generation);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(InstallError::Io { path, error }),
+    }
 }
 
 /// Reads one settings snapshot; `None` when the file is missing.
@@ -241,9 +554,17 @@ pub fn load_settings_snapshot(
     instance: &InstanceId,
     generation: SettingsGeneration,
 ) -> Result<Option<SettingsSnapshot>, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, instance, generation);
-    Err(ExtError::not_implemented("I0").into())
+    let path = layout.settings_snapshot_file(instance, generation);
+    match atomic::read_if_exists(&path).map_err(io_at(&path))? {
+        None => Ok(None),
+        Some(bytes) => {
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|error| InstallError::Storage {
+                    message: format!("{} cannot be read: {error}", path.display()),
+                })
+        }
+    }
 }
 
 /// The highest settings snapshot generation on disk for `instance` (the
@@ -253,62 +574,212 @@ pub fn latest_settings_generation(
     layout: &ExtensionsLayout,
     instance: &InstanceId,
 ) -> Result<Option<SettingsGeneration>, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, instance);
-    Err(ExtError::not_implemented("I0").into())
+    Ok(child_names(&layout.settings_dir(instance))?
+        .iter()
+        .filter_map(|name| snapshot_generation(name))
+        .max())
+}
+
+/// The generation the next snapshot of `instance` is written as: after the
+/// highest on disk and after `bound` (the one a record or link names).
+pub(super) fn next_settings_generation(
+    layout: &ExtensionsLayout,
+    instance: &InstanceId,
+    bound: Option<SettingsGeneration>,
+) -> Result<SettingsGeneration, InstallError> {
+    let latest = latest_settings_generation(layout, instance)?;
+    Ok(latest.max(bound).unwrap_or_default().next())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use codeg_extension::install::PreviousRevision;
+    use codeg_extension::testing::install::write_code_package;
+    use serde_json::{json, Value};
+
+    use super::super::transition::test_kit::sample_record;
+    use super::*;
+
+    fn layout_in(dir: &tempfile::TempDir) -> ExtensionsLayout {
+        ExtensionsLayout::new(dir.path().join("data").join("extensions"))
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        child_names(dir).expect("list")
+    }
+
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn store_lock_is_exclusive_across_callers_and_released_on_drop() {
-        // Two `lock` calls on the same layout: the second waits, times out as
-        // `Busy` with a short wait, and succeeds once the first guard drops.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let first = lock(&layout, Duration::from_secs(1))
+            .await
+            .expect("first holder");
+        let second = lock(&layout, Duration::from_millis(50)).await;
+        assert!(matches!(second, Err(InstallError::Busy { .. })));
+        drop(first);
+        let third = lock(&layout, Duration::from_secs(1)).await;
+        assert!(third.is_ok(), "released on drop");
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn store_records_missing_file_reads_empty() {
-        // No `records.json`: `load_records_blocking` returns an empty current
-        // format; nothing is created on disk.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let records = load_records_blocking(&layout).expect("records");
+        assert!(records.extensions.is_empty());
+        assert_eq!(records.format, RECORDS_FORMAT);
+        assert!(!layout.root().exists(), "reading creates nothing");
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn store_records_round_trip_keeps_unknown_fields() {
-        // save → load keeps `extra` at the file and record level; the file is
-        // replaced atomically (no temp file left behind).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+        let mut records = InstallRecords::empty();
+        let record = sample_record("acme.board", &"c".repeat(64));
+        records.extensions.insert(record.id.clone(), record);
+        save_records(&layout, &guard, &records).expect("save");
+
+        let mut wire: Value =
+            serde_json::from_slice(&fs::read(layout.records_file()).expect("read")).expect("json");
+        wire["futureField"] = json!({ "kept": true });
+        wire["extensions"]["acme.board"]["futureRecordField"] = json!(7);
+        fs::write(
+            layout.records_file(),
+            serde_json::to_vec(&wire).expect("bytes"),
+        )
+        .expect("write");
+
+        let read = load_for_write(&layout, &guard).expect("load");
+        save_records(&layout, &guard, &read).expect("save again");
+        let back: Value =
+            serde_json::from_slice(&fs::read(layout.records_file()).expect("read")).expect("json");
+        assert_eq!(back["futureField"], json!({ "kept": true }));
+        assert_eq!(
+            back["extensions"]["acme.board"]["futureRecordField"],
+            json!(7)
+        );
+        assert_eq!(
+            names(layout.root()),
+            ["records.json"],
+            "no temporary file left"
+        );
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn store_newer_records_format_is_read_but_never_rewritten() {
-        // A `format: 2` file: `load_records_blocking` returns it,
-        // `load_for_write` is `NewerRecords`, `save_records` refuses and the
-        // file is byte-for-byte unchanged.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        fs::create_dir_all(layout.root()).expect("root");
+        let bytes = br#"{"format":2,"extensions":{},"somethingNew":1}"#;
+        fs::write(layout.records_file(), bytes).expect("write");
+        let read = load_records_blocking(&layout).expect("read for showing");
+        assert_eq!(read.format, 2);
+        let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+        assert!(matches!(
+            load_for_write(&layout, &guard),
+            Err(InstallError::NewerRecords)
+        ));
+        assert!(save_records(&layout, &guard, &InstallRecords::empty()).is_err());
+        assert_eq!(fs::read(layout.records_file()).expect("read"), bytes);
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn store_place_revision_moves_reuses_and_replaces() {
-        // Fresh target: `Moved`. Same tree already there: `Reused` and the
-        // staged copy is gone. A damaged target (a file changed): `Replaced`,
-        // and the result hashes to `content`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+        let id: ExtensionId = "acme.board".parse().expect("id");
+        let staged = |layout: &ExtensionsLayout| {
+            let staging = new_staging(layout).expect("staging");
+            write_code_package(&staging, "acme.board").expect("package");
+            staging
+        };
+
+        let first = staged(&layout);
+        let digest = digest_tree(&first, ExecutableBits::FromDisk).expect("digest");
+        let content = digest.content_sha256.clone();
+        let executables = digest.executables();
+        let placed = place_revision(&layout, &guard, &id, &first, &content, &executables);
+        assert_eq!(placed.expect("place"), Placement::Moved);
+        assert!(!first.exists());
+
+        let second = staged(&layout);
+        let placed = place_revision(&layout, &guard, &id, &second, &content, &executables);
+        assert_eq!(placed.expect("place"), Placement::Reused);
+        assert!(!second.exists(), "the staged copy is gone");
+
+        let target = layout.revision_dir(&id, &content);
+        fs::write(target.join("dist/index.js"), b"damaged").expect("damage");
+        assert!(!revision_intact(&layout, &id, &content, &executables).expect("check"));
+        let third = staged(&layout);
+        let placed = place_revision(&layout, &guard, &id, &third, &content, &executables);
+        assert_eq!(placed.expect("place"), Placement::Replaced);
+        assert!(revision_intact(&layout, &id, &content, &executables).expect("check"));
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn store_recover_clears_staging_trash_and_unreferenced_revisions() {
-        // Records naming revision A (current) and B (previous); on disk A, B,
-        // C, a staging dir, a trash dir and an unreferenced settings snapshot:
-        // recover removes C, staging, trash and the snapshot, keeps A and B.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let mut record = sample_record("acme.board", &a);
+        record.previous = Some(PreviousRevision {
+            content_sha256: ContentSha256::new(&b).expect("hash"),
+            version: codeg_extension::manifest::PackageVersion::new(0, 9, 0),
+        });
+        let mut records = InstallRecords::empty();
+        records.extensions.insert(record.id.clone(), record);
+        save_records(&layout, &guard, &records).expect("save");
+        let installs = layout.installs_dir().join("acme.board");
+        for revision in [&a, &b, &c] {
+            fs::create_dir_all(installs.join(revision)).expect("revision");
+        }
+        fs::create_dir_all(layout.staging_dir("op").join("pkg")).expect("staging");
+        fs::create_dir_all(layout.trash_dir().join("old")).expect("trash");
+        let snapshots = layout.root().join("settings").join("acme.board");
+        fs::create_dir_all(&snapshots).expect("settings");
+        fs::write(snapshots.join("5.json"), b"{}").expect("snapshot");
+
+        let report = recover(&layout, &guard).expect("recover");
+        assert_eq!(report.skipped, None);
+        assert_eq!(report.staging_removed, 1);
+        assert_eq!(report.revisions_removed, [format!("acme.board/{c}")]);
+        assert_eq!(report.snapshots_removed, 1);
+        assert!(installs.join(&a).is_dir());
+        assert!(installs.join(&b).is_dir());
+        assert!(!installs.join(&c).exists());
+        assert!(!layout.staging_root().exists());
+        assert!(!layout.trash_dir().exists());
+        assert!(!snapshots.join("5.json").exists());
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn store_recover_removes_nothing_when_records_are_unreadable() {
-        // A corrupt or newer-format `records.json`: recover reports `skipped`
-        // and every directory is still there.
+        for contents in [&b"not json"[..], &br#"{"format":2,"extensions":{}}"#[..]] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let layout = layout_in(&dir);
+            let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+            let revision = layout
+                .installs_dir()
+                .join("acme.board")
+                .join("a".repeat(64));
+            fs::create_dir_all(&revision).expect("revision");
+            fs::create_dir_all(layout.staging_dir("op")).expect("staging");
+            fs::create_dir_all(layout.trash_dir().join("x")).expect("trash");
+            fs::write(layout.records_file(), contents).expect("records");
+
+            let report = recover(&layout, &guard).expect("recover");
+            assert!(report.skipped.is_some());
+            assert_eq!(report.revisions_removed, Vec::<String>::new());
+            assert!(revision.is_dir());
+            assert!(layout.staging_dir("op").is_dir());
+            assert!(layout.trash_dir().join("x").is_dir());
+        }
     }
 }

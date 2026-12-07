@@ -24,16 +24,31 @@
 //!   activated, linked, nor have secrets written.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use codeg_extension::atomic;
 use codeg_extension::ids::InstanceId;
-use codeg_extension::install::CleanupReplay;
+use codeg_extension::install::{CleanupFailure, CleanupReplay};
 use codeg_extension::layout::ExtensionsLayout;
-use codeg_extension::settings::{SecretKeyIndex, SecretStore, SecretValue, SettingKey};
+use codeg_extension::platform;
+use codeg_extension::settings::{
+    secret_account, SecretKeyIndex, SecretStore, SecretValue, SecretsFile, SettingKey,
+    SETTINGS_FILES_FORMAT,
+};
 use codeg_extension::ExtError;
 
-use super::store::StoreGuard;
+use super::store::{io_at, StoreGuard};
 use super::InstallError;
+
+/// The two stores, in the order a cleanup walks them.
+const STORES: [SecretStore; 2] = [SecretStore::Settings, SecretStore::Secrets];
+
+fn unavailable(message: impl Into<String>) -> SecretBackendError {
+    SecretBackendError::Unavailable {
+        message: message.into(),
+    }
+}
 
 /// A secret store could not be used (as opposed to: the key is absent).
 #[derive(Debug, Clone, thiserror::Error)]
@@ -104,9 +119,9 @@ impl SecretBackend for KeyringSecrets {
         store: SecretStore,
         key: &SettingKey,
     ) -> Result<Option<SecretValue>, SecretBackendError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, store, key);
-        Err(ExtError::not_implemented("I0").into())
+        crate::keyring_store::get_secret_in(store.keyring_service(), &secret_account(instance, key))
+            .map(|value| value.map(SecretValue::new))
+            .map_err(unavailable)
     }
 
     fn set(
@@ -116,9 +131,12 @@ impl SecretBackend for KeyringSecrets {
         key: &SettingKey,
         value: &SecretValue,
     ) -> Result<(), SecretBackendError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, store, key, value);
-        Err(ExtError::not_implemented("I0").into())
+        crate::keyring_store::set_secret_in(
+            store.keyring_service(),
+            &secret_account(instance, key),
+            value.expose(),
+        )
+        .map_err(unavailable)
     }
 
     fn delete(
@@ -127,9 +145,11 @@ impl SecretBackend for KeyringSecrets {
         store: SecretStore,
         key: &SettingKey,
     ) -> Result<(), SecretBackendError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, store, key);
-        Err(ExtError::not_implemented("I0").into())
+        crate::keyring_store::delete_secret_in(
+            store.keyring_service(),
+            &secret_account(instance, key),
+        )
+        .map_err(unavailable)
     }
 }
 
@@ -153,6 +173,63 @@ impl FileSecrets {
     }
 }
 
+impl FileSecrets {
+    /// The mutex of `instance`'s files.
+    fn instance_lock(&self, instance: &InstanceId) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(locks.entry(instance.clone()).or_default())
+    }
+
+    /// The file of `store`, as it is (missing = empty). A file that cannot
+    /// be read is an error, never an empty store: writing over it would
+    /// lose every other secret in it.
+    fn read(path: &Path) -> Result<SecretsFile, SecretBackendError> {
+        match atomic::read_if_exists(path) {
+            Ok(None) => Ok(SecretsFile {
+                format: SETTINGS_FILES_FORMAT,
+                values: BTreeMap::new(),
+            }),
+            Ok(Some(bytes)) => {
+                let file: SecretsFile = serde_json::from_slice(&bytes).map_err(|error| {
+                    unavailable(format!("{} cannot be read: {error}", path.display()))
+                })?;
+                if file.format > SETTINGS_FILES_FORMAT {
+                    return Err(unavailable(format!(
+                        "{} was written by a newer Codeg",
+                        path.display()
+                    )));
+                }
+                Ok(file)
+            }
+            Err(error) => Err(unavailable(format!(
+                "{} cannot be read: {error}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Writes `file` owner-only, its directory created owner-only if
+    /// missing.
+    fn write(path: &Path, file: &SecretsFile) -> Result<(), SecretBackendError> {
+        if let Some(dir) = path.parent() {
+            platform::create_private_dir_all(dir).map_err(|error| {
+                unavailable(format!("cannot create {}: {error}", dir.display()))
+            })?;
+        }
+        let mut out = file.clone();
+        out.format = SETTINGS_FILES_FORMAT;
+        atomic::write_private_json(path, &out)
+            .map_err(|error| unavailable(format!("cannot write {}: {error}", path.display())))
+    }
+}
+
+fn hold(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl SecretBackend for FileSecrets {
     fn get(
         &self,
@@ -160,9 +237,10 @@ impl SecretBackend for FileSecrets {
         store: SecretStore,
         key: &SettingKey,
     ) -> Result<Option<SecretValue>, SecretBackendError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, store, key);
-        Err(ExtError::not_implemented("I0").into())
+        let lock = self.instance_lock(instance);
+        let _held = hold(&lock);
+        let file = Self::read(&self.layout.secrets_file(instance, store))?;
+        Ok(file.values.get(key.as_str()).cloned())
     }
 
     fn set(
@@ -172,9 +250,12 @@ impl SecretBackend for FileSecrets {
         key: &SettingKey,
         value: &SecretValue,
     ) -> Result<(), SecretBackendError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, store, key, value);
-        Err(ExtError::not_implemented("I0").into())
+        let lock = self.instance_lock(instance);
+        let _held = hold(&lock);
+        let path = self.layout.secrets_file(instance, store);
+        let mut file = Self::read(&path)?;
+        file.values.insert(key.as_str().to_owned(), value.clone());
+        Self::write(&path, &file)
     }
 
     fn delete(
@@ -183,9 +264,14 @@ impl SecretBackend for FileSecrets {
         store: SecretStore,
         key: &SettingKey,
     ) -> Result<(), SecretBackendError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, store, key);
-        Err(ExtError::not_implemented("I0").into())
+        let lock = self.instance_lock(instance);
+        let _held = hold(&lock);
+        let path = self.layout.secrets_file(instance, store);
+        let mut file = Self::read(&path)?;
+        if file.values.remove(key.as_str()).is_none() {
+            return Ok(());
+        }
+        Self::write(&path, &file)
     }
 }
 
@@ -310,9 +396,13 @@ mod memory {
 
 /// The index file (missing = empty). No lock needed to read.
 pub fn read_index(layout: &ExtensionsLayout) -> Result<SecretKeyIndex, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = layout;
-    Err(ExtError::not_implemented("I0").into())
+    let path = layout.secret_key_index_file();
+    match atomic::read_if_exists(path).map_err(io_at(path))? {
+        None => Ok(SecretKeyIndex::empty()),
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(|error| InstallError::Storage {
+            message: format!("{} cannot be read: {error}", path.display()),
+        }),
+    }
 }
 
 /// Writes the index atomically (it holds no secret values), under the lock.
@@ -321,9 +411,28 @@ pub fn write_index(
     guard: &StoreGuard,
     index: &SecretKeyIndex,
 ) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, index);
-    Err(ExtError::not_implemented("I0").into())
+    let _ = guard;
+    if index.format > SETTINGS_FILES_FORMAT {
+        return Err(InstallError::Storage {
+            message: "the secret key index was written by a newer Codeg".to_owned(),
+        });
+    }
+    let path = layout.secret_key_index_file();
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        atomic::create_dir_all_durable(dir).map_err(io_at(dir))?;
+    }
+    let mut out = index.clone();
+    out.format = SETTINGS_FILES_FORMAT;
+    atomic::write_json(path, &out).map_err(io_at(path))
+}
+
+/// Whether some instance of `instance`'s extension id is pending cleanup in
+/// `index` (the barrier is per extension id: the installed copy and the
+/// development link alike).
+fn barrier(index: &SecretKeyIndex, instance: &InstanceId) -> bool {
+    index.instances.iter().any(|(other, entry)| {
+        entry.pending_cleanup && other.extension_id() == instance.extension_id()
+    })
 }
 
 /// Records `key` of `instance` in `store` durably before its value is
@@ -336,9 +445,17 @@ pub fn record_key(
     store: SecretStore,
     key: &SettingKey,
 ) -> Result<bool, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, instance, store, key);
-    Err(ExtError::not_implemented("I0").into())
+    let mut index = read_index(layout)?;
+    if barrier(&index, instance) {
+        return Err(InstallError::PendingCleanup {
+            id: instance.extension_id().clone(),
+        });
+    }
+    let new = index.record(instance, store, key);
+    if new {
+        write_index(layout, guard, &index)?;
+    }
+    Ok(new)
 }
 
 /// Whether `instance` (or, for the barrier, any instance of the same
@@ -347,9 +464,7 @@ pub fn is_pending_cleanup(
     layout: &ExtensionsLayout,
     instance: &InstanceId,
 ) -> Result<bool, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, instance);
-    Err(ExtError::not_implemented("I0").into())
+    Ok(barrier(&read_index(layout)?, instance))
 }
 
 /// The keys of `store` the index lists for `instance` (the "which secret
@@ -359,9 +474,11 @@ pub fn recorded_keys(
     instance: &InstanceId,
     store: SecretStore,
 ) -> Vec<String> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (index, instance, store);
-    Vec::new()
+    index
+        .instances
+        .get(instance)
+        .map(|entry| entry.keys(store).iter().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// Uninstall, step 1: marks `instance` pending cleanup (the cleanup log
@@ -371,9 +488,12 @@ pub fn begin_cleanup(
     guard: &StoreGuard,
     instance: &InstanceId,
 ) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, instance);
-    Err(ExtError::not_implemented("I0").into())
+    let mut index = read_index(layout)?;
+    if index.is_pending_cleanup(instance) {
+        return Ok(());
+    }
+    index.mark_pending_cleanup(instance);
+    write_index(layout, guard, &index)
 }
 
 /// Uninstall, step 2: deletes every listed key of `instance` in both
@@ -386,9 +506,34 @@ pub fn run_cleanup(
     secrets: &dyn SecretBackend,
     instance: &InstanceId,
 ) -> Result<bool, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, secrets, instance);
-    Err(ExtError::not_implemented("I0").into())
+    let mut index = read_index(layout)?;
+    if !index.instances.contains_key(instance) {
+        return Ok(true);
+    }
+    let mut failed = false;
+    for store in STORES {
+        for key in recorded_keys(&index, instance, store) {
+            let Ok(setting) = SettingKey::new(&key) else {
+                // Never a key a value could have been written under.
+                index.forget_key(instance, store, &key);
+                continue;
+            };
+            match secrets.delete(instance, store, &setting) {
+                Ok(()) => index.forget_key(instance, store, &key),
+                Err(error) => {
+                    failed = true;
+                    tracing::warn!(
+                        target: "codeg_lib::harness::extensions::secrets_index",
+                        %instance,
+                        "[extensions] a secret of an uninstalled extension could not be deleted yet: {error}"
+                    );
+                }
+            }
+        }
+    }
+    let still_listed = index.finish_cleanup(instance);
+    write_index(layout, guard, &index)?;
+    Ok(!failed && !still_listed)
 }
 
 /// Replays every pending cleanup (startup, before any activation; the
@@ -398,69 +543,318 @@ pub fn replay_all(
     guard: &StoreGuard,
     secrets: &dyn SecretBackend,
 ) -> Result<CleanupReplay, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (layout, guard, secrets);
-    Err(ExtError::not_implemented("I0").into())
+    let mut replay = CleanupReplay::default();
+    for instance in read_index(layout)?.pending_cleanups() {
+        match run_cleanup(layout, guard, secrets, &instance) {
+            Ok(true) => replay.cleaned.push(instance),
+            Ok(false) => replay.failed.push(CleanupFailure {
+                instance,
+                message: "some secrets could not be deleted yet".to_owned(),
+            }),
+            Err(error) => replay.failed.push(CleanupFailure {
+                instance,
+                message: error.to_string(),
+            }),
+        }
+    }
+    Ok(replay)
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "I0: pending"]
-    fn secrets_index_records_the_key_before_the_value() {
-        // A backend that fails `set`: after write_secret fails, the index
-        // already lists the key (so an uninstall still deletes a value that
-        // may have been written).
+    use std::sync::atomic::Ordering;
+    use std::thread;
+    use std::time::Duration;
+
+    use codeg_extension::testing::install::minimal_manifest_json;
+    use serde_json::json;
+
+    use super::super::store::lock_blocking;
+    use super::super::transition::test_kit::{instance, with_settings, Kit};
+    use super::*;
+
+    fn layout_in(dir: &tempfile::TempDir) -> ExtensionsLayout {
+        ExtensionsLayout::new(dir.path().join("data").join("extensions"))
+    }
+
+    fn key(raw: &str) -> SettingKey {
+        SettingKey::new(raw).expect("key")
+    }
+
+    fn held(layout: &ExtensionsLayout) -> StoreGuard {
+        lock_blocking(layout, Duration::from_secs(10)).expect("lock")
+    }
+
+    #[tokio::test]
+    async fn secrets_index_records_the_key_before_the_value() {
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            minimal_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [{ "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }] }),
+        );
+        kit.install_manifest("board", &manifest, &[]).await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        kit.secrets.unreadable.store(true, Ordering::SeqCst);
+        let written = access
+            .write_secret(
+                &board,
+                &view.target,
+                &key("token"),
+                Some(SecretValue::new("s3cret")),
+            )
+            .await;
+        assert!(written.is_err(), "the value write failed");
+        let index = read_index(kit.layout()).expect("index");
+        assert_eq!(
+            recorded_keys(&index, &board, SecretStore::Settings),
+            ["token"],
+            "the key was recorded before the value"
+        );
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_concurrent_appends_lose_nothing() {
-        // §11.10 状态切换 "并发写密钥不丢数据": two threads record keys of
-        // two extensions 50 times each under the lock: the index lists all
-        // 100.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let writers: Vec<_> = ["acme.one", "acme.two"]
+            .into_iter()
+            .map(|raw| {
+                let layout = layout.clone();
+                let owner = instance(raw);
+                thread::spawn(move || {
+                    for n in 0..50 {
+                        let guard = held(&layout);
+                        record_key(
+                            &layout,
+                            &guard,
+                            &owner,
+                            SecretStore::Settings,
+                            &key(&format!("k{n}")),
+                        )
+                        .expect("record");
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("writer");
+        }
+        let index = read_index(&layout).expect("index");
+        for raw in ["acme.one", "acme.two"] {
+            assert_eq!(
+                recorded_keys(&index, &instance(raw), SecretStore::Settings).len(),
+                50
+            );
+        }
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_cleanup_drops_the_entry_only_when_every_key_is_gone() {
-        // MemorySecrets made unreadable during run_cleanup: Ok(false), the
-        // entry stays pending; readable again: replay_all cleans it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let secrets = MemorySecrets::default();
+        let board = instance("acme.board");
+        let guard = held(&layout);
+        for (store, raw) in [
+            (SecretStore::Settings, "token"),
+            (SecretStore::Secrets, "cache"),
+        ] {
+            record_key(&layout, &guard, &board, store, &key(raw)).expect("record");
+            secrets
+                .set(&board, store, &key(raw), &SecretValue::new("v"))
+                .expect("set");
+        }
+        begin_cleanup(&layout, &guard, &board).expect("begin");
+        secrets.unreadable.store(true, Ordering::SeqCst);
+        assert!(!run_cleanup(&layout, &guard, &secrets, &board).expect("cleanup"));
+        assert!(is_pending_cleanup(&layout, &board).expect("pending"));
+        secrets.unreadable.store(false, Ordering::SeqCst);
+        let replay = replay_all(&layout, &guard, &secrets).expect("replay");
+        assert_eq!(replay.cleaned, [board.clone()]);
+        assert!(replay.is_clean());
+        assert!(secrets.is_empty());
+        assert!(read_index(&layout).expect("index").instances.is_empty());
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_pending_cleanup_blocks_secret_writes() {
-        // record_key for a pending instance is `PendingCleanup`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let guard = held(&layout);
+        let board = instance("acme.board");
+        begin_cleanup(&layout, &guard, &board).expect("begin");
+        for owner in [board, instance("dev:acme.board")] {
+            let refused = record_key(
+                &layout,
+                &guard,
+                &owner,
+                SecretStore::Settings,
+                &key("token"),
+            );
+            assert!(matches!(refused, Err(InstallError::PendingCleanup { .. })));
+        }
+        let other = record_key(
+            &layout,
+            &guard,
+            &instance("acme.other"),
+            SecretStore::Settings,
+            &key("token"),
+        );
+        assert!(other.expect("another id writes"), "a new key");
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_replay_does_not_delete_values_written_after_reinstall() {
-        // Uninstall leaves a pending entry; reinstall replays it first; a key
-        // written after the reinstall survives a later replay.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let secrets = MemorySecrets::default();
+        let board = instance("acme.board");
+        let guard = held(&layout);
+        record_key(&layout, &guard, &board, SecretStore::Settings, &key("old")).expect("record");
+        secrets
+            .set(
+                &board,
+                SecretStore::Settings,
+                &key("old"),
+                &SecretValue::new("1"),
+            )
+            .expect("set");
+        // The uninstall could not finish: the entry stays pending.
+        begin_cleanup(&layout, &guard, &board).expect("begin");
+        secrets.unreadable.store(true, Ordering::SeqCst);
+        assert!(!run_cleanup(&layout, &guard, &secrets, &board).expect("cleanup"));
+        secrets.unreadable.store(false, Ordering::SeqCst);
+        // The reinstall replays it first, then writes a new value.
+        assert!(replay_all(&layout, &guard, &secrets)
+            .expect("replay")
+            .is_clean());
+        record_key(&layout, &guard, &board, SecretStore::Settings, &key("new")).expect("record");
+        secrets
+            .set(
+                &board,
+                SecretStore::Settings,
+                &key("new"),
+                &SecretValue::new("2"),
+            )
+            .expect("set");
+        // A later replay finds nothing pending.
+        assert!(replay_all(&layout, &guard, &secrets)
+            .expect("replay")
+            .cleaned
+            .is_empty());
+        assert_eq!(
+            secrets
+                .get(&board, SecretStore::Settings, &key("new"))
+                .expect("get")
+                .map(SecretValue::into_inner),
+            Some("2".to_owned())
+        );
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_lives_outside_the_extensions_root() {
-        // layout.secret_key_index_file() is not under layout.root(); a
-        // restore that replaces the root keeps the pending entries.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        assert!(!layout.secret_key_index_file().starts_with(layout.root()));
+        let board = instance("acme.board");
+        {
+            let guard = held(&layout);
+            begin_cleanup(&layout, &guard, &board).expect("begin");
+        }
+        // A restore replaces the whole root.
+        std::fs::remove_dir_all(layout.root()).ok();
+        std::fs::create_dir_all(layout.root()).expect("root");
+        assert!(is_pending_cleanup(&layout, &board).expect("still pending"));
     }
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_file_backend_creates_owner_only_files() {
-        // FileSecrets.set creates data/<id>/settings-secrets.json 0600 and
-        // its directory 0700 from the start; an unreadable file refuses the
-        // write instead of overwriting it.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let files = FileSecrets::new(layout.clone());
+        let board = instance("acme.board");
+        files
+            .set(
+                &board,
+                SecretStore::Settings,
+                &key("token"),
+                &SecretValue::new("s3cret"),
+            )
+            .expect("set");
+        let path = layout.secrets_file(&board, SecretStore::Settings);
+        let mode = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&layout.data_dir(&board)), 0o700);
+        assert_eq!(
+            files
+                .get(&board, SecretStore::Settings, &key("token"))
+                .expect("get")
+                .map(SecretValue::into_inner),
+            Some("s3cret".to_owned())
+        );
+
+        std::fs::write(&path, b"not json").expect("corrupt");
+        let refused = files.set(
+            &board,
+            SecretStore::Settings,
+            &key("other"),
+            &SecretValue::new("x"),
+        );
+        assert!(refused.is_err(), "an unreadable file refuses the write");
+        assert_eq!(std::fs::read(&path).expect("read"), b"not json");
     }
 
     #[test]
-    #[ignore = "I0: pending"]
     fn secrets_index_keyring_and_secrets_stores_are_separate() {
-        // The same key in SecretStore::Settings and SecretStore::Secrets are
-        // two values; deleting one leaves the other.
+        let secrets = MemorySecrets::default();
+        let board = instance("acme.board");
+        secrets
+            .set(
+                &board,
+                SecretStore::Settings,
+                &key("token"),
+                &SecretValue::new("a"),
+            )
+            .expect("set");
+        secrets
+            .set(
+                &board,
+                SecretStore::Secrets,
+                &key("token"),
+                &SecretValue::new("b"),
+            )
+            .expect("set");
+        secrets
+            .delete(&board, SecretStore::Settings, &key("token"))
+            .expect("delete");
+        assert_eq!(
+            secrets
+                .get(&board, SecretStore::Settings, &key("token"))
+                .expect("get"),
+            None
+        );
+        assert_eq!(
+            secrets
+                .get(&board, SecretStore::Secrets, &key("token"))
+                .expect("get")
+                .map(SecretValue::into_inner),
+            Some("b".to_owned())
+        );
+        // The keyring backend keeps them under two services, one account.
+        assert_ne!(
+            SecretStore::Settings.keyring_service(),
+            SecretStore::Secrets.keyring_service()
+        );
+        assert_eq!(secret_account(&board, &key("token")), "acme.board:token");
     }
 }

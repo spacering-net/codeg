@@ -24,18 +24,29 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeg_extension::ids::InstanceId;
-use codeg_extension::install::{SettingsBinding, SettingsRepair};
+use codeg_extension::api::storage::SettingsValues;
+use codeg_extension::ids::{ContentSha256, InstanceId};
+use codeg_extension::install::{now_ms, SettingsBinding, SettingsRepair};
+use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::manifest::{Manifest, SettingsSchema};
-use codeg_extension::runtime::{LaunchSettings, RunMode, SwitchToken};
+use codeg_extension::protocol::SETTINGS_CHANGED;
+use codeg_extension::runtime::{
+    ActivationSpec, LaunchSettings, LifecycleError, MigrationRequest, Revision, RunMode,
+    RuntimeState, SwitchToken,
+};
 use codeg_extension::settings::{
-    SecretInclusion, SecretValue, SettingKey, SettingsAccess, SettingsError, SettingsGeneration,
-    SettingsTarget, SettingsView,
+    missing_required_secrets, validate_form_values, validate_values, with_defaults,
+    SecretInclusion, SecretStore, SecretValue, SettingKey, SettingsAccess, SettingsError,
+    SettingsGeneration, SettingsIssue, SettingsProblem, SettingsSnapshot, SettingsTarget,
+    SettingsView,
 };
 use codeg_extension::ExtError;
 use serde_json::{Map, Value};
 
-use super::{ExtensionsCtx, InstallError};
+use super::secrets_index::{self, SecretBackend};
+use super::store::{self, StoreGuard};
+use super::transition::{self, hold, ActivationCause, SwitchLease, SwitchOp};
+use super::{dev_link, ExtensionsCtx, InstallError};
 
 /// `SettingsAccess` over the installer's records, links, snapshots and
 /// secret backend.
@@ -54,9 +65,7 @@ impl InstallerSettings {
 #[async_trait]
 impl SettingsAccess for InstallerSettings {
     async fn view(&self, instance: &InstanceId) -> Result<SettingsView, SettingsError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = instance;
-        Err(ExtError::not_implemented("I0").into())
+        view_now(&self.ctx, instance).await
     }
 
     async fn write_values(
@@ -65,9 +74,7 @@ impl SettingsAccess for InstallerSettings {
         expected: &SettingsTarget,
         values: Map<String, Value>,
     ) -> Result<SettingsView, SettingsError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, expected, values);
-        Err(ExtError::not_implemented("I0").into())
+        write_snapshot(&self.ctx, instance, expected, values, true).await
     }
 
     async fn write_secret(
@@ -77,9 +84,7 @@ impl SettingsAccess for InstallerSettings {
         key: &SettingKey,
         value: Option<SecretValue>,
     ) -> Result<SettingsView, SettingsError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, expected, key, value);
-        Err(ExtError::not_implemented("I0").into())
+        write_secret_value(&self.ctx, instance, expected, key, value).await
     }
 
     async fn resolve(
@@ -87,22 +92,20 @@ impl SettingsAccess for InstallerSettings {
         instance: &InstanceId,
         secrets: SecretInclusion,
     ) -> Result<Map<String, Value>, SettingsError> {
-        // NOT_IMPLEMENTED(I0)
-        let _ = (instance, secrets);
-        Err(ExtError::not_implemented("I0").into())
+        resolve_values(&self.ctx, instance, secrets).await
     }
 }
 
 /// Resets the non-secret values to the schema's defaults (stores an empty
-/// value map): the same checks as `write_values`.
+/// value map): the same checks as `write_values` (the generation, the
+/// cleanup barrier), except that the empty map is not checked against the
+/// schema (a required field without a default then shows as an issue).
 pub async fn reset(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
     target: &SettingsTarget,
 ) -> Result<SettingsView, SettingsError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, instance, target);
-    Err(ExtError::not_implemented("I0").into())
+    write_snapshot(ctx, instance, target, Map::new(), false).await
 }
 
 /// The secret keys of `schema` that have a value for `instance` (asks the
@@ -113,9 +116,7 @@ pub fn set_secret_keys(
     instance: &InstanceId,
     schema: &SettingsSchema,
 ) -> Result<BTreeSet<String>, SettingsError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, instance, schema);
-    Err(ExtError::not_implemented("I0").into())
+    secret_keys_set(&ctx.layout, ctx.secrets.as_ref(), instance, schema)
 }
 
 /// The settings an activation of `instance` starts with: the snapshot
@@ -128,9 +129,26 @@ pub async fn launch_settings(
     binding: Option<SettingsBinding>,
     mode: RunMode,
 ) -> Result<LaunchSettings, SettingsError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, instance, schema, binding, mode);
-    Err(ExtError::not_implemented("I0").into())
+    let Some(schema) = schema.cloned() else {
+        return Ok(LaunchSettings::default());
+    };
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let instance = instance.clone();
+    blocking(move || {
+        let stored = stored_values(&layout, &instance, binding)?;
+        let mut values = with_defaults(&schema, &stored);
+        let set_secret_keys = secret_keys_set(&layout, secrets.as_ref(), &instance, &schema)?;
+        if mode == RunMode::Normal {
+            let secret = secret_values(&layout, secrets.as_ref(), &instance, &schema)?;
+            values.extend(secret);
+        }
+        Ok(LaunchSettings {
+            values,
+            set_secret_keys,
+        })
+    })
+    .await
 }
 
 /// What a revision switch does with the settings.
@@ -165,6 +183,12 @@ pub struct SettingsPlan {
 ///
 /// The old values stay on disk until the record write succeeds. A required
 /// secret not yet set also gives a `repair` marker.
+///
+/// In case 3 the plan keeps naming the old snapshot (`binding` is
+/// `current`), so the settings form shows the old values to repair and a
+/// later retry still has them; startup recovery keeps what a record names.
+/// A required secret that is missing does not stop the values from being
+/// carried over or migrated (secrets are set one at a time, in the form).
 pub async fn plan_switch(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
@@ -173,83 +197,1202 @@ pub async fn plan_switch(
     package_dir: &Path,
     token: &SwitchToken,
 ) -> Result<SettingsPlan, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, instance, current, manifest, package_dir, token);
-    Err(ExtError::not_implemented("I0").into())
+    let Some(schema) = manifest.settings_schema().cloned() else {
+        return Ok(SettingsPlan {
+            binding: None,
+            repair: None,
+            written: None,
+        });
+    };
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let probe = instance.clone();
+    let checked = schema.clone();
+    let (old_values, set_keys) = store::off_thread(move || {
+        let values = stored_values(&layout, &probe, current)?;
+        let keys = secret_keys_set(&layout, secrets.as_ref(), &probe, &checked)?;
+        Ok((values, keys))
+    })
+    .await?;
+
+    let kept: Map<String, Value> = old_values
+        .iter()
+        .filter(|(key, _)| schema.field(key).is_some_and(|field| !field.secret))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let fitted = match validate_form_values(&schema, &kept, &set_keys) {
+        Ok(()) => Ok(kept),
+        Err(issues) => {
+            let from_version = current
+                .map(|binding| binding.schema_version)
+                .filter(|from| schema.migrate && schema.version > *from);
+            match from_version {
+                Some(from_version) => {
+                    migrate(
+                        ctx,
+                        instance,
+                        &manifest,
+                        &schema,
+                        package_dir,
+                        token,
+                        from_version,
+                        &old_values,
+                        &set_keys,
+                        issues,
+                    )
+                    .await?
+                }
+                None => Err(issues),
+            }
+        }
+    };
+    match fitted {
+        Ok(values) => {
+            let generation = save_plan_snapshot(ctx, instance, current, &schema, values).await?;
+            let missing = missing_required_secrets(&schema, &set_keys);
+            let repair = (!missing.is_empty()).then(|| SettingsRepair {
+                issues: missing
+                    .into_iter()
+                    .map(|key| SettingsIssue::at(key, SettingsProblem::SecretRequired))
+                    .collect(),
+                since_ms: now_ms(),
+            });
+            Ok(SettingsPlan {
+                binding: Some(SettingsBinding {
+                    generation,
+                    schema_version: schema.version,
+                }),
+                repair,
+                written: Some(generation),
+            })
+        }
+        Err(issues) => Ok(SettingsPlan {
+            binding: current,
+            repair: Some(SettingsRepair {
+                issues,
+                since_ms: now_ms(),
+            }),
+            written: None,
+        }),
+    }
+}
+
+// ── Internals ──────────────────────────────────────────────────────────
+
+/// What a settings operation reads of one instance (no lock).
+struct Current {
+    target: SettingsTarget,
+    schema: Option<SettingsSchema>,
+    binding: Option<SettingsBinding>,
+}
+
+fn storage(message: impl std::fmt::Display) -> SettingsError {
+    SettingsError::Storage {
+        message: message.to_string(),
+    }
+}
+
+/// An installer error as the settings interface says it.
+fn to_settings_error(instance: &InstanceId, error: InstallError) -> SettingsError {
+    match error {
+        InstallError::NotFound { .. } => SettingsError::NotFound {
+            instance: instance.clone(),
+        },
+        InstallError::PendingCleanup { .. } => SettingsError::PendingCleanup {
+            instance: instance.clone(),
+        },
+        InstallError::Settings(inner) => *inner,
+        InstallError::Ext(inner) => SettingsError::Ext(inner),
+        busy @ InstallError::Busy { .. } => {
+            SettingsError::Ext(Box::new(ExtError::conflict(busy.to_string())))
+        }
+        other => storage(other),
+    }
+}
+
+/// Runs blocking settings work off the async threads.
+async fn blocking<T, F>(work: F) -> Result<T, SettingsError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, SettingsError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| storage(format!("a settings task failed: {error}")))?
+}
+
+fn empty_schema() -> SettingsSchema {
+    SettingsSchema {
+        version: 1,
+        migrate: false,
+        fields: Vec::new(),
+    }
+}
+
+async fn load_current(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Result<Current, SettingsError> {
+    let (target, folder, binding) = match instance {
+        InstanceId::Installed(id) => {
+            let records = store::load_records(ctx)
+                .await
+                .map_err(|error| to_settings_error(instance, error))?;
+            let record = records.get(id).ok_or_else(|| SettingsError::NotFound {
+                instance: instance.clone(),
+            })?;
+            (
+                SettingsTarget::Installed {
+                    record: record.generation,
+                },
+                ctx.layout.revision_dir(id, &record.content_sha256),
+                record.settings,
+            )
+        }
+        InstanceId::Dev(id) => {
+            let link = dev_link::link_record(ctx, id).ok_or_else(|| SettingsError::NotFound {
+                instance: instance.clone(),
+            })?;
+            (
+                SettingsTarget::Dev {
+                    link: link.generation,
+                },
+                link.path.clone(),
+                link.settings,
+            )
+        }
+    };
+    let manifest = blocking(move || store::read_manifest(&folder).map_err(storage)).await?;
+    Ok(Current {
+        target,
+        schema: manifest.settings_schema().cloned(),
+        binding,
+    })
+}
+
+fn check_target(current: &Current, expected: &SettingsTarget) -> Result<(), SettingsError> {
+    if current.target == *expected {
+        Ok(())
+    } else {
+        Err(SettingsError::Stale {
+            expected: *expected,
+            current: current.target,
+        })
+    }
+}
+
+/// The stored non-secret values the snapshot `binding` names (none when it
+/// names none, or its file is gone). Blocking.
+pub(super) fn stored_values(
+    layout: &ExtensionsLayout,
+    instance: &InstanceId,
+    binding: Option<SettingsBinding>,
+) -> Result<Map<String, Value>, SettingsError> {
+    let Some(binding) = binding else {
+        return Ok(Map::new());
+    };
+    match store::load_settings_snapshot(layout, instance, binding.generation) {
+        Ok(Some(snapshot)) => Ok(snapshot.values),
+        Ok(None) => Ok(Map::new()),
+        Err(error) => Err(storage(error)),
+    }
+}
+
+/// The secret fields of `schema` with a value for `instance`: the keys the
+/// index lists, each confirmed by the backend. Blocking.
+pub(super) fn secret_keys_set(
+    layout: &ExtensionsLayout,
+    secrets: &dyn SecretBackend,
+    instance: &InstanceId,
+    schema: &SettingsSchema,
+) -> Result<BTreeSet<String>, SettingsError> {
+    let index = secrets_index::read_index(layout).map_err(storage)?;
+    let recorded: BTreeSet<String> =
+        secrets_index::recorded_keys(&index, instance, SecretStore::Settings)
+            .into_iter()
+            .collect();
+    let mut set = BTreeSet::new();
+    for field in schema.secret_fields() {
+        if !recorded.contains(field.key.as_str()) {
+            continue;
+        }
+        match secrets.get(instance, SecretStore::Settings, &field.key) {
+            Ok(Some(_)) => {
+                set.insert(field.key.as_str().to_owned());
+            }
+            Ok(None) => {}
+            Err(error) => return Err(storage(error)),
+        }
+    }
+    Ok(set)
+}
+
+/// The secret values of `schema`'s fields, as JSON strings. Blocking.
+fn secret_values(
+    layout: &ExtensionsLayout,
+    secrets: &dyn SecretBackend,
+    instance: &InstanceId,
+    schema: &SettingsSchema,
+) -> Result<Map<String, Value>, SettingsError> {
+    let index = secrets_index::read_index(layout).map_err(storage)?;
+    let recorded = secrets_index::recorded_keys(&index, instance, SecretStore::Settings);
+    let mut values = Map::new();
+    for field in schema.secret_fields() {
+        if !recorded.iter().any(|key| key == field.key.as_str()) {
+            continue;
+        }
+        match secrets.get(instance, SecretStore::Settings, &field.key) {
+            Ok(Some(value)) => {
+                values.insert(
+                    field.key.as_str().to_owned(),
+                    Value::String(value.into_inner()),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => return Err(storage(error)),
+        }
+    }
+    Ok(values)
+}
+
+/// What does not fit `schema` in the stored settings of `instance` (the
+/// eligibility check's step 5). Blocking.
+pub(super) fn fit_issues(
+    layout: &ExtensionsLayout,
+    secrets: &dyn SecretBackend,
+    instance: &InstanceId,
+    schema: &SettingsSchema,
+    binding: Option<SettingsBinding>,
+) -> Result<Vec<SettingsIssue>, SettingsError> {
+    let values = stored_values(layout, instance, binding)?;
+    let keys = secret_keys_set(layout, secrets, instance, schema)?;
+    Ok(validate_values(schema, &values, &keys)
+        .err()
+        .unwrap_or_default())
+}
+
+async fn view_now(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Result<SettingsView, SettingsError> {
+    let current = load_current(ctx, instance).await?;
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let probe = instance.clone();
+    let schema = current.schema.clone();
+    let binding = current.binding;
+    let (values, set_secret_keys) = blocking(move || {
+        let values = stored_values(&layout, &probe, binding)?;
+        let keys = match &schema {
+            Some(schema) => secret_keys_set(&layout, secrets.as_ref(), &probe, schema)?,
+            None => BTreeSet::new(),
+        };
+        Ok((values, keys))
+    })
+    .await?;
+    let issues = current
+        .schema
+        .as_ref()
+        .map(|schema| {
+            validate_values(schema, &values, &set_secret_keys)
+                .err()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    Ok(SettingsView {
+        instance: instance.clone(),
+        target: current.target,
+        schema: current.schema,
+        values,
+        set_secret_keys,
+        issues,
+    })
+}
+
+async fn resolve_values(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    inclusion: SecretInclusion,
+) -> Result<Map<String, Value>, SettingsError> {
+    let current = load_current(ctx, instance).await?;
+    let Some(schema) = current.schema else {
+        return Ok(Map::new());
+    };
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let probe = instance.clone();
+    let binding = current.binding;
+    blocking(move || {
+        let stored = stored_values(&layout, &probe, binding)?;
+        let mut values = with_defaults(&schema, &stored);
+        if inclusion == SecretInclusion::Include {
+            values.extend(secret_values(&layout, secrets.as_ref(), &probe, &schema)?);
+        }
+        Ok(values)
+    })
+    .await
+}
+
+/// A form write of the non-secret values (and the reset): under switch
+/// ownership, the generation and the cleanup barrier checked, a new
+/// snapshot written and the record (or link) pointed at it under
+/// `extensions.lock`; then the repair check and activation (D79).
+async fn write_snapshot(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    expected: &SettingsTarget,
+    values: Map<String, Value>,
+    validate: bool,
+) -> Result<SettingsView, SettingsError> {
+    let lease = transition::acquire(ctx, instance, SwitchOp::Settings)
+        .await
+        .map_err(|error| to_settings_error(instance, error))?;
+    let current = load_current(ctx, instance).await?;
+    check_target(&current, expected)?;
+    let schema = current.schema.clone().unwrap_or_else(empty_schema);
+    {
+        let layout = ctx.layout.clone();
+        let secrets = Arc::clone(&ctx.secrets);
+        let probe = instance.clone();
+        let checked = schema.clone();
+        let candidate = values.clone();
+        blocking(move || {
+            if secrets_index::is_pending_cleanup(&layout, &probe).map_err(storage)? {
+                return Err(SettingsError::PendingCleanup { instance: probe });
+            }
+            if validate {
+                let keys = secret_keys_set(&layout, secrets.as_ref(), &probe, &checked)?;
+                validate_form_values(&checked, &candidate, &keys)
+                    .map_err(|issues| SettingsError::Invalid { issues })?;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    let expected = *expected;
+    let schema_version = schema.version;
+    match instance {
+        InstanceId::Installed(id) => {
+            let id = id.clone();
+            let owner = instance.clone();
+            let token = lease.token.clone();
+            store::update_records(ctx, move |layout, guard, records| {
+                let record =
+                    records
+                        .extensions
+                        .get_mut(&id)
+                        .ok_or_else(|| InstallError::NotFound {
+                            instance: owner.to_string(),
+                        })?;
+                let now = SettingsTarget::Installed {
+                    record: record.generation,
+                };
+                if now != expected || !token.is_valid() {
+                    return Err(InstallError::from(SettingsError::Stale {
+                        expected,
+                        current: now,
+                    }));
+                }
+                let generation = store::next_settings_generation(
+                    layout,
+                    &owner,
+                    record.settings.map(|binding| binding.generation),
+                )?;
+                store::save_settings_snapshot(
+                    layout,
+                    guard,
+                    &owner,
+                    generation,
+                    &SettingsSnapshot::new(schema_version, values),
+                )?;
+                record.settings = Some(SettingsBinding {
+                    generation,
+                    schema_version,
+                });
+                store::commit_change(record);
+                Ok(())
+            })
+            .await
+            .map_err(|error| to_settings_error(instance, error))?;
+        }
+        InstanceId::Dev(id) => {
+            let guard = Arc::new(
+                store::lock(&ctx.layout, ctx.lock_wait)
+                    .await
+                    .map_err(|error| to_settings_error(instance, error))?,
+            );
+            let bound = dev_link::link_record(ctx, id)
+                .and_then(|link| link.settings)
+                .map(|binding| binding.generation);
+            let held = Arc::clone(&guard);
+            let layout = ctx.layout.clone();
+            let owner = instance.clone();
+            let generation = store::locked(&guard, move || {
+                let guard: &StoreGuard = &held;
+                let generation = store::next_settings_generation(&layout, &owner, bound)?;
+                store::save_settings_snapshot(
+                    &layout,
+                    guard,
+                    &owner,
+                    generation,
+                    &SettingsSnapshot::new(schema_version, values),
+                )?;
+                Ok(generation)
+            })
+            .await
+            .map_err(|error| to_settings_error(instance, error))?;
+            bind_dev_settings(
+                ctx,
+                instance,
+                expected,
+                SettingsBinding {
+                    generation,
+                    schema_version,
+                },
+            )?;
+            drop(guard);
+        }
+    }
+    transition::announce(ctx, Some(instance));
+    after_write(ctx, &lease).await;
+    drop(lease);
+    view_now(ctx, instance).await
+}
+
+/// Points the link of `instance` at a new snapshot, when it is still the
+/// link generation the form was read at.
+fn bind_dev_settings(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    expected: SettingsTarget,
+    binding: SettingsBinding,
+) -> Result<(), SettingsError> {
+    let mut links = hold(&ctx.dev_links.links);
+    let link = links
+        .get_mut(instance.extension_id())
+        .ok_or_else(|| SettingsError::NotFound {
+            instance: instance.clone(),
+        })?;
+    let now = SettingsTarget::Dev {
+        link: link.record.generation,
+    };
+    if now != expected {
+        return Err(SettingsError::Stale {
+            expected,
+            current: now,
+        });
+    }
+    link.record.settings = Some(binding);
+    Ok(())
+}
+
+/// One secret field set or cleared: the key recorded in the index first,
+/// durably, then the value, both under `extensions.lock`.
+async fn write_secret_value(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    expected: &SettingsTarget,
+    key: &SettingKey,
+    value: Option<SecretValue>,
+) -> Result<SettingsView, SettingsError> {
+    let lease = transition::acquire(ctx, instance, SwitchOp::Settings)
+        .await
+        .map_err(|error| to_settings_error(instance, error))?;
+    let current = load_current(ctx, instance).await?;
+    check_target(&current, expected)?;
+    let is_secret = current
+        .schema
+        .as_ref()
+        .and_then(|schema| schema.field(key.as_str()))
+        .is_some_and(|field| field.secret);
+    if !is_secret {
+        return Err(SettingsError::NotASecret {
+            key: key.as_str().to_owned(),
+        });
+    }
+    let guard = Arc::new(
+        store::lock(&ctx.layout, ctx.lock_wait)
+            .await
+            .map_err(|error| to_settings_error(instance, error))?,
+    );
+    let held = Arc::clone(&guard);
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let owner = instance.clone();
+    let field = key.clone();
+    let token = lease.token.clone();
+    store::locked(&guard, move || {
+        let guard: &StoreGuard = &held;
+        if !token.is_valid() {
+            return Err(InstallError::NotFound {
+                instance: owner.to_string(),
+            });
+        }
+        match value {
+            Some(value) => {
+                secrets_index::record_key(&layout, guard, &owner, SecretStore::Settings, &field)?;
+                secrets.set(&owner, SecretStore::Settings, &field, &value)?;
+            }
+            None => {
+                if secrets_index::is_pending_cleanup(&layout, &owner)? {
+                    return Err(InstallError::PendingCleanup {
+                        id: owner.extension_id().clone(),
+                    });
+                }
+                secrets.delete(&owner, SecretStore::Settings, &field)?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| to_settings_error(instance, error))?;
+    drop(guard);
+    transition::announce(ctx, Some(instance));
+    after_write(ctx, &lease).await;
+    drop(lease);
+    view_now(ctx, instance).await
+}
+
+/// After a settings write (D79): a running instance is told
+/// (`settings/changed`); one that is not running is activated through the
+/// eligibility check when it should run (that clears a repair marker the
+/// settings no longer earn); a disabled one whose settings now fit loses its
+/// repair marker.
+async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
+    let instance = &lease.instance;
+    if transition::current_activation(ctx, instance).is_some() {
+        notify_changed(ctx, instance).await;
+        return;
+    }
+    let should_run = match instance {
+        InstanceId::Installed(id) => {
+            let record = match store::load_records(ctx).await {
+                Ok(records) => records.get(id).cloned(),
+                Err(_) => None,
+            };
+            let Some(record) = record else {
+                return;
+            };
+            let runs =
+                record.enabled && record.stop_intent.is_none() && record.suspension.is_none();
+            if !runs && record.settings_repair.is_some() {
+                clear_repair_if_fits(ctx, &record).await;
+            }
+            runs
+        }
+        InstanceId::Dev(id) => dev_link::may_run(ctx, id),
+    };
+    if !should_run {
+        return;
+    }
+    if let Err(error) = transition::activate(ctx, lease, ActivationCause::SettingsRepaired).await {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::settings",
+            %instance,
+            "[extensions] settings saved, but the extension did not start: {error}"
+        );
+    }
+}
+
+/// Clears the repair marker of `record` when its settings fit now.
+async fn clear_repair_if_fits(
+    ctx: &Arc<ExtensionsCtx>,
+    record: &codeg_extension::install::InstallRecord,
+) {
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let checked = record.clone();
+    let fits = store::off_thread(move || {
+        let instance = InstanceId::installed(checked.id.clone());
+        let dir = layout.revision_dir(&checked.id, &checked.content_sha256);
+        let manifest = store::read_manifest(&dir)?;
+        let issues = match manifest.settings_schema() {
+            Some(schema) => fit_issues(
+                &layout,
+                secrets.as_ref(),
+                &instance,
+                schema,
+                checked.settings,
+            )?,
+            None => Vec::new(),
+        };
+        Ok(issues.is_empty())
+    })
+    .await;
+    if let Ok(true) = fits {
+        let cleared = store::modify_record(ctx, &record.id, |record| {
+            record.settings_repair = None;
+            Ok(())
+        })
+        .await;
+        if let Err(error) = cleared {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::settings",
+                id = %record.id,
+                "[extensions] the settings repair marker stays: {error}"
+            );
+        }
+    }
+}
+
+/// Tells a running process its settings changed (`settings/changed`, every
+/// current value). Best effort: a process that is not running reads them
+/// when it starts.
+async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) {
+    let Some(activation) = transition::current_activation(ctx, instance) else {
+        return;
+    };
+    if !matches!(
+        ctx.lifecycle.runtime_state(instance),
+        RuntimeState::Running { .. }
+    ) {
+        return;
+    }
+    let values = match resolve_values(ctx, instance, SecretInclusion::Include).await {
+        Ok(values) => values,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::settings",
+                %instance,
+                "[extensions] settings/changed not sent: {error}"
+            );
+            return;
+        }
+    };
+    let params = match serde_json::to_value(SettingsValues { values }) {
+        Ok(params) => params,
+        Err(_) => return,
+    };
+    match ctx.lifecycle.ensure_running(&activation).await {
+        Ok(handle) => {
+            if let Err(error) = handle.notify(SETTINGS_CHANGED, params) {
+                tracing::debug!(
+                    target: "codeg_lib::harness::extensions::settings",
+                    %instance,
+                    "[extensions] settings/changed not queued: {error}"
+                );
+            }
+        }
+        Err(error) => tracing::debug!(
+            target: "codeg_lib::harness::extensions::settings",
+            %instance,
+            "[extensions] settings/changed not sent: {error}"
+        ),
+    }
+}
+
+/// Writes the snapshot a revision switch carries or migrates (the next
+/// generation; not yet named by the record).
+async fn save_plan_snapshot(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    current: Option<SettingsBinding>,
+    schema: &SettingsSchema,
+    values: Map<String, Value>,
+) -> Result<SettingsGeneration, InstallError> {
+    let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
+    let held = Arc::clone(&guard);
+    let layout = ctx.layout.clone();
+    let owner = instance.clone();
+    let schema_version = schema.version;
+    store::locked(&guard, move || {
+        let guard: &StoreGuard = &held;
+        let generation = store::next_settings_generation(
+            &layout,
+            &owner,
+            current.map(|binding| binding.generation),
+        )?;
+        store::save_settings_snapshot(
+            &layout,
+            guard,
+            &owner,
+            generation,
+            &SettingsSnapshot::new(schema_version, values),
+        )?;
+        Ok(generation)
+    })
+    .await
+}
+
+/// Step 2 of [`plan_switch`]: the migration run of the new revision.
+/// `Ok(Err(issues))` when it failed or its result does not fit (the
+/// switch goes on with a repair marker); `Err` only when the switch lost
+/// ownership meanwhile.
+#[allow(clippy::too_many_arguments)]
+async fn migrate(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    manifest: &Arc<Manifest>,
+    schema: &SettingsSchema,
+    package_dir: &Path,
+    token: &SwitchToken,
+    from_version: u32,
+    old_values: &Map<String, Value>,
+    set_keys: &BTreeSet<String>,
+    carry_issues: Vec<SettingsIssue>,
+) -> Result<Result<Map<String, Value>, Vec<SettingsIssue>>, InstallError> {
+    // The revision directory is named after the tree hash.
+    let content = package_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| ContentSha256::new(name).ok());
+    let Some(content) = content else {
+        return Ok(Err(carry_issues));
+    };
+    let value: Map<String, Value> = old_values
+        .iter()
+        .filter(|(key, _)| !schema.field(key).is_some_and(|field| field.secret))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let spec = ActivationSpec {
+        instance: instance.clone(),
+        revision: Revision::Installed {
+            content_sha256: content,
+        },
+        package_dir: package_dir.to_path_buf(),
+        data_dir: ctx.layout.data_dir(instance),
+        manifest: Arc::clone(manifest),
+        granted: manifest.capabilities.clone(),
+        settings: LaunchSettings {
+            values: value.clone(),
+            set_secret_keys: set_keys.clone(),
+        },
+        mode: RunMode::Migrate,
+    };
+    let request = MigrationRequest {
+        from_version,
+        value,
+        set_secret_keys: set_keys.clone(),
+    };
+    match ctx
+        .lifecycle
+        .run_migration(spec, request, token.clone())
+        .await
+    {
+        Ok(result) => {
+            let secret: Vec<SettingsIssue> = result
+                .keys()
+                .filter(|key| schema.field(key).is_some_and(|field| field.secret))
+                .map(|key| SettingsIssue::at(key.as_str(), SettingsProblem::SecretInValues))
+                .collect();
+            if !secret.is_empty() {
+                return Ok(Err(secret));
+            }
+            Ok(validate_form_values(schema, &result, set_keys).map(|()| result))
+        }
+        Err(revoked @ LifecycleError::SwitchRevoked { .. }) => Err(InstallError::from(revoked)),
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::settings",
+                %instance,
+                "[extensions] the settings migration failed: {error}"
+            );
+            Ok(Err(carry_issues))
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use codeg_extension::cli_wire::DevLinkResponse;
+    use codeg_extension::install::SettingsRepair;
+    use codeg_extension::testing::install::{
+        code_manifest_json, minimal_manifest_json, write_package,
+    };
+    use codeg_extension::testing::runtime::LifecycleCall;
+    use serde_json::json;
+
+    use super::super::transition::test_kit::{field, id, instance, with_settings, Kit};
+    use super::*;
+
+    fn values(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("an object")
+    }
+
+    fn secret_field(key: &str, required: bool) -> Value {
+        json!({ "key": key, "type": "string", "secret": true, "required": required, "title": { "en": key } })
+    }
+
+    fn key(raw: &str) -> SettingKey {
+        SettingKey::new(raw).expect("key")
+    }
+
+    async fn link(kit: &Kit, dir: &Path) {
+        let consent = match kit.installer.dev_link(dir, None).await.expect("preview") {
+            DevLinkResponse::ConsentRequired { preview } => preview.consent_sha256,
+            other => panic!("consent first: {other:?}"),
+        };
+        kit.installer
+            .dev_link(dir, Some(&consent))
+            .await
+            .expect("link");
+    }
+
+    /// Installs a code package with `settings` and writes `stored` as its
+    /// values; returns the spec and the package directory.
+    async fn installed_with(
+        kit: &Kit,
+        settings: Value,
+        stored: Value,
+    ) -> (codeg_extension::install::SourceSpec, PathBuf) {
+        let manifest = with_settings(code_manifest_json("acme.board"), settings);
+        let installed = kit
+            .install_manifest("board", &manifest, &[("dist/index.js", b"one".as_slice())])
+            .await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_values(&board, &view.target, values(stored))
+            .await
+            .expect("write values");
+        installed
+    }
+
+    /// Rewrites the package as version 1.1.0 with `settings`.
+    fn next_version(dir: &Path, settings: Value) {
+        let mut manifest = with_settings(code_manifest_json("acme.board"), settings);
+        manifest["version"] = json!("1.1.0");
+        write_package(dir, &manifest, &[("dist/index.js", b"two".as_slice())]).expect("v2");
+    }
+
+    fn migrations(kit: &Kit) -> Vec<codeg_extension::runtime::MigrationRequest> {
+        kit.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                LifecycleCall::RunMigration { request, .. } => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stored(kit: &Kit) -> Map<String, Value> {
+        let record = kit.record("acme.board");
+        stored_values(kit.layout(), &instance("acme.board"), record.settings).expect("values")
+    }
+
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_write_values_checks_the_generation() {
-        // view → target; an update bumps the record generation; write_values
-        // with the old target is `Stale` and nothing is written.
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            minimal_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [field("team", "string")] }),
+        );
+        kit.install_manifest("board", &manifest, &[]).await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        // Another change of the record bumps its generation.
+        kit.installer
+            .set_auto_answer_permissions(&board, false)
+            .await
+            .expect("record change");
+        let stale = access
+            .write_values(&board, &view.target, values(json!({ "team": "b" })))
+            .await;
+        assert!(matches!(stale, Err(SettingsError::Stale { .. })));
+        assert_eq!(kit.record("acme.board").settings, None, "nothing written");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_dev_link_writes_check_the_link_generation() {
-        // write to dev:<id> with an older LinkGeneration (re-linked
-        // meanwhile) is `Stale`.
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            code_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [field("team", "string")] }),
+        );
+        let dir = kit.package("board", &manifest, &[("dist/index.js", b"x".as_slice())]);
+        link(&kit, &dir).await;
+        let dev = instance("dev:acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&dev).await.expect("view");
+        link(&kit, &dir).await;
+        let stale = access
+            .write_values(&dev, &view.target, values(json!({ "team": "b" })))
+            .await;
+        assert!(matches!(stale, Err(SettingsError::Stale { .. })));
+        let fresh = access.view(&dev).await.expect("view");
+        access
+            .write_values(&dev, &fresh.target, values(json!({ "team": "b" })))
+            .await
+            .expect("the current link generation writes");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_secret_values_never_reach_snapshots_or_views() {
-        // write_secret stores the value in MemorySecrets only; the snapshot
-        // file and the view's `values` never contain it; `setSecretKeys`
-        // lists the key.
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            minimal_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [secret_field("token", false), field("team", "string")] }),
+        );
+        kit.install_manifest("board", &manifest, &[]).await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &key("token"),
+                Some(SecretValue::new("s3cret-value")),
+            )
+            .await
+            .expect("secret");
+        let view = access.view(&board).await.expect("view");
+        let view = access
+            .write_values(&board, &view.target, values(json!({ "team": "b" })))
+            .await
+            .expect("values");
+        assert!(view.set_secret_keys.contains("token"));
+        assert!(!view.values.contains_key("token"));
+        assert!(!serde_json::to_string(&view)
+            .expect("json")
+            .contains("s3cret-value"));
+        let generation = kit
+            .record("acme.board")
+            .settings
+            .expect("snapshot")
+            .generation;
+        let snapshot =
+            std::fs::read_to_string(kit.layout().settings_snapshot_file(&board, generation))
+                .expect("snapshot");
+        assert!(!snapshot.contains("s3cret-value"));
+        assert_eq!(kit.secrets.len(), 1);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_unreadable_secret_store_is_not_none_set() {
-        // MemorySecrets unreadable: view is a `Storage` error, not an empty
-        // `setSecretKeys`.
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            minimal_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [secret_field("token", false)] }),
+        );
+        kit.install_manifest("board", &manifest, &[]).await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &key("token"),
+                Some(SecretValue::new("v")),
+            )
+            .await
+            .expect("secret");
+        kit.secrets
+            .unreadable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let view = access.view(&board).await;
+        assert!(
+            matches!(view, Err(SettingsError::Storage { .. })),
+            "{view:?}"
+        );
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_repair_write_clears_the_marker_and_activates() {
-        // A record with `settings_repair`: a fitting write_values clears it
-        // and FakeLifecycle.start is called.
+        let kit = Kit::new().await;
+        let required =
+            json!({ "key": "name", "type": "string", "required": true, "title": { "en": "Name" } });
+        let manifest = with_settings(
+            code_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [required] }),
+        );
+        kit.install_manifest("board", &manifest, &[("dist/index.js", b"x".as_slice())])
+            .await;
+        assert_eq!(kit.starts("acme.board"), 0, "the settings do not fit yet");
+        store::modify_record(&kit.ctx, &id("acme.board"), |record| {
+            record.settings_repair = Some(SettingsRepair {
+                issues: Vec::new(),
+                since_ms: 1,
+            });
+            Ok(())
+        })
+        .await
+        .expect("marker");
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_values(&board, &view.target, values(json!({ "name": "x" })))
+            .await
+            .expect("repair");
+        assert_eq!(kit.record("acme.board").settings_repair, None);
+        assert_eq!(kit.starts("acme.board"), 1);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_migration_runs_when_version_grows_and_values_do_not_fit() {
-        // §11.10 设置迁移: schema v1 → v2 with migrate: true and an
-        // incompatible field: FakeLifecycle.run_migration receives
-        // fromVersion 1, the non-secret values and the set secret keys; its
-        // valid result becomes the new snapshot bound in the record.
+        let kit = Kit::new().await;
+        let (spec, dir) = installed_with(
+            &kit,
+            json!({ "version": 1, "fields": [field("limit", "integer")] }),
+            json!({ "limit": 5 }),
+        )
+        .await;
+        next_version(
+            &dir,
+            json!({ "version": 2, "migrate": true, "fields": [field("limit", "string")] }),
+        );
+        kit.fake()
+            .set_migration_result(Ok(values(json!({ "limit": "5" }))));
+        let done = kit.install(spec).await;
+        assert!(!done.settings_need_repair);
+        let requests = migrations(&kit);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].from_version, 1);
+        assert_eq!(requests[0].value, values(json!({ "limit": 5 })));
+        assert!(requests[0].set_secret_keys.is_empty());
+        let record = kit.record("acme.board");
+        assert_eq!(
+            record.settings.map(|binding| binding.schema_version),
+            Some(2)
+        );
+        assert_eq!(stored(&kit), values(json!({ "limit": "5" })));
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_failed_migration_keeps_old_values_and_marks_repair() {
-        // §11.10 设置迁移 "迁移失败保留旧值": run_migration fails (or returns
-        // a secret field): plan has `repair`, the old snapshot file is
-        // untouched, and a retry after fixing works.
+        let kit = Kit::new().await;
+        let (spec, dir) = installed_with(
+            &kit,
+            json!({ "version": 1, "fields": [field("limit", "integer")] }),
+            json!({ "limit": 5 }),
+        )
+        .await;
+        let old = kit.record("acme.board").settings.expect("old snapshot");
+        next_version(
+            &dir,
+            json!({ "version": 2, "migrate": true, "fields": [field("limit", "string")] }),
+        );
+        kit.fake()
+            .set_migration_result(Err(LifecycleError::MigrationFailed {
+                instance: instance("acme.board"),
+                message: "boom".to_owned(),
+            }));
+        let done = kit.install(spec).await;
+        assert!(done.settings_need_repair);
+        let record = kit.record("acme.board");
+        assert!(record.settings_repair.is_some());
+        assert_eq!(record.settings, Some(old), "the old values stay named");
+        assert_eq!(stored(&kit), values(json!({ "limit": 5 })));
+
+        // Fixed in the form: the marker goes and the new revision runs.
+        let board = instance("acme.board");
+        let starts = kit.starts("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_values(&board, &view.target, values(json!({ "limit": "7" })))
+            .await
+            .expect("repair");
+        let record = kit.record("acme.board");
+        assert_eq!(record.settings_repair, None);
+        assert_eq!(
+            record.settings.map(|binding| binding.schema_version),
+            Some(2)
+        );
+        assert_eq!(kit.starts("acme.board"), starts + 1);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_fitting_values_carry_over_without_migration() {
-        // The same version (or a larger one) whose schema still accepts the
-        // values: no run_migration call, the values are carried over.
+        let kit = Kit::new().await;
+        let (spec, dir) = installed_with(
+            &kit,
+            json!({ "version": 1, "fields": [field("limit", "integer")] }),
+            json!({ "limit": 5 }),
+        )
+        .await;
+        next_version(
+            &dir,
+            json!({ "version": 2, "migrate": true, "fields": [field("limit", "integer"), field("team", "string")] }),
+        );
+        kit.install(spec).await;
+        assert!(migrations(&kit).is_empty());
+        assert_eq!(stored(&kit), values(json!({ "limit": 5 })));
+        assert_eq!(
+            kit.record("acme.board")
+                .settings
+                .map(|binding| binding.schema_version),
+            Some(2)
+        );
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_secrets_are_kept_by_key_across_updates() {
-        // A secret the new schema no longer declares stays in MemorySecrets
-        // after the update and is only deleted at uninstall.
+        let kit = Kit::new().await;
+        let (spec, dir) = installed_with(
+            &kit,
+            json!({ "version": 1, "fields": [secret_field("token", false), field("team", "string")] }),
+            json!({ "team": "a" }),
+        )
+        .await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &key("token"),
+                Some(SecretValue::new("v")),
+            )
+            .await
+            .expect("secret");
+        next_version(
+            &dir,
+            json!({ "version": 1, "fields": [field("team", "string")] }),
+        );
+        kit.install(spec).await;
+        assert_eq!(kit.secrets.len(), 1, "an undeclared secret is kept");
+        kit.installer
+            .uninstall(&id("acme.board"))
+            .await
+            .expect("uninstall");
+        assert!(kit.secrets.is_empty(), "and deleted at uninstall");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn settings_launch_settings_exclude_secrets_in_migrate_mode() {
-        // launch_settings(Migrate) has no secret values; Normal has them.
+        let kit = Kit::new().await;
+        let mut team = field("team", "string");
+        team["default"] = json!("a");
+        installed_with(
+            &kit,
+            json!({ "version": 1, "fields": [secret_field("token", false), team] }),
+            json!({}),
+        )
+        .await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &key("token"),
+                Some(SecretValue::new("s3cret")),
+            )
+            .await
+            .expect("secret");
+        let record = kit.record("acme.board");
+        let manifest = store::read_manifest(&kit.revision_dir("acme.board")).expect("manifest");
+        let schema = manifest.settings_schema();
+        let migrate = launch_settings(&kit.ctx, &board, schema, record.settings, RunMode::Migrate)
+            .await
+            .expect("migrate mode");
+        assert_eq!(migrate.values, values(json!({ "team": "a" })));
+        assert!(migrate.set_secret_keys.contains("token"));
+        let normal = launch_settings(&kit.ctx, &board, schema, record.settings, RunMode::Normal)
+            .await
+            .expect("normal mode");
+        assert_eq!(
+            normal.values,
+            values(json!({ "team": "a", "token": "s3cret" }))
+        );
     }
 }

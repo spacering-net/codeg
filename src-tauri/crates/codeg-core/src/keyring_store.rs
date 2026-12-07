@@ -328,9 +328,11 @@ const NO_KEYRING: &str = "the OS keyring is not used by codeg-server";
 /// Writes `value` under `account` of the keyring `service`.
 #[cfg(feature = "tauri-runtime")]
 pub fn set_secret_in(service: &str, account: &str, value: &str) -> Result<(), String> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (service, account, value);
-    Err("not implemented (I0)".to_string())
+    let entry =
+        keyring::Entry::new(service, account).map_err(|e| format!("keyring init error: {e}"))?;
+    entry
+        .set_password(value)
+        .map_err(|e| format!("keyring set error: {e}"))
 }
 
 /// The value under `account` of `service`: `Ok(None)` when there is none,
@@ -338,17 +340,25 @@ pub fn set_secret_in(service: &str, account: &str, value: &str) -> Result<(), St
 /// [`get_secret`]).
 #[cfg(feature = "tauri-runtime")]
 pub fn get_secret_in(service: &str, account: &str) -> Result<Option<String>, String> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (service, account);
-    Err("not implemented (I0)".to_string())
+    let entry =
+        keyring::Entry::new(service, account).map_err(|e| format!("keyring init error: {e}"))?;
+    match entry.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("keyring get error: {e}")),
+    }
 }
 
 /// Deletes `account` of `service`; an absent entry is a success.
 #[cfg(feature = "tauri-runtime")]
 pub fn delete_secret_in(service: &str, account: &str) -> Result<(), String> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (service, account);
-    Err("not implemented (I0)".to_string())
+    let entry =
+        keyring::Entry::new(service, account).map_err(|e| format!("keyring init error: {e}"))?;
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("keyring delete error: {e}")),
+    }
 }
 
 #[cfg(not(feature = "tauri-runtime"))]

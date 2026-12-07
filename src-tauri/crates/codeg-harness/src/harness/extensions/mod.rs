@@ -887,22 +887,137 @@ impl From<InstallError> for ExtError {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "I0: pending"]
-    fn installer_error_codes_reach_the_boundary_error() {
-        // Each refusal the interface branches on (`previewExpired`,
-        // `consentMismatch`, `recordChanged`, `selectorMoved`, `busy`) maps to
-        // `ExtError` conflict with `data.reason` = `InstallError::code`; a
-        // `SourceError::Drift` reads as `selectorMoved`; an `Ext` error passes
-        // through unchanged (the `notImplemented` data survives).
+    use codeg_extension::ids::{InstanceId, RecordGeneration};
+    use codeg_extension::manifest::ManifestError;
+    use codeg_extension::ExtErrorCode;
+
+    use super::*;
+
+    fn reason(error: &ExtError) -> Option<&str> {
+        error
+            .data
+            .as_ref()
+            .and_then(|data| data.get("reason"))
+            .and_then(|reason| reason.as_str())
+    }
+
+    fn board() -> ExtensionId {
+        "acme.board".parse().expect("id")
     }
 
     #[test]
-    #[ignore = "I0: pending"]
+    fn installer_error_codes_reach_the_boundary_error() {
+        let refusals = [
+            (
+                InstallError::PreviewExpired {
+                    preview_id: "p".to_owned(),
+                },
+                "previewExpired",
+            ),
+            (InstallError::ConsentMismatch, "consentMismatch"),
+            (InstallError::RecordChanged { id: board() }, "recordChanged"),
+            (
+                InstallError::SelectorMoved {
+                    message: "moved".to_owned(),
+                },
+                "selectorMoved",
+            ),
+            (
+                InstallError::Busy {
+                    instance: "acme.board".to_owned(),
+                },
+                "busy",
+            ),
+        ];
+        for (error, code) in refusals {
+            assert_eq!(error.code(), code);
+            let ext = ExtError::from(error);
+            assert!(ext.is(ExtErrorCode::Conflict), "{ext}");
+            assert_eq!(reason(&ext), Some(code));
+        }
+        let drift = InstallError::from(SourceError::Drift {
+            message: "a new commit".to_owned(),
+        });
+        assert_eq!(drift.code(), "selectorMoved");
+        let ext = ExtError::from(drift);
+        assert!(ext.is(ExtErrorCode::Conflict));
+        assert_eq!(reason(&ext), Some("selectorMoved"));
+        let passed = ExtError::from(InstallError::from(ExtError::not_implemented("I1")));
+        assert_eq!(passed.not_implemented_stream(), Some("I1"));
+        let disabled = ExtError::from(InstallError::NetworkDisabled {
+            kind: "npm".to_owned(),
+        });
+        assert!(disabled.is(ExtErrorCode::Unavailable));
+        assert_eq!(reason(&disabled), Some("networkDisabled"));
+    }
+
+    #[test]
     fn installer_cli_codes_follow_cli_wire() {
-        // `cli_code` gives `cli_wire::error_code` values: an invalid package
-        // (manifest, unpack, integrity, index mismatch) is `invalid_package`,
-        // other source failures `source_failed`, a stale settings write
-        // `record_changed`.
+        let invalid_package = [
+            SourceError::Manifest(ManifestError::Io {
+                path: PathBuf::from("/x/codeg-extension.json"),
+                source: std::io::Error::other("unreadable"),
+            }),
+            SourceError::Integrity {
+                expected: "a".to_owned(),
+                actual: "b".to_owned(),
+            },
+            SourceError::IndexMismatch {
+                expected_id: "acme.board".to_owned(),
+                expected_version: "1.0.0".to_owned(),
+                actual_id: "acme.other".to_owned(),
+                actual_version: "1.0.0".to_owned(),
+            },
+        ];
+        for error in invalid_package {
+            assert_eq!(
+                InstallError::from(error).cli_code(),
+                error_code::INVALID_PACKAGE
+            );
+        }
+        assert_eq!(
+            InstallError::from(SourceError::Network {
+                message: "offline".to_owned(),
+            })
+            .cli_code(),
+            error_code::SOURCE_FAILED
+        );
+        let stale = SettingsError::Stale {
+            expected: codeg_extension::settings::SettingsTarget::Installed {
+                record: RecordGeneration::new(1),
+            },
+            current: codeg_extension::settings::SettingsTarget::Installed {
+                record: RecordGeneration::new(2),
+            },
+        };
+        assert_eq!(
+            InstallError::from(stale).cli_code(),
+            error_code::RECORD_CHANGED
+        );
+        let missing = SettingsError::NotFound {
+            instance: InstanceId::installed(board()),
+        };
+        assert_eq!(
+            InstallError::from(missing).cli_code(),
+            error_code::NOT_FOUND
+        );
+        assert_eq!(
+            InstallError::NotFound {
+                instance: "acme.board".to_owned(),
+            }
+            .cli_code(),
+            error_code::NOT_FOUND
+        );
+        assert_eq!(
+            InstallError::Busy {
+                instance: "acme.board".to_owned(),
+            }
+            .cli_code(),
+            error_code::BUSY
+        );
+        assert_eq!(
+            InstallError::ConsentMismatch.cli_code(),
+            error_code::CONSENT_MISMATCH
+        );
     }
 }

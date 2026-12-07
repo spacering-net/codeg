@@ -24,15 +24,19 @@
 //!   already suspended record;
 //! - events after the lock is released.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use codeg_extension::ids::ExtensionId;
-use codeg_extension::install::{InstallRecord, SuspensionReason};
-use codeg_extension::ExtError;
+use codeg_extension::ids::{ExtensionId, InstanceId};
+use codeg_extension::install::{
+    now_ms, InstallChannel, InstallRecord, ResolvedSource, StopIntent, Suspension, SuspensionReason,
+};
+use codeg_extension::runtime::RevokeReason;
 
-use crate::harness::types::{Installed, Resolved};
+use crate::harness::types::{Installed, ItemStatus, Resolved, VersionStatus};
 
-use super::{ExtensionsCtx, InstallError};
+use super::transition::{self, hold, SwitchOp};
+use super::{store, ExtensionsCtx, InstallError};
 
 /// One `/resolve` answer and what it was asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,28 +65,97 @@ pub enum GuardAction {
     },
 }
 
+/// The SRN item id and revision an official record was installed from.
+pub(super) fn srn_item(record: &InstallRecord) -> Option<(String, u64)> {
+    if record.channel() != InstallChannel::Official {
+        return None;
+    }
+    match &record.source.resolved {
+        ResolvedSource::Srn {
+            item_id, revision, ..
+        } => Some((item_id.clone(), *revision)),
+        _ => None,
+    }
+}
+
 /// The official installs to ask about: `(SRN item id, revision)` of every
 /// official record (from its `ResolvedSource::Srn`). No lock.
+///
+/// Remembers which extension each item is (in `ctx.updates`), so a late
+/// answer about an item whose install was replaced can still be reported
+/// as stale.
 pub async fn official_items(ctx: &Arc<ExtensionsCtx>) -> Result<Vec<Installed>, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = ctx;
-    Err(ExtError::not_implemented("I0").into())
+    let records = store::load_records(ctx).await?;
+    let mut items = Vec::new();
+    let mut known = BTreeMap::new();
+    for (id, record) in &records.extensions {
+        if let Some((item_id, revision)) = srn_item(record) {
+            known.insert(item_id.clone(), id.clone());
+            items.push(Installed {
+                id: item_id,
+                revision,
+            });
+        }
+    }
+    hold(&ctx.updates.official).extend(known);
+    Ok(items)
 }
 
 /// Whether `answer` is about `record` as it is now: official channel, same
 /// SRN item id, same revision.
 pub fn answer_applies(record: &InstallRecord, answer: &SrnAnswer) -> bool {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (record, answer);
-    false
+    srn_item(record).is_some_and(|(item_id, revision)| {
+        item_id == answer.asked.id && revision == answer.asked.revision
+    })
 }
 
 /// The suspension `answer` plainly asks for, if any (see the module docs);
 /// `None` for anything unclear.
 pub fn reason_for(record: &InstallRecord, answer: &SrnAnswer) -> Option<SuspensionReason> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (record, answer);
-    None
+    let resolved: &Resolved = &answer.resolved;
+    match resolved.status {
+        ItemStatus::Unavailable | ItemStatus::Retired | ItemStatus::Removed => {
+            return Some(SuspensionReason::ItemUnavailable)
+        }
+        // never read as anything the catalog said
+        ItemStatus::Unknown => return None,
+        ItemStatus::Public | ItemStatus::Listed => {}
+    }
+    if let Some(state) = resolved
+        .installed
+        .as_ref()
+        .filter(|state| state.revision == answer.asked.revision)
+    {
+        match state.status {
+            VersionStatus::Yanked | VersionStatus::Blocked => {
+                return Some(SuspensionReason::RevisionWithdrawn)
+            }
+            VersionStatus::Ok => {
+                let withdrawn = state
+                    .extension
+                    .as_ref()
+                    .is_some_and(|extension| !extension.approved);
+                if withdrawn && record.grants.is_code() {
+                    return Some(SuspensionReason::ApprovalWithdrawn);
+                }
+            }
+            VersionStatus::Unknown => {}
+        }
+    }
+    resolved
+        .advisories
+        .iter()
+        .find(|advisory| advisory.disables(answer.asked.revision))
+        .map(|advisory| SuspensionReason::Advisory {
+            id: advisory.id.clone(),
+        })
+}
+
+/// One suspension to carry out.
+struct Candidate {
+    id: ExtensionId,
+    reason: SuspensionReason,
+    answer: SrnAnswer,
 }
 
 /// Applies `answers` (see `ExtensionInstaller::apply_srn_answers`).
@@ -90,63 +163,326 @@ pub async fn enforce(
     ctx: &Arc<ExtensionsCtx>,
     answers: &[SrnAnswer],
 ) -> Result<Vec<GuardAction>, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, answers);
-    Err(ExtError::not_implemented("I0").into())
+    // Candidates first, without the lock: most checks have nothing to do.
+    let records = store::load_records(ctx).await?;
+    let known: BTreeMap<String, ExtensionId> = hold(&ctx.updates.official).clone();
+    let mut actions = Vec::new();
+    let mut candidates = Vec::new();
+    for answer in answers {
+        let record = records
+            .extensions
+            .values()
+            .find(|record| answer_applies(record, answer));
+        let Some(record) = record else {
+            // Asked about an install that is no longer what was asked
+            // (replaced, updated): dropped.
+            if let Some(id) = known.get(&answer.asked.id) {
+                actions.push(GuardAction::Stale { id: id.clone() });
+            }
+            continue;
+        };
+        if record.suspension.is_some() {
+            continue;
+        }
+        if let Some(reason) = reason_for(record, answer) {
+            candidates.push(Candidate {
+                id: record.id.clone(),
+                reason,
+                answer: answer.clone(),
+            });
+        }
+    }
+    for candidate in candidates {
+        actions.push(suspend(ctx, candidate).await?);
+    }
+    Ok(actions)
+}
+
+/// One suspension: under the lock, the record must still be the official
+/// install the answer was asked about; the `Suspend` intent is written
+/// first, then switch ownership is taken over and the activation drained,
+/// then the suspension is recorded and the intent cleared.
+async fn suspend(
+    ctx: &Arc<ExtensionsCtx>,
+    candidate: Candidate,
+) -> Result<GuardAction, InstallError> {
+    let Candidate { id, reason, answer } = candidate;
+    let at_ms = now_ms();
+    let target = id.clone();
+    let intent_reason = reason.clone();
+    let checked = answer.clone();
+    let applies = store::update_records(ctx, move |_layout, _guard, records| {
+        let Some(record) = records.extensions.get_mut(&target) else {
+            return Ok(false);
+        };
+        if !answer_applies(record, &checked) {
+            return Ok(false);
+        }
+        if record.suspension.is_some() {
+            return Ok(true);
+        }
+        record.stop_intent = Some(StopIntent::Suspend {
+            reason: intent_reason,
+            requested_at_ms: at_ms,
+        });
+        store::commit_change(record);
+        Ok(true)
+    })
+    .await?;
+    if !applies {
+        return Ok(GuardAction::Stale { id });
+    }
+    let instance = InstanceId::installed(id.clone());
+    transition::announce(ctx, Some(&instance));
+    let lease = transition::take_over(ctx, &instance, SwitchOp::Suspend);
+    let revoke = match reason {
+        SuspensionReason::ApprovalWithdrawn => RevokeReason::ApprovalWithdrawn,
+        _ => RevokeReason::Suspended,
+    };
+    transition::drain_logged(ctx, &instance, revoke).await;
+    let suspension = Suspension {
+        reason: reason.clone(),
+        revision: answer.asked.revision,
+        at_ms,
+    };
+    store::modify_record(ctx, &id, move |record| {
+        if record.suspension.is_none() {
+            record.suspension = Some(suspension);
+        }
+        if matches!(record.stop_intent, Some(StopIntent::Suspend { .. })) {
+            record.stop_intent = None;
+        }
+        Ok(())
+    })
+    .await?;
+    drop(lease);
+    transition::announce(ctx, Some(&instance));
+    tracing::warn!(
+        target: "codeg_lib::harness::extensions::guard",
+        %id,
+        ?reason,
+        "[extensions] SRN no longer vouches for the installed revision: suspended"
+    );
+    Ok(GuardAction::Suspended { id, reason })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use codeg_extension::install::SourceSpec;
+    use codeg_extension::testing::install::{code_manifest_json, minimal_manifest_json};
+    use serde_json::{json, Value};
+
+    use super::super::transition::test_kit::{id, resolved, Kit};
+    use super::*;
+    use crate::harness::test_support::DEFAULT_ITEM_ID;
+
+    fn asked(revision: u64) -> Installed {
+        Installed {
+            id: DEFAULT_ITEM_ID.to_owned(),
+            revision,
+        }
+    }
+
+    fn answer(revision: u64, value: Value) -> SrnAnswer {
+        SrnAnswer {
+            asked: asked(revision),
+            resolved: resolved(value),
+        }
+    }
+
+    /// An official code extension at revision 3, running.
+    async fn official(kit: &Kit) -> InstallRecord {
+        let dir = kit.package(
+            "board",
+            &code_manifest_json("acme.board"),
+            &[("dist/index.js", b"x".as_slice())],
+        );
+        let record = kit.install_official(&dir, DEFAULT_ITEM_ID, 3);
+        official_items(&kit.ctx).await.expect("items");
+        record
+    }
+
+    fn retired(revision: u64) -> SrnAnswer {
+        answer(
+            revision,
+            json!({ "status": "retired", "installed": { "revision": revision, "status": "ok" } }),
+        )
+    }
+
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_suspended_extension_process_is_ended() {
-        // §11.10 guard: an official install answered `retired`: the record
-        // gets the Suspend intent then `suspension`, FakeLifecycle
-        // revoke_and_drain is called with reason Suspended, and startup does
-        // not start it again.
+        let kit = Kit::new().await;
+        official(&kit).await;
+        let actions = enforce(&kit.ctx, &[retired(3)]).await.expect("guard");
+        assert_eq!(
+            actions,
+            [GuardAction::Suspended {
+                id: id("acme.board"),
+                reason: SuspensionReason::ItemUnavailable,
+            }]
+        );
+        let record = kit.record("acme.board");
+        assert!(record.suspension.is_some());
+        assert_eq!(record.stop_intent, None);
+        assert!(kit
+            .revokes("acme.board")
+            .iter()
+            .any(|(_, reason)| *reason == RevokeReason::Suspended));
+        let starts = kit.starts("acme.board");
+        kit.installer.startup().await.expect("startup");
+        assert_eq!(kit.starts("acme.board"), starts, "not started again");
+        kit.installer.shutdown().await;
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_withdrawn_approval_suspends() {
-        // `installed.extension.approved: false` for a code extension:
-        // Suspended(ApprovalWithdrawn).
+        let kit = Kit::new().await;
+        let record = official(&kit).await;
+        let withdrawn = answer(
+            3,
+            json!({ "status": "public", "installed": { "revision": 3, "status": "ok",
+                "extension": { "consentSha256": record.consent_sha256.as_str(), "approved": false } } }),
+        );
+        let actions = enforce(&kit.ctx, &[withdrawn]).await.expect("guard");
+        assert_eq!(
+            actions,
+            [GuardAction::Suspended {
+                id: id("acme.board"),
+                reason: SuspensionReason::ApprovalWithdrawn,
+            }]
+        );
+        assert!(kit
+            .revokes("acme.board")
+            .iter()
+            .any(|(_, reason)| *reason == RevokeReason::ApprovalWithdrawn));
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_self_installed_ignore_srn_advisories() {
-        // §11.10 guard "自行安装的扩展不受 SRN advisories 影响": a
-        // self-installed record with the same id as a suspended SRN item is
-        // never in official_items and enforce leaves it alone.
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        assert!(official_items(&kit.ctx).await.expect("items").is_empty());
+        let before = kit.record("acme.board");
+        let advisory = answer(
+            1,
+            json!({ "status": "public", "advisories": [{ "id": "adv-1", "severity": "high",
+                "action": "disable", "revisions": [], "publishedAt": "2026-12-01T00:00:00Z" }] }),
+        );
+        let actions = enforce(&kit.ctx, &[retired(1), advisory])
+            .await
+            .expect("guard");
+        assert!(actions.is_empty());
+        assert_eq!(kit.record("acme.board"), before);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_late_answer_for_replaced_install_is_dropped() {
-        // Ask for (item, r3); meanwhile the source is replaced by npm (or
-        // updated to r4); the r3 answer saying `removed` yields Stale and
-        // changes nothing.
+        let kit = Kit::new().await;
+        official(&kit).await;
+        // Updated to r4 since r3 was asked about.
+        store::modify_record(&kit.ctx, &id("acme.board"), |record| {
+            if let ResolvedSource::Srn { revision, .. } = &mut record.source.resolved {
+                *revision = 4;
+            }
+            Ok(())
+        })
+        .await
+        .expect("update");
+        let removed = answer(3, json!({ "status": "removed" }));
+        let actions = enforce(&kit.ctx, &[removed]).await.expect("guard");
+        assert_eq!(
+            actions,
+            [GuardAction::Stale {
+                id: id("acme.board")
+            }]
+        );
+        assert!(kit.record("acme.board").suspension.is_none());
+
+        // Replaced by a self-installed source: the answer is dropped too.
+        store::modify_record(&kit.ctx, &id("acme.board"), |record| {
+            record.source.spec = SourceSpec::Npm {
+                package: "@acme/board".to_owned(),
+                selector: Default::default(),
+            };
+            Ok(())
+        })
+        .await
+        .expect("replace");
+        let actions = enforce(&kit.ctx, &[retired(4)]).await.expect("guard");
+        assert_eq!(
+            actions,
+            [GuardAction::Stale {
+                id: id("acme.board")
+            }]
+        );
+        assert!(kit.record("acme.board").suspension.is_none());
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_unclear_answers_change_nothing() {
-        // `status: "archived"` (Unknown), no revision, no extension part:
-        // no action, no lock taken.
+        let kit = Kit::new().await;
+        let record = official(&kit).await;
+        let unclear = [
+            answer(3, json!({ "status": "archived" })),
+            answer(3, json!({ "status": "public", "installed": null })),
+            answer(
+                3,
+                json!({ "status": "public", "installed": { "revision": 3, "status": "ok" } }),
+            ),
+            answer(
+                3,
+                json!({ "status": "public", "installed": { "revision": 3, "status": "superseded" } }),
+            ),
+        ];
+        // Holding the lock: an unclear answer must not even ask for it.
+        let held = store::lock(kit.layout(), Duration::from_secs(1))
+            .await
+            .expect("lock");
+        let actions = enforce(&kit.ctx, &unclear).await.expect("guard");
+        drop(held);
+        assert!(actions.is_empty());
+        assert_eq!(kit.record("acme.board"), record);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_is_idempotent_and_never_enables() {
-        // The same suspending answer twice: one action; an answer saying
-        // everything is fine for a suspended record: still suspended.
+        let kit = Kit::new().await;
+        let record = official(&kit).await;
+        assert_eq!(
+            enforce(&kit.ctx, &[retired(3)]).await.expect("guard").len(),
+            1
+        );
+        assert!(enforce(&kit.ctx, &[retired(3)])
+            .await
+            .expect("guard")
+            .is_empty());
+        let fine = answer(
+            3,
+            json!({ "status": "public", "installed": { "revision": 3, "status": "ok",
+                "extension": { "consentSha256": record.consent_sha256.as_str(), "approved": true } } }),
+        );
+        assert!(enforce(&kit.ctx, &[fine]).await.expect("guard").is_empty());
+        assert!(
+            kit.record("acme.board").suspension.is_some(),
+            "still suspended"
+        );
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn guard_writes_the_intent_before_draining() {
-        // At the moment FakeLifecycle.revoke_and_drain runs, records.json
-        // already carries the Suspend intent.
+        let kit = Kit::new().await;
+        official(&kit).await;
+        enforce(&kit.ctx, &[retired(3)]).await.expect("guard");
+        assert!(matches!(
+            kit.lifecycle.intents().last(),
+            Some(Some(StopIntent::Suspend { .. }))
+        ));
+        assert_eq!(
+            kit.revokes("acme.board").last().map(|(_, reason)| *reason),
+            Some(RevokeReason::Suspended)
+        );
     }
 }

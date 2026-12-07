@@ -156,18 +156,132 @@ pub async fn sources_view(ctx: &Arc<ExtensionsCtx>) -> Result<ExtensionSourcesVi
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
-    #[ignore = "I0: pending"]
-    async fn sources_dispatch_on_the_spec_kind() {
-        // A Sources with fake sources for npm and dir: resolve/fetch of an
-        // npm spec reach the npm fake only; check_update follows the
-        // provenance's kind.
+    use std::sync::Mutex;
+
+    use codeg_extension::install::{NpmSelector, ResolvedSource};
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+
+    /// A source of one kind that records what reached it.
+    struct Recording {
+        kind: SourceKind,
+        seen: Mutex<Vec<&'static str>>,
+    }
+
+    impl Recording {
+        fn new(kind: SourceKind) -> Arc<Self> {
+            Arc::new(Self {
+                kind,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn seen(&self) -> Vec<&'static str> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+
+        fn note(&self, call: &'static str) {
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(call);
+        }
+    }
+
+    #[async_trait]
+    impl Source for Recording {
+        fn kind(&self) -> SourceKind {
+            self.kind
+        }
+
+        async fn resolve(
+            &self,
+            _spec: &SourceSpec,
+            _ctx: &SourceContext,
+        ) -> Result<ResolvedSource, SourceError> {
+            self.note("resolve");
+            Ok(ResolvedSource::Dir {
+                path: "/x".to_owned(),
+            })
+        }
+
+        async fn fetch(
+            &self,
+            _spec: &SourceSpec,
+            _resolved: &ResolvedSource,
+            _staging: &Path,
+            _ctx: &SourceContext,
+        ) -> Result<StagedPackage, SourceError> {
+            self.note("fetch");
+            Err(SourceError::Cancelled)
+        }
+
+        async fn check_update(
+            &self,
+            _provenance: &SourceProvenance,
+            _ctx: &SourceContext,
+        ) -> Result<UpdateCheck, SourceError> {
+            self.note("check_update");
+            Ok(UpdateCheck::UpToDate)
+        }
+    }
+
+    fn npm() -> SourceSpec {
+        SourceSpec::Npm {
+            package: "@acme/board".to_owned(),
+            selector: NpmSelector::default(),
+        }
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
+    async fn sources_dispatch_on_the_spec_kind() {
+        let npm_source = Recording::new(SourceKind::Npm);
+        let dir_source = Recording::new(SourceKind::Dir);
+        let sources = Sources::default()
+            .with(npm_source.clone())
+            .with(dir_source.clone());
+        let ctx = SourceContext::new(CancellationToken::new());
+        let resolved = sources.resolve(&npm(), &ctx).await.expect("resolve");
+        let fetched = sources
+            .fetch(&npm(), &resolved, Path::new("/staging"), &ctx)
+            .await;
+        assert!(matches!(fetched, Err(SourceError::Cancelled)));
+        assert_eq!(npm_source.seen(), ["resolve", "fetch"]);
+        assert!(dir_source.seen().is_empty());
+
+        let provenance = SourceProvenance {
+            spec: SourceSpec::Dir {
+                path: "/x".to_owned(),
+            },
+            input: "/x".to_owned(),
+            resolved,
+        };
+        let check = sources
+            .check_update(&provenance, &ctx)
+            .await
+            .expect("check");
+        assert_eq!(check, UpdateCheck::UpToDate);
+        assert_eq!(dir_source.seen(), ["check_update"]);
+        assert_eq!(npm_source.seen().len(), 2);
+    }
+
+    #[tokio::test]
     async fn sources_missing_kind_is_unsupported() {
-        // A Sources without github: resolve of a github spec is
-        // `SourceError::Unsupported`.
+        let sources = Sources::default().with(Recording::new(SourceKind::Npm));
+        let github = SourceSpec::Github {
+            host: "github.com".to_owned(),
+            owner: "acme".to_owned(),
+            repo: "board".to_owned(),
+            subdir: None,
+            git_ref: None,
+        };
+        let ctx = SourceContext::new(CancellationToken::new());
+        let refused = sources.resolve(&github, &ctx).await;
+        assert!(matches!(refused, Err(SourceError::Unsupported { .. })));
+        assert!(sources.source_for(SourceKind::Npm).is_ok());
     }
 }

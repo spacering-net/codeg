@@ -18,13 +18,29 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use codeg_extension::cli_wire::UpdatePreviewResponse;
 use codeg_extension::ids::ExtensionId;
 // CCR(K0b-rt-1): `ExtensionUpdateStatus` is in `codeg_extension::install::view`.
-use codeg_extension::install::{ExtensionUpdateStatus, InstallRecord, SourceSpec, UpdateCheck};
-use codeg_extension::ExtError;
+use codeg_extension::install::{
+    entry_spec, now_ms, ExtensionUpdateStatus, GitRefResolution, InstallChannel, InstallRecord,
+    NpmSelector, ResolvedSource, SourceKind, SourceSpec, UpdateCheck,
+};
+use codeg_extension::manifest::PackageVersion;
 
-use super::{ExtensionsCtx, InstallError};
+use crate::harness::types::Installed;
+use crate::harness::updates::ExtensionUpdates;
+
+use super::guard::{self, SrnAnswer};
+use super::install;
+use super::transition::hold;
+use super::{store, ExtensionInstaller, ExtensionsCtx, InstallError};
+
+/// A check that got an answer is good for this long (the Harness check's
+/// day).
+const DAILY_MS: u64 = 24 * 60 * 60 * 1000;
+/// A failed check is tried again at the scheduler's look after this long.
+const RETRY_MS: u64 = 60 * 60 * 1000;
 
 /// The last check of each installed extension (memory; the Harness update
 /// store keeps the official answers on disk).
@@ -32,6 +48,45 @@ use super::{ExtensionsCtx, InstallError};
 pub struct UpdateCache {
     /// By extension id.
     pub results: Mutex<BTreeMap<ExtensionId, ExtensionUpdateStatus>>,
+    /// The extension each official SRN item id was last reported for
+    /// (`guard::official_items`): a late answer about an item whose install
+    /// was replaced is still told apart.
+    pub official: Mutex<BTreeMap<String, ExtensionId>>,
+}
+
+fn remember(ctx: &Arc<ExtensionsCtx>, rows: &[ExtensionUpdateStatus]) {
+    let mut results = hold(&ctx.updates.results);
+    for row in rows {
+        results.insert(row.id.clone(), row.clone());
+    }
+}
+
+/// Whether `record`'s source is never checked (a directory, an archive URL).
+fn never_checked(record: &InstallRecord) -> bool {
+    matches!(record.source.kind(), SourceKind::Dir | SourceKind::Archive)
+}
+
+/// One extension's check, as a row (a failure is the row's `error`).
+async fn check_one(ctx: &Arc<ExtensionsCtx>, record: &InstallRecord) -> ExtensionUpdateStatus {
+    let row = |check: Option<UpdateCheck>, error: Option<String>| ExtensionUpdateStatus {
+        id: record.id.clone(),
+        check,
+        error,
+        checked_at_ms: now_ms(),
+    };
+    if never_checked(record) {
+        return row(Some(UpdateCheck::NotChecked), None);
+    }
+    if let Err(error) =
+        install::ensure_network_allowed_when((ctx.harness)().enabled(), &record.source.spec)
+    {
+        return row(None, Some(error.to_string()));
+    }
+    let sources = install::source_context(ctx, ctx.shutdown.child_token());
+    match ctx.sources.check_update(&record.source, &sources).await {
+        Ok(check) => row(Some(check), None),
+        Err(error) => row(None, Some(error.to_string())),
+    }
 }
 
 /// Checks one installed extension, or every one, now; remembers and
@@ -40,25 +95,126 @@ pub async fn check(
     ctx: &Arc<ExtensionsCtx>,
     id: Option<&ExtensionId>,
 ) -> Result<Vec<ExtensionUpdateStatus>, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, id);
-    Err(ExtError::not_implemented("I0").into())
+    let records = store::load_records(ctx).await?;
+    let selected: Vec<InstallRecord> = match id {
+        Some(id) => vec![records
+            .get(id)
+            .cloned()
+            .ok_or_else(|| InstallError::NotFound {
+                instance: id.to_string(),
+            })?],
+        None => records.extensions.values().cloned().collect(),
+    };
+    let mut rows = Vec::with_capacity(selected.len());
+    for record in &selected {
+        rows.push(check_one(ctx, record).await);
+    }
+    remember(ctx, &rows);
+    Ok(rows)
+}
+
+/// The scheduler's share (D30): the self-installed extensions whose last
+/// check is a day old (a failed one, an hour), or that were never checked
+/// (installed since), are checked now. Official installs are asked about by
+/// the Harness check itself. Never fails: rows carry the errors.
+pub(super) async fn check_self_installed(ctx: &Arc<ExtensionsCtx>) {
+    let records = match store::load_records(ctx).await {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::debug!(
+                target: "codeg_lib::harness::extensions::update",
+                "[extensions] update check skipped: {error}"
+            );
+            return;
+        }
+    };
+    let now = now_ms();
+    let due: Vec<InstallRecord> = {
+        let results = hold(&ctx.updates.results);
+        records
+            .extensions
+            .values()
+            .filter(|record| record.channel() == InstallChannel::SelfInstalled)
+            .filter(|record| !never_checked(record))
+            .filter(|record| match results.get(&record.id) {
+                None => true,
+                Some(last) => {
+                    let age = now.saturating_sub(last.checked_at_ms);
+                    age >= DAILY_MS || (last.error.is_some() && age >= RETRY_MS)
+                }
+            })
+            .cloned()
+            .collect()
+    };
+    let mut rows = Vec::with_capacity(due.len());
+    for record in &due {
+        rows.push(check_one(ctx, record).await);
+    }
+    remember(ctx, &rows);
 }
 
 /// The remembered results, without checking.
 pub fn last_results(ctx: &Arc<ExtensionsCtx>) -> Vec<ExtensionUpdateStatus> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = ctx;
-    Vec::new()
+    hold(&ctx.updates.results).values().cloned().collect()
 }
 
 /// The spec that installs what `found` reports for `record` (the recorded
 /// spec for a moving selector; the index entry's new version; the SRN
 /// item's latest revision). `None` when there is nothing to install.
+///
+/// An index entry's new version needs the index file: see
+/// [`preview_update`], which looks it up in the last fetch.
 pub fn update_spec(record: &InstallRecord, found: &UpdateCheck) -> Option<SourceSpec> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (record, found);
-    None
+    let UpdateCheck::Available { resolved, .. } = found else {
+        return None;
+    };
+    let spec = &record.source.spec;
+    match (spec, resolved.as_ref()) {
+        (
+            SourceSpec::Npm {
+                selector: NpmSelector::Tag { .. },
+                ..
+            },
+            _,
+        ) => Some(spec.clone()),
+        (
+            SourceSpec::Github { .. },
+            ResolvedSource::Github {
+                git_ref: GitRefResolution::Tag { .. } | GitRefResolution::Commit,
+                ..
+            },
+        ) => None,
+        (SourceSpec::Github { .. }, _) => Some(spec.clone()),
+        (
+            SourceSpec::Srn { .. },
+            ResolvedSource::Srn {
+                item_ref, revision, ..
+            },
+        ) => Some(SourceSpec::Srn {
+            item_ref: item_ref.clone(),
+            revision: Some(*revision),
+        }),
+        _ => None,
+    }
+}
+
+/// The index entry's `version`, from the last fetch of the index.
+fn index_update_spec(
+    ctx: &Arc<ExtensionsCtx>,
+    index_url: &str,
+    id: &ExtensionId,
+    version: &PackageVersion,
+) -> Result<SourceSpec, InstallError> {
+    let fetched = hold(&ctx.indexes.fetched)
+        .get(index_url)
+        .and_then(|fetch| fetch.outcome.as_ref().ok().cloned());
+    let missing = || InstallError::InvalidRequest {
+        message: format!("{index_url} does not list {id} {version} (refresh the index)"),
+    };
+    let file = fetched.ok_or_else(missing)?;
+    let entry = file.entry(id).ok_or_else(missing)?;
+    let listed = entry.version(version).ok_or_else(missing)?;
+    entry_spec(index_url, entry, listed).map_err(InstallError::from)
 }
 
 /// See `ExtensionInstaller::preview_update`: [`check`] of `id`, then
@@ -67,45 +223,345 @@ pub async fn preview_update(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
 ) -> Result<UpdatePreviewResponse, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, id);
-    Err(ExtError::not_implemented("I0").into())
+    let records = store::load_records(ctx).await?;
+    let record = records
+        .get(id)
+        .cloned()
+        .ok_or_else(|| InstallError::NotFound {
+            instance: id.to_string(),
+        })?;
+    let up_to_date = UpdatePreviewResponse::UpToDate {
+        version: record.version.to_string(),
+    };
+    if never_checked(&record) {
+        return Ok(up_to_date);
+    }
+    install::ensure_network_allowed_when((ctx.harness)().enabled(), &record.source.spec)?;
+    let sources = install::source_context(ctx, ctx.shutdown.child_token());
+    let found = ctx.sources.check_update(&record.source, &sources).await;
+    remember(
+        ctx,
+        &[ExtensionUpdateStatus {
+            id: id.clone(),
+            check: found.as_ref().ok().cloned(),
+            error: found.as_ref().err().map(ToString::to_string),
+            checked_at_ms: now_ms(),
+        }],
+    );
+    let found = found?;
+    let spec = match (&record.source.spec, &found) {
+        (
+            SourceSpec::Index {
+                index_url, expect, ..
+            },
+            UpdateCheck::Available {
+                version: Some(version),
+                ..
+            },
+        ) => Some(index_update_spec(ctx, index_url, &expect.id, version)?),
+        _ => update_spec(&record, &found),
+    };
+    let Some(spec) = spec else {
+        return Ok(up_to_date);
+    };
+    let staged = install::preview(ctx, spec, Some(record.source.input.clone())).await?;
+    Ok(UpdatePreviewResponse::Available { staged })
+}
+
+/// The installer as the Harness update check sees it (D30); installed by
+/// the root crate with `updates::install_extension_updates`.
+#[async_trait]
+impl ExtensionUpdates for ExtensionInstaller {
+    async fn official_installs(&self) -> Vec<Installed> {
+        match guard::official_items(self.ctx()).await {
+            Ok(items) => items,
+            Err(error) => {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::update",
+                    "[extensions] official installs not asked about: {error}"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    async fn apply_answers(&self, answers: Vec<SrnAnswer>) {
+        if let Err(error) = guard::enforce(self.ctx(), &answers).await {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::update",
+                "[extensions] the guard could not act on SRN's answers yet: {error}"
+            );
+        }
+    }
+
+    async fn check_self_installed(&self) {
+        check_self_installed(self.ctx()).await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use codeg_extension::install::{
+        SourceContext, SourceError, SourceProvenance, SourceRegistry, StagedPackage,
+    };
+    use codeg_extension::testing::install::{
+        minimal_manifest_json, FakePackage, FakeSourceRegistry, SourceCall,
+    };
+    use serde_json::json;
+
+    use super::super::transition::test_kit::{id, Kit, Options};
+    use super::*;
+
+    fn npm_spec(package: &str, selector: NpmSelector) -> SourceSpec {
+        SourceSpec::Npm {
+            package: package.to_owned(),
+            selector,
+        }
+    }
+
+    fn npm_resolved(package: &str, version: &str) -> ResolvedSource {
+        ResolvedSource::Npm {
+            registry: "https://registry.npmjs.org".to_owned(),
+            package: package.to_owned(),
+            version: PackageVersion::parse(version).expect("version"),
+            tarball: format!("https://registry.npmjs.org/{package}/-/x-{version}.tgz"),
+            integrity: "sha512-x".to_owned(),
+        }
+    }
+
+    fn package(kit: &Kit, name: &str, raw: &str, version: &str) -> std::path::PathBuf {
+        let mut manifest = minimal_manifest_json(raw);
+        manifest["version"] = json!(version);
+        kit.package(name, &manifest, &[])
+    }
+
+    /// Serves an npm package of `raw` from `dir` and installs it.
+    async fn npm_install(kit: &Kit, dir: &Path, spec: &SourceSpec, version: &str) {
+        let SourceSpec::Npm { package, .. } = spec else {
+            panic!("an npm spec");
+        };
+        kit.sources.serve(FakePackage::new(
+            spec.clone(),
+            npm_resolved(package, version),
+            dir,
+        ));
+        kit.install(spec.clone()).await;
+    }
+
+    fn update_checks(sources: &FakeSourceRegistry) -> usize {
+        sources
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SourceCall::CheckUpdate(_)))
+            .count()
+    }
+
+    /// The fake registry, but `check_update` of one spec fails.
+    struct FailingChecks {
+        inner: Arc<FakeSourceRegistry>,
+        failing: SourceSpec,
+    }
+
+    #[async_trait]
+    impl SourceRegistry for FailingChecks {
+        async fn resolve(
+            &self,
+            spec: &SourceSpec,
+            ctx: &SourceContext,
+        ) -> Result<ResolvedSource, SourceError> {
+            self.inner.resolve(spec, ctx).await
+        }
+
+        async fn fetch(
+            &self,
+            spec: &SourceSpec,
+            resolved: &ResolvedSource,
+            staging: &Path,
+            ctx: &SourceContext,
+        ) -> Result<StagedPackage, SourceError> {
+            self.inner.fetch(spec, resolved, staging, ctx).await
+        }
+
+        async fn check_update(
+            &self,
+            provenance: &SourceProvenance,
+            ctx: &SourceContext,
+        ) -> Result<UpdateCheck, SourceError> {
+            if provenance.spec == self.failing {
+                return Err(SourceError::Network {
+                    message: "offline".to_owned(),
+                });
+            }
+            self.inner.check_update(provenance, ctx).await
+        }
+    }
+
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn update_pinned_sources_are_not_offered_updates() {
-        // FakeSourceRegistry answering Pinned for an exact npm version and a
-        // git tag: check rows say Pinned and preview_update is UpToDate.
+        let kit = Kit::new().await;
+        let exact = npm_spec(
+            "@acme/board",
+            NpmSelector::Exact {
+                version: PackageVersion::new(1, 0, 0),
+            },
+        );
+        let dir = package(&kit, "board", "acme.board", "1.0.0");
+        npm_install(&kit, &dir, &exact, "1.0.0").await;
+        kit.sources.set_update(&exact, UpdateCheck::Pinned);
+        let rows = check(&kit.ctx, None).await.expect("check");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].check, Some(UpdateCheck::Pinned));
+        assert_eq!(last_results(&kit.ctx), rows);
+        let preview = preview_update(&kit.ctx, &id("acme.board"))
+            .await
+            .expect("preview update");
+        assert_eq!(
+            preview,
+            UpdatePreviewResponse::UpToDate {
+                version: "1.0.0".to_owned()
+            }
+        );
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn update_moving_selector_offers_the_newer_version() {
-        // A dist-tag source with Available { version 1.3.0 }: preview_update
-        // stages 1.3.0 and the preview's `existing.change` is Update.
+        let kit = Kit::new().await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.2.0");
+        npm_install(&kit, &dir, &tag, "1.2.0").await;
+        let newer = package(&kit, "board-next", "acme.board", "1.3.0");
+        kit.sources.serve(FakePackage::new(
+            tag.clone(),
+            npm_resolved("@acme/board", "1.3.0"),
+            &newer,
+        ));
+        kit.sources.set_update(
+            &tag,
+            UpdateCheck::Available {
+                version: Some(PackageVersion::new(1, 3, 0)),
+                resolved: Box::new(npm_resolved("@acme/board", "1.3.0")),
+            },
+        );
+        match preview_update(&kit.ctx, &id("acme.board"))
+            .await
+            .expect("preview update")
+        {
+            UpdatePreviewResponse::Available { staged } => {
+                assert_eq!(staged.preview.version, "1.3.0");
+                assert_eq!(
+                    staged.preview.existing.map(|existing| existing.change),
+                    Some(codeg_extension::cli_wire::ExistingChange::Update)
+                );
+            }
+            other => panic!("an update: {other:?}"),
+        }
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn update_failed_check_is_a_row_not_an_error() {
-        // A source failing with Network: check returns Ok with that row's
-        // `error` set; the other rows are still checked.
+        let registry = Arc::new(FakeSourceRegistry::new());
+        let failing = npm_spec("@acme/one", NpmSelector::default());
+        let kit = Kit::with(Options {
+            sources: Some(Arc::new(FailingChecks {
+                inner: registry.clone(),
+                failing: failing.clone(),
+            })),
+            ..Options::default()
+        })
+        .await;
+        let working = npm_spec("@acme/two", NpmSelector::default());
+        for (name, raw, spec) in [("one", "acme.one", &failing), ("two", "acme.two", &working)] {
+            let dir = package(&kit, name, raw, "1.0.0");
+            let SourceSpec::Npm { package, .. } = spec else {
+                panic!("npm");
+            };
+            registry.serve(FakePackage::new(
+                spec.clone(),
+                npm_resolved(package, "1.0.0"),
+                &dir,
+            ));
+            kit.install(spec.clone()).await;
+        }
+        let rows = check(&kit.ctx, None).await.expect("check is not an error");
+        assert_eq!(rows.len(), 2);
+        let one = rows
+            .iter()
+            .find(|row| row.id == id("acme.one"))
+            .expect("row");
+        assert!(one.check.is_none() && one.error.is_some());
+        let two = rows
+            .iter()
+            .find(|row| row.id == id("acme.two"))
+            .expect("row");
+        assert_eq!(two.check, Some(UpdateCheck::UpToDate));
+        assert_eq!(update_checks(&registry), 1);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn update_directories_and_dev_links_are_not_checked() {
-        // A directory install is NotChecked without a source call; dev links
-        // never appear in the results.
+        let kit = Kit::new().await;
+        let dir = package(&kit, "board", "acme.board", "1.0.0");
+        let spec = kit.serve(&dir);
+        kit.install(spec).await;
+        let linked = package(&kit, "other", "acme.other", "1.0.0");
+        let consent = match kit
+            .installer
+            .dev_link(&linked, None)
+            .await
+            .expect("preview")
+        {
+            codeg_extension::cli_wire::DevLinkResponse::ConsentRequired { preview } => {
+                preview.consent_sha256
+            }
+            other => panic!("consent first: {other:?}"),
+        };
+        kit.installer
+            .dev_link(&linked, Some(&consent))
+            .await
+            .expect("link");
+        let rows = check(&kit.ctx, None).await.expect("check");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].check, Some(UpdateCheck::NotChecked));
+        assert_eq!(update_checks(&kit.sources), 0, "no source was asked");
+        assert!(last_results(&kit.ctx)
+            .iter()
+            .all(|row| row.id != id("acme.other")));
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn update_never_installs_on_its_own() {
-        // After a check finding an update, records.json and installs/ are
-        // unchanged.
+        let kit = Kit::new().await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.2.0");
+        npm_install(&kit, &dir, &tag, "1.2.0").await;
+        kit.sources.set_update(
+            &tag,
+            UpdateCheck::Available {
+                version: Some(PackageVersion::new(1, 3, 0)),
+                resolved: Box::new(npm_resolved("@acme/board", "1.3.0")),
+            },
+        );
+        let records = fs::read(kit.layout().records_file()).expect("records");
+        let installs: Vec<_> = fs::read_dir(kit.layout().install_dir(&id("acme.board")))
+            .expect("installs")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        let rows = check(&kit.ctx, Some(&id("acme.board")))
+            .await
+            .expect("check");
+        assert!(matches!(rows[0].check, Some(UpdateCheck::Available { .. })));
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(
+            fs::read(kit.layout().records_file()).expect("records"),
+            records
+        );
+        let after: Vec<_> = fs::read_dir(kit.layout().install_dir(&id("acme.board")))
+            .expect("installs")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(after, installs);
     }
 }

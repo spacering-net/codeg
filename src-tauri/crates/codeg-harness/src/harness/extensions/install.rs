@@ -26,20 +26,36 @@
 //! sources at preview ([`ensure_network_allowed`], D39).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use codeg_extension::cli_wire::{
-    ExistingChange, ExtensionPreview, InstallConfirmResponse, InstallPreviewResponse, SourceView,
+    ExistingChange, ExistingInstall, ExtensionPreview, InstallConfirmResponse,
+    InstallPreviewResponse, SourceView, PREVIEW_TTL_MS,
 };
-use codeg_extension::ids::{ConsentSha256, ContentSha256, RecordGeneration};
+use codeg_extension::grants::diff_grants;
+use codeg_extension::ids::{ConsentSha256, ContentSha256, InstanceId, RecordGeneration};
 use codeg_extension::install::{
-    InstallRecord, ResolvedSource, SourceContext, SourceProvenance, SourceSpec, StagedPackage,
+    now_ms, official_consent_agrees, InstallChannel, InstallRecord, ResolvedSource, SourceContext,
+    SourceKind, SourceProvenance, SourceSpec, StagedPackage,
 };
-use codeg_extension::ExtError;
+use codeg_extension::layout::ExtensionsLayout;
+use codeg_extension::manifest::{AgentDistribution, PackageRules};
+use codeg_extension::runtime::RevokeReason;
+use serde_json::Map;
 use tokio_util::sync::CancellationToken;
 
-use super::{ExtensionsCtx, InstallError};
+use crate::harness::types::{Installed, ItemStatus, VersionStatus};
+
+use super::eligibility::Ineligible;
+use super::secrets_index::{self, SecretBackend};
+use super::store::{self, StoreGuard};
+use super::transition::{self, hold, ActivationCause, ActivationResult, SwitchOp};
+use super::{view, ExtensionsCtx, InstallError};
+
+/// How often the sweeper looks for expired previews.
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
 /// What the record of the previewed id was when the preview was made; the
 /// confirm requires it unchanged.
@@ -106,9 +122,163 @@ pub async fn preview(
     spec: SourceSpec,
     input: Option<String>,
 ) -> Result<InstallPreviewResponse, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, spec, input);
-    Err(ExtError::not_implemented("I0").into())
+    ensure_network_allowed_when((ctx.harness)().enabled(), &spec)?;
+    let input = input.unwrap_or_else(|| spec.to_string());
+    let cancel = ctx.shutdown.child_token();
+    let sources = source_context(ctx, cancel.clone());
+    let resolved = ctx.sources.resolve(&spec, &sources).await?;
+    let layout = ctx.layout.clone();
+    let staging = store::off_thread(move || store::new_staging(&layout)).await?;
+    match stage(ctx, &spec, &resolved, &staging, &sources, input, cancel).await {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            discard_staging(ctx, &staging).await;
+            Err(error)
+        }
+    }
+}
+
+/// Steps 1–3 after the staging directory exists: fetch, inspect, compare
+/// with what is installed, remember the preview.
+async fn stage(
+    ctx: &Arc<ExtensionsCtx>,
+    spec: &SourceSpec,
+    resolved: &ResolvedSource,
+    staging: &Path,
+    sources: &SourceContext,
+    input: String,
+    cancel: CancellationToken,
+) -> Result<InstallPreviewResponse, InstallError> {
+    let staged = ctx.sources.fetch(spec, resolved, staging, sources).await?;
+    let id = staged.manifest.id.clone();
+    // A cleanup the id still waits for is replayed now; one that cannot
+    // finish refuses the install (it would come back at confirm anyway).
+    replay_cleanup_of(ctx, &InstanceId::installed(id.clone())).await?;
+    let records = store::load_records(ctx).await?;
+    if records.is_newer_format() {
+        return Err(InstallError::NewerRecords);
+    }
+    let existing = records.get(&id).cloned();
+    let expected = match &existing {
+        Some(record) => ExpectedRecord::Present {
+            generation: record.generation,
+            content_sha256: record.content_sha256.clone(),
+        },
+        None => ExpectedRecord::Absent,
+    };
+    let change = existing
+        .as_ref()
+        .map(|record| existing_change(record, spec, &staged));
+    let source = source_view(spec, Some(&staged.resolved), index_name(ctx, spec));
+    let preview = build_preview(&staged, source, existing.as_ref(), change);
+    let preview_id = uuid::Uuid::new_v4().simple().to_string();
+    let pending = PendingPreview {
+        id: preview_id.clone(),
+        spec: spec.clone(),
+        input,
+        staging: staging.to_path_buf(),
+        staged,
+        expected,
+        change,
+        preview: preview.clone(),
+        created_at_ms: now_ms(),
+        cancel,
+    };
+    hold(&ctx.previews.entries).insert(preview_id.clone(), pending);
+    Ok(InstallPreviewResponse {
+        preview_id,
+        expires_in_ms: PREVIEW_TTL_MS,
+        preview,
+    })
+}
+
+/// The index's own name, from its last fetch, for an index entry.
+pub(super) fn index_name(ctx: &Arc<ExtensionsCtx>, spec: &SourceSpec) -> Option<String> {
+    let SourceSpec::Index { index_url, .. } = spec else {
+        return None;
+    };
+    hold(&ctx.indexes.fetched)
+        .get(index_url)
+        .and_then(|fetch| fetch.outcome.as_ref().ok())
+        .and_then(|file| file.name.clone())
+}
+
+/// Replays the pending cleanup of `instance`'s extension id (installed copy
+/// and link), under the lock the caller holds. `PendingCleanup` when some
+/// secret still cannot be deleted.
+fn replay_pending(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    secrets: &dyn SecretBackend,
+    instance: &InstanceId,
+) -> Result<(), InstallError> {
+    let index = secrets_index::read_index(layout)?;
+    for pending in index.pending_cleanups() {
+        if pending.extension_id() != instance.extension_id() {
+            continue;
+        }
+        if !secrets_index::run_cleanup(layout, guard, secrets, &pending)? {
+            return Err(InstallError::PendingCleanup {
+                id: instance.extension_id().clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`replay_pending`], taking the lock only when something is pending.
+async fn replay_cleanup_of(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Result<(), InstallError> {
+    let layout = ctx.layout.clone();
+    let probe = instance.clone();
+    if !store::off_thread(move || secrets_index::is_pending_cleanup(&layout, &probe)).await? {
+        return Ok(());
+    }
+    let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
+    let held = Arc::clone(&guard);
+    let layout = ctx.layout.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let probe = instance.clone();
+    store::locked(&guard, move || {
+        replay_pending(&layout, &held, secrets.as_ref(), &probe)
+    })
+    .await
+}
+
+/// What `confirm` found in the preview table.
+enum Taken {
+    Missing,
+    Expired(PendingPreview),
+    Mismatch,
+    Ready(PendingPreview),
+}
+
+fn is_expired(preview: &PendingPreview, now: u64) -> bool {
+    now.saturating_sub(preview.created_at_ms) >= PREVIEW_TTL_MS
+}
+
+/// Takes the preview out of the table for a confirm (a consent mismatch
+/// leaves it there, usable until it expires).
+fn take_preview(ctx: &Arc<ExtensionsCtx>, preview_id: &str, consent: &ConsentSha256) -> Taken {
+    let mut entries = hold(&ctx.previews.entries);
+    let state = entries.get(preview_id).map(|preview| {
+        (
+            is_expired(preview, now_ms()),
+            preview.staged.consent_sha256 == *consent,
+        )
+    });
+    match state {
+        None => Taken::Missing,
+        Some((true, _)) => entries
+            .remove(preview_id)
+            .map_or(Taken::Missing, Taken::Expired),
+        Some((false, false)) => Taken::Mismatch,
+        Some((false, true)) => entries
+            .remove(preview_id)
+            .map_or(Taken::Missing, Taken::Ready),
+    }
 }
 
 /// Plan §10.3 steps 4–8. See `ExtensionInstaller::confirm_install`.
@@ -117,39 +287,392 @@ pub async fn confirm(
     preview_id: &str,
     consent: &ConsentSha256,
 ) -> Result<InstallConfirmResponse, InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, preview_id, consent);
-    Err(ExtError::not_implemented("I0").into())
+    let expired = || InstallError::PreviewExpired {
+        preview_id: preview_id.to_owned(),
+    };
+    match take_preview(ctx, preview_id, consent) {
+        Taken::Missing => Err(expired()),
+        Taken::Mismatch => Err(InstallError::ConsentMismatch),
+        Taken::Expired(pending) => {
+            drop_preview(ctx, pending).await;
+            Err(expired())
+        }
+        Taken::Ready(pending) => {
+            let staging = pending.staging.clone();
+            let result = commit(ctx, pending, consent).await;
+            // Step 8: the staging directory goes on every outcome (after a
+            // successful move it holds nothing any more).
+            discard_staging(ctx, &staging).await;
+            result
+        }
+    }
+}
+
+/// Steps 4–8 for a preview taken out of the table.
+async fn commit(
+    ctx: &Arc<ExtensionsCtx>,
+    pending: PendingPreview,
+    consent: &ConsentSha256,
+) -> Result<InstallConfirmResponse, InstallError> {
+    let id = pending.staged.manifest.id.clone();
+    let instance = InstanceId::installed(id.clone());
+    if pending.cancel.is_cancelled() {
+        return Err(InstallError::PreviewExpired {
+            preview_id: pending.id.clone(),
+        });
+    }
+    // The drift check of a movable selector: resolve again, never download.
+    if pending.staged.resolved.is_movable(&pending.spec) {
+        let sources = source_context(ctx, pending.cancel.clone());
+        let now = ctx.sources.resolve(&pending.spec, &sources).await?;
+        if pending.staged.resolved.drifted(&now) {
+            return Err(InstallError::SelectorMoved {
+                message: format!(
+                    "{} now resolves to {} (previewed: {})",
+                    pending.spec,
+                    now.label(),
+                    pending.staged.resolved.label()
+                ),
+            });
+        }
+    }
+    if pending.spec.channel() == InstallChannel::Official {
+        official_check(ctx, &pending, consent).await?;
+    }
+    let op = match pending.change {
+        None | Some(ExistingChange::Reinstall) => SwitchOp::Install,
+        Some(ExistingChange::Update) => SwitchOp::Update,
+        Some(ExistingChange::ReplaceSource) => SwitchOp::ReplaceSource,
+    };
+    let lease = transition::acquire(ctx, &instance, op).await?;
+    transition::set_switch_target(ctx, &lease, pending.staged.manifest.version.to_string());
+    transition::announce(ctx, Some(&instance));
+    // Reinstalling the same tree may replace a damaged directory: what runs
+    // from it is drained first (step 5).
+    let same_tree = matches!(
+        &pending.expected,
+        ExpectedRecord::Present { content_sha256, .. } if *content_sha256 == pending.staged.content_sha256
+    );
+    if same_tree {
+        transition::drain_logged(ctx, &instance, RevokeReason::Updated).await;
+    }
+    place(ctx, &lease, &pending).await?;
+    if !matches!(pending.expected, ExpectedRecord::Absent) {
+        // An update, a source replacement or a reinstall: step 7.
+        return transition::switch_revision(ctx, &lease, pending).await;
+    }
+    let mut settings_need_repair = false;
+    match transition::activate(ctx, &lease, ActivationCause::Install).await {
+        Ok(ActivationResult::Blocked(Ineligible::SettingsNeedRepair { .. })) => {
+            settings_need_repair = true;
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(
+            target: "codeg_lib::harness::extensions::install",
+            %instance,
+            "[extensions] installed, but not running: {error}"
+        ),
+    }
+    Ok(InstallConfirmResponse {
+        id,
+        version: pending.staged.manifest.version.to_string(),
+        enabled: true,
+        settings_need_repair,
+    })
+}
+
+/// Step 4 (under the lock: the expected record, the cleanup replay) and
+/// step 5 (the revision placed); a fresh install's record is written in the
+/// same lock (step 6).
+async fn place(
+    ctx: &Arc<ExtensionsCtx>,
+    lease: &transition::SwitchLease,
+    pending: &PendingPreview,
+) -> Result<(), InstallError> {
+    let staged = pending.staged.clone();
+    let id = staged.manifest.id.clone();
+    let instance = InstanceId::installed(id.clone());
+    let expected = pending.expected.clone();
+    let token = lease.token.clone();
+    let secrets = Arc::clone(&ctx.secrets);
+    let fresh = matches!(expected, ExpectedRecord::Absent).then(|| {
+        let now = now_ms();
+        InstallRecord {
+            id: id.clone(),
+            generation: store::FIRST_GENERATION,
+            version: staged.manifest.version.clone(),
+            content_sha256: staged.content_sha256.clone(),
+            consent_sha256: staged.consent_sha256.clone(),
+            grants: staged.grants.clone(),
+            executables: staged.executables.clone(),
+            source: pending.provenance(),
+            enabled: true,
+            auto_answer_permissions: true,
+            stop_intent: None,
+            suspension: None,
+            settings: None,
+            settings_repair: None,
+            previous: None,
+            installed_at_ms: now,
+            updated_at_ms: now,
+            extra: Map::new(),
+        }
+    });
+    store::update_records(ctx, move |layout, guard, records| {
+        if !token.is_valid() {
+            return Err(InstallError::Busy {
+                instance: instance.to_string(),
+            });
+        }
+        let unchanged = match (&expected, records.get(&id)) {
+            (ExpectedRecord::Absent, None) => true,
+            (
+                ExpectedRecord::Present {
+                    generation,
+                    content_sha256,
+                },
+                Some(record),
+            ) => record.generation == *generation && record.content_sha256 == *content_sha256,
+            _ => false,
+        };
+        if !unchanged {
+            return Err(InstallError::RecordChanged { id });
+        }
+        replay_pending(layout, guard, secrets.as_ref(), &instance)?;
+        store::place_revision(
+            layout,
+            guard,
+            &id,
+            &staged.root,
+            &staged.content_sha256,
+            &staged.executables,
+        )?;
+        if let Some(record) = fresh {
+            records.extensions.insert(id, record);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The official channel's three-way check at confirm: a fresh `/resolve`
+/// of the item and revision must vouch for it (listed, revision `ok`, no
+/// disabling advisory), its `consentSha256` must equal the computed and
+/// the confirmed one, and a code revision must be approved.
+async fn official_check(
+    ctx: &Arc<ExtensionsCtx>,
+    pending: &PendingPreview,
+    consent: &ConsentSha256,
+) -> Result<(), InstallError> {
+    let instance = pending.staged.manifest.id.to_string();
+    let refuse = |message: String| InstallError::NotEligible {
+        instance: instance.clone(),
+        message,
+    };
+    let ResolvedSource::Srn {
+        item_id, revision, ..
+    } = &pending.staged.resolved
+    else {
+        return Err(refuse("the package is not an SRN revision".to_owned()));
+    };
+    let asked = Installed {
+        id: item_id.clone(),
+        revision: *revision,
+    };
+    let answers = (ctx.harness)()
+        .resolve(std::slice::from_ref(&asked))
+        .await
+        .map_err(|error| refuse(error.to_string()))?;
+    let Some(resolved) = answers.into_iter().next() else {
+        return Err(refuse("SRN gave no answer".to_owned()));
+    };
+    let state = resolved
+        .installed
+        .as_ref()
+        .filter(|state| state.revision == *revision);
+    let listed = matches!(resolved.status, ItemStatus::Public | ItemStatus::Listed)
+        && state.is_some_and(|state| state.status == VersionStatus::Ok)
+        && !resolved
+            .advisories
+            .iter()
+            .any(|advisory| advisory.disables(*revision));
+    if !listed {
+        return Err(refuse("SRN does not offer this revision now".to_owned()));
+    }
+    let extension = state.and_then(|state| state.extension.as_ref());
+    let agreed = extension.is_some_and(|extension| {
+        official_consent_agrees(extension, &pending.staged.consent_sha256, consent)
+    });
+    if !agreed {
+        return Err(refuse(
+            "SRN's consent fingerprint is not the one computed and confirmed".to_owned(),
+        ));
+    }
+    let approved =
+        !pending.staged.grants.is_code() || extension.is_some_and(|extension| extension.approved);
+    if !approved {
+        return Err(refuse(
+            "a maintainer has not approved this revision".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Removes a staging directory (best effort: startup recovery empties
+/// `.staging/` anyway).
+async fn discard_staging(ctx: &Arc<ExtensionsCtx>, staging: &Path) {
+    let layout = ctx.layout.clone();
+    let path = staging.to_path_buf();
+    if let Err(error) = store::off_thread(move || store::trash(&layout, &path)).await {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::install",
+            "[extensions] a staging directory stays until the next startup: {error}"
+        );
+    }
+}
+
+/// Cancels a preview's work and removes its staging directory.
+pub(super) async fn drop_preview(ctx: &Arc<ExtensionsCtx>, preview: PendingPreview) {
+    preview.cancel.cancel();
+    discard_staging(ctx, &preview.staging).await;
 }
 
 /// Drops a preview and its staging directory; unknown ids are fine.
 pub async fn discard(ctx: &Arc<ExtensionsCtx>, preview_id: &str) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (ctx, preview_id);
-    Err(ExtError::not_implemented("I0").into())
+    let removed = hold(&ctx.previews.entries).remove(preview_id);
+    if let Some(preview) = removed {
+        drop_preview(ctx, preview).await;
+    }
+    Ok(())
+}
+
+/// The previews past their time, taken out of the table.
+fn take_expired(ctx: &Arc<ExtensionsCtx>) -> Vec<PendingPreview> {
+    let now = now_ms();
+    let mut entries = hold(&ctx.previews.entries);
+    let expired: Vec<String> = entries
+        .iter()
+        .filter(|(_, preview)| is_expired(preview, now))
+        .map(|(id, _)| id.clone())
+        .collect();
+    expired
+        .into_iter()
+        .filter_map(|id| entries.remove(&id))
+        .collect()
 }
 
 /// Drops previews older than `cli_wire::PREVIEW_TTL_MS` once a minute until
 /// `ctx.shutdown` fires. Spawned by `transition::startup`.
 pub async fn run_preview_sweeper(ctx: Arc<ExtensionsCtx>) {
-    // NOT_IMPLEMENTED(I0)
-    let _ = ctx;
+    loop {
+        tokio::select! {
+            _ = ctx.shutdown.cancelled() => return,
+            _ = tokio::time::sleep(SWEEP_EVERY) => {}
+        }
+        for preview in take_expired(&ctx) {
+            drop_preview(&ctx, preview).await;
+        }
+    }
+}
+
+/// The name of a source kind, as `SourceView::kind` writes it.
+pub(super) fn kind_name(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Srn => "srn",
+        SourceKind::Npm => "npm",
+        SourceKind::Github => "github",
+        SourceKind::Dir => "directory",
+        SourceKind::Archive => "archive",
+        SourceKind::Index => "index",
+    }
 }
 
 /// `CODEG_HARNESS=off` refuses every network source (SRN, npm, GitHub,
 /// archive URL, index); a directory is allowed (D39).
 pub fn ensure_network_allowed(spec: &SourceSpec) -> Result<(), InstallError> {
-    // NOT_IMPLEMENTED(I0)
-    let _ = spec;
-    Err(ExtError::not_implemented("I0").into())
+    ensure_network_allowed_when(crate::harness::enabled(), spec)
+}
+
+/// [`ensure_network_allowed`] with the switch as `harness_enabled` (the
+/// installer asks its own `Harness`, which reads the same switch).
+pub(super) fn ensure_network_allowed_when(
+    harness_enabled: bool,
+    spec: &SourceSpec,
+) -> Result<(), InstallError> {
+    if !harness_enabled && spec.kind().uses_network() {
+        return Err(InstallError::NetworkDisabled {
+            kind: kind_name(spec.kind()).to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The context every source call of this operation gets: this Codeg, this
 /// platform, no size limits (the SRN source adds the official ones).
 pub fn source_context(ctx: &Arc<ExtensionsCtx>, cancel: CancellationToken) -> SourceContext {
-    // NOT_IMPLEMENTED(I0): use ctx.host.
-    let _ = ctx;
-    SourceContext::new(cancel)
+    SourceContext {
+        cancel,
+        host: ctx.host.clone(),
+        rules: PackageRules::self_installed(),
+    }
+}
+
+/// Whether two specs name the same place (selectors aside): the same
+/// package, repository and subdirectory, folder, URL, index entry or SRN
+/// item.
+fn same_location(a: &SourceSpec, b: &SourceSpec) -> bool {
+    match (a, b) {
+        (SourceSpec::Srn { item_ref: a, .. }, SourceSpec::Srn { item_ref: b, .. }) => a == b,
+        (SourceSpec::Npm { package: a, .. }, SourceSpec::Npm { package: b, .. }) => a == b,
+        (
+            SourceSpec::Github {
+                host: host_a,
+                owner: owner_a,
+                repo: repo_a,
+                subdir: subdir_a,
+                ..
+            },
+            SourceSpec::Github {
+                host: host_b,
+                owner: owner_b,
+                repo: repo_b,
+                subdir: subdir_b,
+                ..
+            },
+        ) => {
+            host_a.eq_ignore_ascii_case(host_b)
+                && owner_a.eq_ignore_ascii_case(owner_b)
+                && repo_a.eq_ignore_ascii_case(repo_b)
+                && subdir_a == subdir_b
+        }
+        (SourceSpec::Dir { path: a }, SourceSpec::Dir { path: b }) => a == b,
+        (SourceSpec::Archive { url: a, .. }, SourceSpec::Archive { url: b, .. }) => a == b,
+        (
+            SourceSpec::Index {
+                index_url: url_a,
+                expect: expect_a,
+                ..
+            },
+            SourceSpec::Index {
+                index_url: url_b,
+                expect: expect_b,
+                ..
+            },
+        ) => url_a == url_b && expect_a.id == expect_b.id,
+        _ => false,
+    }
+}
+
+/// Whether an SRN package is the item the record came from (renames keep
+/// the item id).
+fn same_srn_item(existing: &InstallRecord, staged: &StagedPackage) -> bool {
+    matches!(
+        (&existing.source.resolved, &staged.resolved),
+        (
+            ResolvedSource::Srn { item_id: a, .. },
+            ResolvedSource::Srn { item_id: b, .. },
+        ) if a == b
+    )
 }
 
 /// What confirming `staged` from `spec` does to `existing`: same source
@@ -160,9 +683,14 @@ pub fn existing_change(
     spec: &SourceSpec,
     staged: &StagedPackage,
 ) -> ExistingChange {
-    // NOT_IMPLEMENTED(I0)
-    let _ = (existing, spec, staged);
-    ExistingChange::ReplaceSource
+    let same_source = same_location(&existing.source.spec, spec) || same_srn_item(existing, staged);
+    if !same_source {
+        ExistingChange::ReplaceSource
+    } else if existing.content_sha256 == staged.content_sha256 {
+        ExistingChange::Reinstall
+    } else {
+        ExistingChange::Update
+    }
 }
 
 /// The consent prompt's contents: manifest, source, "runs code", grants,
@@ -175,22 +703,49 @@ pub fn build_preview(
     existing: Option<&InstallRecord>,
     change: Option<ExistingChange>,
 ) -> ExtensionPreview {
-    // NOT_IMPLEMENTED(I0): fill every field from `staged` and `existing`.
-    let _ = (existing, change);
+    let runs_code = staged.grants.is_code();
+    let grant_changes = existing
+        .map(|record| diff_grants(&record.grants, &staged.grants))
+        .filter(|changes| !changes.is_empty());
+    let mut notes = Vec::new();
+    if let Some(record) = existing {
+        if runs_code && grant_changes.is_none() && record.consent_sha256 != staged.consent_sha256 {
+            notes.push(
+                "The code changed since the version you agreed to; agree again to run it."
+                    .to_owned(),
+            );
+        }
+    }
+    let pins_top_level_only = staged.manifest.contributes.agents.iter().any(|agent| {
+        matches!(
+            agent.distribution,
+            AgentDistribution::Npx(_) | AgentDistribution::Uvx(_)
+        )
+    });
+    if pins_top_level_only {
+        notes.push(
+            "An npx or uvx agent pins only its top-level package; its dependencies are resolved when it is prepared."
+                .to_owned(),
+        );
+    }
     ExtensionPreview {
         id: staged.manifest.id.clone(),
         version: staged.manifest.version.to_string(),
         title: staged.manifest.title.clone(),
         description: staged.manifest.description.clone(),
         source,
-        runs_code: false,
+        runs_code,
         grants: staged.grants.clone(),
-        high_impact: Vec::new(),
+        high_impact: staged.grants.high_impact().into_iter().collect(),
         content_sha256: Some(staged.content_sha256.clone()),
         consent_sha256: staged.consent_sha256.clone(),
-        existing: None,
-        grant_changes: None,
-        notes: Vec::new(),
+        existing: existing.map(|record| ExistingInstall {
+            version: record.version.to_string(),
+            source: view::source_view_of(&record.source),
+            change: change.unwrap_or(ExistingChange::ReplaceSource),
+        }),
+        grant_changes,
+        notes,
     }
 }
 
@@ -201,111 +756,505 @@ pub fn source_view(
     resolved: Option<&ResolvedSource>,
     index_name: Option<String>,
 ) -> SourceView {
-    // NOT_IMPLEMENTED(I0): kind names per `SourceView::kind`'s docs.
-    let _ = resolved;
     SourceView {
-        kind: String::new(),
+        kind: kind_name(spec.kind()).to_owned(),
         spec: spec.to_string(),
-        resolved: None,
+        resolved: resolved.map(ResolvedSource::label),
         index: index_name,
-        official: false,
+        official: spec.channel() == InstallChannel::Official,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use codeg_extension::grants::HighImpact;
+    use codeg_extension::install::{ExtensionStatus, IndexExpectation, NpmSelector};
+    use codeg_extension::manifest::PackageVersion;
+    use codeg_extension::settings::{SecretStore, SecretValue, SettingKey};
+    use codeg_extension::testing::install::{
+        code_manifest_json, minimal_manifest_json, write_package, FakePackage, SourceCall,
+    };
+    use serde_json::{json, Value};
+
+    use super::super::transition::test_kit::{
+        field, id, instance, vouching, with_settings, Kit, Options,
+    };
+    use super::*;
+    use crate::harness::test_support::{Site, DEFAULT_ITEM_ID};
+
+    fn code(kit: &Kit, name: &str, raw: &str) -> PathBuf {
+        kit.package(
+            name,
+            &code_manifest_json(raw),
+            &[("dist/index.js", b"process.stdin.resume();\n".as_slice())],
+        )
+    }
+
+    fn staging_left(kit: &Kit) -> usize {
+        fs::read_dir(kit.layout().staging_root())
+            .map(|listing| listing.count())
+            .unwrap_or(0)
+    }
+
+    fn npm_spec() -> SourceSpec {
+        SourceSpec::Npm {
+            package: "@acme/board".to_owned(),
+            selector: NpmSelector::default(),
+        }
+    }
+
+    fn npm_resolved(version: &str) -> ResolvedSource {
+        ResolvedSource::Npm {
+            registry: "https://registry.npmjs.org".to_owned(),
+            package: "@acme/board".to_owned(),
+            version: PackageVersion::parse(version).expect("version"),
+            tarball: format!("https://registry.npmjs.org/@acme/board/-/board-{version}.tgz"),
+            integrity: "sha512-x".to_owned(),
+        }
+    }
+
+    fn fetches(kit: &Kit) -> usize {
+        kit.sources
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SourceCall::Fetch { .. }))
+            .count()
+    }
+
+    fn resolves(kit: &Kit) -> usize {
+        kit.sources
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SourceCall::Resolve(_)))
+            .count()
+    }
+
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_fresh_from_fake_source_writes_record_and_activates() {
-        // FakeSourceRegistry serving a code package: preview shows runsCode
-        // and the grants; confirm with its consent writes the record
-        // (generation 1, enabled), places installs/<id>/<sha>/, and
-        // FakeLifecycle.start is called once.
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        let preview = kit.preview(spec).await;
+        assert!(preview.preview.runs_code);
+        assert!(preview.preview.high_impact.contains(&HighImpact::RunsCode));
+        assert!(!preview.preview.grants.execution.is_empty());
+        assert!(preview.preview.existing.is_none());
+        let done = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await
+            .expect("confirm");
+        assert!(done.enabled && !done.settings_need_repair);
+        let record = kit.record("acme.board");
+        assert_eq!(record.generation, RecordGeneration::new(1));
+        assert!(record.enabled);
+        assert!(kit
+            .revision_dir("acme.board")
+            .join("dist/index.js")
+            .is_file());
+        assert_eq!(kit.starts("acme.board"), 1);
+        assert_eq!(staging_left(&kit), 0);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_rejects_when_record_changed_since_preview() {
-        // Preview records the current record generation; a concurrent update
-        // bumps it; confirm fails with `RecordChanged` and the staged dir is
-        // removed.
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        kit.install(spec.clone()).await;
+        let mut next = code_manifest_json("acme.board");
+        next["version"] = json!("1.1.0");
+        write_package(&dir, &next, &[]).expect("v2");
+        let preview = kit.preview(spec).await;
+        kit.installer
+            .set_auto_answer_permissions(&instance("acme.board"), false)
+            .await
+            .expect("a change in between");
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await;
+        assert!(matches!(refused, Err(InstallError::RecordChanged { .. })));
+        assert_eq!(staging_left(&kit), 0, "the staged copy is removed");
+        assert_eq!(kit.record("acme.board").version.to_string(), "1.0.0");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_rejects_consent_mismatch() {
-        // confirm with another fingerprint: `ConsentMismatch`; nothing
-        // placed, preview still usable until it expires.
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        let preview = kit.preview(spec).await;
+        let other = ConsentSha256::new("0".repeat(64)).expect("hex");
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &other)
+            .await;
+        assert!(matches!(refused, Err(InstallError::ConsentMismatch)));
+        assert!(kit.records().get(&id("acme.board")).is_none());
+        assert!(!kit.layout().install_dir(&id("acme.board")).exists());
+        kit.installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await
+            .expect("the preview is still usable");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_rejects_when_source_moved_since_preview() {
-        // §11.10 "预览后来源变了：拒绝安装": an npm dist-tag (movable) now
-        // resolves to another version in FakeSourceRegistry: confirm is
-        // `SelectorMoved`, nothing downloaded again, staging removed.
+        let kit = Kit::new().await;
+        let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+        let spec = npm_spec();
+        kit.sources
+            .serve(FakePackage::new(spec.clone(), npm_resolved("1.0.0"), &dir));
+        kit.sources.drift(&spec, npm_resolved("1.0.1"));
+        let preview = kit.preview(spec).await;
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await;
+        assert!(matches!(refused, Err(InstallError::SelectorMoved { .. })));
+        assert_eq!(fetches(&kit), 1, "nothing downloaded again");
+        assert_eq!(staging_left(&kit), 0);
+        assert!(kit.records().get(&id("acme.board")).is_none());
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_commits_the_staged_bytes_without_downloading_again() {
-        // FakeSourceRegistry records calls: after confirm there was exactly
-        // one fetch (at preview) and at most one resolve per movable check.
+        let kit = Kit::new().await;
+        let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+        let spec = npm_spec();
+        kit.sources
+            .serve(FakePackage::new(spec.clone(), npm_resolved("1.0.0"), &dir));
+        kit.install(spec).await;
+        assert_eq!(fetches(&kit), 1);
+        assert_eq!(resolves(&kit), 2, "one at preview, one drift check");
+        assert!(kit.revision_dir("acme.board").is_dir());
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_replace_source_keeps_data_and_settings() {
-        // §11.10 "同一个 id 替换来源：数据和设置保留": installed from a
-        // directory with data/<id>/x and settings; install the same id from
-        // an archive: preview says ReplaceSource; after confirm data/<id>/x,
-        // the settings values and the MemorySecrets values are unchanged.
+        let kit = Kit::new().await;
+        let settings = json!({ "version": 1, "fields": [
+            field("team", "string"),
+            { "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }
+        ] });
+        let manifest = with_settings(minimal_manifest_json("acme.board"), settings.clone());
+        kit.install_manifest("board", &manifest, &[]).await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        let view = access
+            .write_values(
+                &board,
+                &view.target,
+                json!({ "team": "b" }).as_object().cloned().expect("object"),
+            )
+            .await
+            .expect("values");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &SettingKey::new("token").expect("key"),
+                Some(SecretValue::new("s3cret")),
+            )
+            .await
+            .expect("secret");
+        let data = kit.layout().data_dir(&board);
+        fs::create_dir_all(&data).expect("data");
+        fs::write(data.join("x"), b"kept").expect("data file");
+
+        let mut other = with_settings(minimal_manifest_json("acme.board"), settings);
+        other["version"] = json!("1.1.0");
+        let archive_dir = kit.package("board-archive", &other, &[]);
+        let archive = SourceSpec::Archive {
+            url: "https://example.com/board.zip".to_owned(),
+            sha256: None,
+        };
+        kit.sources.serve(FakePackage::new(
+            archive.clone(),
+            ResolvedSource::Archive {
+                url: "https://example.com/board.zip".to_owned(),
+                sha256: Some("a".repeat(64)),
+            },
+            &archive_dir,
+        ));
+        let preview = kit.preview(archive.clone()).await;
+        assert_eq!(
+            preview
+                .preview
+                .existing
+                .as_ref()
+                .map(|existing| existing.change),
+            Some(ExistingChange::ReplaceSource)
+        );
+        kit.installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await
+            .expect("confirm");
+        assert_eq!(kit.record("acme.board").source.spec, archive);
+        assert_eq!(fs::read(data.join("x")).expect("data"), b"kept");
+        let view = access.view(&board).await.expect("view");
+        assert_eq!(view.values.get("team"), Some(&json!("b")));
+        assert!(view.set_secret_keys.contains("token"));
+        assert_eq!(kit.secrets.len(), 1);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_expired_preview_is_refused() {
-        // With paused time past PREVIEW_TTL_MS (or after the sweeper):
-        // confirm is `PreviewExpired`, the staging dir is gone.
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        let preview = kit.preview(spec).await;
+        if let Some(pending) = hold(&kit.ctx.previews.entries).get_mut(&preview.preview_id) {
+            pending.created_at_ms = 0;
+        }
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await;
+        assert!(matches!(refused, Err(InstallError::PreviewExpired { .. })));
+        assert_eq!(staging_left(&kit), 0);
+        assert!(take_expired(&kit.ctx).is_empty());
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_network_sources_refused_when_harness_is_off() {
-        // CODEG_HARNESS=off: preview of npm/github/archive/index/srn is
-        // `NetworkDisabled`; a directory still previews (D39).
+        let kit = Kit::with(Options {
+            harness_off: true,
+            ..Options::default()
+        })
+        .await;
+        let index = SourceSpec::Index {
+            index_url: "https://ext.acme.dev/index.json".to_owned(),
+            inner: Box::new(npm_spec()),
+            expect: IndexExpectation {
+                id: id("acme.board"),
+                version: PackageVersion::new(1, 0, 0),
+            },
+        };
+        let network = [
+            npm_spec(),
+            SourceSpec::Github {
+                host: "github.com".to_owned(),
+                owner: "acme".to_owned(),
+                repo: "board".to_owned(),
+                subdir: None,
+                git_ref: None,
+            },
+            SourceSpec::Archive {
+                url: "https://example.com/board.zip".to_owned(),
+                sha256: None,
+            },
+            SourceSpec::Srn {
+                item_ref: "acme/board".to_owned(),
+                revision: None,
+            },
+            index,
+        ];
+        for spec in network {
+            let refused = kit.installer.preview_install(spec, None).await;
+            assert!(
+                matches!(refused, Err(InstallError::NetworkDisabled { .. })),
+                "{refused:?}"
+            );
+        }
+        assert!(kit.sources.calls().is_empty(), "no source was asked");
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        kit.preview(spec).await;
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_pending_cleanup_is_replayed_before_reinstall() {
-        // A pending cleanup for the id: confirm replays it first; when the
-        // replay fails (MemorySecrets unreadable) the install is refused with
-        // `PendingCleanup` and nothing is placed.
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        let board = instance("acme.board");
+        let token = SettingKey::new("token").expect("key");
+        let left_behind = |kit: &Kit| {
+            let guard = store::lock_blocking(kit.layout(), Duration::from_secs(5)).expect("lock");
+            secrets_index::record_key(kit.layout(), &guard, &board, SecretStore::Settings, &token)
+                .expect("key");
+            kit.secrets
+                .set(
+                    &board,
+                    SecretStore::Settings,
+                    &token,
+                    &SecretValue::new("old"),
+                )
+                .expect("value");
+            secrets_index::begin_cleanup(kit.layout(), &guard, &board).expect("pending");
+        };
+
+        let preview = kit.preview(spec.clone()).await;
+        left_behind(&kit);
+        kit.secrets.unreadable.store(true, Ordering::SeqCst);
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await;
+        assert!(matches!(refused, Err(InstallError::PendingCleanup { .. })));
+        assert!(!kit.layout().install_dir(&id("acme.board")).exists());
+        kit.secrets.unreadable.store(false, Ordering::SeqCst);
+
+        let preview = kit.preview(spec).await;
+        left_behind(&kit);
+        kit.installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await
+            .expect("the cleanup is replayed, then the install goes on");
+        assert!(kit.secrets.is_empty());
+        assert!(!secrets_index::is_pending_cleanup(kit.layout(), &board).expect("index"));
+        assert!(kit.records().get(&id("acme.board")).is_some());
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_discard_removes_the_staging_dir() {
-        // discard after preview: the staging directory is gone, confirm is
-        // `PreviewExpired`; discarding an unknown id is Ok.
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        let preview = kit.preview(spec).await;
+        let staging = hold(&kit.ctx.previews.entries)
+            .get(&preview.preview_id)
+            .map(|pending| pending.staging.clone())
+            .expect("staged");
+        assert!(staging.is_dir());
+        kit.installer
+            .discard_preview(&preview.preview_id)
+            .await
+            .expect("discard");
+        assert!(!staging.exists());
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await;
+        assert!(matches!(refused, Err(InstallError::PreviewExpired { .. })));
+        kit.installer
+            .discard_preview("no-such-preview")
+            .await
+            .expect("unknown ids are fine");
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_official_requires_three_way_consent() {
-        // SRN preview through the Harness stand-in: confirm succeeds only
-        // when SRN's fresh consentSha256, the computed one and the confirmed
-        // one agree and the code revision is approved; otherwise
-        // `NotEligible` and nothing written.
+        let site = Site::start().await;
+        let kit = Kit::with(Options {
+            harness_origin: Some(site.origin.clone()),
+            ..Options::default()
+        })
+        .await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = SourceSpec::Srn {
+            item_ref: "acme/board".to_owned(),
+            revision: Some(3),
+        };
+        let resolved = ResolvedSource::Srn {
+            item_id: DEFAULT_ITEM_ID.to_owned(),
+            item_ref: "acme/board".to_owned(),
+            revision: 3,
+            version: Some("1.0.0".to_owned()),
+            archive_sha256: "0".repeat(64),
+            state_sha256: None,
+        };
+        kit.sources
+            .serve(FakePackage::new(spec.clone(), resolved, &dir));
+        let says = |value: Value| {
+            site.catalog
+                .lock()
+                .expect("catalog")
+                .resolved
+                .insert(3, value);
+        };
+
+        let preview = kit.preview(spec.clone()).await;
+        let consent = preview.preview.consent_sha256.clone();
+        assert!(preview.preview.source.official);
+        for refusal in [
+            vouching(3, &consent, false),
+            vouching(3, &ConsentSha256::new("f".repeat(64)).expect("hex"), true),
+        ] {
+            says(refusal);
+            let preview = kit.preview(spec.clone()).await;
+            let refused = kit
+                .installer
+                .confirm_install(&preview.preview_id, &consent)
+                .await;
+            assert!(
+                matches!(refused, Err(InstallError::NotEligible { .. })),
+                "{refused:?}"
+            );
+            assert!(kit.records().get(&id("acme.board")).is_none());
+        }
+        says(vouching(3, &consent, true));
+        kit.installer
+            .confirm_install(&preview.preview_id, &consent)
+            .await
+            .expect("three-way agreement");
+        assert_eq!(kit.record("acme.board").channel(), InstallChannel::Official);
     }
 
     #[tokio::test]
-    #[ignore = "I0: pending"]
     async fn install_fingerprint_changes_need_new_consent_for_code_extensions() {
-        // §11.10 指纹: an update of a code extension that only changes
-        // README.md has a different consent fingerprint (preview lists
-        // "code updated"); a declarative extension changing only README.md
-        // keeps the same fingerprint.
+        let kit = Kit::new().await;
+        let code_dir = kit.package(
+            "board",
+            &code_manifest_json("acme.board"),
+            &[
+                ("dist/index.js", b"x".as_slice()),
+                ("README.md", b"one".as_slice()),
+            ],
+        );
+        let code_spec = kit.serve(&code_dir);
+        kit.install(code_spec.clone()).await;
+        fs::write(code_dir.join("README.md"), b"two").expect("readme");
+        let preview = kit.preview(code_spec).await;
+        assert_ne!(
+            preview.preview.consent_sha256,
+            kit.record("acme.board").consent_sha256
+        );
+        assert!(preview.preview.grant_changes.is_none());
+        assert!(preview
+            .preview
+            .notes
+            .iter()
+            .any(|note| note.contains("code changed")));
+
+        let plain_dir = kit.package(
+            "notes",
+            &minimal_manifest_json("acme.notes"),
+            &[("README.md", b"one".as_slice())],
+        );
+        let plain_spec = kit.serve(&plain_dir);
+        kit.install(plain_spec.clone()).await;
+        fs::write(plain_dir.join("README.md"), b"two").expect("readme");
+        let preview = kit.preview(plain_spec).await;
+        assert_eq!(
+            preview.preview.consent_sha256,
+            kit.record("acme.notes").consent_sha256
+        );
+    }
+
+    #[tokio::test]
+    async fn install_list_item_shows_the_switch_target() {
+        let kit = Kit::new().await;
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        kit.install(spec).await;
+        let board = instance("acme.board");
+        let lease = transition::acquire(&kit.ctx, &board, SwitchOp::Update)
+            .await
+            .expect("an update in progress");
+        transition::set_switch_target(&kit.ctx, &lease, "1.1.0".to_owned());
+        let row = view::list_item(&kit.ctx, &board).await.expect("row");
+        assert_eq!(row.status, ExtensionStatus::Switching);
+        assert_eq!(row.switching_to.as_deref(), Some("1.1.0"));
+        drop(lease);
+        let row = view::list_item(&kit.ctx, &board).await.expect("row");
+        assert_eq!(row.switching_to, None);
     }
 }
