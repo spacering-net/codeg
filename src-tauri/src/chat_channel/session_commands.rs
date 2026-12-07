@@ -1555,6 +1555,18 @@ async fn resume_topic_binding_and_send_followup(
             }
             return prompt_denied_message(req.lang, reason);
         }
+        // With extensions on, a message refused on a busy reused connection
+        // comes back here on its next try (above, the topic let go of the
+        // connection): a turn still running there is someone else's, so it
+        // is not stopped — the topic lets go again and the user retries, as
+        // on a busy follow-up. Extensions off: as it always was.
+        if matches!(e, crate::acp::error::AcpError::TurnInProgress)
+            && crate::acp::prompt_admission::enabled()
+        {
+            req.bridge.lock().await.remove(&connection_id);
+            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
         req.bridge.lock().await.remove(&connection_id);
         let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
         let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
