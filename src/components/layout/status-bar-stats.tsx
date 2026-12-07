@@ -2,18 +2,23 @@
 
 import { ChartNoAxesColumn, MonitorCloud } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { UsageLimitsStatusSummary } from "@/components/usage-limits/status-bar-summary"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { STATUS_BAR_CAPSULE } from "@/components/usage-limits/status-bar-summary"
+import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { cn } from "@/lib/utils"
 
 /**
  * The workspace-stats cluster at the left end of the status bar.
  *
  * The conversation count doubles as the entry point to the Token Usage
- * dashboard — clicking it swaps the workbench route instead of opening a
- * popover, so the number is a door, not a dead end. The per-agent breakdown
- * the old popover held lives on that page in far richer form.
+ * dashboard's Usage tab — clicking it swaps the workbench route instead of
+ * opening a popover, so the number is a door, not a dead end. The per-agent
+ * breakdown the old popover held lives on that page in far richer form. The
+ * limits summary beside it is the Limits tab's entry; both are capsules on
+ * hover, as the SRN entry is.
  *
  * Both hover hints are native `title` attributes, not Radix tooltips: this is a
  * two-element status-bar cluster whose hints are one short line each, so the
@@ -27,14 +32,17 @@ export function StatusBarStats() {
   // codeg-server); local windows have no RemoteConnection in context.
   const remoteConnection = useRemoteConnection()?.connection ?? null
   const { routeId, setRoute } = useWorkbenchRoute()
-
-  if (!remoteConnection && !stats) return null
+  const tab = useUsageViewPrefs((s) => s.tab)
+  const setTab = useUsageViewPrefs((s) => s.setTab)
 
   return (
-    <div className="flex items-center gap-3">
+    // Clipped across, not down: short of room the limits entry gives way
+    // (it keeps what fits, then is cut), never the bar's other side; the
+    // capsules' focus rings still show above and below.
+    <div className="flex min-w-0 items-center gap-1 overflow-x-clip">
       {remoteConnection && (
         <span
-          className="flex max-w-40 items-center gap-1.5"
+          className="flex max-w-40 items-center gap-1.5 px-2"
           // Name on the first line, service URL on the second — the same two
           // lines the tooltip used to stack.
           title={`${remoteConnection.name}\n${remoteConnection.base_url}`}
@@ -46,11 +54,15 @@ export function StatusBarStats() {
       {stats && (
         <button
           type="button"
-          onClick={() => setRoute("tokenUsage")}
+          onClick={() => {
+            setTab("usage")
+            setRoute("tokenUsage")
+          }}
           title={t("openUsage")}
           className={cn(
-            "flex items-center gap-1.5 transition-colors hover:text-foreground",
-            routeId === "tokenUsage" && "text-foreground"
+            STATUS_BAR_CAPSULE,
+            "shrink-0",
+            routeId === "tokenUsage" && tab === "usage" && "text-foreground"
           )}
         >
           <ChartNoAxesColumn className="h-3 w-3" />
@@ -59,6 +71,7 @@ export function StatusBarStats() {
           </span>
         </button>
       )}
+      <UsageLimitsStatusSummary />
     </div>
   )
 }

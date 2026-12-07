@@ -1,0 +1,29 @@
+{
+  "buckets": [
+    {
+      "modelId": "gemini-2.5-pro",
+      "remainingAmount": "10",
+      "remainingFraction": 0.2,
+      "resetTime": "2026-12-08T00:00:00Z"
+    },
+    {
+      "modelId": "gemini-2.5-flash",
+      "remainingAmount": "80",
+      "remainingFraction": 0.8,
+      "resetTime": "2026-12-08T00:00:00Z"
+    },
+    {
+      "modelId": "gemini-3-pro-preview",
+      "remainingAmount": "100",
+      "remainingFraction": 1.0
+    },
+    {
+      "remainingFraction": 0.3,
+      "resetTime": "2026-12-08T00:00:00Z"
+    },
+    {
+      "modelId": "gemini-2.5-flash-lite",
+      "remainingFraction": "not a number"
+    }
+  ]
+}

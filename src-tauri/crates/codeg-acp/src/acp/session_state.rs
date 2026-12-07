@@ -492,6 +492,11 @@ pub struct SessionState {
     ///
     /// 仅后端内部使用，不序列化。
     pub antigravity_auth_method: Option<&'static str>,
+    /// The usage-limits report this Claude session's own rate-limit figures
+    /// go to, and the login it started on (`usage_limits::claude_binding`).
+    /// Set shortly after launch; `None` for any other agent, or a Claude
+    /// that runs on a key or gateway.
+    pub usage_limits_binding: Option<crate::usage_limits::PassiveBinding>,
     /// Pi's native `enabledModels` scope for this launch. The ACP adapter
     /// advertises every authenticated model, so the connection layer applies
     /// this Pi-only preference before publishing the model selector.
@@ -1055,6 +1060,7 @@ impl SessionState {
             env_pinned_config_option_ids: Vec::new(),
             trae_pat_sign_in: false,
             antigravity_auth_method: None,
+            usage_limits_binding: None,
             pi_enabled_model_patterns: None,
             prompt_capabilities: None,
             fork_supported: false,

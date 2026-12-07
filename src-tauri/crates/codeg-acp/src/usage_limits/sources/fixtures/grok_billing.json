@@ -1,0 +1,13 @@
+{
+  "config": {
+    "currentPeriod": {
+      "type": "USAGE_PERIOD_TYPE_WEEKLY",
+      "start": "2026-08-24T09:41:40.001370+00:00",
+      "end": "2026-08-31T09:41:40.001370+00:00"
+    },
+    "creditUsagePercent": 76.0,
+    "isUnifiedBillingUser": true,
+    "billingPeriodStart": "2026-08-24T09:41:40.001370+00:00",
+    "billingPeriodEnd": "2026-08-31T09:41:40.001370+00:00"
+  }
+}

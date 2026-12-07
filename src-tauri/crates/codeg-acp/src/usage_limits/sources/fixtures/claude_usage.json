@@ -1,0 +1,18 @@
+{
+  "five_hour": { "utilization": 62, "resets_at": "2026-12-06T09:00:00.123456+00:00" },
+  "seven_day": { "utilization": 38.0, "resets_at": "2026-12-10T01:00:00+00:00" },
+  "seven_day_opus": { "utilization": 70, "resets_at": "2026-12-10T01:00:00+00:00" },
+  "seven_day_oauth_apps": null,
+  "limits": [
+    { "kind": "weekly_scoped", "percent": 71, "resets_at": null, "is_active": true,
+      "scope": { "model": { "id": null, "display_name": "Opus" }, "surface": null } },
+    { "kind": "weekly_scoped", "percent": 12, "resets_at": "2026-12-10T01:00:00+00:00",
+      "scope": { "model": null, "surface": { "id": null, "display_name": "Claude Code" } } },
+    { "kind": "something_new", "percent": 99 }
+  ],
+  "spend": {
+    "enabled": true,
+    "used": { "amount_minor": 1240, "currency": "USD", "exponent": 2 },
+    "limit": { "amount_minor": 5000, "currency": "USD", "exponent": 2 }
+  }
+}

@@ -320,6 +320,8 @@ async fn async_main(
     // reqwest clients (including the LazyLock in check_app_update) cache the proxy
     // config at build time, so this must run before the first one is constructed.
     codeg_lib::init_proxy_from_db(&db.conn).await;
+    // The usage-limit switches hold from the first session on.
+    codeg_lib::usage_limits::service::init(&db.conn).await;
 
     // Reclaim orphaned chat scratch dirs (pre-send drafts that never bound to a
     // conversation, plus dirs left behind by deleted chat conversations).

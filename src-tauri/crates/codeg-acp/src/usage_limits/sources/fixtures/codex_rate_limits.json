@@ -1,0 +1,25 @@
+{
+  "rateLimits": {
+    "limitId": "gpt-5-codex-mini",
+    "planType": "plus",
+    "primary": { "usedPercent": 3, "windowDurationMins": 300, "resetsAt": 1796550000 }
+  },
+  "rateLimitsByLimitId": {
+    "codex": {
+      "limitId": "codex",
+      "planType": "plus",
+      "primary": { "usedPercent": 92, "windowDurationMins": 301, "resetsAt": 1796550000 },
+      "secondary": { "usedPercent": 41.0, "windowDurationMins": 10080, "resetsAt": 1797000000 },
+      "individualLimit": { "remainingPercent": 60, "resetsAt": 1798000000 },
+      "credits": { "hasCredits": true, "unlimited": false, "balance": "12.5" }
+    },
+    "gpt-5-codex-mini": {
+      "limitId": "gpt-5-codex-mini",
+      "primary": { "usedPercent": 3, "windowDurationMins": 300 }
+    }
+  },
+  "rateLimitResetCredits": {
+    "availableCount": 1,
+    "credits": [{ "status": "available", "expiresAt": 1799000000 }]
+  }
+}

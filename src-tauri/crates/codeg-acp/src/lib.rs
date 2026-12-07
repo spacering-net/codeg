@@ -33,6 +33,9 @@ pub use codeg_core::process_tree;
 pub use codeg_core::runtime_lock;
 pub mod text_generation;
 pub mod terminal;
+/// Subscription and provider limits on the Token usage page; sessions feed
+/// it what their agent reports (`acp::connection`).
+pub mod usage_limits;
 pub use codeg_core::web;
 pub use codeg_core::workspace_transfer;
 

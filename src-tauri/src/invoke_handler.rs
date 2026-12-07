@@ -768,7 +768,8 @@ mod group_17 {
     }
 }
 
-/// `crate::commands::automation`, `crate::commands::token_usage`
+/// `crate::commands::automation`, `crate::commands::token_usage`,
+/// `crate::commands::usage_limits`
 mod group_18 {
     command_group! {
         crate::commands::automation::automation_list,
@@ -786,6 +787,9 @@ mod group_18 {
         crate::commands::token_usage::token_usage_facets,
         crate::commands::token_usage::token_usage_status,
         crate::commands::token_usage::token_usage_sync,
+        crate::commands::usage_limits::usage_limits_snapshot,
+        crate::commands::usage_limits::usage_limits_refresh,
+        crate::commands::usage_limits::usage_limits_save_settings,
     }
 }
 

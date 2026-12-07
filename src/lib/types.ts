@@ -5659,6 +5659,140 @@ export interface TokenUsageFacets {
   data_end: string | null
 }
 
+// ─── Usage limits (src-tauri/crates/codeg-acp/src/usage_limits/model.rs) ───
+
+export type UsageSource =
+  | "claude"
+  | "codex"
+  | "antigravity"
+  | "deep_seek"
+  | "zhipu"
+  | "mini_max"
+  | "open_router"
+  | "kimi"
+  | "grok"
+  | "cursor"
+  | "gemini"
+  | "opencode"
+  | "pi"
+
+export type UsageWindowKind = "session" | "weekly" | "monthly" | "other"
+
+export interface UsageWindow {
+  /** `five_hour` / `weekly` / `weekly_model:{name}` / `weekly_surface:{name}`
+   *  / `monthly` / `monthly_spend` / vendor-specific. */
+  id: string
+  kind: UsageWindowKind
+  /** English fallback; the page translates by `id` / `kind`. */
+  label: string
+  /** Model, group or surface the window is about, shown as is. */
+  scope_label: string | null
+  /** 0–100. */
+  used_percent: number
+  resets_at: string | null
+  duration_mins: number | null
+  /** Non-empty when only these models draw on the window. */
+  model_scope: string[]
+}
+
+export type BalanceUnit =
+  | { kind: "currency"; code: string }
+  | { kind: "credits" }
+
+export interface UsageBalance {
+  id: string
+  label: string
+  unit: BalanceUnit
+  used: number | null
+  remaining: number | null
+  limit: number | null
+  topped_up: number | null
+  granted: number | null
+}
+
+export interface UsageFigures {
+  windows: UsageWindow[]
+  balances: UsageBalance[]
+  reset_credits: number | null
+}
+
+export type UsageProblem =
+  | { kind: "not_signed_in" }
+  | { kind: "expired"; expires_at: string | null; refreshed_by: AgentType }
+  | { kind: "rejected"; status: number }
+  | { kind: "rate_limited"; until: string }
+  | { kind: "no_subscription"; message: string | null }
+  | { kind: "outdated"; min_version: string }
+  | { kind: "failed"; message: string }
+
+export type UsageState =
+  | ({ kind: "available" } & UsageFigures)
+  | { kind: "unavailable"; problem: UsageProblem; last: UsageFigures | null }
+  | { kind: "not_fetched" }
+
+export interface UsageReport {
+  id: string
+  source: UsageSource
+  provider_name: string | null
+  account_label: string | null
+  plan_label: string | null
+  agents: AgentType[]
+  state: UsageState
+  checked_at: string | null
+  succeeded_at: string | null
+  /** Last figures a running session reported on its own. */
+  live_at: string | null
+  refresh: "auto" | "manual"
+  retry_at: string | null
+  fetching: boolean
+  /** The latest times a session of this account was turned away by a
+   *  limit: the window each hit and when it resets. Newest last. */
+  rejections: {
+    /** The conversation whose turn was turned away. */
+    conversation_id: number | null
+    window_id: string
+    resets_at: string | null
+    at: string
+  }[]
+}
+
+export type UsageNotApplicable =
+  | { kind: "api_key"; var: string }
+  | { kind: "provider_without_balance"; provider_name: string }
+  | { kind: "provider_without_key"; provider_name: string }
+  | { kind: "provider_endpoint_refused"; provider_name: string }
+  | { kind: "no_source" }
+  | { kind: "unknown_auth" }
+  | { kind: "custom_home"; var: string }
+
+export type AgentUsageStatus =
+  | { kind: "report"; report_id: string }
+  | { kind: "not_applicable"; reason: UsageNotApplicable }
+  | { kind: "off" }
+
+export interface AgentUsageRow {
+  agent_type: AgentType
+  status: AgentUsageStatus
+}
+
+export interface UsageLimitsSettings {
+  enabled: boolean
+  interval_mins: number
+  disabled_agents: AgentType[]
+  /** The tightest windows in the status bar. */
+  status_bar: boolean
+}
+
+export interface UsageLimitsSnapshot {
+  /** The backend process's run; revisions compare only within one. */
+  generation: string
+  /** Rises with every snapshot the backend produces. */
+  revision: number
+  settings: UsageLimitsSettings
+  reports: UsageReport[]
+  agents: AgentUsageRow[]
+}
+
 export interface TokenUsageSyncStatus {
   total_conversations: number
   synced_conversations: number

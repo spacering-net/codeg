@@ -291,6 +291,19 @@ fn temp_roots() -> Vec<PathBuf> {
 /// `runtime_env` wins over codeg's process env — a per-agent `GROK_HOME` in
 /// `env_json` moves the agent's state, so it must move the allowed root too.
 /// Same shape as `commands::acp::pi_agent_dir_for_env`.
+/// The agent's own home directory (its first root slot) as a launch with
+/// `runtime_env` would see it — `~/.claude`, `$CODEX_HOME`, … — for the
+/// usage-limits reader, which must look where the agent itself does. `None`
+/// when the agent has no such directory or it cannot be named safely.
+pub(crate) fn agent_home_dir(
+    agent_type: AgentType,
+    runtime_env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    agent_root_slots(agent_type)
+        .first()
+        .and_then(|slot| resolve_root_slot(slot, runtime_env))
+}
+
 fn agent_data_roots(agent_type: AgentType, runtime_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     agent_root_slots(agent_type)
         .iter()

@@ -599,16 +599,42 @@ fn antigravity_gateway_auth_method(cached: Option<&str>) -> Option<&'static str>
 /// `methodId` from the CLI's `antigravity-cli/cache/acp-auth-state.json`
 /// (`{"methodId":"gemini-api-key"}`). Unreadable or absent reads as `None`.
 fn read_antigravity_cached_auth_method(gemini_home: &Path) -> Option<String> {
+    match read_antigravity_cached_auth_state(gemini_home) {
+        AntigravityCachedAuth::Method(method) => Some(method),
+        AntigravityCachedAuth::Missing | AntigravityCachedAuth::Unreadable => None,
+    }
+}
+
+/// The CLI's cached auth method, telling a file that is not there (the CLI
+/// infers a personal Google sign-in) from one that cannot be read or parsed.
+/// The launch treats both as "nothing cached"; the usage page may not, since
+/// it must only read a Google quota for a login it knows is Google's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AntigravityCachedAuth {
+    Missing,
+    Unreadable,
+    Method(String),
+}
+
+pub(crate) fn read_antigravity_cached_auth_state(gemini_home: &Path) -> AntigravityCachedAuth {
     let path = gemini_home
         .join("antigravity-cli")
         .join("cache")
         .join("acp-auth-state.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    value
-        .get("methodId")?
-        .as_str()
-        .map(|method| method.trim().to_string())
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return AntigravityCachedAuth::Missing
+        }
+        Err(_) => return AntigravityCachedAuth::Unreadable,
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return AntigravityCachedAuth::Unreadable;
+    };
+    match value.get("methodId").and_then(serde_json::Value::as_str) {
+        Some(method) => AntigravityCachedAuth::Method(method.trim().to_string()),
+        None => AntigravityCachedAuth::Unreadable,
+    }
 }
 
 /// The Google method the panel recorded: always for Gemini Enterprise, and for
@@ -770,7 +796,7 @@ fn antigravity_gemini_dir_arg_with_inherited(
 ///
 /// 当 `antigravity_gemini_dir_arg` 传入了显式目录时直接使用该目录；
 /// 否则 `agy acp` 默认使用子进程家目录下的 `.gemini`。
-fn resolve_antigravity_launch_gemini_home(
+pub(crate) fn resolve_antigravity_launch_gemini_home(
     runtime_env: &BTreeMap<String, String>,
 ) -> Option<PathBuf> {
     resolve_antigravity_launch_gemini_home_with_inherited(
@@ -2937,6 +2963,20 @@ pub async fn spawn_agent_connection(
         }
     };
     session_state.write().await.prompt_usage_mode = prompt_usage_mode;
+    // Claude Code, and a custom agent that is the official claude-agent-acp,
+    // report their account's rate limits as they go: note which usage report
+    // they belong to and the login they start on. Off the launch path — it
+    // reads the keychain.
+    if agent_type == AgentType::ClaudeCode
+        || prompt_usage_mode != crate::acp::reported_usage::PromptUsageMode::Unsupported
+    {
+        let state = Arc::clone(&session_state);
+        let env = runtime_env.clone();
+        tokio::spawn(async move {
+            let binding = crate::usage_limits::claude_binding(agent_type, &env).await;
+            state.write().await.usage_limits_binding = binding;
+        });
+    }
     let agent = agent
         .on_spawn({
             let child_pid = Arc::clone(&child_pid);
@@ -16905,6 +16945,24 @@ async fn run_conversation_loop(
                                         "[ACP] session/prompt rejected ({e}); ending the turn \
                                          as {reason_str} and keeping the session"
                                     );
+                                    // A Claude usage limit hit before any
+                                    // `usage_update` names its window only here.
+                                    if let Some(info) =
+                                        crate::usage_limits::prompt_error_rate_limit(e.data.as_ref())
+                                    {
+                                        let (binding, conversation_id) = {
+                                            let st = state.read().await;
+                                            (st.usage_limits_binding.clone(), st.conversation_id)
+                                        };
+                                        if let Some(binding) = binding {
+                                            crate::usage_limits::observe_claude(
+                                                &binding,
+                                                conversation_id,
+                                                info,
+                                                emitter,
+                                            );
+                                        }
+                                    }
                                     if !tracked_terminal_tool_calls.is_empty() {
                                         poll_tracked_terminal_tool_calls(
                                             terminal_runtime.as_ref(),
@@ -28775,6 +28833,21 @@ async fn emit_conversation_update(
             emit_with_state(state, emitter, AcpEvent::AvailableCommands { commands }).await;
         }
         SessionUpdate::UsageUpdate(update) => {
+            // claude-agent-acp relays Claude Code's rate-limit event here
+            // (0.106+): the account's own window figures, for the usage page.
+            if let Some(info) = update
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("_claude/rateLimit"))
+            {
+                let (binding, conversation_id) = {
+                    let st = state.read().await;
+                    (st.usage_limits_binding.clone(), st.conversation_id)
+                };
+                if let Some(binding) = binding {
+                    crate::usage_limits::observe_claude(&binding, conversation_id, info, emitter);
+                }
+            }
             // A codex request that ran a hosted web search reports its
             // provider's whole search loop: the ring keeps the reading before
             // it (see `crate::acp::codex_context`) — on the window this report

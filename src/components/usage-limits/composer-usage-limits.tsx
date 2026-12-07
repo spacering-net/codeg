@@ -1,0 +1,144 @@
+"use client"
+
+import { useLocale, useTranslations } from "next-intl"
+import { useEffect, useMemo } from "react"
+
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { usageLimitsRefresh } from "@/lib/api"
+import type { AgentType } from "@/lib/types"
+import {
+  figuresOf,
+  resetClock,
+  turnsDrawOnReport,
+} from "@/lib/usage-limits/format"
+import { useNow } from "@/lib/usage-limits/use-now"
+import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
+import { cn } from "@/lib/utils"
+import { useUsageLimitsStore } from "@/stores/usage-limits-store"
+import {
+  WindowBar,
+  useHeadlineBalance,
+  useProblemText,
+  useWindowLabel,
+} from "./usage-limit-card"
+
+/**
+ * The composer's context popover ends with the limits of the account this
+ * conversation's agent draws on (plan §9.3): its windows, most strained
+ * first, with only the nearest reset written out to keep the popover narrow.
+ * Nothing for an agent with no such account, for one whose account depends
+ * on the model picked (OpenCode, Pi), or with reads switched off.
+ *
+ * Mounted only while the popover is open; opening it is a look, so it asks
+ * once for that account's read if one is due.
+ */
+export function ComposerUsageLimits({ agentType }: { agentType: AgentType }) {
+  const t = useTranslations("UsageLimits")
+  const locale = useLocale()
+  const snapshot = useUsageLimitsStore((s) => s.snapshot)
+  const ensure = useUsageLimitsStore((s) => s.ensure)
+  const offer = useUsageLimitsStore((s) => s.offer)
+  const readout = useUsageViewPrefs((s) => s.readout)
+  const setTab = useUsageViewPrefs((s) => s.setTab)
+  const route = useOptionalWorkbenchRoute()
+  const label = useWindowLabel()
+  const problemText = useProblemText()
+  const headlineBalance = useHeadlineBalance()
+  const now = useNow(30_000)
+
+  const report = useMemo(() => {
+    if (!snapshot?.settings.enabled || !turnsDrawOnReport(agentType))
+      return null
+    const row = snapshot.agents.find((r) => r.agent_type === agentType)
+    if (row?.status.kind !== "report") return null
+    const id = row.status.report_id
+    return snapshot.reports.find((r) => r.id === id) ?? null
+  }, [snapshot, agentType])
+  const reportId = report?.id ?? null
+
+  useEffect(() => ensure(), [ensure])
+  useEffect(() => {
+    if (!reportId) return
+    usageLimitsRefresh({ ids: [reportId] })
+      .then(offer)
+      .catch(() => {})
+  }, [reportId, offer])
+
+  if (!report) return null
+
+  const figures = figuresOf(report.state)
+  const windows = figures
+    ? [...figures.windows].sort((a, b) => b.used_percent - a.used_percent)
+    : []
+  const balance =
+    figures && windows.length === 0 ? headlineBalance(figures) : null
+  const note =
+    report.state.kind === "unavailable" && windows.length === 0
+      ? problemText(report.state.problem, now)
+      : null
+  if (windows.length === 0 && !balance && !note) return null
+
+  const nearest = windows
+    .filter((w) => w.resets_at && Date.parse(w.resets_at) > now)
+    .sort((a, b) => Date.parse(a.resets_at!) - Date.parse(b.resets_at!))[0]
+
+  return (
+    <div
+      className="mt-0.5 border-t border-border pt-2"
+      data-testid="composer-usage-limits"
+    >
+      <div className="flex items-center gap-1.5 text-xs leading-none font-medium">
+        <span>{t("summaryTitle")}</span>
+        {report.plan_label ? (
+          <span className="rounded border border-border px-1 text-[0.625rem] font-normal text-muted-foreground">
+            {report.plan_label}
+          </span>
+        ) : null}
+        {balance ? (
+          <span className="ms-auto font-normal tabular-nums">{balance}</span>
+        ) : null}
+      </div>
+      {note ? (
+        <p className="mt-1.5 text-xs text-muted-foreground">{note}</p>
+      ) : null}
+      {windows.length > 0 ? (
+        <div
+          className={cn(
+            "mt-2 space-y-1.5",
+            report.state.kind === "unavailable" && "opacity-60"
+          )}
+        >
+          {windows.map((window) => (
+            <WindowBar
+              key={window.id}
+              window={window}
+              readout={readout}
+              now={now}
+              meta=""
+            />
+          ))}
+        </div>
+      ) : null}
+      {nearest?.resets_at ? (
+        <p className="mt-1.5 text-[0.6875rem] text-muted-foreground">
+          {t("composerReset", {
+            window: label(nearest),
+            time: resetClock(Date.parse(nearest.resets_at), now, locale),
+          })}
+        </p>
+      ) : null}
+      {route ? (
+        <button
+          type="button"
+          className="mt-1.5 text-[0.6875rem] text-primary hover:underline"
+          onClick={() => {
+            setTab("limits")
+            route.setRoute("tokenUsage")
+          }}
+        >
+          {t("viewAllLimits")}
+        </button>
+      ) : null}
+    </div>
+  )
+}

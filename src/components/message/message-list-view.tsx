@@ -14,6 +14,7 @@ import {
 import {
   isLiveTurnId,
   useConversationRuntimeActions,
+  useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
@@ -48,6 +49,7 @@ import { LiveTurnStats } from "./live-turn-stats"
 import { LiveRunsChip, type LiveRunsList } from "./live-runs-chip"
 import { SlideSlot } from "./slide-slot"
 import { ModelLabelProvider } from "./model-label-context"
+import { TurnAgentProvider } from "./turn-agent-context"
 import { KnownInvocationsProvider } from "./known-invocations-context"
 import { RunningBackgroundAgentsProvider } from "./running-background-agents-context"
 import { DelegationStatusIndexProvider } from "./delegation-status-index-context"
@@ -1756,6 +1758,19 @@ export function MessageListView({
   const t = useTranslations("Folder.chat.messageList")
   const sharedT = useTranslations("Folder.chat.shared")
   const pageHandoffName = usePageHandoffName()
+  // A tab that opened as a draft keeps its virtual (negative) id after the
+  // row exists; the backend files a session's rejections under the row's.
+  const dbConversationId = useConversationRuntimeStore(
+    (s) => s.byConversationId.get(conversationId)?.dbConversationId ?? null
+  )
+  const turnAgent = useMemo(
+    () => ({
+      agentType,
+      conversationId:
+        dbConversationId ?? (conversationId > 0 ? conversationId : null),
+    }),
+    [agentType, conversationId, dbConversationId]
+  )
   // Resolved once for the whole thread rather than per reply: the labels are a
   // property of the agent, not of any one turn.
   const modelLabel = useModelLabels(agentType)
@@ -2800,9 +2815,11 @@ export function MessageListView({
             openInDrawer={checksOpenInDrawer}
           >
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
-              <KnownInvocationsProvider value={knownInvocations}>
-                {thread}
-              </KnownInvocationsProvider>
+              <TurnAgentProvider value={turnAgent}>
+                <KnownInvocationsProvider value={knownInvocations}>
+                  {thread}
+                </KnownInvocationsProvider>
+              </TurnAgentProvider>
             </RunningBackgroundAgentsProvider>
           </MessageChecksProvider>
         </DelegationStatusIndexProvider>

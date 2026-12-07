@@ -24,7 +24,7 @@ export function StatusBar() {
     // crowd the stats out.
     return (
       <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between text-xs text-muted-foreground">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <StatusBarSrn compact />
           <StatusBarStats />
         </div>
