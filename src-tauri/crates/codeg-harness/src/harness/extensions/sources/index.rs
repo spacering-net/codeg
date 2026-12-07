@@ -23,13 +23,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
+use codeg_extension::ids::ExtensionId;
 use codeg_extension::install::{
-    entry_spec, now_ms, parse_index, IndexEntry, IndexExpectation, IndexFile, IndexSubscription,
-    IndexVersion, ResolvedSource, Source, SourceContext, SourceError, SourceKind, SourceProvenance,
-    SourceRegistry, SourceSpec, StagedPackage, UpdateCheck,
+    entry_spec, now_ms, parse_index, IndexEntry, IndexError, IndexExpectation, IndexFile,
+    IndexSubscription, IndexVersion, ResolvedSource, Source, SourceContext, SourceError,
+    SourceKind, SourceProvenance, SourceRegistry, SourceSpec, StagedPackage, UpdateCheck,
 };
 // CCR(K0b-rt-1): `IndexStatus`, `IndexListing` are in `codeg_extension::install::view`.
 use codeg_extension::install::{IndexListing, IndexListingEntry, IndexStatus};
+use codeg_extension::manifest::PackageVersion;
 use sea_orm::DatabaseConnection;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -341,6 +343,11 @@ impl IndexCache {
         }
     }
 
+    /// Whether `url` was fetched at all (successfully or not).
+    fn has_fetch(&self, url: &str) -> bool {
+        lock(&self.fetched).contains_key(url)
+    }
+
     /// Drops everything kept for `url`.
     fn forget(&self, url: &str) {
         let mut fetched = lock(&self.fetched);
@@ -373,19 +380,36 @@ impl IndexCache {
     }
 }
 
-/// An index URL as stored and compared: without surrounding whitespace and
-/// trailing `/`.
+/// An index URL as stored and compared: without surrounding whitespace, and
+/// without trailing `/` when it has no query or fragment (a token in a
+/// query may end in `/`).
 fn normalize_url(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_owned()
+    let url = url.trim();
+    if url.contains(['?', '#']) {
+        url.to_owned()
+    } else {
+        url.trim_end_matches('/').to_owned()
+    }
 }
 
-/// [`normalize_url`], refusing anything but an `http(s)://` URL with a host
-/// (`InvalidRequest`).
+/// Whether `url` starts with `prefix`, ignoring ASCII case.
+fn has_prefix(url: &str, prefix: &str) -> bool {
+    url.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+/// [`normalize_url`], refusing anything but an URL written with `http://`
+/// or `https://` and a host (`InvalidRequest`). The written prefix is
+/// required so that [`is_insecure`] reads the same scheme the URL parser
+/// does (`http:example.com` parses as http).
 fn checked_url(url: &str) -> Result<String, InstallError> {
     let url = normalize_url(url);
     let invalid = |why: String| InstallError::InvalidRequest {
         message: format!("an index must be an http(s) URL: {why}"),
     };
+    if !has_prefix(&url, "http://") && !has_prefix(&url, "https://") {
+        return Err(invalid("write it with http:// or https://".to_owned()));
+    }
     let parsed = Url::parse(&url).map_err(|error| invalid(error.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(invalid(format!("{}: is not supported", parsed.scheme())));
@@ -398,14 +422,22 @@ fn checked_url(url: &str) -> Result<String, InstallError> {
 
 /// `http://`: shown as "not encrypted".
 fn is_insecure(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+    has_prefix(url, "http://")
 }
 
-/// The URL without its query and fragment, for messages and logs (a query
-/// may carry a token).
-fn shown_url(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
+/// The URL as messages and logs name it: scheme, host, port and path only,
+/// never its user, password, query or fragment (any may carry a credential).
+fn shown_url(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(parsed) => {
+            let host = parsed.host_str().unwrap_or_default();
+            match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
+                None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
+            }
+        }
+        Err(_) => "an index URL that does not parse".to_owned(),
+    }
 }
 
 /// The subscribed indexes, in the order they were added (missing = none).
@@ -515,7 +547,7 @@ async fn subscription_of(
 /// once; a failed first fetch still adds it, with the error in the status.
 pub async fn add(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexStatus, InstallError> {
     let url = checked_url(url)?;
-    let subscription = {
+    let (subscription, added) = {
         let _settings = ctx.indexes.settings.lock().await;
         let mut subscriptions = load_subscriptions(&ctx.db).await?;
         let existing = subscriptions
@@ -523,7 +555,7 @@ pub async fn add(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexStatus, Ins
             .find(|existing| existing.url == url)
             .cloned();
         match existing {
-            Some(existing) => existing,
+            Some(existing) => (existing, false),
             None => {
                 let subscription = IndexSubscription {
                     url: url.clone(),
@@ -537,12 +569,16 @@ pub async fn add(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexStatus, Ins
                     index = %shown_url(&url),
                     "index added"
                 );
-                subscription
+                (subscription, true)
             }
         }
     };
-    // A failure is kept in the cache and shown in the status.
-    let _ = fetch_and_record(ctx, &url).await;
+    // Adding an index already added and fetched does not fetch it again
+    // (refresh does). A failure is kept in the cache and shown in the
+    // status.
+    if added || !ctx.indexes.has_fetch(&url) {
+        let _ = fetch_and_record(ctx, &url).await;
+    }
     Ok(ctx.indexes.status(&subscription))
 }
 
@@ -630,6 +666,39 @@ pub async fn entries(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexListing
         })
         .collect();
     Ok(IndexListing { url, name, entries })
+}
+
+/// The `Index` spec that installs `version` of `id` from the index at
+/// `index_url` (the update `check_update` found): from the last successful
+/// fetch when it lists that version, else from a fresh fetch (kept in the
+/// cache, so a cold or stale cache does not lose an update the check just
+/// saw). An index that does not list it (any more) is `InvalidRequest`.
+// CCR(I5-1): for `update::preview_update`, instead of reading
+// `ctx.indexes.fetched` itself.
+pub async fn version_spec(
+    ctx: &Arc<ExtensionsCtx>,
+    index_url: &str,
+    id: &ExtensionId,
+    version: &PackageVersion,
+) -> Result<SourceSpec, InstallError> {
+    let find = |index: &IndexFile| -> Option<Result<SourceSpec, IndexError>> {
+        let entry = index.entry(id)?;
+        let listed = entry.version(version)?;
+        Some(entry_spec(index_url, entry, listed))
+    };
+    if let Some(Some(found)) = ctx.indexes.with_good(index_url, |_, index| find(index)) {
+        return found.map_err(InstallError::from);
+    }
+    let index = fetch_and_record(ctx, index_url).await?;
+    match find(&index) {
+        Some(found) => found.map_err(InstallError::from),
+        None => Err(InstallError::InvalidRequest {
+            message: format!(
+                "the index {} does not list {id} {version}",
+                shown_url(index_url)
+            ),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -1115,6 +1184,11 @@ mod tests {
 
             // Adding it again keeps one entry.
             add(&ctx, &first).await.expect("add again");
+            assert_eq!(
+                server.seen().len(),
+                1,
+                "adding it again does not fetch again"
+            );
             let status = add(&ctx, &second).await.expect("add https");
             assert!(!status.insecure);
             assert!(status.error.is_some(), "nothing listens on port 1");
@@ -1216,6 +1290,79 @@ mod tests {
             let listing = entries(&ctx, &url).await.expect("entries");
             assert_eq!(listing.name.as_deref(), Some("ACME"));
             assert_eq!(listing.entries.len(), 1);
+        })
+        .await;
+    }
+
+    #[test]
+    fn index_urls_hide_credentials_and_keep_queries() {
+        assert_eq!(
+            shown_url("https://user:secret@ext.acme.dev:8443/index.json?token=abc#x"),
+            "https://ext.acme.dev:8443/index.json"
+        );
+        assert_eq!(
+            checked_url(" https://ext.acme.dev/index.json/ ").expect("url"),
+            "https://ext.acme.dev/index.json"
+        );
+        assert_eq!(
+            checked_url("https://ext.acme.dev/index.json?token=a/").expect("url"),
+            "https://ext.acme.dev/index.json?token=a/"
+        );
+        assert!(matches!(
+            checked_url("http:ext.acme.dev/index.json"),
+            Err(InstallError::InvalidRequest { .. })
+        ));
+        assert!(is_insecure("HTTP://ext.acme.dev/index.json"));
+        assert!(!is_insecure("https://ext.acme.dev/index.json"));
+    }
+
+    #[tokio::test]
+    async fn index_version_spec_refetches_a_stale_cache() {
+        // An update found by check_update (which cannot reach the cache)
+        // is turned into its spec even when the cache predates it.
+        online(async {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ctx = installer_ctx(dir.path()).await;
+            let current = Arc::new(Mutex::new(Some(index_json("ACME", &three_versions()))));
+            let server = index_server(current.clone()).await;
+            let url = server.url("/index.json");
+            let stale: IndexFile = serde_json::from_value(index_json(
+                "ACME",
+                &[("1.1.0", json!({ "github": "acme/board#v1.1.0" }))],
+            ))
+            .expect("index");
+            ctx.indexes.record(
+                &url,
+                IndexFetch {
+                    at_ms: 1,
+                    outcome: Ok(stale),
+                },
+            );
+
+            // Listed in the cache: no fetch.
+            let spec = version_spec(&ctx, &url, &id(), &version("1.1.0"))
+                .await
+                .expect("cached");
+            assert_eq!(spec, index_spec(&url, github_spec("v1.1.0"), "1.1.0"));
+            assert!(server.seen().is_empty());
+
+            // Not in the cache yet: fetched (and kept).
+            let spec = version_spec(&ctx, &url, &id(), &version("1.2.0"))
+                .await
+                .expect("fetched");
+            assert_eq!(spec, index_spec(&url, npm_spec("1.2.0"), "1.2.0"));
+            assert_eq!(server.seen().len(), 1);
+            assert_eq!(
+                ctx.indexes
+                    .with_good(&url, |_, index| index.extensions[0].versions.len()),
+                Some(3)
+            );
+
+            // Not listed at all.
+            assert!(matches!(
+                version_spec(&ctx, &url, &id(), &version("9.9.9")).await,
+                Err(InstallError::InvalidRequest { .. })
+            ));
         })
         .await;
     }
