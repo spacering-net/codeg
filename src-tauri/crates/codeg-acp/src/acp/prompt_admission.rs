@@ -387,7 +387,17 @@ impl From<AdmissionError> for AcpError {
 /// the injected hooks report it. Synchronous and lock-free (plan §7.1); every
 /// seam asks it before building anything, and while it is `false` takes its
 /// original path.
+///
+/// With no bridge installed this answers `false` from
+/// [`ext_bridge::is_installed`](crate::acp::ext_bridge::is_installed) alone
+/// and never reaches `ext_bridge::current()`: that would lazily build the
+/// empty bridge through a `OnceLock`, and the first concurrent callers could
+/// wait on that initialisation — a blocking point the "extensions off" path
+/// must not gain.
 pub fn enabled() -> bool {
+    if !crate::acp::ext_bridge::is_installed() {
+        return false;
+    }
     crate::acp::ext_bridge::current().hooks.enabled()
 }
 

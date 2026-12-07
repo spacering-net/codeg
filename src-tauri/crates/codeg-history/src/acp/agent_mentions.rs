@@ -775,6 +775,31 @@ const FRAME_KINDS: [FrameKind; 6] = [
     FrameKind::SendRef,
 ];
 
+/// The kinds whose bare descriptor prefix cuts a title
+/// ([`cut_at_route_frame_marker`], including the halved-prefix check) — the
+/// four that existed before extensions, and deliberately not [`FRAME_KINDS`].
+///
+/// The title cut trusts a descriptor prefix without parsing the frame, so a
+/// kind belongs here only once its parser is real: with the extension kinds'
+/// parsers still stubs, a title that merely reads
+/// `{"kind":"codeg_internal_send_ref"}` would be cut to nothing and then
+/// dropped by the summary sanitizer, changing existing history while
+/// extensions are off.
+///
+/// X2: once `parse_extension_context_body` / `parse_send_ref_body` are
+/// implemented, decide whether `ExtensionContext` and `SendRef` join this list
+/// (they are only ever appended by the host after the prompt's text, so a
+/// capped first prompt can slice one like any other kind). If they do, enable
+/// `mentions_title_is_cut_at_an_extension_frame_marker` and replace
+/// `mentions_title_keeps_an_extension_frame_descriptor_while_off`; until then
+/// the latter pins that they do not.
+const TITLE_CUT_FRAME_KINDS: [FrameKind; 4] = [
+    FrameKind::AgentRoutes,
+    FrameKind::AssistantRoutes,
+    FrameKind::AssistantBrief,
+    FrameKind::Operation,
+];
+
 impl FrameKind {
     /// Opening bytes of the kind's descriptor line — the anchor of the
     /// separator-less scan and of the title cut.
@@ -1031,7 +1056,11 @@ pub fn cut_at_route_frame_marker(text: &mut String) {
     let Some(cut) = text
         .find(ROUTE_FRAME_SEPARATOR)
         .into_iter()
-        .chain(FRAME_KINDS.iter().filter_map(|kind| text.find(kind.body_prefix())))
+        .chain(
+            TITLE_CUT_FRAME_KINDS
+                .iter()
+                .filter_map(|kind| text.find(kind.body_prefix())),
+        )
         .chain(find_halved_body_prefix(text))
         .min()
     else {
@@ -1064,7 +1093,7 @@ fn find_halved_body_prefix(text: &str) -> Option<usize> {
     let capped = text.trim_end_matches('.');
     // Longest fragment first, so the cut lands at the earliest byte. The full
     // markers are excluded — `find` already covers that case.
-    FRAME_KINDS
+    TITLE_CUT_FRAME_KINDS
         .iter()
         .filter_map(|kind| {
             let prefix = kind.body_prefix();
@@ -1866,8 +1895,45 @@ then [@Reviewer](codeg://assistant/3) again",
     #[test]
     #[ignore = "X2: pending"]
     fn mentions_title_is_cut_at_an_extension_frame_marker() {
-        // `cut_at_route_frame_marker` cuts at an extension context or send-ref
-        // descriptor prefix (separator rewritten away) and at one the title cap
-        // halved, like the other kinds (`a_title_is_cut_at_any_kind_of_frame_marker`).
+        // Only if X2 adds `ExtensionContext` / `SendRef` to
+        // `TITLE_CUT_FRAME_KINDS` (see its doc comment; until then
+        // `mentions_title_keeps_an_extension_frame_descriptor_while_off` pins
+        // the opposite): `cut_at_route_frame_marker` cuts at an extension
+        // context or send-ref descriptor prefix (separator rewritten away) and
+        // at one the title cap halved, like the other kinds
+        // (`a_title_is_cut_at_any_kind_of_frame_marker`).
+    }
+
+    #[test]
+    fn mentions_title_keeps_an_extension_frame_descriptor_while_off() {
+        // The extension kinds' parsers are still stubs, so their descriptor
+        // prefixes must not cut a title: these are titles existing history may
+        // hold, and they keep reading exactly as before extensions existed.
+        for title in [
+            "{\"kind\":\"codeg_internal_send_ref\"}",
+            "{\"kind\":\"codeg_internal_extension_context\"}",
+            "review this  {\"kind\":\"codeg_internal_send_ref\",\"ver",
+            // Halved by the cap past the prefix the old kinds share.
+            "review this  {\"kind\":\"codeg_internal_extension_con...",
+            "review this  {\"kind\":\"codeg_internal_send_r...",
+        ] {
+            let mut cut = title.to_string();
+            cut_at_route_frame_marker(&mut cut);
+            assert_eq!(cut, title, "an extension descriptor alone cuts nothing");
+            assert!(!contains_internal_frames(title));
+            assert_eq!(strip_internal_frames(title), title);
+        }
+
+        // The kinds that cut before extensions still do, next to one.
+        let mut mixed = format!(
+            "review this  {}  {OPERATION_FRAME_BODY_PREFIX},\"ver",
+            SEND_REF_FRAME_BODY_PREFIX
+        );
+        cut_at_route_frame_marker(&mut mixed);
+        assert_eq!(
+            mixed,
+            format!("review this  {SEND_REF_FRAME_BODY_PREFIX}"),
+            "the cut lands at the operation marker, not the send-ref one"
+        );
     }
 }
