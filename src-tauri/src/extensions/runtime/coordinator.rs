@@ -1319,9 +1319,9 @@ impl Coordinator {
                         .then(|| Arc::clone(&current.spec))
                 })
         };
-        let Some(mut spec) = spec else {
+        if spec.is_none() {
             return;
-        };
+        }
         if self.is_closing() || !self.deps.gate.is_valid(activation) {
             return;
         }
@@ -1329,10 +1329,20 @@ impl Coordinator {
         let mut relaunched = false;
         let installed = loop {
             // A process a previous round (or a dropped start) ended must be
-            // gone before another starts.
-            if let Err(error) = self.wait_retired(activation).await {
-                break Err(error);
+            // gone before another starts. Not gone within the budget: this
+            // scheduled retry stays pending (nothing charged) and runs again
+            // once it may have.
+            if self.wait_retired(activation).await.is_err() {
+                self.keep_retry_pending(activation);
+                return;
             }
+            // Read after that wait, right before the launch: settings
+            // replaced meanwhile are what this process starts with.
+            let Some(spec) = self.current_spec(activation) else {
+                break Err(LifecycleError::NotActive {
+                    activation: activation.clone(),
+                });
+            };
             let launched = self
                 .launch(Launch {
                     spec: &spec,
@@ -1353,17 +1363,7 @@ impl Coordinator {
                 // Its settings changed while it started and it did not take
                 // them: once more, from the current spec, before anything
                 // is charged.
-                Err(NotInstalled::Relaunch) if !relaunched => {
-                    relaunched = true;
-                    match self.current_spec(activation) {
-                        Some(current) => spec = current,
-                        None => {
-                            break Err(LifecycleError::NotActive {
-                                activation: activation.clone(),
-                            })
-                        }
-                    }
-                }
+                Err(NotInstalled::Relaunch) if !relaunched => relaunched = true,
                 Err(NotInstalled::Relaunch) => break Err(not_taken(activation)),
             }
         };
@@ -1378,6 +1378,34 @@ impl Coordinator {
                 };
                 self.after_exit(activation, &exit);
             }
+        }
+    }
+
+    /// Puts `activation`'s scheduled crash restart back (without charging
+    /// another crash) when it could not run yet because a process ended
+    /// before it has not exited: it runs again after [`STALE_EXIT_WAIT`].
+    fn keep_retry_pending(&self, activation: &ActivationRef) {
+        let pending = {
+            let mut state = self.state();
+            let current = state
+                .instances
+                .get_mut(&activation.instance)
+                .and_then(|entry| entry.current.as_mut())
+                .filter(|current| {
+                    current.activation == *activation
+                        && current.running.is_none()
+                        && current.gave_up.is_none()
+                });
+            match current {
+                Some(current) => {
+                    current.retry_pending = true;
+                    true
+                }
+                None => false,
+            }
+        };
+        if pending {
+            self.schedule_restart(activation.clone(), STALE_EXIT_WAIT);
         }
     }
 
