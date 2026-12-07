@@ -1951,6 +1951,7 @@ impl ConnectionManager {
     /// An unknown, used, expired or foreign handle — and any handle while
     /// extensions are off, when none can have been handed out — is
     /// [`AcpError::PromptHandleRejected`], and nothing is sent.
+    #[codeg_macros::boxed_async]
     pub async fn send_prompt_by_handle(
         &self,
         db: &AppDatabase,
@@ -3472,6 +3473,7 @@ impl ConnectionManager {
     }
 
     /// Answer a permission card as the person looking at it.
+    #[codeg_macros::boxed_async]
     pub async fn respond_permission(
         &self,
         conn_id: &str,
@@ -3519,6 +3521,7 @@ impl ConnectionManager {
     /// drop it when nothing depends on the outcome.
     ///
     /// [`PendingSettlement::settled`]: crate::acp::ext_permission::PendingSettlement::settled
+    #[codeg_macros::boxed_async]
     pub async fn submit_permission_answer(
         &self,
         conn_id: &str,
@@ -5621,6 +5624,7 @@ impl ConnectionManager {
     /// or released. `feedback_id` is the note's stable id, the one its
     /// `FeedbackSubmitted` event, the snapshot and its submission carry. A note
     /// that is gone is [`AcpError::PromptHandleRejected`].
+    #[codeg_macros::boxed_async]
     pub async fn exchange_feedback_handle(
         &self,
         conn_id: &str,

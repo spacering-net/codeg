@@ -2134,6 +2134,7 @@ pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRew
 /// for the detail a history load hands out. Reads nothing when no turn carries
 /// a send id; when the rows cannot be read, every send id is cleared (no
 /// marker beats a wrong one).
+#[codeg_macros::boxed_async]
 pub async fn pair_prompt_rewrites(
     db: &DatabaseConnection,
     conversation_id: i32,
