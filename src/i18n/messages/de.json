@@ -13645,5 +13645,32 @@
       "rateLimited": "SRN hat Codeg gebeten, vor einem neuen Versuch zu warten.",
       "server": "SRN hat mit einem Fehler geantwortet."
     }
+  },
+  "extensions": {
+    "F0": {
+      "experimental": {
+        "title": "Experimentell",
+        "description": "Funktionen, die noch entwickelt werden. Sie können sich in späteren Versionen ändern oder entfallen.",
+        "extensions": {
+          "title": "Erweiterungen",
+          "description": "Erweiterungen installieren, die Panels, Befehle, Hooks und Agent-Werkzeuge hinzufügen. Standardmäßig aus; beim Ausschalten werden alle Erweiterungen beendet."
+        },
+        "saveFailed": "Die Einstellung konnte nicht gespeichert werden"
+      },
+      "permission": {
+        "answerRefused": "Die Antwort wurde nicht angenommen"
+      },
+      "panel": {
+        "unavailable": "Dieses Panel ist gerade nicht verfügbar.",
+        "needsNewerCodeg": "Dieses Panel benötigt eine neuere Version von Codeg."
+      }
+    },
+    "FR": {},
+    "U1": {},
+    "U3": {},
+    "U4": {},
+    "U5": {},
+    "U6": {},
+    "X3": {}
   }
 }

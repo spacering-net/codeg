@@ -13645,5 +13645,32 @@
       "rateLimited": "SRN 要求 Codeg 稍后再试。",
       "server": "SRN 返回了错误。"
     }
+  },
+  "extensions": {
+    "F0": {
+      "experimental": {
+        "title": "实验性",
+        "description": "仍在开发中的功能，以后的版本可能会调整或移除。",
+        "extensions": {
+          "title": "扩展",
+          "description": "安装扩展，为 Codeg 增加面板、命令、钩子和智能体工具。默认关闭；关闭后所有扩展都会停止。"
+        },
+        "saveFailed": "设置没有保存"
+      },
+      "permission": {
+        "answerRefused": "这次应答没有生效"
+      },
+      "panel": {
+        "unavailable": "这个面板现在不可用。",
+        "needsNewerCodeg": "这个面板需要更新版本的 Codeg。"
+      }
+    },
+    "FR": {},
+    "U1": {},
+    "U3": {},
+    "U4": {},
+    "U5": {},
+    "U6": {},
+    "X3": {}
   }
 }

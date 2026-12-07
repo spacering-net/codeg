@@ -13645,5 +13645,32 @@
       "rateLimited": "SRN a demandé à Codeg d'attendre avant de réessayer.",
       "server": "SRN a répondu par une erreur."
     }
+  },
+  "extensions": {
+    "F0": {
+      "experimental": {
+        "title": "Expérimental",
+        "description": "Fonctionnalités encore en développement. Elles peuvent changer ou disparaître dans les prochaines versions.",
+        "extensions": {
+          "title": "Extensions",
+          "description": "Installer des extensions qui ajoutent des panneaux, des commandes, des hooks et des outils pour les agents. Désactivé par défaut ; le désactiver arrête toutes les extensions."
+        },
+        "saveFailed": "Impossible d’enregistrer le réglage"
+      },
+      "permission": {
+        "answerRefused": "La réponse n’a pas été acceptée"
+      },
+      "panel": {
+        "unavailable": "Ce panneau n’est pas disponible pour le moment.",
+        "needsNewerCodeg": "Ce panneau nécessite une version plus récente de Codeg."
+      }
+    },
+    "FR": {},
+    "U1": {},
+    "U3": {},
+    "U4": {},
+    "U5": {},
+    "U6": {},
+    "X3": {}
   }
 }

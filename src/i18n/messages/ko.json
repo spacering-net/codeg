@@ -13645,5 +13645,32 @@
       "rateLimited": "SRN이 잠시 후 다시 시도하라고 요청했습니다.",
       "server": "SRN이 오류를 반환했습니다."
     }
+  },
+  "extensions": {
+    "F0": {
+      "experimental": {
+        "title": "실험적 기능",
+        "description": "아직 개발 중인 기능입니다. 이후 버전에서 바뀌거나 없어질 수 있습니다.",
+        "extensions": {
+          "title": "확장",
+          "description": "패널, 명령, 훅, 에이전트 도구를 추가하는 확장을 설치합니다. 기본값은 꺼짐이며, 끄면 모든 확장이 중지됩니다."
+        },
+        "saveFailed": "설정을 저장하지 못했습니다"
+      },
+      "permission": {
+        "answerRefused": "이 응답은 적용되지 않았습니다"
+      },
+      "panel": {
+        "unavailable": "이 패널은 지금 사용할 수 없습니다.",
+        "needsNewerCodeg": "이 패널을 사용하려면 최신 버전의 Codeg가 필요합니다."
+      }
+    },
+    "FR": {},
+    "U1": {},
+    "U3": {},
+    "U4": {},
+    "U5": {},
+    "U6": {},
+    "X3": {}
   }
 }
