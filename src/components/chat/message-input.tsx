@@ -49,6 +49,13 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { imageFilesFromClipboardApi } from "@/lib/clipboard-images"
 import { toErrorMessage } from "@/lib/app-error"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
+import {
+  draftFromDisplayCopy,
+  heldPromptOf,
+  PromptDeniedError,
+  type HeldPrompt,
+} from "@/lib/extensions/acp-compat"
+import { subscribeComposerDraft } from "@/lib/extensions/composer-draft"
 import { buildSteerPayload } from "@/lib/prompt-draft"
 import {
   stepComposerHistory,
@@ -62,6 +69,7 @@ import type {
   AvailableCommandInfo,
   PromptCapabilitiesInfo,
   PromptDraft,
+  PromptHandle,
   PromptInputBlock,
   SessionConfigOptionInfo,
   SessionModeInfo,
@@ -234,7 +242,14 @@ interface MessageInputProps {
    *  non-tiled session keeps the plain default border. Independent of
    *  `isActive` (which still drives auto-focus/connect). */
   showActiveFlow?: boolean
-  onEnqueue?: (draft: PromptDraft, modeId: string | null) => void
+  /** Queue the draft. `opts.promptHandle`: the draft is the approved display
+   *  copy of a prompt the backend holds (a steer an extension admitted and
+   *  the turn's end rerouted; plan §7.3), and the row sends that handle. */
+  onEnqueue?: (
+    draft: PromptDraft,
+    modeId: string | null,
+    opts?: { promptHandle?: PromptHandle | null }
+  ) => void
   /** Id of the queue item being edited — the stable key for (re)hydration, so
    *  switching between two items with identical display text still reloads. */
   editingItemId?: string | null
@@ -283,6 +298,14 @@ interface MessageInputProps {
   getSentHistory?: () => string[]
   injectContent?: ComposerInjectContent | null
   onInjectConsumed?: () => void
+  /**
+   * The conversation this composer writes to (its database id; `null` for a
+   * conversation without a row yet). Set only by the conversation view: it
+   * makes the composer take the drafts extensions ask for
+   * (`requestComposerDraft`, plan deltas D51) — those for this conversation,
+   * and those for the active one while `isActive`. Left unset, it takes none.
+   */
+  conversationId?: number | null
   /**
    * Give the composer box the roomier floor, for the welcome (new-conversation)
    * input; active and historical conversations keep the compact default. Owned
@@ -361,10 +384,12 @@ export function MessageInput({
   feedbackAddDisabled,
   injectContent,
   onInjectConsumed,
+  conversationId,
   getSentHistory,
   tall = false,
 }: MessageInputProps) {
   const t = useTranslations("Folder.chat.messageInput")
+  const tExt = useTranslations("extensions.X3")
   const tQueue = useTranslations("Folder.chat.messageQueue")
   // Kept as a separate binding from `t` so its call sites — exclusively
   // upload / attachment toasts — read as a single coherent group when
@@ -814,6 +839,35 @@ export function MessageInput({
     onInjectConsumed,
     hydrateFromBlocks,
   ])
+
+  // Drafts extensions ask for (`requestComposerDraft`, plan deltas D51): only
+  // filled in, never sent. An empty composer takes the text as its draft; one
+  // holding the user's own words keeps them and gets the text after a blank
+  // line, so a request never throws away what the user wrote.
+  useEffect(() => {
+    if (conversationId === undefined) return
+    return subscribeComposerDraft((request) => {
+      const target = request.target
+      const mine =
+        target.kind === "active"
+          ? isActive
+          : conversationId !== null && target.conversationId === conversationId
+      if (!mine) return false
+      const handle = editorRef.current
+      const editor = handle?.getEditor()
+      if (!handle || !editor) return false
+      if (isComposerEmpty(editor)) {
+        handle.setText(request.text)
+      } else {
+        const existing = serializeDocToText(editor.state.doc)
+        handle.focus()
+        handle.insertTextAtCursor(`${blankLineAfter(existing)}${request.text}`)
+      }
+      setComposerEmpty(isComposerEmpty(editor))
+      handle.focus()
+      return true
+    })
+  }, [conversationId, isActive])
 
   // A skill / expert badge freezes its invocation prefix (`$` for Codex, `/`
   // elsewhere) at insert time. On the welcome page users routinely click a
@@ -1747,9 +1801,18 @@ export function MessageInput({
         resetComposer()
       }
     }
-    const enqueueInstead = () => {
+    // `held`: the backend admitted the steer and holds it (plan §7.3), so
+    // the queue takes its handle and approved display copy, not the draft.
+    const enqueueInstead = (held?: HeldPrompt | null) => {
       if (!onEnqueue) return
-      onEnqueue(draft, showModeSelector ? effectiveModeId : null)
+      const modeId = showModeSelector ? effectiveModeId : null
+      if (held) {
+        onEnqueue(draftFromDisplayCopy(held.display), modeId, {
+          promptHandle: held.handle,
+        })
+      } else {
+        onEnqueue(draft, modeId)
+      }
       clearSentDraft()
       toast.info(t("steerQueuedInstead"))
     }
@@ -1760,9 +1823,12 @@ export function MessageInput({
       await onSteer(payload.text, payload.blocks)
       clearSentDraft()
     } catch (err) {
-      if (isNoActiveTurnRejection(err)) {
+      if (err instanceof PromptDeniedError) {
+        // An extension refused it: nothing was sent, the draft stays.
+        toast.error(tExt("steerDenied"), { description: err.reason })
+      } else if (isNoActiveTurnRejection(err)) {
         // The turn ended in the race window — reroute through the queue.
-        enqueueInstead()
+        enqueueInstead(heldPromptOf(err))
       } else {
         toast.error(
           t(steerChannel === "pull" ? "steerNoteFailed" : "steerFailed"),
@@ -1785,6 +1851,7 @@ export function MessageInput({
     resetComposer,
     steerChannel,
     t,
+    tExt,
   ])
 
   // Navigation/confirm/escape keys for the `/` (commands) and `$` (Codex skills)

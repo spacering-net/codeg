@@ -38,15 +38,27 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { useAcpEvent } from "@/contexts/acp-connections-context"
-import { acpGetSessionSnapshot, submitSessionFeedback } from "@/lib/api"
+import {
+  acpGetSessionSnapshot,
+  exchangeSessionFeedbackHandle,
+  submitSessionFeedback,
+} from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { heldPromptOf, PromptDeniedError } from "@/lib/extensions/acp-compat"
 import { notify } from "@/lib/notify"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
 import type {
   ConnectionStatus,
   FeedbackItem,
   PromptInputBlock,
+  PromptReroute,
 } from "@/lib/types"
+
+/** A note resent as an ordinary prompt of its own text: nothing is held for
+ *  it (`handle: null`), the way every resend went before extensions. */
+function plainResend(text: string): PromptReroute {
+  return { handle: null, display: { text, blocks: [{ type: "text", text }] } }
+}
 
 /** Merge snapshot-hydrated notes with live ones, keyed by id; live entries win
  *  (they carry the most recent status). Snapshot order first, live-only after. */
@@ -78,8 +90,14 @@ export interface UseSessionFeedbackArgs {
    */
   steeredMessageIds?: readonly string[]
   /** Reroute a note as an ordinary prompt when the turn ended before it could be
-   *  submitted (turn-end race). */
-  onResendAsPrompt?: (text: string) => void
+   *  submitted (turn-end race), or when the user resends an unread one. With a
+   *  `handle`, the backend holds the prompt (an extension admitted it; plan
+   *  §7.3): queue the handle with `display`. With `handle: null`, queue
+   *  `display.text` as an ordinary prompt, as before extensions. */
+  onResendAsPrompt?: (resend: PromptReroute) => void
+  /** The "Experimental: Extensions" switch. While it is off a resend never
+   *  asks the backend for a handle. */
+  extensionsEnabled?: boolean
 }
 
 export interface UseSessionFeedback {
@@ -140,8 +158,10 @@ export function useSessionFeedback({
   enabled,
   steeredMessageIds,
   onResendAsPrompt,
+  extensionsEnabled = false,
 }: UseSessionFeedbackArgs): UseSessionFeedback {
   const t = useTranslations("LiveFeedback")
+  const tExt = useTranslations("extensions.X3")
   const [notes, setNotes] = useState<FeedbackItem[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -410,10 +430,20 @@ export function useSessionFeedback({
         )
         setDialogOpen(false)
       } catch (err: unknown) {
-        if (isNoActiveTurnRejection(err) && onResendAsPrompt) {
+        if (err instanceof PromptDeniedError) {
+          // An extension refused the note: nothing was recorded. The dialog
+          // stays open with the text, and says why.
+          notify({
+            level: "warning",
+            key: `feedback-denied:${connectionId}`,
+            title: tExt("noteDenied"),
+            description: err.reason,
+          })
+        } else if (isNoActiveTurnRejection(err) && onResendAsPrompt) {
           // The turn ended between opening the dialog and sending. Fall back to
-          // a normal prompt so the user's intent isn't lost.
-          onResendAsPrompt(text)
+          // a normal prompt so the user's intent isn't lost — the prompt the
+          // backend already admitted and holds, when it does.
+          onResendAsPrompt(heldPromptOf(err) ?? plainResend(text))
           setDialogOpen(false)
           toast.info(t("turnEndedResent"))
         } else {
@@ -437,6 +467,7 @@ export function useSessionFeedback({
       onResendAsPrompt,
       reconcileChannel,
       t,
+      tExt,
     ]
   )
 
@@ -485,6 +516,13 @@ export function useSessionFeedback({
   // same queue hand-off the dialog's turn-end race uses, and the queue
   // auto-flushes against a connected session — so on an already-finished turn
   // this sends immediately rather than parking.
+  //
+  // With extensions on, the note was admitted when it was submitted, so it is
+  // not resent as text (its hooks would run twice): it is traded for a
+  // one-time prompt handle, and the queue sends that (plan §7.3 "resend").
+  // Each resend gets a handle of its own, and the backend keeps each original
+  // until it is sent, so a second queued resend outlives the turn the first
+  // one starts.
   const resendNote = useCallback(
     (id: string) => {
       // Tombstone first, not `notesRef`: two clicks landing in the same tick
@@ -495,9 +533,24 @@ export function useSessionFeedback({
       if (!note) return
       dismissedRef.current.add(id)
       setNotes((prev) => prev.filter((n) => n.id !== id))
-      onResendAsPrompt?.(note.text)
+      const resend = onResendAsPrompt
+      if (!resend) return
+      if (!extensionsEnabled || !connectionId) {
+        resend(plainResend(note.text))
+        return
+      }
+      void exchangeSessionFeedbackHandle(connectionId, id).then(
+        (reroute) =>
+          resend(reroute.handle ? reroute : plainResend(reroute.display.text)),
+        (error: unknown) => {
+          // No handle to be had (the note is gone, an older backend): resend
+          // the text, as before extensions, rather than drop the note.
+          console.error("[LiveFeedback] exchange feedback handle:", error)
+          resend(plainResend(note.text))
+        }
+      )
     },
-    [onResendAsPrompt]
+    [onResendAsPrompt, extensionsEnabled, connectionId]
   )
 
   // `connectionId` belongs here, not only in `canSubmit`: a note rides

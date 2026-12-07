@@ -15,12 +15,18 @@
  * Pure: no transport, no React. `@/lib/api` uses them.
  */
 
+import type { PromptRewindTarget } from "@/lib/api"
 import { TurnBusyError } from "@/lib/turn-busy"
 import type {
   FeedbackItem,
   FeedbackSubmitOutcome,
   PermissionSettlement,
   PromptDenial,
+  PromptDisplayCopy,
+  PromptDraft,
+  PromptHandle,
+  PromptInputBlock,
+  PromptReroute,
   PromptSendOutcome,
 } from "@/lib/types"
 
@@ -130,17 +136,19 @@ export function readPermissionSettlement(raw: unknown): PermissionSettlement {
  * otherwise. `admitted` → done; `denied` → {@link PromptDeniedError} (shown
  * like any failed send); `rerouted` (never with the switch off: it replaces
  * `TurnInProgress` only after an extension admitted the prompt) →
- * `TurnBusyError`, the "turn in progress" path, so the composer queues the
- * draft as it does today.
+ * `TurnBusyError`, the "turn in progress" path. The error carries the held
+ * prompt ({@link heldPromptOf}): the conversation view queues its handle and
+ * display copy; a caller that does not know handles queues the draft as it
+ * always did.
  */
 export function admittedOrThrow(outcome: PromptSendOutcome): void {
   switch (outcome.kind) {
     case "admitted":
       return
     case "rerouted":
-      // NOT_IMPLEMENTED(X3): queue `outcome.handle` with `outcome.display`
-      // and send it later with `promptHandle`, instead of the raw draft.
-      throw new TurnBusyError()
+      // Rejected exactly as a busy turn always was; a caller that queues
+      // handles reads the held prompt off it (`heldPromptOf`).
+      throw holdingPrompt(new TurnBusyError(), outcome)
     case "denied":
       throw new PromptDeniedError(outcome)
   }
@@ -159,12 +167,114 @@ export function feedbackItemOrThrow(
     case "submitted":
       return outcome.item
     case "rerouted":
-      // NOT_IMPLEMENTED(X3): queue `outcome.handle` (and show
-      // `outcome.display`) instead when the switch is on.
-      throw new Error(NO_ACTIVE_TURN_FEEDBACK_MESSAGE)
+      // The old `NoActiveTurn` rejection either way; with a handle it also
+      // carries the held prompt (`heldPromptOf`) for the caller to queue.
+      throw holdingPrompt(new Error(NO_ACTIVE_TURN_FEEDBACK_MESSAGE), outcome)
     case "denied":
       throw new PromptDeniedError(outcome)
   }
+}
+
+/**
+ * A prompt or note the backend admitted but did not consume, held for a later
+ * send (plan §7.3): its one-time handle and the approved display copy. The
+ * composer queues these instead of the draft and sends the handle back as
+ * `acp_prompt`'s `promptHandle`.
+ */
+export interface HeldPrompt {
+  handle: PromptHandle
+  display: PromptDisplayCopy
+}
+
+/** The held prompt each rerouted rejection stands for. Kept beside the error
+ *  rather than on it, so the rejection itself is exactly the old one. */
+const heldPrompts = new WeakMap<object, HeldPrompt>()
+
+function holdingPrompt<E extends Error>(error: E, reroute: PromptReroute): E {
+  if (reroute.handle) {
+    heldPrompts.set(error, { handle: reroute.handle, display: reroute.display })
+  }
+  return error
+}
+
+/**
+ * The held prompt a rejection from {@link admittedOrThrow} or
+ * {@link feedbackItemOrThrow} carries; `null` for every other error, and for
+ * a reroute without a handle (nothing was admitted — the caller resends its
+ * own draft, as before extensions).
+ */
+export function heldPromptOf(error: unknown): HeldPrompt | null {
+  if (!error || typeof error !== "object") return null
+  return heldPrompts.get(error) ?? null
+}
+
+/**
+ * A display copy as a queued draft: what the queue row shows and what the
+ * optimistic message is built from when the handle goes out. The backend
+ * ignores the blocks of a send that carries a handle.
+ */
+export function draftFromDisplayCopy(display: PromptDisplayCopy): PromptDraft {
+  const blocks: PromptInputBlock[] = display.blocks.map((block) =>
+    block.type === "image"
+      ? { type: "image", data: block.data, mime_type: block.mime_type }
+      : { type: "text", text: block.text }
+  )
+  return {
+    blocks: blocks.length > 0 ? blocks : [{ type: "text", text: display.text }],
+    displayText: display.text,
+  }
+}
+
+/** What a send asks `acp_prompt` for (`acpPromptOutcome`'s arguments). */
+export interface PromptSendRequest {
+  folderId?: number | null
+  conversationId?: number | null
+  clientMessageId?: string | null
+  rewind?: PromptRewindTarget | null
+  promptHandle?: PromptHandle | null
+}
+
+/**
+ * `acpPromptOutcome`'s arguments for a send. A handle goes out without the
+ * blocks (the backend sends what it holds; the display copy's images would
+ * only weigh the request down) and never with an edited message's `rewind`:
+ * an edit is new content, so it is admitted afresh. Without a handle the
+ * request is the one sends have always made.
+ */
+export function promptSendArgs(
+  blocks: PromptInputBlock[],
+  request: PromptSendRequest = {}
+): {
+  blocks: PromptInputBlock[]
+  options: {
+    folderId: number | null
+    conversationId: number | null
+    clientMessageId: string | null
+    rewind: PromptRewindTarget | null
+    promptHandle: PromptHandle | null
+  }
+} {
+  const rewind = request.rewind ?? null
+  const promptHandle = rewind ? null : (request.promptHandle ?? null)
+  return {
+    blocks: promptHandle ? [] : blocks,
+    options: {
+      folderId: request.folderId ?? null,
+      conversationId: request.conversationId ?? null,
+      clientMessageId: request.clientMessageId ?? null,
+      rewind,
+      promptHandle,
+    },
+  }
+}
+
+/**
+ * The reason to show under a permission card whose answer was refused
+ * (plan deltas D52): the card stays, with this line under it. `null` for any
+ * other failure, which is reported as before.
+ */
+export function permissionRefusalOf(error: unknown): string | null {
+  return error instanceof PermissionAnswerRefusedError ? error.reason : null
 }
 
 /**

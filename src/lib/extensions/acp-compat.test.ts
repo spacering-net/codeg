@@ -1,12 +1,17 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { isNoActiveTurnRejection, TurnBusyError } from "@/lib/turn-busy"
 import type { FeedbackItem } from "@/lib/types"
 
 import {
   admittedOrThrow,
+  draftFromDisplayCopy,
   feedbackItemOrThrow,
+  heldPromptOf,
+  NO_ACTIVE_TURN_FEEDBACK_MESSAGE,
   permissionAnswerOrThrow,
+  permissionRefusalOf,
+  promptSendArgs,
   PermissionAnswerRefusedError,
   PromptDeniedError,
   readFeedbackOutcome,
@@ -14,6 +19,7 @@ import {
   readPromptOutcome,
   settledOrThrow,
 } from "./acp-compat"
+import { deliverQueuedSteer } from "@/lib/queued-steer"
 
 const item: FeedbackItem = {
   id: "6a0e",
@@ -139,5 +145,162 @@ describe("permission settlement", () => {
     expect(() =>
       permissionAnswerOrThrow({ kind: "invalidState", reason: "no" })
     ).toThrow(PermissionAnswerRefusedError)
+  })
+})
+
+// X3: the prompt-side callers (plan §7.3, §11.10 "every prompt source").
+// With the switch off the backend only ever answers `admitted`, and a
+// `rerouted` note without a handle — every entry point must then behave
+// exactly as it did before extensions.
+describe("prompt handles (X3)", () => {
+  const blocks = [{ type: "text" as const, text: "fix PROJ-142" }]
+  const rewritten = {
+    text: "fix PROJ-142 (Jira: login fails)",
+    blocks: [
+      { type: "text" as const, text: "fix PROJ-142 (Jira: login fails)" },
+    ],
+  }
+
+  function thrownBy(run: () => unknown): unknown {
+    try {
+      run()
+    } catch (error) {
+      return error
+    }
+    throw new Error("expected a throw")
+  }
+
+  it("keeps every changed entry point as before while extensions are off", async () => {
+    // A rerouted note without a handle: the old NoActiveTurn rejection,
+    // holding nothing — the composer and the dialog resend their own draft.
+    const note = thrownBy(() =>
+      feedbackItemOrThrow({ kind: "rerouted", handle: null, display })
+    )
+    expect(note).toBeInstanceOf(Error)
+    expect((note as Error).message).toBe(NO_ACTIVE_TURN_FEEDBACK_MESSAGE)
+    expect(isNoActiveTurnRejection(note)).toBe(true)
+    expect(heldPromptOf(note)).toBeNull()
+
+    // A send: the request is the one sends always made.
+    const send = promptSendArgs(blocks, {
+      folderId: 3,
+      conversationId: 12,
+      clientMessageId: "optimistic-1",
+    })
+    expect(send.blocks).toBe(blocks)
+    expect(send.options).toEqual({
+      folderId: 3,
+      conversationId: 12,
+      clientMessageId: "optimistic-1",
+      rewind: null,
+      promptHandle: null,
+    })
+    expect(promptSendArgs(blocks).options).toEqual({
+      folderId: null,
+      conversationId: null,
+      clientMessageId: null,
+      rewind: null,
+      promptHandle: null,
+    })
+
+    // A queued steer whose turn ended: prioritized, nothing held.
+    const prioritize = vi.fn()
+    const hold = vi.fn()
+    expect(
+      await deliverQueuedSteer(
+        async () => {
+          throw note
+        },
+        prioritize,
+        hold
+      )
+    ).toBe(false)
+    expect(hold).not.toHaveBeenCalled()
+    expect(prioritize).toHaveBeenCalledWith()
+
+    // Errors of every other kind hold nothing either.
+    expect(heldPromptOf(new TurnBusyError())).toBeNull()
+    expect(heldPromptOf("no active turn")).toBeNull()
+    expect(heldPromptOf(null)).toBeNull()
+  })
+
+  it("carries the held prompt of a rerouted send and note", async () => {
+    const sent = thrownBy(() =>
+      admittedOrThrow({ kind: "rerouted", handle: "ph-1", display: rewritten })
+    )
+    // Still the busy rejection for a caller that does not take handles.
+    expect(sent).toBeInstanceOf(TurnBusyError)
+    expect(heldPromptOf(sent)).toEqual({ handle: "ph-1", display: rewritten })
+
+    const note = thrownBy(() =>
+      feedbackItemOrThrow({
+        kind: "rerouted",
+        handle: "ph-2",
+        display: rewritten,
+      })
+    )
+    expect(isNoActiveTurnRejection(note)).toBe(true)
+    expect(heldPromptOf(note)).toEqual({ handle: "ph-2", display: rewritten })
+
+    // The queued steer takes the held prompt before it is prioritized.
+    const order: string[] = []
+    await deliverQueuedSteer(
+      async () => {
+        throw note
+      },
+      () => order.push("prioritize"),
+      (held) => order.push(`hold ${held.handle}`)
+    )
+    expect(order).toEqual(["hold ph-2", "prioritize"])
+
+    // The queue row shows the approved display copy.
+    expect(draftFromDisplayCopy(rewritten)).toEqual({
+      blocks: rewritten.blocks,
+      displayText: rewritten.text,
+    })
+    expect(draftFromDisplayCopy({ text: "only text", blocks: [] })).toEqual({
+      blocks: [{ type: "text", text: "only text" }],
+      displayText: "only text",
+    })
+  })
+
+  it("sends a handle without blocks, and never with an edited message's rewind", () => {
+    const held = promptSendArgs(blocks, {
+      conversationId: 12,
+      clientMessageId: "optimistic-2",
+      promptHandle: "ph-1",
+    })
+    expect(held.blocks).toEqual([])
+    expect(held.options.promptHandle).toBe("ph-1")
+    expect(held.options.rewind).toBeNull()
+
+    // An edit and resend is new content: admitted afresh, with its blocks.
+    const rewind = { agentMessageId: "msg-7", text: "old text" }
+    const edited = promptSendArgs(blocks, {
+      conversationId: 12,
+      clientMessageId: "optimistic-3",
+      rewind,
+      promptHandle: "ph-1",
+    })
+    expect(edited.blocks).toBe(blocks)
+    expect(edited.options.rewind).toEqual(rewind)
+    expect(edited.options.promptHandle).toBeNull()
+  })
+
+  it("keeps a mirrored permission card and says why its answer was refused", () => {
+    // `personalAgentRespondPermission` rejects with this on `invalidState`:
+    // the card is not cleared, and its reason goes under it (deltas D52).
+    const refused = thrownBy(() =>
+      permissionAnswerOrThrow({
+        kind: "invalidState",
+        reason: "the extension may not answer this one",
+      })
+    )
+    expect(permissionRefusalOf(refused)).toBe(
+      "the extension may not answer this one"
+    )
+    // Every other failure is reported as before, without the line.
+    expect(permissionRefusalOf(new Error("network down"))).toBeNull()
+    expect(permissionRefusalOf("boom")).toBeNull()
   })
 })
