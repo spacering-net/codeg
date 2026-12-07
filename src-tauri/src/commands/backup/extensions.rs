@@ -568,20 +568,17 @@ fn entry_path(entry: &TreeEntry) -> &str {
     }
 }
 
-/// Whether the empty directory `dir` (a revision-relative path) may meet a
-/// file or link of `taken` on some file system: names one of them, lies
-/// below one, or has one below it (then it is not empty).
+/// Whether the empty directory `dir` (a revision-relative path) meets a
+/// file or link of `taken`, compared ignoring case as the package rules do
+/// (`tree_hash::check_entries`): names one of them, lies below one, or has
+/// one below it (then it is not empty). Any other collision a file system
+/// may make is caught when the directories are created level by level
+/// (`create_real_dirs`), before any link exists.
 fn conflicts_with(dir: &str, taken: &[&str]) -> bool {
-    let dir_depth = dir.split('/').count();
+    let dir = dir.to_lowercase();
     taken.iter().any(|path| {
-        let depth = path.split('/').count();
-        let (shorter, longer, short_depth) = if depth <= dir_depth {
-            (*path, dir, depth)
-        } else {
-            (dir, *path, dir_depth)
-        };
-        let prefix: Vec<&str> = longer.split('/').take(short_depth).collect();
-        tree_hash::paths_may_alias(shorter, &prefix.join("/"))
+        let path = path.to_lowercase();
+        path == dir || is_strictly_inside(&path, &dir) || is_strictly_inside(&dir, &path)
     })
 }
 
