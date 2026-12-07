@@ -26,7 +26,11 @@
 //!   [`crate::tree_hash::MAX_LINK_CHECK_WORK`] steps are refused;
 //! - bytes are counted while they are written: the official channel's limits
 //!   ([`UnpackLimits`]) stop at the first byte over; self-installed packages
-//!   have none, and a full disk is an ordinary I/O error.
+//!   have none, and a full disk is an ordinary I/O error;
+//! - in a zip, everything under the top-level `__MACOSX/` folder (the
+//!   resource forks macOS "Compress" adds) is skipped, by
+//!   [`unpack_zip`] and [`list_archive_entries`] alike; every other entry,
+//!   `._*` files included, is unpacked as usual (deltas D88).
 //!
 //! [`UnpackOptions::strip_components`] drops leading directories (npm's
 //! `package/`, GitHub's `<owner>-<repo>-<sha>/`); [`UnpackOptions::subdir`]
@@ -128,7 +132,8 @@ pub struct UnpackReport {
     pub bytes: u64,
     /// Symbolic links created.
     pub symlinks: u64,
-    /// Entries outside the kept part (stripped or outside `subdir`).
+    /// Entries outside the kept part (stripped, outside `subdir`, or under a
+    /// zip's top-level `__MACOSX/`).
     pub skipped: u64,
     /// Package paths of the files with an execute bit in the archive.
     pub executables: BTreeSet<String>,
@@ -303,6 +308,43 @@ fn archive_error(error: impl std::fmt::Display) -> UnpackError {
     UnpackError::Archive {
         message: error.to_string(),
     }
+}
+
+/// The folder macOS "Compress" adds at the top of a zip for resource forks
+/// and extended attributes; not part of any package (deltas D88).
+const MACOS_ZIP_METADATA_DIR: &str = "__MACOSX";
+
+/// Whether a zip entry is the top-level `__MACOSX/` directory or inside it
+/// (`\` read as a separator, empty and `.` segments ignored, as
+/// `Extractor::map` does). A regular file named `__MACOSX` is not; an
+/// absolute name or one with a `..` segment is left to `map` to refuse.
+fn is_macos_zip_metadata(raw: &str, is_dir: bool) -> bool {
+    let raw = raw.replace('\\', "/");
+    if raw.starts_with('/') {
+        return false;
+    }
+    let segments: Vec<&str> = raw
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    if segments.contains(&"..") {
+        return false;
+    }
+    match segments.as_slice() {
+        [first] => is_dir && *first == MACOS_ZIP_METADATA_DIR,
+        [first, ..] => *first == MACOS_ZIP_METADATA_DIR,
+        [] => false,
+    }
+}
+
+/// Whether a zip entry is a directory: its name ends with a separator, or
+/// its Unix mode says so. Listing, the `__MACOSX/` check and unpacking all
+/// use this one rule.
+fn zip_entry_is_dir(file: &zip::read::ZipFile<'_>) -> bool {
+    file.is_dir()
+        || file
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o040000)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,7 +827,13 @@ pub fn unpack_zip<R: Read + Seek>(
         extractor.check_cancel()?;
         let mut file = archive.by_index(index).map_err(archive_error)?;
         let raw = file.name().to_owned();
-        let is_dir = file.is_dir();
+        let is_dir = zip_entry_is_dir(&file);
+        if is_macos_zip_metadata(&raw, is_dir) {
+            if !is_dir {
+                extractor.report.skipped += 1;
+            }
+            continue;
+        }
         let Some(path) = extractor.map(&raw)? else {
             if !is_dir {
                 extractor.report.skipped += 1;
@@ -850,7 +898,10 @@ pub fn unpack_archive_file(
 
 /// The entry names of an archive file (`/`-separated, unchecked), to decide
 /// [`UnpackOptions::strip_components`] (see [`common_top_dir`]) before
-/// unpacking.
+/// unpacking. A directory entry's name always ends with `/` (a tar may
+/// write one without it; a zip may mark one only by its mode), so a
+/// one-segment name without `/` is a file. A zip's top-level `__MACOSX/`
+/// entries are left out, as [`unpack_zip`] skips them.
 pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> {
     let mut file = fs::File::open(archive).map_err(io_at(archive))?;
     let mut head = [0u8; 512];
@@ -871,7 +922,15 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
             let mut zip = zip::ZipArchive::new(reader).map_err(archive_error)?;
             for index in 0..zip.len() {
                 let entry = zip.by_index(index).map_err(archive_error)?;
-                names.push(entry.name().replace('\\', "/"));
+                let is_dir = zip_entry_is_dir(&entry);
+                if is_macos_zip_metadata(entry.name(), is_dir) {
+                    continue;
+                }
+                let mut name = entry.name().replace('\\', "/");
+                if is_dir && !name.ends_with('/') {
+                    name.push('/');
+                }
+                names.push(name);
             }
         }
         Some(format) => {
@@ -888,7 +947,11 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
                 if entry_type.is_pax_global_extensions() || entry_type.is_pax_local_extensions() {
                     continue;
                 }
-                names.push(utf8(entry.path_bytes().into_owned())?);
+                let mut name = utf8(entry.path_bytes().into_owned())?;
+                if entry_type.is_dir() && !name.ends_with('/') {
+                    name.push('/');
+                }
+                names.push(name);
             }
         }
         None => {
