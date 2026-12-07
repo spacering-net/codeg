@@ -1634,7 +1634,7 @@ const ENTRY_REPLACING_NODE_OPTIONS: [&str; 19] = [
 /// `--redirect-warnings ./warnings.log`). Any other option taking a value
 /// must attach it with `=`: Codeg cannot tell a bare value from the word
 /// node would run instead of the script.
-const VALUE_NODE_OPTIONS: [&str; 49] = [
+const VALUE_NODE_OPTIONS: [&str; 48] = [
     "-r",
     "-C",
     "--require",
@@ -1647,7 +1647,6 @@ const VALUE_NODE_OPTIONS: [&str; 49] = [
     "--input-type",
     "--experimental-default-type",
     "--experimental-config-file",
-    "--es-module-specifier-resolution",
     "--watch-path",
     "--watch-kill-signal",
     "--inspect-port",
