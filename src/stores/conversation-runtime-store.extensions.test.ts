@@ -24,6 +24,7 @@ import {
   resetConversationRuntimeStore,
   selectTimelineTurns,
   useConversationRuntimeStore,
+  userTurnExtensionFieldsOf,
 } from "@/stores/conversation-runtime-store"
 
 const CID = 42
@@ -286,5 +287,44 @@ describe("APPEND_VIEWER_USER_TURN", () => {
     // Asked once: the answer is kept.
     await actions().loadPromptOriginal(CID, "sr-1")
     expect(backend.callsTo("acp_get_prompt_original")).toHaveLength(2)
+  })
+
+  it("reads a user turn's send id and appended text from its persisted copy first", () => {
+    const persisted: MessageTurn = {
+      id: "m-7",
+      role: "user",
+      blocks: [{ type: "text", text: "fix PROJ-142" }],
+      timestamp: "2026-12-07T09:00:00.000Z",
+      send_id: "sr-7",
+      extension_appended: [{ extension: "acme.board", text: "Jira: P1" }],
+    }
+    // A same-id copy without them, as a viewer that joined mid-turn holds.
+    const optimistic: MessageTurn = {
+      id: "m-7",
+      role: "user",
+      blocks: [{ type: "text", text: "fix PROJ-142" }],
+      timestamp: "2026-12-07T09:00:01.000Z",
+    }
+    const held = {
+      detail: detailWith([persisted]),
+      localTurns: [],
+      optimisticTurns: [optimistic],
+    }
+    expect(userTurnExtensionFieldsOf(held, "m-7")).toEqual({
+      sendId: "sr-7",
+      appended: persisted.extension_appended,
+    })
+
+    // Only a live copy: what it has.
+    expect(
+      userTurnExtensionFieldsOf(
+        { detail: null, localTurns: [], optimisticTurns: [optimistic] },
+        "m-7"
+      )
+    ).toEqual({ sendId: null, appended: undefined })
+    expect(userTurnExtensionFieldsOf(undefined, "m-7")).toEqual({
+      sendId: null,
+      appended: undefined,
+    })
   })
 })

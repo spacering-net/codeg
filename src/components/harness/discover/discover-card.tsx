@@ -40,6 +40,7 @@ const KIND_ICONS: Record<HarnessKnownKind | "unknown", LucideIcon> = {
   assistant: Bot,
   connector: Cable,
   plugin: Puzzle,
+  extension: Puzzle,
   unknown: Package,
 }
 

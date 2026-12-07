@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "스킬",
       "plugins": "플러그인",
-      "packs": "스킬 팩"
+      "packs": "스킬 팩",
+      "extensions": "확장"
     },
     "updatesAvailable": "업데이트 {count, number}개 사용 가능",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "어시스턴트",
         "connector": "커넥터",
         "plugin": "플러그인",
+        "extension": "확장",
         "unknown": "알 수 없는 종류"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "OfficeCLI 프로그램을 삭제하고, 모든 에이전트에서 오피스 스킬을 끈 뒤 Codeg 저장소에서 삭제합니다. 에이전트 쪽에서 바뀐 복사본은 그대로 남습니다.",
         "keep": "그대로 두기"
       }
+    },
+    "extensions": {
+      "refresh": "확장 다시 읽기"
     },
     "skillInstall": {
       "actions": {

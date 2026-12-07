@@ -694,7 +694,7 @@ describe("json-render panel", () => {
       expect(screen.getByTestId("route")).toHaveTextContent("tasks")
     )
     expect(backend.lastCall("work_task_get")?.args).toEqual({ id: 9 })
-    expect(peekTasksFocus()).toEqual({ folderId: 7 })
+    expect(peekTasksFocus()).toEqual({ folderId: 7, taskId: 9 })
     expect(mocks.toast.error).not.toHaveBeenCalled()
   })
 

@@ -142,7 +142,7 @@ import {
   releaseRuntimeSession,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
-  type ConversationRuntimeSession,
+  userTurnExtensionFieldsOf,
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
@@ -303,20 +303,6 @@ function buildVirtualConversationId(seed: string): number {
   return -normalized
 }
 
-/** The user turn `turnId` of a runtime session, wherever it is held. */
-function findUserTurn(
-  session: ConversationRuntimeSession | undefined,
-  turnId: string
-): MessageTurn | undefined {
-  if (!session) return undefined
-  const isIt = (turn: MessageTurn) => turn.id === turnId && turn.role === "user"
-  return (
-    session.optimisticTurns.find(isIt) ??
-    session.localTurns.find(isIt) ??
-    session.detail?.turns.find(isIt)
-  )
-}
-
 /**
  * Under a user message, what extensions did to it (plan §7.3 "display"):
  * "rewritten by … · View original" — the original asked for by send id when
@@ -343,7 +329,7 @@ export function UserTurnExtensionNotes({
         promptSenders: session?.promptSenders,
         promptSendIds: session?.promptSendIds,
         promptRewrites: session?.promptRewrites,
-        turn: findUserTurn(session, turnId),
+        ...userTurnExtensionFieldsOf(session, turnId),
       }
     })
   )
@@ -353,10 +339,10 @@ export function UserTurnExtensionNotes({
   }
   const mark = promptExtensionMarkOf(view, {
     id: turnId,
-    send_id: view.turn?.send_id ?? null,
+    send_id: view.sendId,
   })
   const sendId = mark?.sendId ?? null
-  const appended = view.turn?.extension_appended ?? []
+  const appended = view.appended ?? []
   if (!(mark?.rewrittenBy && sendId) && appended.length === 0) return null
   return (
     <div className="mt-1 flex min-w-0 flex-col items-end gap-1 text-xs text-muted-foreground">
@@ -2895,21 +2881,31 @@ const ConversationTabView = memo(function ConversationTabView({
         id: group.id,
         send_id: historySendIds.get(group.id) ?? null,
       })
-      if (!mark) return null
-      const labels: string[] = []
-      if (mark.sentBy) {
-        labels.push(tExt("sentBy", { name: extensionName(mark.sentBy) }))
-      }
-      if (mark.rewrittenBy) {
-        labels.push(
-          tExt("rewrittenBy", {
-            names: mark.rewrittenBy.map(extensionName).join(", "),
-          })
-        )
-      }
-      return labels.join(" · ")
+      // "Rewritten by …" shows under the message, with its original
+      // (`UserTurnExtensionNotes`); above it only who sent it.
+      if (!mark?.sentBy) return null
+      return tExt("sentBy", { name: extensionName(mark.sentBy) })
     }
   }, [promptTraces, historySendIds, tExt, extensionName])
+  // Under a user message: "rewritten by … · View original" and the text an
+  // extension appended (CCR X3-2). Only when the conversation has either, so
+  // an untouched transcript mounts nothing per message.
+  const hasAppendedText = useMemo(
+    () =>
+      detail?.turns.some(
+        (turn) => (turn.extension_appended?.length ?? 0) > 0
+      ) ?? false,
+    [detail]
+  )
+  const renderUserTurnFooter = useMemo(() => {
+    if (!promptTraces.promptRewrites?.size && !hasAppendedText) return null
+    return (group: ResolvedMessageGroup) => (
+      <UserTurnExtensionNotes
+        conversationId={effectiveConversationId}
+        turnId={group.id}
+      />
+    )
+  }, [promptTraces.promptRewrites, hasAppendedText, effectiveConversationId])
 
   const messageListNode = (
     <GoalControlProvider value={goalControlValue}>
@@ -2917,6 +2913,7 @@ const ConversationTabView = memo(function ConversationTabView({
         <MessageListView
           conversationId={effectiveConversationId}
           userTurnHeader={promptExtensionHeader}
+          userTurnFooter={renderUserTurnFooter}
           imageRoot={workingDirForConnection ?? null}
           agentType={selectedAgent}
           availableCommands={connectionCommands}

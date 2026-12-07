@@ -41,6 +41,7 @@ import type {
   OpenPanelRequest,
 } from "@/lib/extensions/types.gen"
 import { openInSystemBrowser } from "@/lib/link-open"
+import { requestTasksFocus } from "@/lib/workbench-focus"
 import { deliverSystemNotification } from "@/lib/notification"
 import { isDesktop, type UnsubscribeFn } from "@/lib/transport"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -148,11 +149,17 @@ export function ExtensionUiEvents(): null {
             })
           })
           return
-        case "task":
-          // There is no way to point the board at one task yet: the board
-          // it is on is the closest.
-          current.route?.setRoute("tasks")
+        case "task": {
+          if (!current.route) return
+          // The board, with the task's detail open (a board already on
+          // screen hears the request too).
+          const id = Number(target.taskId)
+          if (Number.isSafeInteger(id)) {
+            requestTasksFocus({ folderId: null, taskId: id })
+          }
+          current.route.setRoute("tasks")
           return
+        }
         case "conversation": {
           const id = Number(target.conversationId)
           if (!Number.isSafeInteger(id)) return
@@ -222,15 +229,10 @@ export function ExtensionUiEvents(): null {
         : notification.instance
       const title = prefs.hideBody ? from : notification.title?.trim() || from
       const body = prefs.hideBody ? "" : notification.message
-      deliverSystemNotification(title, body).catch(
-        (error: unknown) => {
-          console.error(
-            "[ExtensionUiEvents] system notification failed:",
-            error
-          )
-          showToast(notification)
-        }
-      )
+      deliverSystemNotification(title, body).catch((error: unknown) => {
+        console.error("[ExtensionUiEvents] system notification failed:", error)
+        showToast(notification)
+      })
     }
 
     keep(

@@ -134,6 +134,17 @@ export function subscribeExtensionsEnabled(listener: () => void): () => void {
 }
 
 /**
+ * Hear every change of {@link getExtensionsEnabled} and
+ * {@link isExtensionsSwitchKnown} without starting a read or wiring the
+ * broadcast: for code outside the remote-connection gate, which must not
+ * talk to the backend itself. The value moves when an in-gate reader
+ * (ExtensionsSync, the settings switch) reads, saves or hears a broadcast.
+ */
+export function watchExtensionsEnabled(listener: () => void): () => void {
+  return subscribeStore(listener)
+}
+
+/**
  * Whether extensions are on in this window's backend. `false` until the
  * stored value has been read.
  */

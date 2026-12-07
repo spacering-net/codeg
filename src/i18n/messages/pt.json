@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "Habilidades",
       "plugins": "Plugins",
-      "packs": "Pacotes de habilidades"
+      "packs": "Pacotes de habilidades",
+      "extensions": "Extensões"
     },
     "updatesAvailable": "{count, plural, one {# atualização disponível} other {# atualizações disponíveis}}",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "Assistente",
         "connector": "Conector",
         "plugin": "Plugin",
+        "extension": "Extensão",
         "unknown": "Tipo desconhecido"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "Isto remove o programa OfficeCLI, desativa as habilidades de escritório para todos os agentes e as exclui do repositório do Codeg. Cópias alteradas no lado de um agente ficam onde estão.",
         "keep": "Manter"
       }
+    },
+    "extensions": {
+      "refresh": "Ler as extensões de novo"
     },
     "skillInstall": {
       "actions": {

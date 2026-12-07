@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "Skills",
       "plugins": "Plugins",
-      "packs": "Skill-Pakete"
+      "packs": "Skill-Pakete",
+      "extensions": "Erweiterungen"
     },
     "updatesAvailable": "{count, plural, one {# Update verfügbar} other {# Updates verfügbar}}",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "Assistent",
         "connector": "Konnektor",
         "plugin": "Plugin",
+        "extension": "Erweiterung",
         "unknown": "Unbekannte Art"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "Das entfernt das Programm OfficeCLI, schaltet die Office-Skills für jeden Agenten aus und löscht sie aus dem Speicher von Codeg. Beim Agenten geänderte Kopien bleiben, wo sie sind.",
         "keep": "Behalten"
       }
+    },
+    "extensions": {
+      "refresh": "Erweiterungen neu lesen"
     },
     "skillInstall": {
       "actions": {

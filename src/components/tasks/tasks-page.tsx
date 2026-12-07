@@ -17,7 +17,11 @@ import { useTasksView } from "@/contexts/tasks-view-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { workTaskArchive, workTaskReorder, workTaskStart } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
-import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
+import {
+  clearTasksFocus,
+  peekTasksFocus,
+  subscribeTasksFocus,
+} from "@/lib/workbench-focus"
 import {
   DEFAULT_TASKS_BOARD_FILTER,
   loadTasksBoardFilter,
@@ -226,6 +230,36 @@ export function TasksPage() {
       folderNames,
       defaultFolderId: folderFilter,
     }
+  )
+
+  // Opened on one task (an extension's "open task", a notification about
+  // it): its detail, once, as soon as the board has the task.
+  const pendingDetailRef = useRef(focus?.taskId ?? null)
+  useEffect(() => {
+    const taskId = pendingDetailRef.current
+    if (taskId == null || !tasks.some((task) => task.id === taskId)) return
+    pendingDetailRef.current = null
+    openDetail(taskId)
+  }, [tasks, openDetail])
+  // A focus asked for while the board is already on screen: applied now
+  // rather than on the next visit.
+  useEffect(
+    () =>
+      subscribeTasksFocus(() => {
+        const next = peekTasksFocus()
+        if (!next) return
+        clearTasksFocus(next)
+        if (next.folderId != null) setFolderFilter(next.folderId)
+        const taskId = next.taskId ?? null
+        if (taskId == null) return
+        if (tasksRef.current.some((task) => task.id === taskId)) {
+          pendingDetailRef.current = null
+          openDetail(taskId)
+        } else {
+          pendingDetailRef.current = taskId
+        }
+      }),
+    [openDetail]
   )
 
   const [settingsOpen, setSettingsOpen] = useState(false)

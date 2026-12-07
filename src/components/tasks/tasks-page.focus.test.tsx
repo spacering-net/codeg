@@ -2,7 +2,7 @@
  * Opened from the aux panel's task tab, the board starts on the project the
  * panel was showing — on its first paint, and only for that visit.
  */
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -44,7 +44,28 @@ vi.mock("@/lib/api", () => ({
   workTaskStart: vi.fn(),
   workTaskUpdate: vi.fn(),
 }))
-vi.mock("./task-detail-sheet", () => ({ TaskDetailSheet: () => null }))
+// The detail sheet says which task it is open on, and which mount of the
+// sheet shows it.
+const sheet = vi.hoisted(() => ({ mounts: 0 }))
+vi.mock("./task-detail-sheet", async () => {
+  const { useState } = await import("react")
+  return {
+    TaskDetailSheet: function TaskDetailSheet({
+      open,
+      task,
+    }: {
+      open: boolean
+      task: { title: string } | null
+    }) {
+      const [mount] = useState(() => ++sheet.mounts)
+      return open ? (
+        <div data-testid="task-detail" data-mount={String(mount)}>
+          {task?.title}
+        </div>
+      ) : null
+    },
+  }
+})
 vi.mock("./task-editor-dialog", () => ({ TaskEditorDialog: () => null }))
 vi.mock("./task-merge-dialog", () => ({ TaskMergeDialog: () => null }))
 vi.mock("./task-complete-dialog", () => ({ TaskCompleteDialog: () => null }))
@@ -103,12 +124,16 @@ function task(overrides: Partial<WorkTask>): WorkTask {
   }
 }
 
-function mount() {
-  return render(
+function page() {
+  return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TasksPage />
     </NextIntlClientProvider>
   )
+}
+
+function mount() {
+  return render(page())
 }
 
 beforeEach(() => {
@@ -140,5 +165,57 @@ describe("TasksPage opened from the aux panel", () => {
       "null"
     )
     expect(screen.getByText("Fix the login timeout")).toBeInTheDocument()
+  })
+
+  it("opens the detail of the task it was asked for, once the board has it", () => {
+    requestTasksFocus({ folderId: 2, taskId: 3 })
+    const { rerender, unmount } = mount()
+    // Not on the board yet (created a moment ago): nothing opens.
+    expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
+
+    view.tasks = [
+      ...view.tasks,
+      task({ id: 3, folder_id: 2, title: "Write the release notes" }),
+    ]
+    rerender(page())
+    expect(screen.getByTestId("task-detail")).toHaveTextContent(
+      "Write the release notes"
+    )
+    expect(peekTasksFocus()).toBeNull()
+
+    // The next visit opens no detail.
+    unmount()
+    mount()
+    expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
+  })
+
+  it("opens a task asked for while the board is already on screen", () => {
+    requestTasksFocus({ folderId: 1 })
+    mount()
+    expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
+
+    // A notification about a task: no project, so the filter stays.
+    act(() => requestTasksFocus({ folderId: null, taskId: 2 }))
+    expect(screen.getByTestId("task-detail")).toHaveTextContent(
+      "Redesign the landing page"
+    )
+    expect(screen.getByTestId("folder-select")).toHaveAttribute(
+      "data-value",
+      "1"
+    )
+    expect(peekTasksFocus()).toBeNull()
+  })
+
+  it("starts a fresh detail sheet when another task is asked for over an open one", () => {
+    requestTasksFocus({ folderId: null, taskId: 1 })
+    mount()
+    const first = screen.getByTestId("task-detail")
+    expect(first).toHaveTextContent("Fix the login timeout")
+    const firstMount = first.getAttribute("data-mount")
+
+    act(() => requestTasksFocus({ folderId: null, taskId: 2 }))
+    const second = screen.getByTestId("task-detail")
+    expect(second).toHaveTextContent("Redesign the landing page")
+    expect(second.getAttribute("data-mount")).not.toBe(firstMount)
   })
 })

@@ -7,11 +7,13 @@ vi.mock("@/lib/transport", async () =>
 
 import {
   getExtensionsEnabled,
+  isExtensionsSwitchKnown,
   primeExtensionsEnabled,
   resetExtensionsEnabled,
   saveExtensionsEnabled,
   useExtensionsEnabled,
   useExtensionsSwitch,
+  watchExtensionsEnabled,
 } from "./experimental"
 import {
   createMockTransport,
@@ -120,5 +122,25 @@ describe("the experimental extensions switch", () => {
       code: "database_error",
     })
     expect(getExtensionsEnabled()).toBe(false)
+  })
+
+  it("lets code outside the gate hear the switch without reading it", async () => {
+    backend.answer("get_experimental_settings", { extensions: false })
+    const heard = vi.fn()
+    const stop = watchExtensionsEnabled(heard)
+    // Watching alone asks the backend nothing and follows no broadcast.
+    expect(backend.callsTo("get_experimental_settings")).toHaveLength(0)
+    expect(backend.listenerCount("experimental-settings://changed")).toBe(0)
+
+    // A reader inside the gate reads it: the watcher hears "known, off".
+    renderHook(() => useExtensionsEnabled())
+    await waitFor(() => expect(heard).toHaveBeenCalled())
+    expect(isExtensionsSwitchKnown()).toBe(true)
+    expect(getExtensionsEnabled()).toBe(false)
+
+    heard.mockClear()
+    stop()
+    act(() => primeExtensionsEnabled(true))
+    expect(heard).not.toHaveBeenCalled()
   })
 })

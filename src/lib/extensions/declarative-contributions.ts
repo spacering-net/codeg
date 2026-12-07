@@ -514,8 +514,8 @@ export function useExtensionTheme(): ExtensionThemeState {
   const [switchOff, setSwitchOff] = useState(readSwitchOff)
   const [turnedOff, setTurnedOff] = useState(false)
   useEffect(() => {
-    // CCR(U6-1): `watchExtensionsEnabled` is the switch's subscription
-    // without `ensureWired`/`ensureLoaded`.
+    // `watchExtensionsEnabled` is the switch's subscription without
+    // `ensureWired`/`ensureLoaded`.
     const offSwitch = watchExtensionsEnabled(() =>
       setSwitchOff(readSwitchOff())
     )

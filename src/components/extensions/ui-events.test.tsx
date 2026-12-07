@@ -55,6 +55,7 @@ import type {
   ExtensionNotification,
   OpenPanelRequest,
 } from "@/lib/extensions/types.gen"
+import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   resetExtensionsStore,
@@ -157,6 +158,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearTasksFocus(peekTasksFocus())
   resetExtensionsStore()
   useAppWorkspaceStore.setState({ activeFolderId: null })
 })
@@ -230,6 +232,21 @@ describe("ExtensionUiEvents", () => {
       action: undefined,
     })
     expect(h.deliver).not.toHaveBeenCalled()
+  })
+
+  it("opens the task a notification points at on the board, with its detail", async () => {
+    await mount()
+    notify({
+      instance: "acme.jira",
+      kind: "toast",
+      message: "PROJ-123 is ready for review",
+      tone: "info",
+      open: { kind: "task", taskId: "12" },
+    })
+    const [, options] = h.toast.info.mock.calls[0]
+    options.action.onClick()
+    expect(peekTasksFocus()).toEqual({ folderId: null, taskId: 12 })
+    expect(h.setRoute).toHaveBeenCalledWith("tasks")
   })
 
   it("shows a system notification from a server backend", async () => {

@@ -36,6 +36,7 @@ import {
   PromptFacts,
   promptFactsGuess,
 } from "./prompt-detail"
+import { ExtensionInstallActions } from "../extensions/discover-extension-actions"
 import { McpInstallActions } from "../install/mcp-install-actions"
 import { SkillInstallActions } from "../install/skill-install-actions"
 
@@ -225,6 +226,14 @@ export const DISCOVER_KIND_VIEWS: Record<HarnessKnownKind, DiscoverKindView> = {
   plugin: {
     Body: PluginBody,
     Actions: PluginActions,
+    loadingActions: () => 1,
+  },
+  // Install, through the extensions' consent dialog (with "Experimental:
+  // Extensions" off, a line saying so). Once installed, the extension is
+  // managed from its own section.
+  extension: {
+    ...GENERIC_VIEW,
+    Actions: ExtensionInstallActions,
     loadingActions: () => 1,
   },
 }
