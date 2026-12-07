@@ -210,20 +210,36 @@ impl CliAccess {
         });
     }
 
-    /// Brings the listener in line with the extensions switch as it is now,
-    /// when command-line access is off (with it on, the listener runs for
-    /// the CLI anyway and nothing changes).
+    /// Brings the listener in line with the extensions switch as it is now.
+    /// Switched on: the listener runs (with command-line access on,
+    /// [`CliAccess::start`] also retries publishing). Switched off: with
+    /// command-line access off it stops; with it on, a listener that runs
+    /// only for the relay (its publishing failed) stops too, as it would
+    /// never have started without extensions, and a published one stays.
     async fn follow_extensions_switch(&self, db: &sea_orm::DatabaseConnection) {
         let _transition = self.transition.lock().await;
-        if self.closing.load(Ordering::SeqCst) || access_enabled(db).await {
+        if self.closing.load(Ordering::SeqCst) {
             return;
         }
+        let access = access_enabled(db).await;
         if self.extensions_on() {
-            if let Err(e) = self.listen_for_extensions().await {
+            let started = if access {
+                self.start().await
+            } else {
+                self.listen_for_extensions().await
+            };
+            if let Err(e) = started {
                 tracing::warn!(
                     target: "codeg_lib::cli_run::listener",
-                    "[cli] the extensions' MCP relay is unavailable: {e}"
+                    "[cli] command-line access or the extensions' MCP relay is unavailable: {e}"
                 );
+            }
+        } else if access {
+            let mut running = self.running.lock().await;
+            if running.as_ref().is_some_and(|r| r.file.is_none()) {
+                if let Some(mut unpublished) = running.take() {
+                    self.stop_serving(&mut unpublished);
+                }
             }
         } else {
             self.stop().await;
@@ -232,7 +248,10 @@ impl CliAccess {
 
     /// Listen and publish. Idempotent. A listener already running for the
     /// extensions (with command-line access off) is published as it is: same
-    /// port, same token.
+    /// port, same token. While extensions are on, a failure to publish (no
+    /// private directory, the file cannot be written) leaves the listener
+    /// running for the MCP relay, with the command-line routes closed; the
+    /// error is returned and kept for `status` as before.
     pub async fn start(&self) -> Result<(), String> {
         let mut running = self.running.lock().await;
         if running.as_ref().is_some_and(|r| r.file.is_some()) {
@@ -247,6 +266,14 @@ impl CliAccess {
                 *running = Some(current);
                 published
             }
+            None if self.extensions_on() => match self.listen().await {
+                Ok(mut started) => {
+                    let published = self.publish(&mut started);
+                    *running = Some(started);
+                    published
+                }
+                Err(e) => Err(e),
+            },
             None => match self.start_locked().await {
                 Ok(started) => {
                     *running = Some(started);
@@ -1053,5 +1080,38 @@ mod tests {
         let fresh = discovery::read_record(&file).expect("published");
         assert_ne!(fresh.token, first.token);
         access.stop().await;
+    }
+
+    /// While extensions are on, command-line access that cannot be published
+    /// (no private directory) does not take the MCP relay down with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cli_access_publish_failure_keeps_the_relay_listening() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let dir = discovery::dir(data.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (access, state) = extension_access(data.path()).await;
+        let db = &state.db.conn;
+        let relay = Arc::clone(state.extensions.mcp_relay());
+
+        access.start_if_enabled(db).await;
+        let port = relay.listener_port().expect("listening for the relay");
+        assert!(!access.endpoint_file().exists());
+        let status = access.status(db).await;
+        assert!(status.enabled && !status.running);
+        assert!(status.error.is_some());
+        let health = client()
+            .post(format!("http://127.0.0.1:{port}/api/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+
+        // Extensions switched off: it stops, as it never started without them.
+        state.extensions_switch.set(false);
+        access.follow_extensions_switch(db).await;
+        assert_eq!(relay.listener_port(), None);
     }
 }

@@ -40,6 +40,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -67,7 +68,7 @@ use codeg_extension::settings::{
 };
 use codeg_extension::InstanceId;
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::ChildStderr;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -76,7 +77,7 @@ use super::runtime::process::{
     find_node, LogSink, EXTENSION_DATA_DIR_ENV, EXTENSION_ID_ENV, INHERITED_ENV,
 };
 use crate::commands::experimental::ExtensionsSwitch;
-use crate::process_tree::{spawn_owned, OwnedChild};
+use crate::process_tree::{spawn_owned, OwnedChild, OwnedGroup};
 
 /// Random bytes in a launch credential (hex-encoded: 32 characters).
 const CREDENTIAL_BYTES: usize = 16;
@@ -88,6 +89,20 @@ const DEFAULT_NODE_RANGE: &str = ">=20";
 
 /// How long the stderr reader may still drain after the server exited.
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
+
+/// How long what the server wrote before its root process exited may still
+/// take to reach the launcher (a descendant may hold the pipe open).
+const OUTPUT_DRAIN: Duration = Duration::from_secs(1);
+
+/// Most bytes from the launcher the server has not taken yet. A server that
+/// stops reading its input while the launcher keeps writing is ended past
+/// this, so the relay keeps reading the launcher (and sees it leave) without
+/// buffering without bound.
+const MAX_PENDING_INPUT: usize = 8 * 1024 * 1024;
+
+/// Longest stderr line logged as one; longer ones are split (as the
+/// runtime's own stderr reader does).
+const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 
 /// Environment keys reserved for Codeg (plan deltas D72): a declared env
 /// key starting with this is dropped.
@@ -126,11 +141,18 @@ pub struct McpRelay {
     /// How many relayed servers have ended (their in-flight item released).
     /// Lets a test wait for the end of a relay without sleeping.
     ended: watch::Sender<u64>,
+    /// The process group (Job) of every server still running, by serial:
+    /// what [`McpRelay::kill_all`] ends. A leaf lock: nothing else is taken
+    /// while it is held, so it is taken inside the gate's effect.
+    groups: Mutex<HashMap<u64, OwnedGroup>>,
+    next_serial: AtomicU64,
 }
 
 /// A server the handshake started and registered, not yet relaying.
 struct RunningServer {
     server: McpServerRef,
+    /// Its key in [`McpRelay::groups`].
+    serial: u64,
     child: OwnedChild,
     /// The in-flight item under the server's activation. Released only
     /// after the server exited ([`McpRelay::end_server`]).
@@ -152,7 +174,33 @@ impl McpRelay {
             credentials: Mutex::new(HashMap::new()),
             stop_budget,
             ended: watch::Sender::new(0),
+            groups: Mutex::new(HashMap::new()),
+            next_serial: AtomicU64::new(1),
         })
+    }
+
+    /// Kills the whole process tree of every MCP server still running, now
+    /// (no grace). Synchronous; takes only the relay's own leaf lock. For the
+    /// host's exit path once the stop budget ran out, beside
+    /// `ProcessSupervisor::kill_all`: a server that ignores the terminate
+    /// signal is otherwise killed only when its relay's own grace ends, which
+    /// may be after Codeg exited. Returns how many.
+    pub fn kill_all(&self) -> usize {
+        let groups: Vec<OwnedGroup> = self.lock_groups().values().cloned().collect();
+        for group in &groups {
+            if let Err(error) = group.kill() {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::mcp_relay",
+                    pid = group.root_pid(),
+                    "killing an extension MCP server failed: {error}"
+                );
+            }
+        }
+        groups.len()
+    }
+
+    fn lock_groups(&self) -> MutexGuard<'_, HashMap<u64, OwnedGroup>> {
+        self.groups.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The loopback listener started on `port` (or stopped: `None`). Called
@@ -272,6 +320,8 @@ impl McpRelay {
 
         let switch = self.deps.switch.clone();
         let server_id = server.server_id.clone();
+        let serial = self.next_serial.fetch_add(1, Ordering::Relaxed);
+        let groups = &self.groups;
         let committed =
             self.deps
                 .gate
@@ -282,11 +332,17 @@ impl McpRelay {
                             "Experimental: Extensions was switched off".to_owned(),
                         ));
                     }
-                    spawn_owned(command).map_err(|error| {
+                    let child = spawn_owned(command).map_err(|error| {
                         McpLaunchError::Unavailable(format!(
                             "starting MCP server {server_id:?} failed: {error}"
                         ))
-                    })
+                    })?;
+                    // Registered for `kill_all` before anyone can revoke it.
+                    groups
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(serial, child.group());
+                    Ok(child)
                 });
         let (mut child, guard) = match committed {
             Ok(committed) => committed.into_parts(),
@@ -318,6 +374,7 @@ impl McpRelay {
             .map(|stderr| log_stderr(Arc::clone(&self.deps.logs), server.instance.clone(), stderr));
         Ok(RunningServer {
             server: server.clone(),
+            serial,
             child,
             guard,
             stderr,
@@ -379,9 +436,14 @@ impl McpRelay {
     }
 
     /// Pipes the upgraded connection to `running`'s stdio until either side
-    /// ends or the activation is revoked; then ends the server
-    /// ([`McpRelay::end_server`]). Only [`relay_handshake`] calls it, with a
-    /// server it already started and registered.
+    /// ends, the server's root process exits, or the activation is revoked;
+    /// then ends the server ([`McpRelay::end_server`]). Only
+    /// [`relay_handshake`] calls it, with a server it already started and
+    /// registered.
+    ///
+    /// The launcher is read independently of the server taking its input
+    /// ([`pump_input`]), so a launcher that leaves is seen even while the
+    /// server is not reading.
     ///
     /// Errors: `Unavailable` when the server's stdio was not piped (the
     /// server is ended all the same).
@@ -399,15 +461,32 @@ impl McpRelay {
             ));
         };
         let (mut from_launcher, mut to_launcher) = tokio::io::split(TokioIo::new(stream));
-        let why = tokio::select! {
-            _ = running.guard.cancelled() => "the extension was disabled, updated or reloaded",
-            _ = async {
-                let _ = tokio::io::copy(&mut from_launcher, &mut server_in).await;
-            } => "the launcher closed the connection",
-            _ = async {
+        let why = {
+            let output = async {
                 let _ = tokio::io::copy(&mut server_out, &mut to_launcher).await;
                 let _ = to_launcher.shutdown().await;
-            } => "the server closed its output",
+            };
+            tokio::pin!(output);
+            let input = pump_input(&mut from_launcher, &mut server_in);
+            tokio::pin!(input);
+            let ended = tokio::select! {
+                _ = running.guard.cancelled() => RelayEnd::Revoked,
+                why = &mut input => RelayEnd::Input(why),
+                _ = &mut output => RelayEnd::Output,
+                _ = running.child.wait() => RelayEnd::Exited,
+            };
+            match ended {
+                RelayEnd::Revoked => "the extension was disabled, updated or reloaded",
+                RelayEnd::Input(why) => why,
+                RelayEnd::Output => "the server closed its output",
+                RelayEnd::Exited => {
+                    // What it wrote before exiting still reaches the launcher;
+                    // a descendant holding the pipe open does not keep the
+                    // relay (`output` has not completed: it was not chosen).
+                    let _ = tokio::time::timeout(OUTPUT_DRAIN, &mut output).await;
+                    "the server exited"
+                }
+            }
         };
         // Both halves dropped: the connection closes, the launcher reads EOF.
         drop(from_launcher);
@@ -424,11 +503,13 @@ impl McpRelay {
     async fn end_server(&self, running: RunningServer, why: &str) {
         let RunningServer {
             server,
+            serial,
             child,
             guard,
             stderr,
         } = running;
         let pid = child.id();
+        let group = child.group();
         match child.shutdown(self.stop_budget).await {
             Ok(status) => tracing::info!(
                 target: "codeg_lib::extensions::mcp_relay",
@@ -438,14 +519,28 @@ impl McpRelay {
                 %status,
                 "extension MCP server ended: {why}"
             ),
-            Err(error) => tracing::warn!(
-                target: "codeg_lib::extensions::mcp_relay",
-                ext_id = %server.instance,
-                server = %server.server_id,
-                pid = ?pid,
-                "ending extension MCP server failed ({why}): {error}"
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::mcp_relay",
+                    ext_id = %server.instance,
+                    server = %server.server_id,
+                    pid = ?pid,
+                    "ending extension MCP server failed ({why}): {error}; killing it"
+                );
+                // Not confirmed gone: kill the whole tree before the guard is
+                // released.
+                if let Err(error) = group.kill() {
+                    tracing::warn!(
+                        target: "codeg_lib::extensions::mcp_relay",
+                        ext_id = %server.instance,
+                        server = %server.server_id,
+                        pid = ?pid,
+                        "killing extension MCP server failed: {error}"
+                    );
+                }
+            }
         }
+        self.lock_groups().remove(&serial);
         self.deps.logs.append(
             &server.instance,
             LogLevel::Info,
@@ -474,6 +569,12 @@ impl McpLaunchIssuer for McpRelay {
                 "Codeg's local listener is not running".to_owned(),
             ));
         };
+        let credential = crate::cli_run::hello::random_hex(CREDENTIAL_BYTES);
+        let mut credentials = self.lock_credentials();
+        // Read under the lock: every credential in the table was checked
+        // against a set no newer than this one, so pruning with it never
+        // drops one of a newer activation (`current()` is safe under any
+        // lock).
         let set = self.deps.activations.current();
         if !set.is_current(&activation_of(server)) {
             return Err(McpLaunchError::Unavailable(format!(
@@ -490,12 +591,9 @@ impl McpLaunchIssuer for McpRelay {
                 server.instance, server.server_id
             )));
         }
-        let credential = crate::cli_run::hello::random_hex(CREDENTIAL_BYTES);
-        {
-            let mut credentials = self.lock_credentials();
-            credentials.retain(|_, issued| set.is_current(&activation_of(issued)));
-            credentials.insert(credential.clone(), server.clone());
-        }
+        credentials.retain(|_, issued| set.is_current(&activation_of(issued)));
+        credentials.insert(credential.clone(), server.clone());
+        drop(credentials);
         Ok(McpLaunchDescriptor::new(port, credential, server))
     }
 
@@ -597,7 +695,22 @@ async fn relay_handshake(
     // Taken before answering: hyper resolves it once the 101 went out.
     let on_upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
-        match on_upgrade.await {
+        // A revocation while the 101 is still on its way ends the server
+        // without waiting for the upgrade.
+        let upgraded = tokio::select! {
+            upgraded = on_upgrade => Some(upgraded),
+            _ = running.guard.cancelled() => None,
+        };
+        let Some(upgraded) = upgraded else {
+            relay
+                .end_server(
+                    running,
+                    "the extension was disabled, updated or reloaded before the relay started",
+                )
+                .await;
+            return;
+        };
+        match upgraded {
             Ok(upgraded) => {
                 if let Err(error) = relay.serve(running, upgraded).await {
                     tracing::warn!(
@@ -767,15 +880,71 @@ fn is_reserved_env(key: &str) -> bool {
 }
 
 /// Copies `stderr` line by line into `instance`'s log until it closes.
+/// Lines longer than [`MAX_STDERR_LINE_BYTES`] are split, so a stream without
+/// newlines is never buffered whole.
 fn log_stderr(logs: Arc<dyn LogSink>, instance: InstanceId, stderr: ChildStderr) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).split(b'\n');
-        while let Ok(Some(line)) = lines.next_segment().await {
-            let line = String::from_utf8_lossy(&line);
-            let line = line.strip_suffix('\r').unwrap_or(&line);
-            logs.append(&instance, LogLevel::Info, LogSource::Stderr, line);
+        let mut reader = BufReader::new(stderr);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match (&mut reader)
+                .take(MAX_STDERR_LINE_BYTES)
+                .read_until(b'\n', &mut line)
+                .await
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end_matches(['\n', '\r']);
+                    logs.append(&instance, LogLevel::Info, LogSource::Stderr, text);
+                }
+            }
         }
     })
+}
+
+/// Why a relay ended.
+enum RelayEnd {
+    Revoked,
+    Input(&'static str),
+    Output,
+    Exited,
+}
+
+/// Feeds what the launcher sends (`from`) to the server's stdin (`to`),
+/// reading the launcher whether or not the server is taking its input, up to
+/// [`MAX_PENDING_INPUT`] bytes not yet taken. Returns why it stopped: the
+/// launcher closed (EOF or error), the server closed its input, or the server
+/// stopped reading.
+async fn pump_input<R, W>(from: &mut R, to: &mut W) -> &'static str
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut pending: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        tokio::select! {
+            read = from.read(&mut chunk) => match read {
+                Ok(0) | Err(_) => return "the launcher closed the connection",
+                Ok(read) => {
+                    if pending.len() + read > MAX_PENDING_INPUT {
+                        return "the server stopped reading its input";
+                    }
+                    pending.extend_from_slice(&chunk[..read]);
+                }
+            },
+            written = to.write(&pending), if !pending.is_empty() => match written {
+                Ok(0) | Err(_) => return "the server closed its input",
+                Ok(written) => {
+                    let rest = pending.len() - written;
+                    pending.copy_within(written.., 0);
+                    pending.truncate(rest);
+                }
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1401,5 +1570,114 @@ pub(crate) mod tests {
         assert_eq!(h.gate.in_flight(&h.activation), 0);
         // The activation itself is untouched: a new launch works.
         assert!(h.gate.is_valid(&h.activation));
+    }
+
+    /// The server's root exits while a descendant keeps its output open:
+    /// what it wrote still arrives, then the launcher reads EOF and the
+    /// whole tree is ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_server_exit_ends_the_relay_while_a_descendant_holds_its_output() {
+        let h = harness("#!/bin/sh\necho ready\nsleep 60 &\nexit 0\n");
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        assert!(closes(&mut stream).await);
+        wait_ended(&h.relay, 1).await;
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
+    }
+
+    /// A server that stopped reading its input (its stdin pipe full) is
+    /// still ended when the launcher leaves.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_launcher_disconnect_ends_a_server_that_stopped_reading() {
+        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n");
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        let pid = h.server_pid();
+
+        // Far more than a pipe holds, far less than the pending-input cap.
+        let block = vec![b'x'; 1024 * 1024];
+        tokio::time::timeout(WAIT, stream.write_all(&block))
+            .await
+            .expect("written in time")
+            .expect("written");
+        drop(stream);
+        wait_ended(&h.relay, 1).await;
+        assert!(!process_alive(pid));
+        assert_eq!(h.gate.in_flight(&h.activation), 0);
+    }
+
+    /// `kill_all` ends a running server at once, even one that ignores the
+    /// terminate signal.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_kill_all_ends_running_servers() {
+        let h = harness(
+            "#!/bin/sh\ntrap '' TERM\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n",
+        );
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        let pid = h.server_pid();
+
+        assert_eq!(h.relay.kill_all(), 1);
+        // The root exited: the relay ends and forgets it.
+        wait_ended(&h.relay, 1).await;
+        assert!(!process_alive(pid));
+        assert_eq!(h.relay.kill_all(), 0);
+    }
+
+    /// A stderr stream without newlines is logged in bounded pieces.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_splits_long_stderr_lines() {
+        let h = harness(
+            "#!/bin/sh\nhead -c 40000 /dev/zero | tr '\\0' 'e' >&2\necho ready\nexec cat\n",
+        );
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&h.server).expect("issued");
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "ready\n");
+        // The stderr reader runs on its own: wait for all of it.
+        let pieces = tokio::time::timeout(WAIT, async {
+            loop {
+                let pieces: Vec<usize> = h
+                    .logs
+                    .lines()
+                    .iter()
+                    .filter(|line| line.starts_with('e'))
+                    .map(String::len)
+                    .collect();
+                if pieces.iter().sum::<usize>() >= 40_000 {
+                    return pieces;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("stderr logged in time");
+        assert_eq!(pieces.iter().sum::<usize>(), 40_000, "{pieces:?}");
+        assert!(
+            pieces
+                .iter()
+                .all(|len| *len as u64 <= MAX_STDERR_LINE_BYTES),
+            "{pieces:?}"
+        );
+        drop(stream);
+        wait_ended(&h.relay, 1).await;
     }
 }
