@@ -260,25 +260,36 @@ mod tests {
             let dir = PathBuf::from(dir);
             let file_path = dir.join("secrets.json");
             let dir_path = dir.join("private");
+            let mode = |path: &Path| {
+                std::fs::symlink_metadata(path)
+                    .expect("stat")
+                    .permissions()
+                    .mode()
+                    & 0o777
+            };
             // SAFETY: umask has no preconditions and cannot fail; this
             // process runs this single test, so nothing else sees the change.
             let previous = unsafe { libc::umask(0) };
             let file = create_private_file(&file_path);
             let made = create_private_dir(&dir_path);
-            // SAFETY: as above; restores the value read back.
+            // A umask stricter than 077 that even takes the owner's read bit
+            // (mkdir alone would leave 0300, a file 0200): still exact.
+            // SAFETY: as above.
+            unsafe { libc::umask(0o477) };
+            let strict_file_path = dir.join("strict-secrets.json");
+            let strict_dir_path = dir.join("strict-private");
+            let strict_file = create_private_file(&strict_file_path);
+            let strict_made = create_private_dir(&strict_dir_path);
+            // SAFETY: as above; restores the value read back first.
             unsafe { libc::umask(previous) };
             drop(file.expect("create file"));
             made.expect("create dir");
-            let file_mode = std::fs::metadata(&file_path)
-                .expect("stat")
-                .permissions()
-                .mode();
-            let dir_mode = std::fs::metadata(&dir_path)
-                .expect("stat")
-                .permissions()
-                .mode();
-            assert_eq!(file_mode & 0o777, 0o600);
-            assert_eq!(dir_mode & 0o777, 0o700);
+            drop(strict_file.expect("create file under a strict umask"));
+            strict_made.expect("create dir under a strict umask");
+            assert_eq!(mode(&file_path), 0o600);
+            assert_eq!(mode(&dir_path), 0o700);
+            assert_eq!(mode(&strict_file_path), 0o600);
+            assert_eq!(mode(&strict_dir_path), 0o700);
             std::fs::write(dir.join("child-ran"), b"ok").expect("marker");
             return;
         }
@@ -311,6 +322,33 @@ mod tests {
         assert!(matches!(
             verify_private(&link),
             Err(PlatformError::NotPrivate { .. })
+        ));
+        // Nor through a trailing `/` or `/.`, which make lstat follow a
+        // link to a directory; the directory itself so spelled is fine.
+        let real = dir.path().join("real");
+        create_private_dir(&real).expect("create dir");
+        let dir_link = dir.path().join("dir-link");
+        std::os::unix::fs::symlink(&real, &dir_link).expect("symlink");
+        for suffix in ["/", "/.", "//"] {
+            let mut spelled = dir_link.clone().into_os_string();
+            spelled.push(suffix);
+            assert!(
+                matches!(
+                    verify_private(Path::new(&spelled)),
+                    Err(PlatformError::NotPrivate { .. })
+                ),
+                "dir-link{suffix}"
+            );
+            let mut direct = real.clone().into_os_string();
+            direct.push(suffix);
+            verify_private(Path::new(&direct)).expect("the directory itself");
+        }
+        // A file spelled as a directory is not one.
+        let mut as_dir = target.clone().into_os_string();
+        as_dir.push("/");
+        assert!(matches!(
+            verify_private(Path::new(&as_dir)),
+            Err(PlatformError::Io(_))
         ));
         // Nor is a new private file created through a link.
         let dangling = dir.path().join("dangling.json");

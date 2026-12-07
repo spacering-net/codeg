@@ -39,8 +39,9 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetVolumeInformationW, GetVolumePathNameW, CREATE_NEW,
-    FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE,
+    CreateDirectoryW, CreateFileW, FileDispositionInfo, GetVolumeInformationW, GetVolumePathNameW,
+    SetFileInformationByHandle, CREATE_NEW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_INFO,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_NONE,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -59,11 +60,11 @@ const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
 
 pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
+    let wide = wide_path(path)?;
     require_persistent_acls(path)?;
     let user = CurrentUser::query()?;
     let descriptor = private_descriptor(&user, Target::Dir)?;
     let attributes = security_attributes(&descriptor);
-    let wide = wide_path(path);
     // SAFETY: `wide` is NUL-terminated and `attributes` points at a valid
     // self-relative descriptor that `descriptor` keeps alive for the call.
     if unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } == 0 {
@@ -75,9 +76,13 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
         .and_then(|facts| facts.check(path));
     if let Err(error) = checked {
         // Created empty a moment ago: take it back rather than leave a
-        // directory that is not private.
-        let _ = fs::remove_dir(path);
-        return Err(error);
+        // directory that is not private. RemoveDirectoryW removes only an
+        // empty directory, and a link swapped in at `path` itself rather
+        // than its target. If even that fails, say so.
+        return Err(match fs::remove_dir(path) {
+            Ok(()) => error,
+            Err(cleanup) => with_cleanup_failure(error, path, cleanup),
+        });
     }
     Ok(())
 }
@@ -87,25 +92,29 @@ pub(super) fn create_private_dir_all(path: &Path) -> Result<(), PlatformError> {
 }
 
 pub(super) fn create_private_file(path: &Path) -> Result<File, PlatformError> {
+    let wide = wide_path(path)?;
     require_persistent_acls(path)?;
     let user = CurrentUser::query()?;
     let descriptor = private_descriptor(&user, Target::File)?;
     let attributes = security_attributes(&descriptor);
-    let wide = wide_path(path);
     // Read access too: GENERIC_READ carries READ_CONTROL for the read-back
     // below, and callers `sync_all` (FlushFileBuffers needs write access).
-    // No sharing: nobody else opens it while it is being filled.
+    // DELETE lets a failed read-back remove the file through this handle,
+    // whatever the descriptor turned out to be. No sharing: nobody else
+    // opens it while it is being filled. FILE_FLAG_OPEN_REPARSE_POINT: a
+    // (dangling) link at `path` makes CREATE_NEW fail instead of creating
+    // the link's target, as std does for `create_new`.
     // SAFETY: `wide` is NUL-terminated, `attributes` points at a valid
     // descriptor kept alive by `descriptor`; the returned handle is owned
     // below.
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            GENERIC_READ | GENERIC_WRITE | DELETE,
             FILE_SHARE_NONE,
             &attributes,
             CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
             ptr::null_mut(),
         )
     };
@@ -119,12 +128,53 @@ pub(super) fn create_private_file(path: &Path) -> Result<File, PlatformError> {
         .map_err(PlatformError::from)
         .and_then(|facts| facts.check(path));
     if let Err(error) = checked {
+        // No byte was written: remove the empty file before failing, through
+        // the handle we hold (delete on close), so it is this very file and
+        // its descriptor cannot stand in the way.
+        let cleanup = delete_on_close(&file);
         drop(file);
-        // No byte was written: remove the empty file before failing.
-        let _ = fs::remove_file(path);
-        return Err(error);
+        return Err(match cleanup {
+            Ok(()) => error,
+            Err(cleanup) => with_cleanup_failure(error, path, cleanup),
+        });
     }
     Ok(file)
+}
+
+/// Marks the file open as `file` (opened with DELETE access) for deletion
+/// when its last handle closes.
+fn delete_on_close(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: `file` is an open handle with DELETE access; `info` is a valid
+    // FILE_DISPOSITION_INFO and the size passed is its size.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileDispositionInfo,
+            ptr::addr_of!(info).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `error`, extended with the news that the item just created at `path`
+/// could not be removed again.
+fn with_cleanup_failure(error: PlatformError, path: &Path, cleanup: io::Error) -> PlatformError {
+    let note = format!("removing {} again also failed: {cleanup}", path.display());
+    match error {
+        PlatformError::NotPrivate { path, reason } => PlatformError::NotPrivate {
+            path,
+            reason: format!("{reason}; {note}"),
+        },
+        PlatformError::Io(error) => {
+            PlatformError::Io(io::Error::new(error.kind(), format!("{error}; {note}")))
+        }
+        other => other,
+    }
 }
 
 pub(super) fn volume_supports_persistent_acls(path: &Path) -> Result<bool, PlatformError> {
@@ -139,7 +189,7 @@ pub(super) fn volume_supports_persistent_acls(path: &Path) -> Result<bool, Platf
         .ancestors()
         .find(|level| fs::symlink_metadata(level).is_ok())
         .unwrap_or(absolute.as_path());
-    let wide = wide_path(existing);
+    let wide = wide_path(existing)?;
     let mut root = vec![0u16; wide.len().max(MAX_PATH as usize) + 1];
     // SAFETY: `wide` is NUL-terminated; `root` is writable for the length
     // passed.
@@ -395,7 +445,7 @@ struct ReadBack {
 const READ_BACK_INFO: u32 = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
 
 fn read_by_path(path: &Path) -> io::Result<ReadBack> {
-    let wide = wide_path(path);
+    let wide = wide_path(path)?;
     let mut owner: PSID = ptr::null_mut();
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -543,9 +593,16 @@ fn wide_str(text: &str) -> Vec<u16> {
         .collect()
 }
 
-fn wide_path(path: &Path) -> Vec<u16> {
-    path.as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
+/// `path` as a NUL-terminated wide string. A path with a NUL inside is
+/// refused (as std does): Win32 would silently use only the part before it.
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} contains a NUL character", path.display()),
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
 }

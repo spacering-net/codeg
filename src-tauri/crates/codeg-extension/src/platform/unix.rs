@@ -13,8 +13,10 @@
 //! gets no explicit entries, but one inherited from a parent directory that
 //! carries inheritable entries is not looked at by [`verify_private`].
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -35,12 +37,29 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
 
 /// Sets the directory just created at `path` to exactly `0700` through a
 /// descriptor that does not follow a link swapped in at `path`.
+///
+/// A umask that takes the owner's own read bit (say `0o477`, which leaves
+/// `mkdir` at `0300`) makes that read-only open fail. Then the mode is set by
+/// path, after `lstat` confirms `path` is still a directory and not a link.
+/// Should a link be swapped in between the two (only someone who can write
+/// to the parent directory could), `chmod` would follow it, but all it can
+/// do is set `0700` on something: it never grants the group or others
+/// anything.
 fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
-    let dir = OpenOptions::new()
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(path)?;
-    dir.set_permissions(Permissions::from_mode(DIR_MODE))
+        .open(path);
+    match opened {
+        Ok(dir) => dir.set_permissions(Permissions::from_mode(DIR_MODE)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            if !fs::symlink_metadata(path)?.file_type().is_dir() {
+                return Err(error);
+            }
+            fs::set_permissions(path, Permissions::from_mode(DIR_MODE))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn create_private_dir_all(path: &Path) -> Result<(), PlatformError> {
@@ -72,9 +91,16 @@ pub(super) fn volume_supports_persistent_acls(path: &Path) -> Result<bool, Platf
 }
 
 pub(super) fn verify_private(path: &Path) -> Result<(), PlatformError> {
-    let meta = fs::symlink_metadata(path)?;
+    // `lstat("link/")` (or `"link/."`) resolves `link` as a directory, i.e.
+    // follows it. Look at the last component itself, and keep what the
+    // trailing marks asked for: that it be a directory.
+    let (last, wants_dir) = strip_trailing_dir_marks(path);
+    let meta = fs::symlink_metadata(last)?;
     if meta.file_type().is_symlink() {
         return Err(not_private(path, "it is a symbolic link".to_owned()));
+    }
+    if wants_dir && !meta.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR).into());
     }
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
@@ -95,6 +121,27 @@ pub(super) fn verify_private(path: &Path) -> Result<(), PlatformError> {
         ));
     }
     Ok(())
+}
+
+/// `path` without trailing `/` and `/.`, and whether there were any (which
+/// make the kernel resolve what precedes them as a directory). The root
+/// (`/`) and `.` stay as they are.
+fn strip_trailing_dir_marks(path: &Path) -> (&Path, bool) {
+    let bytes = path.as_os_str().as_bytes();
+    let mut end = bytes.len();
+    loop {
+        if end > 1 && bytes[end - 1] == b'/' {
+            end -= 1;
+        } else if end > 2 && bytes[end - 1] == b'.' && bytes[end - 2] == b'/' {
+            end -= 2;
+        } else {
+            break;
+        }
+    }
+    (
+        Path::new(OsStr::from_bytes(&bytes[..end])),
+        end < bytes.len(),
+    )
 }
 
 fn not_private(path: &Path, reason: String) -> PlatformError {
