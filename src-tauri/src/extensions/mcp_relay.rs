@@ -108,6 +108,9 @@ const INPUT_STALL: Duration = Duration::from_secs(30);
 /// the server.
 const INPUT_DRAIN: Duration = Duration::from_secs(1);
 
+/// How often a server's root is checked for having exited.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+
 /// Longest stderr line logged as one; longer ones are split (as the
 /// runtime's own stderr reader does).
 const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
@@ -149,9 +152,13 @@ pub struct McpRelay {
     /// How many relayed servers have ended (their in-flight item released).
     /// Lets a test wait for the end of a relay without sleeping.
     ended: watch::Sender<u64>,
-    /// The process group (Job) of every server still running, by serial:
-    /// what [`McpRelay::kill_all`] ends. A leaf lock: nothing else is taken
-    /// while it is held, so it is taken inside the gate's effect.
+    /// The process group (Job) of every server whose root is not reaped yet,
+    /// by serial: what [`McpRelay::kill_all`] ends. A root is reaped only
+    /// under this lock, by [`McpRelay::reap`], which removes its entry in the
+    /// same critical section; `kill_all` signals under it too. So a group is
+    /// never signalled through the registry once its root is reaped (on Unix
+    /// its id could then be reused). A leaf lock: nothing else is taken while
+    /// it is held, so it is taken inside the gate's effect.
     groups: Mutex<HashMap<u64, OwnedGroup>>,
     next_serial: AtomicU64,
 }
@@ -167,6 +174,8 @@ struct RunningServer {
     guard: InFlightGuard,
     /// Copies the server's stderr into the extension's log.
     stderr: Option<JoinHandle<()>>,
+    /// Set once the root was reaped (and deregistered) while relaying.
+    exited: Option<std::process::ExitStatus>,
 }
 
 impl McpRelay {
@@ -194,8 +203,9 @@ impl McpRelay {
     /// signal is otherwise killed only when its relay's own grace ends, which
     /// may be after Codeg exited. Returns how many.
     pub fn kill_all(&self) -> usize {
-        let groups: Vec<OwnedGroup> = self.lock_groups().values().cloned().collect();
-        for group in &groups {
+        // Signalled under the lock: no root is reaped meanwhile.
+        let groups = self.lock_groups();
+        for group in groups.values() {
             if let Err(error) = group.kill() {
                 tracing::warn!(
                     target: "codeg_lib::extensions::mcp_relay",
@@ -205,6 +215,90 @@ impl McpRelay {
             }
         }
         groups.len()
+    }
+
+    /// Reaps `child`'s root if it has exited, and then, in the same critical
+    /// section under the registry lock, kills what it left in its group and
+    /// deregisters it. Until this returns `Some`, the root is unreaped, so
+    /// its process (group) id stays taken and `group` may be signalled.
+    /// (The leftover kill comes right after the reap: a member still alive
+    /// keeps the group id taken; with none, nothing is signalled.)
+    fn reap(
+        &self,
+        child: &mut OwnedChild,
+        group: &OwnedGroup,
+        serial: u64,
+    ) -> Option<std::process::ExitStatus> {
+        let mut groups = self.lock_groups();
+        let status = child.try_wait().ok().flatten()?;
+        let _ = group.kill();
+        groups.remove(&serial);
+        Some(status)
+    }
+
+    /// Completes once `child`'s root has exited, reaped by
+    /// [`McpRelay::reap`] (polled every [`EXIT_POLL`]: nothing else reaps
+    /// it).
+    async fn root_exit(
+        &self,
+        child: &mut OwnedChild,
+        group: &OwnedGroup,
+        serial: u64,
+    ) -> std::process::ExitStatus {
+        loop {
+            if let Some(status) = self.reap(child, group, serial) {
+                return status;
+            }
+            tokio::time::sleep(EXIT_POLL).await;
+        }
+    }
+
+    /// Ends `child`'s whole tree: terminate, up to `stop_budget` for the
+    /// root to exit, then kill, again and again every `stop_budget`, until
+    /// the root is confirmed gone (the revocation waiting on the item bounds
+    /// its own wait). Every signal goes out while the root is unreaped.
+    async fn stop_tree(
+        &self,
+        server: &McpServerRef,
+        child: &mut OwnedChild,
+        serial: u64,
+    ) -> std::process::ExitStatus {
+        let group = child.group();
+        // A process waiting for its input to end may leave on that alone.
+        drop(child.stdin.take());
+        if let Some(status) = self.reap(child, &group, serial) {
+            return status;
+        }
+        // A failed polite request is not fatal: the kill below follows.
+        let _ = group.terminate();
+        if let Ok(status) =
+            tokio::time::timeout(self.stop_budget, self.root_exit(child, &group, serial)).await
+        {
+            return status;
+        }
+        loop {
+            if let Err(error) = group.kill() {
+                tracing::warn!(
+                    target: "codeg_lib::extensions::mcp_relay",
+                    ext_id = %server.instance,
+                    server = %server.server_id,
+                    pid = group.root_pid(),
+                    "killing extension MCP server failed: {error}"
+                );
+            }
+            if let Ok(status) =
+                tokio::time::timeout(self.stop_budget, self.root_exit(child, &group, serial)).await
+            {
+                return status;
+            }
+            tracing::warn!(
+                target: "codeg_lib::extensions::mcp_relay",
+                ext_id = %server.instance,
+                server = %server.server_id,
+                pid = group.root_pid(),
+                "extension MCP server still running after it was killed; killing it again"
+            );
+        }
     }
 
     fn lock_groups(&self) -> MutexGuard<'_, HashMap<u64, OwnedGroup>> {
@@ -386,6 +480,7 @@ impl McpRelay {
             child,
             guard,
             stderr,
+            exited: None,
         })
     }
 
@@ -469,6 +564,8 @@ impl McpRelay {
             ));
         };
         let (mut from_launcher, mut to_launcher) = tokio::io::split(TokioIo::new(stream));
+        let group = running.child.group();
+        let serial = running.serial;
         let why = {
             let output = async {
                 let _ = tokio::io::copy(&mut server_out, &mut to_launcher).await;
@@ -481,13 +578,16 @@ impl McpRelay {
                 _ = running.guard.cancelled() => RelayEnd::Revoked,
                 why = &mut input => RelayEnd::Input(why),
                 _ = &mut output => RelayEnd::Output,
-                _ = running.child.wait() => RelayEnd::Exited,
+                status = self.root_exit(&mut running.child, &group, serial) => {
+                    RelayEnd::Exited(status)
+                }
             };
             match ended {
                 RelayEnd::Revoked => "the extension was disabled, updated or reloaded",
                 RelayEnd::Input(why) => why,
                 RelayEnd::Output => "the server closed its output",
-                RelayEnd::Exited => {
+                RelayEnd::Exited(status) => {
+                    running.exited = Some(status);
                     // What it wrote before exiting still reaches the launcher;
                     // a descendant holding the pipe open does not keep the
                     // relay (`output` has not completed: it was not chosen).
@@ -515,35 +615,14 @@ impl McpRelay {
             mut child,
             guard,
             stderr,
+            exited,
         } = running;
         let pid = child.id();
-        let group = child.group();
-        // `OwnedChild::shutdown`'s sequence, kept here so the child stays
-        // waitable whatever fails. The root is not reaped until it is
-        // confirmed gone, so its process (group) id cannot be reused while
-        // it is registered for `kill_all`; the item and the registration are
-        // released only after that.
-        let status = match stop_tree(&mut child, &group, self.stop_budget).await {
-            Ok(status) => status,
-            Err(error) => {
-                tracing::warn!(
-                    target: "codeg_lib::extensions::mcp_relay",
-                    ext_id = %server.instance,
-                    server = %server.server_id,
-                    pid = ?pid,
-                    "extension MCP server not confirmed ended ({why}): {error}; killing it until it is"
-                );
-                self.deps.logs.append(
-                    &server.instance,
-                    LogLevel::Warn,
-                    LogSource::Host,
-                    &format!(
-                        "MCP server {:?} not confirmed ended yet: {error}",
-                        server.server_id
-                    ),
-                );
-                confirm_exit(&mut child, &group, self.stop_budget).await
-            }
+        // Reaped (and deregistered) only once its exit is confirmed; the item
+        // is released after that.
+        let status = match exited {
+            Some(status) => status,
+            None => self.stop_tree(&server, &mut child, serial).await,
         };
         tracing::info!(
             target: "codeg_lib::extensions::mcp_relay",
@@ -553,7 +632,6 @@ impl McpRelay {
             %status,
             "extension MCP server ended: {why}"
         );
-        self.lock_groups().remove(&serial);
         self.deps.logs.append(
             &server.instance,
             LogLevel::Info,
@@ -922,62 +1000,7 @@ enum RelayEnd {
     Revoked,
     Input(&'static str),
     Output,
-    Exited,
-}
-
-/// Ends `child`'s whole tree: terminate, up to `grace` for the root to exit,
-/// then kill and wait (again up to `grace`); the group is killed afterwards
-/// on every path, success or failure (what the root left behind, or a root
-/// that could not be confirmed gone). Returns the root's exit status once it
-/// is confirmed gone; an error when it is not (a wait that failed, or a root
-/// still running after the second `grace`). The root is never reaped on the
-/// error path, so the caller can keep waiting on it.
-async fn stop_tree(
-    child: &mut OwnedChild,
-    group: &OwnedGroup,
-    grace: Duration,
-) -> std::io::Result<std::process::ExitStatus> {
-    // A process waiting for its input to end may leave on that alone.
-    drop(child.stdin.take());
-    let result = async {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        // A failed polite request is not fatal: the kill below follows.
-        let _ = group.terminate();
-        if let Ok(waited) = tokio::time::timeout(grace, child.wait()).await {
-            return waited;
-        }
-        let killed = group.kill();
-        match tokio::time::timeout(grace, child.wait()).await {
-            Ok(waited) => waited,
-            Err(_elapsed) => Err(match killed {
-                Err(error) => error,
-                Ok(()) => std::io::Error::other("the server was still running after it was killed"),
-            }),
-        }
-    }
-    .await;
-    let _ = group.kill();
-    result
-}
-
-/// After [`stop_tree`] failed: kills `child`'s group and waits for the root,
-/// again and again (every `retry`), until its exit is confirmed. The
-/// revocation waiting on the item bounds its own wait.
-async fn confirm_exit(
-    child: &mut OwnedChild,
-    group: &OwnedGroup,
-    retry: Duration,
-) -> std::process::ExitStatus {
-    loop {
-        let _ = group.kill();
-        match tokio::time::timeout(retry, child.wait()).await {
-            Ok(Ok(status)) => return status,
-            Ok(Err(_)) => tokio::time::sleep(retry).await,
-            Err(_elapsed) => {}
-        }
-    }
+    Exited(std::process::ExitStatus),
 }
 
 /// Writes some of `pending` to `to`, or with nothing pending flushes it:
