@@ -1139,6 +1139,39 @@ impl AutomationEngine {
     // ── helpers ───────────────────────────────────────────────────────────────
 
     fn emit(&self, change: AutomationChange) {
+        // Extensions' `automation.run.*` (never blocks: may run under the
+        // fire lock). The trigger, conversation and error are read from the
+        // run row by the projection.
+        match &change {
+            AutomationChange::RunStarted {
+                automation_id,
+                run_id,
+            } => {
+                codeg_extension::events::emit_backend_event(
+                    codeg_extension::events::BackendEvent::AutomationRunStarted {
+                        automation_id: *automation_id,
+                        run_id: *run_id,
+                        trigger: String::new(),
+                    },
+                );
+            }
+            AutomationChange::RunSettled {
+                automation_id,
+                run_id,
+                status,
+            } => {
+                codeg_extension::events::emit_backend_event(
+                    codeg_extension::events::BackendEvent::AutomationRunFinished {
+                        automation_id: *automation_id,
+                        run_id: *run_id,
+                        status: status.clone(),
+                        conversation_id: None,
+                        error: None,
+                    },
+                );
+            }
+            AutomationChange::Upsert { .. } | AutomationChange::Deleted { .. } => {}
+        }
         emit_event(&self.emitter, AUTOMATION_CHANGED_EVENT, change);
     }
 

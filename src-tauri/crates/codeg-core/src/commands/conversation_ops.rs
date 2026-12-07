@@ -607,6 +607,13 @@ pub async fn emit_conversation_upsert(
             // sub-session subtree by `parent_id`. The summary carries `parent_id`
             // (serialized for children only) and a fresh `child_count`, so a
             // newly-spawned child can appear live and bump its parent's chevron.
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::ConversationChanged {
+                    conversation_id,
+                    change: codeg_extension::events::ConversationChangeKind::Updated,
+                    status: Some(summary.status.clone()),
+                },
+            );
             emit_event(
                 emitter,
                 CONVERSATION_CHANGED_EVENT,
@@ -1784,6 +1791,43 @@ mod tests {
         assert_eq!(
             p["summary"]["child_count"], 0,
             "leaf child carries child_count 0"
+        );
+    }
+
+    /// Every upsert also reports extensions' `conversation.changed` (stream
+    /// EV) with the row's status; the client event is unchanged.
+    #[tokio::test]
+    async fn emit_conversation_upsert_emits_a_backend_event() {
+        use codeg_extension::events::{capture, BackendEvent, ConversationChangeKind};
+
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-ev-conversation").await;
+        let id = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
+            .await
+            .expect("create");
+        let stored = conversation_service::get_by_id(&db.conn, id)
+            .await
+            .expect("row")
+            .status;
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+        let (recorder, _guard) = capture::record();
+
+        emit_conversation_upsert(&emitter, &db.conn, id).await;
+
+        let evt = rx.try_recv().expect("the client upsert still goes out");
+        let p = &*evt.payload;
+        assert_eq!(evt.channel, CONVERSATION_CHANGED_EVENT);
+        assert_eq!(p["kind"], "upsert");
+        assert_eq!(p["summary"]["id"], id);
+        assert_eq!(p["summary"]["status"], stored.as_str());
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::ConversationChanged {
+                conversation_id: id,
+                change: ConversationChangeKind::Updated,
+                status: Some(stored),
+            }]
         );
     }
 }

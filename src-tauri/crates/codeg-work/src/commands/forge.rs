@@ -1751,6 +1751,15 @@ pub async fn create_forge_task(
     .await?
     {
         ForgeCreateOutcome::Created(task) => {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::TaskChanged {
+                    task_id: task.id,
+                    folder_id: None,
+                    status: None,
+                    previous_status: None,
+                    deleted: false,
+                },
+            );
             emit_event(
                 emitter,
                 WORK_TASK_CHANGED_EVENT,
@@ -2045,6 +2054,15 @@ pub async fn create_forge_issues_task(
         .await?
     {
         ForgeCreateOutcome::Created(task) => {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::TaskChanged {
+                    task_id: task.id,
+                    folder_id: None,
+                    status: None,
+                    previous_status: None,
+                    deleted: false,
+                },
+            );
             emit_event(
                 emitter,
                 WORK_TASK_CHANGED_EVENT,
