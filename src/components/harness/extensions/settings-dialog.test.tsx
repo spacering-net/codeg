@@ -1,10 +1,123 @@
-import { describe, it } from "vitest"
+import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-// Skeleton (F0): every case below is a behavior the owning stream must
-// verify. Implement each as it("…", …) under the same name.
+vi.mock("@/lib/transport", async () =>
+  (await import("@/lib/extensions/mock-transport")).mockTransportModule()
+)
+const toasts = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}))
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
+vi.mock("@/components/extensions/settings-form", () => ({
+  ExtensionSettingsForm: ({ instance }: { instance: string }) => (
+    <div data-testid="settings-form">{instance}</div>
+  ),
+}))
+
+import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionsStore } from "@/stores/extensions-store"
+import {
+  appCommandError,
+  createMockTransport,
+  type MockTransport,
+} from "@/lib/extensions/mock-transport"
+import type { ExtensionListItem } from "@/lib/extensions/types.gen"
+import { ExtensionSettingsDialog } from "./settings-dialog"
+import { fill, listItem, m, Providers } from "./test-fixtures"
+
+let backend: MockTransport
+
+beforeEach(() => {
+  localStorage.clear()
+  resetExtensionsEnabled()
+  // The switch as the window's ExtensionsSync mirrors it.
+  useExtensionsStore.setState({ enabled: true })
+  for (const fn of Object.values(toasts)) fn.mockReset()
+  backend = createMockTransport({ mode: "remote" })
+  backend.answer("get_experimental_settings", { extensions: true })
+  backend.answer("extensions_list", [])
+})
+
+afterEach(() => {
+  resetExtensionsEnabled()
+  useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
+})
+
+function renderDialog(item: ExtensionListItem) {
+  const onClose = vi.fn()
+  const view = render(
+    <Providers>
+      <ExtensionSettingsDialog item={item} onClose={onClose} />
+    </Providers>
+  )
+  return { onClose, ...view }
+}
 
 describe("harness settings dialog", () => {
-  it.todo("shows the settings form for the extension")
-  it.todo("shows the answer-permissions switch only when the grant allows it")
-  it.todo("turns automatic permission answers off")
+  it("shows the settings form for the extension", async () => {
+    const { onClose } = renderDialog(listItem())
+
+    expect(
+      await screen.findByText(fill(m.settings.title, { title: "Board" }))
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("settings-form")).toHaveTextContent("acme.board")
+    const user = userEvent.setup()
+    // The footer's Close (the frame's own close button in the header has
+    // the same name).
+    const closes = screen.getAllByRole("button", { name: m.common.close })
+    await user.click(closes[closes.length - 1])
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it("shows the answer-permissions switch only when the grant allows it", async () => {
+    const first = renderDialog(listItem())
+    await screen.findByTestId("settings-form")
+    expect(
+      screen.queryByRole("switch", { name: m.settings.autoAnswer })
+    ).toBeNull()
+    first.unmount()
+
+    renderDialog(listItem({ autoAnswerPermissions: true }))
+    const toggle = await screen.findByRole("switch", {
+      name: m.settings.autoAnswer,
+    })
+    expect(toggle).toBeChecked()
+    expect(screen.getByText(m.settings.autoAnswerHint)).toBeInTheDocument()
+  })
+
+  it("turns automatic permission answers off", async () => {
+    backend.answerOnce("extensions_set_auto_answer_permissions", null)
+    backend.failOnce(
+      "extensions_set_auto_answer_permissions",
+      appCommandError("not_found", "no such extension")
+    )
+    renderDialog(listItem({ autoAnswerPermissions: true }))
+    const user = userEvent.setup()
+
+    const toggle = await screen.findByRole("switch", {
+      name: m.settings.autoAnswer,
+    })
+    await user.click(toggle)
+    await waitFor(() =>
+      expect(
+        backend.lastCall("extensions_set_auto_answer_permissions")?.args
+      ).toEqual({ instance: "acme.board", enabled: false })
+    )
+    await waitFor(() => expect(toggle).not.toBeChecked())
+
+    // A refused write puts the switch back and says why.
+    await waitFor(() => expect(toggle).toBeEnabled())
+    await user.click(toggle)
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        m.settings.autoAnswerFailed,
+        expect.objectContaining({ description: "no such extension" })
+      )
+    )
+    expect(toggle).not.toBeChecked()
+  })
 })
