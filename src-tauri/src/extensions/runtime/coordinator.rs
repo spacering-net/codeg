@@ -103,6 +103,14 @@ const KILL_SETTLE: Duration = Duration::from_secs(1);
 /// before `ensure_running` kills it.
 const STALE_EXIT_WAIT: Duration = Duration::from_secs(1);
 
+/// The first wait before a starting process's settings catch-up, refused
+/// by its full outbound queue, is tried again (doubling up to
+/// [`CATCH_UP_RETRY_MAX`], within [`STOP_BUDGET`]).
+const CATCH_UP_RETRY: Duration = Duration::from_millis(50);
+
+/// The longest wait between two tries of a refused settings catch-up.
+const CATCH_UP_RETRY_MAX: Duration = Duration::from_millis(800);
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -980,10 +988,15 @@ impl Coordinator {
     /// after the last values it was sent (checked under the lock
     /// `replace_settings` takes). So either a replacement returned this
     /// process's handle (its caller tells it, after every catch-up queued
-    /// here) or this tells it, never neither and never out of order. A
-    /// catch-up the open connection refuses (its queue is full) ends the
-    /// process once recorded: the crash restart reads the current spec.
-    fn install_running(
+    /// here) or this tells it, never neither and never out of order.
+    ///
+    /// A catch-up the open connection refuses (its outbound queue is full)
+    /// is retried, with the latest values, while the process stays
+    /// unrecorded (its handle is handed to nobody meanwhile), for at most
+    /// [`STOP_BUDGET`]; a process that still has not read anything by then is
+    /// ended and the start fails with [`LifecycleError::StartFailed`] (the
+    /// callers count it like a start that did not come up).
+    async fn install_running(
         &self,
         activation: &ActivationRef,
         launched: Launched,
@@ -999,7 +1012,8 @@ impl Coordinator {
         // The spec whose settings the process has (its start, then each
         // catch-up queued below).
         let mut told = spec;
-        let mut refused = false;
+        let give_up_at = Instant::now() + STOP_BUDGET;
+        let mut backoff = CATCH_UP_RETRY;
         let installed = loop {
             let newer = {
                 let mut state = self.state();
@@ -1028,24 +1042,29 @@ impl Coordinator {
             // Outside the state lock (the transport is never called under
             // it); the loop records the process only if nothing newer came
             // meanwhile.
-            if !self.send_settings_changed(activation, &*handle, newer.settings.values.clone()) {
-                refused = true;
+            if self.send_settings_changed(activation, &*handle, newer.settings.values.clone()) {
+                told = newer;
+                continue;
             }
-            told = newer;
+            // Refused while open: try again shortly, with whatever is
+            // current then.
+            if Instant::now() >= give_up_at || self.is_closing() {
+                self.deps.processes.kill_serial(serial);
+                // Its handshake was reported; it never ran.
+                self.deps.observer.detached(activation);
+                return Err(LifecycleError::StartFailed {
+                    instance: activation.instance.clone(),
+                    message: "the process did not read its new settings".to_owned(),
+                });
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(CATCH_UP_RETRY_MAX);
         };
         if !installed || !self.deps.gate.is_valid(activation) {
             self.deps.processes.kill_serial(serial);
             return Err(LifecycleError::NotActive {
                 activation: activation.clone(),
             });
-        }
-        if refused {
-            self.host_line(
-                &activation.instance,
-                LogLevel::Warn,
-                "the new settings could not be sent to the starting process; restarting it",
-            );
-            self.deps.processes.kill_serial(serial);
         }
         self.emit_changed(&activation.instance);
         let started_line = match pid {
@@ -1065,8 +1084,8 @@ impl Coordinator {
     /// Sends `settings/changed` (every value, secrets included, as
     /// `initialize.settings` carries them) to a process that started with
     /// settings replaced meanwhile. `false` only when its connection is
-    /// open and refused it (a full queue): the caller restarts it. A closed
-    /// connection needs nothing: whatever starts next reads the new spec.
+    /// open and refused it (a full queue). A closed connection needs
+    /// nothing: whatever starts next reads the new spec.
     fn send_settings_changed(
         &self,
         activation: &ActivationRef,
@@ -1297,10 +1316,12 @@ impl Coordinator {
                 observe: true,
             })
             .await;
-        match launched {
-            Ok(launched) => {
-                let _ = self.install_running(activation, launched);
-            }
+        let installed = match launched {
+            Ok(launched) => self.install_running(activation, launched).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match installed {
+            Ok(()) => {}
             // Revoked meanwhile: nothing to restart.
             Err(LifecycleError::NotActive { .. }) => {}
             Err(error) => {
@@ -1610,14 +1631,35 @@ impl Coordinator {
                     return Err(error);
                 }
             };
-            if self.install_running(&activation, launched).is_err() {
+            match self.install_running(&activation, launched).await {
+                Ok(_) => {}
+                // Published, but the process never took its settings (it was
+                // ended): the activation goes too.
+                Err(error @ LifecycleError::StartFailed { .. }) => {
+                    let _ = self
+                        .revoke_inner(
+                            &instance,
+                            ExpectedActivation::Exactly(activation.activation.clone()),
+                            RevokeReason::Failed,
+                        )
+                        .await;
+                    self.set_runtime(&instance, failure_state(&error));
+                    self.host_line(
+                        &instance,
+                        LogLevel::Warn,
+                        &format!("could not start: {error}"),
+                    );
+                    return Err(error);
+                }
                 // Revoked right after it was published (a stop that took the
                 // switch over); that revocation ended the process.
-                return Err(if token.is_valid() {
-                    LifecycleError::NotActive { activation }
-                } else {
-                    LifecycleError::SwitchRevoked { instance }
-                });
+                Err(_) => {
+                    return Err(if token.is_valid() {
+                        LifecycleError::NotActive { activation }
+                    } else {
+                        LifecycleError::SwitchRevoked { instance }
+                    });
+                }
             }
         } else {
             self.deps
@@ -1701,7 +1743,11 @@ impl Coordinator {
                 observe: true,
             })
             .await;
-        match launched.and_then(|launched| self.install_running(activation, launched)) {
+        let installed = match launched {
+            Ok(launched) => self.install_running(activation, launched).await,
+            Err(error) => Err(error),
+        };
+        match installed {
             Ok(handle) => Ok(handle),
             Err(error) => {
                 if self.deps.gate.is_valid(activation) {

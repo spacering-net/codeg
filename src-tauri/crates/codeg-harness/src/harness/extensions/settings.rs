@@ -24,6 +24,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_extension::api::storage::SettingsValues;
@@ -34,7 +35,7 @@ use codeg_extension::manifest::{Manifest, SettingsSchema};
 use codeg_extension::protocol::SETTINGS_CHANGED;
 use codeg_extension::runtime::{
     ActivationSpec, LaunchSettings, LifecycleError, MigrationRequest, Revision, RevokeReason,
-    RunMode, SettingsDelivery, SwitchToken,
+    RunMode, RuntimeHandle, SettingsDelivery, SwitchToken,
 };
 use codeg_extension::settings::{
     missing_required_secrets, validate_form_values, validate_values, with_defaults,
@@ -1024,33 +1025,107 @@ async fn deliver_settings(
     let delivered = transition::while_owning(ctx, lease, || {
         let handle = match ctx.lifecycle.replace_settings(activation, settings) {
             Ok(SettingsDelivery::Running(handle)) => handle,
-            Ok(SettingsDelivery::NotRunning) => return true,
+            Ok(SettingsDelivery::NotRunning) => return Some(None),
             Err(error) => {
                 tracing::debug!(
                     target: "codeg_lib::harness::extensions::settings",
                     %activation,
                     "[extensions] the settings were not replaced: {error}"
                 );
-                return false;
+                return None;
             }
         };
-        match handle.notify(SETTINGS_CHANGED, params) {
-            Ok(()) => true,
+        let mut sent = hold(&ctx.switches.settings_sent);
+        let serial = {
+            let latest = sent.entry(instance.clone()).or_insert(0);
+            *latest += 1;
+            *latest
+        };
+        match handle.notify(SETTINGS_CHANGED, params.clone()) {
+            Ok(()) => Some(None),
+            // Replaced already: a closed connection is a process that is
+            // gone, and whatever starts next reads the new values.
+            Err(_) if !handle.is_open() => Some(None),
+            // Its queue is full: kept for a retry, which a later delivery
+            // supersedes. The activation keeps running.
             Err(error) => {
                 tracing::debug!(
                     target: "codeg_lib::harness::extensions::settings",
                     %activation,
-                    "[extensions] settings/changed not queued: {error}"
+                    "[extensions] settings/changed not queued yet, retrying: {error}"
                 );
-                // Replaced already: a closed connection is a process that
-                // is gone, and whatever starts next reads the new values.
-                // An open one that refused keeps running on the old values
-                // unless it is renewed.
-                !handle.is_open()
+                drop(sent);
+                Some(Some(PendingSettings {
+                    instance: instance.clone(),
+                    serial,
+                    handle,
+                    params,
+                }))
             }
         }
     });
-    delivered.unwrap_or(false)
+    match delivered {
+        Some(Some(pending)) => {
+            retry_settings_changed(ctx, pending);
+            true
+        }
+        Some(None) => true,
+        None => false,
+    }
+}
+
+/// A `settings/changed` an open connection refused (its queue was full).
+struct PendingSettings {
+    instance: InstanceId,
+    /// Its delivery serial ([`super::transition::SwitchTable::settings_sent`]).
+    serial: u64,
+    handle: Arc<dyn RuntimeHandle>,
+    params: Value,
+}
+
+/// The first wait before a refused `settings/changed` is tried again
+/// (doubling up to [`SETTINGS_RETRY_MAX`]).
+const SETTINGS_RETRY: Duration = Duration::from_millis(50);
+
+/// The longest wait between two tries of a refused `settings/changed`.
+const SETTINGS_RETRY_MAX: Duration = Duration::from_secs(1);
+
+/// Tries `pending` again until it is queued, a later delivery supersedes it,
+/// the connection closes (whatever starts next reads the new values), or
+/// the installer shuts down. A task the installer's shutdown joins.
+fn retry_settings_changed(ctx: &Arc<ExtensionsCtx>, pending: PendingSettings) {
+    let owner = Arc::clone(ctx);
+    let shutdown = ctx.shutdown.clone();
+    let task = tokio::spawn(async move {
+        let mut delay = SETTINGS_RETRY;
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+            if !try_pending_settings(&owner, &pending) {
+                return;
+            }
+            delay = (delay * 2).min(SETTINGS_RETRY_MAX);
+        }
+    });
+    hold(&ctx.tasks).push(task);
+}
+
+/// One try of a refused `settings/changed`, under the delivery serial's
+/// mutex. `true` when it is still pending (refused again while open).
+fn try_pending_settings(ctx: &Arc<ExtensionsCtx>, pending: &PendingSettings) -> bool {
+    let sent = hold(&ctx.switches.settings_sent);
+    if sent.get(&pending.instance) != Some(&pending.serial) || !pending.handle.is_open() {
+        return false;
+    }
+    match pending
+        .handle
+        .notify(SETTINGS_CHANGED, pending.params.clone())
+    {
+        Ok(()) => false,
+        Err(_) => pending.handle.is_open(),
+    }
 }
 
 /// Step 2 of [`plan_switch`]: the migration run of the new revision.

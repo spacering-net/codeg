@@ -143,6 +143,11 @@ pub struct SwitchTable {
     /// One drain at a time per instance: a stop that overlaps a drain in
     /// progress waits for it to finish (the process gone) before it goes on.
     pub drains: Mutex<BTreeMap<InstanceId, Arc<tokio::sync::Mutex<()>>>>,
+    /// The settings delivery serial of each instance (D91): every delivery
+    /// takes the next one under this mutex and queues its `settings/changed`
+    /// under it; a retry of a refused notification goes on only while its
+    /// serial is still the latest, so the process gets them in write order.
+    pub settings_sent: Mutex<BTreeMap<InstanceId, u64>>,
 }
 
 /// Owning the switch of one instance. Dropping it releases ownership unless
