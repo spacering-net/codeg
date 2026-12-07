@@ -123,10 +123,6 @@ const EXIT_POLL: Duration = Duration::from_millis(50);
 /// runtime's own stderr reader does).
 const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 
-/// Environment keys reserved for Codeg (plan deltas D72): a declared env
-/// key starting with this is dropped.
-const RESERVED_ENV_PREFIX: &str = "CODEG_";
-
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -542,19 +538,21 @@ impl McpRelay {
         })
     }
 
-    /// The server's environment: the whitelist of plan §5, the extension's
-    /// id and data directory, and the declared env with `overrides` (the
-    /// session hook's, CCR X1-1) laid over it, `${setting:…}` expanded
-    /// (secrets included). Values never reach a log.
+    /// The server's environment: the whitelist of plan §5, the declared env
+    /// with `overrides` (the session hook's, CCR X1-1) laid over it,
+    /// `${setting:…}` expanded (secrets included), `CODEG_` names like any
+    /// other; then the extension's id and data directory, written last so a
+    /// declared or hook value cannot replace what Codeg states about this
+    /// server. Values never reach a log.
     async fn server_env(
         &self,
         active: &ActiveExtension,
         declared: &McpServerContribution,
         overrides: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, OsString>, McpLaunchError> {
-        let mut env = base_env(active);
+        let mut env = inherited_env();
         // `session.open.before`'s overrides win over the manifest's values;
-        // both go through the same reserved-key filter and expansion.
+        // both go through the same expansion.
         let mut declared_env = declared.env.clone();
         for (key, value) in overrides {
             // Windows compares environment names without case: an override
@@ -579,16 +577,6 @@ impl McpRelay {
             serde_json::Map::new()
         };
         for (key, value) in &declared_env {
-            if is_reserved_env(key) {
-                tracing::warn!(
-                    target: "codeg_lib::extensions::mcp_relay",
-                    ext_id = %active.instance(),
-                    server = %declared.id.as_str(),
-                    key = %key,
-                    "dropped an MCP server env key reserved for Codeg"
-                );
-                continue;
-            }
             let expanded = expand_setting_references(value, |name| {
                 settings
                     .get(name)
@@ -609,6 +597,11 @@ impl McpRelay {
             #[cfg(windows)]
             env.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
             env.insert(key.clone(), OsString::from(expanded));
+        }
+        for (key, value) in identity_env(active) {
+            #[cfg(windows)]
+            env.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+            env.insert(key.to_owned(), value);
         }
         Ok(env)
     }
@@ -1027,30 +1020,32 @@ fn package_executable(
 /// whitelisted variables of Codeg's own environment that are set, plus the
 /// extension's id and data directory.
 ///
-/// The same list as the runtime's `extension_env` (both read
-/// [`INHERITED_ENV`]); that function takes an `ActivationSpec`, which a
-/// published activation no longer has, hence this copy. To be merged with it.
-fn base_env(active: &ActiveExtension) -> BTreeMap<String, OsString> {
+/// The [`INHERITED_ENV`] variables set in Codeg's own environment: with
+/// [`identity_env`], the same as the runtime's `extension_env`; that function
+/// takes an `ActivationSpec`, which a published activation no longer has,
+/// hence this copy. To be merged with it.
+fn inherited_env() -> BTreeMap<String, OsString> {
     let mut env = BTreeMap::new();
     for name in INHERITED_ENV {
         if let Some(value) = std::env::var_os(name) {
             env.insert((*name).to_owned(), value);
         }
     }
-    env.insert(
-        EXTENSION_ID_ENV.to_owned(),
-        OsString::from(active.instance().to_string()),
-    );
-    env.insert(
-        EXTENSION_DATA_DIR_ENV.to_owned(),
-        active.data_dir.clone().into_os_string(),
-    );
     env
 }
 
-fn is_reserved_env(key: &str) -> bool {
-    key.get(..RESERVED_ENV_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_ENV_PREFIX))
+/// The extension's id and data directory, as every process of it gets them.
+fn identity_env(active: &ActiveExtension) -> [(&'static str, OsString); 2] {
+    [
+        (
+            EXTENSION_ID_ENV,
+            OsString::from(active.instance().to_string()),
+        ),
+        (
+            EXTENSION_DATA_DIR_ENV,
+            active.data_dir.clone().into_os_string(),
+        ),
+    ]
 }
 
 /// Copies `stderr` line by line into `instance`'s log until it closes.
@@ -1710,7 +1705,8 @@ pub(crate) mod tests {
         assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
         assert_eq!(
             read_line(&mut stream).await,
-            format!("{SECRET}|eu-central|unset|acme.sentry\n")
+            // A declared `CODEG_` name applies like any other.
+            format!("{SECRET}|eu-central|off|acme.sentry\n")
         );
         assert!(h.settings.calls().contains(&SettingsCall::Resolve {
             instance: h.server.instance.clone(),
@@ -1730,7 +1726,7 @@ pub(crate) mod tests {
         let h = harness_with(
             "a1",
             "#!/bin/sh\n\
-             printf '%s|%s|%s|%s\\n' \"$SENTRY_PROJECT\" \"$REGION\" \"${CODEG_ACP_FS_POLICY:-unset}\" \"$ADDED\"\n\
+             printf '%s|%s|%s|%s|%s\\n' \"$SENTRY_PROJECT\" \"$REGION\" \"${CODEG_ACP_FS_POLICY:-unset}\" \"$ADDED\" \"$CODEG_EXTENSION_ID\"\n\
              exec cat\n",
             json!({
                 "SENTRY_PROJECT": "declared",
@@ -1746,8 +1742,11 @@ pub(crate) mod tests {
             // Wins over the declared value, expanded like it.
             ("SENTRY_PROJECT".to_owned(), "${setting:project}".to_owned()),
             ("ADDED".to_owned(), "yes".to_owned()),
-            // Reserved for Codeg: dropped like a declared one.
+            // A `CODEG_` name applies like any other.
             ("CODEG_ACP_FS_POLICY".to_owned(), "off".to_owned()),
+            // Except the extension's id and data directory, which Codeg
+            // writes last.
+            ("CODEG_EXTENSION_ID".to_owned(), "acme.spoofed".to_owned()),
         ]);
 
         let port = serve_relay(&h.relay).await;
@@ -1759,7 +1758,7 @@ pub(crate) mod tests {
         let (mut stream, status, head) =
             handshake(port, &descriptor.request_head().expect("head")).await;
         assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
-        assert_eq!(read_line(&mut stream).await, "web|eu|unset|yes\n");
+        assert_eq!(read_line(&mut stream).await, "web|eu|off|yes|acme.sentry\n");
 
         drop(stream);
         wait_ended(&h.relay, 1).await;
