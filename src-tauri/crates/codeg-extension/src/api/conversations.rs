@@ -219,6 +219,12 @@ pub struct ConversationMessage {
     pub text: String,
     /// Its content, block by block.
     pub blocks: Vec<MessageBlock>,
+    /// Whether the host cut this message's text to fit the protocol's message
+    /// limit: its text, thinking and error blocks and tool previews share
+    /// 1 MB, and `text` is cut to 1 MB on its own (both on character
+    /// boundaries). The 16 KB cut of each tool preview alone does not set it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// Who a message is from.
