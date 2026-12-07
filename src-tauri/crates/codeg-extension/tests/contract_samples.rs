@@ -175,6 +175,12 @@ fn samples_protocol_handshake() {
     );
     assert_eq!(migrate.mode, RunMode::Migrate);
     assert_eq!(migrate.set_secret_keys, ["token"]);
+    let secret_fields: Vec<&str> = migrate
+        .secret_setting_keys
+        .iter()
+        .map(|key| key.as_str())
+        .collect();
+    assert_eq!(secret_fields, ["token", "webhook"]);
     assert!(!migrate.settings.contains_key("token"));
 
     let answer: InitializeResult = round_trip(

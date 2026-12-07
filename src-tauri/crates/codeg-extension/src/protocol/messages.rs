@@ -18,6 +18,7 @@ use crate::hooks::{
 use crate::ids::{ActivationId, ExtensionId, InstanceId};
 use crate::platform_key::PlatformKey;
 use crate::runtime::RunMode;
+use crate::settings::SettingKey;
 
 // ---------------------------------------------------------------------------
 // Handshake
@@ -27,7 +28,8 @@ use crate::runtime::RunMode;
 ///
 /// In `migrate` mode the process is started only to migrate settings:
 /// `settings` holds no secret values (`setSecretKeys` lists the secret
-/// settings that have one), the only request that follows is
+/// settings that have one; `secretSettingKeys` lists every secret field of
+/// the new settings schema), the only request that follows is
 /// `settings/migrate`, and the only host methods it may call are `log` and
 /// `settings/get`.
 // `Debug` prints setting keys only: in normal mode the values include
@@ -49,6 +51,11 @@ pub struct InitializeParams {
     /// (their values are not sent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_secret_keys: Vec<String>,
+    /// In `migrate` mode: the keys of every secret field of the new settings
+    /// schema, whether or not it has a value, so the extension can refuse a
+    /// migration result that carries one. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_setting_keys: Vec<SettingKey>,
     /// Codeg's interface language, e.g. `zh-CN`.
     pub locale: String,
     /// The platform the backend runs on.
@@ -66,6 +73,7 @@ impl fmt::Debug for InitializeParams {
             .field("granted_capabilities", &self.granted_capabilities)
             .field("setting_keys", &self.settings.keys().collect::<Vec<_>>())
             .field("set_secret_keys", &self.set_secret_keys)
+            .field("secret_setting_keys", &self.secret_setting_keys)
             .field("locale", &self.locale)
             .field("platform", &self.platform)
             .field("mode", &self.mode)
@@ -337,6 +345,7 @@ mod tests {
             granted_capabilities: vec![Capability::ConversationsRead, Capability::HooksPrompt],
             settings,
             set_secret_keys: Vec::new(),
+            secret_setting_keys: Vec::new(),
             locale: "zh-CN".to_owned(),
             platform: PlatformKey::DarwinAarch64,
             mode: RunMode::Normal,
@@ -372,6 +381,28 @@ mod tests {
         let shown = format!("{params:?}");
         assert!(shown.contains("token"));
         assert!(!shown.contains("s3cret"));
+    }
+
+    #[test]
+    fn protocol_initialize_migrate_lists_secret_setting_keys() {
+        let mut params = initialize();
+        params.mode = RunMode::Migrate;
+        params.settings.remove("token");
+        params.set_secret_keys = vec!["token".to_owned()];
+        params.secret_setting_keys = vec![
+            SettingKey::new("token").expect("valid key"),
+            SettingKey::new("webhook").expect("valid key"),
+        ];
+        let wire = serde_json::to_value(&params).expect("serialize");
+        assert_eq!(wire["setSecretKeys"], json!(["token"]));
+        assert_eq!(wire["secretSettingKeys"], json!(["token", "webhook"]));
+        let back: InitializeParams = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(back, params);
+
+        // Normal mode leaves both lists out.
+        let normal = serde_json::to_value(initialize()).expect("serialize");
+        assert!(normal.get("secretSettingKeys").is_none());
+        assert!(normal.get("setSecretKeys").is_none());
     }
 
     #[test]

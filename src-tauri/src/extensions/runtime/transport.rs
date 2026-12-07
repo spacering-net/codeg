@@ -47,6 +47,7 @@ use codeg_extension::runtime::{
     ActivationSpec, AttachedRuntime, BeforeInitialized, InboundDispatcher, ProcessAttachment,
     ProcessExit, RequestOptions, RunMode, RuntimeHandle, TransportLifecycle,
 };
+use codeg_extension::settings::SettingKey;
 use codeg_extension::ExtError;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -193,8 +194,8 @@ impl Transport {
 /// API version, Codeg's version (`env!("CARGO_PKG_VERSION")`), the extension
 /// (id, instance, activation, name = the title in `locale`, version, data
 /// directory), the granted capabilities, the settings (in
-/// `RunMode::Migrate` only the non-secret values, with `setSecretKeys`), the
-/// interface language, the platform and the mode.
+/// `RunMode::Migrate` only the non-secret values, with `setSecretKeys` and
+/// `secretSettingKeys`), the interface language, the platform and the mode.
 ///
 /// Errors: `unavailable` on a platform extensions do not support;
 /// `internal` when `spec` is not `activation`'s instance. Never log the
@@ -214,16 +215,31 @@ pub fn initialize_params(
         ExtError::unavailable("extensions are not supported on the platform Codeg runs on")
     })?;
     let mut settings = spec.settings.values.clone();
-    let set_secret_keys: Vec<String> = match spec.mode {
-        RunMode::Normal => Vec::new(),
+    let (set_secret_keys, secret_setting_keys): (Vec<String>, Vec<SettingKey>) = match spec.mode {
+        RunMode::Normal => (Vec::new(), Vec::new()),
         RunMode::Migrate => {
+            // Every secret field of the new schema, set or not (CCR SDK-1),
+            // in the schema's order.
+            let secret_fields: Vec<SettingKey> = spec
+                .manifest
+                .settings_schema()
+                .map(|schema| {
+                    schema
+                        .secret_fields()
+                        .map(|field| field.key.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
             // `LaunchSettings` never holds secret values in migrate mode;
             // drop the keys once more so none can slip through.
             let keys: Vec<String> = spec.settings.set_secret_keys.iter().cloned().collect();
             for key in &keys {
                 settings.remove(key);
             }
-            keys
+            for key in &secret_fields {
+                settings.remove(key.as_str());
+            }
+            (keys, secret_fields)
         }
     };
     Ok(InitializeParams {
@@ -241,6 +257,7 @@ pub fn initialize_params(
         granted_capabilities: spec.granted.iter().copied().collect(),
         settings,
         set_secret_keys,
+        secret_setting_keys,
         locale: locale.to_owned(),
         platform,
         mode: spec.mode,
@@ -738,6 +755,66 @@ mod tests {
         assert!(wire.contains("\"setSecretKeys\":[\"apiToken\"]"));
         assert!(wire.contains("\"mode\":\"migrate\""));
         assert!(!format!("{params:?}").contains("s3cr3t-value"));
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_migrate_mode_lists_every_secret_field() {
+        let a1 = activation("acme.board", "m2");
+        let value = json!({
+            "format": 1,
+            "id": "acme.board",
+            "version": "1.0.0",
+            "codeg": ">=0.0.0",
+            "api": 1,
+            "title": { "en": "acme.board" },
+            "contributes": {
+                "settings": {
+                    "version": 2,
+                    "fields": [
+                        { "key": "region", "type": "string", "title": { "en": "Region" } },
+                        {
+                            "key": "apiToken",
+                            "type": "string",
+                            "title": { "en": "Token" },
+                            "secret": true
+                        },
+                        {
+                            "key": "webhook",
+                            "type": "string",
+                            "title": { "en": "Webhook" },
+                            "secret": true
+                        }
+                    ]
+                }
+            }
+        });
+        let manifest: codeg_extension::manifest::Manifest =
+            serde_json::from_value(value).expect("manifest");
+        let mut spec = activation_spec("acme.board", Arc::new(manifest));
+        spec.mode = RunMode::Migrate;
+        spec.settings
+            .values
+            .insert("region".to_owned(), json!("eu"));
+        spec.settings.set_secret_keys.insert("apiToken".to_owned());
+
+        let params = initialize_params(&spec, &a1, "en").expect("params");
+        assert_eq!(params.set_secret_keys, vec!["apiToken".to_owned()]);
+        let secret_fields: Vec<&str> = params
+            .secret_setting_keys
+            .iter()
+            .map(|key| key.as_str())
+            .collect();
+        // `webhook` has no value yet and is listed all the same.
+        assert_eq!(secret_fields, ["apiToken", "webhook"]);
+        let wire = serde_json::to_value(&params).expect("serialize");
+        assert_eq!(wire["secretSettingKeys"], json!(["apiToken", "webhook"]));
+
+        // Normal mode sends neither list.
+        spec.mode = RunMode::Normal;
+        let normal = initialize_params(&spec, &a1, "en").expect("params");
+        assert!(normal.secret_setting_keys.is_empty());
+        let wire = serde_json::to_value(&normal).expect("serialize");
+        assert!(wire.get("secretSettingKeys").is_none());
     }
 
     #[tokio::test]
