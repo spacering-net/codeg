@@ -241,10 +241,16 @@ export function useSessionFeedback({
   // release them keep their identities.
   const heldResendsRef = useRef<Set<string>>(new Set())
   const onResendExchangeRef = useRef(onResendExchange)
+  // What a failed resend checks before it holds the flush: a turn started,
+  // or extensions turned off, means there is nothing left to hold it for.
+  const connStatusRef = useRef(connStatus)
+  const extensionsEnabledRef = useRef(extensionsEnabled)
   useLayoutEffect(() => {
     connectionIdRef.current = connectionId
     notesRef.current = notes
     onResendExchangeRef.current = onResendExchange
+    connStatusRef.current = connStatus
+    extensionsEnabledRef.current = extensionsEnabled
   })
   const releaseHeldResends = useCallback(() => {
     const held = heldResendsRef.current
@@ -252,6 +258,12 @@ export function useSessionFeedback({
     heldResendsRef.current = new Set()
     for (let i = 0; i < held.size; i += 1) onResendExchangeRef.current?.(false)
   }, [])
+  // A turn running (it cleared the notes on the backend, whether or not its
+  // `user_message` reached this client — a reattach skips it) or extensions
+  // turned off: no failed resend is waiting for a retry any more.
+  useEffect(() => {
+    if (!extensionsEnabled || connStatus === "prompting") releaseHeldResends()
+  }, [extensionsEnabled, connStatus, releaseHeldResends])
   // Bumped on every new turn (`user_message`). A snapshot fetch captures the
   // generation it started in; if a new turn lands before it resolves, its
   // (previous-turn) notes are discarded — feedback is turn-scoped and the new
@@ -367,7 +379,13 @@ export function useSessionFeedback({
           case "feedback_consumed": {
             const ids = new Set(envelope.ids)
             const at = envelope.delivered_at
-            for (const id of envelope.ids) consumedRef.current.set(id, at)
+            for (const id of envelope.ids) {
+              consumedRef.current.set(id, at)
+              // The agent read it after all: nothing to retry.
+              if (heldResendsRef.current.delete(id)) {
+                onResendExchangeRef.current?.(false)
+              }
+            }
             setNotes((prev) =>
               prev.map((n) =>
                 ids.has(n.id)
@@ -609,7 +627,10 @@ export function useSessionFeedback({
             if (
               !isPromptHandleRejection(error) &&
               turnGenRef.current === startGen &&
-              connectionIdRef.current === connectionId
+              connectionIdRef.current === connectionId &&
+              extensionsEnabledRef.current &&
+              connStatusRef.current !== "prompting" &&
+              !consumedRef.current.has(id)
             ) {
               dismissedRef.current.delete(id)
               setNotes((prev) =>

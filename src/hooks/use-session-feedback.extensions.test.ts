@@ -9,7 +9,12 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { EventEnvelope, FeedbackItem, PromptReroute } from "@/lib/types"
+import type {
+  ConnectionStatus,
+  EventEnvelope,
+  FeedbackItem,
+  PromptReroute,
+} from "@/lib/types"
 
 vi.mock("@/lib/transport", async () =>
   (await import("@/lib/extensions/mock-transport")).mockTransportModule()
@@ -68,7 +73,8 @@ beforeEach(() => {
 /** Mount on a session holding `notes`, unread. */
 async function mountWith(
   notes: FeedbackItem[],
-  extensionsEnabled = true
+  extensionsEnabled = true,
+  connStatus: ConnectionStatus = "prompting"
 ): Promise<{
   result: { current: ReturnType<typeof useSessionFeedback> }
   onResendAsPrompt: ReturnType<typeof vi.fn>
@@ -83,7 +89,7 @@ async function mountWith(
   const { result } = renderHook(() =>
     useSessionFeedback({
       connectionId: "c1",
-      connStatus: "prompting",
+      connStatus,
       enabled: true,
       extensionsEnabled,
       onResendAsPrompt,
@@ -149,7 +155,12 @@ describe("useSessionFeedback", () => {
     // the note back and keeps the queue's flush held until the user resends
     // or dismisses it.
     backend.failOnce("exchange_session_feedback_handle", "connection reset")
-    const failed = await mountWith([note("n3", "check the logs")])
+    // (A resend is offered once the turn is over: the session is idle.)
+    const failed = await mountWith(
+      [note("n3", "check the logs")],
+      true,
+      "connected"
+    )
     act(() => failed.result.current.resendNote("n3"))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
@@ -170,7 +181,11 @@ describe("useSessionFeedback", () => {
       "exchange_session_feedback_handle",
       "prompt handle rejected: the note is gone"
     )
-    const gone = await mountWith([note("n4", "and the metrics")])
+    const gone = await mountWith(
+      [note("n4", "and the metrics")],
+      true,
+      "connected"
+    )
     act(() => gone.result.current.resendNote("n4"))
     await waitFor(() =>
       expect(gone.onResendExchange.mock.calls).toEqual([[true], [false]])
