@@ -641,8 +641,8 @@ pub(super) async fn drain_logged(
 /// returns the new record. The answer to the user waits for this write.
 ///
 /// An intent already written that is as strong or stronger is kept
-/// ([`intent_rank`]: an uninstall over everything, a disable over a
-/// suspension or a pause), so the stop it stands for still finishes, by
+/// ([`intent_rank`]: uninstall, then disable, then suspension, then a
+/// development link's pause), so the stop it stands for still finishes, by
 /// whichever request gets there first (a second uninstall or disable
 /// finishes the first one's intent). The record returned says which intent
 /// is in effect.
@@ -663,13 +663,15 @@ pub async fn write_stop_intent(
 }
 
 /// Which stop intent wins when one is already written: an uninstall over
-/// everything, a disable over a suspension or a pause (the record keeps the
-/// stronger one; the weaker stop still drains).
+/// everything, then a disable, then a suspension (SRN's withdrawal must
+/// survive a restart), then a pause for a development link (the record
+/// keeps the stronger one; the weaker stop still drains).
 pub(super) fn intent_rank(intent: &StopIntent) -> u8 {
     match intent {
-        StopIntent::Uninstall { .. } => 3,
-        StopIntent::Disable { .. } => 2,
-        StopIntent::Suspend { .. } | StopIntent::PauseForDevLink { .. } => 1,
+        StopIntent::Uninstall { .. } => 4,
+        StopIntent::Disable { .. } => 3,
+        StopIntent::Suspend { .. } => 2,
+        StopIntent::PauseForDevLink { .. } => 1,
     }
 }
 
@@ -811,9 +813,21 @@ async fn finish_uninstall(
     if !matches!(intent, StopIntent::Uninstall { .. }) {
         return Ok(());
     }
+    // Admitted only before shutdown, and joined by it (the shutdown waits
+    // for the storage rows too); after it the intent stays and the next
+    // startup's replay finishes the uninstall.
+    let admitted = Arc::clone(&ctx.previews.in_flight).read_owned().await;
+    if ctx.shutdown.is_cancelled() {
+        return Err(InstallError::Busy {
+            instance: InstanceId::installed(id.clone()).to_string(),
+        });
+    }
     let owner = Arc::clone(ctx);
     let id = id.clone();
-    let task = tokio::spawn(async move { finish_uninstall_owned(&owner, &id, intent).await });
+    let task = tokio::spawn(async move {
+        let _admitted = admitted;
+        finish_uninstall_owned(&owner, &id, intent).await
+    });
     task.await.map_err(|error| InstallError::Storage {
         message: format!("the uninstall did not finish: {error}"),
     })?
@@ -1376,16 +1390,16 @@ fn spawn_background(ctx: &Arc<ExtensionsCtx>) {
 }
 
 /// See `ExtensionInstaller::shutdown`: cancels `ctx.shutdown`, joins
-/// `ctx.tasks` and every confirm in progress, discards every staged
-/// preview.
+/// `ctx.tasks` and every confirm and uninstall in progress, discards every
+/// staged preview.
 pub async fn shutdown(ctx: &Arc<ExtensionsCtx>) {
     ctx.shutdown.cancel();
     let tasks = std::mem::take(&mut *hold(&ctx.tasks));
     for task in tasks {
         let _ = task.await;
     }
-    // Every confirm admitted before the cancel has finished (or rolled
-    // back); none is admitted after it.
+    // Every confirm and uninstall admitted before the cancel has finished
+    // (or rolled back); none is admitted after it.
     drop(ctx.previews.in_flight.write().await);
     let previews = std::mem::take(&mut *hold(&ctx.previews.entries));
     for preview in previews.into_values() {

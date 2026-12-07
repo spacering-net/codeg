@@ -116,9 +116,9 @@ impl PendingPreview {
 pub struct PreviewTable {
     /// The previews.
     pub entries: Mutex<BTreeMap<String, PendingPreview>>,
-    /// Held (read) by every confirm in progress; `transition::shutdown`
-    /// takes it (write) after cancelling, so it returns only once every
-    /// started confirm has finished or rolled back.
+    /// Held (read) by every confirm and every uninstall finish in progress;
+    /// `transition::shutdown` takes it (write) after cancelling, so it
+    /// returns only once each has finished or rolled back.
     pub in_flight: Arc<tokio::sync::RwLock<()>>,
 }
 

@@ -329,7 +329,7 @@ pub async fn link(
             linked_at_ms: now_ms(),
         },
     );
-    let paused_installed = match pause_installed(ctx, &id, generation, &lease).await {
+    let paused_installed = match pause_installed(ctx, &id, generation).await {
         Ok(paused) => paused,
         Err(error) => {
             remove_link_of(ctx, &id, generation);
@@ -392,21 +392,19 @@ async fn latest_dev_settings(
 }
 
 /// Pauses the installed copy of `id` for the link of `generation` (already
-/// in place), while the link's `lease` still owns `dev:<id>`: takes the
-/// installed copy's switch over (an install, enable or update in flight
-/// gives up without publishing), writes the `PauseForDevLink` intent when it
-/// is enabled and has no stop pending (the intent first), then drains what
-/// runs. `Ok(true)` when it was paused. Runs under the id's link/unlink
-/// order, so an unlink sees the pause it must undo.
+/// in place): takes the installed copy's switch over (an install, enable or
+/// update in flight gives up without publishing), writes the
+/// `PauseForDevLink` intent when it is enabled and has no stop pending (the
+/// intent first), then drains what runs. `Ok(true)` when it was paused.
+/// Done whenever the link was placed, even when an unlink took the link's
+/// switch over meanwhile: it runs under the id's link/unlink order, so that
+/// unlink (if it goes on) sees the pause and undoes it, and the link never
+/// stays without its pause.
 async fn pause_installed(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     generation: LinkGeneration,
-    lease: &transition::SwitchLease,
 ) -> Result<bool, InstallError> {
-    if !lease.token.is_valid() {
-        return Ok(false);
-    }
     let installed = InstanceId::installed(id.clone());
     let pause = transition::take_over(ctx, &installed, SwitchOp::DevLink);
     let record = store::load_records(ctx).await?.get(id).cloned();
@@ -480,6 +478,11 @@ pub async fn unlink(
     // installed copy (its activation gives up: the switch was taken over).
     let op = op_lock(ctx, id);
     let ordered = op.lock().await;
+    // Another unlink took the switch over meanwhile: it removes the link
+    // (this one must not remove a link placed after that).
+    if !lease.token.is_valid() {
+        return Ok(DevUnlinkResponse { unlinked: true });
+    }
     let Some(link) = link_record(ctx, id) else {
         return Ok(DevUnlinkResponse { unlinked: false });
     };

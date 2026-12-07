@@ -703,7 +703,7 @@ async fn write_snapshot(
         }
     }
     transition::announce(ctx, Some(instance));
-    after_write(ctx, &lease).await;
+    after_write(ctx, &lease, false).await;
     drop(lease);
     view_now(ctx, instance).await
 }
@@ -838,21 +838,24 @@ async fn write_secret_value(
     .map_err(|error| to_settings_error(instance, error))?;
     drop(guard);
     transition::announce(ctx, Some(instance));
-    after_write(ctx, &lease).await;
+    after_write(ctx, &lease, true).await;
     drop(lease);
     view_now(ctx, instance).await
 }
 
 /// After a settings write (D79), under the write's switch ownership: a
-/// running process whose settings still fit is told (`settings/changed`).
-/// An activation whose settings no longer fit (a required secret cleared),
-/// or whose process is not running (started on demand later, it would use
-/// the values it was activated with), is drained and activated again
-/// through the eligibility check with the values as they are now. One that
-/// is not activated is activated when it should run (that clears a repair
-/// marker the settings no longer earn); a disabled one whose settings now
-/// fit loses its repair marker.
-async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
+/// running process whose settings still fit is told (`settings/changed`)
+/// after a write of non-secret values. A secret write, an activation whose
+/// settings no longer fit (a required secret cleared), or one whose process
+/// is not running (started on demand later, it would use the values it was
+/// activated with) is drained and activated again through the eligibility
+/// check with the values as they are now: an activation's start values
+/// carry the secrets, so a process started from the old activation could
+/// still receive a secret just cleared or replaced. One that is not
+/// activated is activated when it should run (that clears a repair marker
+/// the settings no longer earn); a disabled one whose settings now fit
+/// loses its repair marker.
+async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease, secret: bool) {
     let instance = &lease.instance;
     if transition::current_activation(ctx, instance).is_some() {
         let running = matches!(
@@ -862,7 +865,11 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
         // Told only when the process is running, the values still fit and
         // the notification was queued; otherwise (reaped meanwhile, say) the
         // activation is renewed below.
-        if running && settings_fit(ctx, instance).await && notify_changed(ctx, instance).await {
+        if !secret
+            && running
+            && settings_fit(ctx, instance).await
+            && notify_changed(ctx, instance).await
+        {
             return;
         }
         if !lease.token.is_valid() {
@@ -988,6 +995,15 @@ async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> bool
         Ok(params) => params,
         Err(_) => return false,
     };
+    // Still running right before the handle is asked for (it was looked up
+    // across awaits): a reaped on-demand process is renewed by the caller
+    // rather than started again from the activation's old values.
+    if !matches!(
+        ctx.lifecycle.runtime_state(instance),
+        RuntimeState::Running { .. }
+    ) {
+        return false;
+    }
     match ctx.lifecycle.ensure_running(&activation).await {
         Ok(handle) => match handle.notify(SETTINGS_CHANGED, params) {
             Ok(_) => true,
