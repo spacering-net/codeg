@@ -200,8 +200,10 @@ impl IndexSource {
     }
 }
 
-/// Parses and checks an index: JSON, format 1, no repeated entry, and every
-/// version's source usable ([`IndexSource::to_spec`]).
+/// Parses and checks an index: JSON, format 1, no repeated entry. Whether a
+/// version's source is usable is decided per version where it is used
+/// ([`entry_spec`], [`IndexSource::to_spec`]), so one badly written version
+/// does not hide the rest of the index.
 pub fn parse_index(bytes: &[u8]) -> Result<IndexFile, IndexError> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let value: serde_json::Value =
@@ -229,16 +231,6 @@ pub fn parse_index(bytes: &[u8]) -> Result<IndexFile, IndexError> {
             return Err(IndexError::DuplicateEntry {
                 id: entry.id.to_string(),
             });
-        }
-        for version in &entry.versions {
-            version
-                .source
-                .to_spec()
-                .map_err(|message| IndexError::InvalidSource {
-                    id: entry.id.to_string(),
-                    version: version.version.to_string(),
-                    message,
-                })?;
         }
     }
     Ok(index)
@@ -361,11 +353,16 @@ mod tests {
             parse_index(duplicate.to_string().as_bytes()),
             Err(IndexError::DuplicateEntry { .. })
         ));
+        // One version with an unusable source does not hide the index: the
+        // version is refused where it is used.
         let mut two_sources = sample();
         two_sources["extensions"][0]["versions"][0]["source"]["github"] = json!("acme/x");
+        let index = parse_index(two_sources.to_string().as_bytes()).expect("index");
+        let entry = &index.extensions[0];
         assert!(matches!(
-            parse_index(two_sources.to_string().as_bytes()),
+            entry_spec("https://example.com/index.json", entry, &entry.versions[0]),
             Err(IndexError::InvalidSource { .. })
         ));
+        assert!(entry_spec("https://example.com/index.json", entry, &entry.versions[1]).is_ok());
     }
 }

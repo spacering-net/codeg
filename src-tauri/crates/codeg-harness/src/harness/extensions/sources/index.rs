@@ -1450,8 +1450,8 @@ mod tests {
         .await
         .expect("subscribe");
 
-        // `parse_index` refuses unusable sources, so the cached index is
-        // built directly (an index is cached as parsed).
+        // The cached index is built directly (an index is cached as parsed);
+        // `parse_index` would accept it too since CCR I5-2.
         let index: IndexFile = serde_json::from_value(json!({
             "format": 1,
             "name": "ACME",
