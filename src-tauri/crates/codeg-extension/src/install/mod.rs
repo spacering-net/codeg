@@ -15,7 +15,9 @@
 //! - [`srn`]: the extension fields of SRN's answers;
 //! - [`index`]: the HTTPS index file format;
 //! - [`backup`]: what backup and restore (stream BK) need from the installer;
-//! - [`overrides`]: test-only source address overrides.
+//! - [`overrides`]: test-only source address overrides;
+//! - [`view`]: what the management interface shows (list rows, detail page,
+//!   update checks, the "extension sources" settings, index listings).
 
 pub mod backup;
 pub mod credentials;
@@ -24,6 +26,7 @@ pub mod overrides;
 pub mod record;
 pub mod source;
 pub mod srn;
+pub mod view;
 
 pub use backup::{
     BackupError, CleanupFailure, CleanupReplay, ExtensionsBackup, ExtensionsLockGuard,
@@ -51,4 +54,9 @@ pub use source::{
 pub use srn::{
     extensions_config, official_consent_agrees, PackageSize, SrnExtensionInfo, SrnExtensionState,
     SrnExtensionsConfig, EXTENSION_LIMIT_CEILINGS,
+};
+pub use view::{
+    DevLinkView, ExtensionDetail, ExtensionListItem, ExtensionSourcesView, ExtensionUpdateStatus,
+    GithubHostView, IndexListing, IndexListingEntry, IndexStatus, IntegrityView, NpmRegistryView,
+    SrnItemView,
 };

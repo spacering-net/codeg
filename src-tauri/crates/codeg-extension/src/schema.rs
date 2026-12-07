@@ -7,7 +7,7 @@
 //! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes) |
 //! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events` |
 //! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call) |
-//! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document) |
+//! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result) |
 //!
 //! Every file is a JSON Schema draft 2020-12 document; named types are under
 //! `$defs`, sorted, and every `$ref` points into the same file. A type that
@@ -27,6 +27,10 @@ use serde_json::{json, Map, Value};
 
 use crate::api::{surface_name, ApiVersion, MethodKind, METHODS};
 use crate::capability::{EventName, HookEvent};
+use crate::cli_wire::{
+    CallOutcome, DevLinkResponse, DevUnlinkResponse, InstallConfirmResponse,
+    InstallPreviewResponse, LogsResponse, UninstallResponse, UpdatePreviewResponse,
+};
 use crate::contrib::{
     ContributionDelta, ContributionDeltas, ContributionDeltasQuery, ContributionSnapshot,
     ContributionsChanged, ExtensionNotification, InstallsChanged, OpenPanelRequest,
@@ -44,8 +48,16 @@ use crate::hooks::{
     HostToolBeforeInput, HostToolBeforeOutput, PermissionRequestInput, PermissionRequestOutput,
     PromptBeforeInput, PromptBeforeOutput, SessionOpenInput, SessionOpenOutput,
 };
+use crate::ids::{ConsentSha256, ExtensionId, InstanceId, PanelKey};
+use crate::install::{
+    ExtensionDetail, ExtensionListItem, ExtensionSourcesView, ExtensionUpdateStatus, IndexListing,
+    IndexStatus, SourceSpec,
+};
 use crate::manifest::Manifest;
-use crate::protocol::{Direction, Message, JSONRPC_VERSION, MAX_MESSAGE_BYTES, PROTOCOL_METHODS};
+use crate::protocol::{
+    Direction, Message, PanelContext, JSONRPC_VERSION, MAX_MESSAGE_BYTES, PROTOCOL_METHODS,
+};
+use crate::settings::{SettingKey, SettingsTarget, SettingsView};
 
 /// The meta-schema every exported document declares.
 pub const META_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -372,10 +384,284 @@ pub fn frame_schema() -> Value {
     )
 }
 
-/// `frontend.schema.json`: the contributions snapshot, deltas and frontend
-/// events.
+/// One parameter of an `x-codeg-commands` entry.
+struct CommandParam {
+    /// The camelCase key the frontend sends.
+    name: &'static str,
+    /// Its schema (`$ref` for named types).
+    schema: Value,
+    /// Whether the frontend must send it; `Option` parameters may be left
+    /// out.
+    required: bool,
+}
+
+/// A parameter the frontend must send.
+fn param<T: schemars::JsonSchema>(
+    generator: &mut SchemaGenerator,
+    name: &'static str,
+) -> CommandParam {
+    CommandParam {
+        name,
+        schema: named::<T>(generator),
+        required: true,
+    }
+}
+
+/// An `Option<T>` parameter: may be left out or `null`.
+fn optional_param<T: schemars::JsonSchema>(
+    generator: &mut SchemaGenerator,
+    name: &'static str,
+) -> CommandParam {
+    CommandParam {
+        name,
+        schema: named::<Option<T>>(generator),
+        required: false,
+    }
+}
+
+/// The result of a command that answers `()`: `null` on the wire.
+fn unit_result() -> Value {
+    json!({ "type": "null" })
+}
+
+/// `{name, params: {<camelCase key>: <schema>}, required: [<key>…], result}`.
+fn command(name: &str, params: Vec<CommandParam>, result: Value) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for param in params {
+        if param.required {
+            required.push(Value::String(param.name.to_owned()));
+        }
+        properties.insert(param.name.to_owned(), param.schema);
+    }
+    json!({
+        "name": name,
+        "params": Value::Object(properties),
+        "required": Value::Array(required),
+        "result": result,
+    })
+}
+
+/// Every `extensions_*` command the frontend calls (`invoke` on the desktop,
+/// `POST /api/<name>` on the server), in the order of
+/// `contract-draft/commands.md` §2–3. Parameter keys are the camelCase form
+/// of the Rust parameter names.
+fn frontend_commands(g: &mut SchemaGenerator) -> Vec<Value> {
+    vec![
+        // Contributions and panels (plan §8).
+        command(
+            "extensions_contributions",
+            vec![],
+            named::<ContributionSnapshot>(g),
+        ),
+        command(
+            "extensions_contribution_deltas",
+            vec![param::<String>(g, "generation"), param::<u64>(g, "after")],
+            named::<ContributionDeltas>(g),
+        ),
+        command(
+            "extensions_panel_request",
+            vec![
+                param::<PanelKey>(g, "key"),
+                param::<String>(g, "name"),
+                optional_param::<Value>(g, "input"),
+                optional_param::<PanelContext>(g, "context"),
+            ],
+            named::<CallOutcome>(g),
+        ),
+        command(
+            "extensions_command_invoke",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<String>(g, "command"),
+                optional_param::<Value>(g, "args"),
+            ],
+            named::<CallOutcome>(g),
+        ),
+        command(
+            "extensions_frame_open",
+            vec![param::<PanelKey>(g, "key")],
+            named::<FrameDocument>(g),
+        ),
+        command(
+            "extensions_frame_call",
+            vec![
+                param::<String>(g, "frameId"),
+                param::<String>(g, "method"),
+                optional_param::<Value>(g, "params"),
+                optional_param::<PanelContext>(g, "context"),
+            ],
+            named::<CallOutcome>(g),
+        ),
+        command(
+            "extensions_frame_close",
+            vec![param::<String>(g, "frameId")],
+            unit_result(),
+        ),
+        // Install and manage (plan §9.3, §10.3, §10.4).
+        command(
+            "extensions_list",
+            vec![],
+            named::<Vec<ExtensionListItem>>(g),
+        ),
+        command(
+            "extensions_get",
+            vec![param::<InstanceId>(g, "instance")],
+            named::<ExtensionDetail>(g),
+        ),
+        command(
+            "extensions_parse_source",
+            vec![param::<String>(g, "input")],
+            named::<SourceSpec>(g),
+        ),
+        command(
+            "extensions_preview_install",
+            vec![param::<SourceSpec>(g, "source")],
+            named::<InstallPreviewResponse>(g),
+        ),
+        command(
+            "extensions_preview_update",
+            vec![param::<ExtensionId>(g, "id")],
+            named::<UpdatePreviewResponse>(g),
+        ),
+        command(
+            "extensions_confirm_install",
+            vec![
+                param::<String>(g, "previewId"),
+                param::<ConsentSha256>(g, "consent"),
+            ],
+            named::<InstallConfirmResponse>(g),
+        ),
+        command(
+            "extensions_discard_preview",
+            vec![param::<String>(g, "previewId")],
+            unit_result(),
+        ),
+        command(
+            "extensions_set_enabled",
+            vec![param::<ExtensionId>(g, "id"), param::<bool>(g, "enabled")],
+            named::<ExtensionListItem>(g),
+        ),
+        command(
+            "extensions_uninstall",
+            vec![param::<ExtensionId>(g, "id")],
+            named::<UninstallResponse>(g),
+        ),
+        command(
+            "extensions_restart",
+            vec![param::<InstanceId>(g, "instance")],
+            named::<ExtensionListItem>(g),
+        ),
+        command(
+            "extensions_check_updates",
+            vec![optional_param::<ExtensionId>(g, "id")],
+            named::<Vec<ExtensionUpdateStatus>>(g),
+        ),
+        command(
+            "extensions_logs",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<u64>(g, "after"),
+                optional_param::<u64>(g, "waitMs"),
+            ],
+            named::<LogsResponse>(g),
+        ),
+        command(
+            "extensions_settings_get",
+            vec![param::<InstanceId>(g, "instance")],
+            named::<SettingsView>(g),
+        ),
+        command(
+            "extensions_settings_save",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<SettingsTarget>(g, "target"),
+                param::<Map<String, Value>>(g, "values"),
+            ],
+            named::<SettingsView>(g),
+        ),
+        command(
+            "extensions_settings_reset",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<SettingsTarget>(g, "target"),
+            ],
+            named::<SettingsView>(g),
+        ),
+        command(
+            "extensions_settings_set_secret",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<SettingsTarget>(g, "target"),
+                param::<SettingKey>(g, "key"),
+                optional_param::<String>(g, "value"),
+            ],
+            named::<SettingsView>(g),
+        ),
+        command(
+            "extensions_set_auto_answer_permissions",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<bool>(g, "enabled"),
+            ],
+            unit_result(),
+        ),
+        command(
+            "extensions_sources_get",
+            vec![],
+            named::<ExtensionSourcesView>(g),
+        ),
+        command(
+            "extensions_index_add",
+            vec![param::<String>(g, "url")],
+            named::<IndexStatus>(g),
+        ),
+        command(
+            "extensions_index_remove",
+            vec![param::<String>(g, "url")],
+            unit_result(),
+        ),
+        command(
+            "extensions_index_refresh",
+            vec![optional_param::<String>(g, "url")],
+            named::<Vec<IndexStatus>>(g),
+        ),
+        command(
+            "extensions_index_entries",
+            vec![param::<String>(g, "url")],
+            named::<IndexListing>(g),
+        ),
+        command(
+            "extensions_npm_set_registry",
+            vec![optional_param::<String>(g, "url")],
+            named::<ExtensionSourcesView>(g),
+        ),
+        command(
+            "extensions_npm_set_token",
+            vec![optional_param::<String>(g, "token")],
+            named::<ExtensionSourcesView>(g),
+        ),
+        command(
+            "extensions_dev_link",
+            vec![
+                param::<String>(g, "path"),
+                optional_param::<ConsentSha256>(g, "consent"),
+            ],
+            named::<DevLinkResponse>(g),
+        ),
+        command(
+            "extensions_dev_unlink",
+            vec![param::<ExtensionId>(g, "id")],
+            named::<DevUnlinkResponse>(g),
+        ),
+    ]
+}
+
+/// `frontend.schema.json`: the contributions snapshot, deltas, frontend
+/// events and every `extensions_*` command.
 pub fn frontend_schema() -> Value {
     let mut generator = generator();
+    let commands = frontend_commands(&mut generator);
     let events = vec![
         json!({
             "name": CONTRIBUTIONS_CHANGED_EVENT,
@@ -405,7 +691,7 @@ pub fn frontend_schema() -> Value {
     document(
         &mut generator,
         "Codeg extension frontend contract",
-        "What the Codeg backend gives its frontend about extensions: the contributions snapshot, the seq-numbered deltas, and the frontend events (`x-codeg-events`).",
+        "What the Codeg backend gives its frontend about extensions: the contributions snapshot, the seq-numbered deltas, the frontend events (`x-codeg-events`), and every `extensions_*` command (`x-codeg-commands`: `{name, params, required, result}`; `params` maps each camelCase parameter key to its schema, `required` lists the keys that must be sent, a `null` result is the unit answer).",
         None,
         vec![
             ("x-codeg-events", Value::Array(events)),
@@ -418,6 +704,7 @@ pub fn frontend_schema() -> Value {
                     "frameDocument": frame_document,
                 }),
             ),
+            ("x-codeg-commands", Value::Array(commands)),
         ],
     )
 }
@@ -623,6 +910,68 @@ mod tests {
             "HookPayload",
             "ExtensionEvent",
             "TaskChangedEvent",
+        ] {
+            assert!(definitions.contains_key(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn schema_frontend_document_lists_every_command() {
+        let document = frontend_schema();
+        let commands = document["x-codeg-commands"].as_array().expect("commands");
+        // contract-draft/commands.md §2 (7) and §3 (26).
+        assert_eq!(commands.len(), 33);
+        let mut names = std::collections::BTreeSet::new();
+        for entry in commands {
+            let name = entry["name"].as_str().expect("name");
+            assert!(name.starts_with("extensions_"), "{name}");
+            assert!(names.insert(name.to_owned()), "{name} listed twice");
+            let params = entry["params"].as_object().expect("params");
+            for key in params.keys() {
+                assert!(!key.contains('_'), "{name}: {key} is not camelCase");
+            }
+            for key in entry["required"].as_array().expect("required") {
+                let key = key.as_str().expect("key");
+                assert!(params.contains_key(key), "{name}: {key} not a param");
+            }
+            assert!(entry.get("result").is_some(), "{name}");
+        }
+        fn find<'a>(commands: &'a [Value], name: &str) -> &'a Value {
+            commands
+                .iter()
+                .find(|entry| entry["name"] == json!(name))
+                .unwrap_or_else(|| panic!("{name} missing"))
+        }
+        let list = find(commands, "extensions_list");
+        assert_eq!(
+            list["result"]["items"],
+            json!({ "$ref": "#/$defs/ExtensionListItem" })
+        );
+        let logs = find(commands, "extensions_logs");
+        assert_eq!(logs["required"], json!(["instance", "after"]));
+        assert!(logs["params"]["waitMs"].is_object());
+        let secret = find(commands, "extensions_settings_set_secret");
+        assert_eq!(
+            secret["params"]["key"],
+            json!({ "$ref": "#/$defs/SettingKey" })
+        );
+        assert_eq!(
+            find(commands, "extensions_frame_close")["result"],
+            json!({ "type": "null" })
+        );
+        assert_eq!(
+            find(commands, "extensions_get")["result"],
+            json!({ "$ref": "#/$defs/ExtensionDetail" })
+        );
+        let definitions = document["$defs"].as_object().expect("$defs");
+        for name in [
+            "ExtensionSourcesView",
+            "IndexListing",
+            "SourceSpec",
+            "SettingsView",
+            "CallOutcome",
+            "PanelContext",
+            "DevLinkResponse",
         ] {
             assert!(definitions.contains_key(name), "{name}");
         }

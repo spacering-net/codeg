@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Codeg extension frontend contract",
-  "description": "What the Codeg backend gives its frontend about extensions: the contributions snapshot, the seq-numbered deltas, and the frontend events (`x-codeg-events`).",
+  "description": "What the Codeg backend gives its frontend about extensions: the contributions snapshot, the seq-numbered deltas, the frontend events (`x-codeg-events`), and every `extensions_*` command (`x-codeg-commands`: `{name, params, required, result}`; `params` maps each camelCase parameter key to its schema, `required` lists the keys that must be sent, a `null` result is the unit answer).",
   "x-codeg-events": [
     {
       "name": "extensions://changed",
@@ -48,6 +48,573 @@
       "$ref": "#/$defs/FrameDocument"
     }
   },
+  "x-codeg-commands": [
+    {
+      "name": "extensions_contributions",
+      "params": {},
+      "required": [],
+      "result": {
+        "$ref": "#/$defs/ContributionSnapshot"
+      }
+    },
+    {
+      "name": "extensions_contribution_deltas",
+      "params": {
+        "generation": {
+          "type": "string"
+        },
+        "after": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "generation",
+        "after"
+      ],
+      "result": {
+        "$ref": "#/$defs/ContributionDeltas"
+      }
+    },
+    {
+      "name": "extensions_panel_request",
+      "params": {
+        "key": {
+          "$ref": "#/$defs/PanelKey"
+        },
+        "name": {
+          "type": "string"
+        },
+        "input": true,
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "result": {
+        "$ref": "#/$defs/CallOutcome"
+      }
+    },
+    {
+      "name": "extensions_command_invoke",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "args": true
+      },
+      "required": [
+        "instance",
+        "command"
+      ],
+      "result": {
+        "$ref": "#/$defs/CallOutcome"
+      }
+    },
+    {
+      "name": "extensions_frame_open",
+      "params": {
+        "key": {
+          "$ref": "#/$defs/PanelKey"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "result": {
+        "$ref": "#/$defs/FrameDocument"
+      }
+    },
+    {
+      "name": "extensions_frame_call",
+      "params": {
+        "frameId": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": true,
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "frameId",
+        "method"
+      ],
+      "result": {
+        "$ref": "#/$defs/CallOutcome"
+      }
+    },
+    {
+      "name": "extensions_frame_close",
+      "params": {
+        "frameId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "frameId"
+      ],
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "extensions_list",
+      "params": {},
+      "required": [],
+      "result": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ExtensionListItem"
+        }
+      }
+    },
+    {
+      "name": "extensions_get",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        }
+      },
+      "required": [
+        "instance"
+      ],
+      "result": {
+        "$ref": "#/$defs/ExtensionDetail"
+      }
+    },
+    {
+      "name": "extensions_parse_source",
+      "params": {
+        "input": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "result": {
+        "$ref": "#/$defs/SourceSpec"
+      }
+    },
+    {
+      "name": "extensions_preview_install",
+      "params": {
+        "source": {
+          "$ref": "#/$defs/SourceSpec"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "result": {
+        "$ref": "#/$defs/InstallPreviewResponse"
+      }
+    },
+    {
+      "name": "extensions_preview_update",
+      "params": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "result": {
+        "$ref": "#/$defs/UpdatePreviewResponse"
+      }
+    },
+    {
+      "name": "extensions_confirm_install",
+      "params": {
+        "previewId": {
+          "type": "string"
+        },
+        "consent": {
+          "$ref": "#/$defs/ConsentSha256"
+        }
+      },
+      "required": [
+        "previewId",
+        "consent"
+      ],
+      "result": {
+        "$ref": "#/$defs/InstallConfirmResponse"
+      }
+    },
+    {
+      "name": "extensions_discard_preview",
+      "params": {
+        "previewId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "previewId"
+      ],
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "extensions_set_enabled",
+      "params": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "enabled"
+      ],
+      "result": {
+        "$ref": "#/$defs/ExtensionListItem"
+      }
+    },
+    {
+      "name": "extensions_uninstall",
+      "params": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "result": {
+        "$ref": "#/$defs/UninstallResponse"
+      }
+    },
+    {
+      "name": "extensions_restart",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        }
+      },
+      "required": [
+        "instance"
+      ],
+      "result": {
+        "$ref": "#/$defs/ExtensionListItem"
+      }
+    },
+    {
+      "name": "extensions_check_updates",
+      "params": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtensionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "result": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ExtensionUpdateStatus"
+        }
+      }
+    },
+    {
+      "name": "extensions_logs",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "after": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "waitMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "instance",
+        "after"
+      ],
+      "result": {
+        "$ref": "#/$defs/LogsResponse"
+      }
+    },
+    {
+      "name": "extensions_settings_get",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        }
+      },
+      "required": [
+        "instance"
+      ],
+      "result": {
+        "$ref": "#/$defs/SettingsView"
+      }
+    },
+    {
+      "name": "extensions_settings_save",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "target": {
+          "$ref": "#/$defs/SettingsTarget"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "instance",
+        "target",
+        "values"
+      ],
+      "result": {
+        "$ref": "#/$defs/SettingsView"
+      }
+    },
+    {
+      "name": "extensions_settings_reset",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "target": {
+          "$ref": "#/$defs/SettingsTarget"
+        }
+      },
+      "required": [
+        "instance",
+        "target"
+      ],
+      "result": {
+        "$ref": "#/$defs/SettingsView"
+      }
+    },
+    {
+      "name": "extensions_settings_set_secret",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "target": {
+          "$ref": "#/$defs/SettingsTarget"
+        },
+        "key": {
+          "$ref": "#/$defs/SettingKey"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instance",
+        "target",
+        "key"
+      ],
+      "result": {
+        "$ref": "#/$defs/SettingsView"
+      }
+    },
+    {
+      "name": "extensions_set_auto_answer_permissions",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instance",
+        "enabled"
+      ],
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "extensions_sources_get",
+      "params": {},
+      "required": [],
+      "result": {
+        "$ref": "#/$defs/ExtensionSourcesView"
+      }
+    },
+    {
+      "name": "extensions_index_add",
+      "params": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "result": {
+        "$ref": "#/$defs/IndexStatus"
+      }
+    },
+    {
+      "name": "extensions_index_remove",
+      "params": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "result": {
+        "type": "null"
+      }
+    },
+    {
+      "name": "extensions_index_refresh",
+      "params": {
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [],
+      "result": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/IndexStatus"
+        }
+      }
+    },
+    {
+      "name": "extensions_index_entries",
+      "params": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "result": {
+        "$ref": "#/$defs/IndexListing"
+      }
+    },
+    {
+      "name": "extensions_npm_set_registry",
+      "params": {
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [],
+      "result": {
+        "$ref": "#/$defs/ExtensionSourcesView"
+      }
+    },
+    {
+      "name": "extensions_npm_set_token",
+      "params": {
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [],
+      "result": {
+        "$ref": "#/$defs/ExtensionSourcesView"
+      }
+    },
+    {
+      "name": "extensions_dev_link",
+      "params": {
+        "path": {
+          "type": "string"
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsentSha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "result": {
+        "$ref": "#/$defs/DevLinkResponse"
+      }
+    },
+    {
+      "name": "extensions_dev_unlink",
+      "params": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "result": {
+        "$ref": "#/$defs/DevUnlinkResponse"
+      }
+    }
+  ],
   "$defs": {
     "ActivationChange": {
       "oneOf": [
@@ -96,6 +663,363 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
       "description": "Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update."
+    },
+    "AgentContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Agent id, unique in this extension: letters, digits, `.`, `_`, `-`,\nnot starting with `.`. Codeg names the agent\n`ext~<extension id>~<id>`, at most 64 characters in all."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name."
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Version label for display. What runs is pinned by `distribution`."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One-line description."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An image in the package or a Lucide icon name."
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Source repository URL (registry metadata, display only)."
+        },
+        "website": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Website URL (registry metadata, display only)."
+        },
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Authors (registry metadata, display only)."
+        },
+        "license": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "License (registry metadata, display only)."
+        },
+        "distribution": {
+          "$ref": "#/$defs/AgentDistribution",
+          "description": "How the agent is obtained and started."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "distribution"
+      ],
+      "description": "An agent, in the ACP registry's entry format, with exactly one\ndistribution. Its distribution is part of what the user consents to."
+    },
+    "AgentDistribution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "npx": {
+              "$ref": "#/$defs/NpxDistribution"
+            }
+          },
+          "required": [
+            "npx"
+          ],
+          "additionalProperties": false,
+          "description": "An npm package at an exact version, run by its `bin` entry."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "uvx": {
+              "$ref": "#/$defs/UvxDistribution"
+            }
+          },
+          "required": [
+            "uvx"
+          ],
+          "additionalProperties": false,
+          "description": "A Python package at an exact version, run with uv."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "binary": {
+              "type": "object",
+              "properties": {
+                "darwin-aarch64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "darwin-x86_64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "linux-aarch64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "linux-x86_64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "windows-aarch64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                },
+                "windows-x86_64": {
+                  "$ref": "#/$defs/BinaryArtifact"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "binary"
+          ],
+          "additionalProperties": false,
+          "description": "A downloaded archive per platform, checked against its SHA-256."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bundled": {
+              "$ref": "#/$defs/BundledDistribution"
+            }
+          },
+          "required": [
+            "bundled"
+          ],
+          "additionalProperties": false,
+          "description": "Files in this package."
+        }
+      ],
+      "description": "How an agent is obtained: exactly one of `npx`, `uvx`, `binary`,\n`bundled`."
+    },
+    "AgentDistributionGrant": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "package": {
+              "type": "string",
+              "description": "`<name>@<version>`."
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Arguments."
+            },
+            "envKeys": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "Environment variable names."
+            },
+            "cmd": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The `bin` entry to run."
+            },
+            "kind": {
+              "type": "string",
+              "const": "npx"
+            }
+          },
+          "required": [
+            "kind",
+            "package"
+          ],
+          "description": "An npm package at an exact version."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "package": {
+              "type": "string",
+              "description": "`<name>==<version>`."
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Arguments."
+            },
+            "envKeys": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "Environment variable names."
+            },
+            "cmd": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The console script to run."
+            },
+            "kind": {
+              "type": "string",
+              "const": "uvx"
+            }
+          },
+          "required": [
+            "kind",
+            "package"
+          ],
+          "description": "A Python package at an exact version."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "platforms": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "darwin-aarch64": {
+                  "$ref": "#/$defs/BinaryGrant"
+                },
+                "darwin-x86_64": {
+                  "$ref": "#/$defs/BinaryGrant"
+                },
+                "linux-aarch64": {
+                  "$ref": "#/$defs/BinaryGrant"
+                },
+                "linux-x86_64": {
+                  "$ref": "#/$defs/BinaryGrant"
+                },
+                "windows-aarch64": {
+                  "$ref": "#/$defs/BinaryGrant"
+                },
+                "windows-x86_64": {
+                  "$ref": "#/$defs/BinaryGrant"
+                }
+              },
+              "description": "Per platform."
+            },
+            "kind": {
+              "type": "string",
+              "const": "binary"
+            }
+          },
+          "required": [
+            "kind",
+            "platforms"
+          ],
+          "description": "Downloaded archives, pinned by SHA-256."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The script run with Node.js."
+            },
+            "binary": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "darwin-aarch64": {
+                  "type": "string"
+                },
+                "darwin-x86_64": {
+                  "type": "string"
+                },
+                "linux-aarch64": {
+                  "type": "string"
+                },
+                "linux-x86_64": {
+                  "type": "string"
+                },
+                "windows-aarch64": {
+                  "type": "string"
+                },
+                "windows-x86_64": {
+                  "type": "string"
+                }
+              },
+              "description": "The executable per platform."
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Arguments."
+            },
+            "envKeys": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "Environment variable names."
+            },
+            "kind": {
+              "type": "string",
+              "const": "bundled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Files of the package."
+        }
+      ],
+      "description": "An agent distribution as consented to: the pinned artifacts and how they\nstart, without environment variable values."
+    },
+    "AgentGrant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The agent's id in the manifest."
+        },
+        "distribution": {
+          "$ref": "#/$defs/AgentDistributionGrant",
+          "description": "How it is obtained and started."
+        }
+      },
+      "required": [
+        "id",
+        "distribution"
+      ],
+      "description": "An agent as consented to."
     },
     "AutomationIsolation": {
       "oneOf": [
@@ -190,6 +1114,299 @@
       ],
       "description": "How an automation starts (templates and the `automations/*` host API)."
     },
+    "BinaryArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "type": "string",
+          "description": "Download URL of the archive."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "SHA-256 of the archive, 64 hex digits. Required: the download is\nchecked before it is unpacked, and a cached copy before it is reused."
+        },
+        "cmd": {
+          "type": "string",
+          "description": "The executable inside the archive, e.g. `./agent`."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        }
+      },
+      "required": [
+        "archive",
+        "sha256",
+        "cmd"
+      ],
+      "description": "One platform's archive of `distribution.binary`."
+    },
+    "BinaryGrant": {
+      "type": "object",
+      "properties": {
+        "archive": {
+          "type": "string",
+          "description": "Download URL."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Its SHA-256, as written."
+        },
+        "cmd": {
+          "type": "string",
+          "description": "The executable inside it."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments."
+        },
+        "envKeys": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "Environment variable names."
+        }
+      },
+      "required": [
+        "archive",
+        "sha256",
+        "cmd"
+      ],
+      "description": "One platform's downloaded archive, as consented to."
+    },
+    "BundledDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A script in the package, run with the Node.js Codeg found."
+        },
+        "binary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "darwin-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "darwin-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            }
+          },
+          "description": "An executable in the package for each platform."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        }
+      },
+      "description": "`distribution.bundled`: the agent ships in this package. Exactly one of\n`node` and `binary`."
+    },
+    "CallOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "value": {
+              "description": "The result, as the extension returned it."
+            },
+            "kind": {
+              "type": "string",
+              "const": "ok"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "description": "The handler's result."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ExtError",
+              "description": "The JSON-RPC error."
+            },
+            "kind": {
+              "type": "string",
+              "const": "error"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "description": "The handler's (or the runtime's) error."
+        }
+      ],
+      "description": "What an extension handler answered: its result, or its error."
+    },
+    "Capability": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "conversations:read",
+          "description": "`conversations:read`: list conversations, read one and its messages."
+        },
+        {
+          "type": "string",
+          "const": "conversations:write",
+          "description": "`conversations:write`: create conversations, send prompts, cancel."
+        },
+        {
+          "type": "string",
+          "const": "permissions:respond",
+          "description": "`permissions:respond`: answer permission requests, by hook or by\n`permissions/respond`."
+        },
+        {
+          "type": "string",
+          "const": "folders:read",
+          "description": "`folders:read`: list folders, read one, git status and head."
+        },
+        {
+          "type": "string",
+          "const": "tasks:read",
+          "description": "`tasks:read`: list and read board tasks."
+        },
+        {
+          "type": "string",
+          "const": "tasks:write",
+          "description": "`tasks:write`: create, start, cancel tasks and add notes."
+        },
+        {
+          "type": "string",
+          "const": "automations:read",
+          "description": "`automations:read`: list automations."
+        },
+        {
+          "type": "string",
+          "const": "automations:write",
+          "description": "`automations:write`: create automations and run them now."
+        },
+        {
+          "type": "string",
+          "const": "notify",
+          "description": "`notify`: system notifications, toasts and IM channel messages."
+        },
+        {
+          "type": "string",
+          "const": "agents:read",
+          "description": "`agents:read`: list installed agents and their models."
+        },
+        {
+          "type": "string",
+          "const": "usage:read",
+          "description": "`usage:read`: token usage summaries."
+        },
+        {
+          "type": "string",
+          "const": "hooks:session",
+          "description": "`hooks:session`: handle the `session.open.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:prompt",
+          "description": "`hooks:prompt`: handle the `prompt.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:permission",
+          "description": "`hooks:permission`: handle the `permission.request` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:hostTool",
+          "description": "`hooks:hostTool`: handle the `hostTool.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "events:session",
+          "description": "`events:session`: `session.started`, `session.closed`, `session.error`."
+        },
+        {
+          "type": "string",
+          "const": "events:turn",
+          "description": "`events:turn`: `turn.completed`."
+        },
+        {
+          "type": "string",
+          "const": "events:tool",
+          "description": "`events:tool`: `tool.called`, `tool.updated`."
+        },
+        {
+          "type": "string",
+          "const": "events:permission",
+          "description": "`events:permission`: `permission.requested`, `permission.resolved`."
+        },
+        {
+          "type": "string",
+          "const": "events:task",
+          "description": "`events:task`: `task.changed`."
+        },
+        {
+          "type": "string",
+          "const": "events:automation",
+          "description": "`events:automation`: `automation.run.started`, `automation.run.finished`."
+        },
+        {
+          "type": "string",
+          "const": "events:git",
+          "description": "`events:git`: `git.committed`, `git.pushed`."
+        },
+        {
+          "type": "string",
+          "const": "events:conversation",
+          "description": "`events:conversation`: `conversation.changed`."
+        }
+      ],
+      "description": "What an extension declares it will do through Codeg. The host API only\nserves calls the granted capabilities cover.\n\nThree groups: host API capabilities (`conversations:read`, …), hook\ncapabilities (`hooks:*`, one per hook event) and event capabilities\n(`events:*`, each covering one or more events)."
+    },
     "CommandContribution": {
       "type": "object",
       "additionalProperties": false,
@@ -236,10 +1453,117 @@
       ],
       "description": "One of the extension's commands, with arguments."
     },
+    "ConsentSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Consent fingerprint of an extension revision: 64 lowercase hex digits."
+    },
     "ContentSha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
       "description": "Tree hash of an extension package: 64 lowercase hex digits."
+    },
+    "Contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Settings, with a form generated from their schema."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolContribution"
+          },
+          "description": "Methods of the extension's process offered to agents as tools.\nNeeds `runtime`."
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommandContribution"
+          },
+          "description": "Commands for the command palette, optionally with a shortcut.\nNeeds `runtime`."
+        },
+        "panels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PanelContribution"
+          },
+          "description": "Panels in the workspace side bar and as full pages."
+        },
+        "statusBar": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatusBarContribution"
+          },
+          "description": "Status bar items (at most 3). Needs `runtime`."
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookContribution"
+          },
+          "description": "Hooks the extension handles. Each needs its `hooks:*` capability and\n`runtime`."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventName"
+          },
+          "description": "Events the extension subscribes to. Each needs its `events:*`\ncapability and `runtime`."
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpServerContribution"
+          },
+          "description": "MCP servers in the package, offered to agents."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentContribution"
+          },
+          "description": "Agents, in the ACP registry's entry format."
+        },
+        "themes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThemeContribution"
+          },
+          "description": "Interface themes."
+        },
+        "terminalThemes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TerminalThemeContribution"
+          },
+          "description": "Terminal color schemes."
+        },
+        "quickMessages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuickMessageContribution"
+          },
+          "description": "Quick messages for the message input."
+        },
+        "automationTemplates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationTemplateContribution"
+          },
+          "description": "Templates in the automation template gallery."
+        }
+      },
+      "description": "Everything an extension contributes. Every key is optional."
     },
     "ContributionDelta": {
       "type": "object",
@@ -542,6 +1866,297 @@
       ],
       "description": "What changed."
     },
+    "DevLinkResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "instance": {
+              "$ref": "#/$defs/InstanceId",
+              "description": "`dev:<id>`."
+            },
+            "generation": {
+              "$ref": "#/$defs/LinkGeneration",
+              "description": "The link's generation."
+            },
+            "activation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ActivationId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The current activation, once published."
+            },
+            "runtime": {
+              "$ref": "#/$defs/RuntimeState",
+              "description": "What the runtime is doing."
+            },
+            "pausedInstalled": {
+              "type": "boolean",
+              "description": "Whether an installed copy of the same id was paused for the link."
+            },
+            "kind": {
+              "type": "string",
+              "const": "linked"
+            }
+          },
+          "required": [
+            "kind",
+            "instance",
+            "generation",
+            "runtime",
+            "pausedInstalled"
+          ],
+          "description": "The folder is linked; the instance runs (or is starting)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "preview": {
+              "$ref": "#/$defs/ExtensionPreview",
+              "description": "What the user consents to."
+            },
+            "kind": {
+              "type": "string",
+              "const": "consentRequired"
+            }
+          },
+          "required": [
+            "kind",
+            "preview"
+          ],
+          "description": "The user must trust the folder first (or again, its grants changed):\nshow the preview, then send the request again with `consent`."
+        }
+      ],
+      "description": "Answer of [`route::DEV`]."
+    },
+    "DevLinkView": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The linked folder on the backend's machine."
+        },
+        "generation": {
+          "$ref": "#/$defs/LinkGeneration",
+          "description": "The link's generation."
+        },
+        "consentRequired": {
+          "type": "boolean",
+          "description": "The grants changed during a hot reload: the link stays stopped until\nthe user confirms again (`extensions_dev_link` with the new consent)."
+        },
+        "watching": {
+          "type": "boolean",
+          "description": "Whether the folder is being watched (filled in by the root crate's\nhost, which owns the watcher)."
+        },
+        "reloadedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When it last reloaded (ms since the epoch)."
+        },
+        "pausedInstalled": {
+          "type": "boolean",
+          "description": "Whether linking paused the installed copy of the same id."
+        }
+      },
+      "required": [
+        "path",
+        "generation",
+        "consentRequired",
+        "watching",
+        "pausedInstalled"
+      ],
+      "description": "A development link, as its row shows it."
+    },
+    "DevUnlinkResponse": {
+      "type": "object",
+      "properties": {
+        "unlinked": {
+          "type": "boolean",
+          "description": "Whether a link was removed (`false`: there was none)."
+        }
+      },
+      "required": [
+        "unlinked"
+      ],
+      "description": "Answer of [`route::DEV_UNLINK`]."
+    },
+    "EventName": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session.started",
+          "description": "`session.started`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "session.closed",
+          "description": "`session.closed`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "session.error",
+          "description": "`session.error`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "turn.completed",
+          "description": "`turn.completed`. Needs `events:turn`."
+        },
+        {
+          "type": "string",
+          "const": "tool.called",
+          "description": "`tool.called`. Needs `events:tool`."
+        },
+        {
+          "type": "string",
+          "const": "tool.updated",
+          "description": "`tool.updated`. Needs `events:tool`."
+        },
+        {
+          "type": "string",
+          "const": "permission.requested",
+          "description": "`permission.requested`. Needs `events:permission`."
+        },
+        {
+          "type": "string",
+          "const": "permission.resolved",
+          "description": "`permission.resolved`. Needs `events:permission`."
+        },
+        {
+          "type": "string",
+          "const": "task.changed",
+          "description": "`task.changed`. Needs `events:task`."
+        },
+        {
+          "type": "string",
+          "const": "automation.run.started",
+          "description": "`automation.run.started`. Needs `events:automation`."
+        },
+        {
+          "type": "string",
+          "const": "automation.run.finished",
+          "description": "`automation.run.finished`. Needs `events:automation`."
+        },
+        {
+          "type": "string",
+          "const": "git.committed",
+          "description": "`git.committed`. Needs `events:git`."
+        },
+        {
+          "type": "string",
+          "const": "git.pushed",
+          "description": "`git.pushed`. Needs `events:git`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.changed",
+          "description": "`conversation.changed`. Needs `events:conversation`."
+        }
+      ],
+      "description": "Something that happened in Codeg, delivered to subscribed extensions after\nthe fact: best effort, never replayed. An extension lists the events it\nwants under `contributes.events` and needs the matching `events:*`\ncapability for each."
+    },
+    "ExecutionSurface": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "runtime",
+          "description": "`runtime`: the extension's own process (`runtime.node` or\n`runtime.binary`)."
+        },
+        {
+          "type": "string",
+          "const": "frameUi",
+          "description": "`frameUi`: an iframe panel (`ui: \"frame\"`, files under `ui/`)."
+        },
+        {
+          "type": "string",
+          "const": "mcp",
+          "description": "`mcp`: an MCP server declaration (`contributes.mcp`)."
+        },
+        {
+          "type": "string",
+          "const": "agents",
+          "description": "`agents`: an agent declaration (`contributes.agents`)."
+        },
+        {
+          "type": "string",
+          "const": "tools",
+          "description": "`tools`: a model tool declaration (`contributes.tools`)."
+        }
+      ],
+      "description": "A way an extension gets code to run. An extension with at least one is a\ncode extension; one with none is declarative."
+    },
+    "ExistingChange": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "update",
+          "description": "Moves it to another version from the same source."
+        },
+        {
+          "type": "string",
+          "const": "replaceSource",
+          "description": "Replaces its source (data and settings are kept)."
+        },
+        {
+          "type": "string",
+          "const": "reinstall",
+          "description": "Installs the same version again."
+        }
+      ],
+      "description": "What confirming a preview does to the extension installed under its id."
+    },
+    "ExistingInstall": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Its version."
+        },
+        "source": {
+          "$ref": "#/$defs/SourceView",
+          "description": "Its source."
+        },
+        "change": {
+          "$ref": "#/$defs/ExistingChange",
+          "description": "What confirming would do to it."
+        }
+      },
+      "required": [
+        "version",
+        "source",
+        "change"
+      ],
+      "description": "What is installed under the previewed id now."
+    },
+    "ExtError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "What kind of failure this is."
+        },
+        "message": {
+          "type": "string",
+          "description": "A short description for people."
+        },
+        "data": {
+          "description": "Structured detail, where the failing method documents one."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "A failed call, as it travels between the host and an extension, an iframe\npanel, the CLI or the frontend: the JSON-RPC 2.0 error object.\n\n`message` is for people (developers reading logs, a toast); programs branch\non `code` and, where a method documents it, on `data`.\n\nNever put a secret, a credential or a launch token into `message` or\n`data`: both reach extension code and logs. Local paths are fine."
+    },
     "ExtensionContributions": {
       "type": "object",
       "properties": {
@@ -669,6 +2284,280 @@
       ],
       "description": "Everything one active extension contributes to the interface.\n\nTexts stay `{locale: text}` (the frontend picks the language). Icons stay\nas the manifest wrote them: a Lucide icon name, or a package file whose\nimage is in `media` as a data URL."
     },
+    "ExtensionDetail": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ExtensionListItem",
+          "description": "The row."
+        },
+        "manifest": {
+          "$ref": "#/$defs/Manifest",
+          "description": "The manifest of the installed revision (or the linked folder): the\ndetail page lists its contributions and settings from it."
+        },
+        "grants": {
+          "$ref": "#/$defs/GrantSet",
+          "description": "What the user consented to."
+        },
+        "contentSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentSha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The installed revision's tree hash (`None` for a development link)."
+        },
+        "consentSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsentSha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The consent fingerprint in force (`None` for a development link whose\ntrust is not confirmed yet)."
+        },
+        "sourceSpec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The install source, to reinstall or update from (`None` for a\ndevelopment link): hand it to `extensions_preview_install`."
+        },
+        "integrity": {
+          "$ref": "#/$defs/IntegrityView",
+          "description": "The eligibility check's result as of now: whether the files on disk\nstill match the record (plan §10.3 \"资格复核\")."
+        },
+        "srn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrnItemView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Official channel: the SRN item and revision."
+        },
+        "dataBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The size of its data directory in bytes (shown when uninstalling)."
+        },
+        "installedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When it was installed (ms since the epoch); `None` for a development\nlink."
+        }
+      },
+      "required": [
+        "item",
+        "manifest",
+        "grants",
+        "integrity"
+      ],
+      "description": "The detail page of one extension."
+    },
+    "ExtensionId": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens."
+    },
+    "ExtensionListItem": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Which copy (`dev:` for a development link)."
+        },
+        "version": {
+          "type": "string",
+          "description": "The manifest `version`."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The manifest `title`."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The manifest `description`."
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The icon as a data URL, when the manifest has one."
+        },
+        "channel": {
+          "$ref": "#/$defs/InstallChannel",
+          "description": "Official or self-installed (a development link counts as\nself-installed; `dev` says it is one). The list groups rows by it."
+        },
+        "source": {
+          "$ref": "#/$defs/SourceView",
+          "description": "Where it comes from, for the label (\"来自 npm · 未经官方审核\")."
+        },
+        "approved": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Official channel: whether a maintainer approved this revision."
+        },
+        "status": {
+          "$ref": "#/$defs/ExtensionStatus",
+          "description": "The one status the row shows."
+        },
+        "switchingTo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "While `status` is `switching`: the version it switches to, when\nknown (\"正在更新到 1.2.0…\")."
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeState",
+          "description": "What the runtime is doing."
+        },
+        "runtimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Resident or on demand; `None` for a declarative extension."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "The user's choice (always `true` for a development link)."
+        },
+        "runsCode": {
+          "type": "boolean",
+          "description": "Whether it runs code (plan §3.3)."
+        },
+        "highImpact": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HighImpact"
+          },
+          "description": "The high-impact abilities it was granted (plan §10.4), in\n[`HighImpact`] order."
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last update check's result, when one ran."
+        },
+        "updateCheckedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When updates were last checked (ms since the epoch)."
+        },
+        "autoAnswerPermissions": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The \"answer permissions automatically\" switch; `Some` only when the\nextension was granted `hooks:permission` or `permissions:respond`."
+        },
+        "dev": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DevLinkView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a development link."
+        }
+      },
+      "required": [
+        "instance",
+        "version",
+        "title",
+        "channel",
+        "source",
+        "status",
+        "runtime",
+        "enabled",
+        "runsCode",
+        "highImpact"
+      ],
+      "description": "One row of the extensions list (Harness › Extensions), also the head of\nthe detail page."
+    },
+    "ExtensionLogLine": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The line's number, increasing."
+        },
+        "at": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was logged (Unix epoch milliseconds)."
+        },
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "description": "Its level (stderr lines are `info`)."
+        },
+        "source": {
+          "$ref": "#/$defs/LogSource",
+          "description": "Where it came from."
+        },
+        "message": {
+          "type": "string",
+          "description": "The text."
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "level",
+        "source",
+        "message"
+      ],
+      "description": "One line of an extension's log."
+    },
     "ExtensionNotification": {
       "type": "object",
       "properties": {
@@ -714,6 +2603,377 @@
         "tone"
       ],
       "description": "The payload of `extensions://notify`."
+    },
+    "ExtensionPreview": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The manifest `id`."
+        },
+        "version": {
+          "type": "string",
+          "description": "The manifest `version`."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The manifest `title`."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The manifest `description`."
+        },
+        "source": {
+          "$ref": "#/$defs/SourceView",
+          "description": "Where it comes from."
+        },
+        "runsCode": {
+          "type": "boolean",
+          "description": "Whether it runs code (a process, iframe panels, MCP servers, agents\nor tools)."
+        },
+        "grants": {
+          "$ref": "#/$defs/GrantSet",
+          "description": "What the user grants."
+        },
+        "highImpact": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HighImpact"
+          },
+          "description": "The grants the prompt calls out."
+        },
+        "contentSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentSha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The package's tree hash (absent for a development folder, whose\ncode may change without new consent)."
+        },
+        "consentSha256": {
+          "$ref": "#/$defs/ConsentSha256",
+          "description": "The consent fingerprint: send it back to confirm."
+        },
+        "existing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExistingInstall"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is installed under this id now, when something is."
+        },
+        "grantChanges": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GrantDiff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the grants differ from what the user consented to before (update,\nsource replacement, changed development folder)."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Further notes for the prompt (e.g. \"an npx agent pins only its\ntop-level package\")."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "title",
+        "source",
+        "runsCode",
+        "grants",
+        "highImpact",
+        "consentSha256",
+        "notes"
+      ],
+      "description": "What an install, update or development link would do: everything the\nconsent prompt shows."
+    },
+    "ExtensionSourcesView": {
+      "type": "object",
+      "properties": {
+        "indexes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexStatus"
+          },
+          "description": "The added indexes, in the order they were added."
+        },
+        "npm": {
+          "$ref": "#/$defs/NpmRegistryView",
+          "description": "The npm registry."
+        },
+        "github": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GithubHostView"
+          },
+          "description": "GitHub hosts and their accounts: every host with a configured account,\nplus the hosts of installed GitHub sources."
+        }
+      },
+      "required": [
+        "indexes",
+        "npm",
+        "github"
+      ],
+      "description": "The \"extension sources\" settings (plan §10.4)."
+    },
+    "ExtensionStatus": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pendingCleanup"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Uninstalled; its secrets are still being deleted."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "switching"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "An install, update or source switch is in progress."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopping"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A stop is written and being carried out."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/SuspensionReason",
+              "description": "Why."
+            },
+            "kind": {
+              "type": "string",
+              "const": "suspended"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "description": "Suspended by SRN."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tampered"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The files on disk no longer match the record; reinstall."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "string",
+              "description": "Its `codeg` range."
+            },
+            "kind": {
+              "type": "string",
+              "const": "needsNewerCodeg"
+            }
+          },
+          "required": [
+            "kind",
+            "required"
+          ],
+          "description": "The installed revision needs a newer Codeg."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unsupportedPlatform"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "No runtime binary for this platform."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pausedForDevLink"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A development link of the same id runs instead."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disabled"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Disabled by the user."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "settingsNeedRepair"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Enabled, but the settings must be fixed first."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "string",
+              "description": "The required range."
+            },
+            "found": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The version found, if any."
+            },
+            "kind": {
+              "type": "string",
+              "const": "needsNode"
+            }
+          },
+          "required": [
+            "kind",
+            "required"
+          ],
+          "description": "Enabled, but the Node.js found does not satisfy `runtime.node`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "The last error."
+            },
+            "kind": {
+              "type": "string",
+              "const": "errored"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "description": "The process crashed more often than it is restarted."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "active"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Enabled and running (or ready to start on demand)."
+        }
+      ],
+      "description": "The one status a row of the extensions list shows, the most important\napplicable one first in this order: pending cleanup, switching, stopping,\nsuspended, tampered, needs a newer Codeg, unsupported platform, paused for\na development link, disabled, settings need repair, needs Node.js,\nerrored, active."
+    },
+    "ExtensionUpdateStatus": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The installed extension."
+        },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the check found (`None` when it failed)."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it failed, when it did."
+        },
+        "checkedAtMs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When it ran (ms since the epoch)."
+        }
+      },
+      "required": [
+        "id",
+        "checkedAtMs"
+      ],
+      "description": "One extension's update check."
     },
     "FrameDocument": {
       "type": "object",
@@ -761,10 +3021,777 @@
       ],
       "description": "What `extensions_frame_open` answers (CCR K0b-rt-1): the panel's\ndocument, ready for `srcdoc`, and what the host needs to accept the\nframe's port."
     },
+    "GitRefResolution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Its name."
+            },
+            "kind": {
+              "type": "string",
+              "const": "defaultBranch"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "description": "No ref given: the default branch."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Its name."
+            },
+            "kind": {
+              "type": "string",
+              "const": "branch"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "description": "A branch."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Its name."
+            },
+            "kind": {
+              "type": "string",
+              "const": "tag"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "description": "A tag."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commit"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A commit SHA."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "type": "string",
+              "description": "The release's tag."
+            },
+            "kind": {
+              "type": "string",
+              "const": "latestRelease"
+            }
+          },
+          "required": [
+            "kind",
+            "tag"
+          ],
+          "description": "No ref given and the latest release has a `codeg-extension.zip`."
+        }
+      ],
+      "description": "What a GitHub ref turned out to be."
+    },
+    "GithubHostView": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "`github.com` or a GitHub Enterprise host."
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account's login; `None` = anonymous access."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account exists but cannot be used (its token cannot be read)."
+        }
+      },
+      "required": [
+        "host"
+      ],
+      "description": "A GitHub host and the account Codeg uses for it."
+    },
+    "GrantDiff": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GrantItem"
+          },
+          "description": "In the new set only."
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GrantItem"
+          },
+          "description": "In the old set only."
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GrantItem"
+          },
+          "description": "MCP servers, agents and tools whose declaration changed."
+        },
+        "newHighImpact": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HighImpact"
+          },
+          "description": "High-impact permissions the new set has and the old did not."
+        }
+      },
+      "required": [
+        "added",
+        "removed",
+        "changed",
+        "newHighImpact"
+      ],
+      "description": "What changed between two grant sets, for the \"consent again\" dialog."
+    },
+    "GrantItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability",
+              "description": "Which."
+            },
+            "kind": {
+              "type": "string",
+              "const": "capability"
+            }
+          },
+          "required": [
+            "kind",
+            "capability"
+          ],
+          "description": "A capability."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/HookEvent",
+              "description": "Which."
+            },
+            "kind": {
+              "type": "string",
+              "const": "hook"
+            }
+          },
+          "required": [
+            "kind",
+            "event"
+          ],
+          "description": "A hook."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventName",
+              "description": "Which."
+            },
+            "kind": {
+              "type": "string",
+              "const": "event"
+            }
+          },
+          "required": [
+            "kind",
+            "event"
+          ],
+          "description": "An event subscription."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "surface": {
+              "$ref": "#/$defs/ExecutionSurface",
+              "description": "Which."
+            },
+            "kind": {
+              "type": "string",
+              "const": "execution"
+            }
+          },
+          "required": [
+            "kind",
+            "surface"
+          ],
+          "description": "An execution surface."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Its id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "mcp"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "An MCP server declaration."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Its id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "An agent declaration."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Its id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "tool"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "A model tool declaration."
+        }
+      ],
+      "description": "One entry of a grant set, as a difference names it."
+    },
+    "GrantSet": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "[`GRANTS_FORMAT`]."
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "description": "Declared capabilities."
+        },
+        "hooks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/HookEvent"
+          },
+          "description": "Hooks handled."
+        },
+        "events": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/EventName"
+          },
+          "description": "Events subscribed to."
+        },
+        "execution": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ExecutionSurface"
+          },
+          "description": "Execution surfaces; not empty means a code extension."
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpGrant"
+          },
+          "description": "MCP server declarations, by id."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentGrant"
+          },
+          "description": "Agent declarations, by id."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolGrant"
+          },
+          "description": "Model tool declarations, by id."
+        }
+      },
+      "required": [
+        "format"
+      ],
+      "description": "What the user consents to (see the module documentation for the exact\nderivation). Collections are in their canonical order."
+    },
+    "HighImpact": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "runsCode",
+          "description": "Runs code: a process, iframe panels, MCP servers, agents or tools."
+        },
+        {
+          "type": "string",
+          "const": "answersPermissions",
+          "description": "Can answer permission requests (`hooks:permission`,\n`permissions:respond`)."
+        },
+        {
+          "type": "string",
+          "const": "rewritesPrompts",
+          "description": "Can rewrite prompts, including the ones the user types\n(`prompt.before`)."
+        },
+        {
+          "type": "string",
+          "const": "addsAgentTools",
+          "description": "Gives agents tools (model tools or MCP servers)."
+        }
+      ],
+      "description": "A permission the install dialog calls out (plan §10.4)."
+    },
+    "HookContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/HookEvent",
+          "description": "Which hook."
+        },
+        "onError": {
+          "$ref": "#/$defs/HookOnError",
+          "description": "What a failure means: `pass` (default) or `deny`.",
+          "default": "pass"
+        },
+        "timeoutMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Time limit in milliseconds, at most 10000. Default 3000."
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "description": "A hook the extension handles."
+    },
+    "HookEvent": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session.open.before",
+          "description": "`session.open.before`: before an agent process is launched for a\nsession. Needs `hooks:session`."
+        },
+        {
+          "type": "string",
+          "const": "prompt.before",
+          "description": "`prompt.before`: before a prompt is sent to the agent, including one\nthe user typed. Needs `hooks:prompt`."
+        },
+        {
+          "type": "string",
+          "const": "permission.request",
+          "description": "`permission.request`: when an agent asks for permission. Needs\n`hooks:permission`."
+        },
+        {
+          "type": "string",
+          "const": "hostTool.before",
+          "description": "`hostTool.before`: before Codeg writes a file or opens a terminal on an\nagent's behalf. Needs `hooks:hostTool`."
+        }
+      ],
+      "description": "A point where Codeg asks extensions before it acts. An extension declares\nthe hooks it handles under `contributes.hooks` and needs the matching\n`hooks:*` capability for each."
+    },
+    "HookOnError": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "pass",
+          "description": "Carry on as if the extension had not answered (the default)."
+        },
+        {
+          "type": "string",
+          "const": "deny",
+          "description": "Deny the action."
+        }
+      ],
+      "description": "What happens when the extension's hook fails, times out or answers\nsomething invalid."
+    },
     "IconRef": {
       "type": "string",
       "minLength": 1,
       "description": "An image file in the package (`media/icon.png`; png, jpg, jpeg, webp, gif or svg) or a Lucide icon name (`layout-dashboard`)."
+    },
+    "IndexEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The manifest id its packages have."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Display name."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Description."
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "An icon URL."
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexVersion"
+          },
+          "description": "Its versions, any order.",
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "One extension in an index."
+    },
+    "IndexExpectation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The manifest `id` the package must have."
+        },
+        "version": {
+          "$ref": "#/$defs/PackageVersion",
+          "description": "The manifest `version` it must have."
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "description": "What an index entry promises about the package it points at; the package\nmust match or the install is refused (\"索引与包不一致\")."
+    },
+    "IndexListing": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The index's URL."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name to show: the subscription's, else the index's own `name`."
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexListingEntry"
+          },
+          "description": "Its entries."
+        }
+      },
+      "required": [
+        "url",
+        "entries"
+      ],
+      "description": "One index's extensions, for the discovery page."
+    },
+    "IndexListingEntry": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/IndexEntry",
+          "description": "The entry as the index has it."
+        },
+        "latest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `{kind: \"index\", …}` spec of its newest version, ready for\n`extensions_preview_install`; `None` when no version has a usable\nsource."
+        },
+        "installedVersion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The version installed under this id now, if any."
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "description": "One entry of an index listing."
+    },
+    "IndexSource": {
+      "type": "object",
+      "properties": {
+        "npm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`@scope/pkg@1.2.0` (an exact version is expected)."
+        },
+        "github": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`owner/repo[/subdir][#ref]`."
+        },
+        "archive": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "An archive URL."
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The archive's SHA-256."
+        }
+      },
+      "description": "Where an indexed version's package comes from: exactly one of `npm`,\n`github` and `archive` (with an optional `sha256`)."
+    },
+    "IndexStatus": {
+      "type": "object",
+      "properties": {
+        "subscription": {
+          "$ref": "#/$defs/IndexSubscription",
+          "description": "The index as stored."
+        },
+        "indexName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The index's own `name` from the last successful fetch; shown when\nthe user gave the subscription no name."
+        },
+        "insecure": {
+          "type": "boolean",
+          "description": "`http://`: shown as \"not encrypted\"."
+        },
+        "entries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many extensions it listed at the last successful fetch."
+        },
+        "fetchedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When it was last fetched successfully (ms since the epoch)."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the last fetch failed, when it did."
+        }
+      },
+      "required": [
+        "subscription",
+        "insecure"
+      ],
+      "description": "One added index and its last fetch."
+    },
+    "IndexSubscription": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The index's URL (`http://` allowed; the interface marks it\n\"unencrypted\")."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name to show, when the user gave one (else the index's own)."
+        },
+        "addedAtMs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "When it was added (ms since the epoch)."
+        }
+      },
+      "required": [
+        "url",
+        "addedAtMs"
+      ],
+      "description": "An index a backend follows (kept in its system settings)."
+    },
+    "IndexVersion": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/PackageVersion",
+          "description": "The manifest version the package has."
+        },
+        "source": {
+          "$ref": "#/$defs/IndexSource",
+          "description": "Where to get it."
+        }
+      },
+      "required": [
+        "version",
+        "source"
+      ],
+      "description": "One version of an indexed extension."
+    },
+    "InstallChannel": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "official",
+          "description": "From SRN: reviewed, code revisions approved by a maintainer, can be\nsuspended."
+        },
+        {
+          "type": "string",
+          "const": "selfInstalled",
+          "description": "From npm, GitHub, a directory, an archive URL or an index: the user\ntrusts the source; nothing is reviewed."
+        }
+      ],
+      "description": "How an extension was installed."
+    },
+    "InstallConfirmResponse": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The installed extension."
+        },
+        "version": {
+          "type": "string",
+          "description": "Its version now."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether it is enabled (and activated)."
+        },
+        "settingsNeedRepair": {
+          "type": "boolean",
+          "description": "Whether it waits for the user to fix its settings before it can run."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "enabled",
+        "settingsNeedRepair"
+      ],
+      "description": "Answer of [`route::INSTALL_CONFIRM`]: installed."
+    },
+    "InstallPreviewResponse": {
+      "type": "object",
+      "properties": {
+        "previewId": {
+          "type": "string",
+          "description": "Identifies the staged package; pass it to [`route::INSTALL_CONFIRM`]\nor [`route::PREVIEW_DISCARD`]."
+        },
+        "expiresInMs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "How long the preview stays confirmable, in milliseconds."
+        },
+        "preview": {
+          "$ref": "#/$defs/ExtensionPreview",
+          "description": "What the user consents to."
+        }
+      },
+      "required": [
+        "previewId",
+        "expiresInMs",
+        "preview"
+      ],
+      "description": "A staged preview, ready to confirm."
     },
     "InstallsChanged": {
       "type": "object",
@@ -788,6 +3815,55 @@
       "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
       "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
     },
+    "IntegrityView": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "intact"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The tree hash and the consent fingerprint match the record."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "What did not match, for people."
+            },
+            "kind": {
+              "type": "string",
+              "const": "tampered"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "description": "They do not: the extension does not run; reinstall it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notChecked"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Not checked (a development link: its code may change)."
+        }
+      ],
+      "description": "Whether the installed files still are what was consented to."
+    },
     "Keybinding": {
       "type": "string",
       "minLength": 1,
@@ -809,6 +3885,281 @@
         "pattern": "^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{1,8})*$"
       },
       "description": "Text by locale, e.g. {\"en\": \"Board\", \"zh-CN\": \"看板\"}. Shown in the current language, else `en`, else the first entry."
+    },
+    "LogLevel": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Something failed."
+        },
+        {
+          "type": "string",
+          "const": "warn",
+          "description": "Something looks wrong."
+        },
+        {
+          "type": "string",
+          "const": "info",
+          "description": "Normal operation."
+        },
+        {
+          "type": "string",
+          "const": "debug",
+          "description": "Detail for debugging."
+        },
+        {
+          "type": "string",
+          "const": "trace",
+          "description": "Even more detail."
+        }
+      ],
+      "description": "The severity of a log line."
+    },
+    "LogSource": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "log",
+          "description": "The `log` notification."
+        },
+        {
+          "type": "string",
+          "const": "stderr",
+          "description": "The process's stderr."
+        },
+        {
+          "type": "string",
+          "const": "host",
+          "description": "Codeg's runtime, about the process (start, crash, restart, stop)."
+        }
+      ],
+      "description": "Where a log line came from."
+    },
+    "LogsResponse": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionLogLine"
+          },
+          "description": "The lines, oldest first."
+        },
+        "next": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The cursor for the next poll."
+        },
+        "gap": {
+          "type": "boolean",
+          "description": "`after` predates the oldest line still kept: lines were missed."
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeState",
+          "description": "What the runtime is doing."
+        }
+      },
+      "required": [
+        "lines",
+        "next",
+        "gap",
+        "runtime"
+      ],
+      "description": "Answer of [`route::LOGS`]."
+    },
+    "Manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Manifest format. This Codeg reads `1`."
+        },
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The extension's identity, `<publisher>.<name>`."
+        },
+        "version": {
+          "$ref": "#/$defs/PackageVersion",
+          "description": "The package version (SemVer 2.0)."
+        },
+        "codeg": {
+          "$ref": "#/$defs/VersionRange",
+          "description": "The Codeg versions this extension works with, e.g. `>=0.53.0`."
+        },
+        "api": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The host API major version the extension is written against. This\nCodeg serves `1`."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Display name."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One-line description."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An image in the package (`media/icon.png`) or a Lucide icon name."
+        },
+        "runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The extension's own process. Without it the extension is declarative."
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "description": "What the extension may do through Codeg."
+        },
+        "contributes": {
+          "$ref": "#/$defs/Contributes",
+          "description": "What the extension adds to Codeg."
+        },
+        "recommends": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Recommendation"
+          },
+          "description": "Other Harness items to suggest after installing (never installed\nautomatically)."
+        }
+      },
+      "required": [
+        "format",
+        "id",
+        "version",
+        "codeg",
+        "api",
+        "title"
+      ],
+      "description": "The extension manifest, `codeg-extension.json`.\n\nEvery user-visible string is `{locale: text}`. An extension without\n`runtime` is declarative: it runs no process."
+    },
+    "McpAgents": {
+      "description": "`\"all\"` (the default), or the wire ids of the agents that get this server.",
+      "anyOf": [
+        {
+          "const": "all"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      ]
+    },
+    "McpCommand": {
+      "type": "string",
+      "minLength": 1,
+      "description": "`node` to run a script with Codeg's Node.js (put the script in `args`), or the path of an executable in the package."
+    },
+    "McpGrant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The server's id."
+        },
+        "command": {
+          "type": "string",
+          "description": "`node` or the package file."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments as written."
+        },
+        "envKeys": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "Names of the environment variables (not their values)."
+        },
+        "agents": {
+          "$ref": "#/$defs/McpAgents",
+          "description": "`\"all\"` or the sorted agent ids."
+        }
+      },
+      "required": [
+        "id",
+        "command",
+        "agents"
+      ],
+      "description": "An MCP server as consented to."
+    },
+    "McpServerContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Server id, unique in this extension."
+        },
+        "command": {
+          "$ref": "#/$defs/McpCommand",
+          "description": "`node`, or an executable in the package."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments, passed as written. The working directory is the installed\npackage's root, so a relative path like `mcp/server.js` names a\npackage file."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables. A value may contain `${setting:<key>}`, which\nis replaced by that setting's value (secrets included)."
+        },
+        "agents": {
+          "$ref": "#/$defs/McpAgents",
+          "description": "Which agents get the server.",
+          "default": "all"
+        }
+      },
+      "required": [
+        "id",
+        "command"
+      ],
+      "description": "An MCP server in the package. Codeg starts it for each session that gets\nit; the agent talks to it through Codeg's launcher. Its command, arguments\nand environment variable names are part of what the user consents to."
     },
     "NavBadge": {
       "type": "object",
@@ -942,6 +4293,107 @@
       ],
       "description": "Something a notification or toast opens in Codeg."
     },
+    "NpmRegistryView": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The configured registry; `None` = npm's public registry."
+        },
+        "effectiveUrl": {
+          "type": "string",
+          "description": "The registry in effect."
+        },
+        "tokenSet": {
+          "type": "boolean",
+          "description": "Whether a token is stored for the registry in effect (the token itself\nnever leaves the backend)."
+        }
+      },
+      "required": [
+        "effectiveUrl",
+        "tokenSet"
+      ],
+      "description": "The npm registry setting."
+    },
+    "NpmSelector": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "$ref": "#/$defs/PackageVersion",
+              "description": "The version."
+            },
+            "kind": {
+              "type": "string",
+              "const": "exact"
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ],
+          "description": "An exact version: never moves, never offered updates."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tag": {
+              "type": "string",
+              "description": "The tag."
+            },
+            "kind": {
+              "type": "string",
+              "const": "tag"
+            }
+          },
+          "required": [
+            "kind",
+            "tag"
+          ],
+          "description": "A dist-tag (`latest` when the user wrote none): moves; updates follow\nit."
+        }
+      ],
+      "description": "An npm version selector."
+    },
+    "NpxDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "The package with an exact version: `@scope/adapter@1.2.3`. Ranges,\ndist-tags and git addresses are refused. Only the top-level package is\npinned; npm resolves its dependencies."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        },
+        "cmd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which of the package's `bin` entries to run, when it has several."
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "description": "`distribution.npx`."
+    },
     "OpenPanelRequest": {
       "type": "object",
       "properties": {
@@ -978,6 +4430,30 @@
       "minLength": 1,
       "maxLength": 1024,
       "description": "A file in the package: a relative path with `/` separators, no `.` or `..` segments, usable as a file name on every platform."
+    },
+    "PackageVersion": {
+      "type": "string",
+      "description": "A semantic version (SemVer 2.0), e.g. `1.2.0` or `2.0.0-beta.1`."
+    },
+    "PanelContext": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder the window shows, if any."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation the window shows, if any."
+        }
+      },
+      "description": "Where a panel is shown when it makes a request."
     },
     "PanelContribution": {
       "type": "object",
@@ -1178,6 +4654,284 @@
       ],
       "description": "A quick message for the message input."
     },
+    "Recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "The item's Harness reference, `<publisher>/<name>`."
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "description": "A suggested Harness item: `{ \"ref\": \"<publisher>/<name>\" }`."
+    },
+    "RecordGeneration": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "description": "The generation of an extension's install record. Every committed change\nto the record bumps it. A preview remembers the generation it was made\nagainst, and confirm fails if the record has moved since: the user must\nbe confirming the state they were shown."
+    },
+    "ReleaseAsset": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The asset's file name (`codeg-extension.zip`)."
+        },
+        "url": {
+          "type": "string",
+          "description": "Its download URL."
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Its size, when the API gave one."
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "SHA-256 of the download, once fetched (recorded, then pinned)."
+        }
+      },
+      "required": [
+        "name",
+        "url"
+      ],
+      "description": "A release asset used instead of the source tarball."
+    },
+    "ResolvedSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "itemId": {
+              "type": "string",
+              "description": "SRN's stable item id (what `/resolve` is asked by)."
+            },
+            "itemRef": {
+              "type": "string",
+              "description": "`publisher/name` at the time."
+            },
+            "revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "The revision."
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The version label."
+            },
+            "archiveSha256": {
+              "type": "string",
+              "description": "The hosted archive's SHA-256."
+            },
+            "stateSha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "`/resolve`'s `stateSha256` for this revision."
+            },
+            "kind": {
+              "type": "string",
+              "const": "srn"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "itemRef",
+            "revision",
+            "archiveSha256"
+          ],
+          "description": "An SRN item revision."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "registry": {
+              "type": "string",
+              "description": "The registry it came from."
+            },
+            "package": {
+              "type": "string",
+              "description": "The package name."
+            },
+            "version": {
+              "$ref": "#/$defs/PackageVersion",
+              "description": "The exact version."
+            },
+            "tarball": {
+              "type": "string",
+              "description": "`dist.tarball`."
+            },
+            "integrity": {
+              "type": "string",
+              "description": "`dist.integrity` (SRI, e.g. `sha512-…`)."
+            },
+            "kind": {
+              "type": "string",
+              "const": "npm"
+            }
+          },
+          "required": [
+            "kind",
+            "registry",
+            "package",
+            "version",
+            "tarball",
+            "integrity"
+          ],
+          "description": "An npm package version."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "description": "The host."
+            },
+            "owner": {
+              "type": "string",
+              "description": "The owner."
+            },
+            "repo": {
+              "type": "string",
+              "description": "The repository."
+            },
+            "subdir": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The package's subdirectory."
+            },
+            "gitRef": {
+              "$ref": "#/$defs/GitRefResolution",
+              "description": "What the ref was."
+            },
+            "commit": {
+              "type": "string",
+              "description": "The commit SHA."
+            },
+            "asset": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReleaseAsset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The release asset, when one is used instead of the source."
+            },
+            "kind": {
+              "type": "string",
+              "const": "github"
+            }
+          },
+          "required": [
+            "kind",
+            "host",
+            "owner",
+            "repo",
+            "gitRef",
+            "commit"
+          ],
+          "description": "A GitHub commit (or a release asset)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The absolute path it was copied from."
+            },
+            "kind": {
+              "type": "string",
+              "const": "dir"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "description": "A directory snapshot."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "The URL."
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The pinned SHA-256 (given, or computed from the first download)."
+            },
+            "kind": {
+              "type": "string",
+              "const": "archive"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "description": "An archive URL."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "indexUrl": {
+              "type": "string",
+              "description": "The index's URL."
+            },
+            "id": {
+              "$ref": "#/$defs/ExtensionId",
+              "description": "The entry's id."
+            },
+            "version": {
+              "$ref": "#/$defs/PackageVersion",
+              "description": "The entry's version."
+            },
+            "inner": {
+              "$ref": "#/$defs/ResolvedSource",
+              "description": "What the entry's source resolved to."
+            },
+            "kind": {
+              "type": "string",
+              "const": "index"
+            }
+          },
+          "required": [
+            "kind",
+            "indexUrl",
+            "id",
+            "version",
+            "inner"
+          ],
+          "description": "An index entry."
+        }
+      ],
+      "description": "What a spec resolved to: enough to download exactly this, to label it,\nand to notice when the spec has moved."
+    },
     "Revision": {
       "oneOf": [
         {
@@ -1273,6 +5027,207 @@
         }
       ],
       "description": "Why an activation is being revoked (logs, and the frontend's activation\nchange delta)."
+    },
+    "RuntimeMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "resident",
+          "description": "Started when the extension is enabled and never reaped: it declares\nhooks, events, status bar items or a navigation badge, all of which\nneed a process that is already there."
+        },
+        {
+          "type": "string",
+          "const": "onDemand",
+          "description": "Started on the first command, panel request, tool call or iframe call,\nand reaped after 5 idle minutes with nothing in flight."
+        }
+      ],
+      "description": "When an extension's process runs (plan §5)."
+    },
+    "RuntimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node.js: the required versions, e.g. `>=20`. Comes with `main`."
+        },
+        "main": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node.js: the bundled entry script, e.g. `dist/index.js`."
+        },
+        "binary": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "darwin-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "darwin-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "linux-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-aarch64": {
+              "$ref": "#/$defs/PackagePath"
+            },
+            "windows-x86_64": {
+              "$ref": "#/$defs/PackagePath"
+            }
+          },
+          "description": "Native: the executable for each platform."
+        }
+      },
+      "description": "The extension's own process: a Node.js entry, or one native binary per\nplatform.\n\nOn the wire it is `{ \"node\": \">=20\", \"main\": \"dist/index.js\" }` or\n`{ \"binary\": { \"darwin-aarch64\": \"bin/darwin-aarch64/ext\", … } }`."
+    },
+    "RuntimeState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notRunning"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "No process: not active, declarative, or on demand and idle."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "starting"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Starting and handshaking."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "pid": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The process id, when known."
+            },
+            "kind": {
+              "type": "string",
+              "const": "running"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Running."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "Which restart, from 1."
+            },
+            "kind": {
+              "type": "string",
+              "const": "restarting"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt"
+          ],
+          "description": "Restarting after a crash (at most 3 times: 0.5 s, 2 s, 5 s)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopping"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Shutting down."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "What went wrong."
+            },
+            "kind": {
+              "type": "string",
+              "const": "errored"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "description": "Crashed too often, or failed to start; stays stopped."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "string",
+              "description": "The manifest's `runtime.node` range."
+            },
+            "found": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The version found, if any."
+            },
+            "kind": {
+              "type": "string",
+              "const": "needsNode"
+            }
+          },
+          "required": [
+            "kind",
+            "required"
+          ],
+          "description": "Needs a Node.js the host does not have."
+        }
+      ],
+      "description": "What the runtime is doing for an instance (the extension list and the\nCLI's `list` show it)."
     },
     "SettingField": {
       "type": "object",
@@ -1397,6 +5352,163 @@
       ],
       "description": "The type of a setting's value."
     },
+    "SettingsIssue": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The key, or `None` for the settings as a whole."
+        },
+        "problem": {
+          "$ref": "#/$defs/SettingsProblem",
+          "description": "What is wrong."
+        }
+      },
+      "required": [
+        "problem"
+      ],
+      "description": "A setting value problem and the key it concerns."
+    },
+    "SettingsProblem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notAnObject"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The settings are not a JSON object."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknownKey"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "No field has this key."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "secretInValues"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A secret field among the plain values (secrets are written one at a\ntime, and never come back from a migration)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expected": {
+              "$ref": "#/$defs/SettingType",
+              "description": "The field's type."
+            },
+            "kind": {
+              "type": "string",
+              "const": "wrongType"
+            }
+          },
+          "required": [
+            "kind",
+            "expected"
+          ],
+          "description": "The value has another type than the field."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notAllowed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The value is not one of the field's `enum`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "min": {
+              "type": "number",
+              "description": "The minimum."
+            },
+            "kind": {
+              "type": "string",
+              "const": "belowMin"
+            }
+          },
+          "required": [
+            "kind",
+            "min"
+          ],
+          "description": "The number is below `min`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "max": {
+              "type": "number",
+              "description": "The maximum."
+            },
+            "kind": {
+              "type": "string",
+              "const": "aboveMax"
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ],
+          "description": "The number is above `max`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "required"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A required field has no value."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "secretRequired"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A required secret field is not set."
+        }
+      ],
+      "description": "What is wrong with a setting value."
+    },
     "SettingsSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1425,6 +5537,332 @@
       ],
       "description": "The extension's settings: a versioned list of fields."
     },
+    "SettingsTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "record": {
+              "$ref": "#/$defs/RecordGeneration",
+              "description": "The record generation the form was read at."
+            },
+            "kind": {
+              "type": "string",
+              "const": "installed"
+            }
+          },
+          "required": [
+            "kind",
+            "record"
+          ],
+          "description": "An installed extension at this install record generation."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "link": {
+              "$ref": "#/$defs/LinkGeneration",
+              "description": "The link generation the form was read at."
+            },
+            "kind": {
+              "type": "string",
+              "const": "dev"
+            }
+          },
+          "required": [
+            "kind",
+            "link"
+          ],
+          "description": "A local development link at this link generation."
+        }
+      ],
+      "description": "The generation a settings write expects, so a write for a record or link\nthat has since changed is refused (plan §8.2 \"表单写入\")."
+    },
+    "SettingsView": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Whose settings."
+        },
+        "target": {
+          "$ref": "#/$defs/SettingsTarget",
+          "description": "The generation this view was read at; pass it back when writing."
+        },
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettingsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The current revision's (or link's) schema; `None` when it declares no\nsettings."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The stored non-secret values, without defaults.",
+          "default": {}
+        },
+        "setSecretKeys": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "The secret fields that have a value (values are never shown).",
+          "default": []
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingsIssue"
+          },
+          "description": "What does not fit the schema; not empty means \"settings need repair\".",
+          "default": []
+        }
+      },
+      "required": [
+        "instance",
+        "target"
+      ],
+      "description": "What the settings form shows for one instance."
+    },
+    "SourceSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "itemRef": {
+              "type": "string",
+              "description": "`publisher/name`."
+            },
+            "revision": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0,
+              "description": "A revision, or `None` for the latest."
+            },
+            "kind": {
+              "type": "string",
+              "const": "srn"
+            }
+          },
+          "required": [
+            "kind",
+            "itemRef"
+          ],
+          "description": "SRN: an item picked in the discovery page."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "package": {
+              "type": "string",
+              "description": "`name` or `@scope/name`."
+            },
+            "selector": {
+              "$ref": "#/$defs/NpmSelector",
+              "description": "Which version.",
+              "default": {
+                "kind": "tag",
+                "tag": "latest"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "npm"
+            }
+          },
+          "required": [
+            "kind",
+            "package"
+          ],
+          "description": "An npm package."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "description": "`github.com` or a GitHub Enterprise host."
+            },
+            "owner": {
+              "type": "string",
+              "description": "The owner."
+            },
+            "repo": {
+              "type": "string",
+              "description": "The repository (without `.git`)."
+            },
+            "subdir": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The package's directory inside the repository."
+            },
+            "ref": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "A branch, tag or commit; `None` for the default branch or, when it\nhas a `codeg-extension.zip` asset, the latest release."
+            },
+            "kind": {
+              "type": "string",
+              "const": "github"
+            }
+          },
+          "required": [
+            "kind",
+            "host",
+            "owner",
+            "repo"
+          ],
+          "description": "A GitHub repository, optionally a subdirectory of it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The path as written."
+            },
+            "kind": {
+              "type": "string",
+              "const": "dir"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "description": "A directory on the backend's machine (absolute path)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "The URL without the `#sha256=` fragment."
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Expected SHA-256 of the download (from `#sha256=` or an index)."
+            },
+            "kind": {
+              "type": "string",
+              "const": "archive"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "description": "An archive URL."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "indexUrl": {
+              "type": "string",
+              "description": "The index's URL."
+            },
+            "inner": {
+              "$ref": "#/$defs/SourceSpec",
+              "description": "Where the entry's package comes from."
+            },
+            "expect": {
+              "$ref": "#/$defs/IndexExpectation",
+              "description": "What the entry promises."
+            },
+            "kind": {
+              "type": "string",
+              "const": "index"
+            }
+          },
+          "required": [
+            "kind",
+            "indexUrl",
+            "inner",
+            "expect"
+          ],
+          "description": "An index entry: resolve and fetch `inner`, then require the package\nto be `expect`."
+        }
+      ],
+      "description": "Where a package comes from, normalized."
+    },
+    "SourceView": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "`srn`, `npm`, `github`, `directory`, `archive`, `index` or `dev`."
+        },
+        "spec": {
+          "type": "string",
+          "description": "The source as the user wrote it."
+        },
+        "resolved": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What it resolved to (a version, a commit, a URL), when resolved."
+        },
+        "index": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For an index source, the index's name."
+        },
+        "official": {
+          "type": "boolean",
+          "description": "Whether it is the official channel (SRN); everything else is \"not\nreviewed by Codeg\"."
+        }
+      },
+      "required": [
+        "kind",
+        "spec",
+        "official"
+      ],
+      "description": "Where a package comes from, for display."
+    },
+    "SrnItemView": {
+      "type": "object",
+      "properties": {
+        "itemRef": {
+          "type": "string",
+          "description": "`publisher/name`."
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The installed revision."
+        },
+        "approved": {
+          "type": "boolean",
+          "description": "Whether a maintainer approved it."
+        }
+      },
+      "required": [
+        "itemRef",
+        "revision",
+        "approved"
+      ],
+      "description": "The SRN item an official extension came from."
+    },
     "StatusBarAlignment": {
       "oneOf": [
         {
@@ -1439,6 +5877,25 @@
         }
       ],
       "description": "Which side of the status bar an item sits on."
+    },
+    "StatusBarContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Item id, unique in this extension."
+        },
+        "alignment": {
+          "$ref": "#/$defs/StatusBarAlignment",
+          "description": "Which side it sits on.",
+          "default": "right"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "A status bar item; the process sets its text, icon, tone, tooltip and\ncommand with `ui/statusBar`."
     },
     "StatusBarItem": {
       "type": "object",
@@ -1527,6 +5984,68 @@
         }
       ],
       "description": "The color of a status bar item."
+    },
+    "SuspensionReason": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "itemUnavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The item was retired, removed or became unavailable."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revisionWithdrawn"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The installed revision was yanked or blocked."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "approvalWithdrawn"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The maintainer's approval of the revision was withdrawn."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The advisory's id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "advisory"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "An advisory asks to disable or remove the revision."
+        }
+      ],
+      "description": "Why SRN suspended an extension (plan §10.3 \"guard\")."
     },
     "TerminalColors": {
       "type": "object",
@@ -1690,6 +6209,224 @@
         }
       ],
       "description": "The tone of a toast."
+    },
+    "ToolContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Tool id, unique in this extension. The agent sees\n`ext_<name>__<id>`."
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "What the tool does, written for the model."
+        },
+        "input": {
+          "description": "JSON Schema of the input: an object schema (`\"type\": \"object\"`)."
+        },
+        "output": {
+          "description": "JSON Schema of the structured output: an object schema."
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "input"
+      ],
+      "description": "A method of the extension's process offered to agents as a tool (through\nCodeg's own MCP companion). Its description and schemas are part of what\nthe user consents to."
+    },
+    "ToolGrant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The tool's id."
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "What the model reads."
+        },
+        "input": {
+          "description": "The input schema."
+        },
+        "output": {
+          "description": "The output schema."
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "input"
+      ],
+      "description": "A model tool as consented to: what the model is told and may send."
+    },
+    "UninstallResponse": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "boolean",
+          "description": "Whether something was removed (`false`: not installed)."
+        }
+      },
+      "required": [
+        "removed"
+      ],
+      "description": "Answer of [`route::UNINSTALL`]."
+    },
+    "UpdateCheck": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "upToDate"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Nothing newer."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PackageVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its version, when known."
+            },
+            "resolved": {
+              "$ref": "#/$defs/ResolvedSource",
+              "description": "What it resolves to now."
+            },
+            "kind": {
+              "type": "string",
+              "const": "available"
+            }
+          },
+          "required": [
+            "kind",
+            "resolved"
+          ],
+          "description": "Something newer; installing it goes through preview and consent."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pinned"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The source is pinned (exact npm version, tag, commit, archive with a\nhash): no updates are offered."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notChecked"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The source cannot be checked (a directory, an archive URL)."
+        }
+      ],
+      "description": "What an update check found."
+    },
+    "UpdatePreviewResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string",
+              "description": "The installed version."
+            },
+            "kind": {
+              "type": "string",
+              "const": "upToDate"
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ],
+          "description": "Nothing newer: the installed version is current (or the source is\npinned to it)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "staged": {
+              "$ref": "#/$defs/InstallPreviewResponse",
+              "description": "The staged preview."
+            },
+            "kind": {
+              "type": "string",
+              "const": "available"
+            }
+          },
+          "required": [
+            "kind",
+            "staged"
+          ],
+          "description": "An update is staged."
+        }
+      ],
+      "description": "Answer of [`route::UPDATE_PREVIEW`]."
+    },
+    "UvxDistribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "The package with an exact version: `fast-agent-acp==0.9.24`."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments after the command."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables."
+        },
+        "cmd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which of the package's console scripts to run."
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "description": "`distribution.uvx`."
+    },
+    "VersionRange": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A version requirement such as `>=0.53.0` or `>=1.2, <2`: comparators joined by commas."
     }
   }
 }
