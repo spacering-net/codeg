@@ -161,6 +161,10 @@ pub struct HostServices {
     pub data_dir: PathBuf,
     /// The extensions root and its files ([`extensions_root`]).
     pub layout: ExtensionsLayout,
+    /// The interface language last read by [`HostServices::interface_locale`]
+    /// (`en` until then), for readers that cannot await. A leaf lock, held
+    /// only to copy or replace the value.
+    locale: Mutex<String>,
 }
 
 impl HostServices {
@@ -190,15 +194,35 @@ impl HostServices {
             terminals: terminals.clone_ref(),
             data_dir,
             layout,
+            locale: Mutex::new("en".to_owned()),
         }
+    }
+
+    /// The interface language as last read by
+    /// [`HostServices::interface_locale`] (which every activation's start,
+    /// the host's start and every language change through the settings
+    /// do), `en` before the first read. Synchronous and cheap: for the model
+    /// tool descriptions, built where nothing may await.
+    pub fn cached_interface_locale(&self) -> String {
+        self.locale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The interface language for `initialize.locale` (BCP 47, as the
     /// message files name it: `en`, `zh-CN`, …; plan deltas D42), read from
     /// the stored language settings; `en` when they cannot be read. In
     /// "follow the system" mode the backend has no system language of its
-    /// own and answers `en`.
+    /// own and answers `en`. Also keeps the answer for
+    /// [`HostServices::cached_interface_locale`].
     pub async fn interface_locale(&self) -> String {
+        let locale = self.read_interface_locale().await;
+        *self.locale.lock().unwrap_or_else(PoisonError::into_inner) = locale.clone();
+        locale
+    }
+
+    async fn read_interface_locale(&self) -> String {
         use crate::commands::system_settings_store::load_system_language_settings;
         use crate::models::system::{AppLocale, LanguageMode};
 
@@ -424,6 +448,10 @@ impl ExtensionHost {
             Arc::clone(&gate),
             Arc::clone(&activations),
             Arc::clone(&lifecycle),
+            {
+                let services = Arc::clone(&services);
+                Arc::new(move || services.cached_interface_locale())
+            },
         );
         let agent_launch = AgentLauncher::new(Arc::clone(&gate), services.layout.clone());
         let agent_catalog = ActiveAgentCatalog::new(switch.clone(), Arc::clone(&activations));
@@ -769,6 +797,9 @@ impl ExtensionHost {
             state.run = Some(run);
             state.tasks = tasks;
         }
+        // The interface language for what is built where nothing may await
+        // (model tool descriptions), before anything is activated.
+        self.services.interface_locale().await;
         match self.installer.startup().await {
             Ok(report) => {
                 tracing::info!(
