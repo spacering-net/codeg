@@ -884,6 +884,57 @@ describe("extensions store: recovery", () => {
   })
 })
 
+describe("extensions store: interrupted reads", () => {
+  it("catches up from its seq when a failed snapshot read displaced a catch-up", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    await ready(snapshot(5, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    const displaced = backend.defer(DELTAS_COMMAND)
+    const catching = store().catchUp()
+    await waitFor(() => expect(displaced.called).toBe(true))
+
+    const pending = backend.defer(SNAPSHOT_COMMAND)
+    const read = store().fetchSnapshot()
+    backend.answer(
+      DELTAS_COMMAND,
+      batch([delta(6, "acme.a", activationChange("invalidated"))])
+    )
+    pending.reject({ code: "network_error", message: "offline" })
+    await read
+    // The displaced catch-up's answer is void.
+    displaced.resolve(batch([]))
+    await catching
+    await settle()
+
+    expect(store().phase).toBe("error")
+    expect(store().seq).toBe(6)
+    expect([...store().extensions.keys()]).toEqual(["acme.b"])
+    expect(backend.callsTo(DELTAS_COMMAND)).toHaveLength(3)
+    expect(backend.lastCall(DELTAS_COMMAND)?.args).toEqual({
+      generation: GEN,
+      after: 5,
+    })
+  })
+
+  it("voids reads still in flight on unmount", async () => {
+    backend.answer(DELTAS_COMMAND, batch([]))
+    const pending = backend.defer(SNAPSHOT_COMMAND)
+    act(() => primeExtensionsEnabled(true))
+    const { unmount } = renderHook(() => useExtensionsSync())
+    await waitFor(() => expect(pending.called).toBe(true))
+
+    unmount()
+    expect(store().request).toBe(0)
+    // A "not enabled" answer from before a broadcast nobody heard any more:
+    // dropped, the switch untouched.
+    pending.reject(extensionsDisabledError())
+    await settle()
+
+    expect(getExtensionsEnabled()).toBe(true)
+    expect(store().phase).toBe("idle")
+    expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
+  })
+})
+
 describe("extensions store: backend switch", () => {
   it("voids requests in flight when the backend changes", async () => {
     store().setEnabled(true)

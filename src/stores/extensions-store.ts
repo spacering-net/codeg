@@ -206,6 +206,24 @@ function forgetRequests(): void {
   cancelRecovery()
 }
 
+/** The sync stopped (unmounted): with its listeners gone, an answer still
+ *  in flight could no longer be told apart from a newer broadcast or delta,
+ *  so every read is void; the next mount reads again. */
+function voidReads(): void {
+  pendingChanged = null
+  catchUpRequest = 0
+  catchUpAgain = false
+  heldDeltas = []
+  cancelRecovery()
+  const state = useExtensionsStore.getState()
+  if (state.request !== 0) {
+    useExtensionsStore.setState({
+      request: 0,
+      phase: state.generation === null ? "idle" : "ready",
+    })
+  }
+}
+
 function holdDelta(delta: ContributionDelta): void {
   if (heldDeltas.length < MAX_HELD_DELTAS) heldDeltas.push(delta)
 }
@@ -453,7 +471,8 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     const request = newRequest()
     const epoch = switchEpoch
     // This read covers whatever a spaced-out read or a catch-up still in
-    // flight was for: both are void now.
+    // flight was for: both are void now (a failed read catches up again).
+    const displacedCatchUp = catchUpRequest !== 0
     cancelRecovery()
     catchUpRequest = 0
     catchUpAgain = false
@@ -476,6 +495,9 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       }
       console.error("[Extensions] snapshot read failed:", error)
       set({ request: 0, phase: "error", loadError: failureText(error) })
+      // The previous snapshot stays; the catch-up this read displaced is
+      // still owed.
+      if (displacedCatchUp) void get().catchUp()
       return
     }
     if (!current()) return
@@ -727,6 +749,7 @@ export function useExtensionsSync(): void {
       disposed = true
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe()
       offReconnect?.()
+      voidReads()
     }
   }, [enabled])
 }
