@@ -1186,6 +1186,14 @@ pub enum PermissionAnswerOrigin {
     /// told apart from the session's card so the page's own submission is
     /// recognised when it is the one that took effect.
     AssistantPage,
+    /// An extension: its `permission.request` hook, or its
+    /// `permissions/respond` call (extensions plan §7.4). Unlike every other
+    /// origin, its answer can be refused at settlement
+    /// (`ext_permission::PermissionSettlement::InvalidState`).
+    Extension {
+        /// Which extension (`dev:` prefixed for a linked development folder).
+        instance: codeg_extension::InstanceId,
+    },
 }
 
 impl PermissionAnswerOrigin {
@@ -1198,6 +1206,7 @@ impl PermissionAnswerOrigin {
             Self::CliPolicy { .. } => "cli_policy",
             Self::Assistant { .. } => "assistant",
             Self::AssistantPage => "assistant_page",
+            Self::Extension { .. } => "extension",
         }
     }
 }

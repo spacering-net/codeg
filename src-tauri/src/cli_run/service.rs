@@ -177,6 +177,7 @@ impl AgentLauncher for ManagerLauncher {
     ) -> Result<String, CliError> {
         self.manager
             .spawn_cli_root(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent,
                 Some(working_dir),
                 env,
@@ -2034,7 +2035,11 @@ impl CliRunService {
         };
         let decided_by = match origin {
             None => DecidedBy::Withdrawn,
-            Some(PermissionAnswerOrigin::CliPolicy { .. }) => DecidedBy::Policy,
+            // An extension answers only requests under no explicit policy, so
+            // a run's never sees one; were it to, it was no person's answer.
+            Some(
+                PermissionAnswerOrigin::CliPolicy { .. } | PermissionAnswerOrigin::Extension { .. },
+            ) => DecidedBy::Policy,
             Some(
                 PermissionAnswerOrigin::User
                 | PermissionAnswerOrigin::ChatChannel
@@ -3216,6 +3221,7 @@ mod tests {
                 request_id,
                 option_id,
                 origin,
+                ..
             } => format!("respond:{request_id}:{option_id}:{origin:?}"),
             ConnectionCommand::SetConfigOption {
                 config_id,

@@ -546,6 +546,17 @@ impl OwnedChild {
         self.child.try_wait()
     }
 
+    /// The root as a plain `tokio::process::Child`, with the pipes still held
+    /// here put back on it, and the group handle. For code that already owns
+    /// a `Child` the usual way (an ACP agent's `ChildGuard`): it keeps doing
+    /// so, and ends the tree through the [`OwnedGroup`].
+    pub fn into_child(mut self) -> (::tokio::process::Child, OwnedGroup) {
+        self.child.stdin = self.stdin.take();
+        self.child.stdout = self.stdout.take();
+        self.child.stderr = self.stderr.take();
+        (self.child, self.group)
+    }
+
     /// Ends the tree in order: [`OwnedGroup::terminate`], up to `grace` for
     /// the root to exit, then [`OwnedGroup::kill`] and a final wait. Returns
     /// the root's exit status. The caller sends any protocol-level `shutdown`

@@ -962,9 +962,13 @@ impl ConnectionManager {
         rx
     }
 
+    /// Start (or, for a resumed session, reuse) a connection. `purpose` says
+    /// why: only [`crate::acp::ext_launch::LaunchPurpose::Session`] asks the
+    /// extensions (`session.open.before`, extension MCP servers and tools).
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_agent(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -975,6 +979,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<String, AcpError> {
         self.spawn_agent_with_outcome(
+            purpose,
             agent_type,
             working_dir,
             session_id,
@@ -997,6 +1002,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_agent_with_outcome(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -1007,6 +1013,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<SpawnOutcome, AcpError> {
         self.spawn_agent_seeded(
+            purpose,
             agent_type,
             working_dir,
             session_id,
@@ -1026,6 +1033,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_cli_root(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         runtime_env: BTreeMap<String, String>,
@@ -1036,6 +1044,7 @@ impl ConnectionManager {
         seed: crate::cli_run::RootSeed,
     ) -> Result<String, AcpError> {
         self.spawn_agent_seeded(
+            purpose,
             agent_type,
             working_dir,
             None,
@@ -1060,6 +1069,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_personal_agent(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -1070,6 +1080,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<SpawnOutcome, AcpError> {
         self.spawn_agent_seeded(
+            purpose,
             agent_type,
             working_dir,
             session_id,
@@ -1089,6 +1100,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     async fn spawn_agent_seeded(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -1097,7 +1109,7 @@ impl ConnectionManager {
         emitter: EventEmitter,
         preferred_mode_id: Option<String>,
         preferred_config_values: BTreeMap<String, String>,
-        seed: crate::acp::connection::SpawnSeed,
+        mut seed: crate::acp::connection::SpawnSeed,
     ) -> Result<SpawnOutcome, AcpError> {
         // Held for the whole establishment. A restore writing back to the
         // agents' own directories takes the write side, so it can never see an
@@ -1155,6 +1167,22 @@ impl ConnectionManager {
                 reused: true,
             });
         }
+
+        // Extension seam (§7.2): a real launch for a session asks the
+        // extensions here — after the reuse check, before the agent is built.
+        // Neutral, and nothing awaited, while extensions are off.
+        seed.launch = if crate::acp::ext_launch::runs_session_open(purpose) {
+            crate::acp::ext_launch::open_session(crate::acp::ext_launch::LaunchRequest {
+                purpose,
+                agent_type,
+                working_dir: working_dir.as_deref(),
+                session_id: session_id.as_deref(),
+                owner_window_label: &owner_window_label,
+            })
+            .await?
+        } else {
+            crate::acp::ext_launch::LaunchExtensions::for_purpose(purpose)
+        };
 
         let connection_id = uuid::Uuid::new_v4().to_string();
         tracing::info!(target: "codeg_lib::acp::manager", 
@@ -2892,21 +2920,31 @@ impl ConnectionManager {
         conn_id: &str,
         request_id: &str,
         option_id: &str,
-    ) -> Result<(), AcpError> {
+    ) -> Result<crate::acp::ext_permission::PermissionSettlement, AcpError> {
         self.respond_permission_from(conn_id, request_id, option_id, PermissionAnswerOrigin::User)
             .await
     }
 
-    /// Answer a permission card on behalf of `origin`. Queued, like every
-    /// command: success means the connection has it, not that it took effect —
-    /// the first answer wins, and `PermissionResolved` names whose that was.
+    /// Answer a permission card on behalf of `origin`, and wait for the
+    /// connection to settle it: `Settled` when this answer is the one that
+    /// took effect (`PermissionResolved` names it), `NotFound` when the
+    /// request is no longer open (answered first by someone else, withdrawn,
+    /// or ended with its turn), `InvalidState` when the request is open but
+    /// may not be settled by this answer (an extension's, refused — §7.4).
+    /// Only `Settled` may trigger what depends on the answer having worked.
+    ///
+    /// The wait is on the connection's own loop, which answers every
+    /// `RespondPermission` it takes and never waits on a caller of this, so
+    /// it is short; still, call it holding no lock that loop could need (the
+    /// connection's state or permission queue). A loop that ends before
+    /// answering is `ProcessExited`, like one that is gone already.
     pub async fn respond_permission_from(
         &self,
         conn_id: &str,
         request_id: &str,
         option_id: &str,
         origin: PermissionAnswerOrigin,
-    ) -> Result<(), AcpError> {
+    ) -> Result<crate::acp::ext_permission::PermissionSettlement, AcpError> {
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -2914,14 +2952,17 @@ impl ConnectionManager {
                 .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
             conn.cmd_tx.clone()
         };
+        let (reply, settlement) = tokio::sync::oneshot::channel();
         cmd_tx
             .send(ConnectionCommand::RespondPermission {
                 request_id: request_id.into(),
                 option_id: option_id.into(),
                 origin,
+                reply,
             })
             .await
-            .map_err(|_| AcpError::ProcessExited)
+            .map_err(|_| AcpError::ProcessExited)?;
+        settlement.await.map_err(|_| AcpError::ProcessExited)
     }
 
     /// Fork the agent's session and persist the resulting two-row layout in
@@ -2960,6 +3001,18 @@ impl ConnectionManager {
                 conn.state.clone(),
                 conn.cmd_tx.clone(),
                 conn.emitter.clone(),
+            )
+        };
+
+        // Extension seam (§7.2, D17): an in-process fork launches nothing, so
+        // its own `session.open.before` (reason `fork`) runs here, before the
+        // prompt lock is taken. Neutral, and nothing awaited, while extensions
+        // are off.
+        let fork_launch = if crate::acp::ext_launch::runs_fork_open() {
+            crate::acp::ext_launch::open_fork(conn_id, &state_arc).await?
+        } else {
+            crate::acp::ext_launch::LaunchExtensions::for_purpose(
+                crate::acp::ext_launch::LaunchPurpose::Session,
             )
         };
 
@@ -3084,6 +3137,9 @@ impl ConnectionManager {
         if crate::acp::rewind::hold_blocks(state_arc.read().await.rewind_hold.as_ref(), None) {
             return Err(AcpError::TurnInProgress);
         }
+        // Extension seam (§7.2, D17): under the prompt lock, the fork's result
+        // is checked against the revocation gate before the fork is queued.
+        let fork_launch = crate::acp::ext_launch::commit_fork(fork_launch)?;
 
         // CANCELLATION SHIELD. Up to here the fork is side-effect-free: if THIS
         // future is dropped now (e.g. an HTTP client disconnecting mid-fork), the
@@ -3113,6 +3169,7 @@ impl ConnectionManager {
                 cmd_tx
                     .send(ConnectionCommand::Fork {
                         fork_point,
+                        extensions: fork_launch,
                         reply: reply_tx,
                     })
                     .await
@@ -3624,6 +3681,7 @@ impl ConnectionManager {
         let requested = preferred_config_values.clone();
         let conn_id = self
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Probe,
                 agent_type,
                 working_dir,
                 None, // brand-new session — no resume
@@ -5805,6 +5863,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         let connection_id = self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 effective_working_dir,
                 None,
@@ -5940,6 +5999,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         let outcome = self
             .manager
             .spawn_agent_with_outcome(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 effective_working_dir,
                 Some(external_session_id.to_string()),
@@ -7247,6 +7307,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let id = mgr
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(dir.path().to_string_lossy().into_owned()),
                 None,

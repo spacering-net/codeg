@@ -617,13 +617,13 @@ pub struct AcpRespondPermissionParams {
 pub async fn acp_respond_permission(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpRespondPermissionParams>,
-) -> Result<Json<()>, AppCommandError> {
+) -> Result<Json<crate::acp::ext_permission::PermissionSettlement>, AppCommandError> {
     let manager = &state.connection_manager;
-    manager
+    let settlement = manager
         .respond_permission(&params.connection_id, &params.request_id, &params.option_id)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
+    Ok(Json(settlement))
 }
 
 #[derive(Deserialize)]

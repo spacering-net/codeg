@@ -665,10 +665,47 @@ fn launch_spec_uses_cursor_acp(cmd: &str, args: &[&str]) -> bool {
     base.eq_ignore_ascii_case("cursor-agent") && args.contains(&"acp")
 }
 
+/// Where the launch metadata of an agent an extension contributes comes from
+/// (`ext~<ext_id>~<agent_id>`, see `codeg_protocol::models::agent`; plan
+/// deltas D2). Such an agent is never in [`crate::acp::custom_registry`]:
+/// [`get_agent_meta`] and `custom_registry::is_registered` ask this resolver
+/// for those ids instead, so every caller sees an active extension's agent as
+/// registered, and a disabled one as unregistered.
+///
+/// Set once, when the extension bridge is installed (`codeg-acp`'s
+/// `ext_bridge::install`); unset, every `ext~` id is unregistered.
+static EXTENSION_AGENT_META: std::sync::OnceLock<fn(&str) -> Option<AcpAgentMeta>> =
+    std::sync::OnceLock::new();
+
+/// Installs the resolver [`extension_agent_meta`] asks. The first call wins.
+///
+/// The resolver is called synchronously from [`get_agent_meta`] (about 65
+/// call sites, some under locks): it must be cheap, must not block, and must
+/// return metadata whose `agent_type` is `AgentType::Custom(<the same id>)`.
+/// Its `distribution` is only descriptive: an extension agent is never
+/// started from it (the launch seam in `codeg-acp`'s `build_agent` runs
+/// first).
+pub fn set_extension_agent_meta_resolver(resolve: fn(&str) -> Option<AcpAgentMeta>) {
+    let _ = EXTENSION_AGENT_META.set(resolve);
+}
+
+/// The metadata of `registry_id` when it is an extension agent's id and an
+/// active extension contributes it; `None` for every other id, without asking
+/// anything (a user's custom ids never reach the resolver).
+pub fn extension_agent_meta(registry_id: &str) -> Option<AcpAgentMeta> {
+    if !crate::models::agent::is_reserved_extension_agent_id(registry_id) {
+        return None;
+    }
+    EXTENSION_AGENT_META
+        .get()
+        .and_then(|resolve| resolve(registry_id))
+}
+
 pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
     if let AgentType::Custom(id) = agent_type {
         return crate::acp::custom_registry::get(id)
             .cloned()
+            .or_else(|| extension_agent_meta(id))
             .unwrap_or_else(|| crate::acp::custom_registry::unregistered_meta(id));
     }
     debug_assert_eq!(

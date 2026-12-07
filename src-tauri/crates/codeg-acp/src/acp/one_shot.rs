@@ -160,6 +160,7 @@ pub async fn run(
 
     let connection_id = manager
         .spawn_agent(
+            crate::acp::ext_launch::LaunchPurpose::OneShot,
             agent_type,
             Some(cwd.to_string_lossy().into_owned()),
             None,

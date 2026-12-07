@@ -524,6 +524,7 @@ impl AutomationEngine {
         let conn_id = self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(cwd.working_dir.clone()),
                 None,

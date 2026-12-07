@@ -2284,6 +2284,7 @@ mod auto_approve_tests {
                 request_id,
                 option_id,
                 origin,
+                reply: _,
             }) => {
                 assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
                 assert_eq!(request_id, "req-1");
@@ -2291,6 +2292,29 @@ mod auto_approve_tests {
             }
             Ok(_) => panic!("expected a permission response"),
             Err(_) => None,
+        }
+    }
+
+    /// Plays the connection for the auto-approve's answer: waits for it,
+    /// settles it, and returns its option. The answer waits for the
+    /// settlement, so this runs beside it (`tokio::join!`).
+    async fn settle_answer(
+        rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>,
+    ) -> Option<String> {
+        match rx.recv().await {
+            Some(ConnectionCommand::RespondPermission {
+                request_id,
+                option_id,
+                origin,
+                reply,
+            }) => {
+                assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
+                assert_eq!(request_id, "req-1");
+                let _ = reply.send(crate::acp::ext_permission::PermissionSettlement::Settled);
+                Some(option_id)
+            }
+            Some(_) => panic!("expected a permission response"),
+            None => None,
         }
     }
 
@@ -2311,23 +2335,25 @@ mod auto_approve_tests {
         let db = test_helpers::fresh_in_memory_db().await;
         let (bridge, conn_mgr, mut rx) = auto_approving_session(&db).await;
 
-        request_permission(
-            &db,
-            &bridge,
-            &conn_mgr,
-            vec![
-                permission_option("reject", "No", "reject_once"),
-                permission_option("allow-once", "Yes", "allow_once"),
-                permission_option(
-                    "allow-with-updates",
-                    "Yes, and don't ask again",
-                    "allow_always",
-                ),
-            ],
-        )
-        .await;
+        let (_, answered) = tokio::join!(
+            request_permission(
+                &db,
+                &bridge,
+                &conn_mgr,
+                vec![
+                    permission_option("reject", "No", "reject_once"),
+                    permission_option("allow-once", "Yes", "allow_once"),
+                    permission_option(
+                        "allow-with-updates",
+                        "Yes, and don't ask again",
+                        "allow_always",
+                    ),
+                ],
+            ),
+            settle_answer(&mut rx),
+        );
 
-        assert_eq!(answered_option(&mut rx).as_deref(), Some("allow-once"));
+        assert_eq!(answered.as_deref(), Some("allow-once"));
         assert_eq!(pending_request_id(&bridge).await, None);
     }
 

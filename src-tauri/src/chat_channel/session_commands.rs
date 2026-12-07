@@ -550,6 +550,7 @@ pub async fn handle_task(
     let owner_label = owner_label_for(channel_id, sender_id, &session_target);
     let connection_id = match conn_mgr
         .spawn_agent(
+            crate::acp::ext_launch::LaunchPurpose::Session,
             agent_type,
             Some(folder.path.clone()),
             None,
@@ -1081,7 +1082,7 @@ pub async fn handle_permission_response(
         (pending, option_id)
     };
 
-    if let Err(e) = conn_mgr
+    match conn_mgr
         .respond_permission_from(
             &session_ref.connection_id,
             &pending.request_id,
@@ -1090,10 +1091,24 @@ pub async fn handle_permission_response(
         )
         .await
     {
-        return RichMessage::error(format!(
-            "{}{e}",
-            i18n::failed_permission_response_label(lang)
-        ));
+        Ok(crate::acp::ext_permission::PermissionSettlement::Settled) => {}
+        // Answered first elsewhere, withdrawn, or ended with its turn: this
+        // answer did nothing, so nothing that depends on it happens either.
+        Ok(crate::acp::ext_permission::PermissionSettlement::NotFound) => {
+            return RichMessage::info(i18n::no_pending_permission(lang));
+        }
+        Ok(crate::acp::ext_permission::PermissionSettlement::InvalidState { reason }) => {
+            return RichMessage::error(format!(
+                "{}{reason}",
+                i18n::failed_permission_response_label(lang)
+            ));
+        }
+        Err(e) => {
+            return RichMessage::error(format!(
+                "{}{e}",
+                i18n::failed_permission_response_label(lang)
+            ));
+        }
     }
 
     // Update auto_approve if requested
@@ -2300,6 +2315,7 @@ mod tests {
                 request_id,
                 option_id,
                 origin,
+                reply: _,
             }) => {
                 assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
                 assert_eq!(request_id, "req-1");
@@ -2307,6 +2323,30 @@ mod tests {
             }
             Ok(_) => panic!("expected a permission response"),
             Err(_) => None,
+        }
+    }
+
+    /// Plays the connection for the answer `/approve` or `/deny` sends: waits
+    /// for it, settles it as `settlement`, and returns its option. The command
+    /// waits for the settlement, so this runs beside it (`tokio::join!`).
+    async fn settle_answer(
+        rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>,
+        settlement: crate::acp::ext_permission::PermissionSettlement,
+    ) -> Option<String> {
+        match rx.recv().await {
+            Some(ConnectionCommand::RespondPermission {
+                request_id,
+                option_id,
+                origin,
+                reply,
+            }) => {
+                assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
+                assert_eq!(request_id, "req-1");
+                let _ = reply.send(settlement);
+                Some(option_id)
+            }
+            Some(_) => panic!("expected a permission response"),
+            None => None,
         }
     }
 
@@ -2327,20 +2367,25 @@ mod tests {
         let (channel_id, target, conn_mgr, mut rx, bridge) =
             pending_permission_session(&db, decline_first_options()).await;
 
-        handle_permission_response(
-            false,
-            false,
-            &db.conn,
-            channel_id,
-            "sender-1",
-            &target,
-            &conn_mgr,
-            &bridge,
-            Lang::En,
-        )
-        .await;
+        let (_, answered) = tokio::join!(
+            handle_permission_response(
+                false,
+                false,
+                &db.conn,
+                channel_id,
+                "sender-1",
+                &target,
+                &conn_mgr,
+                &bridge,
+                Lang::En,
+            ),
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::Settled
+            ),
+        );
 
-        assert_eq!(answered_option(&mut rx).as_deref(), Some("reject"));
+        assert_eq!(answered.as_deref(), Some("reject"));
         assert_eq!(pending_request_id(&bridge).await, None);
     }
 
@@ -2352,21 +2397,61 @@ mod tests {
         let (channel_id, target, conn_mgr, mut rx, bridge) =
             pending_permission_session(&db, decline_first_options()).await;
 
-        handle_permission_response(
-            true,
-            false,
-            &db.conn,
-            channel_id,
-            "sender-1",
-            &target,
-            &conn_mgr,
-            &bridge,
-            Lang::En,
-        )
-        .await;
+        let (_, answered) = tokio::join!(
+            handle_permission_response(
+                true,
+                false,
+                &db.conn,
+                channel_id,
+                "sender-1",
+                &target,
+                &conn_mgr,
+                &bridge,
+                Lang::En,
+            ),
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::Settled
+            ),
+        );
 
-        assert_eq!(answered_option(&mut rx).as_deref(), Some("allow-once"));
+        assert_eq!(answered.as_deref(), Some("allow-once"));
         assert_eq!(pending_request_id(&bridge).await, None);
+    }
+
+    #[tokio::test]
+    async fn approve_always_that_did_not_settle_turns_nothing_on() {
+        // The request was answered first in codeg (or withdrawn) before the
+        // command reached it: `/approve always` took no effect, so neither
+        // does the auto-approve it would have switched on.
+        let db = fresh_in_memory_db().await;
+        let (channel_id, target, conn_mgr, mut rx, bridge) =
+            pending_permission_session(&db, decline_first_options()).await;
+
+        let (reply, answered) = tokio::join!(
+            handle_permission_response(
+                true,
+                true,
+                &db.conn,
+                channel_id,
+                "sender-1",
+                &target,
+                &conn_mgr,
+                &bridge,
+                Lang::En,
+            ),
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::NotFound
+            ),
+        );
+
+        assert_eq!(answered.as_deref(), Some("allow-once"));
+        assert_eq!(reply.body, i18n::no_pending_permission(Lang::En));
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .unwrap();
+        assert!(!ctx.auto_approve);
     }
 
     #[tokio::test]
