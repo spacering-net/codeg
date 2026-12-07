@@ -1698,13 +1698,17 @@ impl RuntimeHandle for RpcConnection {
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<(), ExtError> {
-        let slot = self.shared.try_slot()?;
+        // Encoded (and its size checked) before a queue slot is taken: a
+        // notification too large to ever be sent says so (`invalid_request`)
+        // even while the queue is full, instead of `rate_limited`, which
+        // callers retry.
         let message = Message::Notification(Notification {
             jsonrpc: JsonRpcVersion,
             method: method.to_owned(),
             params: params_member(params),
         });
         let bytes = self.shared.encode(&message)?;
+        let slot = self.shared.try_slot()?;
         self.shared.push(
             Frame {
                 bytes,
@@ -2277,6 +2281,44 @@ mod tests {
             .notify("event/deliver", Value::Null)
             .expect_err("closed");
         assert!(error.is(ExtErrorCode::Unavailable), "{error}");
+    }
+
+    #[tokio::test]
+    async fn runtime_rpc_notify_too_large_is_refused_as_such_while_the_queue_is_full() {
+        let limits = RpcLimits {
+            max_queued_outbound: 1,
+            max_message_bytes: 1024,
+            ..RpcLimits::default()
+        };
+        let s = setup(RunMode::Normal, true, 16, limits).await;
+        // A full queue: the writer is stuck on the first frame, the second
+        // waits.
+        s.connection
+            .notify("event/deliver", json!({ "payload": "x".repeat(256) }))
+            .expect("first");
+        until(|| s.connection.shared.outbound_slots.available_permits() == 1).await;
+        s.connection
+            .notify("event/deliver", json!({ "n": 2 }))
+            .expect("second waits in the queue");
+
+        // Too large ever to be sent: said so, not "queue full" (which a
+        // caller would retry forever).
+        let error = s
+            .connection
+            .notify(
+                "settings/changed",
+                json!({ "values": { "big": "x".repeat(2048) } }),
+            )
+            .expect_err("too large");
+        assert!(error.is(ExtErrorCode::InvalidRequest), "{error}");
+        // One that fits is refused for the full queue.
+        let error = s
+            .connection
+            .notify("settings/changed", json!({ "values": {} }))
+            .expect_err("queue full");
+        assert!(error.is(ExtErrorCode::RateLimited), "{error}");
+
+        s.connection.close("test over");
     }
 
     #[tokio::test]
