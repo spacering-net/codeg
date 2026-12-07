@@ -32,18 +32,23 @@ pub use state::{new_handle as new_update_state_handle, AppUpdateState, AppUpdate
 /// returns, so the guard dies with the process — there is no path that leaks
 /// the lock and wedges future operations.
 ///
-/// `extensions` is shut down right before: a re-exec keeps this process's
-/// children (they would be orphaned extension processes under the new image),
-/// and an exit for the supervisor runs no destructor.
+/// Right before, the server's one shutdown path runs
+/// (`extensions::runtime::process::shut_down_server`): CLI access stops, the
+/// extensions get their budget, and every agent connection and terminal
+/// ends. A re-exec keeps this process's children (they would be orphans
+/// under the new image), and an exit for the supervisor runs no destructor.
 pub fn schedule_restart(
     hold: tokio::sync::OwnedMutexGuard<()>,
-    extensions: std::sync::Arc<crate::extensions::ExtensionHost>,
+    state: std::sync::Arc<crate::app_state::AppState>,
 ) {
     tokio::spawn(async move {
         // Give axum a moment to write the response body to the client.
         tokio::time::sleep(Duration::from_millis(400)).await;
         let _hold = hold;
-        extensions.shutdown().await;
+        // Nothing new starts behind the shutdown (this also removes the
+        // discovery file; the new image publishes its own).
+        state.cli_access.stop().await;
+        crate::extensions::runtime::process::shut_down_server(&state).await;
         restart_now();
     });
 }
