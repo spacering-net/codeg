@@ -847,6 +847,7 @@ async fn end_to_end_uds_assistant_delegation() {
         features: CompanionFeatures::parse(Some("delegation")),
         custom_agents: Vec::new(),
         disabled_agents: Vec::new(),
+        compact_schemas: Default::default(),
         assistant_support: Default::default(),
         result_schema: Default::default(),
     };

@@ -38,8 +38,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use codeg_lib::acp::delegation::companion::{
-    dispatch_line, drain_and_cancel_all, CompanionContext, CompanionFeatures, InflightCalls,
-    JsonRpcResponse, LineAction, SpawnResult,
+    dispatch_line, drain_and_cancel_all, CompactSchemasPolicy, CompanionContext, CompanionFeatures,
+    InflightCalls, JsonRpcResponse, LineAction, SpawnResult,
 };
 use codeg_lib::acp::delegation::parent_watcher::{wait_for_parent_exit, DEFAULT_POLL_INTERVAL};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
@@ -70,6 +70,23 @@ struct Args {
     /// only launchable targets are advertised. Omitted when nothing is
     /// disabled (disabled customs are simply left out of `--custom-agents`).
     disabled_agents: Option<String>,
+    /// Schema compaction policy (`Auto` / `ForcedOn` / `ForcedOff`) to stay
+    /// within Antigravity CLI's per-tool eager byte budget (~557B/tool) while
+    /// honoring explicit CLI overrides.
+    compact_schemas: CompactSchemasPolicy,
+}
+
+fn env_requests_compact_schemas() -> bool {
+    [
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_LS_VERSION",
+        "AGY_CLI_DISABLE_AUTO_UPDATE",
+        "AGY_AUTH_METHOD",
+        "AGY_DANGEROUSLY_SKIP_PERMISSIONS",
+        "AGY_SANDBOX",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some())
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -80,6 +97,7 @@ fn parse_args() -> Result<Args, String> {
     let mut features = None;
     let mut custom_agents = None;
     let mut disabled_agents = None;
+    let mut compact_override: Option<bool> = None;
 
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
@@ -129,15 +147,26 @@ fn parse_args() -> Result<Args, String> {
                         .ok_or_else(|| "--disabled-agents requires a value".to_string())?,
                 );
             }
+            "--compact-schemas" => {
+                compact_override = Some(true);
+            }
+            "--no-compact-schemas" => {
+                compact_override = Some(false);
+            }
             "--help" | "-h" => {
                 println!(
-                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
+                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...] [--compact-schemas|--no-compact-schemas]"
                 );
                 std::process::exit(0);
             }
             other => return Err(format!("unknown arg: {other}")),
         }
     }
+    let compact_schemas = match compact_override {
+        Some(true) => CompactSchemasPolicy::forced_on(),
+        Some(false) => CompactSchemasPolicy::forced_off(),
+        None => CompactSchemasPolicy::auto(env_requests_compact_schemas()),
+    };
     Ok(Args {
         parent_connection_id: parent_connection_id
             .ok_or_else(|| "missing --parent-connection-id".to_string())?,
@@ -147,6 +176,7 @@ fn parse_args() -> Result<Args, String> {
         features,
         custom_agents,
         disabled_agents,
+        compact_schemas,
     })
 }
 
@@ -198,6 +228,7 @@ async fn main() -> ExitCode {
         features: CompanionFeatures::parse(args.features.as_deref()),
         custom_agents: parse_csv(args.custom_agents.as_deref()),
         disabled_agents: parse_csv(args.disabled_agents.as_deref()),
+        compact_schemas: args.compact_schemas,
         assistant_support: Default::default(),
         result_schema: Default::default(),
     };

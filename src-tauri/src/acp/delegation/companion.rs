@@ -37,6 +37,7 @@
 //!    notification finds nothing and is silently ignored.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -375,6 +376,64 @@ impl CompanionFeatures {
     }
 }
 
+const COMPACT_AUTO_OFF: u8 = 0;
+const COMPACT_AUTO_ON: u8 = 1;
+const COMPACT_FORCED_ON: u8 = 2;
+const COMPACT_FORCED_OFF: u8 = 3;
+
+/// Tri-state policy controlling whether `tools/list` compacts tool schemas to
+/// fit Antigravity CLI's per-tool eager byte budget. Explicit CLI flags
+/// (`ForcedOn` / `ForcedOff`) always win; `Auto` uses the startup environment
+/// hint unless MCP `initialize` names an explicit client (`agy`/`antigravity`
+/// turns compaction on; known full-schema clients such as `claude`/`codex`
+/// turn an inherited env hint off).
+#[derive(Debug, Clone)]
+pub struct CompactSchemasPolicy(Arc<AtomicU8>);
+
+impl Default for CompactSchemasPolicy {
+    fn default() -> Self {
+        Self::auto(false)
+    }
+}
+
+impl CompactSchemasPolicy {
+    pub fn auto(env_hint: bool) -> Self {
+        let initial = if env_hint {
+            COMPACT_AUTO_ON
+        } else {
+            COMPACT_AUTO_OFF
+        };
+        Self(Arc::new(AtomicU8::new(initial)))
+    }
+
+    pub fn forced_on() -> Self {
+        Self(Arc::new(AtomicU8::new(COMPACT_FORCED_ON)))
+    }
+
+    pub fn forced_off() -> Self {
+        Self(Arc::new(AtomicU8::new(COMPACT_FORCED_OFF)))
+    }
+
+    pub fn observe_client_name(&self, client_name: &str) {
+        let cur = self.0.load(Ordering::Relaxed);
+        if cur == COMPACT_FORCED_ON || cur == COMPACT_FORCED_OFF {
+            return;
+        }
+        if is_antigravity_mcp_client(client_name) {
+            self.0.store(COMPACT_AUTO_ON, Ordering::Relaxed);
+        } else if is_known_full_schema_mcp_client(client_name) {
+            self.0.store(COMPACT_AUTO_OFF, Ordering::Relaxed);
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        matches!(
+            self.0.load(Ordering::Relaxed),
+            COMPACT_AUTO_ON | COMPACT_FORCED_ON
+        )
+    }
+}
+
 /// Process arguments threaded through every `tools/call` so the dispatcher
 /// can build a [`BrokerRequest`] without re-parsing argv per call.
 #[derive(Debug, Clone)]
@@ -399,6 +458,9 @@ pub struct CompanionContext {
     /// flag). Disabled customs never appear here: the parent just leaves them
     /// out of `custom_agents`.
     pub disabled_agents: Vec<String>,
+    /// Policy deciding whether `tools/list` compacts tool definitions to fit
+    /// Antigravity CLI's per-tool eager budget (~557B/tool).
+    pub compact_schemas: CompactSchemasPolicy,
     /// Whether the parent's listener understands assistant delegation, learned
     /// by probing it (see [`AssistantSupportProbe`]). Shared by every clone of
     /// the context, so the answer is learned once per companion.
@@ -698,17 +760,27 @@ pub async fn dispatch_line(
 
     let id = req.id.expect("checked is_none");
     match req.method.as_str() {
-        "initialize" => LineAction::Respond(ok(
-            id,
-            json!({
-                "protocolVersion": "2024-11-05",
-                "serverInfo": {
-                    "name": "codeg-mcp",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": { "tools": {} },
-            }),
-        )),
+        "initialize" => {
+            if let Some(name) = req
+                .params
+                .get("clientInfo")
+                .and_then(|c| c.get("name"))
+                .and_then(Value::as_str)
+            {
+                ctx.compact_schemas.observe_client_name(name);
+            }
+            LineAction::Respond(ok(
+                id,
+                json!({
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": {
+                        "name": "codeg-mcp",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    },
+                    "capabilities": { "tools": {} },
+                }),
+            ))
+        }
         "tools/list" => {
             // The embedded schema is a JSON array of every tool the companion
             // can carry; filter to the groups enabled for this launch so a
@@ -756,10 +828,351 @@ pub async fn dispatch_line(
                     list.push(submit_result_tool(schema));
                 }
             }
+            if ctx.compact_schemas.is_enabled() {
+                compact_tools_for_eager_budget(&mut tools, COMPACT_SCHEMA_BYTE_BUDGET);
+            }
             LineAction::Respond(ok(id, json!({ "tools": tools })))
         }
         "tools/call" => build_tools_call_spawn(ctx.clone(), inflight, id, req.params).await,
         _ => LineAction::Respond(err(id, -32601, format!("method not found: {}", req.method))),
+    }
+}
+
+/// Target byte ceiling for each compacted MCP tool definition (`spaced_json_len`
+/// of `{"name": ..., "description": ..., "parameters": ...}`). When lazy MCP
+/// loading is active in `agy acp` 1.5.20 (e.g. whenever plugins or user MCP
+/// servers are configured), ACP session-injected tools over ~557 bytes of
+/// compact JSON (~575 spaced) are routed away from eager declarations without a
+/// lazy fallback and silently dropped. Keeping `spaced_json_len <= 515` caps
+/// compact JSON at ~476 bytes, leaving an ~80-byte margin for every tool.
+const COMPACT_SCHEMA_BYTE_BUDGET: usize = 515;
+
+fn is_antigravity_mcp_client(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "agy" || lower.contains("antigravity")
+}
+
+fn is_known_full_schema_mcp_client(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    [
+        "claude",
+        "codex",
+        "cursor",
+        "opencode",
+        "open-code",
+        "cline",
+        "gemini",
+        "devin",
+        "windsurf",
+        "kiro",
+        "qwen",
+        "copilot",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn spaced_json_len(value: &Value) -> usize {
+    let raw = serde_json::to_string(value).unwrap_or_default();
+    raw.len() + raw.bytes().filter(|&b| b == b':' || b == b',').count()
+}
+
+fn normalized_prop_type(v: &serde_json::Map<String, Value>) -> Value {
+    match v.get("type") {
+        Some(Value::String(s)) => Value::String(s.clone()),
+        // Gemini function declarations reject union type arrays such as
+        // `["string", "integer"]` or `["string", "null"]`; degrade to `"string"`.
+        Some(Value::Array(arr)) => {
+            let preferred = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|&t| t != "null")
+                .map(|_| "string")
+                .unwrap_or("string");
+            Value::String(preferred.to_string())
+        }
+        _ => Value::String("string".to_string()),
+    }
+}
+
+fn compact_sub_properties(
+    sub_props: &serde_json::Map<String, Value>,
+    allow_only: Option<&[&str]>,
+) -> serde_json::Map<String, Value> {
+    let mut compact_sub = serde_json::Map::new();
+    for (sk, sv) in sub_props {
+        if let Some(allowed) = allow_only {
+            if !allowed.iter().any(|k| k == sk) {
+                continue;
+            }
+        }
+        if let Some(sub_obj) = sv.as_object() {
+            let sub_ty = normalized_prop_type(sub_obj);
+            let mut sub_entry = serde_json::Map::new();
+            if sub_ty.as_str() == Some("array") {
+                sub_entry.insert("items".to_string(), array_items_schema(sub_obj, 0));
+            }
+            sub_entry.insert("type".to_string(), sub_ty);
+            compact_sub.insert(sk.clone(), Value::Object(sub_entry));
+        }
+    }
+    compact_sub
+}
+
+fn array_items_schema(obj: &serde_json::Map<String, Value>, nested_mode: u8) -> Value {
+    let Some(it) = obj.get("items").and_then(Value::as_object) else {
+        return json!({ "type": "object" });
+    };
+    match it.get("type").and_then(Value::as_str) {
+        Some("string") => json!({ "type": "string" }),
+        Some("integer") => json!({ "type": "integer" }),
+        Some("number") => json!({ "type": "number" }),
+        Some("boolean") => json!({ "type": "boolean" }),
+        Some("array") => json!({ "type": "array", "items": array_items_schema(it, 0) }),
+        _ => {
+            if nested_mode > 0 {
+                if let Some(Value::Object(sub_props)) = it.get("properties") {
+                    if !sub_props.is_empty() {
+                        if nested_mode >= 3 && sub_props.len() <= 12 {
+                            let sub = compact_sub_properties(sub_props, None);
+                            if !sub.is_empty() {
+                                let mut res = serde_json::Map::new();
+                                res.insert("type".to_string(), json!("object"));
+                                res.insert("properties".to_string(), Value::Object(sub));
+                                if let Some(Value::Array(req)) = it.get("required") {
+                                    if !req.is_empty() && req.len() <= 4 {
+                                        res.insert(
+                                            "required".to_string(),
+                                            Value::Array(req.clone()),
+                                        );
+                                    }
+                                }
+                                return Value::Object(res);
+                            }
+                        } else if nested_mode >= 1 {
+                            // Keep required item fields plus key structural fields
+                            // (`nested_mode == 2`: extended core; `nested_mode == 1`:
+                            // minimal essential fields so tight tools like `plan_update`
+                            // retain item schemas inside the 515B budget).
+                            let mut allow: Vec<&str> = Vec::new();
+                            if sub_props.len() > 5 {
+                                if let Some(Value::Array(req)) = it.get("required") {
+                                    for r in req.iter().filter_map(Value::as_str) {
+                                        allow.push(r);
+                                    }
+                                }
+                                let preferred: &[&str] = if nested_mode >= 2 {
+                                    &[
+                                        "id",
+                                        "title",
+                                        "prompt",
+                                        "depends_on",
+                                        "to",
+                                        "mode",
+                                        "remove",
+                                    ]
+                                } else {
+                                    &["id", "title", "prompt", "depends_on", "remove"]
+                                };
+                                for key in preferred {
+                                    if sub_props.contains_key(*key) && !allow.contains(key) {
+                                        allow.push(key);
+                                    }
+                                }
+                            }
+                            let sub = if allow.is_empty() {
+                                compact_sub_properties(sub_props, None)
+                            } else {
+                                compact_sub_properties(sub_props, Some(&allow))
+                            };
+                            if !sub.is_empty() {
+                                return json!({
+                                    "type": "object",
+                                    "properties": Value::Object(sub),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            json!({ "type": "object" })
+        }
+    }
+}
+
+fn compact_property(v: &Value, keep_enum: bool, nested_mode: u8) -> Value {
+    let Some(obj) = v.as_object() else {
+        return v.clone();
+    };
+    let mut out = serde_json::Map::new();
+    let ty = normalized_prop_type(obj);
+    let ty_str = ty.as_str().unwrap_or("string").to_string();
+    out.insert("type".to_string(), ty);
+
+    if keep_enum {
+        if let Some(Value::Array(vals)) = obj.get("enum") {
+            if !vals.is_empty() && vals.len() <= 8 {
+                out.insert("enum".to_string(), Value::Array(vals.clone()));
+            }
+        }
+    }
+    // Gemini function declarations require `items` on every `array` property
+    // at every compaction level; omitting it triggers HTTP 400 INVALID_ARGUMENT.
+    if ty_str == "array" {
+        out.insert("items".to_string(), array_items_schema(obj, nested_mode));
+    } else if nested_mode > 0 && ty_str == "object" {
+        if let Some(Value::Object(sub_props)) = obj.get("properties") {
+            if sub_props.len() <= 4 {
+                let compact_sub = compact_sub_properties(sub_props, None);
+                if !compact_sub.is_empty() {
+                    out.insert("properties".to_string(), Value::Object(compact_sub));
+                }
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn compact_single_tool(tool: &mut Value, max_bytes: usize) {
+    let Some(obj) = tool.as_object_mut() else {
+        return;
+    };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let collapsed_desc = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let orig_props = obj
+        .get("inputSchema")
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let orig_req = obj
+        .get("inputSchema")
+        .and_then(|s| s.get("required"))
+        .cloned();
+
+    // Progressive compaction ladder: drop enums and trim descriptions before
+    // ever reducing object-array `items.properties` (so tools such as
+    // `dispatch_answer` and `plan_update` keep their core item fields).
+    const LADDER: [(u8, bool, bool, usize); 6] = [
+        (3, true, true, 120),
+        (3, false, true, 80),
+        (2, false, true, 60),
+        (1, false, true, 40),
+        (1, false, false, 24),
+        (0, false, false, 24),
+    ];
+
+    for (nested_mode, keep_enum, keep_req, desc_cap) in LADDER {
+        let mut c_props = serde_json::Map::new();
+        for (k, v) in &orig_props {
+            c_props.insert(k.clone(), compact_property(v, keep_enum, nested_mode));
+        }
+        let mut c_schema = serde_json::Map::new();
+        c_schema.insert("type".to_string(), json!("object"));
+        c_schema.insert("properties".to_string(), Value::Object(c_props));
+        if keep_req {
+            if let Some(req) = &orig_req {
+                c_schema.insert("required".to_string(), req.clone());
+            }
+        }
+        let schema_val = Value::Object(c_schema);
+        let candidate_desc = truncate_utf8(&collapsed_desc, desc_cap);
+        let agy_view = json!({
+            "name": name,
+            "description": candidate_desc,
+            "parameters": schema_val,
+        });
+        let sz = spaced_json_len(&agy_view);
+        if sz <= max_bytes {
+            obj.insert("description".to_string(), json!(candidate_desc));
+            obj.insert("inputSchema".to_string(), schema_val);
+            return;
+        }
+        let overhead = sz.saturating_sub(candidate_desc.len());
+        if max_bytes > overhead + 12 {
+            let trimmed = truncate_utf8(&collapsed_desc, max_bytes - overhead);
+            obj.insert("description".to_string(), json!(trimmed));
+            obj.insert("inputSchema".to_string(), schema_val);
+            return;
+        }
+    }
+
+    // Final bounded fallback (covers arbitrary large user `--output-schema` on
+    // `submit_result`): add flat properties prioritizing `required` keys first
+    // while strictly honoring `max_bytes` so `agy` never drops the tool.
+    let req_names: Vec<&str> = orig_req
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut ordered_keys: Vec<&String> = orig_props
+        .keys()
+        .filter(|k| req_names.contains(&k.as_str()))
+        .collect();
+    for k in orig_props.keys() {
+        if !req_names.contains(&k.as_str()) {
+            ordered_keys.push(k);
+        }
+    }
+
+    let min_desc = truncate_utf8(&name, 32).to_string();
+    let mut bounded_props = serde_json::Map::new();
+    for k in ordered_keys {
+        let Some(v) = orig_props.get(k) else {
+            continue;
+        };
+        let mut trial = bounded_props.clone();
+        trial.insert(k.clone(), compact_property(v, false, 0));
+        let trial_view = json!({
+            "name": name,
+            "description": min_desc,
+            "parameters": {
+                "type": "object",
+                "properties": trial,
+            },
+        });
+        if spaced_json_len(&trial_view) <= max_bytes {
+            bounded_props.insert(k.clone(), compact_property(v, false, 0));
+        } else {
+            continue;
+        }
+    }
+    let flat_schema = json!({
+        "type": "object",
+        "properties": Value::Object(bounded_props),
+    });
+    obj.insert("description".to_string(), json!(min_desc));
+    obj.insert("inputSchema".to_string(), flat_schema);
+}
+
+fn compact_tools_for_eager_budget(tools: &mut Value, max_bytes: usize) {
+    let Some(arr) = tools.as_array_mut() else {
+        return;
+    };
+    for tool in arr.iter_mut() {
+        compact_single_tool(tool, max_bytes);
     }
 }
 
@@ -4812,6 +5225,7 @@ mod tests {
             features,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            compact_schemas: CompactSchemasPolicy::default(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         }
@@ -6868,6 +7282,7 @@ mod tests {
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            compact_schemas: CompactSchemasPolicy::default(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         };
@@ -6955,6 +7370,7 @@ mod tests {
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            compact_schemas: CompactSchemasPolicy::default(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         };
@@ -9022,5 +9438,260 @@ mod tests {
             panic!("refused at once");
         };
         assert!(resp.error.unwrap().message.contains("unknown tool"));
+    }
+
+    #[tokio::test]
+    async fn compact_schemas_keeps_pa_68_and_work_40_within_antigravity_eager_budget() {
+        let mut pa_ctx = ctx_with(CompanionFeatures {
+            delegation: false,
+            feedback: false,
+            ask: true,
+            sessions: true,
+            tasks: false,
+            result: false,
+            automations: false,
+            taskboard: false,
+            personal_agent: true,
+            browser: true,
+            browser_eval: true,
+            computer: true,
+            computer_launch: true,
+            computer_clipboard: true,
+        });
+        pa_ctx.compact_schemas = CompactSchemasPolicy::forced_on();
+        let list_line = r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#;
+        let pa_resp =
+            unwrap_respond(dispatch_line(&pa_ctx, Arc::new(InflightCalls::new()), list_line).await);
+        let pa_tools = pa_resp.result.unwrap()["tools"].as_array().unwrap().clone();
+        assert_eq!(pa_tools.len(), 68, "expected 68 PA tools");
+
+        let work_ctx = ctx_with(CompanionFeatures {
+            delegation: true,
+            feedback: true,
+            ask: true,
+            sessions: true,
+            tasks: false,
+            result: false,
+            automations: true,
+            taskboard: true,
+            personal_agent: false,
+            browser: true,
+            browser_eval: true,
+            computer: true,
+            computer_launch: true,
+            computer_clipboard: true,
+        });
+        // Verify dynamic enable via MCP `initialize` clientInfo.name.
+        let init_line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","clientInfo":{"name":"antigravity-cli","version":"1.5.20"}}}"#;
+        let _ = dispatch_line(&work_ctx, Arc::new(InflightCalls::new()), init_line).await;
+        assert!(work_ctx.compact_schemas.is_enabled());
+        let work_resp = unwrap_respond(
+            dispatch_line(&work_ctx, Arc::new(InflightCalls::new()), list_line).await,
+        );
+        let work_tools = work_resp.result.unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(work_tools.len(), 40, "expected 40 work-session tools");
+
+        fn assert_gemini_valid(tool_name: &str, v: &Value) {
+            if let Some(obj) = v.as_object() {
+                if let Some(ty) = obj.get("type") {
+                    assert!(
+                        ty.is_string(),
+                        "tool {tool_name} has non-string type union: {v}"
+                    );
+                    if ty.as_str() == Some("array") {
+                        assert!(
+                            obj.contains_key("items"),
+                            "tool {tool_name} has array without items: {v}"
+                        );
+                    }
+                }
+                for val in obj.values() {
+                    assert_gemini_valid(tool_name, val);
+                }
+            } else if let Some(arr) = v.as_array() {
+                for val in arr {
+                    assert_gemini_valid(tool_name, val);
+                }
+            }
+        }
+
+        for tool in pa_tools.iter().chain(work_tools.iter()) {
+            let name = tool["name"].as_str().unwrap();
+            let agy_view = json!({
+                "name": name,
+                "description": tool["description"],
+                "parameters": tool["inputSchema"],
+            });
+            let compact_bytes = serde_json::to_string(&agy_view).unwrap().len();
+            let spaced_bytes = spaced_json_len(&agy_view);
+            assert!(
+                compact_bytes <= 500 && spaced_bytes <= COMPACT_SCHEMA_BYTE_BUDGET,
+                "tool {name} compacted size (compact={compact_bytes}, spaced={spaced_bytes}) exceeds Antigravity eager budget: {agy_view}"
+            );
+            assert_gemini_valid(name, &tool["inputSchema"]);
+        }
+
+        for required_pa_tool in [
+            "dispatch",
+            "bot_message",
+            "item_update",
+            "plan_create",
+            "routine_create",
+            "bot_update",
+            "prefs_update",
+        ] {
+            assert!(
+                pa_tools.iter().any(|t| t["name"] == required_pa_tool),
+                "missing PA tool {required_pa_tool}"
+            );
+        }
+
+        // Verify v0.51+ `sources`/`notes` properties survive compaction with valid array items.
+        let dispatch_tool = pa_tools.iter().find(|t| t["name"] == "dispatch").unwrap();
+        let dispatch_props = dispatch_tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("dispatch properties must exist");
+        assert!(
+            dispatch_props.contains_key("sources"),
+            "dispatch missing sources"
+        );
+        assert!(
+            dispatch_props.contains_key("notes"),
+            "dispatch missing notes"
+        );
+        assert_eq!(
+            dispatch_props["sources"]["items"]["type"],
+            json!("string"),
+            "dispatch sources items must stay string"
+        );
+        for tool_name in ["dispatch_followup", "bot_message"] {
+            let t = pa_tools.iter().find(|x| x["name"] == tool_name).unwrap();
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            assert_eq!(
+                props["sources"]["items"]["type"],
+                json!("string"),
+                "{tool_name} sources items must stay string"
+            );
+        }
+
+        // Verify object-array item properties are preserved (`plan_create.steps`, `prefs_update.changes`).
+        let plan_create = pa_tools
+            .iter()
+            .find(|t| t["name"] == "plan_create")
+            .unwrap();
+        let step_props = plan_create["inputSchema"]["properties"]["steps"]["items"]["properties"]
+            .as_object()
+            .expect("plan_create steps.items.properties must be preserved");
+        for k in ["title", "prompt", "depends_on"] {
+            assert!(
+                step_props.contains_key(k),
+                "plan_create missing step prop {k}"
+            );
+        }
+        assert_eq!(
+            step_props["depends_on"]["items"]["type"],
+            json!("integer"),
+            "plan_create depends_on items must stay integer"
+        );
+
+        let prefs_update = pa_tools
+            .iter()
+            .find(|t| t["name"] == "prefs_update")
+            .unwrap();
+        let change_props = prefs_update["inputSchema"]["properties"]["changes"]["items"]
+            ["properties"]
+            .as_object()
+            .expect("prefs_update changes.items.properties must be preserved");
+        assert!(change_props.contains_key("key") && change_props.contains_key("value"));
+
+        let plan_update = pa_tools
+            .iter()
+            .find(|t| t["name"] == "plan_update")
+            .unwrap();
+        let update_step_props = plan_update["inputSchema"]["properties"]["steps"]["items"]
+            ["properties"]
+            .as_object()
+            .expect("plan_update steps.items.properties must be preserved");
+        for k in ["id", "title", "prompt", "depends_on"] {
+            assert!(
+                update_step_props.contains_key(k),
+                "plan_update missing step prop {k}"
+            );
+        }
+        assert_eq!(
+            update_step_props["depends_on"]["items"]["type"],
+            json!("integer"),
+            "plan_update depends_on items must stay integer"
+        );
+
+        let dispatch_answer = pa_tools
+            .iter()
+            .find(|t| t["name"] == "dispatch_answer")
+            .unwrap();
+        let answer_props = dispatch_answer["inputSchema"]["properties"]["answers"]["items"]
+            ["properties"]
+            .as_object()
+            .expect("dispatch_answer answers.items.properties must be preserved");
+        for k in ["question", "choose", "text"] {
+            assert!(
+                answer_props.contains_key(k),
+                "dispatch_answer missing answer prop {k}"
+            );
+        }
+        assert_eq!(
+            answer_props["choose"]["items"]["type"],
+            json!("string"),
+            "dispatch_answer choose items must stay string"
+        );
+
+        // Verify huge user `--output-schema` on `submit_result` stays strictly bounded.
+        let mut huge_props = serde_json::Map::new();
+        for idx in 0..30 {
+            huge_props.insert(format!("field_{idx:02}"), json!({ "type": "string" }));
+        }
+        let mut huge_submit = submit_result_tool(json!({
+            "type": "object",
+            "properties": huge_props,
+            "required": ["field_00", "field_01"],
+        }));
+        compact_single_tool(&mut huge_submit, COMPACT_SCHEMA_BYTE_BUDGET);
+        let huge_view = json!({
+            "name": huge_submit["name"],
+            "description": huge_submit["description"],
+            "parameters": huge_submit["inputSchema"],
+        });
+        assert!(
+            spaced_json_len(&huge_view) <= COMPACT_SCHEMA_BYTE_BUDGET,
+            "huge submit_result exceeded budget: {}",
+            spaced_json_len(&huge_view)
+        );
+        let kept_props = huge_submit["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(kept_props.contains_key("field_00") && kept_props.contains_key("field_01"));
+
+        // Verify tri-state policy: ForcedOff resists Antigravity initialize;
+        // Auto(true) turns off when a known full-schema client (Claude/Codex) initializes.
+        let mut forced_off_ctx = ctx_with(CompanionFeatures::parse(Some("personal_agent")));
+        forced_off_ctx.compact_schemas = CompactSchemasPolicy::forced_off();
+        let _ = dispatch_line(&forced_off_ctx, Arc::new(InflightCalls::new()), init_line).await;
+        assert!(!forced_off_ctx.compact_schemas.is_enabled());
+
+        for client_name in ["claude-code", "gemini-cli-mcp-client"] {
+            let mut inherited_ctx = ctx_with(CompanionFeatures::parse(Some("personal_agent")));
+            inherited_ctx.compact_schemas = CompactSchemasPolicy::auto(true);
+            let client_init = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","clientInfo":{{"name":"{client_name}","version":"1.0.0"}}}}}}"#
+            );
+            let _ =
+                dispatch_line(&inherited_ctx, Arc::new(InflightCalls::new()), &client_init).await;
+            assert!(
+                !inherited_ctx.compact_schemas.is_enabled(),
+                "client {client_name} should turn off inherited env compaction"
+            );
+        }
     }
 }
