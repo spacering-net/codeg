@@ -21,7 +21,9 @@
 //!   it becomes a copy;
 //! - at most [`MAX_PACKAGE_SYMLINKS`] symbolic links, each target at most
 //!   [`MAX_SYMLINK_TARGET_BYTES`] long, whatever the source; links count
-//!   toward [`UnpackLimits::max_files`] with the files;
+//!   toward [`UnpackLimits::max_files`] with the files; links too complex to
+//!   check against each other within
+//!   [`crate::tree_hash::MAX_LINK_CHECK_WORK`] steps are refused;
 //! - bytes are counted while they are written: the official channel's limits
 //!   ([`UnpackLimits`]) stop at the first byte over; self-installed packages
 //!   have none, and a full disk is an ordinary I/O error.
@@ -45,7 +47,7 @@ use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::tree_hash::{check_package_path, PackageLinks, PackagePathError};
+use crate::tree_hash::{check_package_path, PackageLinks, PackagePathError, MAX_LINK_CHECK_WORK};
 
 /// An archive format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -143,6 +145,9 @@ pub enum UnpackLimitKind {
     FileBytes,
     /// [`MAX_PACKAGE_SYMLINKS`], which applies to every package.
     Symlinks,
+    /// [`crate::tree_hash::MAX_LINK_CHECK_WORK`]: the links are too complex
+    /// to check against each other. Applies to every package.
+    SymlinkComplexity,
 }
 
 /// The most symbolic links one package may have, whatever its source (a
@@ -631,9 +636,18 @@ impl<'a> Extractor<'a> {
             .iter()
             .map(|(path, target)| (path.as_str(), target.as_str()))
             .collect();
+        let too_complex = || UnpackError::LimitExceeded {
+            limit: UnpackLimitKind::SymlinkComplexity,
+            actual: MAX_LINK_CHECK_WORK.saturating_add(1),
+            max: MAX_LINK_CHECK_WORK,
+        };
         for (path, target) in &self.links {
             self.check_cancel()?;
-            if links.resolve(path, target).is_none() {
+            let resolved = links.resolve(path, target);
+            if links.exhausted() {
+                return Err(too_complex());
+            }
+            if resolved.is_none() {
                 return Err(UnpackError::SymlinkEscapes {
                     path: path.clone(),
                     target: target.clone(),
@@ -644,6 +658,9 @@ impl<'a> Extractor<'a> {
         for (path, target) in &self.links {
             self.check_cancel()?;
             let is_dir = self.final_kind(path, target, &links, &targets) == Some(Kind::Dir);
+            if links.exhausted() {
+                return Err(too_complex());
+            }
             let link = self.dest_path(path);
             create_symlink(&link, target, is_dir).map_err(|source| UnpackError::SymlinkCreate {
                 path: path.clone(),
@@ -1345,6 +1362,29 @@ mod tests {
         }
         assert_eq!(links.resolve("x", "d/L1/../y"), None);
         assert_eq!(links.resolve("x", "D/sub/../y"), Some("D/y".to_owned()));
+    }
+
+    #[test]
+    fn unpack_refuses_links_too_complex_to_check() {
+        let dest = tempfile::tempdir().expect("tempdir");
+        let options = UnpackOptions::default();
+        let mut extractor = Extractor::new(dest.path(), &options).expect("extractor");
+        for i in 0..3000 {
+            extractor
+                .add_symlink(&format!("p{i}/x"), ".")
+                .expect("add link");
+        }
+        // A wildcard segment at a level with 3000 entries, 400 times.
+        let target = "\u{fc}/../".repeat(400) + "y";
+        extractor.add_symlink("l", &target).expect("add link");
+        match extractor.finish() {
+            Err(UnpackError::LimitExceeded {
+                limit: UnpackLimitKind::SymlinkComplexity,
+                ..
+            }) => {}
+            other => panic!("expected the complexity limit, got {other:?}"),
+        }
+        assert!(fs::symlink_metadata(dest.path().join("l")).is_err());
     }
 
     #[test]

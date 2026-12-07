@@ -92,6 +92,7 @@
 //! UTF-8 bytes of the result. A package with no entries hashes the empty
 //! string.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read};
@@ -400,6 +401,12 @@ pub enum TreeHashError {
         /// Its path relative to the root.
         path: String,
     },
+    /// Checking the symbolic links against each other took more than
+    /// [`MAX_LINK_CHECK_WORK`] steps: the package's links are too complex.
+    /// Not part of the specification (no vector has it): an implementation
+    /// limit that only refuses more.
+    #[error("the package's symbolic links are too complex to check")]
+    SymlinksTooComplex,
 }
 
 impl TreeHashError {
@@ -415,6 +422,7 @@ impl TreeHashError {
             TreeHashError::PathConflict { .. } => "pathConflict",
             TreeHashError::SymlinkEscapes { .. } => "symlinkEscapes",
             TreeHashError::SpecialFile { .. } => "specialFile",
+            TreeHashError::SymlinksTooComplex => "symlinksTooComplex",
         }
     }
 
@@ -701,6 +709,9 @@ pub fn check_entries(entries: &[TreeEntry]) -> Result<(), TreeHashError> {
     for entry in entries {
         if let TreeEntry::Symlink { path, target } = entry {
             let resolved = links.resolve(path, target);
+            if links.exhausted() {
+                return Err(TreeHashError::SymlinksTooComplex);
+            }
             if resolved.is_none() {
                 return Err(TreeHashError::SymlinkEscapes {
                     path: path.clone(),
@@ -738,13 +749,20 @@ fn segments_may_alias(a: &str, b: &str) -> bool {
         || b.contains('~')
 }
 
+/// The most trie nodes one [`PackageLinks`] visits over all its lookups.
+/// Past it every lookup answers "may be a link", so the package is refused
+/// ([`PackageLinks::exhausted`]). With plain names a lookup visits about one
+/// node per segment, so real packages stay far below it.
+pub const MAX_LINK_CHECK_WORK: u64 = 1_000_000;
+
 /// A package's symbolic links, indexed for the specification's "may be a
 /// link" rule ([`paths_may_alias`]): a trie by segment, where a plain segment
 /// (ASCII without `~`) is keyed ASCII-lowercased and every other segment
 /// shares one wildcard child. A plain query segment follows at most two
-/// children per node, so with plain names a lookup costs one hash per
-/// segment whatever the number of links; only segments outside ASCII (on
-/// either side) widen it, to at most the links at that depth.
+/// children per node; segments outside ASCII (on either side) widen a lookup.
+/// What all lookups of one value may visit together is capped at
+/// [`MAX_LINK_CHECK_WORK`]; past it the answer is "may be a link" (stricter,
+/// never looser).
 ///
 /// The tree hash and unpacking both check links through it
 /// ([`PackageLinks::resolve`]).
@@ -752,6 +770,8 @@ fn segments_may_alias(a: &str, b: &str) -> bool {
 pub struct PackageLinks {
     /// `nodes[0]` is the root.
     nodes: Vec<LinkNode>,
+    /// Nodes visited so far, over every lookup.
+    work: Cell<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -765,6 +785,10 @@ struct LinkNode {
     link: bool,
 }
 
+/// What a lookup knows about a prefix: the trie nodes it may have reached,
+/// or `None` once the work budget ran out (then it may be anything).
+type Frontier = Option<Vec<usize>>;
+
 /// A segment's trie key: ASCII-lowercased when it is plain (ASCII, no `~`),
 /// `None` when it may alias any segment.
 fn plain_key(segment: &str) -> Option<String> {
@@ -775,6 +799,7 @@ impl Default for PackageLinks {
     fn default() -> Self {
         Self {
             nodes: vec![LinkNode::default()],
+            work: Cell::new(0),
         }
     }
 }
@@ -805,32 +830,58 @@ impl PackageLinks {
         self.nodes[node].link = true;
     }
 
+    /// Whether the work budget ran out: some lookup then answered "may be a
+    /// link" without looking, and the package must be refused as too
+    /// complex rather than as escaping.
+    pub fn exhausted(&self) -> bool {
+        self.work.get() > MAX_LINK_CHECK_WORK
+    }
+
+    /// Charges `nodes` visits; `false` once the budget is spent.
+    fn charge(&self, nodes: usize) -> bool {
+        let work = self.work.get().saturating_add(nodes as u64);
+        self.work.set(work);
+        work <= MAX_LINK_CHECK_WORK
+    }
+
     /// The nodes one more `segment` may reach from `frontier` (distinct: the
     /// trie gives each node one parent).
-    fn step(&self, frontier: &[usize], segment: &str) -> Vec<usize> {
+    fn step(&self, frontier: &Frontier, segment: &str) -> Frontier {
+        let frontier = frontier.as_ref()?;
         let key = plain_key(segment);
         let mut out = Vec::new();
         for &id in frontier {
             let node = &self.nodes[id];
+            let reached = match &key {
+                Some(_) => 2,
+                None => node.plain.len() + 1,
+            };
+            if !self.charge(reached) {
+                return None;
+            }
             match &key {
                 Some(key) => out.extend(node.plain.get(key).copied()),
                 None => out.extend(node.plain.values().copied()),
             }
             out.extend(node.wild);
         }
-        out
+        Some(out)
     }
 
-    fn reaches_link(&self, frontier: &[usize]) -> bool {
-        frontier.iter().any(|&id| self.nodes[id].link)
+    fn reaches_link(&self, frontier: &Frontier) -> bool {
+        match frontier {
+            Some(nodes) => nodes.iter().any(|&id| self.nodes[id].link),
+            None => true,
+        }
     }
 
     /// Whether `path` may name one of the links ([`paths_may_alias`]).
+    /// `true` without looking once the budget is spent.
     pub fn may_be_link(&self, path: &str) -> bool {
-        let mut frontier = vec![0];
+        let mut frontier: Frontier = Some(vec![0]);
         for segment in path.split('/') {
             frontier = self.step(&frontier, segment);
-            if frontier.is_empty() {
+            if matches!(&frontier, Some(nodes) if nodes.is_empty()) {
                 return false;
             }
         }
@@ -839,14 +890,16 @@ impl PackageLinks {
 
     /// [`resolve_link_target`] with these links as `is_link`
     /// ([`PackageLinks::may_be_link`]), walking the trie along with the
-    /// target instead of looking each prefix up again: linear in the
-    /// target's length when its names are plain.
+    /// target instead of looking each prefix up again, and only as far as a
+    /// named segment of the target before its last needs it (a target `.`
+    /// or `real.js` looks nothing up). `None` also when the budget ran out
+    /// ([`PackageLinks::exhausted`]).
     pub fn resolve(&self, link_path: &str, target: &str) -> Option<String> {
         resolve_with(
             link_path,
             target,
-            vec![0],
-            |frontier: &Vec<usize>, name| self.step(frontier, name),
+            Some(vec![0]),
+            |frontier: &Frontier, name| self.step(frontier, name),
             |frontier| self.reaches_link(frontier),
         )
     }
@@ -887,7 +940,9 @@ pub fn resolve_link_target(
 /// [`PackageLinks::resolve`]. `S` is what is known about a prefix of the
 /// path: `root` for the root, `step(parent, name)` for a name below a
 /// parent; `is_link(state)` says whether that prefix is (or may be) a link.
-/// A `..` drops the last name and its state.
+/// States are computed only when a named segment before the target's last
+/// is checked, and then only down from the deepest one already known; a
+/// `..` drops the last name and its state.
 fn resolve_with<S>(
     link_path: &str,
     target: &str,
@@ -903,14 +958,10 @@ fn resolve_with<S>(
     {
         return None;
     }
-    // Each name on the way, with the state of the prefix it ends.
-    let mut stack: Vec<(&str, S)> = Vec::new();
-    let mut directory: Vec<&str> = link_path.split('/').collect();
-    directory.pop();
-    for name in directory {
-        let state = step(stack.last().map_or(&root, |(_, state)| state), name);
-        stack.push((name, state));
-    }
+    // Each name on the way, with the state of the prefix it ends once
+    // computed. States are known for a bottom run of the stack only.
+    let mut stack: Vec<(&str, Option<S>)> = link_path.split('/').map(|name| (name, None)).collect();
+    stack.pop();
     let parts: Vec<&str> = target.split('/').collect();
     let last = parts.len().saturating_sub(1);
     for (index, part) in parts.iter().enumerate() {
@@ -926,11 +977,20 @@ fn resolve_with<S>(
                 if check_segment(name).is_err() {
                     return None;
                 }
-                let state = step(stack.last().map_or(&root, |(_, state)| state), name);
-                if index < last && is_link(&state) {
-                    return None;
+                if index < last {
+                    fill_states(&mut stack, &root, &step);
+                    let parent = match stack.last() {
+                        Some((_, Some(state))) => state,
+                        _ => &root,
+                    };
+                    let state = step(parent, name);
+                    if is_link(&state) {
+                        return None;
+                    }
+                    stack.push((name, Some(state)));
+                } else {
+                    stack.push((name, None));
                 }
-                stack.push((name, state));
             }
         }
     }
@@ -943,6 +1003,24 @@ fn resolve_with<S>(
         Some(resolved)
     } else {
         None
+    }
+}
+
+/// Computes the missing states of `stack`, from just above the deepest
+/// known one (or the root) to the top.
+fn fill_states<S>(stack: &mut [(&str, Option<S>)], root: &S, step: &impl Fn(&S, &str) -> S) {
+    let start = stack
+        .iter()
+        .rposition(|(_, state)| state.is_some())
+        .map_or(0, |index| index + 1);
+    for index in start..stack.len() {
+        let (below, rest) = stack.split_at_mut(index);
+        let parent = match below.last() {
+            Some((_, Some(state))) => state,
+            _ => root,
+        };
+        let (name, state) = &mut rest[0];
+        *state = Some(step(parent, *name));
     }
 }
 
@@ -1258,6 +1336,40 @@ mod tests {
             TreeEntry::symlink("l", "SUB/f"),
         ]);
         assert!(plain.is_ok());
+    }
+
+    #[test]
+    fn tree_hash_link_check_is_lazy_and_bounded() {
+        let mut paths: Vec<String> = (0..3000).map(|i| format!("p{i}/x")).collect();
+        paths.push("\u{e4}/b/c/l".to_owned());
+        let links = PackageLinks::new(paths.iter().map(String::as_str));
+        // No named segment before the target's last: nothing looked up, not
+        // even the link's own (wildcard) directory.
+        assert_eq!(
+            links.resolve("\u{e4}/b/c/l", "."),
+            Some("\u{e4}/b/c".to_owned())
+        );
+        assert_eq!(
+            links.resolve("\u{e4}/b/c/l", "real.js"),
+            Some("\u{e4}/b/c/real.js".to_owned())
+        );
+        assert_eq!(links.work.get(), 0);
+        assert!(!links.exhausted());
+
+        // A wildcard segment at a wide level, again and again, spends the
+        // budget; then every lookup answers "may be a link".
+        let target = "\u{fc}/../".repeat(400) + "y";
+        assert_eq!(links.resolve("l", &target), None);
+        assert!(links.exhausted());
+        assert!(links.may_be_link("zzz"));
+
+        let mut entries: Vec<TreeEntry> = (0..3000)
+            .map(|i| TreeEntry::symlink(format!("p{i}/x"), "."))
+            .collect();
+        entries.push(TreeEntry::symlink("l", target));
+        let error = hash_entries(entries).expect_err("too complex");
+        assert_eq!(error.code(), "symlinksTooComplex");
+        assert!(error.is_invalid_package());
     }
 
     /// Standard base64 with padding, for the vectors' `contentBase64` (this
