@@ -975,10 +975,14 @@ impl Coordinator {
     /// (ending it) when the activation is no longer current.
     ///
     /// When its settings were replaced while it started (it was given the
-    /// old ones), sends it `settings/changed` with the current ones (D91):
-    /// `replace_settings` and this record take the same lock, so either
-    /// that call returned this process's handle (its caller tells it) or
-    /// this sees the newer spec (it is told here), never neither.
+    /// old ones), it is sent `settings/changed` with the current ones before
+    /// it is recorded (D91), and recorded only once no replacement came
+    /// after the last values it was sent (checked under the lock
+    /// `replace_settings` takes). So either a replacement returned this
+    /// process's handle (its caller tells it, after every catch-up queued
+    /// here) or this tells it, never neither and never out of order. A
+    /// catch-up the open connection refuses (its queue is full) ends the
+    /// process once recorded: the crash restart reads the current spec.
     fn install_running(
         &self,
         activation: &ActivationRef,
@@ -992,27 +996,42 @@ impl Coordinator {
             attached,
         } = launched;
         let handle = Arc::clone(&attached.handle);
-        let (installed, replaced) = {
-            let mut state = self.state();
-            match state.instances.get_mut(&activation.instance) {
-                Some(entry) => match entry.current.as_mut() {
-                    Some(current) if current.activation == *activation => {
-                        let now = Instant::now();
-                        current.running = Some(Running {
-                            serial,
-                            handle: Arc::clone(&handle),
-                            exit: exit.clone(),
-                        });
-                        current.last_used = now;
-                        entry.runtime = RuntimeState::Running { pid };
-                        let replaced = (!Arc::ptr_eq(&current.spec, &spec))
-                            .then(|| current.spec.settings.values.clone());
-                        (true, replaced)
-                    }
-                    _ => (false, None),
-                },
-                None => (false, None),
+        // The spec whose settings the process has (its start, then each
+        // catch-up queued below).
+        let mut told = spec;
+        let mut refused = false;
+        let installed = loop {
+            let newer = {
+                let mut state = self.state();
+                let Some(entry) = state.instances.get_mut(&activation.instance) else {
+                    break false;
+                };
+                let Some(current) = entry
+                    .current
+                    .as_mut()
+                    .filter(|current| current.activation == *activation)
+                else {
+                    break false;
+                };
+                if Arc::ptr_eq(&current.spec, &told) {
+                    current.running = Some(Running {
+                        serial,
+                        handle: Arc::clone(&handle),
+                        exit: exit.clone(),
+                    });
+                    current.last_used = Instant::now();
+                    entry.runtime = RuntimeState::Running { pid };
+                    break true;
+                }
+                Arc::clone(&current.spec)
+            };
+            // Outside the state lock (the transport is never called under
+            // it); the loop records the process only if nothing newer came
+            // meanwhile.
+            if !self.send_settings_changed(activation, &*handle, newer.settings.values.clone()) {
+                refused = true;
             }
+            told = newer;
         };
         if !installed || !self.deps.gate.is_valid(activation) {
             self.deps.processes.kill_serial(serial);
@@ -1020,8 +1039,13 @@ impl Coordinator {
                 activation: activation.clone(),
             });
         }
-        if let Some(values) = replaced {
-            self.send_settings_changed(activation, &*handle, values);
+        if refused {
+            self.host_line(
+                &activation.instance,
+                LogLevel::Warn,
+                "the new settings could not be sent to the starting process; restarting it",
+            );
+            self.deps.processes.kill_serial(serial);
         }
         self.emit_changed(&activation.instance);
         let started_line = match pid {
@@ -1040,22 +1064,27 @@ impl Coordinator {
 
     /// Sends `settings/changed` (every value, secrets included, as
     /// `initialize.settings` carries them) to a process that started with
-    /// settings replaced meanwhile. A process whose connection already
-    /// closed is not told: whatever starts next reads the new spec.
+    /// settings replaced meanwhile. `false` only when its connection is
+    /// open and refused it (a full queue): the caller restarts it. A closed
+    /// connection needs nothing: whatever starts next reads the new spec.
     fn send_settings_changed(
         &self,
         activation: &ActivationRef,
         handle: &dyn RuntimeHandle,
         values: Map<String, Value>,
-    ) {
+    ) -> bool {
         let sent = serde_json::to_value(SettingsValues { values })
             .map_err(|error| ExtError::internal(error.to_string()))
             .and_then(|params| handle.notify(SETTINGS_CHANGED, params));
-        if let Err(error) = sent {
-            tracing::debug!(
-                target: "codeg_lib::extensions::runtime",
-                "[extensions] {activation}: settings/changed not sent after the start: {error}"
-            );
+        match sent {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[extensions] {activation}: settings/changed not sent after the start: {error}"
+                );
+                !handle.is_open()
+            }
         }
     }
 

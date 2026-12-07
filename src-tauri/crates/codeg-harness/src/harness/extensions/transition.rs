@@ -336,6 +336,28 @@ pub(super) fn still_owns(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) -> bool 
             .is_some_and(|entry| entry.serial == lease.serial)
 }
 
+/// Runs `work` while `lease` owns its instance, holding the switch table's
+/// mutex so no take-over lands in between (a take-over replaces the entry
+/// under it); `None`, without running it, when the lease was taken over.
+/// `work` must be synchronous and must not touch the switch table.
+pub(super) fn while_owning<T>(
+    ctx: &Arc<ExtensionsCtx>,
+    lease: &SwitchLease,
+    work: impl FnOnce() -> T,
+) -> Option<T> {
+    let entries = hold(&ctx.switches.entries);
+    let owns = lease.token.is_valid()
+        && entries
+            .get(&lease.instance)
+            .is_some_and(|entry| entry.serial == lease.serial);
+    if !owns {
+        return None;
+    }
+    let done = work();
+    drop(entries);
+    Some(done)
+}
+
 /// Whether a switch currently owns `instance` (the list shows
 /// "switching").
 pub fn is_switching(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> bool {

@@ -859,7 +859,7 @@ async fn write_secret_value(
 async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
     let instance = &lease.instance;
     if let Some(activation) = transition::current_activation(ctx, instance) {
-        if settings_fit(ctx, instance).await && deliver_settings(ctx, &activation).await {
+        if settings_fit(ctx, instance).await && deliver_settings(ctx, lease, &activation).await {
             return;
         }
         if !lease.token.is_valid() {
@@ -961,10 +961,20 @@ async fn clear_repair_if_fits(
 /// process attached right now, if any, is sent `settings/changed` (every
 /// current value, secrets included, as `initialize.settings` carries them).
 /// A process still starting is told by the coordinator once it runs.
-/// `true` when the coordinator took them; `false` when the settings could
-/// not be read or the activation is no longer the coordinator's current
-/// one (the caller then renews it).
-async fn deliver_settings(ctx: &Arc<ExtensionsCtx>, activation: &ActivationRef) -> bool {
+///
+/// The replacement and the notification happen while `lease` still owns the
+/// instance, under the switch table's mutex: a write that was taken over
+/// (and whose values a later write may have replaced since) hands nothing
+/// over. `true` when the coordinator took them; `false` when the settings
+/// could not be read, the lease was taken over, the activation is no
+/// longer the coordinator's current one, or the open process refused the
+/// notification (its queue is full): the caller then renews the activation
+/// (it does nothing once taken over).
+async fn deliver_settings(
+    ctx: &Arc<ExtensionsCtx>,
+    lease: &SwitchLease,
+    activation: &ActivationRef,
+) -> bool {
     let instance = &activation.instance;
     let current = match load_current(ctx, instance).await {
         Ok(current) => current,
@@ -996,32 +1006,51 @@ async fn deliver_settings(ctx: &Arc<ExtensionsCtx>, activation: &ActivationRef) 
             return false;
         }
     };
-    let values = settings.values.clone();
-    let handle = match ctx.lifecycle.replace_settings(activation, settings) {
-        Ok(SettingsDelivery::Running(handle)) => handle,
-        Ok(SettingsDelivery::NotRunning) => return true,
+    let params = match serde_json::to_value(SettingsValues {
+        values: settings.values.clone(),
+    }) {
+        Ok(params) => params,
         Err(error) => {
-            tracing::debug!(
+            tracing::warn!(
                 target: "codeg_lib::harness::extensions::settings",
-                %activation,
-                "[extensions] the settings were not replaced: {error}"
+                %instance,
+                "[extensions] the new settings were not handed to the extension: {error}"
             );
             return false;
         }
     };
-    // Replaced already: a process whose connection closed in between is
-    // gone, and whatever starts next reads the new values. Nothing to renew.
-    let sent = serde_json::to_value(SettingsValues { values })
-        .map_err(|error| ExtError::internal(error.to_string()))
-        .and_then(|params| handle.notify(SETTINGS_CHANGED, params));
-    if let Err(error) = sent {
-        tracing::debug!(
-            target: "codeg_lib::harness::extensions::settings",
-            %activation,
-            "[extensions] settings/changed not queued: {error}"
-        );
-    }
-    true
+    // Synchronous from here: the replacement and the notification are
+    // queued in the order the writes own the instance.
+    let delivered = transition::while_owning(ctx, lease, || {
+        let handle = match ctx.lifecycle.replace_settings(activation, settings) {
+            Ok(SettingsDelivery::Running(handle)) => handle,
+            Ok(SettingsDelivery::NotRunning) => return true,
+            Err(error) => {
+                tracing::debug!(
+                    target: "codeg_lib::harness::extensions::settings",
+                    %activation,
+                    "[extensions] the settings were not replaced: {error}"
+                );
+                return false;
+            }
+        };
+        match handle.notify(SETTINGS_CHANGED, params) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(
+                    target: "codeg_lib::harness::extensions::settings",
+                    %activation,
+                    "[extensions] settings/changed not queued: {error}"
+                );
+                // Replaced already: a closed connection is a process that
+                // is gone, and whatever starts next reads the new values.
+                // An open one that refused keeps running on the old values
+                // unless it is renewed.
+                !handle.is_open()
+            }
+        }
+    });
+    delivered.unwrap_or(false)
 }
 
 /// Step 2 of [`plan_switch`]: the migration run of the new revision.
