@@ -1280,21 +1280,51 @@ pub async fn resolve_prompt_handle(
 /// — not the approved display copy its queue row showed — projected the way a
 /// live `UserMessage` is. Uploaded images (web mode sends them as `file://`
 /// markers, see `prompt_hydration`) are read back in so they carry their
-/// bytes; one that can no longer be read is left out rather than handed back
-/// empty. The text always comes back. Nothing is sent and nothing changes.
+/// bytes, under the same checks and the same per-prompt total as a send; when
+/// the draft as a whole cannot be, each image is read on its own, so one that
+/// can no longer be read costs only itself — it is left out rather than
+/// handed back empty. The text always comes back. Nothing is sent and nothing
+/// changes.
 pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy {
+    use crate::acp::prompt_hydration::{hydrate_prompt_blocks, HYDRATION_TOTAL_MAX_BYTES};
+
+    fn payload_len(block: &PromptInputBlock) -> Option<usize> {
+        match block {
+            PromptInputBlock::Image { data, .. } => Some(data.len()),
+            PromptInputBlock::Resource {
+                blob: Some(blob), ..
+            } => Some(blob.len()),
+            _ => None,
+        }
+    }
+
+    let root = crate::paths::codeg_uploads_root();
     let mut blocks = original.to_vec();
-    if let Err(e) = crate::acp::prompt_hydration::hydrate_prompt_blocks(
-        &mut blocks,
-        &crate::paths::codeg_uploads_root(),
-    )
-    .await
-    {
+    if let Err(e) = hydrate_prompt_blocks(&mut blocks, &root).await {
         tracing::debug!(
             target: "codeg_lib::extensions::hooks",
             error = %e,
-            "[extensions] a refused prompt's images could not be read back for the composer"
+            "[extensions] a refused prompt's images are read back one by one"
         );
+        blocks = original.to_vec();
+        // Raw bytes read back so far: base64 is four characters per three.
+        let mut total: u64 = 0;
+        for block in blocks.iter_mut() {
+            if payload_len(block) != Some(0) {
+                continue;
+            }
+            let mut one = [block.clone()];
+            if hydrate_prompt_blocks(&mut one, &root).await.is_err() {
+                continue;
+            }
+            let [filled] = one;
+            let raw = payload_len(&filled).unwrap_or(0) as u64 * 3 / 4;
+            if total.saturating_add(raw) > HYDRATION_TOTAL_MAX_BYTES {
+                continue;
+            }
+            total += raw;
+            *block = filled;
+        }
     }
     let mut copy = PromptDisplayCopy::of_blocks(&blocks);
     copy.blocks

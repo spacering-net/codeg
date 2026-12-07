@@ -2155,10 +2155,42 @@ impl TaskEngine {
                         // An extension refused the prompt before anything
                         // changed (plan §7.3): the fresh row made for this run
                         // holds nothing, so it goes rather than staying behind
-                        // empty. A later run of the task starts a new one (a
-                        // deleted conversation is never resumed).
-                        discard_refused_conversation(&self.emitter, &self.db.conn, conversation_id)
+                        // empty, and the task names what it named before.
+                        if discard_refused_conversation(
+                            &self.emitter,
+                            &self.db.conn,
+                            conversation_id,
+                            None,
+                        )
+                        .await
+                        {
+                            let _ = work_task_service::restore_conversation(
+                                &self.db.conn,
+                                task_id,
+                                conversation_id,
+                                task.conversation_id,
+                            )
                             .await;
+                        }
+                        // The row is `running` on this generation already,
+                        // which the launcher's own failure write (queued /
+                        // preparing only) cannot reach: failed here, with the
+                        // extension's reason, as a busy session is above.
+                        if !matches!(mode, LaunchMode::Merge { .. }) {
+                            let failed = work_task_service::fail(
+                                &self.db.conn,
+                                task_id,
+                                &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                                Some(run_seq),
+                                "setup_error",
+                                Some(e.to_string()),
+                            )
+                            .await
+                            .unwrap_or(false);
+                            if failed {
+                                self.emit_upsert(task_id);
+                            }
+                        }
                     } else {
                         self.cancel_conversation(conversation_id).await;
                     }

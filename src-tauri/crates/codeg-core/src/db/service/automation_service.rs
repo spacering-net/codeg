@@ -503,6 +503,27 @@ pub async fn attach_run_runtime(
     Ok(())
 }
 
+/// Drop run `run_id`'s link to `conversation_id` — the row its launch made for
+/// a prompt an extension then refused, discarded since — so neither the run's
+/// history nor the automation's last run points at a deleted conversation.
+/// Only while the run still names that row. Returns whether it did.
+pub async fn detach_run_conversation(
+    conn: &DatabaseConnection,
+    run_id: i32,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    let res = automation_run::Entity::update_many()
+        .col_expr(
+            automation_run::Column::ConversationId,
+            Expr::value(None::<i32>),
+        )
+        .filter(automation_run::Column::Id.eq(run_id))
+        .filter(automation_run::Column::ConversationId.eq(conversation_id))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 /// Settle a run to a terminal state. CAS on `status = running` so an event-driven
 /// settle and the reconcile backstop can never double-settle. Denormalizes the
 /// outcome onto the parent automation and bumps `unseen_failures` on failure.

@@ -630,14 +630,23 @@ impl AutomationEngine {
                 if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
                     // An extension refused the prompt before anything changed
                     // (plan §7.3): the row made for it above holds nothing, so
-                    // it goes rather than staying behind empty. The run fails
-                    // with the reason.
-                    crate::commands::conversations::discard_refused_conversation(
+                    // it goes rather than staying behind empty, and the run
+                    // stops naming it. The run fails with the reason.
+                    if crate::commands::conversations::discard_refused_conversation(
                         &self.emitter,
                         &self.db.conn,
                         conversation_id,
+                        None,
                     )
-                    .await;
+                    .await
+                    {
+                        let _ = automation_service::detach_run_conversation(
+                            &self.db.conn,
+                            run_id,
+                            conversation_id,
+                        )
+                        .await;
+                    }
                 } else {
                     // The conversation row was created `InProgress`; with the
                     // prompt never sent and the connection gone, no

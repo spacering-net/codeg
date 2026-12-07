@@ -1555,20 +1555,30 @@ pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Res
     Ok(())
 }
 
-/// Soft-delete `conversation_id` only while it is live and was never bound to
-/// an agent session (`external_id` is still unset): a row its caller created
-/// for a first prompt that an extension then refused, which holds no message.
-/// One conditional UPDATE, so a session bound to it meanwhile keeps the row.
-/// Returns the row's folder and parent when this call is the one that dropped
-/// it, `None` otherwise (missing, already deleted, or bound).
+/// Soft-delete `conversation_id` only while it is live and holds no message:
+/// no agent session was ever bound to it (`external_id` unset), or only
+/// `own_session` — the fresh session of the caller's own connection, which
+/// never got a prompt — was. A row its caller created for a first prompt that
+/// an extension then refused. One conditional UPDATE, so a row another session
+/// was bound to meanwhile is kept. Returns the row's folder and parent when
+/// this call is the one that dropped it, `None` otherwise (missing, already
+/// deleted, or bound to another session).
 pub async fn discard_unbound(
     conn: &DatabaseConnection,
     conversation_id: i32,
+    own_session: Option<&str>,
 ) -> Result<Option<(i32, Option<i32>)>, DbError> {
     use sea_orm::sea_query::Expr;
+    let unbound = || {
+        let mut unbound = sea_orm::Condition::any().add(conversation::Column::ExternalId.is_null());
+        if let Some(session) = own_session {
+            unbound = unbound.add(conversation::Column::ExternalId.eq(session));
+        }
+        unbound
+    };
     let Some(row) = conversation::Entity::find_by_id(conversation_id)
         .filter(conversation::Column::DeletedAt.is_null())
-        .filter(conversation::Column::ExternalId.is_null())
+        .filter(unbound())
         .one(conn)
         .await?
     else {
@@ -1578,7 +1588,7 @@ pub async fn discard_unbound(
         .col_expr(conversation::Column::DeletedAt, Expr::value(Utc::now()))
         .filter(conversation::Column::Id.eq(conversation_id))
         .filter(conversation::Column::DeletedAt.is_null())
-        .filter(conversation::Column::ExternalId.is_null())
+        .filter(unbound())
         .exec(conn)
         .await?;
     Ok((result.rows_affected > 0).then_some((row.folder_id, row.parent_id)))
@@ -4820,12 +4830,16 @@ mod tests {
             .expect("check");
         // A fresh row: dropped once, with its folder and parent.
         assert_eq!(
-            discard_unbound(&db.conn, check.id).await.expect("discard"),
+            discard_unbound(&db.conn, check.id, None)
+                .await
+                .expect("discard"),
             Some((folder, Some(main.id)))
         );
         assert!(get_by_id(&db.conn, check.id).await.is_err(), "soft-deleted");
         assert_eq!(
-            discard_unbound(&db.conn, check.id).await.expect("again"),
+            discard_unbound(&db.conn, check.id, None)
+                .await
+                .expect("again"),
             None,
             "already gone"
         );
@@ -4834,13 +4848,30 @@ mod tests {
             .await
             .expect("bind");
         assert_eq!(
-            discard_unbound(&db.conn, main.id).await.expect("bound"),
+            discard_unbound(&db.conn, main.id, None)
+                .await
+                .expect("bound"),
+            None
+        );
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, Some("session-2"))
+                .await
+                .expect("another session"),
             None
         );
         assert!(get_by_id(&db.conn, main.id).await.is_ok());
+        // Bound only to the caller's own fresh session: still empty, dropped.
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, Some("session-1"))
+                .await
+                .expect("own session"),
+            Some((folder, None))
+        );
         // An unknown id is not an error.
         assert_eq!(
-            discard_unbound(&db.conn, 9_999).await.expect("unknown"),
+            discard_unbound(&db.conn, 9_999, None)
+                .await
+                .expect("unknown"),
             None
         );
     }

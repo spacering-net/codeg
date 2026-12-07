@@ -696,6 +696,12 @@ pub async fn handle_post_action(
             )
             .await
             {
+                // The session `/task` started for this prompt: the subscriber
+                // may already have bound it to the row (`SessionStarted`).
+                let own_session = match conn_mgr.get_state(&connection_id).await {
+                    Some(state) => state.read().await.external_id.clone(),
+                    None => None,
+                };
                 bridge.lock().await.remove(&connection_id);
                 if response_target.is_telegram_forum_topic() {
                     if let Ok(Some(binding)) =
@@ -709,14 +715,36 @@ pub async fn handle_post_action(
                 let _ = conn_mgr.cancel(db, &connection_id).await;
                 // Refused by an extension before anything changed (plan §7.3):
                 // the row `/task` created for this prompt holds nothing, so it
-                // goes rather than staying behind as an empty cancelled task.
+                // goes rather than staying behind as an empty cancelled task,
+                // and so does the topic's binding to it (the topic then asks
+                // for a new `/task`, as an unbound one does).
                 if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-                    crate::commands::conversations::discard_refused_conversation(
+                    let discarded = crate::commands::conversations::discard_refused_conversation(
                         emitter,
                         db,
                         conversation_id,
+                        own_session.as_deref(),
                     )
                     .await;
+                    if !discarded {
+                        let _ = conversation_service::update_status(
+                            db,
+                            conversation_id,
+                            conversation::ConversationStatus::Cancelled,
+                        )
+                        .await;
+                    } else if response_target.is_telegram_forum_topic() {
+                        if let Ok(Some(binding)) =
+                            thread_binding_service::get_by_target(db, &response_target).await
+                        {
+                            if binding.conversation_id == conversation_id {
+                                let _ =
+                                    chat_channel_thread_binding::Entity::delete_by_id(binding.id)
+                                        .exec(db)
+                                        .await;
+                            }
+                        }
+                    }
                     return Some((prompt_denied_message(lang, reason), response_target));
                 }
                 let _ = conversation_service::update_status(
@@ -1498,14 +1526,16 @@ async fn resume_topic_binding_and_send_followup(
     )
     .await
     {
-        // Refused by an extension: the resumed session is up and bound, and
-        // nothing changed — keep it for the next message, as a follow-up.
-        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-            return prompt_denied_message(req.lang, reason);
-        }
         req.bridge.lock().await.remove(&connection_id);
         let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
         let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
+        // Refused by an extension: nothing changed. The session is let go as
+        // on any failure — the first linked send is what links a resumed
+        // connection to its conversation, so the next message resumes it
+        // afresh — but the topic stays bound, and the reply says why.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
+        }
         return RichMessage::error(format!(
             "{}{}",
             i18n::failed_to_send_message_label(req.lang),

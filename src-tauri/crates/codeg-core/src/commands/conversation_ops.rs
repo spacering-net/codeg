@@ -654,8 +654,10 @@ pub async fn emit_preserved_conversation(
 /// extension's `prompt.before` then refused (plan §7.3, admission step 4: a
 /// refused send changes nothing, so it must not leave an empty conversation
 /// behind). Call it only with the row the caller itself created for that
-/// send: it is soft-deleted only while no agent session was ever bound to it
-/// ([`conversation_service::discard_unbound`]), and every client is told. A
+/// send: it is soft-deleted only while no agent session other than
+/// `own_session` (the caller's own connection's, which never got a prompt)
+/// was ever bound to it ([`conversation_service::discard_unbound`]), and every
+/// client is told. A
 /// nested row's parent is re-announced (its child count dropped), and a
 /// hidden chat folder that now backs nothing is retired, as a user's delete
 /// does. Best effort; `true` when the row was dropped.
@@ -665,9 +667,10 @@ pub async fn discard_refused_conversation(
     emitter: &EventEmitter,
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
+    own_session: Option<&str>,
 ) -> bool {
     let (folder_id, parent_id) =
-        match conversation_service::discard_unbound(conn, conversation_id).await {
+        match conversation_service::discard_unbound(conn, conversation_id, own_session).await {
             Ok(Some(dropped)) => dropped,
             Ok(None) => return false,
             Err(e) => {
@@ -1912,7 +1915,9 @@ mod tests {
         let mut rx = broadcaster.subscribe();
         let (recorder, _guard) = capture::record();
 
-        assert!(discard_refused_conversation(&emitter, &db.conn, created.conversation_id).await);
+        assert!(
+            discard_refused_conversation(&emitter, &db.conn, created.conversation_id, None).await
+        );
 
         let evt = rx.try_recv().expect("the deletion is broadcast");
         assert_eq!(evt.channel, CONVERSATION_CHANGED_EVENT);
@@ -1938,6 +1943,8 @@ mod tests {
                 .is_none(),
             "the hidden chat folder backs nothing now"
         );
-        assert!(!discard_refused_conversation(&emitter, &db.conn, created.conversation_id).await);
+        assert!(
+            !discard_refused_conversation(&emitter, &db.conn, created.conversation_id, None).await
+        );
     }
 }
