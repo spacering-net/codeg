@@ -7,14 +7,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_extension::api::logging::LogLevel;
 use codeg_extension::capability::HookEvent;
-use codeg_extension::hooks::{HookAction, HookFailure, HookPayload, HookTraceEntry};
+use codeg_extension::cli_wire::LogSource;
+use codeg_extension::hooks::{HookAction, HookDeps, HookFailure, HookPayload, HookTraceEntry};
+use codeg_extension::ids::ActivationRef;
 use codeg_extension::manifest::{HookContribution, HookOnError};
-use codeg_extension::protocol::HookOutput;
-use codeg_extension::runtime::{ActivationSet, ActiveExtension, ExtensionLifecycle};
+use codeg_extension::protocol::{HookOutput, HOOK_RUN};
+use codeg_extension::runtime::{
+    ActivationSet, ActiveExtension, ExtensionLifecycle, RequestOptions,
+};
+use codeg_extension::ExtErrorCode;
+use codeg_history::acp::agent_mentions::ROUTE_FRAME_SEPARATOR;
+use serde_json::Value;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
-use super::HandlerLookup;
+use super::{HandlerLookup, HookChain};
 
 /// The whole chain's budget (10 s).
 pub const CHAIN_BUDGET: Duration = codeg_extension::protocol::HOOK_CHAIN_BUDGET;
@@ -52,9 +61,38 @@ pub fn participants(
     event: HookEvent,
     handlers: &HandlerLookup,
 ) -> Vec<Participant> {
-    // NOT_IMPLEMENTED(H)
-    let _ = (set, event, handlers);
-    Vec::new()
+    set.in_chain_order()
+        .into_iter()
+        .filter_map(|active| {
+            let hook = active
+                .manifest
+                .contributes
+                .hooks
+                .iter()
+                .find(|hook| hook.event == event)?
+                .clone();
+            // Manifest validation already ties each hook to its capability;
+            // the grant is checked again because the user may have granted
+            // less than the manifest asks for.
+            if !active.has_capability(event.required_capability()) {
+                return None;
+            }
+            if !may_handle(handlers, &active.activation, event) {
+                return None;
+            }
+            Some(Participant { active, hook })
+        })
+        .collect()
+}
+
+/// Whether the process of `activation` may handle `event`: it registered
+/// the hook in its last handshake, or it has not run yet (no handshake to go
+/// by). Only an explicit registration without the hook rules it out.
+fn may_handle(handlers: &HandlerLookup, activation: &ActivationRef, event: HookEvent) -> bool {
+    match (handlers.as_ref())(activation) {
+        Some(registered) => registered.hooks.contains(&event),
+        None => true,
+    }
 }
 
 /// How one participant's run ended.
@@ -62,6 +100,11 @@ pub fn participants(
 pub enum StepOutcome {
     /// It answered with this output (already decoded for the hook).
     Answered(HookOutput),
+    /// It no longer takes part, so nothing was sent: its process (as it runs
+    /// now) did not register the hook, or the caller's admission check (e.g.
+    /// the "answer permissions automatically" switch) turned it away. Not a
+    /// failure and not a dependency of the result.
+    Skipped,
     /// It failed.
     Failed {
         /// How.
@@ -71,22 +114,249 @@ pub enum StepOutcome {
     },
 }
 
+fn failed(failure: HookFailure, message: String) -> StepOutcome {
+    StepOutcome::Failed { failure, message }
+}
+
+/// What is left of the time until `deadline` (zero once it passed).
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+fn budget_spent() -> String {
+    format!(
+        "the hook chain's {} s budget was spent before this extension's turn",
+        CHAIN_BUDGET.as_secs()
+    )
+}
+
+fn timed_out(limit: Duration) -> String {
+    format!(
+        "the extension did not answer within {} ms",
+        limit.as_millis()
+    )
+}
+
+/// What a JSON value is, for messages.
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// Checks the shape the wire contract allows for a `hook/run` answer
+/// before it is decoded: the answer is an object or `null`, and so is every
+/// nested object (`deny`; each `mcp` / `append` entry); a permission
+/// `decision` is a string. serde alone is not enough: it also reads a struct
+/// from a JSON array by position (and an enum from a one-key object), so a
+/// malformed answer could otherwise decode into something the extension
+/// never said instead of failing.
+pub(super) fn check_answer_shape(event: HookEvent, answer: &Value) -> Result<(), String> {
+    let fields = match answer {
+        Value::Null => return Ok(()),
+        Value::Object(fields) => fields,
+        other => {
+            return Err(format!(
+                "the answer is {}; only an object or null is allowed",
+                json_kind(other)
+            ));
+        }
+    };
+    let objects: &[&str] = match event {
+        HookEvent::PermissionRequest => &[],
+        _ => &["deny"],
+    };
+    for name in objects {
+        match fields.get(*name) {
+            None | Some(Value::Null) | Some(Value::Object(_)) => {}
+            Some(other) => {
+                return Err(format!(
+                    "`{name}` is {}; only an object or null is allowed",
+                    json_kind(other)
+                ));
+            }
+        }
+    }
+    let lists: &[&str] = match event {
+        HookEvent::SessionOpenBefore => &["mcp"],
+        HookEvent::PromptBefore => &["append"],
+        _ => &[],
+    };
+    for name in lists {
+        if let Some(Value::Array(items)) = fields.get(*name) {
+            for (index, item) in items.iter().enumerate() {
+                if !item.is_object() {
+                    return Err(format!(
+                        "`{name}[{index}]` is {}; only an object is allowed",
+                        json_kind(item)
+                    ));
+                }
+            }
+        }
+    }
+    if event == HookEvent::PermissionRequest {
+        match fields.get("decision") {
+            None | Some(Value::String(_)) => {}
+            Some(other) => {
+                return Err(format!(
+                    "`decision` is {}; only a string is allowed",
+                    json_kind(other)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs one participant: `ensure_running` (at most [`STARTUP_WAIT`], and
 /// never past `deadline`), then `hook/run` with `payload`, limited to the
-/// participant's timeout and what is left until `deadline`; decodes the
-/// answer with `HookOutput::decode`. Never fails: every failure is a
-/// [`StepOutcome::Failed`]. Holds no lock across its awaits.
+/// participant's timeout and what is left until `deadline`; checks the
+/// answer's shape and decodes it with `HookOutput::decode`. Never fails:
+/// every failure is a [`StepOutcome::Failed`]. Holds no lock across its
+/// awaits.
+///
+/// Whether the participant still takes part is checked again right before
+/// anything is sent, after the process is up: `admit` (the caller's own
+/// check, e.g. the "answer permissions automatically" switch, asked before
+/// the start and again after it) and the handlers the process registered
+/// as it runs now (`handlers`; a start or restart may have changed them).
+/// When either rules it out, nothing is sent and the outcome is
+/// [`StepOutcome::Skipped`].
+///
+/// The request has one absolute deadline: the participant's own timeout
+/// from when it is sent, never past `deadline`. An answer that is only
+/// taken after that deadline (it and the timer were ready together) is a
+/// timeout, not an answer. When nothing is left until `deadline`, nothing is
+/// sent and the participant fails with [`HookFailure::Timeout`]. Dropping
+/// the returned future cancels a request in flight (the host then sends
+/// `$/cancelRequest`).
 pub async fn run_participant(
     lifecycle: &dyn ExtensionLifecycle,
+    handlers: &HandlerLookup,
     participant: &Participant,
     payload: &HookPayload,
     deadline: Instant,
+    admit: &(dyn Fn() -> bool + Sync),
 ) -> StepOutcome {
-    // NOT_IMPLEMENTED(H)
-    let _ = (lifecycle, participant, payload, deadline);
-    StepOutcome::Failed {
-        failure: HookFailure::NotRunning,
-        message: "the hook chain is not implemented yet".to_owned(),
+    let event = payload.event();
+    let activation = &participant.active.activation;
+
+    if !admit() {
+        return StepOutcome::Skipped;
+    }
+    let startup_deadline = (Instant::now() + STARTUP_WAIT).min(deadline);
+    let startup = remaining(startup_deadline);
+    if startup.is_zero() {
+        return failed(HookFailure::Timeout, budget_spent());
+    }
+    let started =
+        tokio::time::timeout_at(startup_deadline, lifecycle.ensure_running(activation)).await;
+    // The switch may have been turned off, or the process may have
+    // (re)started with other handlers, while it was being waited for.
+    if !admit() {
+        return StepOutcome::Skipped;
+    }
+    let handle = match started {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(error)) => {
+            return failed(
+                HookFailure::NotRunning,
+                format!("the extension's process is not running: {error}"),
+            );
+        }
+        Err(_elapsed) => {
+            return failed(
+                HookFailure::NotRunning,
+                format!(
+                    "the extension's process did not start within {} ms",
+                    startup.as_millis()
+                ),
+            );
+        }
+    };
+    if !may_handle(handlers, activation, event) {
+        return StepOutcome::Skipped;
+    }
+
+    let params = match serde_json::to_value(payload) {
+        Ok(params) => params,
+        Err(error) => {
+            return failed(
+                HookFailure::Error,
+                format!("the hook input could not be encoded: {error}"),
+            );
+        }
+    };
+
+    let request_deadline = (Instant::now() + participant.timeout()).min(deadline);
+    let limit = remaining(request_deadline);
+    if limit.is_zero() {
+        return failed(HookFailure::Timeout, budget_spent());
+    }
+    // Cancels the request explicitly when this future ends early (the chain
+    // is abandoned, or the outer deadline below passes first), so the
+    // extension is told with `$/cancelRequest` rather than left working.
+    let cancel = CancellationToken::new();
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let options = RequestOptions::with_timeout(limit).cancelled_by(cancel);
+    // The request carries its own timeout; the outer deadline guarantees the
+    // chain budget even if a transport were slow to honour it.
+    let answer =
+        match tokio::time::timeout_at(request_deadline, handle.request(HOOK_RUN, params, options))
+            .await
+        {
+            // `timeout_at` polls the request before its timer, so an answer
+            // taken when the deadline has already passed is still checked here.
+            Ok(Ok(answer)) if Instant::now() < request_deadline => answer,
+            Ok(Ok(_late)) => return failed(HookFailure::Timeout, timed_out(limit)),
+            Ok(Err(error)) if error.is(ExtErrorCode::Timeout) => {
+                return failed(HookFailure::Timeout, timed_out(limit));
+            }
+            Ok(Err(error)) => return failed(HookFailure::Error, error.to_string()),
+            Err(_elapsed) => return failed(HookFailure::Timeout, timed_out(limit)),
+        };
+
+    if let Err(message) = check_answer_shape(event, &answer) {
+        return failed(
+            HookFailure::InvalidResult,
+            format!(
+                "the answer does not match the {} result: {message}",
+                event.as_str()
+            ),
+        );
+    }
+    match HookOutput::decode(event, answer) {
+        Ok(output) if output.event() == event => StepOutcome::Answered(output),
+        Ok(output) => failed(
+            HookFailure::InvalidResult,
+            format!(
+                "the answer is a {} result, not a {} one",
+                output.event().as_str(),
+                event.as_str()
+            ),
+        ),
+        Err(error) => failed(
+            HookFailure::InvalidResult,
+            format!(
+                "the answer does not match the {} result: {error}",
+                event.as_str()
+            ),
+        ),
+    }
+}
+
+/// The trace entry of `participant` doing `action`.
+pub(super) fn trace_entry(participant: &Participant, action: HookAction) -> HookTraceEntry {
+    HookTraceEntry {
+        instance: participant.active.instance().clone(),
+        activation: participant.active.activation.activation.clone(),
+        hook: participant.hook.event,
+        action,
     }
 }
 
@@ -96,70 +366,658 @@ pub fn failure_trace(
     failure: HookFailure,
     message: &str,
 ) -> HookTraceEntry {
-    // NOT_IMPLEMENTED(H)
-    let _ = (participant, failure, message);
-    HookTraceEntry {
-        instance: participant.active.instance().clone(),
-        activation: participant.active.activation.activation.clone(),
-        hook: participant.hook.event,
-        action: HookAction::Failed {
+    trace_entry(
+        participant,
+        HookAction::Failed {
             failure,
-            message: String::new(),
-            denied: false,
+            message: message.to_owned(),
+            denied: participant.denies_on_error(),
         },
+    )
+}
+
+fn failure_name(failure: HookFailure) -> &'static str {
+    match failure {
+        HookFailure::Error => "error",
+        HookFailure::Timeout => "timeout",
+        HookFailure::InvalidResult => "invalid result",
+        HookFailure::NotRunning => "not running",
+    }
+}
+
+/// Removes the route separator from text an extension produced, so that
+/// only Codeg can write frames (plan §7.3).
+pub(super) fn strip_route_separator(text: &mut String) {
+    text.retain(|c| c != ROUTE_FRAME_SEPARATOR);
+}
+
+/// Appends the trace entries of `actions` by `participant` to `trace`, and
+/// logs dropped fields to the extension's log.
+pub(super) fn record(
+    chain: &HookChain,
+    participant: &Participant,
+    actions: Vec<HookAction>,
+    trace: &mut Vec<HookTraceEntry>,
+) {
+    for action in actions {
+        if let HookAction::Dropped { fields } = &action {
+            chain.deps().logs.append(
+                participant.active.instance(),
+                LogLevel::Warn,
+                LogSource::Host,
+                &format!(
+                    "{}: ignored {} of the answer (outside what the hook may change, or over its limits)",
+                    participant.hook.event.as_str(),
+                    fields.join(", ")
+                ),
+            );
+        }
+        trace.push(trace_entry(participant, action));
+    }
+}
+
+/// How one participant's turn ended, for the hook's merge rule.
+pub(super) enum Step {
+    /// It answered with this hook's output.
+    Answered(HookOutput),
+    /// It no longer takes part ([`StepOutcome::Skipped`]): nothing was sent,
+    /// nothing is traced, and it is not a dependency of the result.
+    Skipped,
+    /// It failed; the failure is already traced and logged.
+    Failed {
+        /// Detail (the reason given when the failure denies).
+        message: String,
+        /// Whether its `onError` denies the action.
+        denies: bool,
+    },
+}
+
+/// One run of a chain: the activation snapshot it started from, its
+/// participants and its deadline. Holds no lock: only the copied-out
+/// `Arc<ActivationSet>` is kept across the awaits.
+pub(super) struct ChainRun {
+    /// The activations as the chain started.
+    pub(super) set: Arc<ActivationSet>,
+    /// The participants, in chain order (a hook may narrow them further).
+    pub(super) participants: Vec<Participant>,
+    /// When the whole chain's budget runs out.
+    pub(super) deadline: Instant,
+    /// Only instances whose "answer permissions automatically" switch is on
+    /// take part (`permission.request`); checked again before every
+    /// dispatch.
+    pub(super) auto_answer_only: bool,
+}
+
+impl ChainRun {
+    /// Takes one snapshot of the activations and the participants of
+    /// `event`; the budget starts now.
+    pub(super) fn start(chain: &HookChain, event: HookEvent) -> Self {
+        let deps = chain.deps();
+        let set = deps.activations.current();
+        let participants = participants(&set, event, &deps.handlers);
+        Self {
+            set,
+            participants,
+            deadline: Instant::now() + CHAIN_BUDGET,
+            auto_answer_only: false,
+        }
+    }
+
+    /// Runs `participant` with `payload`: unless it was skipped, adds its
+    /// activation to `deps`, and on failure traces and logs it.
+    pub(super) async fn step(
+        &self,
+        chain: &HookChain,
+        participant: &Participant,
+        payload: &HookPayload,
+        deps: &mut HookDeps,
+        trace: &mut Vec<HookTraceEntry>,
+    ) -> Step {
+        let auto_answer_only = self.auto_answer_only;
+        let instance = participant.active.instance();
+        let admit = move || !auto_answer_only || chain.auto_answers(instance);
+        let outcome = run_participant(
+            chain.deps().lifecycle.as_ref(),
+            &chain.deps().handlers,
+            participant,
+            payload,
+            self.deadline,
+            &admit,
+        )
+        .await;
+        if outcome == StepOutcome::Skipped {
+            return Step::Skipped;
+        }
+        deps.insert(participant.active.activation.clone());
+        match outcome {
+            StepOutcome::Answered(output) => Step::Answered(output),
+            StepOutcome::Skipped => Step::Skipped,
+            StepOutcome::Failed { failure, message } => {
+                let denies = participant.denies_on_error();
+                trace.push(failure_trace(participant, failure, &message));
+                chain.deps().logs.append(
+                    participant.active.instance(),
+                    LogLevel::Warn,
+                    LogSource::Host,
+                    &format!(
+                        "{} failed ({}): {message}; {}",
+                        participant.hook.event.as_str(),
+                        failure_name(failure),
+                        if denies {
+                            "denied the action (onError: deny)"
+                        } else {
+                            "carried on (onError: pass)"
+                        }
+                    ),
+                );
+                Step::Failed { message, denies }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use codeg_extension::hooks::PromptBeforeOutput;
+    use codeg_extension::protocol::Handlers;
+    use codeg_extension::runtime::LifecycleError;
+    use codeg_extension::testing::{self, FakeLifecycle};
+    use codeg_extension::ExtError;
+    use serde_json::json;
+
+    use codeg_extension::hooks::ExtensionHooks;
+
+    use super::super::tests::{
+        denying, extension, hook, host_tool_input, permission_input, prompt_input, Fixture,
+    };
+    use super::*;
+
+    fn set_of(extensions: Vec<ActiveExtension>) -> ActivationSet {
+        ActivationSet {
+            version: 1,
+            active: extensions
+                .into_iter()
+                .map(|active| (active.activation.instance.clone(), Arc::new(active)))
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    fn always() -> bool {
+        true
+    }
+
+    fn no_handlers() -> HandlerLookup {
+        Arc::new(|_: &ActivationRef| -> Option<Handlers> { None })
+    }
+
+    fn ids(participants: &[Participant]) -> Vec<String> {
+        participants
+            .iter()
+            .map(|participant| participant.active.instance().to_string())
+            .collect()
+    }
+
+    fn prompt_participant(id: &str) -> Participant {
+        let active = extension(id, vec![hook(HookEvent::PromptBefore)], Vec::new());
+        Participant {
+            active: Arc::new(active),
+            hook: hook(HookEvent::PromptBefore),
+        }
+    }
+
+    fn prompt_payload() -> HookPayload {
+        HookPayload::PromptBefore(prompt_input("hi"))
+    }
+
     #[test]
-    #[ignore = "H: pending"]
     fn hooks_chain_participants_filter_by_declaration_capability_and_handler() {
-        // Three active extensions: one declaring prompt.before with
-        // hooks:prompt, one declaring it without the capability (impossible
-        // after validation, but defended), one whose process registered no
-        // handler for it: only the first takes part.
+        let declared = extension("acme.a", vec![hook(HookEvent::PromptBefore)], Vec::new());
+        let mut ungranted = extension("acme.b", vec![hook(HookEvent::PromptBefore)], Vec::new());
+        ungranted.granted = BTreeSet::new();
+        let unregistered = extension("acme.c", vec![hook(HookEvent::PromptBefore)], Vec::new());
+        let undeclared = extension(
+            "acme.d",
+            vec![hook(HookEvent::PermissionRequest)],
+            Vec::new(),
+        );
+        let unregistered_activation = unregistered.activation.clone();
+        let set = set_of(vec![declared, ungranted, unregistered, undeclared]);
+
+        let handlers: HandlerLookup =
+            Arc::new(move |activation: &ActivationRef| -> Option<Handlers> {
+                if *activation == unregistered_activation {
+                    Some(Handlers {
+                        hooks: vec![HookEvent::PermissionRequest],
+                        ..Handlers::default()
+                    })
+                } else {
+                    None
+                }
+            });
+        let found = participants(&set, HookEvent::PromptBefore, &handlers);
+        assert_eq!(ids(&found), ["acme.a"]);
+        assert_eq!(found[0].hook.event, HookEvent::PromptBefore);
+
+        // Once acme.c registers prompt.before it takes part too.
+        let registered: HandlerLookup = Arc::new(|_: &ActivationRef| -> Option<Handlers> {
+            Some(Handlers {
+                hooks: vec![HookEvent::PromptBefore],
+                ..Handlers::default()
+            })
+        });
+        let found = participants(&set, HookEvent::PromptBefore, &registered);
+        assert_eq!(ids(&found), ["acme.a", "acme.c"]);
     }
 
     #[test]
-    #[ignore = "H: pending"]
     fn hooks_chain_participants_are_in_chain_order() {
-        // acme.b, dev:acme.a, acme.a: participants come out acme.a,
-        // dev:acme.a, acme.b.
+        let set = set_of(vec![
+            extension("acme.b", vec![hook(HookEvent::PromptBefore)], Vec::new()),
+            extension(
+                "dev:acme.a",
+                vec![hook(HookEvent::PromptBefore)],
+                Vec::new(),
+            ),
+            extension("acme.a", vec![hook(HookEvent::PromptBefore)], Vec::new()),
+        ]);
+        let found = participants(&set, HookEvent::PromptBefore, &no_handlers());
+        assert_eq!(ids(&found), ["acme.a", "dev:acme.a", "acme.b"]);
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_chain_run_participant_sends_hook_run_with_the_payload() {
-        // A FakeRuntime answering hook/run: the request's params are the
-        // HookPayload's JSON ({"event": "prompt.before", "payload": {…}}); the
-        // answer decodes into HookOutput::PromptBefore.
+        let participant = prompt_participant("acme.a");
+        let lifecycle = FakeLifecycle::new();
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+        runtime.reply(HOOK_RUN, json!({ "replace": "hello" }));
+        let payload = prompt_payload();
+
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &payload,
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+
+        let sent = runtime.requests_for(HOOK_RUN);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["event"], json!("prompt.before"));
+        assert_eq!(sent[0]["payload"]["text"], json!("hi"));
+        assert_eq!(
+            sent[0],
+            serde_json::to_value(&payload).expect("payload serializes")
+        );
+        assert_eq!(
+            outcome,
+            StepOutcome::Answered(HookOutput::PromptBefore(PromptBeforeOutput {
+                replace: Some("hello".to_owned()),
+                ..PromptBeforeOutput::default()
+            }))
+        );
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_chain_null_result_is_no_change() {
-        // A handler answering null: Answered with the default output.
+        let participant = prompt_participant("acme.a");
+        let lifecycle = FakeLifecycle::new();
+        // A FakeRuntime answers `null` unless told otherwise.
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+
+        assert_eq!(runtime.requests_for(HOOK_RUN).len(), 1);
+        assert_eq!(
+            outcome,
+            StepOutcome::Answered(HookOutput::PromptBefore(PromptBeforeOutput::default()))
+        );
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "H: pending"]
     async fn hooks_chain_run_participant_respects_the_deadline() {
-        // A deadline 1 s away and a 3 s handler limit: Failed Timeout after
-        // 1 s; the request was cancelled ($/cancelRequest recorded).
+        let participant = prompt_participant("acme.a");
+        assert_eq!(participant.timeout(), Duration::from_secs(3));
+        let lifecycle = FakeLifecycle::new();
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+        runtime.hold(HOOK_RUN);
+
+        let started = Instant::now();
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            started + Duration::from_secs(1),
+            &always,
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            matches!(
+                outcome,
+                StepOutcome::Failed {
+                    failure: HookFailure::Timeout,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(1100), "{elapsed:?}");
+        let held = runtime.take_held();
+        assert_eq!(held.len(), 1);
+        // The request was cancelled: the transport sends $/cancelRequest.
+        assert!(held[0].completer.is_cancelled());
+
+        // A deadline already passed: nothing is sent.
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now(),
+            &always,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            StepOutcome::Failed {
+                failure: HookFailure::Timeout,
+                ..
+            }
+        ));
+        assert_eq!(runtime.requests_for(HOOK_RUN).len(), 1);
     }
 
     #[tokio::test]
-    #[ignore = "H: pending"]
     async fn hooks_chain_error_and_not_running_are_failures() {
-        // The runtime answers an error: Failed Error; ensure_running fails:
-        // Failed NotRunning.
+        let participant = prompt_participant("acme.a");
+        let lifecycle = FakeLifecycle::new();
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+        runtime.fail(HOOK_RUN, ExtError::internal("boom"));
+
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+        match outcome {
+            StepOutcome::Failed { failure, message } => {
+                assert_eq!(failure, HookFailure::Error);
+                assert!(message.contains("boom"), "{message}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+
+        // A result that does not decode is a failure too.
+        runtime.reply(HOOK_RUN, json!({ "replace": 5 }));
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            StepOutcome::Failed {
+                failure: HookFailure::InvalidResult,
+                ..
+            }
+        ));
+
+        lifecycle.fail_ensure_running(
+            participant.active.activation.clone(),
+            LifecycleError::StartFailed {
+                instance: participant.active.instance().clone(),
+                message: "no node".to_owned(),
+            },
+        );
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            StepOutcome::Failed {
+                failure: HookFailure::NotRunning,
+                ..
+            }
+        ));
+        // Not started, so nothing more was sent.
+        assert_eq!(runtime.requests_for(HOOK_RUN).len(), 2);
     }
 
     #[test]
-    #[ignore = "H: pending"]
     fn hooks_chain_failure_trace_follows_on_error() {
-        // onError deny: trace Failed {denied: true}; pass: denied false; the
-        // message is kept.
+        let mut participant = prompt_participant("acme.a");
+        participant.hook.on_error = HookOnError::Deny;
+        let entry = failure_trace(&participant, HookFailure::Timeout, "too slow");
+        assert_eq!(entry.instance, testing::instance("acme.a"));
+        assert_eq!(entry.activation, participant.active.activation.activation);
+        assert_eq!(entry.hook, HookEvent::PromptBefore);
+        assert_eq!(
+            entry.action,
+            HookAction::Failed {
+                failure: HookFailure::Timeout,
+                message: "too slow".to_owned(),
+                denied: true,
+            }
+        );
+
+        participant.hook.on_error = HookOnError::Pass;
+        let entry = failure_trace(&participant, HookFailure::Error, "boom");
+        assert_eq!(
+            entry.action,
+            HookAction::Failed {
+                failure: HookFailure::Error,
+                message: "boom".to_owned(),
+                denied: false,
+            }
+        );
+    }
+
+    #[test]
+    fn hooks_chain_answer_shape_is_checked_before_decoding() {
+        // serde reads these structs from arrays by position; the wire
+        // contract does not.
+        assert!(
+            check_answer_shape(HookEvent::PermissionRequest, &json!(["allow_once", "fine"]))
+                .is_err()
+        );
+        assert!(HookOutput::decode(HookEvent::PermissionRequest, json!(["allow_once"])).is_ok());
+        assert!(check_answer_shape(HookEvent::PromptBefore, &json!("hi")).is_err());
+        assert!(check_answer_shape(HookEvent::HostToolBefore, &json!({ "deny": ["no"] })).is_err());
+        assert!(check_answer_shape(
+            HookEvent::SessionOpenBefore,
+            &json!({ "mcp": [["sentry", false]] })
+        )
+        .is_err());
+        assert!(check_answer_shape(
+            HookEvent::PromptBefore,
+            &json!({ "append": [["text", false]] })
+        )
+        .is_err());
+        assert!(check_answer_shape(
+            HookEvent::PermissionRequest,
+            &json!({ "decision": { "allow_once": null } })
+        )
+        .is_err());
+
+        // What the contract allows.
+        assert!(check_answer_shape(HookEvent::PermissionRequest, &Value::Null).is_ok());
+        assert!(check_answer_shape(
+            HookEvent::PermissionRequest,
+            &json!({ "decision": "allow_once", "reason": "ok" })
+        )
+        .is_ok());
+        assert!(check_answer_shape(
+            HookEvent::SessionOpenBefore,
+            &json!({ "mcp": [{ "id": "sentry", "enabled": false }], "deny": null })
+        )
+        .is_ok());
+        assert!(check_answer_shape(
+            HookEvent::PromptBefore,
+            &json!({ "append": [{ "text": "x" }], "deny": { "reason": "no" } })
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn hooks_chain_positional_answer_is_an_invalid_result() {
+        let active = extension(
+            "acme.a",
+            vec![hook(HookEvent::PermissionRequest)],
+            Vec::new(),
+        );
+        let participant = Participant {
+            active: Arc::new(active),
+            hook: hook(HookEvent::PermissionRequest),
+        };
+        let lifecycle = FakeLifecycle::new();
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+        runtime.reply(HOOK_RUN, json!(["allow_once"]));
+
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &HookPayload::PermissionRequest(permission_input(Vec::new())),
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                outcome,
+                StepOutcome::Failed {
+                    failure: HookFailure::InvalidResult,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hooks_chain_run_participant_skips_who_no_longer_takes_part() {
+        let participant = prompt_participant("acme.a");
+        let lifecycle = FakeLifecycle::new();
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+
+        // Turned away by the caller's check: nothing is sent.
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now() + CHAIN_BUDGET,
+            &|| false,
+        )
+        .await;
+        assert_eq!(outcome, StepOutcome::Skipped);
+
+        // The running process registered other hooks only.
+        let other_hooks: HandlerLookup = Arc::new(|_: &ActivationRef| -> Option<Handlers> {
+            Some(Handlers {
+                hooks: vec![HookEvent::PermissionRequest],
+                ..Handlers::default()
+            })
+        });
+        let outcome = run_participant(
+            &*lifecycle,
+            &other_hooks,
+            &participant,
+            &prompt_payload(),
+            Instant::now() + CHAIN_BUDGET,
+            &always,
+        )
+        .await;
+        assert_eq!(outcome, StepOutcome::Skipped);
+        assert!(runtime.requests_for(HOOK_RUN).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_chain_answer_at_the_deadline_is_a_timeout() {
+        let participant = prompt_participant("acme.a");
+        let lifecycle = FakeLifecycle::new();
+        let runtime = lifecycle.runtime_for(&participant.active.activation);
+        // The answer and the deadline come due at the same instant.
+        runtime.reply_after(
+            HOOK_RUN,
+            Duration::from_secs(1),
+            json!({ "replace": "late" }),
+        );
+
+        let outcome = run_participant(
+            &*lifecycle,
+            &no_handlers(),
+            &participant,
+            &prompt_payload(),
+            Instant::now() + Duration::from_secs(1),
+            &always,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                outcome,
+                StepOutcome::Failed {
+                    failure: HookFailure::Timeout,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_chain_registration_is_checked_again_after_the_start() {
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![denying(HookEvent::HostToolBefore)],
+            Vec::new(),
+        ));
+        let runtime = fx.runtime(&a);
+        runtime.fail(HOOK_RUN, ExtError::internal("boom"));
+        fx.delay_start(&a, Duration::from_secs(1));
+
+        let chain = Arc::clone(&fx.chain);
+        let running = tokio::spawn(async move { chain.host_tool_before(host_tool_input()).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The process comes up registering other hooks only.
+        fx.register(&a, vec![HookEvent::PromptBefore]);
+        let result = running.await.expect("the chain ran");
+
+        assert!(result.deny.is_none(), "{:?}", result.deny);
+        assert!(result.deps.is_empty());
+        assert!(result.trace.is_empty());
+        assert!(runtime.requests().is_empty());
     }
 }

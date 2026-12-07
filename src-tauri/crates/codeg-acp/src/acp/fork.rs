@@ -9,7 +9,8 @@
 pub use codeg_history::acp::fork::*;
 
 use agent_client_protocol::schema::v1::{
-    ForkSessionRequest, ForkSessionResponse, McpServer, Meta, SessionId, AGENT_METHOD_NAMES,
+    ForkSessionRequest, ForkSessionResponse, McpServer, Meta, SessionId, SystemPrompt,
+    AGENT_METHOD_NAMES,
 };
 use agent_client_protocol::{Agent, ConnectionTo};
 
@@ -215,6 +216,12 @@ impl ForkPoint {
 /// which surfaces as a fork failure the user can retry from a different turn.
 ///
 /// What else the request names depends on the agent; see [`build_fork_request`].
+///
+/// `system_prompt` is the fork's own extension instructions (extensions plan
+/// §7.2, deltas D69), for an agent that advertised
+/// `sessionCapabilities.systemPrompt`: named on the fork whatever the agent,
+/// as `handle_fork_or_exit` names it on the resume that follows. `None` (no
+/// extension instructions) leaves the request byte-identical.
 #[allow(clippy::too_many_arguments)]
 pub async fn fork_session(
     cx: &ConnectionTo<Agent>,
@@ -224,14 +231,16 @@ pub async fn fork_session(
     mcp_servers: &[McpServer],
     claude: &ClaudeSessionOptions,
     fork_point: Option<&ForkPoint>,
+    system_prompt: Option<&SystemPrompt>,
 ) -> Result<(ForkSessionResponse, Option<serde_json::Value>), AcpError> {
-    send_capturing_models(
-        cx,
-        AGENT_METHOD_NAMES.session_fork,
-        build_fork_request(session_id, agent_type, cwd, mcp_servers, claude, fork_point),
-    )
-    .await
-    .map_err(|e| AcpError::protocol(format!("session/fork failed: {}", agent_error_text(&e))))
+    let mut request =
+        build_fork_request(session_id, agent_type, cwd, mcp_servers, claude, fork_point);
+    if let Some(system_prompt) = system_prompt {
+        request = request.system_prompt(system_prompt.clone());
+    }
+    send_capturing_models(cx, AGENT_METHOD_NAMES.session_fork, request)
+        .await
+        .map_err(|e| AcpError::protocol(format!("session/fork failed: {}", agent_error_text(&e))))
 }
 
 /// The `session/fork` request: the fork point, if any, plus — for Claude and
@@ -307,6 +316,8 @@ mod tests {
 
     fn turn(id: &str, role: TurnRole, text: &str, agent_message_id: Option<&str>) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role,
             blocks: vec![ContentBlock::Text { text: text.into() }],

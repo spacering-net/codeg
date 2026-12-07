@@ -293,6 +293,29 @@ pub async fn acp_prompt(
     Ok(Json(outcome))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpGetPromptOriginalParams {
+    pub conversation_id: i32,
+    pub send_id: String,
+}
+
+/// "View original" for a prompt an extension rewrote (the Tauri command of
+/// the same name): `null` when the send id names nothing in the conversation.
+pub async fn acp_get_prompt_original(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpGetPromptOriginalParams>,
+) -> Result<Json<Option<crate::acp::types::PromptOriginal>>, AppCommandError> {
+    let original = acp_commands::acp_get_prompt_original_core(
+        &state.db,
+        params.conversation_id,
+        &params.send_id,
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(original))
+}
+
 // --- Pattern A: Pure function handlers ---
 
 #[derive(Deserialize)]

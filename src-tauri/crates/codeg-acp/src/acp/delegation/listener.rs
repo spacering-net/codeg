@@ -499,16 +499,35 @@ impl DelegationListener {
                             .read_pending_feedback(&parent_conn_id)
                             .await;
                         // Extensions (plan §7.3): each note goes as its admitted
-                        // wire text, its activations checked once more first.
-                        let pending = if crate::acp::prompt_admission::enabled() {
-                            crate::acp::prompt_admission::recheck_pending_feedback(
-                                &parent_conn_id,
-                                pending,
-                            )
-                            .await
-                        } else {
-                            pending
-                        };
+                        // wire text, its activations checked once more first;
+                        // the guard holds the hand-over in flight until the
+                        // response is written. Switched off since a note was
+                        // admitted: it goes as the person wrote it.
+                        let (pending, _handover) =
+                            if crate::acp::prompt_admission::enabled() {
+                                crate::acp::prompt_admission::recheck_pending_feedback_held(
+                                    &parent_conn_id,
+                                    pending,
+                                )
+                                .await
+                            } else {
+                                (
+                                    crate::acp::prompt_admission::pending_feedback_originals(
+                                        &parent_conn_id,
+                                        pending,
+                                    ),
+                                    None,
+                                )
+                            };
+                        // The wire payloads can be longer than the notes the
+                        // batch was bounded on (extension frames, a fresh
+                        // re-admission): bounded again, so the response stays
+                        // within what the companion reads, and the notes left
+                        // out stay pending for the next check.
+                        let pending = crate::acp::feedback::bounded_feedback_batch(
+                            pending,
+                            crate::acp::feedback::MAX_FEEDBACK_RESPONSE_BYTES,
+                        );
                         // Read-only: the response carries the note ids
                         // (`_commit_ids`); delivery is committed LATER, by the
                         // companion's `CommitFeedback` once it actually returns

@@ -32,6 +32,11 @@ const DEVICE_LOCAL = new Set([
   appearanceScript.STORAGE_KEY_WORKSPACE_BG_SOURCE_URL,
   // The custom-style escape hatch: a safety switch for THIS machine.
   appearanceScript.STORAGE_KEY_CUSTOM_STYLE_SUSPENDED,
+  // Extension theme and terminal colors (plan deltas D78): an extension lives
+  // on one backend, and which backend a window talks to differs per window.
+  appearanceScript.STORAGE_KEY_EXTENSION_THEME,
+  appearanceScript.STORAGE_KEY_EXTENSION_THEME_CACHE,
+  appearanceScript.STORAGE_KEY_TERMINAL_COLORS,
 ])
 
 beforeEach(() => {

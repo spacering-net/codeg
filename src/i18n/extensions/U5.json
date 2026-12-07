@@ -1,12 +1,352 @@
 {
-  "en": {},
-  "zh-CN": {},
-  "zh-TW": {},
-  "ja": {},
-  "ko": {},
-  "es": {},
-  "de": {},
-  "fr": {},
-  "pt": {},
-  "ar": {}
+  "en": {
+    "loading": "Loading the panel…",
+    "empty": "Nothing to show yet.",
+    "problem": {
+      "title": "This panel can't be shown",
+      "invalid": "Its layout is not one Codeg can draw.",
+      "invalidElement": "Its layout is not one Codeg can draw: element “{element}” is malformed or names an element that is not there.",
+      "forbidden": "It reaches into a protected property: {path}",
+      "cycle": "Its elements contain each other in a loop.",
+      "tooManyElements": "It has more than {max} elements.",
+      "overBudget": "It would take too much work to draw (the limit is {max} steps).",
+      "crashed": "It stopped with an error.",
+      "loadFailed": "The panel's code could not be loaded. If Codeg was just updated, reload the window.",
+      "retry": "Try again",
+      "reload": "Reload window"
+    },
+    "notice": {
+      "forbidden": "An update was refused: it reaches into a protected property ({path}).",
+      "overBudget": "An update was not shown: the panel would take too much work to draw.",
+      "dismiss": "Dismiss"
+    },
+    "action": {
+      "invalid": "The panel's action is missing what it needs",
+      "failed": "The panel's action failed",
+      "unavailable": "This can't be opened here",
+      "noComposer": "There is no message box to fill",
+      "copied": "Copied",
+      "copyFailed": "Could not copy",
+      "unsupportedUrl": "This link can't be opened"
+    },
+    "confirm": {
+      "confirm": "Confirm",
+      "cancel": "Cancel"
+    }
+  },
+  "zh-CN": {
+    "loading": "正在加载面板…",
+    "empty": "暂时没有内容。",
+    "problem": {
+      "title": "这个面板无法显示",
+      "invalid": "它的布局不是 Codeg 能绘制的格式。",
+      "invalidElement": "它的布局不是 Codeg 能绘制的格式：元素“{element}”格式不对，或引用了不存在的元素。",
+      "forbidden": "它触及了受保护的属性：{path}",
+      "cycle": "它的元素互相包含，形成了循环。",
+      "tooManyElements": "它的元素超过了 {max} 个。",
+      "overBudget": "绘制它的工作量太大（上限为 {max} 步）。",
+      "crashed": "它运行出错，已停止。",
+      "loadFailed": "面板的代码没能加载。如果 Codeg 刚刚更新过，请重新加载窗口。",
+      "retry": "重试",
+      "reload": "重新加载窗口"
+    },
+    "notice": {
+      "forbidden": "一次更新被拒绝：它触及了受保护的属性（{path}）。",
+      "overBudget": "一次更新没有显示：面板绘制的工作量会太大。",
+      "dismiss": "关闭"
+    },
+    "action": {
+      "invalid": "面板的操作缺少必要的参数",
+      "failed": "面板的操作失败",
+      "unavailable": "这里无法打开",
+      "noComposer": "没有可填写的输入框",
+      "copied": "已复制",
+      "copyFailed": "复制失败",
+      "unsupportedUrl": "无法打开这个链接"
+    },
+    "confirm": {
+      "confirm": "确认",
+      "cancel": "取消"
+    }
+  },
+  "zh-TW": {
+    "loading": "正在載入面板…",
+    "empty": "暫時沒有內容。",
+    "problem": {
+      "title": "這個面板無法顯示",
+      "invalid": "它的版面不是 Codeg 能繪製的格式。",
+      "invalidElement": "它的版面不是 Codeg 能繪製的格式：元素「{element}」格式不對，或引用了不存在的元素。",
+      "forbidden": "它觸及了受保護的屬性：{path}",
+      "cycle": "它的元素互相包含，形成了迴圈。",
+      "tooManyElements": "它的元素超過了 {max} 個。",
+      "overBudget": "繪製它的工作量太大（上限為 {max} 步）。",
+      "crashed": "它執行出錯，已停止。",
+      "loadFailed": "面板的程式碼沒能載入。如果 Codeg 剛剛更新過，請重新載入視窗。",
+      "retry": "重試",
+      "reload": "重新載入視窗"
+    },
+    "notice": {
+      "forbidden": "一次更新被拒絕：它觸及了受保護的屬性（{path}）。",
+      "overBudget": "一次更新沒有顯示：面板繪製的工作量會太大。",
+      "dismiss": "關閉"
+    },
+    "action": {
+      "invalid": "面板的操作缺少必要的參數",
+      "failed": "面板的操作失敗",
+      "unavailable": "這裡無法開啟",
+      "noComposer": "沒有可填寫的輸入框",
+      "copied": "已複製",
+      "copyFailed": "複製失敗",
+      "unsupportedUrl": "無法開啟這個連結"
+    },
+    "confirm": {
+      "confirm": "確認",
+      "cancel": "取消"
+    }
+  },
+  "ja": {
+    "loading": "パネルを読み込んでいます…",
+    "empty": "まだ表示する内容がありません。",
+    "problem": {
+      "title": "このパネルは表示できません",
+      "invalid": "レイアウトが Codeg で描画できる形式ではありません。",
+      "invalidElement": "レイアウトが Codeg で描画できる形式ではありません：要素「{element}」の形式が正しくないか、存在しない要素を参照しています。",
+      "forbidden": "保護されたプロパティに触れています：{path}",
+      "cycle": "要素が互いを含み合い、ループになっています。",
+      "tooManyElements": "要素が {max} 個を超えています。",
+      "overBudget": "描画に必要な処理が多すぎます（上限は {max} ステップ）。",
+      "crashed": "エラーで停止しました。",
+      "loadFailed": "パネルのコードを読み込めませんでした。Codeg を更新した直後なら、ウィンドウを再読み込みしてください。",
+      "retry": "再試行",
+      "reload": "ウィンドウを再読み込み"
+    },
+    "notice": {
+      "forbidden": "更新を拒否しました：保護されたプロパティに触れています（{path}）。",
+      "overBudget": "更新を表示しませんでした：パネルの描画に必要な処理が多すぎます。",
+      "dismiss": "閉じる"
+    },
+    "action": {
+      "invalid": "パネルの操作に必要な情報が足りません",
+      "failed": "パネルの操作に失敗しました",
+      "unavailable": "ここでは開けません",
+      "noComposer": "入力できるメッセージ欄がありません",
+      "copied": "コピーしました",
+      "copyFailed": "コピーできませんでした",
+      "unsupportedUrl": "このリンクは開けません"
+    },
+    "confirm": {
+      "confirm": "確認",
+      "cancel": "キャンセル"
+    }
+  },
+  "ko": {
+    "loading": "패널을 불러오는 중…",
+    "empty": "아직 표시할 내용이 없습니다.",
+    "problem": {
+      "title": "이 패널을 표시할 수 없습니다",
+      "invalid": "레이아웃이 Codeg에서 그릴 수 있는 형식이 아닙니다.",
+      "invalidElement": "레이아웃이 Codeg에서 그릴 수 있는 형식이 아닙니다: 요소 “{element}”의 형식이 잘못되었거나 없는 요소를 가리킵니다.",
+      "forbidden": "보호된 속성에 접근합니다: {path}",
+      "cycle": "요소들이 서로를 포함하여 순환합니다.",
+      "tooManyElements": "요소가 {max}개를 넘습니다.",
+      "overBudget": "그리는 데 작업량이 너무 많습니다(최대 {max}단계).",
+      "crashed": "오류로 중지되었습니다.",
+      "loadFailed": "패널 코드를 불러오지 못했습니다. Codeg가 방금 업데이트되었다면 창을 새로 고치세요.",
+      "retry": "다시 시도",
+      "reload": "창 새로 고침"
+    },
+    "notice": {
+      "forbidden": "업데이트를 거부했습니다: 보호된 속성에 접근합니다({path}).",
+      "overBudget": "업데이트를 표시하지 않았습니다: 패널을 그리는 데 작업량이 너무 많습니다.",
+      "dismiss": "닫기"
+    },
+    "action": {
+      "invalid": "패널 작업에 필요한 값이 없습니다",
+      "failed": "패널 작업에 실패했습니다",
+      "unavailable": "여기서는 열 수 없습니다",
+      "noComposer": "채울 메시지 입력란이 없습니다",
+      "copied": "복사했습니다",
+      "copyFailed": "복사하지 못했습니다",
+      "unsupportedUrl": "이 링크는 열 수 없습니다"
+    },
+    "confirm": {
+      "confirm": "확인",
+      "cancel": "취소"
+    }
+  },
+  "es": {
+    "loading": "Cargando el panel…",
+    "empty": "Todavía no hay nada que mostrar.",
+    "problem": {
+      "title": "No se puede mostrar este panel",
+      "invalid": "Su diseño no es uno que Codeg pueda dibujar.",
+      "invalidElement": "Su diseño no es uno que Codeg pueda dibujar: el elemento “{element}” está mal formado o hace referencia a un elemento que no existe.",
+      "forbidden": "Accede a una propiedad protegida: {path}",
+      "cycle": "Sus elementos se contienen entre sí en un bucle.",
+      "tooManyElements": "Tiene más de {max} elementos.",
+      "overBudget": "Dibujarlo requeriría demasiado trabajo (el límite es de {max} pasos).",
+      "crashed": "Se detuvo por un error.",
+      "loadFailed": "No se pudo cargar el código del panel. Si Codeg se acaba de actualizar, recarga la ventana.",
+      "retry": "Reintentar",
+      "reload": "Recargar la ventana"
+    },
+    "notice": {
+      "forbidden": "Se rechazó una actualización: accede a una propiedad protegida ({path}).",
+      "overBudget": "No se mostró una actualización: dibujar el panel requeriría demasiado trabajo.",
+      "dismiss": "Descartar"
+    },
+    "action": {
+      "invalid": "A la acción del panel le falta lo que necesita",
+      "failed": "La acción del panel falló",
+      "unavailable": "No se puede abrir aquí",
+      "noComposer": "No hay ningún cuadro de mensaje que rellenar",
+      "copied": "Copiado",
+      "copyFailed": "No se pudo copiar",
+      "unsupportedUrl": "No se puede abrir este enlace"
+    },
+    "confirm": {
+      "confirm": "Confirmar",
+      "cancel": "Cancelar"
+    }
+  },
+  "de": {
+    "loading": "Panel wird geladen…",
+    "empty": "Noch nichts anzuzeigen.",
+    "problem": {
+      "title": "Dieses Panel kann nicht angezeigt werden",
+      "invalid": "Sein Layout kann Codeg nicht darstellen.",
+      "invalidElement": "Sein Layout kann Codeg nicht darstellen: Element „{element}“ ist fehlerhaft oder verweist auf ein Element, das es nicht gibt.",
+      "forbidden": "Es greift auf eine geschützte Eigenschaft zu: {path}",
+      "cycle": "Seine Elemente enthalten sich gegenseitig in einer Schleife.",
+      "tooManyElements": "Es hat mehr als {max} Elemente.",
+      "overBudget": "Die Darstellung wäre zu aufwendig (höchstens {max} Schritte).",
+      "crashed": "Es wurde wegen eines Fehlers beendet.",
+      "loadFailed": "Der Code des Panels konnte nicht geladen werden. Wenn Codeg gerade aktualisiert wurde, lade das Fenster neu.",
+      "retry": "Erneut versuchen",
+      "reload": "Fenster neu laden"
+    },
+    "notice": {
+      "forbidden": "Eine Aktualisierung wurde abgelehnt: Sie greift auf eine geschützte Eigenschaft zu ({path}).",
+      "overBudget": "Eine Aktualisierung wurde nicht angezeigt: Die Darstellung des Panels wäre zu aufwendig.",
+      "dismiss": "Schließen"
+    },
+    "action": {
+      "invalid": "Der Aktion des Panels fehlt, was sie braucht",
+      "failed": "Die Aktion des Panels ist fehlgeschlagen",
+      "unavailable": "Das lässt sich hier nicht öffnen",
+      "noComposer": "Es gibt kein Nachrichtenfeld zum Ausfüllen",
+      "copied": "Kopiert",
+      "copyFailed": "Kopieren fehlgeschlagen",
+      "unsupportedUrl": "Dieser Link lässt sich nicht öffnen"
+    },
+    "confirm": {
+      "confirm": "Bestätigen",
+      "cancel": "Abbrechen"
+    }
+  },
+  "fr": {
+    "loading": "Chargement du panneau…",
+    "empty": "Rien à afficher pour le moment.",
+    "problem": {
+      "title": "Impossible d’afficher ce panneau",
+      "invalid": "Sa mise en page n’est pas dans un format que Codeg sait dessiner.",
+      "invalidElement": "Sa mise en page n’est pas dans un format que Codeg sait dessiner : l’élément « {element} » est mal formé ou désigne un élément absent.",
+      "forbidden": "Il accède à une propriété protégée : {path}",
+      "cycle": "Ses éléments se contiennent les uns les autres en boucle.",
+      "tooManyElements": "Il compte plus de {max} éléments.",
+      "overBudget": "Le dessiner demanderait trop de travail (limite : {max} étapes).",
+      "crashed": "Il s’est arrêté sur une erreur.",
+      "loadFailed": "Le code du panneau n’a pas pu être chargé. Si Codeg vient d’être mis à jour, rechargez la fenêtre.",
+      "retry": "Réessayer",
+      "reload": "Recharger la fenêtre"
+    },
+    "notice": {
+      "forbidden": "Une mise à jour a été refusée : elle accède à une propriété protégée ({path}).",
+      "overBudget": "Une mise à jour n’a pas été affichée : dessiner le panneau demanderait trop de travail.",
+      "dismiss": "Fermer"
+    },
+    "action": {
+      "invalid": "Il manque des informations à l’action du panneau",
+      "failed": "L’action du panneau a échoué",
+      "unavailable": "Impossible d’ouvrir cet élément ici",
+      "noComposer": "Aucune zone de message à remplir",
+      "copied": "Copié",
+      "copyFailed": "Impossible de copier",
+      "unsupportedUrl": "Impossible d’ouvrir ce lien"
+    },
+    "confirm": {
+      "confirm": "Confirmer",
+      "cancel": "Annuler"
+    }
+  },
+  "pt": {
+    "loading": "Carregando o painel…",
+    "empty": "Ainda não há nada para mostrar.",
+    "problem": {
+      "title": "Não é possível mostrar este painel",
+      "invalid": "O layout dele não está num formato que o Codeg consiga desenhar.",
+      "invalidElement": "O layout dele não está num formato que o Codeg consiga desenhar: o elemento “{element}” está malformado ou aponta para um elemento que não existe.",
+      "forbidden": "Ele acessa uma propriedade protegida: {path}",
+      "cycle": "Os elementos dele se contêm uns aos outros em um ciclo.",
+      "tooManyElements": "Ele tem mais de {max} elementos.",
+      "overBudget": "Desenhá-lo exigiria trabalho demais (o limite é de {max} passos).",
+      "crashed": "Ele parou com um erro.",
+      "loadFailed": "Não foi possível carregar o código do painel. Se o Codeg acabou de ser atualizado, recarregue a janela.",
+      "retry": "Tentar novamente",
+      "reload": "Recarregar a janela"
+    },
+    "notice": {
+      "forbidden": "Uma atualização foi recusada: ela acessa uma propriedade protegida ({path}).",
+      "overBudget": "Uma atualização não foi mostrada: desenhar o painel exigiria trabalho demais.",
+      "dismiss": "Dispensar"
+    },
+    "action": {
+      "invalid": "Falta à ação do painel o que ela precisa",
+      "failed": "A ação do painel falhou",
+      "unavailable": "Não é possível abrir isto aqui",
+      "noComposer": "Não há caixa de mensagem para preencher",
+      "copied": "Copiado",
+      "copyFailed": "Não foi possível copiar",
+      "unsupportedUrl": "Não é possível abrir este link"
+    },
+    "confirm": {
+      "confirm": "Confirmar",
+      "cancel": "Cancelar"
+    }
+  },
+  "ar": {
+    "loading": "جارٍ تحميل اللوحة…",
+    "empty": "لا يوجد ما يُعرض بعد.",
+    "problem": {
+      "title": "تعذّر عرض هذه اللوحة",
+      "invalid": "تخطيطها ليس بصيغة يستطيع ⁦Codeg⁩ رسمها.",
+      "invalidElement": "تخطيطها ليس بصيغة يستطيع ⁦Codeg⁩ رسمها: العنصر «{element}» غير سليم أو يشير إلى عنصر غير موجود.",
+      "forbidden": "تصل إلى خاصية محمية: {path}",
+      "cycle": "عناصرها يحتوي بعضها بعضًا في حلقة.",
+      "tooManyElements": "تحتوي على أكثر من {max} عنصر.",
+      "overBudget": "رسمها يتطلب عملًا أكثر من اللازم (الحد {max} خطوة).",
+      "crashed": "توقفت بسبب خطأ.",
+      "loadFailed": "تعذّر تحميل شيفرة اللوحة. إذا كان ⁦Codeg⁩ قد حُدّث للتو، فأعد تحميل النافذة.",
+      "retry": "إعادة المحاولة",
+      "reload": "إعادة تحميل النافذة"
+    },
+    "notice": {
+      "forbidden": "رُفض تحديث: يصل إلى خاصية محمية ({path}).",
+      "overBudget": "لم يُعرض تحديث: رسم اللوحة سيتطلب عملًا أكثر من اللازم.",
+      "dismiss": "إغلاق"
+    },
+    "action": {
+      "invalid": "ينقص إجراء اللوحة ما يحتاج إليه",
+      "failed": "فشل إجراء اللوحة",
+      "unavailable": "لا يمكن فتح هذا هنا",
+      "noComposer": "لا يوجد مربع رسالة لملئه",
+      "copied": "تم النسخ",
+      "copyFailed": "تعذّر النسخ",
+      "unsupportedUrl": "لا يمكن فتح هذا الرابط"
+    },
+    "confirm": {
+      "confirm": "تأكيد",
+      "cancel": "إلغاء"
+    }
+  }
 }

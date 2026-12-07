@@ -152,6 +152,8 @@ interface ConversationShellProps {
    *  once the composer has taken it. */
   injectContent?: ComposerInjectContent | null
   onInjectConsumed?: () => void
+  /** Pass-through: see `MessageInput.conversationId`. */
+  conversationId?: number | null
   /** Give the chat column drag handles on its edges (`ChatWidthHandles`) and
    *  the window-edge gutter they need. Only for the conversation tab: a canvas
    *  card renders this shell inside the board's zoom transform, where the
@@ -221,6 +223,7 @@ export function ConversationShell({
   topBanner,
   injectContent,
   onInjectConsumed,
+  conversationId,
   resizableWidth = false,
 }: ConversationShellProps) {
   return (
@@ -349,6 +352,7 @@ export function ConversationShell({
               feedbackAddDisabled={feedbackAddDisabled}
               injectContent={injectContent}
               onInjectConsumed={onInjectConsumed}
+              conversationId={conversationId}
             />
           </div>
         )}

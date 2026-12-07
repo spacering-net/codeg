@@ -73,6 +73,11 @@ import {
   type CustomTheme,
   type CustomThemeToken,
 } from "@/lib/custom-style"
+import {
+  mergeTokenOverrides,
+  notifyExtensionThemeApplied,
+  useExtensionTheme,
+} from "@/lib/extensions/declarative-contributions"
 import { readableAccent } from "@/lib/readable-accent"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import {
@@ -214,6 +219,12 @@ type AppearanceContextValue = {
   setCustomStyleSuspended: (on: boolean) => void
   /** 本窗口是否由 `?safeStyle=1` 打开 —— 只影响本窗口，不写入偏好。 */
   safeStyleRequested: boolean
+  /**
+   * 选中的扩展界面主题 `ext:<instance>:<id>`（plan deltas D48），null = 只用内置
+   * 主题。扩展暂时不在时保留选择、界面退回内置主题。只存本机（D78）。
+   */
+  extensionTheme: string | null
+  setExtensionTheme: (key: string | null) => void
 }
 
 export const AppearanceContext = createContext<AppearanceContextValue | null>(
@@ -889,16 +900,35 @@ export function AppearanceProvider({
 
   const customStyleSuppressed = safeStyleRequested || customStyleSuspended
 
+  // 扩展主题（D48）：没选、扩展不在或开关关着时 tokens 为 null，下面的合并就是原样。
+  const {
+    choice: extensionTheme,
+    setChoice: setExtensionTheme,
+    tokens: extensionThemeTokens,
+  } = useExtensionTheme()
+  // Whether the last write carried extension tokens: terminals are told
+  // when an extension theme lands or leaves (never without one).
+  const extensionTokensAppliedRef = useRef(false)
+
   // token 覆盖写 <html> 行内样式（优先级天然高于 [data-theme="x"] 规则）。
   // applyTokenOverrides 会把不在本组里的 token 一并移除，所以明暗切换、关闭开关、
   // 清空覆盖都自动回落到基底预设，无需额外清理路径。
+  // 同一时刻只能有一组覆盖：扩展主题在下、用户自己的自定义 token 盖在上面（D78），
+  // 合并成一组再写；逃生舱同样停用扩展主题。
   useEffect(() => {
-    const active =
+    const own =
       customStyleSuppressed || !customThemeEnabled
         ? {}
         : isDarkMode
           ? customTheme.dark
           : customTheme.light
+    const fromExtension =
+      customStyleSuppressed || !extensionThemeTokens
+        ? {}
+        : isDarkMode
+          ? extensionThemeTokens.dark
+          : extensionThemeTokens.light
+    const active = mergeTokenOverrides(fromExtension, own)
     applyTokenOverrides(document.documentElement, active)
     // The timeline's accent follows a primary set here, held to a readable
     // lightness like each preset's (globals.css); without one, the preset's.
@@ -910,7 +940,20 @@ export function AppearanceProvider({
     } else {
       document.documentElement.style.removeProperty("--activity-accent")
     }
-  }, [customStyleSuppressed, customThemeEnabled, customTheme, isDarkMode])
+    // Terminals following the interface theme sample the panel background,
+    // which an extension theme may set: re-push them once it is written.
+    const hasExtensionTokens = Object.keys(fromExtension).length > 0
+    if (hasExtensionTokens || extensionTokensAppliedRef.current) {
+      notifyExtensionThemeApplied()
+    }
+    extensionTokensAppliedRef.current = hasExtensionTokens
+  }, [
+    customStyleSuppressed,
+    customThemeEnabled,
+    customTheme,
+    isDarkMode,
+    extensionThemeTokens,
+  ])
 
   useEffect(() => {
     applyCustomCss(
@@ -1225,6 +1268,8 @@ export function AppearanceProvider({
         customStyleSuspended,
         setCustomStyleSuspended,
         safeStyleRequested,
+        extensionTheme,
+        setExtensionTheme,
       }}
     >
       <ChatAnimationsContext.Provider value={chatAnimations}>

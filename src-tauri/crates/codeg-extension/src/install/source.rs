@@ -747,9 +747,46 @@ impl ResolvedSource {
     }
 
     /// Whether a fresh resolution `now` differs from this preview's: then
-    /// confirm is refused and the user previews again.
+    /// confirm is refused and the user previews again. `self` may be the
+    /// staged resolution, which carries a SHA-256 that only the download
+    /// recorded (a release asset's, an archive's without `#sha256=`); a fresh
+    /// resolve never has one, so such a digest is left out of the comparison.
+    /// A digest both sides carry (given in advance, by an index) is compared.
     pub fn drifted(&self, now: &ResolvedSource) -> bool {
-        self != now
+        let mut previewed = self.clone();
+        previewed.forget_recorded_digests(now);
+        previewed != *now
+    }
+
+    /// Drops the SHA-256 this resolution recorded from a download wherever
+    /// the fresh resolution `fresh` has none.
+    fn forget_recorded_digests(&mut self, fresh: &ResolvedSource) {
+        match (self, fresh) {
+            (
+                ResolvedSource::Github {
+                    asset: Some(asset), ..
+                },
+                ResolvedSource::Github {
+                    asset: Some(fresh_asset),
+                    ..
+                },
+            ) => {
+                if fresh_asset.sha256.is_none() {
+                    asset.sha256 = None;
+                }
+            }
+            (
+                ResolvedSource::Archive { sha256, .. },
+                ResolvedSource::Archive { sha256: None, .. },
+            ) => *sha256 = None,
+            (
+                ResolvedSource::Index { inner, .. },
+                ResolvedSource::Index {
+                    inner: fresh_inner, ..
+                },
+            ) => inner.forget_recorded_digests(fresh_inner),
+            _ => {}
+        }
     }
 
     /// A short label of what was resolved: a version, a commit, a revision.
@@ -1410,5 +1447,48 @@ mod tests {
         assert!(npm.drifted(&moved));
         assert!(!npm.drifted(&npm.clone()));
         assert_eq!(moved.label(), "1.0.1");
+    }
+
+    #[test]
+    fn source_drift_ignores_digests_only_the_download_recorded() {
+        let release = |url: &str, sha256: Option<&str>| ResolvedSource::Github {
+            host: "github.com".to_owned(),
+            owner: "acme".to_owned(),
+            repo: "exts".to_owned(),
+            subdir: None,
+            git_ref: GitRefResolution::LatestRelease {
+                tag: "v2".to_owned(),
+            },
+            commit: "a".repeat(40),
+            asset: Some(ReleaseAsset {
+                name: "codeg-extension.zip".to_owned(),
+                url: url.to_owned(),
+                size: Some(10),
+                sha256: sha256.map(str::to_owned),
+            }),
+        };
+        let url = "https://example.test/v2/codeg-extension.zip";
+        let staged = release(url, Some("b".repeat(64).as_str()));
+        // A fresh resolve has no digest yet: the same release is not drift.
+        assert!(!staged.drifted(&release(url, None)));
+        // A different asset is.
+        assert!(staged.drifted(&release(
+            "https://example.test/v3/codeg-extension.zip",
+            None
+        )));
+        // A digest both sides carry is still compared.
+        assert!(staged.drifted(&release(url, Some("c".repeat(64).as_str()))));
+
+        let index = |sha256: Option<&str>| ResolvedSource::Index {
+            index_url: "https://example.test/index.json".to_owned(),
+            id: "acme.board".parse().expect("extension id"),
+            version: version("1.0.0"),
+            inner: Box::new(ResolvedSource::Archive {
+                url: "https://example.test/board.zip".to_owned(),
+                sha256: sha256.map(str::to_owned),
+            }),
+        };
+        assert!(!index(Some("d".repeat(64).as_str())).drifted(&index(None)));
+        assert!(index(Some("d".repeat(64).as_str())).drifted(&index(Some("e".repeat(64).as_str()))));
     }
 }

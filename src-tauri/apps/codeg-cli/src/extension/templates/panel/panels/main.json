@@ -1,0 +1,32 @@
+{
+  "root": "main",
+  "elements": {
+    "main": {
+      "type": "Card",
+      "props": { "title": "{{title}}", "description": "A panel of {{id}}" },
+      "children": ["body"]
+    },
+    "body": {
+      "type": "Stack",
+      "props": { "direction": "vertical", "gap": "md" },
+      "children": ["message", "refresh"]
+    },
+    "message": {
+      "type": "Text",
+      "props": { "text": { "$state": "/message" } },
+      "children": []
+    },
+    "refresh": {
+      "type": "Button",
+      "props": { "label": "Refresh" },
+      "on": {
+        "press": {
+          "action": "codeg.request",
+          "params": { "name": "refresh", "resultPath": "/message" }
+        }
+      },
+      "children": []
+    }
+  },
+  "state": { "message": "Press Refresh to ask the extension's process." }
+}

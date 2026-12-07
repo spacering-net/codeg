@@ -15,12 +15,13 @@ import {
 } from "@/lib/panel-state-storage"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { detectPlatform } from "@/hooks/use-platform"
-import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
+import type { AuxPanelTab, AuxTabKey } from "@/lib/aux-panel-tab-order"
 import { isDesktop } from "@/lib/platform"
 
 // Defined beside the list it is derived from, so the tab ids and the stored
-// rail order can't drift apart.
-export type { AuxPanelTab }
+// rail order can't drift apart. `AuxTabKey` adds the extensions' tabs
+// (`ext:<instance>:<panel>`) to the built-in ones.
+export type { AuxPanelTab, AuxTabKey }
 
 const STORAGE_KEY = "workspace:right-sidebar"
 
@@ -49,13 +50,13 @@ interface AuxPanelContextValue {
   width: number
   minWidth: number
   maxWidth: number
-  activeTab: AuxPanelTab
+  activeTab: AuxTabKey
   toggle: () => void
   /** Imperatively set the panel open/closed (used by the chat-mode auto-hide). */
   setOpen: (open: boolean) => void
   setWidth: (w: number) => void
-  setActiveTab: (tab: AuxPanelTab) => void
-  openTab: (tab: AuxPanelTab) => void
+  setActiveTab: (tab: AuxTabKey) => void
+  openTab: (tab: AuxTabKey) => void
   pendingRevealPath: string | null
   revealInFileTree: (path: string) => void
   consumePendingRevealPath: () => void
@@ -95,7 +96,7 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
   const [isOpen, setIsOpen] = useState(DEFAULT_IS_OPEN)
   const [width, setWidthState] = useState(DEFAULT_WIDTH)
   const [restored, setRestored] = useState(false)
-  const [activeTab, setActiveTab] = useState<AuxPanelTab>("session_details")
+  const [activeTab, setActiveTab] = useState<AuxTabKey>("session_details")
   const [pendingRevealPath, setPendingRevealPath] = useState<string | null>(
     null
   )
@@ -113,7 +114,7 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
     [minWidth]
   )
 
-  const openTab = useCallback((tab: AuxPanelTab) => {
+  const openTab = useCallback((tab: AuxTabKey) => {
     setActiveTab(tab)
     setIsOpen(true)
   }, [])

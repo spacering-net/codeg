@@ -367,6 +367,23 @@ export interface MessageTurn {
    * Absent on turns that came from the parser to begin with — those already ARE
    * `turn-N` — so read it as `turn.source_turn_id ?? turn.id`. */
   source_turn_id?: string | null
+  /** The send id of a prompt an extension rewrote (plan §7.3 "display"),
+   *  read back from its `send-ref` frame by the parser. Only on user turns,
+   *  and only when the frame survived; the original is looked up by it
+   *  (`acp_get_prompt_original`). */
+  send_id?: string | null
+  /** Text an extension appended that the agent's history kept as plain text
+   *  (its adapter did not keep the frame), lifted out of the user turn and
+   *  shown under it as "added by the extension". */
+  extension_appended?: ExtensionAppendedText[]
+}
+
+/** One piece of `MessageTurn.extension_appended` (Rust
+ *  `ExtensionAppendedText`). */
+export interface ExtensionAppendedText {
+  /** The extension's instance id (`acme.board`, `dev:acme.board`). */
+  extension: InstanceId
+  text: string
 }
 
 export interface ConversationDetail {
@@ -6237,6 +6254,8 @@ export type AcpEvent =
        *  absent means "not an extension". */
       origin?: Origin
     }
+  /** An extension rewrote that prompt: its copy shows `display` instead. */
+  | PromptRewrittenEvent
   /**
    * The user submitted a live-feedback note while the agent is mid-turn (the
    * `check_user_feedback` steering path). Broadcast so every client viewing
@@ -6544,15 +6563,23 @@ export type PermissionSettlement =
   | { kind: "invalidState"; reason: string }
   | { kind: "notFound" }
 
-/** `prompt_rewritten` on the connection event stream: an extension rewrote a
- *  prompt; the optimistic copy with `message_id` shows `display` instead.
- *  Not a member of `AcpEvent` yet — the conversation view adds it with its
- *  handling (X3). */
+/** `prompt_rewritten` on the connection event stream (an `AcpEvent`): an
+ *  extension rewrote a prompt; the optimistic copy with `message_id` shows
+ *  `display` instead. Live only — a reloaded history finds the rewrite by the
+ *  turn's `send_id`. */
 export interface PromptRewrittenEvent {
   type: "prompt_rewritten"
   message_id: string
   display: PromptDisplayCopy
   send_id: string
+  extensions: InstanceId[]
+}
+
+/** What `acp_get_prompt_original` answers for a rewritten prompt (Rust
+ *  `PromptOriginal`): the text the user sent and the extensions that rewrote
+ *  it, in chain order. */
+export interface PromptOriginal {
+  original: string
   extensions: InstanceId[]
 }
 

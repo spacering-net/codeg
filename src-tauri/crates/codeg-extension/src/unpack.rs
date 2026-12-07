@@ -19,9 +19,18 @@
 //!   through one;
 //! - a hard link must point at a file of the same archive already unpacked;
 //!   it becomes a copy;
+//! - at most [`MAX_PACKAGE_SYMLINKS`] symbolic links, each target at most
+//!   [`MAX_SYMLINK_TARGET_BYTES`] long, whatever the source; links count
+//!   toward [`UnpackLimits::max_files`] with the files; links too complex to
+//!   check against each other within
+//!   [`crate::tree_hash::MAX_LINK_CHECK_WORK`] steps are refused;
 //! - bytes are counted while they are written: the official channel's limits
 //!   ([`UnpackLimits`]) stop at the first byte over; self-installed packages
-//!   have none, and a full disk is an ordinary I/O error.
+//!   have none, and a full disk is an ordinary I/O error;
+//! - in a zip, everything under the top-level `__MACOSX/` folder (the
+//!   resource forks macOS "Compress" adds) is skipped, by
+//!   [`unpack_zip`] and [`list_archive_entries`] alike; every other entry,
+//!   `._*` files included, is unpacked as usual (deltas D88).
 //!
 //! [`UnpackOptions::strip_components`] drops leading directories (npm's
 //! `package/`, GitHub's `<owner>-<repo>-<sha>/`); [`UnpackOptions::subdir`]
@@ -35,14 +44,14 @@
 //! install record take them from there). Blocking I/O: call from
 //! `spawn_blocking`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::tree_hash::{check_package_path, resolve_link_target, PackageLinks, PackagePathError};
+use crate::tree_hash::{check_package_path, PackageLinks, PackagePathError, MAX_LINK_CHECK_WORK};
 
 /// An archive format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,7 +102,7 @@ impl ArchiveFormat {
 pub struct UnpackLimits {
     /// Total bytes written.
     pub max_total_bytes: Option<u64>,
-    /// Number of files.
+    /// Number of files and symbolic links together.
     pub max_files: Option<u64>,
     /// Bytes of one file.
     pub max_file_bytes: Option<u64>,
@@ -123,7 +132,8 @@ pub struct UnpackReport {
     pub bytes: u64,
     /// Symbolic links created.
     pub symlinks: u64,
-    /// Entries outside the kept part (stripped or outside `subdir`).
+    /// Entries outside the kept part (stripped, outside `subdir`, or under a
+    /// zip's top-level `__MACOSX/`).
     pub skipped: u64,
     /// Package paths of the files with an execute bit in the archive.
     pub executables: BTreeSet<String>,
@@ -138,7 +148,22 @@ pub enum UnpackLimitKind {
     Files,
     /// [`UnpackLimits::max_file_bytes`].
     FileBytes,
+    /// [`MAX_PACKAGE_SYMLINKS`], which applies to every package.
+    Symlinks,
+    /// [`crate::tree_hash::MAX_LINK_CHECK_WORK`]: the links are too complex
+    /// to check against each other. Applies to every package.
+    SymlinkComplexity,
 }
+
+/// The most symbolic links one package may have, whatever its source (a
+/// self-installed package has no other limit). Every link is checked against
+/// the others before any is created; this bounds that work.
+pub const MAX_PACKAGE_SYMLINKS: u64 = 4096;
+
+/// The longest symbolic link target accepted, in bytes: Linux's `PATH_MAX`,
+/// beyond which no file system there stores one. Bounds the work of
+/// resolving a target.
+pub const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
 
 /// Why a package could not be unpacked.
 #[derive(Debug, thiserror::Error)]
@@ -283,6 +308,43 @@ fn archive_error(error: impl std::fmt::Display) -> UnpackError {
     UnpackError::Archive {
         message: error.to_string(),
     }
+}
+
+/// The folder macOS "Compress" adds at the top of a zip for resource forks
+/// and extended attributes; not part of any package (deltas D88).
+const MACOS_ZIP_METADATA_DIR: &str = "__MACOSX";
+
+/// Whether a zip entry is the top-level `__MACOSX/` directory or inside it
+/// (`\` read as a separator, empty and `.` segments ignored, as
+/// `Extractor::map` does). A regular file named `__MACOSX` is not; an
+/// absolute name or one with a `..` segment is left to `map` to refuse.
+fn is_macos_zip_metadata(raw: &str, is_dir: bool) -> bool {
+    let raw = raw.replace('\\', "/");
+    if raw.starts_with('/') {
+        return false;
+    }
+    let segments: Vec<&str> = raw
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    if segments.contains(&"..") {
+        return false;
+    }
+    match segments.as_slice() {
+        [first] => is_dir && *first == MACOS_ZIP_METADATA_DIR,
+        [first, ..] => *first == MACOS_ZIP_METADATA_DIR,
+        [] => false,
+    }
+}
+
+/// Whether a zip entry is a directory: its name ends with a separator, or
+/// its Unix mode says so. Listing, the `__MACOSX/` check and unpacking all
+/// use this one rule.
+fn zip_entry_is_dir(file: &zip::read::ZipFile<'_>) -> bool {
+    file.is_dir()
+        || file
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o040000)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,10 +527,11 @@ impl<'a> Extractor<'a> {
         self.claim(path, Kind::File)?;
         let limits = self.opts.limits;
         if let Some(max) = limits.max_files {
-            if self.report.files + 1 > max {
+            let entries = self.report.files + self.links.len() as u64 + 1;
+            if entries > max {
                 return Err(UnpackError::LimitExceeded {
                     limit: UnpackLimitKind::Files,
-                    actual: self.report.files + 1,
+                    actual: entries,
                     max,
                 });
             }
@@ -543,22 +606,53 @@ impl<'a> Extractor<'a> {
 
     fn add_symlink(&mut self, path: &str, target: &str) -> Result<(), UnpackError> {
         self.claim(path, Kind::Link)?;
+        let links = self.links.len() as u64 + 1;
+        if links > MAX_PACKAGE_SYMLINKS {
+            return Err(UnpackError::LimitExceeded {
+                limit: UnpackLimitKind::Symlinks,
+                actual: links,
+                max: MAX_PACKAGE_SYMLINKS,
+            });
+        }
+        if let Some(max) = self.opts.limits.max_files {
+            let entries = self.report.files + links;
+            if entries > max {
+                return Err(UnpackError::LimitExceeded {
+                    limit: UnpackLimitKind::Files,
+                    actual: entries,
+                    max,
+                });
+            }
+        }
+        if target.len() > MAX_SYMLINK_TARGET_BYTES {
+            return Err(UnpackError::SymlinkEscapes {
+                path: path.to_owned(),
+                target: target.to_owned(),
+            });
+        }
         self.links
             .push((path.to_owned(), target.replace('\\', "/")));
         Ok(())
     }
 
-    /// What a link finally points at, following the package's own links.
-    fn final_kind(&self, link: &str, target: &str, is_link: &dyn Fn(&str) -> bool) -> Option<Kind> {
-        let mut current = resolve_link_target(link, target, is_link)?;
+    /// What a link finally points at, following the package's own links
+    /// (`targets`: each link's target, by path).
+    fn final_kind(
+        &self,
+        link: &str,
+        target: &str,
+        links: &PackageLinks,
+        targets: &HashMap<&str, &str>,
+    ) -> Option<Kind> {
+        let mut current = links.resolve(link, target)?;
         for _ in 0..40 {
             if current.is_empty() {
                 return Some(Kind::Dir);
             }
             match self.kinds.get(&current).copied() {
                 Some(Kind::Link) => {
-                    let (_, next) = self.links.iter().find(|(path, _)| *path == current)?;
-                    current = resolve_link_target(&current, next, is_link)?;
+                    let next = targets.get(current.as_str())?;
+                    current = links.resolve(&current, next)?;
                 }
                 other => return other,
             }
@@ -575,11 +669,27 @@ impl<'a> Extractor<'a> {
             }
         }
         // Matched the way the file system may match them: `dir/x` goes
-        // through the link `Dir` on a case-insensitive volume.
-        let link_paths = PackageLinks::new(self.links.iter().map(|(path, _)| path.as_str()));
-        let is_link = |candidate: &str| link_paths.may_be_link(candidate);
+        // through the link `Dir` on a case-insensitive volume. Indexed, so
+        // checking every link costs about its target's length, not the
+        // number of links.
+        let links = PackageLinks::new(self.links.iter().map(|(path, _)| path.as_str()));
+        let targets: HashMap<&str, &str> = self
+            .links
+            .iter()
+            .map(|(path, target)| (path.as_str(), target.as_str()))
+            .collect();
+        let too_complex = || UnpackError::LimitExceeded {
+            limit: UnpackLimitKind::SymlinkComplexity,
+            actual: MAX_LINK_CHECK_WORK.saturating_add(1),
+            max: MAX_LINK_CHECK_WORK,
+        };
         for (path, target) in &self.links {
-            if resolve_link_target(path, target, is_link).is_none() {
+            self.check_cancel()?;
+            let resolved = links.resolve(path, target);
+            if links.exhausted() {
+                return Err(too_complex());
+            }
+            if resolved.is_none() {
                 return Err(UnpackError::SymlinkEscapes {
                     path: path.clone(),
                     target: target.clone(),
@@ -588,7 +698,11 @@ impl<'a> Extractor<'a> {
         }
         let mut created = 0u64;
         for (path, target) in &self.links {
-            let is_dir = self.final_kind(path, target, &is_link) == Some(Kind::Dir);
+            self.check_cancel()?;
+            let is_dir = self.final_kind(path, target, &links, &targets) == Some(Kind::Dir);
+            if links.exhausted() {
+                return Err(too_complex());
+            }
             let link = self.dest_path(path);
             create_symlink(&link, target, is_dir).map_err(|source| UnpackError::SymlinkCreate {
                 path: path.clone(),
@@ -713,7 +827,13 @@ pub fn unpack_zip<R: Read + Seek>(
         extractor.check_cancel()?;
         let mut file = archive.by_index(index).map_err(archive_error)?;
         let raw = file.name().to_owned();
-        let is_dir = file.is_dir();
+        let is_dir = zip_entry_is_dir(&file);
+        if is_macos_zip_metadata(&raw, is_dir) {
+            if !is_dir {
+                extractor.report.skipped += 1;
+            }
+            continue;
+        }
         let Some(path) = extractor.map(&raw)? else {
             if !is_dir {
                 extractor.report.skipped += 1;
@@ -778,7 +898,10 @@ pub fn unpack_archive_file(
 
 /// The entry names of an archive file (`/`-separated, unchecked), to decide
 /// [`UnpackOptions::strip_components`] (see [`common_top_dir`]) before
-/// unpacking.
+/// unpacking. A directory entry's name always ends with `/` (a tar may
+/// write one without it; a zip may mark one only by its mode), so a
+/// one-segment name without `/` is a file. A zip's top-level `__MACOSX/`
+/// entries are left out, as [`unpack_zip`] skips them.
 pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> {
     let mut file = fs::File::open(archive).map_err(io_at(archive))?;
     let mut head = [0u8; 512];
@@ -799,7 +922,15 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
             let mut zip = zip::ZipArchive::new(reader).map_err(archive_error)?;
             for index in 0..zip.len() {
                 let entry = zip.by_index(index).map_err(archive_error)?;
-                names.push(entry.name().replace('\\', "/"));
+                let is_dir = zip_entry_is_dir(&entry);
+                if is_macos_zip_metadata(entry.name(), is_dir) {
+                    continue;
+                }
+                let mut name = entry.name().replace('\\', "/");
+                if is_dir && !name.ends_with('/') {
+                    name.push('/');
+                }
+                names.push(name);
             }
         }
         Some(format) => {
@@ -816,7 +947,11 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
                 if entry_type.is_pax_global_extensions() || entry_type.is_pax_local_extensions() {
                     continue;
                 }
-                names.push(utf8(entry.path_bytes().into_owned())?);
+                let mut name = utf8(entry.path_bytes().into_owned())?;
+                if entry_type.is_dir() && !name.ends_with('/') {
+                    name.push('/');
+                }
+                names.push(name);
             }
         }
         None => {
@@ -1166,7 +1301,13 @@ mod tests {
         )
         .expect_err("up through a link in another case");
         assert_eq!(error.code(), "symlinkEscapes");
+    }
 
+    /// Creates a real link, so Unix only (Windows needs a privilege or
+    /// developer mode for that); the refusals above need none.
+    #[cfg(unix)]
+    #[test]
+    fn unpack_keeps_a_link_through_a_directory_in_another_case() {
         // A directory reached in another case is no link: kept.
         let plain = tar_of(&[
             ("sub/f", tar::EntryType::Regular, b"x", 0o644),
@@ -1181,6 +1322,135 @@ mod tests {
         )
         .expect("unpack");
         assert_eq!(report.symlinks, 1);
+    }
+
+    #[test]
+    fn unpack_counts_symlinks_against_the_limits() {
+        // Against `max_files`, together with the files.
+        let archive = tar_of(&[
+            ("a", tar::EntryType::Regular, b"x", 0o644),
+            ("l1", tar::EntryType::Symlink, b"a", 0o777),
+            ("l2", tar::EntryType::Symlink, b"a", 0o777),
+        ]);
+        let dest = tempfile::tempdir().expect("tempdir");
+        let options = UnpackOptions {
+            limits: UnpackLimits {
+                max_files: Some(2),
+                ..UnpackLimits::default()
+            },
+            ..UnpackOptions::default()
+        };
+        match unpack_tar(Cursor::new(archive), false, dest.path(), &options) {
+            Err(UnpackError::LimitExceeded {
+                limit: UnpackLimitKind::Files,
+                actual: 3,
+                max: 2,
+            }) => {}
+            other => panic!("expected the file limit, got {other:?}"),
+        }
+
+        // Against the fixed cap, with no other limit; refused before any
+        // link is created.
+        let names: Vec<String> = (0..=MAX_PACKAGE_SYMLINKS)
+            .map(|i| format!("l{i}"))
+            .collect();
+        let entries: Vec<(&str, tar::EntryType, &[u8], u32)> = names
+            .iter()
+            .map(|name| {
+                (
+                    name.as_str(),
+                    tar::EntryType::Symlink,
+                    b"x".as_slice(),
+                    0o777,
+                )
+            })
+            .collect();
+        let dest = tempfile::tempdir().expect("tempdir");
+        match unpack_tar(
+            Cursor::new(tar_of(&entries)),
+            false,
+            dest.path(),
+            &UnpackOptions::default(),
+        ) {
+            Err(UnpackError::LimitExceeded {
+                limit: UnpackLimitKind::Symlinks,
+                ..
+            }) => {}
+            other => panic!("expected the link limit, got {other:?}"),
+        }
+        assert!(fs::symlink_metadata(dest.path().join("l0")).is_err());
+
+        // An overlong target is refused (added directly: a plain tar
+        // header cannot carry it).
+        let long = "a/".repeat(MAX_SYMLINK_TARGET_BYTES / 2) + "x";
+        let dest = tempfile::tempdir().expect("tempdir");
+        let options = UnpackOptions::default();
+        let mut extractor = Extractor::new(dest.path(), &options).expect("extractor");
+        let error = extractor
+            .add_symlink("l", &long)
+            .expect_err("overlong target");
+        assert_eq!(error.code(), "symlinkEscapes");
+    }
+
+    #[test]
+    fn unpack_checks_many_links_and_honors_cancel_while_checking() {
+        let names: Vec<String> = (0..MAX_PACKAGE_SYMLINKS)
+            .map(|i| format!("d/l{i}"))
+            .collect();
+
+        // The link check stops when cancelled. The links are added directly:
+        // the archive loop would already stop at the first entry.
+        let dest = tempfile::tempdir().expect("tempdir");
+        let cancel = CancellationToken::new();
+        let options = UnpackOptions {
+            cancel: Some(cancel.clone()),
+            ..UnpackOptions::default()
+        };
+        let mut extractor = Extractor::new(dest.path(), &options).expect("extractor");
+        for name in &names {
+            extractor.add_symlink(name, "sub/f").expect("add link");
+        }
+        cancel.cancel();
+        match extractor.finish() {
+            Err(UnpackError::Cancelled) => {}
+            other => panic!("expected cancellation, got {other:?}"),
+        }
+        assert!(fs::symlink_metadata(dest.path().join("d/l0")).is_err());
+
+        // Indexed: each lookup follows the target, whatever the number of
+        // links, and still finds a link under another spelling.
+        let links = PackageLinks::new(names.iter().map(String::as_str));
+        for name in &names {
+            assert_eq!(links.resolve(name, "sub/f"), Some("d/sub/f".to_owned()));
+        }
+        assert_eq!(links.resolve("x", "d/L1/../y"), None);
+        assert_eq!(links.resolve("x", "D/sub/../y"), Some("D/y".to_owned()));
+    }
+
+    #[test]
+    fn unpack_refuses_links_too_complex_to_check() {
+        let dest = tempfile::tempdir().expect("tempdir");
+        let options = UnpackOptions::default();
+        let mut extractor = Extractor::new(dest.path(), &options).expect("extractor");
+        for i in 0..3000 {
+            extractor
+                .add_symlink(&format!("p{i}/x"), ".")
+                .expect("add link");
+        }
+        // A wildcard segment at a level with 3001 entries (`p0`…`p2999`,
+        // `q`), 400 times. The link sits in `q/`, not at the root, so no
+        // wildcard step reaches a link (which would refuse it as escaping)
+        // before the budget runs out.
+        let target = "../".to_owned() + &"\u{fc}/../".repeat(400) + "y";
+        extractor.add_symlink("q/l", &target).expect("add link");
+        match extractor.finish() {
+            Err(UnpackError::LimitExceeded {
+                limit: UnpackLimitKind::SymlinkComplexity,
+                ..
+            }) => {}
+            other => panic!("expected the complexity limit, got {other:?}"),
+        }
+        assert!(fs::symlink_metadata(dest.path().join("q/l")).is_err());
     }
 
     #[test]

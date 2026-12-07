@@ -15,11 +15,11 @@ use crate::gate::{ExpectedActivation, PublishError, RevocationGate};
 use crate::ids::{ActivationId, ActivationRef, InstanceId};
 use crate::protocol::InitializeResult;
 use crate::runtime::{
-    ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime, CallContext,
-    CallSurface, DevLinkReload, DevLinkReloadRequest, ExtensionLifecycle, InboundDispatcher,
-    LifecycleError, MigrationRequest, PendingCall, ProcessAttachment, RequestOptions,
-    RevokeOutcome, RevokeReason, RunMode, RuntimeHandle, RuntimeState, StartOutcome, SwitchToken,
-    TransportLifecycle,
+    ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime,
+    BeforeInitialized, CallContext, CallSurface, DevLinkReload, DevLinkReloadRequest,
+    ExtensionLifecycle, InboundDispatcher, LifecycleError, MigrationRequest, PendingCall,
+    ProcessAttachment, RequestOptions, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle,
+    RuntimeState, StartOutcome, SwitchToken, TransportLifecycle,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -418,6 +418,7 @@ struct FakeLifecycleState {
     runtimes: HashMap<ActivationRef, Arc<dyn RuntimeHandle>>,
     fakes: HashMap<ActivationRef, Arc<FakeRuntime>>,
     states: HashMap<InstanceId, RuntimeState>,
+    migrations: HashMap<ActivationRef, SwitchToken>,
 }
 
 /// An [`ExtensionLifecycle`] double.
@@ -525,6 +526,18 @@ impl FakeLifecycle {
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<LifecycleCall> {
         lock(&self.state).calls.clone()
+    }
+
+    /// Holds `activation` as a live migration run of the switch holding
+    /// `token` (what `run_migration` does while it runs), until
+    /// [`FakeLifecycle::end_migration`].
+    pub fn begin_migration(&self, activation: ActivationRef, token: SwitchToken) {
+        lock(&self.state).migrations.insert(activation, token);
+    }
+
+    /// Ends the migration run of `activation` (`run_migration` returned).
+    pub fn end_migration(&self, activation: &ActivationRef) {
+        lock(&self.state).migrations.remove(activation);
     }
 }
 
@@ -672,6 +685,14 @@ impl ExtensionLifecycle for FakeLifecycle {
             .cloned()
             .unwrap_or_default()
     }
+
+    // Not recorded in `calls()`, like `runtime_state`.
+    fn migration_is_live(&self, activation: &ActivationRef) -> bool {
+        lock(&self.state)
+            .migrations
+            .get(activation)
+            .is_some_and(SwitchToken::is_valid)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -749,21 +770,29 @@ impl TransportLifecycle for FakeTransport {
         &self,
         attachment: ProcessAttachment,
         spec: Arc<ActivationSpec>,
+        before_initialized: Option<BeforeInitialized>,
     ) -> Result<AttachedRuntime, ExtError> {
-        let mut state = lock(&self.state);
-        let activation = attachment.activation.clone();
-        state.attached.push((activation.clone(), spec.mode));
-        state.attachments.push(attachment);
-        if let Some(error) = state.attach_error.take() {
-            return Err(error);
+        let (runtime, initialize_result) = {
+            let mut state = lock(&self.state);
+            let activation = attachment.activation.clone();
+            state.attached.push((activation.clone(), spec.mode));
+            state.attachments.push(attachment);
+            if let Some(error) = state.attach_error.take() {
+                return Err(error);
+            }
+            let runtime = Arc::clone(
+                state
+                    .runtimes
+                    .entry(activation.clone())
+                    .or_insert_with(|| FakeRuntime::new(activation)),
+            );
+            let initialize_result = state.initialize_result.clone().unwrap_or_default();
+            (runtime, initialize_result)
+        };
+        // Called with no lock held: the hook calls the revocation gate.
+        if let Some(hook) = before_initialized {
+            hook(&initialize_result)?;
         }
-        let runtime = Arc::clone(
-            state
-                .runtimes
-                .entry(activation.clone())
-                .or_insert_with(|| FakeRuntime::new(activation)),
-        );
-        let initialize_result = state.initialize_result.clone().unwrap_or_default();
         Ok(AttachedRuntime {
             handle: runtime,
             initialize_result,

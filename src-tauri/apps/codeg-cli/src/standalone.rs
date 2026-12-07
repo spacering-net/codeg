@@ -32,8 +32,11 @@ use super::Failure;
 /// How long the server may take to come up: migrations of a database it may
 /// be meeting for the first time included.
 const START_TIMEOUT: Duration = Duration::from_secs(90);
-/// After its stdin closed: how long the server has to leave on its own.
-const STOP_WAIT: Duration = Duration::from_secs(5);
+/// After its stdin closed: how long the server has to leave on its own. It
+/// first gives its extension processes up to 5 s to stop and then disconnects
+/// its agents and ends its terminals (extensions plan §5), so this leaves it
+/// well over that budget: a server killed mid-cleanup would orphan them.
+const STOP_WAIT: Duration = Duration::from_secs(15);
 /// The last lines of the server's stderr kept, for a failure to quote.
 const STDERR_LINES: usize = 40;
 

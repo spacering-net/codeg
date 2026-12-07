@@ -143,6 +143,7 @@ import type {
   FeedbackSubmitOutcome,
   PermissionSettlement,
   PromptHandle,
+  PromptOriginal,
   PromptReroute,
   PromptSendOutcome,
   QuestionAnswer,
@@ -7151,6 +7152,21 @@ export async function exchangeSessionFeedbackHandle(
     "exchange_session_feedback_handle",
     { connectionId, feedbackId }
   )
+}
+
+/**
+ * The original of a prompt an extension rewrote ("view original", plan §7.3
+ * "display"), by the conversation row and the prompt's send id. `null` when
+ * Codeg holds no original for it — then no rewrite mark is shown.
+ */
+export async function acpGetPromptOriginal(
+  conversationId: number,
+  sendId: string
+): Promise<PromptOriginal | null> {
+  return getTransport().call<PromptOriginal | null>("acp_get_prompt_original", {
+    conversationId,
+    sendId,
+  })
 }
 
 // ─── Ask-user-question settings ────────────────────────────────────────────

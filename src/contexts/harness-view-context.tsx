@@ -28,6 +28,7 @@ import {
   type HarnessSlotStore,
   type HarnessSlotUpdate,
 } from "@/lib/harness-slots"
+import { useExtensionsStore } from "@/stores/extensions-store"
 
 /** What a request to open the page came to — see
  *  {@link HarnessViewContextValue.open}. */
@@ -139,9 +140,15 @@ export function HarnessViewProvider({
   const [updatesCount, setUpdatesCountState] = useState(0)
   // One store for the provider's lifetime: created lazily, never replaced.
   const [slots] = useState(createHarnessSlotStore)
+  // "Experimental: Extensions": the Extensions section only while it is on.
+  const extensionsEnabled = useExtensionsStore((state) => state.enabled)
 
-  const sections = harnessSectionsFor(discoverEnabled)
-  const section = resolveHarnessSection(remembered, discoverEnabled)
+  const sections = harnessSectionsFor(discoverEnabled, extensionsEnabled)
+  const section = resolveHarnessSection(
+    remembered,
+    discoverEnabled,
+    extensionsEnabled
+  )
 
   const remember = useCallback((next: HarnessSectionId) => {
     rememberedRef.current = next
@@ -151,23 +158,29 @@ export function HarnessViewProvider({
 
   const setSection = useCallback(
     (next: HarnessSectionId) => {
-      if (!harnessSectionsFor(discoverEnabled).includes(next)) return
+      if (
+        !harnessSectionsFor(discoverEnabled, extensionsEnabled).includes(next)
+      )
+        return
       remember(next)
       setPendingTarget(null)
     },
-    [discoverEnabled, remember]
+    [discoverEnabled, extensionsEnabled, remember]
   )
 
   const open = useCallback(
     (request?: HarnessOpenRequest): HarnessOpenOutcome => {
       if (
         !request ||
-        !harnessSectionsFor(discoverEnabled).includes(request.section)
+        !harnessSectionsFor(discoverEnabled, extensionsEnabled).includes(
+          request.section
+        )
       ) {
         return {
           section: resolveHarnessSection(
             rememberedRef.current,
-            discoverEnabled
+            discoverEnabled,
+            extensionsEnabled
           ),
           targeted: false,
         }
@@ -179,7 +192,7 @@ export function HarnessViewProvider({
       setPendingTarget(target)
       return { section: request.section, targeted: target !== null }
     },
-    [discoverEnabled, remember]
+    [discoverEnabled, extensionsEnabled, remember]
   )
 
   const clearPendingTarget = useCallback((target: HarnessOpenTarget) => {

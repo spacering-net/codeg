@@ -963,6 +963,27 @@ pub struct SessionState {
     /// Which writer owns the conversation-status write of a `TurnComplete`,
     /// keyed by that event's envelope `seq`. See [`Self::claim_turn_status`].
     pub turn_status_claim: Option<(u64, TurnStatusWriter)>,
+
+    /// Extension instructions (extensions plan §7.2, deltas D69) for an agent
+    /// that does not take `systemPrompt`: one extension-context frame per
+    /// extension, waiting for the first prompt that actually goes out, which
+    /// takes them (`ext_launch::take_pending_instructions`) and puts them back
+    /// if it is never written. Filled by the handshake and by a fork's own
+    /// `session.open.before`; a steer never takes them. Empty while
+    /// extensions are off. Never on the snapshot.
+    pub pending_extension_instructions: Vec<crate::acp::types::PromptInputBlock>,
+
+    /// Whether the agent advertised `sessionCapabilities.systemPrompt` in its
+    /// `initialize` answer: a fork's own instructions go the same way the
+    /// launch's went. Set by the handshake. Never on the snapshot.
+    pub ext_system_prompt_supported: bool,
+
+    /// The order and cancellation of the host-tool calls an extension's
+    /// `hostTool.before` hook sees on this connection
+    /// ([`crate::acp::ext_host_tool::HostToolQueue`]): the conversation
+    /// loop's cancel paths cancel the calls still waiting. Unused while
+    /// extensions are off. Never on the snapshot.
+    pub ext_host_tools: crate::acp::ext_host_tool::HostToolQueue,
 }
 
 /// The two writers of a `TurnComplete`'s conversation status.
@@ -1119,6 +1140,9 @@ impl SessionState {
             personal_agent: false,
             reply_turns: Default::default(),
             turn_status_claim: None,
+            pending_extension_instructions: Vec::new(),
+            ext_system_prompt_supported: false,
+            ext_host_tools: Default::default(),
         }
     }
 
@@ -1849,7 +1873,13 @@ impl SessionState {
                 // starts with a clean slate. The previous turn's notes (read or
                 // not) are history at this point; the frontend's "agent didn't
                 // read your note → resend" fallback already had its post-turn
-                // window before this next prompt arrives.
+                // window before this next prompt arrives. What prompt
+                // admission kept beside a pulled note goes with it (a note
+                // exchanged for a resend keeps its original under its handle).
+                crate::acp::prompt_admission::forget_pending_feedback(
+                    &self.connection_id,
+                    self.feedback.iter().map(|note| note.id.as_str()),
+                );
                 self.feedback.clear();
                 // A new user turn supersedes any stale pending question.
                 self.pending_question = None;
@@ -4118,6 +4148,8 @@ mod tests {
         use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
         fn turn(role: TurnRole, blocks: Vec<ContentBlock>) -> MessageTurn {
             MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "bg-0-0".into(),
                 role,
                 blocks,

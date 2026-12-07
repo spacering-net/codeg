@@ -565,6 +565,22 @@ pub trait ExtensionLifecycle: Send + Sync {
 
     /// What the runtime is doing for `instance`. Cheap and synchronous.
     fn runtime_state(&self, instance: &InstanceId) -> RuntimeState;
+
+    /// Whether `activation` is a settings migration run that is still live:
+    /// [`ExtensionLifecycle::run_migration`] minted it and has not returned,
+    /// the switch token it was given is still valid, and the lifecycle is
+    /// not shutting down. The gateway admits a migrating process's calls
+    /// (`log`, `settings/get`) with it, so a call that arrives after the
+    /// switch lost ownership is refused at once, while the transport is
+    /// still winding down.
+    ///
+    /// Cheap and synchronous: a brief lock, safe under any lock (it reads
+    /// the token's state; it never waits). The default (no migration runs)
+    /// refuses every migration call.
+    fn migration_is_live(&self, activation: &ActivationRef) -> bool {
+        let _ = activation;
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -833,12 +849,36 @@ impl fmt::Debug for AttachedRuntime {
     }
 }
 
+/// Called by the transport exactly once per successful `initialize`: after the
+/// extension's answer was parsed, before `initialized` is sent (plan deltas
+/// D82). The coordinator publishes a resident extension's activation in it,
+/// hands the process its in-flight item, and tells the contributions store, so
+/// whatever the extension sends after `initialized` meets a current
+/// activation.
+///
+/// Synchronous and quick; it calls the revocation gate, so the transport must
+/// not hold any lock while calling it (the gate comes first in the lock
+/// order). An `Err` refuses the process: the transport closes the connection
+/// without sending `initialized`, and `attach` fails with that error. When the
+/// handshake fails before the answer, the hook is dropped uncalled.
+///
+/// The hook running is not the end of the handshake: `attach` can still fail
+/// after it (the process exits, or `initialized` is not written within the
+/// 10 s), and then the caller undoes what the hook did (revokes the
+/// activation it published).
+pub type BeforeInitialized = Box<dyn FnOnce(&InitializeResult) -> Result<(), ExtError> + Send>;
+
 /// The transport's side of a process's life (R2 implements, R1 calls).
 #[async_trait]
 pub trait TransportLifecycle: Send + Sync {
     /// Takes over a freshly spawned process's pipes and runs the handshake:
     /// `initialize` built from `spec` (settings, granted capabilities, mode),
-    /// the extension's answer, `initialized`; at most 10 s.
+    /// the extension's answer, `initialized`; at most 10 s, counted until
+    /// `initialized` has been written. Calls and notifications the extension
+    /// sends before that are held and handled afterwards.
+    ///
+    /// `before_initialized`, when given, runs between the extension's answer
+    /// and `initialized` (see [`BeforeInitialized`]).
     ///
     /// After a crash R1 attaches the restarted process with the same
     /// activation; the previous transport of that activation is closed by
@@ -847,6 +887,7 @@ pub trait TransportLifecycle: Send + Sync {
         &self,
         attachment: ProcessAttachment,
         spec: Arc<ActivationSpec>,
+        before_initialized: Option<BeforeInitialized>,
     ) -> Result<AttachedRuntime, ExtError>;
 
     /// Winds the transport of `activation` down: fails what is still

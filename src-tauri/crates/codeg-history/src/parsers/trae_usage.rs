@@ -423,6 +423,8 @@ mod tests {
 
     fn assistant(start: &str, end: &str) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: start.to_string(),
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::Text {

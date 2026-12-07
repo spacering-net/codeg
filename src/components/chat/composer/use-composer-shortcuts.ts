@@ -12,6 +12,10 @@ import { useLocale, useTranslations } from "next-intl"
 
 import { useSkillNotEnabledToast } from "@/components/chat/use-skill-not-enabled-toast"
 import { quickMessagesList } from "@/lib/api"
+import {
+  useOfferedQuickMessages,
+  type ComposerQuickMessage,
+} from "@/lib/extensions/declarative-contributions"
 import { getExpertIcon, pickLocalized } from "@/lib/expert-presentation"
 import { getScienceIcon } from "@/lib/science-presentation"
 import { OFFICE_ACTIONS, type OfficeAction } from "@/lib/office-actions"
@@ -47,11 +51,14 @@ export type { OfficeAction }
  * hint instead of a dead badge) live here once.
  */
 export interface ComposerShortcuts {
-  quickMessages: QuickMessage[]
+  /** The saved quick messages (numeric ids), then the ones extensions
+   *  contribute (string ids `ext:<instance>:<id>`, read-only; none while the
+   *  extensions switch is off — plan deltas D50). */
+  quickMessages: ComposerQuickMessage[]
   quickMessagesLoading: boolean
   /** Call when the menu opens — refreshes the quick-message list. */
   refreshQuickMessages: () => void
-  insertQuickMessage: (message: QuickMessage) => void
+  insertQuickMessage: (message: ComposerQuickMessage) => void
 
   /** Inserts a command badge at the caret (no trigger token to replace). */
   insertSlashCommand: (cmd: AvailableCommandInfo) => void
@@ -128,8 +135,19 @@ export function useComposerShortcuts({
       .finally(() => setQuickMessagesLoading(false))
   }, [logLabel])
 
+  // The extensions' quick messages, appended after the saved ones. With none
+  // the saved list passes through as is.
+  const extensionQuickMessages = useOfferedQuickMessages(locale)
+  const allQuickMessages = useMemo<ComposerQuickMessage[]>(
+    () =>
+      extensionQuickMessages.length === 0
+        ? quickMessages
+        : [...quickMessages, ...extensionQuickMessages],
+    [quickMessages, extensionQuickMessages]
+  )
+
   const insertQuickMessage = useCallback(
-    (message: QuickMessage) => {
+    (message: ComposerQuickMessage) => {
       if (!message.content) return
       editorRef.current?.insertTextAtCursor(message.content)
     },
@@ -315,7 +333,7 @@ export function useComposerShortcuts({
   )
 
   return {
-    quickMessages,
+    quickMessages: allQuickMessages,
     quickMessagesLoading,
     refreshQuickMessages,
     insertQuickMessage,

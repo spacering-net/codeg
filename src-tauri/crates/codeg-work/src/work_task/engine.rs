@@ -5806,7 +5806,7 @@ impl TaskEngine {
                      then deliver"
                 ));
             }
-            task_git::commit_all(&self.db.conn, wt_path, &message)
+            let committed = task_git::commit_all(&self.db.conn, wt_path, &message)
                 .await
                 .map_err(|e| match e.detail.as_deref().filter(|d| !d.is_empty()) {
                     // git's own words — a hook's complaint is the reason.
@@ -5815,6 +5815,17 @@ impl TaskEngine {
                     }
                     None => format!("could not commit the worktree's changes: {e}"),
                 })?;
+            if committed {
+                // Extensions' `git.committed`; the projection counts the files.
+                codeg_extension::events::emit_backend_event(
+                    codeg_extension::events::BackendEvent::GitCommitted {
+                        folder_id: task.worktree_folder_id,
+                        path: wt_path.to_string(),
+                        files: 0,
+                        commit: None,
+                    },
+                );
+            }
         }
         task_git::rev_parse(wt_path, work_branch)
             .await
@@ -6071,6 +6082,17 @@ impl TaskEngine {
             .push_branch(ctx, wt_path, ctx.owner_repo, expected_head, work_branch)
             .await
             .map_err(|e| format!("could not push the task branch: {e}"))?;
+        // Extensions' `git.pushed` (a delivery's push; plan deltas D63).
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::GitPushed {
+                folder_id: None,
+                path: wt_path.to_string(),
+                remote: ctx.owner_repo.to_string(),
+                branch: Some(work_branch.to_string()),
+                commits: 0,
+                commit: Some(expected_head.to_string()),
+            },
+        );
 
         // Look before creating: the previous attempt may have opened the pull
         // request and died on the way to settling it.
@@ -6264,6 +6286,17 @@ impl TaskEngine {
                         _ => format!("{where_}: {e}"),
                     }
                 })?;
+            // Extensions' `git.pushed` (a delivery's push; plan deltas D63).
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::GitPushed {
+                    folder_id: None,
+                    path: wt_path.to_string(),
+                    remote: target.push_repo.clone(),
+                    branch: Some(remote_branch.clone()),
+                    commits: 0,
+                    commit: Some(expected_head.to_string()),
+                },
+            );
 
             if target.record_push {
                 if let Some(added) = stats_between(wt_path, &before.head_sha, expected_head).await {
@@ -7747,6 +7780,16 @@ impl TaskEngine {
     }
 
     fn emit_upsert(&self, task_id: i32) {
+        // Extensions' `task.changed`: the projection reads the row's status.
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::TaskChanged {
+                task_id,
+                folder_id: None,
+                status: None,
+                previous_status: None,
+                deleted: false,
+            },
+        );
         emit_event(
             &self.emitter,
             WORK_TASK_CHANGED_EVENT,
@@ -12313,6 +12356,8 @@ mod tests {
         AcpEvent::BackgroundActivity {
             session_id: "sess".into(),
             turns: vec![MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "bg-0-0".into(),
                 role: TurnRole::Assistant,
                 blocks: vec![ContentBlock::Text {

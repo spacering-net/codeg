@@ -17,13 +17,14 @@ import {
 const SECTION_KEY = "workspace:harness-section"
 
 describe("SRN Harness sections", () => {
-  it("lists Discover, MCP, Skills, Plugins, Skill packs — in that order", () => {
+  it("lists Discover, MCP, Skills, Plugins, Skill packs, Extensions — in that order", () => {
     expect(HARNESS_SECTION_IDS).toEqual([
       "discover",
       "mcp",
       "skills",
       "plugins",
       "packs",
+      "extensions",
     ])
   })
 
@@ -44,6 +45,41 @@ describe("SRN Harness sections", () => {
       "plugins",
       "packs",
     ])
+  })
+
+  it("offers Extensions only while its switch is on", () => {
+    expect(harnessSectionsFor(true, true)).toEqual([
+      "discover",
+      "mcp",
+      "skills",
+      "plugins",
+      "packs",
+      "extensions",
+    ])
+    expect(harnessSectionsFor(true, false)).not.toContain("extensions")
+    expect(harnessSectionsFor(false, true)).toEqual([
+      "mcp",
+      "skills",
+      "plugins",
+      "packs",
+      "extensions",
+    ])
+    expect(harnessSectionsFor(false, false)).toEqual([
+      "mcp",
+      "skills",
+      "plugins",
+      "packs",
+    ])
+    expect(harnessSectionsFor(true, true)).toBe(harnessSectionsFor(true, true))
+    expect(harnessSectionsFor(false, true)).toBe(
+      harnessSectionsFor(false, true)
+    )
+  })
+
+  it("lands elsewhere for a remembered Extensions whose switch is off", () => {
+    expect(resolveHarnessSection("extensions", true, true)).toBe("extensions")
+    expect(resolveHarnessSection("extensions", true, false)).toBe("discover")
+    expect(resolveHarnessSection("extensions", false, false)).toBe("mcp")
   })
 
   it("hands back the same list for the same answer", () => {
@@ -129,6 +165,9 @@ describe("harnessTargetOf", () => {
     expect(
       harnessTargetOf({ section: "plugins", itemId: "itm_superpowers" })
     ).toEqual({ section: "plugins", itemId: "itm_superpowers" })
+    expect(
+      harnessTargetOf({ section: "extensions", instance: "dev:acme.board" })
+    ).toEqual({ section: "extensions", instance: "dev:acme.board" })
   })
 
   it("is null for a request that only names a section", () => {

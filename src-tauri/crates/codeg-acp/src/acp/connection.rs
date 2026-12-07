@@ -1205,6 +1205,23 @@ pub enum ConnectionCommand {
         /// waits on it). Both loops answer it; never dropped unanswered.
         reply: tokio::sync::oneshot::Sender<crate::acp::ext_permission::PermissionSettlement>,
     },
+    /// Answer `request_id` with the option of that request `decision` picks
+    /// (an extension's `permissions/respond`; CCR M1-1). The request is found
+    /// anywhere in the permission queue — on screen, waiting behind the card,
+    /// or still being decided by an extension chain — and the option is
+    /// picked under the queue lock with the hooks' rule
+    /// (`ext_permission::decision_option`); then it settles through the one
+    /// settle path, with every check an extension's answer gets. `reason`
+    /// (a rejection's, for people) is told in the session. Both loops answer
+    /// `reply` — the settlement, and the option picked when there was one;
+    /// never dropped unanswered.
+    RespondPermissionDecision {
+        request_id: String,
+        decision: codeg_extension::hooks::PermissionDecision,
+        reason: Option<String>,
+        origin: PermissionAnswerOrigin,
+        reply: tokio::sync::oneshot::Sender<crate::acp::ext_permission::DecisionSettlement>,
+    },
     Fork {
         /// Fork at a chosen message instead of the tail. `None` keeps the
         /// tail-fork the fork-send composer has always done; see
@@ -3348,6 +3365,13 @@ struct Parked<R> {
     /// Empty when the card names no tool call.
     tool_call_id: String,
     options: Vec<PermissionOptionInfo>,
+    /// An extension `permission.request` chain is deciding this request
+    /// (extensions plan §7.4): it holds its FIFO place, but no card is
+    /// published for it, and an extension may not allow it yet.
+    deciding: bool,
+    /// No extension may allow this request any more: a chain failed on it,
+    /// or its raw input was cut for the hook. A reject still settles it.
+    cannot_allow: Option<codeg_extension::hooks::CannotAllowReason>,
 }
 
 /// What [`PermissionQueue::resolve`] decided.
@@ -3382,6 +3406,10 @@ struct PermissionDecision {
 enum Departure {
     /// It was on screen; `next` is the card promoted into its place, if any.
     Shown { next: Option<QueuedPermission> },
+    /// It held the head of the queue without a card ever being published —
+    /// an extension was deciding it — so nothing on screen goes away; `next`
+    /// is the card promoted into its place, if any.
+    Held { next: Option<QueuedPermission> },
     /// It was still waiting behind the visible card, so the screen is
     /// unchanged — only the "N more waiting" count moved.
     Queued,
@@ -3458,6 +3486,12 @@ struct PermissionQueue<R = PendingPermission> {
     /// Dropping the sender is the signal; the bridged task then cancels its
     /// question and answers the agent `Cancelled`.
     detached: Vec<oneshot::Sender<()>>,
+    /// The card of the request at the head of the queue (`showing`) while an
+    /// extension is still deciding it (extensions plan §7.4): it holds the
+    /// head, so every later card waits behind it, but it is not published
+    /// until the chain hands it to the user. `Some` only with `showing`
+    /// naming the same request.
+    held: Option<QueuedPermission>,
 }
 
 // Hand-written rather than derived: `#[derive(Default)]` would demand
@@ -3469,6 +3503,7 @@ impl<R> Default for PermissionQueue<R> {
             showing: None,
             waiting: VecDeque::new(),
             detached: Vec::new(),
+            held: None,
         }
     }
 }
@@ -3484,6 +3519,8 @@ impl<R: PermissionResponder> PermissionQueue<R> {
                 responder,
                 tool_call_id: crate::acp::session_state::extract_tool_call_id(&card.tool_call),
                 options: card.options.clone(),
+                deciding: false,
+                cannot_allow: None,
             },
         );
         if self.showing.is_none() {
@@ -3493,6 +3530,84 @@ impl<R: PermissionResponder> PermissionQueue<R> {
             self.waiting.push_back(card);
             None
         }
+    }
+
+    /// Register a blocked responder whose request an extension decides first
+    /// (extensions plan §7.4): it takes its FIFO place like any card, but no
+    /// card is published for it — at the head of the queue it is held
+    /// ([`Self::held`]), behind another card it waits. `true` when it took
+    /// the head.
+    fn admit_deciding(
+        &mut self,
+        responder: R,
+        card: QueuedPermission,
+        cannot_allow: Option<codeg_extension::hooks::CannotAllowReason>,
+    ) -> bool {
+        self.responders.insert(
+            card.request_id.clone(),
+            Parked {
+                responder,
+                tool_call_id: crate::acp::session_state::extract_tool_call_id(&card.tool_call),
+                options: card.options.clone(),
+                deciding: true,
+                cannot_allow,
+            },
+        );
+        if self.showing.is_none() {
+            self.showing = Some(card.request_id.clone());
+            self.held = Some(card);
+            true
+        } else {
+            self.waiting.push_back(card);
+            false
+        }
+    }
+
+    /// The extension chain deciding `request_id` is over: from now on it is
+    /// an ordinary queued request, marked `cannot_allow` when the chain said
+    /// so (a mark already there stays). `false` when the request is no longer
+    /// ours (answered, withdrawn, drained).
+    fn finish_deciding(
+        &mut self,
+        request_id: &str,
+        cannot_allow: Option<codeg_extension::hooks::CannotAllowReason>,
+    ) -> bool {
+        let Some(parked) = self.responders.get_mut(request_id) else {
+            return false;
+        };
+        parked.deciding = false;
+        if parked.cannot_allow.is_none() {
+            parked.cannot_allow = cannot_allow;
+        }
+        true
+    }
+
+    /// Hand `request_id`, no longer decided by an extension, to the user in
+    /// its own place: its card when it holds the head of the queue, to
+    /// publish now; `None` when it still waits behind another card (it is
+    /// published when promoted), when it is gone, or when the agent already
+    /// withdrew it (its watcher retires it, never shown).
+    fn release_held(&mut self, request_id: &str) -> Option<QueuedPermission> {
+        if !self
+            .held
+            .as_ref()
+            .is_some_and(|card| card.request_id == request_id)
+        {
+            return None;
+        }
+        let parked = self.responders.get(request_id)?;
+        if parked.deciding || parked.responder.is_withdrawn() {
+            return None;
+        }
+        self.held.take()
+    }
+
+    /// The state the settle-time checks read for an extension's answer to
+    /// `request_id`; `None` when it is no longer ours.
+    fn extension_answer_state(&self, request_id: &str) -> Option<(bool, bool)> {
+        self.responders
+            .get(request_id)
+            .map(|parked| (parked.deciding, parked.cannot_allow.is_some()))
     }
 
     /// Answer `request_id` and advance the screen.
@@ -3540,7 +3655,7 @@ impl<R: PermissionResponder> PermissionQueue<R> {
             answered: true,
             delivered,
             next: match departure {
-                Departure::Shown { next } => next,
+                Departure::Shown { next } | Departure::Held { next } => next,
                 Departure::Queued => None,
             },
             decision,
@@ -3562,9 +3677,17 @@ impl<R: PermissionResponder> PermissionQueue<R> {
     fn take(&mut self, request_id: &str) -> Option<(Parked<R>, Departure)> {
         let pending = self.responders.remove(request_id)?;
         if self.showing.as_deref() == Some(request_id) {
-            let next = self.promote_next();
-            self.showing = next.as_ref().map(|c| c.request_id.clone());
-            Some((pending, Departure::Shown { next }))
+            // Held: an extension was deciding it, so no card ever went up.
+            let was_held = self.held.take().is_some();
+            let next = self.advance();
+            Some((
+                pending,
+                if was_held {
+                    Departure::Held { next }
+                } else {
+                    Departure::Shown { next }
+                },
+            ))
         } else {
             // The card never reached the screen — a stale client answered it,
             // or the agent withdrew it while it waited. Drop its queue entry
@@ -3605,6 +3728,27 @@ impl<R: PermissionResponder> PermissionQueue<R> {
         None
     }
 
+    /// Move the head of the queue to the next card: it is the card to
+    /// publish, unless an extension is still deciding its request — then it
+    /// takes the head without a card ([`Self::held`]) and `None` is
+    /// returned.
+    fn advance(&mut self) -> Option<QueuedPermission> {
+        let next = self.promote_next();
+        self.showing = next.as_ref().map(|card| card.request_id.clone());
+        match next {
+            Some(card)
+                if self
+                    .responders
+                    .get(&card.request_id)
+                    .is_some_and(|parked| parked.deciding) =>
+            {
+                self.held = Some(card);
+                None
+            }
+            other => other,
+        }
+    }
+
     /// Cancel every blocked responder and clear the queue. Returns the id of the
     /// card that was on screen, which the caller MUST follow with a compensating
     /// `PermissionResolved` — otherwise that card stays up on every client with
@@ -3621,7 +3765,14 @@ impl<R: PermissionResponder> PermissionQueue<R> {
         }
         self.waiting.clear();
         self.detached.clear();
-        self.showing.take()
+        // A held head never had a card on screen: nothing to compensate.
+        let held = self.held.take();
+        let showing = self.showing.take();
+        if held.is_some() {
+            None
+        } else {
+            showing
+        }
     }
 
     /// Park an abort handle for a request answered on another surface — see
@@ -3686,6 +3837,9 @@ async fn permission_log_scope(state: &Arc<RwLock<SessionState>>) -> String {
 ///
 /// Also starts the card's [`watch_permission_withdrawal`] task on `cx`, so an
 /// agent that takes the request back retires the card instead of leaving it up.
+///
+/// `hook` says whether a `permission.request` hook decides the request and
+/// on what ([`PermissionHookView`]).
 async fn admit_permission(
     cx: &ConnectionTo<Agent>,
     perms: &PendingPermissions,
@@ -3693,29 +3847,52 @@ async fn admit_permission(
     emitter: &EventEmitter,
     reply: PermissionReply,
     card: QueuedPermission,
+    hook: PermissionHookView,
 ) {
-    // Extension seam (§7.4): with a `permission.request` hook active, the
-    // request is admitted as "an extension is deciding" and the chain runs on
-    // a connection task. `None` while no extension hook is installed.
-    if let Some(chain) = crate::acp::ext_permission::permission_hook_chain() {
-        // NOT_IMPLEMENTED(X1): admit for the chain; until then, as ever.
-        drop(chain);
-    }
+    // Extension seam (§7.4): with a `permission.request` hook active and no
+    // explicit policy over the session, the request is admitted as "an
+    // extension is deciding" — its FIFO place taken, no card — and the chain
+    // runs on a connection task. `None` (and nothing read or awaited) while
+    // no extension hook is installed.
+    let hook = match hook {
+        PermissionHookView::Card => {
+            crate::acp::ext_permission::permission_hook_chain().map(|chain| (chain, None))
+        }
+        PermissionHookView::AsSent(hook) => hook.map(|(chain, raw_input)| (chain, Some(raw_input))),
+    };
     let cancellation = reply.cancellation();
     let (settled_tx, settled_rx) = oneshot::channel();
     let request_id = card.request_id.clone();
-    admit_card(
-        perms,
-        state,
-        emitter,
-        PendingPermission {
-            reply,
-            withdrawn: cancellation.clone(),
-            _settled: settled_tx,
-        },
-        card,
-    )
-    .await;
+    let responder = PendingPermission {
+        reply,
+        withdrawn: cancellation.clone(),
+        _settled: settled_tx,
+    };
+    let deciding = match hook {
+        None => {
+            admit_card(perms, state, emitter, responder, card).await;
+            None
+        }
+        Some((chain, raw_input)) => {
+            // The queue lock first, as on the original path: the session
+            // state is read under it (the sanctioned order), so a drain
+            // cannot run between that read and the admission.
+            let mut queue = perms.lock().await;
+            match extension_decides(state, &card, chain, raw_input).await {
+                None => {
+                    admit_card_locked(&mut queue, state, emitter, responder, card).await;
+                    None
+                }
+                Some(decision) => {
+                    let cannot_allow =
+                        crate::acp::ext_permission::input_cannot_allow(&decision.input);
+                    admit_deciding_card(&mut queue, state, emitter, responder, card, cannot_allow)
+                        .await;
+                    Some(decision)
+                }
+            }
+        }
+    };
     watch_permission_withdrawal(
         cx,
         cancellation,
@@ -3723,8 +3900,332 @@ async fn admit_permission(
         perms,
         state,
         emitter,
-        request_id,
+        request_id.clone(),
     );
+    if let Some(decision) = deciding {
+        spawn_permission_chain(cx, decision, perms, state, emitter, request_id);
+    }
+}
+
+/// Whether, and on what, a `permission.request` hook decides a request
+/// (plan §7.4: the hook sees `rawInput` as sent).
+enum PermissionHookView {
+    /// Asked at admission, on the card itself: a request codeg synthesized,
+    /// whose card is what was sent.
+    Card,
+    /// Asked once, when the agent's request came in, before the card's
+    /// display rewrites: the chain if one was active then, with the
+    /// request's `rawInput` as sent.
+    AsSent(
+        Option<(
+            crate::acp::ext_permission::PermissionHookChain,
+            Option<serde_json::Value>,
+        )>,
+    ),
+}
+
+/// What an extension `permission.request` chain needs to decide one request.
+struct ExtensionDecision {
+    chain: crate::acp::ext_permission::PermissionHookChain,
+    input: codeg_extension::hooks::PermissionRequestInput,
+}
+
+/// Whether an extension decides this request first: not when the session is
+/// under an explicit policy (a `codeg-cli` run, a one-shot session, an IM
+/// channel; plan deltas D11), whose owner answers it as before. The hook
+/// input comes from the request itself, never from the session's tool calls
+/// (which the conversation loop may not have applied yet).
+async fn extension_decides(
+    state: &Arc<RwLock<SessionState>>,
+    card: &QueuedPermission,
+    chain: crate::acp::ext_permission::PermissionHookChain,
+    raw_input: Option<Option<serde_json::Value>>,
+) -> Option<ExtensionDecision> {
+    let (explicit, conversation_id, folder_id, agent_type) = {
+        let s = state.read().await;
+        (
+            crate::acp::ext_permission::under_explicit_policy(
+                crate::acp::ext_permission::installed_bridge(),
+                &s.connection_id,
+                &s.owner_window_label,
+                s.cli_run.is_some(),
+            ),
+            s.conversation_id,
+            s.folder_id,
+            s.agent_type,
+        )
+    };
+    if explicit {
+        return None;
+    }
+    // The card's tool call, with `rawInput` as the agent sent it.
+    let original;
+    let tool_call = match raw_input {
+        None => &card.tool_call,
+        Some(raw_input) => {
+            let mut tool_call = card.tool_call.clone();
+            if let Some(fields) = tool_call.as_object_mut() {
+                fields.remove("raw_input");
+                match raw_input {
+                    Some(raw_input) => {
+                        fields.insert("rawInput".to_owned(), raw_input);
+                    }
+                    None => {
+                        fields.remove("rawInput");
+                    }
+                }
+            }
+            original = tool_call;
+            &original
+        }
+    };
+    let input = crate::acp::ext_permission::hook_input(
+        conversation_id,
+        folder_id,
+        agent_type,
+        &card.request_id,
+        tool_call,
+        &card.options,
+    );
+    Some(ExtensionDecision { chain, input })
+}
+
+/// The queue half of [`admit_permission`] for a request an extension decides
+/// first, with the queue locked: it takes its FIFO place without a card.
+/// Only the queue depth goes out, when it waits behind a card on screen.
+async fn admit_deciding_card(
+    queue: &mut PermissionQueue,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    responder: PendingPermission,
+    card: QueuedPermission,
+    cannot_allow: Option<codeg_extension::hooks::CannotAllowReason>,
+) {
+    let scope = permission_log_scope(state).await;
+    let request_id = card.request_id.clone();
+    if queue.admit_deciding(responder, card, cannot_allow) {
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] permission {request_id} held for an extension {scope}"
+        );
+    } else {
+        let depth = queue.waiting_len();
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] permission {request_id} queued for an extension {scope} behind {:?} (waiting={depth})",
+            queue.showing,
+        );
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::PermissionQueueDepth {
+                depth: depth as u32,
+            },
+        )
+        .await;
+    }
+}
+
+/// Runs the request's extension chain on a connection task (never on the
+/// dispatch loop, which awaits handlers one at a time): it ends with the
+/// chain's result settled or handed to the user. The task is dropped with
+/// the connection, like the request's responder.
+fn spawn_permission_chain(
+    cx: &ConnectionTo<Agent>,
+    decision: ExtensionDecision,
+    perms: &PendingPermissions,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    request_id: String,
+) {
+    let perms = Arc::clone(perms);
+    let state = Arc::clone(state);
+    let emitter = emitter.clone();
+    let log_id = request_id.clone();
+    let task = async move {
+        run_permission_chain(
+            crate::acp::ext_bridge::current(),
+            decision,
+            perms.as_ref(),
+            &state,
+            &emitter,
+            request_id,
+        )
+        .await;
+        Ok(())
+    };
+    if let Err(e) = cx.spawn(task) {
+        // Only when the connection is already going down, which drains the
+        // request anyway.
+        tracing::debug!(target: "codeg_lib::acp::connection",
+            "[ACP] no extension chain for permission {log_id}: {e}"
+        );
+    }
+}
+
+/// Runs the chain, holding no lock, and uses its result: a result an
+/// extension revoked meanwhile is never used, and the request goes to the
+/// user. Checked twice: here, early (a snapshot), and where it counts — an
+/// answer claims the request's responder inside `RevocationGate::commit`
+/// on the chain's dependencies ([`resolve_permission_locked`]), so a
+/// revocation lands either before the claim (the answer is refused and the
+/// request handed over) or after the answer took effect.
+///
+/// The chain's "cannot allow" mark is recorded on the request whatever
+/// becomes of its result: a stale result does not clear it.
+async fn run_permission_chain<R: PermissionResponder>(
+    bridge: &crate::acp::ext_bridge::ExtensionBridge,
+    decision: ExtensionDecision,
+    perms: &tokio::sync::Mutex<PermissionQueue<R>>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    request_id: String,
+) {
+    let result = decision.chain.run(decision.input).await;
+    let (outcome, cannot_allow) = crate::acp::ext_permission::chain_outcome(&result);
+    let deps = result.deps.as_slice();
+    let outcome = if deps.iter().all(|dep| bridge.gate.is_valid(dep)) {
+        outcome
+    } else {
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] the extension result for permission {request_id} is stale; the user decides"
+        );
+        crate::acp::ext_permission::ChainOutcome::Ask {
+            reason: codeg_extension::hooks::AskReason::NoDecision,
+        }
+    };
+    settle_chain_outcome(
+        perms,
+        state,
+        emitter,
+        Some(bridge),
+        &request_id,
+        outcome,
+        cannot_allow,
+        Some(deps),
+    )
+    .await;
+}
+
+/// Uses a chain's (committed) outcome on the queued request, in one critical
+/// section of the queue: the chain is over; an answer goes through the one
+/// settle path; an "ask", or an answer that may not settle (the switch
+/// turned off, the session moved under an explicit policy, an option this
+/// request does not offer), hands the request to the user — or to the
+/// policy owner, who answers the card — in its own place, never stuck at the
+/// head of the queue. A request no longer open (answered first, withdrawn,
+/// drained with its turn) is left alone.
+#[allow(clippy::too_many_arguments)]
+async fn settle_chain_outcome<R: PermissionResponder>(
+    perms: &tokio::sync::Mutex<PermissionQueue<R>>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    bridge: Option<&crate::acp::ext_bridge::ExtensionBridge>,
+    request_id: &str,
+    outcome: crate::acp::ext_permission::ChainOutcome,
+    cannot_allow: Option<codeg_extension::hooks::CannotAllowReason>,
+    // The activations the chain's result depends on: an answer claims the
+    // responder only while they are all current. `None` claims it directly.
+    deps: Option<&[codeg_extension::ActivationRef]>,
+) {
+    let mut queue = perms.lock().await;
+    if !queue.finish_deciding(request_id, cannot_allow) {
+        return;
+    }
+    let notice = match outcome {
+        crate::acp::ext_permission::ChainOutcome::Answer {
+            option_id,
+            origin,
+            reason,
+        } => {
+            let instance = match &origin {
+                PermissionAnswerOrigin::Extension { instance } => Some(instance.clone()),
+                _ => None,
+            };
+            let option = queue.responders.get(request_id).and_then(|parked| {
+                parked
+                    .options
+                    .iter()
+                    .find(|option| option.option_id == option_id)
+                    .cloned()
+            });
+            match resolve_permission_locked(
+                &mut queue,
+                state,
+                emitter,
+                bridge,
+                request_id.to_owned(),
+                option_id,
+                origin,
+                deps,
+            )
+            .await
+            {
+                crate::acp::ext_permission::PermissionSettlement::Settled => {
+                    if let Some(instance) = instance {
+                        emit_with_state(
+                            state,
+                            emitter,
+                            AcpEvent::SessionNotice {
+                                notice: crate::acp::ext_permission::answered_notice(
+                                    &instance,
+                                    option.as_ref(),
+                                    reason.as_deref(),
+                                ),
+                            },
+                        )
+                        .await;
+                    }
+                    // The answered request may have waited behind the card on
+                    // screen: that card's "N more waiting" moved.
+                    if queue.showing.is_some() && queue.held.is_none() {
+                        emit_with_state(
+                            state,
+                            emitter,
+                            AcpEvent::PermissionQueueDepth {
+                                depth: queue.waiting_len() as u32,
+                            },
+                        )
+                        .await;
+                    }
+                    return;
+                }
+                // Withdrawn by the agent (its watcher retires it, unseen), or
+                // not delivered: nothing to hand over.
+                crate::acp::ext_permission::PermissionSettlement::NotFound => return,
+                crate::acp::ext_permission::PermissionSettlement::InvalidState { reason } => {
+                    tracing::info!(target: "codeg_lib::acp::connection",
+                        "[ACP] extension answer to permission {request_id} not used: {reason}"
+                    );
+                    instance.map(|instance| {
+                        crate::acp::ext_permission::refused_notice(&instance, &reason)
+                    })
+                }
+            }
+        }
+        crate::acp::ext_permission::ChainOutcome::Ask { reason } => {
+            crate::acp::ext_permission::ask_notice(&reason)
+        }
+    };
+    if let Some(notice) = notice {
+        emit_with_state(state, emitter, AcpEvent::SessionNotice { notice }).await;
+    }
+    if let Some(card) = queue.release_held(request_id) {
+        let scope = permission_log_scope(state).await;
+        let depth = queue.waiting_len();
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] permission {request_id} shown {scope} after an extension (waiting={depth})"
+        );
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::PermissionRequest {
+                request_id: card.request_id,
+                tool_call: card.tool_call,
+                options: card.options,
+                queued: depth as u32,
+            },
+        )
+        .await;
+    }
 }
 
 /// The queue half of [`admit_permission`]: admit, then publish the card or the
@@ -3737,6 +4238,17 @@ async fn admit_card(
     card: QueuedPermission,
 ) {
     let mut queue = perms.lock().await;
+    admit_card_locked(&mut queue, state, emitter, responder, card).await;
+}
+
+/// [`admit_card`] with the queue already locked.
+async fn admit_card_locked(
+    queue: &mut PermissionQueue,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    responder: PendingPermission,
+    card: QueuedPermission,
+) {
     let scope = permission_log_scope(state).await;
     let request_id = card.request_id.clone();
     match queue.admit(responder, card) {
@@ -3800,13 +4312,137 @@ async fn resolve_permission(
     origin: PermissionAnswerOrigin,
 ) -> crate::acp::ext_permission::PermissionSettlement {
     let mut queue = perms.lock().await;
+    resolve_permission_locked(
+        &mut queue,
+        state,
+        emitter,
+        crate::acp::ext_permission::installed_bridge(),
+        request_id,
+        option_id,
+        origin,
+        None,
+    )
+    .await
+}
+
+/// An answer by decision (`ConnectionCommand::RespondPermissionDecision`,
+/// CCR M1-1): finds `request_id` anywhere in the queue, picks the option its
+/// own options offer for `decision`, and settles it through
+/// [`resolve_permission_locked`] — all in one critical section. `NotFound`
+/// for a request no longer open; `InvalidState` when no single option
+/// matches, or when the settle-time checks refuse an extension's answer.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_permission_decision<R: PermissionResponder>(
+    perms: &tokio::sync::Mutex<PermissionQueue<R>>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    bridge: Option<&crate::acp::ext_bridge::ExtensionBridge>,
+    request_id: String,
+    decision: codeg_extension::hooks::PermissionDecision,
+    reason: Option<String>,
+    origin: PermissionAnswerOrigin,
+) -> crate::acp::ext_permission::DecisionSettlement {
+    let mut queue = perms.lock().await;
+    let Some(offered) = queue
+        .responders
+        .get(&request_id)
+        .map(|parked| parked.options.clone())
+    else {
+        return (
+            crate::acp::ext_permission::PermissionSettlement::NotFound,
+            None,
+        );
+    };
+    let option_id = match crate::acp::ext_permission::decision_option(decision, &offered) {
+        Ok(option_id) => option_id,
+        Err(reason) => {
+            return (
+                crate::acp::ext_permission::PermissionSettlement::InvalidState { reason },
+                None,
+            );
+        }
+    };
+    let instance = match &origin {
+        PermissionAnswerOrigin::Extension { instance } => Some(instance.clone()),
+        _ => None,
+    };
+    let settlement = resolve_permission_locked(
+        &mut queue,
+        state,
+        emitter,
+        bridge,
+        request_id,
+        option_id.clone(),
+        origin,
+        None,
+    )
+    .await;
+    if let (true, Some(instance)) = (settlement.is_settled(), instance) {
+        let option = offered.iter().find(|option| option.option_id == option_id);
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::SessionNotice {
+                notice: crate::acp::ext_permission::answered_notice(
+                    &instance,
+                    option,
+                    reason.as_deref(),
+                ),
+            },
+        )
+        .await;
+    }
+    (settlement, Some(option_id))
+}
+
+/// [`resolve_permission`] with the queue already locked: the one settle path
+/// (extensions plan §7.4), for an answer from the loop's `RespondPermission`
+/// and for an extension chain's ([`settle_chain_outcome`]). `bridge` is the
+/// installed extension bridge, `None` without one. With `claim_deps` (a
+/// chain's result, and a bridge) the responder is claimed inside
+/// `RevocationGate::commit` on those activations: a result revoked by then
+/// is refused (`InvalidState`) and nothing is claimed.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_permission_locked<R: PermissionResponder>(
+    queue: &mut PermissionQueue<R>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    bridge: Option<&crate::acp::ext_bridge::ExtensionBridge>,
+    request_id: String,
+    option_id: String,
+    origin: PermissionAnswerOrigin,
+    claim_deps: Option<&[codeg_extension::ActivationRef]>,
+) -> crate::acp::ext_permission::PermissionSettlement {
     // Extension seam (§7.4): an answer that may not settle this request is
     // refused in the critical section that would claim its responder.
-    let offered = queue.responders.get(&request_id).map(|parked| parked.options.as_slice());
-    if let Some(reason) = crate::acp::ext_permission::refused_answer(&origin, &option_id, offered) {
-        return crate::acp::ext_permission::PermissionSettlement::InvalidState { reason };
+    // The entry is read synchronously: a shared borrow of the queue must not
+    // be held across the state read below (the queue is not `Sync`, and a
+    // chain's settle runs on a connection task).
+    if let Some(entry) = extension_answer_entry(queue, bridge, &request_id, &origin) {
+        if let Some(reason) =
+            extension_answer_refusal(entry, state, bridge, &option_id, &origin).await
+        {
+            return crate::acp::ext_permission::PermissionSettlement::InvalidState { reason };
+        }
     }
-    let resolved = queue.resolve(&request_id, option_id.clone());
+    let resolved = match (bridge, claim_deps) {
+        // The claim and the check that the chain's extensions are still
+        // current in one critical section of the gate (synchronous: the
+        // responder answers over a channel). Events go out after it.
+        (Some(bridge), Some(deps)) => match bridge.gate.commit(
+            deps,
+            codeg_extension::gate::InFlightKind::HookResult,
+            |_| Ok::<_, std::convert::Infallible>(queue.resolve(&request_id, option_id.clone())),
+        ) {
+            Ok(committed) => committed.into_value(),
+            Err(error) => {
+                return crate::acp::ext_permission::PermissionSettlement::InvalidState {
+                    reason: format!("the extension's result is stale ({error})"),
+                };
+            }
+        },
+        _ => queue.resolve(&request_id, option_id.clone()),
+    };
     if !resolved.answered {
         return crate::acp::ext_permission::PermissionSettlement::NotFound;
     }
@@ -3891,6 +4527,69 @@ async fn resolve_permission(
         .await;
     }
     crate::acp::ext_permission::PermissionSettlement::Settled
+}
+
+/// What the settle-time checks need of an open request an extension
+/// answers: its options, whether a chain is still deciding it, whether it is
+/// marked "cannot allow".
+struct ExtensionAnswerEntry {
+    offered: Vec<PermissionOptionInfo>,
+    chain_running: bool,
+    cannot_allow: bool,
+}
+
+/// The queue entry an extension's answer is checked against (plan §7.4),
+/// read under the queue lock the caller holds; `None` for any other origin,
+/// without a bridge, and for a request no longer open (it then settles as
+/// `NotFound`). Synchronous: nothing else is locked or awaited.
+fn extension_answer_entry<R: PermissionResponder>(
+    queue: &PermissionQueue<R>,
+    bridge: Option<&crate::acp::ext_bridge::ExtensionBridge>,
+    request_id: &str,
+    origin: &PermissionAnswerOrigin,
+) -> Option<ExtensionAnswerEntry> {
+    if bridge.is_none() || !matches!(origin, PermissionAnswerOrigin::Extension { .. }) {
+        return None;
+    }
+    let (chain_running, cannot_allow) = queue.extension_answer_state(request_id)?;
+    let offered = queue.responders.get(request_id)?.options.clone();
+    Some(ExtensionAnswerEntry {
+        offered,
+        chain_running,
+        cannot_allow,
+    })
+}
+
+/// Why an extension's answer may not settle its request (plan §7.4), or
+/// `None`. Reads the session state for the explicit-policy check — under the
+/// queue lock the caller holds, the sanctioned order.
+async fn extension_answer_refusal(
+    entry: ExtensionAnswerEntry,
+    state: &Arc<RwLock<SessionState>>,
+    bridge: Option<&crate::acp::ext_bridge::ExtensionBridge>,
+    option_id: &str,
+    origin: &PermissionAnswerOrigin,
+) -> Option<String> {
+    let under_explicit_policy = {
+        let s = state.read().await;
+        crate::acp::ext_permission::under_explicit_policy(
+            bridge,
+            &s.connection_id,
+            &s.owner_window_label,
+            s.cli_run.is_some(),
+        )
+    };
+    crate::acp::ext_permission::refused_answer(
+        bridge,
+        origin,
+        option_id,
+        Some(crate::acp::ext_permission::QueuedRequestState {
+            offered: &entry.offered,
+            chain_running: entry.chain_running,
+            cannot_allow: entry.cannot_allow,
+            under_explicit_policy,
+        }),
+    )
 }
 
 /// A Claude query replaced for a plan approved with a fresh context: the
@@ -3988,6 +4687,14 @@ async fn withdraw_permission(
                 },
             )
             .await;
+        }
+        // An extension was deciding it at the head of the queue: no card was
+        // ever up, so only the one promoted into its place goes out.
+        Departure::Held { next } => {
+            if let Some(card) = next {
+                let depth = queue.waiting_len();
+                publish_promoted(state, emitter, &scope, &request_id, card, depth).await;
+            }
         }
         Departure::Queued => {
             emit_with_state(
@@ -8036,6 +8743,43 @@ pub fn build_resume_session_request(
     req
 }
 
+/// Extension seam (§7.2, D69): `session/new` naming the launch's extension
+/// instructions in `systemPrompt` (append mode), for an agent that
+/// advertised `sessionCapabilities.systemPrompt`. `None` leaves the request
+/// exactly as built.
+fn new_request_with_system_prompt(
+    req: NewSessionRequest,
+    system_prompt: Option<&agent_client_protocol::schema::v1::SystemPrompt>,
+) -> NewSessionRequest {
+    match system_prompt {
+        Some(system_prompt) => req.system_prompt(system_prompt.clone()),
+        None => req,
+    }
+}
+
+/// [`new_request_with_system_prompt`] for `session/load`.
+fn load_request_with_system_prompt(
+    req: LoadSessionRequest,
+    system_prompt: Option<&agent_client_protocol::schema::v1::SystemPrompt>,
+) -> LoadSessionRequest {
+    match system_prompt {
+        Some(system_prompt) => req.system_prompt(system_prompt.clone()),
+        None => req,
+    }
+}
+
+/// [`new_request_with_system_prompt`] for `session/resume` (also the resume
+/// after a fork, with the fork's own value).
+fn resume_request_with_system_prompt(
+    req: ResumeSessionRequest,
+    system_prompt: Option<&agent_client_protocol::schema::v1::SystemPrompt>,
+) -> ResumeSessionRequest {
+    match system_prompt {
+        Some(system_prompt) => req.system_prompt(system_prompt.clone()),
+        None => req,
+    }
+}
+
 /// Send a session-establishing request UNTYPED and parse the reply into its
 /// typed response, handing back the raw top-level `models` alongside it.
 ///
@@ -9102,13 +9846,21 @@ async fn run_connection(
     // output is the only place its address appears. A connection with no real
     // window behind it (`work_task`, the delegation probe) still watches; the
     // event it emits names that window and no workspace answers to it.
+    //
+    // Extension seam (§7.5, D68): the same read takes this connection's
+    // host-tool queue (kept in the session state, where the conversation
+    // loop's cancel paths reach it) — no lock of its own.
+    let (owner_window_label, host_tool_queue) = {
+        let s = state.read().await;
+        (s.owner_window_label.clone(), s.ext_host_tools.clone())
+    };
     let terminal_runtime = Arc::new(
         TerminalRuntime::with_base_env(terminal_base_env)
             .with_default_cwd(Some(cwd.clone()))
             .with_default_shell_config(terminal_shell_config)
             .with_service_watch(Some(crate::browser::services::ServiceWatch::new(
                 emitter.clone(),
-                state.read().await.owner_window_label.clone(),
+                owner_window_label,
                 codeg_protocol::browser::types::ServiceSource::Agent,
             ))),
     );
@@ -9133,10 +9885,6 @@ async fn run_connection(
         );
     }
     let file_system_runtime = Arc::new(FileSystemRuntime::with_policy(fs_policy));
-    // Extension seam (§7.5, D68): the order this connection's host-tool calls
-    // run in once a `hostTool.before` hook answers them from a task.
-    let host_tool_queue = crate::acp::ext_host_tool::HostToolQueue::default();
-
     let conn_id = connection_id.clone();
     let emitter_clone = emitter.clone();
     let perms = pending_perms.clone();
@@ -9324,6 +10072,7 @@ async fn run_connection(
                 let runtime = file_system_runtime.clone();
                 let host_tool_state = Arc::clone(&state);
                 let host_tool_queue = host_tool_queue.clone();
+                let host_tool_emitter = emitter_clone.clone();
                 async move |req: WriteTextFileRequest,
                             responder: Responder<WriteTextFileResponse>,
                             cx: ConnectionTo<Agent>| {
@@ -9333,11 +10082,12 @@ async fn run_connection(
                     // Extension seam (§7.5): with a `hostTool.before` hook
                     // active, the write is answered from a connection task,
                     // after the chain; never awaited on this dispatch loop.
-                    if crate::acp::ext_host_tool::hooks_host_tools() {
+                    if crate::acp::ext_host_tool::dispatches_host_tool(&host_tool_queue) {
                         return crate::acp::ext_host_tool::dispatch_write(
                             &cx,
                             &host_tool_queue,
                             &host_tool_state,
+                            &host_tool_emitter,
                             agent_type,
                             runtime.clone(),
                             req,
@@ -9358,6 +10108,7 @@ async fn run_connection(
                 let runtime = terminal_runtime.clone();
                 let host_tool_state = Arc::clone(&state);
                 let host_tool_queue = host_tool_queue.clone();
+                let host_tool_emitter = emitter_clone.clone();
                 async move |req: CreateTerminalRequest,
                             responder: Responder<CreateTerminalResponse>,
                             cx: ConnectionTo<Agent>| {
@@ -9365,11 +10116,12 @@ async fn run_connection(
                         return refuse_unadvertised_channel(responder, "terminal/create");
                     }
                     // Extension seam (§7.5): as for `fs/write_text_file`.
-                    if crate::acp::ext_host_tool::hooks_host_tools() {
+                    if crate::acp::ext_host_tool::dispatches_host_tool(&host_tool_queue) {
                         return crate::acp::ext_host_tool::dispatch_terminal(
                             &cx,
                             &host_tool_queue,
                             &host_tool_state,
+                            &host_tool_emitter,
                             agent_type,
                             runtime.clone(),
                             req,
@@ -9782,6 +10534,14 @@ async fn run_connection(
                 .session_capabilities
                 .close
                 .is_some();
+            // Whether extension instructions can go as `systemPrompt` on the
+            // session requests (extensions plan §7.2, deltas D69); the
+            // protocol allows sending it only when advertised.
+            let supports_system_prompt = init_resp
+                .agent_capabilities
+                .session_capabilities
+                .system_prompt
+                .is_some();
             // Echoed back only to a client that declared it (see
             // `build_client_capabilities`), so it is the version gate too.
             let supports_rewind = matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex)
@@ -9989,6 +10749,7 @@ async fn run_connection(
                     s.antigravity_sessions_dir = None;
                 }
                 s.neutral_goal_channel = neutral_goal_channel;
+                s.ext_system_prompt_supported = supports_system_prompt;
                 // The vocabulary is decided HERE for every adapter, advertising
                 // or not — this assignment is what flips it from "unknown" to
                 // known, and a client reading the snapshot before it lands must
@@ -10017,11 +10778,23 @@ async fn run_connection(
                     s.result_tool_available = false;
                 }
             }
-            // Extension seam (§7.2): where the launch's instructions go — the
-            // session requests' `systemPrompt`, or the first prompt's frame.
-            if launch.has_instructions() {
-                crate::acp::ext_launch::deliver_instructions(&state, &launch).await;
-            }
+            // Extension seam (§7.2, D69): the launch's notices go to the
+            // session, and its instructions either ride every session request
+            // below as `systemPrompt` (one value, the same in each — a Claude
+            // connection's requests must agree) or wait for the first prompt
+            // as frames. Nothing awaited while the launch had no extension
+            // part.
+            let ext_system_prompt = if launch.needs_delivery() {
+                crate::acp::ext_launch::deliver_instructions(
+                    &state,
+                    &emitter_clone,
+                    &launch,
+                    supports_system_prompt,
+                )
+                .await
+            } else {
+                None
+            };
 
             // Emit fork support capability
             emit_with_state(
@@ -10072,12 +10845,15 @@ async fn run_connection(
                 // we fall through to the session/load block below, so the
                 // effective chain is resume → load → new.
                 if supports_resume {
-                    let resume_req = build_resume_session_request(
-                        agent_type,
-                        SessionId::new(sid.clone()),
-                        &cwd,
-                        mcp_servers.clone(),
-                        &claude,
+                    let resume_req = resume_request_with_system_prompt(
+                        build_resume_session_request(
+                            agent_type,
+                            SessionId::new(sid.clone()),
+                            &cwd,
+                            mcp_servers.clone(),
+                            &claude,
+                        ),
+                        ext_system_prompt.as_ref(),
                     );
                     let resume_result =
                         retry_session_establishment(&handshake, startup_deadline, || {
@@ -10222,12 +10998,15 @@ async fn run_connection(
                 // keep it. Every other agent keeps the plain typed send.
                 let mut load_models_raw: Option<serde_json::Value> = None;
                 let load_result = if attempted_load {
-                    let load_req = build_load_session_request(
-                        agent_type,
-                        SessionId::new(sid.clone()),
-                        &cwd,
-                        mcp_servers.clone(),
-                        &claude,
+                    let load_req = load_request_with_system_prompt(
+                        build_load_session_request(
+                            agent_type,
+                            SessionId::new(sid.clone()),
+                            &cwd,
+                            mcp_servers.clone(),
+                            &claude,
+                        ),
+                        ext_system_prompt.as_ref(),
                     );
                     if matches!(agent_type, AgentType::Kiro | AgentType::Hermes) {
                         retry_session_establishment(&handshake, startup_deadline, || {
@@ -10640,12 +11419,15 @@ async fn run_connection(
                             || {
                                 send_new_session_capturing_models(
                                     &cx,
-                                    new_session_request_for(
-                                        agent_type,
-                                        &cwd,
-                                        mcp_servers.clone(),
-                                        &claude,
-                                        one_shot,
+                                    new_request_with_system_prompt(
+                                        new_session_request_for(
+                                            agent_type,
+                                            &cwd,
+                                            mcp_servers.clone(),
+                                            &claude,
+                                            one_shot,
+                                        ),
+                                        ext_system_prompt.as_ref(),
                                     ),
                                 )
                             },
@@ -10768,12 +11550,15 @@ async fn run_connection(
                     || {
                         send_new_session_capturing_models(
                             &cx,
-                            new_session_request_for(
-                                agent_type,
-                                &cwd,
-                                mcp_servers.clone(),
-                                &claude,
-                                one_shot,
+                            new_request_with_system_prompt(
+                                new_session_request_for(
+                                    agent_type,
+                                    &cwd,
+                                    mcp_servers.clone(),
+                                    &claude,
+                                    one_shot,
+                                ),
+                                ext_system_prompt.as_ref(),
                             ),
                         )
                     },
@@ -10874,6 +11659,12 @@ async fn run_connection(
             }
         })
         .await;
+    // Extension seam (§7.5): a host-tool call still waiting for its turn
+    // never starts its I/O now (closed before the terminals are released, so
+    // none starts during that wait).
+    if crate::acp::ext_bridge::is_installed() {
+        host_tool_queue.close();
+    }
     // Nothing the connection started may outlive it. The conversation loop
     // releases its session's terminals on the way out, but a handshake that
     // stopped early — cancelled, or failed — never reaches the loop.
@@ -12103,6 +12894,7 @@ async fn handle_elicitation_request(
                     tool_call,
                     options,
                 },
+                PermissionHookView::Card,
             )
             .await;
         }
@@ -12432,6 +13224,13 @@ async fn handle_permission_request(
         .collect();
 
     let mut tool_call_value = serde_json::to_value(&req.tool_call).unwrap_or_default();
+    // Extension seam (§7.4): whether a `permission.request` hook decides
+    // this request is asked once, here, and it sees `rawInput` as sent, not
+    // the card's rewrite below. Copied only while one is active.
+    let hook = PermissionHookView::AsSent(
+        crate::acp::ext_permission::permission_hook_chain()
+            .map(|chain| (chain, req.tool_call.fields.raw_input.clone())),
+    );
 
     // Point a MiniMax Code card at the call it gates, not at the agent's own
     // permission id (see `minimax_gated_tool_call_id`).
@@ -12502,6 +13301,7 @@ async fn handle_permission_request(
             tool_call: tool_call_value,
             options,
         },
+        hook,
     )
     .await;
 }
@@ -14314,6 +15114,15 @@ struct ForkExitInfo {
     original_session_id: String,
     reply: tokio::sync::oneshot::Sender<Result<crate::acp::types::ForkProtocolResult, AcpError>>,
     connection: ConnectionTo<Agent>,
+    /// The fork's own MCP list (extensions plan §7.2: its `session.open.before`
+    /// adjusted the extension entries): its `session/fork` carried it, so the
+    /// resume after it and every later request of the forked session — a
+    /// fork of the fork included — carry it too. `None`: the connection's
+    /// list, unchanged.
+    mcp_servers: Option<Vec<McpServer>>,
+    /// The fork's own extension instructions as `systemPrompt`, named on the
+    /// resume after it as on the fork (deltas D69). `None` without any.
+    system_prompt: Option<agent_client_protocol::schema::v1::SystemPrompt>,
 }
 
 /// After `run_conversation_loop` returns, handle normal exit or fork transition.
@@ -14365,6 +15174,12 @@ async fn handle_fork_or_exit(
     let fork_resp = fork_info.fork_response;
     let fork_models_raw = fork_info.fork_models_raw;
     let new_sid = fork_resp.session_id.0.to_string();
+    // Extension seam (§7.2): the fork's own MCP list, when its
+    // `session.open.before` changed the connection's, is the forked session's
+    // from here on — its resume below, and every loop and fork after it.
+    let fork_mcp_servers = fork_info.mcp_servers;
+    let fork_system_prompt = fork_info.system_prompt;
+    let mcp_servers: &[McpServer] = fork_mcp_servers.as_deref().unwrap_or(mcp_servers);
 
     // Carry the parent session's selectors across the fork, read BEFORE any
     // emit below replaces them with the new session's.
@@ -14467,12 +15282,15 @@ async fn handle_fork_or_exit(
     // this call existed.
     let resumed = if supports_resume {
         let claude = state.read().await.claude_session_options();
-        let resume_req = build_resume_session_request(
-            agent_type,
-            SessionId::new(new_sid.clone()),
-            cwd,
-            mcp_servers.to_vec(),
-            &claude,
+        let resume_req = resume_request_with_system_prompt(
+            build_resume_session_request(
+                agent_type,
+                SessionId::new(new_sid.clone()),
+                cwd,
+                mcp_servers.to_vec(),
+                &claude,
+            ),
+            fork_system_prompt.as_ref(),
         );
         match send_resume_session(&cx, resume_req).await {
             Ok(pair) => Some(pair),
@@ -16200,7 +17018,12 @@ async fn run_conversation_loop(
     // it gets there, and ends every turn with a `usage_update`, which clears
     // this.
     let mut kimi_turn_tail = false;
-    let agy_dir = state.read().await.antigravity_sessions_dir.clone();
+    // The same read takes the connection's extension host-tool queue, for
+    // the cancel paths below (no lock of its own).
+    let (agy_dir, host_tool_queue) = {
+        let s = state.read().await;
+        (s.antigravity_sessions_dir.clone(), s.ext_host_tools.clone())
+    };
     let agy_watch = match agy_dir {
         Some(dir) => {
             crate::parsers::antigravity::background::Watch::start(
@@ -16438,7 +17261,16 @@ async fn run_conversation_loop(
                 // config push is attributable to the prompt (`/model` typed in
                 // chat is one), so codeg stops arbitrating and the agent owns
                 // the selectors. See `SessionState::asserted_config_values`.
-                state.write().await.asserted_config_values.clear();
+                // Extension seam (§7.2, D69): in the same critical section,
+                // take the extension instructions waiting for the first
+                // prompt that goes out (an agent without `systemPrompt`); put
+                // back below if this one is never written. Always empty, and
+                // nothing taken, while no bridge is installed.
+                let pending_instructions = {
+                    let mut s = state.write().await;
+                    s.asserted_config_values.clear();
+                    crate::acp::ext_launch::take_pending_instructions(&mut s)
+                };
                 // Cursor's ACP store carries no per-turn timestamps at all
                 // (see `crate::turn_timings`), so codeg journals its own
                 // observation of the turn span: hash + ordinal here (before
@@ -16463,6 +17295,12 @@ async fn run_conversation_loop(
                 // and cross-client broadcast. Only the final agent-bound prompt
                 // receives the machine routing block derived from agent badges.
                 let delegation_enabled = state.read().await.delegation_enabled;
+                // The waiting instructions ride ahead of this prompt's own
+                // extension frames (deltas D12).
+                let extension_frames = crate::acp::ext_launch::with_pending_instructions(
+                    &pending_instructions,
+                    extension_frames,
+                );
                 let prompt_blocks = prepare_agent_bound_prompt(
                     agent_type,
                     blocks,
@@ -16493,6 +17331,13 @@ async fn run_conversation_loop(
                         },
                     )
                     .await;
+                    if !pending_instructions.is_empty() {
+                        crate::acp::ext_launch::restore_pending_instructions(
+                            state,
+                            pending_instructions,
+                        )
+                        .await;
+                    }
                     continue;
                 }
                 if agent_type == AgentType::Pi {
@@ -16651,6 +17496,15 @@ async fn run_conversation_loop(
                         tracing::warn!(target: "codeg_lib::acp::connection", 
                             "[ACP][{conn_id}] a prompt was not written: its sender withdrew it ({why})"
                         );
+                        // Extension seam (§7.2): the instructions it carried
+                        // wait for the next prompt instead.
+                        if !pending_instructions.is_empty() {
+                            crate::acp::ext_launch::restore_pending_instructions(
+                                state,
+                                pending_instructions,
+                            )
+                            .await;
+                        }
                         emit_with_state(
                             state,
                             emitter,
@@ -17436,6 +18290,26 @@ async fn run_conversation_loop(
                                     .await;
                                     let _ = reply.send(settlement);
                                 }
+                                Some(ConnectionCommand::RespondPermissionDecision {
+                                    request_id,
+                                    decision,
+                                    reason,
+                                    origin,
+                                    reply,
+                                }) => {
+                                    let settled = resolve_permission_decision(
+                                        perms.as_ref(),
+                                        state,
+                                        emitter,
+                                        crate::acp::ext_permission::installed_bridge(),
+                                        request_id,
+                                        decision,
+                                        reason,
+                                        origin,
+                                    )
+                                    .await;
+                                    let _ = reply.send(settled);
+                                }
                                 Some(ConnectionCommand::SetMode { mode_id, reply }) => {
                                     let req = SetSessionModeRequest::new(sid.clone(), mode_id.clone());
                                     let outcome = match cx.send_request_to(Agent, req).block_task().await {
@@ -17686,6 +18560,12 @@ async fn run_conversation_loop(
                                     // What Kimi Code streams until the turn
                                     // is over is not a turn of its own.
                                     kimi_turn_tail = agent_type == AgentType::KimiCode;
+                                    // Extension host-tool calls still waiting
+                                    // their turn are cancelled first, so none
+                                    // starts during the terminal cleanup.
+                                    if crate::acp::ext_bridge::is_installed() {
+                                        host_tool_queue.cancel_pending();
+                                    }
                                     // Also terminate any command runtimes created for this
                                     // session so cancellation does not hang on long-running
                                     // terminal tools.
@@ -17824,6 +18704,12 @@ async fn run_conversation_loop(
                                         Agent,
                                         CancelNotification::new(sid.clone()),
                                     );
+                                    // Extension host-tool calls still waiting
+                                    // their turn are cancelled first, so none
+                                    // starts during the terminal cleanup.
+                                    if crate::acp::ext_bridge::is_installed() {
+                                        host_tool_queue.cancel_pending();
+                                    }
                                     terminal_runtime
                                         .release_all_for_session(sid.0.as_ref())
                                         .await;
@@ -17884,6 +18770,26 @@ async fn run_conversation_loop(
                 let settlement =
                     resolve_permission(perms, state, emitter, request_id, option_id, origin).await;
                 let _ = reply.send(settlement);
+            }
+            Some(ConnectionCommand::RespondPermissionDecision {
+                request_id,
+                decision,
+                reason,
+                origin,
+                reply,
+            }) => {
+                let settled = resolve_permission_decision(
+                    perms.as_ref(),
+                    state,
+                    emitter,
+                    crate::acp::ext_permission::installed_bridge(),
+                    request_id,
+                    decision,
+                    reason,
+                    origin,
+                )
+                .await;
+                let _ = reply.send(settled);
             }
             Some(ConnectionCommand::SetMode { mode_id, reply }) => {
                 let outcome = match set_session_mode(session, state, emitter, mode_id.clone()).await
@@ -18016,6 +18922,11 @@ async fn run_conversation_loop(
                 let cx = session.connection();
                 let sid = session.session_id().clone();
                 let _ = cx.send_notification_to(Agent, CancelNotification::new(sid.clone()));
+                // Extension host-tool calls still waiting their turn are
+                // cancelled first, so none starts during the terminal cleanup.
+                if crate::acp::ext_bridge::is_installed() {
+                    host_tool_queue.cancel_pending();
+                }
                 terminal_runtime
                     .release_all_for_session(sid.0.as_ref())
                     .await;
@@ -18129,10 +19040,21 @@ async fn run_conversation_loop(
                 // handshake (see `SessionState::grok_catalog_broadcast`).
                 state.write().await.grok_catalog_broadcast = None;
                 let claude = state.read().await.claude_session_options();
-                // Extension seam (§7.2): the fork's own result adjusts the
-                // servers its `session/fork` carries.
+                // Extension seam (§7.2, D17, D69): the fork's own result
+                // adjusts the servers its `session/fork` (and the resume after
+                // it) carry — only where the agent takes MCP entries over the
+                // wire at all — and its instructions go the way the launch's
+                // went. Unchanged, and nothing awaited, while extensions had
+                // no part in the fork.
                 let fork_mcp_servers =
-                    crate::acp::ext_launch::fork_mcp_servers(mcp_servers, &extensions);
+                    crate::acp::ext_launch::fork_mcp_servers(mcp_servers, &extensions, || {
+                        agent_takes_codeg_mcp(agent_type)
+                    });
+                let fork_instructions = if extensions.has_instructions() {
+                    crate::acp::ext_launch::plan_fork_instructions(state, &extensions).await
+                } else {
+                    crate::acp::ext_launch::InstructionsDelivery::default()
+                };
                 let result = crate::acp::fork::fork_session(
                     &cx,
                     &sid,
@@ -18141,6 +19063,7 @@ async fn run_conversation_loop(
                     &fork_mcp_servers,
                     &claude,
                     fork_point.as_ref(),
+                    fork_instructions.system_prompt.as_ref(),
                 )
                 .await;
                 match result {
@@ -18149,6 +19072,16 @@ async fn run_conversation_loop(
                             "[ACP] Fork succeeded: new_session_id={}",
                             fork_response.session_id.0
                         );
+                        let fork_system_prompt = fork_instructions.system_prompt.clone();
+                        if extensions.needs_delivery() {
+                            crate::acp::ext_launch::stash_fork_instructions(
+                                state,
+                                emitter,
+                                &extensions,
+                                fork_instructions,
+                            )
+                            .await;
+                        }
                         return Ok(Some(ForkExitInfo {
                             fork_response,
                             fork_models_raw,
@@ -18156,6 +19089,11 @@ async fn run_conversation_loop(
                             original_session_id: sid.0.to_string(),
                             reply,
                             connection: cx,
+                            mcp_servers: match fork_mcp_servers {
+                                std::borrow::Cow::Owned(list) => Some(list),
+                                std::borrow::Cow::Borrowed(_) => None,
+                            },
+                            system_prompt: fork_system_prompt,
                         }));
                     }
                     Err(e) => {
@@ -18165,6 +19103,12 @@ async fn run_conversation_loop(
                 }
             }
             Some(ConnectionCommand::Disconnect) | None => {
+                // Extension seam (§7.5): the connection is being let go, and
+                // the caller releases the session's terminals next — no
+                // host-tool call still waiting for its turn starts meanwhile.
+                if crate::acp::ext_bridge::is_installed() {
+                    host_tool_queue.close();
+                }
                 break;
             }
         }
@@ -29657,6 +30601,803 @@ mod tests {
             PermissionQueue::default(),
             Arc::new(std::sync::Mutex::new(Vec::new())),
         )
+    }
+
+    // ── Extension permission chain (extensions plan §7.4, stream X1) ────────
+    //
+    // A request an extension decides first keeps its FIFO place without a
+    // card; its result settles through the one settle path or hands it to the
+    // user in place. Driven on the stub queue, with a real `SessionState` to
+    // read the published events back from.
+
+    fn x1_options() -> Vec<PermissionOptionInfo> {
+        vec![
+            PermissionOptionInfo {
+                option_id: "yes".to_string(),
+                name: "Allow".to_string(),
+                kind: "allow_once".to_string(),
+                meta: None,
+            },
+            PermissionOptionInfo {
+                option_id: "no".to_string(),
+                name: "Reject".to_string(),
+                kind: "reject_once".to_string(),
+                meta: None,
+            },
+        ]
+    }
+
+    /// Admit `id` as "an extension is deciding" (with `x1_options`); `true`
+    /// when it took the head of the queue.
+    fn admit_deciding_stub(
+        queue: &mut PermissionQueue<StubResponder>,
+        log: &StubLog,
+        id: &str,
+        withdrawn: Arc<std::sync::atomic::AtomicBool>,
+    ) -> bool {
+        queue.admit_deciding(
+            StubResponder {
+                request_id: id.to_string(),
+                log: Arc::clone(log),
+                withdrawn,
+            },
+            QueuedPermission {
+                request_id: id.to_string(),
+                tool_call: serde_json::json!({ "toolCallId": format!("call-{id}") }),
+                options: x1_options(),
+            },
+            None,
+        )
+    }
+
+    fn x1_state() -> Arc<RwLock<SessionState>> {
+        Arc::new(RwLock::new(SessionState::new(
+            "conn".to_string(),
+            AgentType::Codex,
+            None,
+            "main".to_string(),
+            None,
+        )))
+    }
+
+    fn x1_bridge(
+        hooks: &Arc<codeg_extension::testing::FakeHooks>,
+    ) -> crate::acp::ext_bridge::ExtensionBridge {
+        crate::acp::ext_bridge::ExtensionBridge {
+            hooks: hooks.clone() as Arc<dyn codeg_extension::hooks::ExtensionHooks>,
+            ..crate::acp::ext_bridge::ExtensionBridge::noop()
+        }
+    }
+
+    async fn x1_events(state: &Arc<RwLock<SessionState>>) -> Vec<AcpEvent> {
+        state
+            .read()
+            .await
+            .recent_events_after(0)
+            .unwrap_or_default()
+            .iter()
+            .map(|envelope| envelope.payload.clone())
+            .collect()
+    }
+
+    fn x1_shown(events: &[AcpEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AcpEvent::PermissionRequest { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn x1_answer(by: &str, option_id: &str) -> crate::acp::ext_permission::ChainOutcome {
+        crate::acp::ext_permission::ChainOutcome::Answer {
+            option_id: option_id.to_string(),
+            origin: PermissionAnswerOrigin::Extension {
+                instance: codeg_extension::testing::instance(by),
+            },
+            reason: None,
+        }
+    }
+
+    fn x1_ask() -> crate::acp::ext_permission::ChainOutcome {
+        crate::acp::ext_permission::ChainOutcome::Ask {
+            reason: codeg_extension::hooks::AskReason::NoDecision,
+        }
+    }
+
+    #[test]
+    fn ext_permission_queued_request_keeps_its_fifo_place_while_an_extension_decides() {
+        let (mut q, log) = stub_queue();
+        // The first request is parked for an extension: no card, but the head
+        // of the queue is taken.
+        assert!(admit_deciding_stub(&mut q, &log, "a", Default::default()));
+        assert_eq!(q.showing.as_deref(), Some("a"));
+        // The second arrives and waits behind it, unshown.
+        assert!(admit_stub(&mut q, &log, "b").is_none());
+        assert_eq!(q.waiting_len(), 1);
+        // The chain hands the first to the user: shown first, in its place.
+        assert!(q.finish_deciding("a", None));
+        let shown = q.release_held("a").expect("the first card goes up now");
+        assert_eq!(shown.request_id, "a");
+        // Answering it promotes the second: the order they arrived in.
+        let resolved = q.resolve("a", "yes".to_string());
+        assert_eq!(
+            resolved.next.map(|card| card.request_id).as_deref(),
+            Some("b")
+        );
+
+        // A deciding request behind a card never jumps ahead, and is held —
+        // not shown — when its turn comes while the chain still runs.
+        let (mut q, log) = stub_queue();
+        admit_stub(&mut q, &log, "x");
+        assert!(!admit_deciding_stub(&mut q, &log, "y", Default::default()));
+        admit_stub(&mut q, &log, "z");
+        let Some(Departure::Shown { next }) = q.withdraw("x") else {
+            panic!("x was on screen");
+        };
+        assert!(next.is_none(), "y is held, not published");
+        assert_eq!(q.showing.as_deref(), Some("y"));
+        assert!(q.finish_deciding("y", None));
+        assert_eq!(
+            q.release_held("y").map(|card| card.request_id).as_deref(),
+            Some("y")
+        );
+        let resolved = q.resolve("y", "no".to_string());
+        assert_eq!(
+            resolved.next.map(|card| card.request_id).as_deref(),
+            Some("z")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ext_permission_slow_hook_does_not_block_acp_updates() {
+        // A 5 s chain runs on its own task and holds no lock meanwhile: the
+        // queue (and so every other request and answer) stays usable.
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        hooks.delay(
+            codeg_extension::capability::HookEvent::PermissionRequest,
+            std::time::Duration::from_secs(5),
+        );
+        let bridge: &'static crate::acp::ext_bridge::ExtensionBridge =
+            Box::leak(Box::new(x1_bridge(&hooks)));
+        let log: StubLog = Default::default();
+        let perms = Arc::new(tokio::sync::Mutex::new(
+            PermissionQueue::<StubResponder>::default(),
+        ));
+        assert!(admit_deciding_stub(
+            &mut *perms.lock().await,
+            &log,
+            "a",
+            Default::default()
+        ));
+        let state = x1_state();
+        let decision = ExtensionDecision {
+            chain: crate::acp::ext_permission::hook_chain_for(bridge).expect("a chain"),
+            input: crate::acp::ext_permission::hook_input(
+                None,
+                None,
+                AgentType::Codex,
+                "a",
+                &serde_json::json!({}),
+                &x1_options(),
+            ),
+        };
+        let chain = tokio::spawn({
+            let (perms, state) = (Arc::clone(&perms), Arc::clone(&state));
+            async move {
+                run_permission_chain(
+                    bridge,
+                    decision,
+                    perms.as_ref(),
+                    &state,
+                    &EventEmitter::Noop,
+                    "a".to_string(),
+                )
+                .await
+            }
+        });
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            hooks.call_count(codeg_extension::capability::HookEvent::PermissionRequest),
+            1
+        );
+        assert!(!chain.is_finished());
+        // Meanwhile another request comes and goes.
+        {
+            let mut queue = perms.lock().await;
+            assert!(admit_stub(&mut queue, &log, "b").is_none());
+            assert!(queue.resolve("b", "yes".to_string()).answered);
+        }
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        chain.await.expect("join");
+        // No extension took a position: the user decides, in place.
+        assert_eq!(x1_shown(&x1_events(&state).await), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn ext_permission_withdrawn_request_while_deciding_is_never_shown() {
+        let state = x1_state();
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+        // Withdrawn and retired while the chain runs.
+        let log: StubLog = Default::default();
+        let perms = tokio::sync::Mutex::new(PermissionQueue::<StubResponder>::default());
+        let marker = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        admit_deciding_stub(&mut *perms.lock().await, &log, "a", Arc::clone(&marker));
+        marker.store(true, std::sync::atomic::Ordering::SeqCst);
+        let departure = perms.lock().await.withdraw("a");
+        assert!(matches!(departure, Some(Departure::Held { next: None })));
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [("a".to_string(), StubSettled::Cancelled)]
+        );
+        // Withdrawn but not retired yet when the chain hands it over: still
+        // never shown; its watcher retires it.
+        let marker = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        admit_deciding_stub(&mut *perms.lock().await, &log, "b", Arc::clone(&marker));
+        marker.store(true, std::sync::atomic::Ordering::SeqCst);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "b",
+            x1_ask(),
+            None,
+            None,
+        )
+        .await;
+        assert!(matches!(
+            perms.lock().await.withdraw("b"),
+            Some(Departure::Held { next: None })
+        ));
+        let events = x1_events(&state).await;
+        assert!(x1_shown(&events).is_empty(), "{events:?}");
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, AcpEvent::PermissionResolved { .. })));
+    }
+
+    #[tokio::test]
+    async fn ext_permission_turn_cancel_drains_a_request_still_deciding() {
+        let state = x1_state();
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        assert!(!admit_deciding_stub(&mut q, &log, "b", Default::default()));
+        // The drain answers both, and has no card on screen to compensate.
+        assert_eq!(q.drain(), None);
+        let mut settled = log.lock().unwrap().clone();
+        settled.sort();
+        assert_eq!(
+            settled,
+            [
+                ("a".to_string(), StubSettled::Cancelled),
+                ("b".to_string(), StubSettled::Cancelled)
+            ]
+        );
+        // The chain's late result settles nothing.
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        assert!(x1_events(&state).await.is_empty());
+        assert_eq!(log.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ext_permission_first_answer_wins_between_hook_and_user() {
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+
+        // The user first (the request was handed over and shown): the
+        // chain's later allow finds nothing.
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        let user = resolve_permission_locked(
+            &mut q,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a".to_string(),
+            "no".to_string(),
+            PermissionAnswerOrigin::User,
+            None,
+        )
+        .await;
+        assert_eq!(
+            user,
+            crate::acp::ext_permission::PermissionSettlement::Settled
+        );
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        let origins: Vec<Option<PermissionAnswerOrigin>> = x1_events(&state)
+            .await
+            .into_iter()
+            .filter_map(|event| match event {
+                AcpEvent::PermissionResolved { origin, .. } => Some(origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(origins, [Some(PermissionAnswerOrigin::User)]);
+        assert_eq!(log.lock().unwrap().len(), 1);
+
+        // The chain first: the user's later answer is NotFound.
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "b", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "b",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        let user = resolve_permission_locked(
+            &mut *perms.lock().await,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "b".to_string(),
+            "no".to_string(),
+            PermissionAnswerOrigin::User,
+            None,
+        )
+        .await;
+        assert_eq!(
+            user,
+            crate::acp::ext_permission::PermissionSettlement::NotFound
+        );
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [("b".to_string(), StubSettled::Selected)]
+        );
+    }
+
+    #[tokio::test]
+    async fn ext_permission_refused_extension_answer_moves_the_request_to_the_user_in_place() {
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        admit_stub(&mut q, &log, "b");
+        let perms = tokio::sync::Mutex::new(q);
+        // An option this request does not offer: InvalidState, and the
+        // request is shown in its own place — the head — not left stuck.
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "maybe"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(x1_shown(&x1_events(&state).await), ["a"]);
+        assert!(log.lock().unwrap().is_empty(), "nothing answered the agent");
+        {
+            let queue = perms.lock().await;
+            assert_eq!(queue.showing.as_deref(), Some("a"));
+            assert_eq!(queue.waiting_len(), 1);
+        }
+
+        // The switch turned off between the chain starting and its result:
+        // the same, for a request waiting behind a card — shown when promoted.
+        let state = x1_state();
+        let instance = codeg_extension::testing::instance("acme.guard");
+        hooks.set_auto_answer(instance, false);
+        let (mut q, log) = stub_queue();
+        admit_stub(&mut q, &log, "c");
+        admit_deciding_stub(&mut q, &log, "d", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "d",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        let resolved = perms.lock().await.resolve("c", "yes".to_string());
+        assert_eq!(
+            resolved.next.map(|card| card.request_id).as_deref(),
+            Some("d")
+        );
+    }
+
+    #[tokio::test]
+    async fn ext_permission_extension_answer_records_its_origin_and_approval() {
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        let events = x1_events(&state).await;
+        let instance = codeg_extension::testing::instance("acme.guard");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AcpEvent::PermissionResolved {
+                origin: Some(PermissionAnswerOrigin::Extension { instance: who }),
+                option_id: Some(option),
+                ..
+            } if *who == instance && option == "yes"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AcpEvent::ToolApproval { approval }
+                if approval.origin == "extension"
+                    && approval.tool_call_id == "call-a"
+                    && approval.option_kind == "allow_once"
+        )));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AcpEvent::SessionNotice { .. })));
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [("a".to_string(), StubSettled::Selected)]
+        );
+        // Never shown: it was decided before its card went up.
+        assert!(x1_shown(&events).is_empty());
+    }
+
+    #[tokio::test]
+    async fn ext_permission_revoked_activation_result_is_not_used() {
+        // The deciding extension was disabled between its result and its
+        // use: the gate refuses the commit and the request goes to the user.
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let gone = codeg_extension::testing::activation("acme.gone", "g1");
+        hooks.on_permission(codeg_extension::testing::hooks::permission_allowed(
+            &gone, "yes", false,
+        ));
+        let bridge = x1_bridge(&hooks);
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        let decision = ExtensionDecision {
+            chain: crate::acp::ext_permission::hook_chain_for(&bridge).expect("a chain"),
+            input: crate::acp::ext_permission::hook_input(
+                None,
+                None,
+                AgentType::Codex,
+                "a",
+                &serde_json::json!({}),
+                &x1_options(),
+            ),
+        };
+        run_permission_chain(
+            &bridge,
+            decision,
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            "a".to_string(),
+        )
+        .await;
+        let events = x1_events(&state).await;
+        assert_eq!(x1_shown(&events), ["a"]);
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, AcpEvent::PermissionResolved { .. })));
+        assert!(log.lock().unwrap().is_empty());
+
+        // Published (current) activation: the same result is used.
+        bridge
+            .gate
+            .publish(gone.clone(), || Ok::<(), ()>(()))
+            .expect("publish");
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "b", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        let decision = ExtensionDecision {
+            chain: crate::acp::ext_permission::hook_chain_for(&bridge).expect("a chain"),
+            input: crate::acp::ext_permission::hook_input(
+                None,
+                None,
+                AgentType::Codex,
+                "b",
+                &serde_json::json!({}),
+                &x1_options(),
+            ),
+        };
+        run_permission_chain(
+            &bridge,
+            decision,
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            "b".to_string(),
+        )
+        .await;
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [("b".to_string(), StubSettled::Selected)]
+        );
+    }
+
+    #[tokio::test]
+    async fn ext_permission_answer_revoked_before_its_claim_is_refused_and_keeps_the_mark() {
+        // Revoked after the chain answered but before the responder is
+        // claimed: the claim (inside the gate's commit) refuses it, the
+        // request goes to the user in place, and the chain's "cannot allow"
+        // mark stays on it for a later extension allow.
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+        let dep = codeg_extension::testing::activation("acme.guard", "g1");
+        bridge
+            .gate
+            .publish(dep.clone(), || Ok::<(), ()>(()))
+            .expect("publish");
+        let _revocation = bridge
+            .gate
+            .revoke(
+                &dep.instance,
+                &codeg_extension::gate::ExpectedActivation::Current,
+            )
+            .expect("revoke");
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "yes"),
+            None,
+            Some(std::slice::from_ref(&dep)),
+        )
+        .await;
+        assert!(log.lock().unwrap().is_empty(), "nothing answered the agent");
+        let events = x1_events(&state).await;
+        assert_eq!(x1_shown(&events), ["a"]);
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, AcpEvent::PermissionResolved { .. })));
+
+        // A stale result's "cannot allow" mark is still recorded.
+        let gone = codeg_extension::testing::activation("acme.gone", "g1");
+        let mut result =
+            codeg_extension::testing::hooks::permission_allowed(&gone, "yes", false);
+        result.cannot_allow = Some(codeg_extension::hooks::CannotAllowReason::RawInputTruncated);
+        hooks.on_permission(result);
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "b", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        let decision = ExtensionDecision {
+            chain: crate::acp::ext_permission::hook_chain_for(&bridge).expect("a chain"),
+            input: crate::acp::ext_permission::hook_input(
+                None,
+                None,
+                AgentType::Codex,
+                "b",
+                &serde_json::json!({}),
+                &x1_options(),
+            ),
+        };
+        run_permission_chain(
+            &bridge,
+            decision,
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            "b".to_string(),
+        )
+        .await;
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(x1_shown(&x1_events(&state).await), ["b"]);
+        assert_eq!(
+            perms.lock().await.extension_answer_state("b"),
+            Some((false, true))
+        );
+    }
+
+    #[tokio::test]
+    async fn ext_permission_respond_decision_finds_a_request_still_deciding() {
+        // CCR M1-1: an extension's `permissions/respond` reaches a request no
+        // card shows yet. A reject settles it; an allow while the chain runs
+        // is refused; a decision with no single option is refused too.
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = x1_bridge(&hooks);
+        let origin = PermissionAnswerOrigin::Extension {
+            instance: codeg_extension::testing::instance("acme.guard"),
+        };
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        let (allow, picked) = resolve_permission_decision(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a".to_string(),
+            codeg_extension::hooks::PermissionDecision::AllowOnce,
+            None,
+            origin.clone(),
+        )
+        .await;
+        assert!(matches!(
+            allow,
+            crate::acp::ext_permission::PermissionSettlement::InvalidState { .. }
+        ));
+        assert_eq!(picked.as_deref(), Some("yes"));
+        let (always, picked) = resolve_permission_decision(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a".to_string(),
+            codeg_extension::hooks::PermissionDecision::AllowAlways,
+            None,
+            origin.clone(),
+        )
+        .await;
+        assert!(matches!(
+            always,
+            crate::acp::ext_permission::PermissionSettlement::InvalidState { .. }
+        ));
+        assert_eq!(picked, None);
+        let (reject, picked) = resolve_permission_decision(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a".to_string(),
+            codeg_extension::hooks::PermissionDecision::RejectOnce,
+            Some("not on main".to_string()),
+            origin.clone(),
+        )
+        .await;
+        assert_eq!(
+            reject,
+            crate::acp::ext_permission::PermissionSettlement::Settled
+        );
+        assert_eq!(picked.as_deref(), Some("no"));
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [("a".to_string(), StubSettled::Selected)]
+        );
+        let told = x1_events(&state).await.into_iter().any(|event| {
+            matches!(
+                event,
+                AcpEvent::SessionNotice { notice }
+                    if notice.description.as_deref() == Some("not on main")
+            )
+        });
+        assert!(told);
+        // Gone now.
+        let (gone, picked) = resolve_permission_decision(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a".to_string(),
+            codeg_extension::hooks::PermissionDecision::RejectOnce,
+            None,
+            origin,
+        )
+        .await;
+        assert_eq!(
+            gone,
+            crate::acp::ext_permission::PermissionSettlement::NotFound
+        );
+        assert_eq!(picked, None);
+    }
+
+    #[tokio::test]
+    async fn ext_permission_policy_owner_takes_over_a_request_whose_session_moved_under_it() {
+        // The session came under an explicit policy (here: the root crate's
+        // IM probe) while an extension decided: the extension's answer is
+        // refused, and the card goes up for the policy owner to answer — the
+        // request is not stuck at the head of the queue.
+        struct Governs;
+        impl crate::acp::ext_bridge::ExplicitPermissionPolicy for Governs {
+            fn governs(&self, connection_id: &str) -> bool {
+                connection_id == "conn"
+            }
+        }
+        let hooks = codeg_extension::testing::FakeHooks::new();
+        let bridge = crate::acp::ext_bridge::ExtensionBridge {
+            explicit_policy: Some(Arc::new(Governs)),
+            ..x1_bridge(&hooks)
+        };
+        let state = x1_state();
+        let (mut q, log) = stub_queue();
+        admit_deciding_stub(&mut q, &log, "a", Default::default());
+        let perms = tokio::sync::Mutex::new(q);
+        settle_chain_outcome(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a",
+            x1_answer("acme.guard", "yes"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(x1_shown(&x1_events(&state).await), ["a"]);
+        let owner = resolve_permission_locked(
+            &mut *perms.lock().await,
+            &state,
+            &EventEmitter::Noop,
+            Some(&bridge),
+            "a".to_string(),
+            "no".to_string(),
+            PermissionAnswerOrigin::ChatChannel,
+            None,
+        )
+        .await;
+        assert_eq!(
+            owner,
+            crate::acp::ext_permission::PermissionSettlement::Settled
+        );
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            [("a".to_string(), StubSettled::Selected)]
+        );
     }
 
     #[test]

@@ -8012,7 +8012,23 @@ fn decode_user_text(raw: &str) -> std::borrow::Cow<'_, str> {
 /// blocks go through this one function, so a record decodes the same on every
 /// path that compares or counts it.
 fn normalize_user_text(raw: &str) -> String {
-    strip_blocked_resource_mentions(&decode_user_text(raw))
+    let decoded = decode_user_text(raw);
+    let mut text = strip_blocked_resource_mentions(&decoded);
+    // The clean-up above strips every internal frame, the `send-ref v1` frame
+    // of a prompt an extension rewrote included — before the shared layer
+    // (`RouteSanitized`) can read its send id. Its bytes go back on the end,
+    // verbatim, for that layer to read and strip (plan §7.3) — only behind
+    // text the person wrote: a record holding nothing but frames (an adapter
+    // that stores each ACP text block as its own record) stays empty, so the
+    // frame-only filters still drop it and its send id is simply not
+    // recovered (no marker, never a phantom turn).
+    if !text.is_empty() {
+        if let Some(frame) = crate::acp::agent_mentions::first_send_ref_frame(&decoded) {
+            text.push_str("\n\n");
+            text.push_str(frame);
+        }
+    }
+    text
 }
 
 fn strip_blocked_resource_mentions(input: &str) -> String {
@@ -8037,6 +8053,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
 
         if matches!(msg.role, MessageRole::User) {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::User,
                 blocks: msg.content.clone(),
@@ -8052,6 +8070,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             i += 1;
         } else if matches!(msg.role, MessageRole::System) {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::System,
                 blocks: msg.content.clone(),
@@ -8093,6 +8113,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             }
 
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::Assistant,
                 blocks,

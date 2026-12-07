@@ -141,6 +141,38 @@ describe("aux panel tab order", () => {
     ])
   })
 
+  it("keeps extension tabs where they are, whether their extension is here or not", () => {
+    const board = "ext:acme.jira:board"
+    const order = parseAuxTabOrder([
+      "git_log",
+      board,
+      "ext:not-a-key",
+      "ext:dev:acme.notes:list",
+      board,
+      "session_details",
+      "file_tree",
+      "changes",
+      "automations",
+      "tasks",
+      "issues",
+      "pull_requests",
+    ])
+    // Kept in place, once; a malformed `ext:` entry is not a tab. (Every
+    // built-in is listed, so none is inserted ahead of them.)
+    expect(order.slice(0, 3)).toEqual([
+      "git_log",
+      board,
+      "ext:dev:acme.notes:list",
+    ])
+    expect(order.filter((tab) => tab === board)).toHaveLength(1)
+    expect(order).not.toContain("ext:not-a-key")
+    expect(order).toHaveLength(AUX_PANEL_TABS.length + 2)
+
+    saveAuxTabOrder(order)
+    resetAuxTabOrderCacheForTests()
+    expect(loadAuxTabOrder()).toEqual(order)
+  })
+
   it("reads anything but an array as the built-in order", () => {
     for (const raw of [null, undefined, "git_log", 3, { order: custom }]) {
       expect(parseAuxTabOrder(raw)).toEqual(DEFAULT_AUX_TAB_ORDER)
