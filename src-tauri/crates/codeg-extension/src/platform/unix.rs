@@ -13,7 +13,7 @@
 //! gets no explicit entries, but one inherited from a parent directory that
 //! carries inheritable entries is not looked at by [`verify_private`].
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -24,6 +24,8 @@ use super::PlatformError;
 
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
+/// `DIR_MODE` as libc's `mode_t` (`u32` on Linux, `u16` on macOS).
+const DIR_MODE_T: libc::mode_t = 0o700;
 
 pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
     DirBuilder::new().mode(DIR_MODE).create(path)?;
@@ -39,12 +41,12 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
 /// descriptor that does not follow a link swapped in at `path`.
 ///
 /// A umask that takes the owner's own read bit (say `0o477`, which leaves
-/// `mkdir` at `0300`) makes that read-only open fail. Then the mode is set by
-/// path, after `lstat` confirms `path` is still a directory and not a link.
-/// Should a link be swapped in between the two (only someone who can write
-/// to the parent directory could), `chmod` would follow it, but all it can
-/// do is set `0700` on something: it never grants the group or others
-/// anything.
+/// `mkdir` at `0300`) makes that read-only open fail. Then the mode is set
+/// with `fchmodat(AT_SYMLINK_NOFOLLOW)`, which needs no read access and never
+/// follows a link at `path` (macOS natively; glibc 2.32+ and musl through an
+/// `O_PATH|O_NOFOLLOW` descriptor). Where the C library cannot do that
+/// (older glibc answers `ENOTSUP`), the call fails and the caller removes the
+/// directory: it is never chmod'ed through a path that could be a link.
 fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
     let opened = OpenOptions::new()
         .read(true)
@@ -53,10 +55,26 @@ fn set_exact_dir_mode(path: &Path) -> io::Result<()> {
     match opened {
         Ok(dir) => dir.set_permissions(Permissions::from_mode(DIR_MODE)),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            if !fs::symlink_metadata(path)?.file_type().is_dir() {
-                return Err(error);
+            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} contains a NUL byte", path.display()),
+                )
+            })?;
+            // SAFETY: `c_path` is a NUL-terminated string that outlives the
+            // call; AT_FDCWD resolves a relative path as the open above did.
+            let rc = unsafe {
+                libc::fchmodat(
+                    libc::AT_FDCWD,
+                    c_path.as_ptr(),
+                    DIR_MODE_T,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
             }
-            fs::set_permissions(path, Permissions::from_mode(DIR_MODE))
+            Ok(())
         }
         Err(error) => Err(error),
     }

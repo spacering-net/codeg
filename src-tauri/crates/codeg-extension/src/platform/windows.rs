@@ -88,6 +88,8 @@ pub(super) fn create_private_dir(path: &Path) -> Result<(), PlatformError> {
 }
 
 pub(super) fn create_private_dir_all(path: &Path) -> Result<(), PlatformError> {
+    // Refuse a path with a NUL before creating any of its parents.
+    wide_path(path)?;
     super::create_missing_levels(path, create_private_dir)
 }
 
@@ -178,6 +180,8 @@ fn with_cleanup_failure(error: PlatformError, path: &Path, cleanup: io::Error) -
 }
 
 pub(super) fn volume_supports_persistent_acls(path: &Path) -> Result<bool, PlatformError> {
+    // A path with a NUL is refused, not answered for some valid ancestor.
+    wide_path(path)?;
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
