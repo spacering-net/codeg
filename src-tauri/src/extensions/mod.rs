@@ -200,8 +200,37 @@ impl HostServices {
     /// "follow the system" mode the backend has no system language of its
     /// own and answers `en`.
     pub async fn interface_locale(&self) -> String {
-        // NOT_IMPLEMENTED(R2)
-        "en".to_owned()
+        use crate::commands::system_settings_store::load_system_language_settings;
+        use crate::models::system::{AppLocale, LanguageMode};
+
+        let settings = match load_system_language_settings(&self.db.conn).await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::debug!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[extensions] could not read the language settings, using en: {error}"
+                );
+                return "en".to_owned();
+            }
+        };
+        if settings.mode != LanguageMode::Manual {
+            return "en".to_owned();
+        }
+        // The message files' names (`codeg_extension::text::APP_LOCALES`),
+        // not the settings values (`zh_cn`): plan deltas D42.
+        let locale = match settings.language {
+            AppLocale::En => "en",
+            AppLocale::ZhCn => "zh-CN",
+            AppLocale::ZhTw => "zh-TW",
+            AppLocale::Ja => "ja",
+            AppLocale::Ko => "ko",
+            AppLocale::Es => "es",
+            AppLocale::De => "de",
+            AppLocale::Fr => "fr",
+            AppLocale::Pt => "pt",
+            AppLocale::Ar => "ar",
+        };
+        locale.to_owned()
     }
 }
 

@@ -3,23 +3,41 @@
 //! pipes, the handshake, and winding a connection down.
 //!
 //! Owner after wave 0: R2. R1's coordinator is the only caller.
+//!
+//! The handshake and draining frames (`initialize`, `initialized`,
+//! `shutdown`, `exit`) are written without a gate commit: a resident
+//! extension handshakes before its activation is published, a migration run
+//! is never published, and draining follows the revocation (see the module
+//! docs of [`super::rpc`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use codeg_extension::api::ApiVersion;
 use codeg_extension::gate::RevocationGate;
 use codeg_extension::ids::ActivationRef;
-use codeg_extension::protocol::{InitializeParams, InitializeResult};
+use codeg_extension::platform_key::PlatformKey;
+use codeg_extension::protocol::{
+    InitializeExtension, InitializeParams, InitializeResult, HANDSHAKE_TIMEOUT, INITIALIZE,
+    INITIALIZED, SHUTDOWN,
+};
 use codeg_extension::runtime::{
-    ActivationSpec, AttachedRuntime, InboundDispatcher, ProcessAttachment, TransportLifecycle,
+    ActivationSpec, AttachedRuntime, InboundDispatcher, ProcessAttachment, ProcessExit,
+    RequestOptions, RunMode, RuntimeHandle, TransportLifecycle,
 };
 use codeg_extension::ExtError;
+use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::process::LogSink;
-use super::rpc::{RpcConnection, RpcLimits};
+use super::rpc::{RpcConnection, RpcDeps, RpcIo, RpcLimits};
 use crate::extensions::HostServices;
+
+/// How long draining waits for `exit` to be written and stdin closed before
+/// closing the connection anyway (the process is ended right after).
+const EXIT_FLUSH_LIMIT: Duration = Duration::from_secs(1);
 
 /// What [`Transport`] needs.
 pub struct TransportDeps {
@@ -36,13 +54,32 @@ pub struct TransportDeps {
     pub limits: RpcLimits,
 }
 
+type Connections = Mutex<HashMap<ActivationRef, Arc<RpcConnection>>>;
+
+fn lock_connections(
+    connections: &Connections,
+) -> MutexGuard<'_, HashMap<ActivationRef, Arc<RpcConnection>>> {
+    connections.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Removes `connection` from `connections` if it is still the one attached
+/// for its activation (a restarted process may have replaced it).
+fn forget(connections: &Connections, connection: &Arc<RpcConnection>) {
+    let mut map = lock_connections(connections);
+    let attached = map
+        .get(connection.activation())
+        .is_some_and(|current| Arc::ptr_eq(current, connection));
+    if attached {
+        map.remove(connection.activation());
+    }
+}
+
 /// Every attached connection, by activation. One per host.
 pub struct Transport {
-    // Skeleton (R2): read once attaching is implemented.
-    #[allow(dead_code)]
     deps: TransportDeps,
-    #[allow(dead_code)]
-    connections: Mutex<HashMap<ActivationRef, Arc<RpcConnection>>>,
+    /// Shared (weakly) with the per-connection exit watchers, which remove
+    /// their connection when its process ends.
+    connections: Arc<Connections>,
 }
 
 impl Transport {
@@ -50,22 +87,54 @@ impl Transport {
     pub fn new(deps: TransportDeps) -> Arc<Self> {
         Arc::new(Self {
             deps,
-            connections: Mutex::new(HashMap::new()),
+            connections: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     /// The connection attached for `activation`, if any.
     pub fn connection(&self, activation: &ActivationRef) -> Option<Arc<RpcConnection>> {
-        // NOT_IMPLEMENTED(R2)
-        let _ = activation;
-        None
+        lock_connections(&self.connections).get(activation).cloned()
     }
 
     /// Closes every connection at once (the end of the stop budget at
     /// shutdown); pending requests fail `unavailable`.
     pub fn close_all(&self, reason: &str) {
-        // NOT_IMPLEMENTED(R2)
-        let _ = reason;
+        let all: Vec<Arc<RpcConnection>> = lock_connections(&self.connections)
+            .drain()
+            .map(|(_, connection)| connection)
+            .collect();
+        for connection in all {
+            connection.close(reason);
+        }
+    }
+
+    /// Closes `connection` when its process exits (or as soon as it is
+    /// closed otherwise), then removes it from the table unless a restarted
+    /// process replaced it meanwhile.
+    fn watch_exit(&self, connection: &Arc<RpcConnection>, exited: oneshot::Receiver<ProcessExit>) {
+        let connection = Arc::clone(connection);
+        let connections: Weak<Connections> = Arc::downgrade(&self.connections);
+        tokio::spawn(async move {
+            let reason = tokio::select! {
+                biased;
+                _ = connection.closed() => None,
+                exit = exited => match exit {
+                    Ok(exit) => Some(format!("the extension process ended ({})", exit.description)),
+                    // R1 lost track of the process: stdout's end still
+                    // closes the connection.
+                    Err(_) => {
+                        connection.closed().await;
+                        None
+                    }
+                },
+            };
+            if let Some(reason) = reason {
+                connection.close(&reason);
+            }
+            if let Some(connections) = connections.upgrade() {
+                forget(&connections, &connection);
+            }
+        });
     }
 }
 
@@ -75,28 +144,95 @@ impl Transport {
 /// directory), the granted capabilities, the settings (in
 /// `RunMode::Migrate` only the non-secret values, with `setSecretKeys`), the
 /// interface language, the platform and the mode.
+///
+/// Errors: `unavailable` on a platform extensions do not support;
+/// `internal` when `spec` is not `activation`'s instance. Never log the
+/// result's settings (its `Debug` prints keys only).
 pub fn initialize_params(
     spec: &ActivationSpec,
     activation: &ActivationRef,
     locale: &str,
 ) -> Result<InitializeParams, ExtError> {
-    // NOT_IMPLEMENTED(R2)
-    let _ = (spec, activation, locale);
-    Err(ExtError::not_implemented("R2"))
+    if spec.instance != activation.instance {
+        return Err(ExtError::internal(format!(
+            "the activation {activation} does not belong to extension {}",
+            spec.instance
+        )));
+    }
+    let platform = PlatformKey::current().ok_or_else(|| {
+        ExtError::unavailable("extensions are not supported on the platform Codeg runs on")
+    })?;
+    let mut settings = spec.settings.values.clone();
+    let set_secret_keys: Vec<String> = match spec.mode {
+        RunMode::Normal => Vec::new(),
+        RunMode::Migrate => {
+            // `LaunchSettings` never holds secret values in migrate mode;
+            // drop the keys once more so none can slip through.
+            let keys: Vec<String> = spec.settings.set_secret_keys.iter().cloned().collect();
+            for key in &keys {
+                settings.remove(key);
+            }
+            keys
+        }
+    };
+    Ok(InitializeParams {
+        api: ApiVersion::CURRENT,
+        codeg_version: env!("CARGO_PKG_VERSION").to_owned(),
+        extension: InitializeExtension {
+            id: spec.instance.extension_id().clone(),
+            instance: activation.instance.clone(),
+            activation: activation.activation.clone(),
+            name: spec.manifest.title.resolve(locale).to_owned(),
+            version: spec.manifest.version.to_string(),
+            data_dir: spec.data_dir.to_string_lossy().into_owned(),
+        },
+        // A `BTreeSet`: already in its canonical order.
+        granted_capabilities: spec.granted.iter().copied().collect(),
+        settings,
+        set_secret_keys,
+        locale: locale.to_owned(),
+        platform,
+        mode: spec.mode,
+    })
 }
 
 /// Runs the handshake on a fresh connection: `initialize` with `params`, the
 /// extension's answer, the `initialized` notification. Fails `timeout` when
 /// it does not complete within `limit` (10 s,
-/// `codeg_extension::protocol::HANDSHAKE_TIMEOUT`).
+/// `codeg_extension::protocol::HANDSHAKE_TIMEOUT`); any failure closes the
+/// connection.
 pub async fn handshake(
     connection: &RpcConnection,
     params: InitializeParams,
     limit: Duration,
 ) -> Result<InitializeResult, ExtError> {
-    // NOT_IMPLEMENTED(R2)
-    let _ = (connection, params, limit);
-    Err(ExtError::not_implemented("R2"))
+    let outcome = run_handshake(connection, params, limit).await;
+    if let Err(error) = &outcome {
+        connection.close(&format!("the handshake failed: {}", error.message));
+    }
+    outcome
+}
+
+async fn run_handshake(
+    connection: &RpcConnection,
+    params: InitializeParams,
+    limit: Duration,
+) -> Result<InitializeResult, ExtError> {
+    let params = serde_json::to_value(&params).map_err(|error| {
+        ExtError::internal(format!(
+            "the initialize params could not be serialized: {error}"
+        ))
+    })?;
+    let answer = connection
+        .request(INITIALIZE, params, RequestOptions::with_timeout(limit))
+        .await?;
+    let result: InitializeResult = serde_json::from_value(answer).map_err(|error| {
+        ExtError::invalid_request(format!(
+            "the extension's answer to initialize is malformed: {error}"
+        ))
+    })?;
+    connection.notify(INITIALIZED, Value::Null)?;
+    Ok(result)
 }
 
 #[async_trait]
@@ -106,69 +242,539 @@ impl TransportLifecycle for Transport {
         attachment: ProcessAttachment,
         spec: Arc<ActivationSpec>,
     ) -> Result<AttachedRuntime, ExtError> {
-        // NOT_IMPLEMENTED(R2)
-        let _ = (attachment, spec);
-        Err(ExtError::not_implemented("R2"))
+        let ProcessAttachment {
+            activation,
+            pid: _,
+            stdin,
+            stdout,
+            exited,
+        } = attachment;
+        let connection = RpcConnection::open(
+            activation.clone(),
+            spec.mode,
+            RpcIo { stdin, stdout },
+            RpcDeps {
+                gate: Arc::clone(&self.deps.gate),
+                dispatcher: Arc::clone(&self.deps.dispatcher),
+                logs: Arc::clone(&self.deps.logs),
+                limits: self.deps.limits,
+            },
+        )?;
+        // From now on a process exit closes the connection, which also ends
+        // a handshake in progress.
+        self.watch_exit(&connection, exited);
+
+        let locale = self.deps.services.interface_locale().await;
+        let params = match initialize_params(&spec, &activation, &locale) {
+            Ok(params) => params,
+            Err(error) => {
+                connection.close(&format!("could not start: {}", error.message));
+                return Err(error);
+            }
+        };
+        let initialize_result = handshake(&connection, params, HANDSHAKE_TIMEOUT).await?;
+
+        // A restarted process of the same activation replaces the old
+        // connection (closed by then; closing again is a no-op).
+        let previous =
+            lock_connections(&self.connections).insert(activation.clone(), Arc::clone(&connection));
+        if let Some(previous) = previous {
+            if !Arc::ptr_eq(&previous, &connection) {
+                previous.close("replaced by a restarted extension process");
+            }
+        }
+        Ok(AttachedRuntime {
+            handle: connection,
+            initialize_result,
+        })
     }
 
     async fn drain(&self, activation: &ActivationRef, grace: Duration) -> Result<(), ExtError> {
-        // NOT_IMPLEMENTED(R2)
-        let _ = (activation, grace);
-        Err(ExtError::not_implemented("R2"))
+        let Some(connection) = self.connection(activation) else {
+            return Ok(());
+        };
+        connection.fail_queued("the extension is stopping");
+        if connection.is_open() {
+            let shutdown =
+                connection.request(SHUTDOWN, Value::Null, RequestOptions::with_timeout(grace));
+            // Whatever the answer (or none within `grace`), `exit` follows.
+            tokio::select! {
+                _ = shutdown => {}
+                _ = connection.closed() => {}
+            }
+            let _ = connection.send_exit();
+            connection.finish("the extension was stopped");
+            let _ = tokio::time::timeout(EXIT_FLUSH_LIMIT, connection.closed()).await;
+        }
+        connection.close("the extension was stopped");
+        forget(&self.connections, &connection);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use codeg_extension::api::logging::LogLevel;
+    use codeg_extension::api::ApiVersion;
+    use codeg_extension::cli_wire::LogSource;
+    use codeg_extension::gate::RevocationGate;
+    use codeg_extension::ids::{ActivationRef, InstanceId};
+    use codeg_extension::platform_key::PlatformKey;
+    use codeg_extension::protocol::{INITIALIZE, INITIALIZED};
+    use codeg_extension::runtime::{
+        ActivationSpec, AttachedRuntime, ProcessAttachment, ProcessExit, RunMode, RuntimeHandle,
+        TransportLifecycle,
+    };
+    use codeg_extension::testing::{
+        activation, activation_spec, ext_id, minimal_manifest, FakeDispatcher,
+    };
+    use codeg_extension::{Capability, ExtError, ExtErrorCode};
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::sync::oneshot;
+
+    use super::{initialize_params, Transport, TransportDeps};
+    use crate::app_state::AppState;
+    use crate::db::test_helpers::fresh_in_memory_db;
+    use crate::extensions::runtime::process::LogSink;
+    use crate::extensions::runtime::rpc::RpcLimits;
+
+    struct NullLogs;
+
+    impl LogSink for NullLogs {
+        fn append(
+            &self,
+            _instance: &InstanceId,
+            _level: LogLevel,
+            _source: LogSource,
+            _message: &str,
+        ) {
+        }
+    }
+
+    /// The extension's end of the pipes.
+    struct FakeExtension {
+        stdin: BufReader<DuplexStream>,
+        stdout: DuplexStream,
+    }
+
+    impl FakeExtension {
+        async fn next(&mut self) -> Value {
+            let mut line = String::new();
+            let read = self.stdin.read_line(&mut line).await.expect("read stdin");
+            assert!(read > 0, "the host closed stdin");
+            serde_json::from_str(&line).expect("a JSON line")
+        }
+
+        async fn at_eof(&mut self) -> bool {
+            let mut line = String::new();
+            matches!(self.stdin.read_line(&mut line).await, Ok(0))
+        }
+
+        async fn send(&mut self, message: Value) {
+            let mut bytes = serde_json::to_vec(&message).expect("encode");
+            bytes.push(b'\n');
+            self.stdout.write_all(&bytes).await.expect("write stdout");
+        }
+
+        async fn answer(&mut self, id: &Value, result: Value) {
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                .await;
+        }
+
+        /// Answers `initialize` with `result` and reads `initialized`;
+        /// returns the `initialize` request.
+        async fn handshake(&mut self, result: Value) -> Value {
+            let initialize = self.next().await;
+            assert_eq!(initialize["method"], INITIALIZE);
+            self.answer(&initialize["id"], result).await;
+            let initialized = self.next().await;
+            assert_eq!(initialized["method"], INITIALIZED);
+            assert!(initialized.get("id").is_none());
+            initialize
+        }
+    }
+
+    /// A process as R1 hands it over, with the extension's end and the exit
+    /// signal (keep the sender: dropping it means "lost track").
+    fn process(
+        activation: &ActivationRef,
+        stdin_buffer: usize,
+    ) -> (
+        ProcessAttachment,
+        FakeExtension,
+        oneshot::Sender<ProcessExit>,
+    ) {
+        let (host_stdin, ext_stdin) = tokio::io::duplex(stdin_buffer);
+        let (ext_stdout, host_stdout) = tokio::io::duplex(64 * 1024);
+        let (exit_tx, exited) = oneshot::channel();
+        (
+            ProcessAttachment {
+                activation: activation.clone(),
+                pid: Some(4242),
+                stdin: Box::new(host_stdin),
+                stdout: Box::new(host_stdout),
+                exited,
+            },
+            FakeExtension {
+                stdin: BufReader::new(ext_stdin),
+                stdout: ext_stdout,
+            },
+            exit_tx,
+        )
+    }
+
+    struct Fixture {
+        transport: Arc<Transport>,
+        gate: Arc<RevocationGate>,
+        state: AppState,
+        _dir: tempfile::TempDir,
+    }
+
+    async fn fixture() -> Fixture {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::new_for_test(db, dir.path().to_path_buf());
+        let gate = Arc::new(RevocationGate::new());
+        let transport = Transport::new(TransportDeps {
+            gate: Arc::clone(&gate),
+            dispatcher: FakeDispatcher::new(),
+            logs: Arc::new(NullLogs),
+            services: Arc::clone(state.extensions.services()),
+            limits: RpcLimits::default(),
+        });
+        Fixture {
+            transport,
+            gate,
+            state,
+            _dir: dir,
+        }
+    }
+
+    fn spec(mode: RunMode) -> Arc<ActivationSpec> {
+        let mut spec = activation_spec("acme.board", minimal_manifest("acme.board"));
+        spec.mode = mode;
+        Arc::new(spec)
+    }
+
+    fn spawn_attach(
+        transport: &Arc<Transport>,
+        attachment: ProcessAttachment,
+        spec: Arc<ActivationSpec>,
+    ) -> tokio::task::JoinHandle<Result<AttachedRuntime, ExtError>> {
+        let transport = Arc::clone(transport);
+        tokio::spawn(async move { transport.attach(attachment, spec).await })
+    }
+
+    /// Attaches a process for `activation` that completes the handshake.
+    async fn attached(
+        f: &Fixture,
+        activation: &ActivationRef,
+        stdin_buffer: usize,
+    ) -> (AttachedRuntime, FakeExtension, oneshot::Sender<ProcessExit>) {
+        let (attachment, mut ext, exit_tx) = process(activation, stdin_buffer);
+        let task = spawn_attach(&f.transport, attachment, spec(RunMode::Normal));
+        ext.handshake(json!({ "handlers": {} })).await;
+        let attached = task.await.expect("join").expect("attached");
+        (attached, ext, exit_tx)
+    }
+
     #[tokio::test]
-    #[ignore = "R2: pending"]
     async fn runtime_transport_attach_handshakes_and_registers_the_connection() {
-        // attach over a duplex pair with a fake extension answering
-        // initialize: AttachedRuntime carries the handle bound to the
-        // activation and the InitializeResult; `initialized` was sent after
-        // the answer; connection(activation) returns it.
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        let (attachment, mut ext, _exit) = process(&a1, 64 * 1024);
+        let task = spawn_attach(&f.transport, attachment, spec(RunMode::Normal));
+
+        let initialize = ext.next().await;
+        assert_eq!(initialize["method"], INITIALIZE);
+        assert_eq!(initialize["params"]["mode"], "normal");
+        assert_eq!(initialize["params"]["locale"], "en");
+        assert_eq!(initialize["params"]["extension"]["activation"], "a1");
+        // Not answered yet: nothing is registered.
+        assert!(f.transport.connection(&a1).is_none());
+        ext.answer(
+            &initialize["id"],
+            json!({ "handlers": { "commands": ["acme.board.refresh"] } }),
+        )
+        .await;
+        let initialized = ext.next().await;
+        assert_eq!(initialized["method"], INITIALIZED);
+        assert!(initialized.get("id").is_none());
+
+        let attached = task.await.expect("join").expect("attached");
+        assert_eq!(attached.handle.activation(), &a1);
+        assert!(attached.handle.is_open());
+        assert_eq!(
+            attached.initialize_result.handlers.commands,
+            vec!["acme.board.refresh".to_owned()]
+        );
+        let connection = f.transport.connection(&a1).expect("registered");
+        assert!(connection.is_open());
+        // The handshake went out although the activation is not published.
+        assert!(!f.gate.is_valid(&a1));
     }
 
     #[tokio::test]
-    #[ignore = "R2: pending"]
     async fn runtime_transport_initialize_params_match_the_spec() {
-        // initialize_params: api 1.x, the instance and activation, granted
-        // capabilities sorted, settings values, locale, the current platform,
-        // mode normal.
+        let a1 = activation("acme.board", "a1");
+        let mut spec = activation_spec("acme.board", minimal_manifest("acme.board"));
+        spec.granted = BTreeSet::from([
+            Capability::TasksRead,
+            Capability::ConversationsRead,
+            Capability::FoldersRead,
+        ]);
+        spec.settings
+            .values
+            .insert("refreshMinutes".to_owned(), json!(5));
+
+        let params = initialize_params(&spec, &a1, "zh-CN").expect("params");
+        assert_eq!(params.api, ApiVersion::CURRENT);
+        assert_eq!(params.api.major, 1);
+        assert_eq!(params.codeg_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(params.extension.id, ext_id("acme.board"));
+        assert_eq!(params.extension.instance, a1.instance);
+        assert_eq!(params.extension.activation, a1.activation);
+        // The title has only `en`: the fallback.
+        assert_eq!(params.extension.name, "acme.board");
+        assert_eq!(params.extension.version, "1.0.0");
+        assert_eq!(
+            params.extension.data_dir,
+            spec.data_dir.to_string_lossy().into_owned()
+        );
+        let granted: Vec<Capability> = spec.granted.iter().copied().collect();
+        assert_eq!(params.granted_capabilities, granted);
+        assert!(params
+            .granted_capabilities
+            .windows(2)
+            .all(|pair| pair[0] <= pair[1]));
+        assert_eq!(params.settings.get("refreshMinutes"), Some(&json!(5)));
+        assert!(params.set_secret_keys.is_empty());
+        assert_eq!(params.locale, "zh-CN");
+        assert_eq!(Some(params.platform), PlatformKey::current());
+        assert_eq!(params.mode, RunMode::Normal);
+
+        let wire = serde_json::to_value(&params).expect("serialize");
+        assert_eq!(wire["mode"], "normal");
+        assert!(wire.get("codegVersion").is_some());
+        assert!(wire.get("grantedCapabilities").is_some());
+        assert!(wire.get("setSecretKeys").is_none());
+
+        // A spec of another instance is refused.
+        let other = activation("dev:acme.board", "a1");
+        assert!(initialize_params(&spec, &other, "en").is_err());
     }
 
     #[tokio::test]
-    #[ignore = "R2: pending"]
     async fn runtime_transport_migrate_mode_sends_no_secret_values() {
-        // A spec in RunMode::Migrate whose settings hold a secret: initialize
-        // carries only non-secret values plus setSecretKeys.
+        let a1 = activation("acme.board", "m1");
+        let mut spec = activation_spec("acme.board", minimal_manifest("acme.board"));
+        spec.mode = RunMode::Migrate;
+        spec.settings
+            .values
+            .insert("region".to_owned(), json!("eu"));
+        // Should never be there in migrate mode; dropped all the same.
+        spec.settings
+            .values
+            .insert("apiToken".to_owned(), json!("s3cr3t-value"));
+        spec.settings.set_secret_keys.insert("apiToken".to_owned());
+
+        let params = initialize_params(&spec, &a1, "en").expect("params");
+        assert_eq!(params.mode, RunMode::Migrate);
+        assert_eq!(params.settings.get("region"), Some(&json!("eu")));
+        assert!(!params.settings.contains_key("apiToken"));
+        assert_eq!(params.set_secret_keys, vec!["apiToken".to_owned()]);
+
+        let wire = serde_json::to_string(&params).expect("serialize");
+        assert!(!wire.contains("s3cr3t-value"));
+        assert!(wire.contains("\"setSecretKeys\":[\"apiToken\"]"));
+        assert!(wire.contains("\"mode\":\"migrate\""));
+        assert!(!format!("{params:?}").contains("s3cr3t-value"));
     }
 
-    #[tokio::test(start_paused = true)]
-    #[ignore = "R2: pending"]
+    #[tokio::test]
     async fn runtime_transport_handshake_times_out_after_ten_seconds() {
-        // A process that never answers initialize: attach fails timeout after
-        // 10 s of paused time and the connection is closed.
+        let f = fixture().await;
+        // Paused only now: the database above runs on real threads.
+        tokio::time::pause();
+        let a1 = activation("acme.board", "a1");
+        let (attachment, mut ext, _exit) = process(&a1, 64 * 1024);
+        let started = tokio::time::Instant::now();
+        let task = spawn_attach(&f.transport, attachment, spec(RunMode::Normal));
+
+        let initialize = ext.next().await;
+        assert_eq!(initialize["method"], INITIALIZE);
+        // Never answered.
+        let error = task.await.expect("join").expect_err("times out");
+        assert!(error.is(ExtErrorCode::Timeout), "{error}");
+        assert!(started.elapsed() >= Duration::from_secs(10));
+        assert!(f.transport.connection(&a1).is_none());
+        assert!(ext.at_eof().await, "stdin was closed");
     }
 
     #[tokio::test]
-    #[ignore = "R2: pending"]
     async fn runtime_transport_drain_sends_shutdown_then_exit_within_grace() {
-        // drain(grace 2 s): queued requests fail unavailable, `shutdown` is
-        // sent and answered, then `exit`, then stdin closes; a process that
-        // does not answer shutdown gets `exit` after 2 s anyway.
+        let f = fixture().await;
+
+        // The process answers `shutdown`.
+        let a1 = activation("acme.board", "a1");
+        f.gate
+            .publish(a1.clone(), || Ok::<(), ExtError>(()))
+            .expect("publish");
+        // A small stdin pipe, so frames can be held up in the queue.
+        let (runtime, mut ext, _exit) = attached(&f, &a1, 64).await;
+        runtime
+            .handle
+            .notify("event/deliver", json!({ "payload": "x".repeat(512) }))
+            .expect("event");
+        let queued = runtime
+            .handle
+            .reserve_call("panel/request", json!({}))
+            .expect("queued");
+        let transport = Arc::clone(&f.transport);
+        let target = a1.clone();
+        let drain =
+            tokio::spawn(async move { transport.drain(&target, Duration::from_secs(2)).await });
+        // The queued request fails before anything more is read.
+        let error = queued.await.expect_err("drained");
+        assert!(error.is(ExtErrorCode::Unavailable), "{error}");
+
+        let event = ext.next().await;
+        assert_eq!(event["method"], "event/deliver");
+        let shutdown = ext.next().await;
+        assert_eq!(shutdown["method"], "shutdown");
+        assert!(shutdown["id"].is_i64());
+        ext.answer(&shutdown["id"], Value::Null).await;
+        let exit = ext.next().await;
+        assert_eq!(exit["method"], "exit");
+        assert!(exit.get("id").is_none());
+        assert!(ext.at_eof().await, "stdin closed after exit");
+        drain.await.expect("join").expect("drained");
+        assert!(f.transport.connection(&a1).is_none());
+        assert!(!runtime.handle.is_open());
+
+        // The process ignores `shutdown`: `exit` follows after the grace.
+        let a2 = activation("acme.board", "a2");
+        let (runtime, mut ext, _exit) = attached(&f, &a2, 64 * 1024).await;
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let transport = Arc::clone(&f.transport);
+        let target = a2.clone();
+        let drain =
+            tokio::spawn(async move { transport.drain(&target, Duration::from_secs(2)).await });
+        let shutdown = ext.next().await;
+        assert_eq!(shutdown["method"], "shutdown");
+        let exit = ext.next().await;
+        assert_eq!(exit["method"], "exit");
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(ext.at_eof().await);
+        drain.await.expect("join").expect("drained");
+        assert!(!runtime.handle.is_open());
     }
 
     #[tokio::test]
-    #[ignore = "R2: pending"]
     async fn runtime_transport_drain_without_connection_is_a_no_op() {
-        // drain for an activation with nothing attached returns Ok at once.
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        f.transport
+            .drain(&a1, Duration::from_secs(2))
+            .await
+            .expect("nothing to drain");
+        assert!(f.transport.connection(&a1).is_none());
     }
 
     #[tokio::test]
-    #[ignore = "R2: pending"]
     async fn runtime_transport_reattach_after_crash_replaces_the_connection() {
-        // attach twice for the same activation (a crash restart): the second
-        // connection replaces the first, which is closed.
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        let (first, mut first_ext, first_exit) = attached(&f, &a1, 64 * 1024).await;
+        assert!(first.handle.is_open());
+
+        // The restarted process of the same activation.
+        let (second, _second_ext, _second_exit) = attached(&f, &a1, 64 * 1024).await;
+        assert!(!first.handle.is_open(), "the old connection is closed");
+        assert!(first_ext.at_eof().await);
+        assert!(second.handle.is_open());
+        let error = first
+            .handle
+            .reserve_call("panel/request", json!({}))
+            .expect_err("old connection");
+        assert!(error.is(ExtErrorCode::Unavailable), "{error}");
+
+        // The old process's exit does not unregister the new connection.
+        let _ = first_exit.send(ProcessExit {
+            code: None,
+            description: "signal: 9".to_owned(),
+        });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        let current = f.transport.connection(&a1).expect("still registered");
+        assert!(current.is_open());
+        assert!(std::ptr::eq(
+            Arc::as_ptr(&current) as *const (),
+            Arc::as_ptr(&second.handle) as *const ()
+        ));
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_process_exit_closes_and_unregisters() {
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        let (runtime, _ext, exit_tx) = attached(&f, &a1, 64 * 1024).await;
+        let connection = f.transport.connection(&a1).expect("registered");
+        exit_tx
+            .send(ProcessExit {
+                code: Some(1),
+                description: "exit status: 1".to_owned(),
+            })
+            .expect("watched");
+        connection.closed().await;
+        assert!(!runtime.handle.is_open());
+        drop(connection);
+        for _ in 0..1000 {
+            if f.transport.connection(&a1).is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(f.transport.connection(&a1).is_none());
+    }
+
+    #[tokio::test]
+    async fn runtime_host_services_interface_locale_maps_manual_language_to_bcp47() {
+        use crate::commands::system_settings_store::SYSTEM_LANGUAGE_SETTINGS_KEY;
+        use crate::db::service::app_metadata_service::upsert_value;
+
+        let f = fixture().await;
+        let services = Arc::clone(f.state.extensions.services());
+        // Nothing stored: "follow the system", which the backend answers `en`.
+        assert_eq!(services.interface_locale().await, "en");
+
+        let cases = [
+            (r#"{"mode":"manual","language":"zh_cn"}"#, "zh-CN"),
+            (r#"{"mode":"manual","language":"zh_tw"}"#, "zh-TW"),
+            (r#"{"mode":"manual","language":"pt"}"#, "pt"),
+            (r#"{"mode":"manual","language":"ar"}"#, "ar"),
+            (r#"{"mode":"system","language":"ja"}"#, "en"),
+            ("not json", "en"),
+        ];
+        for (stored, expected) in cases {
+            upsert_value(&services.db.conn, SYSTEM_LANGUAGE_SETTINGS_KEY, stored)
+                .await
+                .expect("store");
+            let locale = services.interface_locale().await;
+            assert_eq!(locale, expected, "{stored}");
+            assert!(
+                codeg_extension::text::APP_LOCALES
+                    .iter()
+                    .any(|known| codeg_extension::text::locale_eq(known, &locale)),
+                "{locale}"
+            );
+        }
     }
 }
