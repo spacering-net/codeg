@@ -19,9 +19,9 @@ import type {
   PanelKey,
 } from "@/lib/extensions/types.gen"
 import { useExtensionText } from "@/lib/extensions/text"
-import { selectPanelsFor, useExtensionsStore } from "@/stores/extensions-store"
+import { selectPanelsFor } from "@/stores/extensions-store"
 
-import { useExtensionUiEnabled } from "./use-extension-ui"
+import { useEnabledExtensions } from "./use-extension-ui"
 
 export interface ExtensionAuxTab {
   key: PanelKey
@@ -38,11 +38,12 @@ const NO_TABS: readonly ExtensionAuxTab[] = []
 /** The tabs, in the selectors' order (by instance id, then as declared).
  *  Empty while the switch is off. */
 export function useExtensionAuxTabs(): readonly ExtensionAuxTab[] {
-  const enabled = useExtensionUiEnabled()
-  const extensions = useExtensionsStore((state) => state.extensions)
+  // One store read, gated on the switch: while it is off this follows only
+  // the switch, not the contributions.
+  const extensions = useEnabledExtensions()
   const text = useExtensionText()
   return useMemo(() => {
-    if (!enabled) return NO_TABS
+    if (!extensions) return NO_TABS
     const entries = selectPanelsFor(extensions, "workspace")
     if (entries.length === 0) return NO_TABS
     return entries.map(({ extension, view }) => ({
@@ -52,5 +53,5 @@ export function useExtensionAuxTabs(): readonly ExtensionAuxTab[] {
       extension,
       icon: view.panel.icon ?? null,
     }))
-  }, [enabled, extensions, text])
+  }, [extensions, text])
 }

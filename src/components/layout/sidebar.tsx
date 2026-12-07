@@ -43,9 +43,7 @@ import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import {
   ExtensionNavBadge,
   ExtensionNavVisibilityItems,
-  useExtensionNavRows,
-  useOpenExtensionPage,
-  useShownExtensionPage,
+  ExtensionSidebarNavRows,
 } from "@/components/extensions/nav-rows"
 import { LabelWithHint } from "@/components/layout/label-with-hint"
 import { Button } from "@/components/ui/button"
@@ -71,7 +69,6 @@ import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { isDesktop } from "@/lib/platform"
 import { leftChromeReserve } from "@/lib/window-chrome"
 import {
-  isExtensionNavItemVisible,
   isNavItemVisible,
   loadNavItemVisibility,
   loadTagFilter,
@@ -224,11 +221,6 @@ export function Sidebar() {
   const { zoomLevel } = useZoomLevel()
   const { shortcuts } = useShortcutSettings()
   const isMobile = useIsMobile()
-  // Extension pages' rows (plan §8.2): after the built-in ones, by extension
-  // id; none while extensions are off.
-  const extensionNavRows = useExtensionNavRows()
-  const openExtensionPage = useOpenExtensionPage()
-  const shownExtensionPage = useShownExtensionPage()
   const listRef = useRef<SidebarConversationListHandle>(null)
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
@@ -768,10 +760,10 @@ export function Sidebar() {
             id. The icon is the panel's own (a packaged image or a lucide
             name), in the glyph's slot; the extension name follows the
             title in grey unless the two are the same. */}
-        {extensionNavRows.map((row) =>
-          isExtensionNavItemVisible(navItems, row.key) ? (
+        <ExtensionSidebarNavRows
+          visibility={navItems}
+          renderRow={({ row, active, onOpen }) => (
             <SidebarNavButton
-              key={row.key}
               icon={Puzzle}
               leading={
                 <ExtensionIcon
@@ -783,8 +775,8 @@ export function Sidebar() {
               }
               label={row.title}
               hint={row.hint ?? undefined}
-              active={shownExtensionPage === row.key}
-              onClick={() => openExtensionPage(row.key)}
+              active={active}
+              onClick={onOpen}
               trailing={
                 row.badge ? (
                   <ExtensionNavBadge
@@ -795,8 +787,8 @@ export function Sidebar() {
                 ) : null
               }
             />
-          ) : null
-        )}
+          )}
+        />
       </div>
 
       {/* On mobile, clicking a conversation card auto-closes the Drawer */}

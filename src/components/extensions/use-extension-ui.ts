@@ -18,12 +18,29 @@ import { useTranslations } from "next-intl"
 
 import { extensionIdOf, isDevInstance } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
-import type { ExtensionContributions } from "@/lib/extensions/types.gen"
+import type {
+  ExtensionContributions,
+  InstanceId,
+} from "@/lib/extensions/types.gen"
 import { useExtensionsStore } from "@/stores/extensions-store"
 
 /** Whether extension mount points render (and subscribe) at all. */
 export function useExtensionUiEnabled(): boolean {
   return useExtensionsStore((state) => state.enabled)
+}
+
+/**
+ * The contributions while the switch is on, else `null`: the one store read
+ * a mount point that lists contributions makes. While the switch is off it
+ * changes only with the switch, so nothing else re-renders the mount point.
+ */
+export function useEnabledExtensions(): ReadonlyMap<
+  InstanceId,
+  ExtensionContributions
+> | null {
+  return useExtensionsStore((state) =>
+    state.enabled ? state.extensions : null
+  )
 }
 
 /** What {@link useExtensionName} reads of an extension. */

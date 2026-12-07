@@ -33,6 +33,7 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useTabReselect } from "@/hooks/use-tab-reselect"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import {
+  AUX_PANEL_TABS,
   isAuxPanelTab,
   isExtensionAuxTab,
   useAuxTabOrder,
@@ -51,7 +52,6 @@ import {
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import { ExtensionPanelHost } from "@/components/extensions/panel-host"
 import { useExtensionPanelContext } from "@/components/extensions/panel-context"
-import type { PanelContext } from "@/lib/extensions/types.gen"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
@@ -107,6 +107,9 @@ const FOLDER_TAB_LABEL_KEY: Record<
   git_log: "commits",
 }
 
+/** How many built-in tabs there are: a longer list holds extension tabs. */
+const AUX_PANEL_TAB_COUNT = AUX_PANEL_TABS.length
+
 /** What the tab switchers list while the folder tabs are hidden. */
 const SESSION_DETAILS_ONLY: AuxTabOrder = ["session_details"]
 
@@ -153,7 +156,6 @@ export function AuxPanel() {
   const { zoomLevel } = useZoomLevel()
   const tabOrder = useAuxTabOrder()
   const extensionTabs = useExtensionAuxTabs()
-  const panelContext = useExtensionPanelContext()
   const extensionTabByKey = useMemo(
     () => new Map(extensionTabs.map((tab) => [tab.key, tab] as const)),
     [extensionTabs]
@@ -285,6 +287,9 @@ export function AuxPanel() {
     [showFolderTabs, tabOrder, extensionTabKeys]
   )
 
+  // The mobile tab row scrolls once extensions add tabs to it.
+  const rowScrolls = shownTabs.length > AUX_PANEL_TAB_COUNT
+
   if (!isOpen) return null
 
   const panels = (
@@ -354,7 +359,6 @@ export function AuxPanel() {
           key={tab.key}
           tab={tab}
           mounted={mountedTabs.has(tab.key)}
-          context={panelContext}
         />
       ))}
     </>
@@ -387,7 +391,15 @@ export function AuxPanel() {
                 fight the drawer's own swipe-to-close. */}
             <TabsList
               variant="line"
-              className="h-10 w-full shrink-0 justify-start border-b border-border ws-chrome-border px-3 group-data-horizontal/tabs:h-10"
+              className={cn(
+                "h-10 w-full shrink-0 justify-start border-b border-border ws-chrome-border px-3 group-data-horizontal/tabs:h-10",
+                // Extension tabs can outgrow the drawer's width: then the row
+                // scrolls sideways, so every tab stays reachable. Base UI's
+                // drawer leaves a swipe inside a scrollable row to the row
+                // until it reaches its edge. Without them, unchanged.
+                rowScrolls &&
+                  "overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              )}
             >
               {shownTabs.map((tab) => (
                 <MobileAuxTabTrigger
@@ -397,6 +409,7 @@ export function AuxPanel() {
                   icon={tabIcon(tab, "h-3.5 w-3.5")}
                   selected={tab === effectiveTab}
                   onReselect={closePanel}
+                  inScrollingRow={rowScrolls}
                 />
               ))}
               {/* Trailing drag region lets the empty part of the tab row move
@@ -457,32 +470,46 @@ function MobileAuxTabTrigger({
   icon,
   selected,
   onReselect,
+  inScrollingRow,
 }: {
   tab: AuxTabKey
   label: string
   icon: ReactNode
   selected: boolean
   onReselect: () => void
+  /** The row scrolls (extension tabs): keep the tab's width, and lift the
+   *  selected underline inside the row, which now clips what hangs below. */
+  inScrollingRow: boolean
 }) {
   const { triggerProps } = useTabReselect(selected, onReselect)
   return (
-    <TabsTrigger value={tab} title={label} aria-label={label} {...triggerProps}>
+    <TabsTrigger
+      value={tab}
+      title={label}
+      aria-label={label}
+      className={cn(
+        inScrollingRow &&
+          "shrink-0 group-data-horizontal/tabs:after:bottom-[-3px]"
+      )}
+      {...triggerProps}
+    >
       {icon}
     </TabsTrigger>
   )
 }
 
 /** An extension's tab body: its panel, mounted on first view like the
- *  built-in work tabs, and kept while the extension contributes it. */
+ *  built-in work tabs, and kept while the extension contributes it. The
+ *  window context is read here, so the panel itself follows the active
+ *  conversation only while an extension tab exists. */
 function ExtensionAuxTabContent({
   tab,
   mounted,
-  context,
 }: {
   tab: ExtensionAuxTab
   mounted: boolean
-  context: PanelContext
 }) {
+  const context = useExtensionPanelContext()
   return (
     <TabsContent
       value={tab.key}

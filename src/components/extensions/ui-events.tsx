@@ -10,8 +10,10 @@
  *   showing that folder: every window hears it, the others drop it.
  * - `extensions://notify`: `notify/toast` as a toast in its tone;
  *   `notify/system` (only ever sent by a server backend: a desktop backend
- *   shows it itself) as a system notification in a desktop client, a toast
- *   in a browser, and a toast whenever the system one fails. Its `open`
+ *   shows it itself) as a system notification in a desktop client, under
+ *   Codeg's notification switch and "hide contents" setting (a toast when
+ *   the switch is off), a toast in a browser, and a toast whenever the
+ *   system one fails. Its `open`
  *   target is the toast's action.
  *
  * Mounted once per window next to `ExtensionsSync`. It acts through the
@@ -29,6 +31,7 @@ import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { toErrorMessage } from "@/lib/app-error"
 import { personalAgentConversationTarget } from "@/lib/api"
 import { isExtensionAuxTab } from "@/lib/aux-panel-tab-order"
+import { getDesktopNotificationPrefs } from "@/lib/desktop-notification-prefs"
 import { onExtensionNotification, onOpenPanel } from "@/lib/extensions/api"
 import { formatPanelKey } from "@/lib/extensions/ids"
 import type {
@@ -202,15 +205,24 @@ export function ExtensionUiEvents(): null {
         showToast(notification)
         return
       }
+      // Codeg's own notification settings on this device (plan deltas D83):
+      // switched off, no system banner (the toast in the window instead);
+      // "hide notification contents", the extension's name and nothing it
+      // wrote, as the OS keeps it outside the app.
+      const prefs = getDesktopNotificationPrefs()
+      if (!prefs.enabled) {
+        showToast(notification)
+        return
+      }
       const extension = useExtensionsStore
         .getState()
         .extensions.get(notification.instance)
-      const title =
-        notification.title?.trim() ||
-        (extension
-          ? latestRef.current.nameOf(extension)
-          : notification.instance)
-      deliverSystemNotification(title, notification.message).catch(
+      const from = extension
+        ? latestRef.current.nameOf(extension)
+        : notification.instance
+      const title = prefs.hideBody ? from : notification.title?.trim() || from
+      const body = prefs.hideBody ? "" : notification.message
+      deliverSystemNotification(title, body).catch(
         (error: unknown) => {
           console.error(
             "[ExtensionUiEvents] system notification failed:",

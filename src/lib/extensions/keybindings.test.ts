@@ -92,13 +92,20 @@ describe("extensionKeybindingToShortcut", () => {
     expect(resolution.invalid).toEqual(["ext:acme.jira:broken"])
 
     // The user's current binding is what counts, not the default: rebinding
-    // search frees Mod+K and takes Mod+Shift+J.
+    // search frees Mod+K and takes Mod+Shift+J from both sync commands.
     const rebound = { ...DEFAULT_SHORTCUTS, toggle_search: "mod+shift+j" }
     const after = resolveExtensionShortcuts(commands, rebound)
     expect(after.shortcuts.map((entry) => entry.key)).toEqual([
       "ext:acme.jira:search",
-      "ext:acme.linear:sync",
     ])
+    expect(
+      after.clashes
+        .filter(
+          (clash) =>
+            clash.rival.kind === "builtin" && clash.rival.id === "toggle_search"
+        )
+        .map((clash) => clash.key)
+    ).toEqual(["ext:acme.jira:sync", "ext:acme.linear:sync"])
     expect(findBuiltInShortcutConflict("mod+shift+j", rebound)).toBe(
       "toggle_search"
     )

@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   },
   deliver: vi.fn<(title: string, body: string) => Promise<void>>(),
   openUrl: vi.fn<(url: string) => Promise<void>>(),
+  // Codeg's notification settings on this device.
+  prefs: { enabled: true, hideBody: false },
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
   useOptionalAuxPanelContext: () => ({ openTab: h.openTab }),
@@ -32,6 +34,9 @@ vi.mock("@/contexts/workbench-route-context", () => ({
 vi.mock("sonner", () => ({ toast: h.toast }))
 vi.mock("@/lib/notification", () => ({
   deliverSystemNotification: h.deliver,
+}))
+vi.mock("@/lib/desktop-notification-prefs", () => ({
+  getDesktopNotificationPrefs: () => h.prefs,
 }))
 vi.mock("@/lib/link-open", () => ({ openInSystemBrowser: h.openUrl }))
 vi.mock("@/lib/api", () => ({
@@ -146,6 +151,7 @@ beforeEach(() => {
   }
   h.deliver.mockResolvedValue(undefined)
   h.openUrl.mockResolvedValue(undefined)
+  h.prefs = { enabled: true, hideBody: false }
   useAppWorkspaceStore.setState({ activeFolderId: 7 })
   show()
 })
@@ -240,6 +246,22 @@ describe("ExtensionUiEvents", () => {
     notify(system)
     expect(h.deliver).toHaveBeenCalledWith("Build failed", "main is red")
     expect(h.toast.info).not.toHaveBeenCalled()
+
+    // "Hide notification contents": the extension's name, nothing it wrote.
+    h.prefs = { enabled: true, hideBody: true }
+    notify(system)
+    expect(h.deliver).toHaveBeenLastCalledWith("Jira", "")
+
+    // Notifications switched off: no system banner, the toast instead.
+    h.prefs = { enabled: false, hideBody: false }
+    notify(system)
+    expect(h.deliver).toHaveBeenCalledTimes(2)
+    expect(h.toast.info).toHaveBeenCalledWith("Build failed", {
+      description: "main is red",
+      action: undefined,
+    })
+    h.toast.info.mockReset()
+    h.prefs = { enabled: true, hideBody: false }
     desktop.unmount()
 
     // A browser: a toast.
@@ -249,7 +271,7 @@ describe("ExtensionUiEvents", () => {
       description: "main is red",
       action: undefined,
     })
-    expect(h.deliver).toHaveBeenCalledTimes(1)
+    expect(h.deliver).toHaveBeenCalledTimes(2)
   })
 
   it("drops an open-panel request for a panel that is not contributed", async () => {

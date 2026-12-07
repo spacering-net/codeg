@@ -9,11 +9,13 @@
  * into `sidebar.tsx`, `quick-actions-menu.tsx` and
  * `sidebar-view-mode-storage.ts`. Export names and shapes are final.
  *
- * The sidebar draws its rows with its own private `SidebarNavButton`; the
- * quick actions rows and the visibility switches are drawn here.
+ * The sidebar draws its rows with its own private `SidebarNavButton`
+ * (`ExtensionSidebarNavRows`' `renderRow`); the quick actions rows and the
+ * visibility switches are drawn here. While the switch is off each of these
+ * follows the switch alone.
  */
 
-import { useCallback, useMemo } from "react"
+import { Fragment, useCallback, useMemo, type ReactNode } from "react"
 import { Puzzle } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -36,6 +38,7 @@ import type {
 } from "@/lib/extensions/types.gen"
 import {
   isExtensionNavItemKey,
+  isExtensionNavItemVisible,
   isNavItemVisible,
   type ExtensionNavItemKey,
   type SidebarNavItemVisibility,
@@ -44,7 +47,7 @@ import { cn } from "@/lib/utils"
 import { selectNavEntries, useExtensionsStore } from "@/stores/extensions-store"
 
 import { ExtensionIcon } from "./extension-icon"
-import { useExtensionName, useExtensionUiEnabled } from "./use-extension-ui"
+import { useEnabledExtensions, useExtensionName } from "./use-extension-ui"
 
 /** One row, ready to render. */
 export interface ExtensionNavRow {
@@ -67,12 +70,12 @@ const NO_ROWS: readonly ExtensionNavRow[] = []
 
 /** The rows, in order. Empty while the switch is off. */
 export function useExtensionNavRows(): readonly ExtensionNavRow[] {
-  const enabled = useExtensionUiEnabled()
-  const extensions = useExtensionsStore((state) => state.extensions)
+  // One store read, gated on the switch (see `useEnabledExtensions`).
+  const extensions = useEnabledExtensions()
   const text = useExtensionText()
   const nameOf = useExtensionName()
   return useMemo(() => {
-    if (!enabled) return NO_ROWS
+    if (!extensions) return NO_ROWS
     const entries = selectNavEntries(extensions)
     if (entries.length === 0) return NO_ROWS
     return entries.map(({ extension, view, badge }): ExtensionNavRow => {
@@ -91,7 +94,7 @@ export function useExtensionNavRows(): readonly ExtensionNavRow[] {
             : null,
       }
     })
-  }, [enabled, extensions, text, nameOf])
+  }, [extensions, text, nameOf])
 }
 
 /**
@@ -121,6 +124,62 @@ export function useShownExtensionPage(): PanelKey | null {
   const { routeId } = useWorkbenchRoute()
   const target = useExtensionsStore((state) => state.pageTarget)
   return routeId === "extension" ? target : null
+}
+
+/** What the sidebar draws one row from. */
+export interface ExtensionSidebarNavRowProps {
+  row: ExtensionNavRow
+  /** This row's page is on screen. */
+  active: boolean
+  /** Open its page (closing the mobile drawer first). */
+  onOpen: () => void
+}
+
+export interface ExtensionSidebarNavRowsProps {
+  /** The sidebar's nav item visibility; a row the user hid is left out. */
+  visibility: SidebarNavItemVisibility
+  /** Draws one row with the sidebar's own button. */
+  renderRow: (props: ExtensionSidebarNavRowProps) => ReactNode
+}
+
+/**
+ * The sidebar's extension rows, after the built-in ones. Nothing while the
+ * switch is off or no extension has a row; the page and route hooks only
+ * run when there are rows.
+ */
+export function ExtensionSidebarNavRows({
+  visibility,
+  renderRow,
+}: ExtensionSidebarNavRowsProps) {
+  const rows = useExtensionNavRows()
+  if (rows.length === 0) return null
+  return (
+    <SidebarNavRows rows={rows} visibility={visibility} renderRow={renderRow} />
+  )
+}
+
+function SidebarNavRows({
+  rows,
+  visibility,
+  renderRow,
+}: ExtensionSidebarNavRowsProps & { rows: readonly ExtensionNavRow[] }) {
+  const open = useOpenExtensionPage()
+  const shown = useShownExtensionPage()
+  return (
+    <>
+      {rows.map((row) =>
+        isExtensionNavItemVisible(visibility, row.key) ? (
+          <Fragment key={row.key}>
+            {renderRow({
+              row,
+              active: shown === row.key,
+              onOpen: () => open(row.key),
+            })}
+          </Fragment>
+        ) : null
+      )}
+    </>
+  )
 }
 
 export interface ExtensionNavBadgeProps {

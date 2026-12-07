@@ -150,8 +150,15 @@ describe("aux panel tab order", () => {
       "ext:dev:acme.notes:list",
       board,
       "session_details",
+      "file_tree",
+      "changes",
+      "automations",
+      "tasks",
+      "issues",
+      "pull_requests",
     ])
-    // Kept in place, once; a malformed `ext:` entry is not a tab.
+    // Kept in place, once; a malformed `ext:` entry is not a tab. (Every
+    // built-in is listed, so none is inserted ahead of them.)
     expect(order.slice(0, 3)).toEqual([
       "git_log",
       board,

@@ -25,14 +25,11 @@ import type {
   StatusBarTone,
 } from "@/lib/extensions/types.gen"
 import { cn } from "@/lib/utils"
-import {
-  selectStatusBarItems,
-  useExtensionsStore,
-} from "@/stores/extensions-store"
+import { selectStatusBarItems } from "@/stores/extensions-store"
 
 import { ExtensionIcon } from "./extension-icon"
 import { runExtensionCommand } from "./run-command"
-import { useExtensionName, useExtensionUiEnabled } from "./use-extension-ui"
+import { useEnabledExtensions, useExtensionName } from "./use-extension-ui"
 
 export interface StatusBarExtensionsProps {
   /** The mobile status bar. */
@@ -50,11 +47,11 @@ const TONE_CLASS: Record<StatusBarTone, string> = {
 }
 
 export function StatusBarExtensions({ compact }: StatusBarExtensionsProps) {
-  const enabled = useExtensionUiEnabled()
-  const extensions = useExtensionsStore((state) => state.extensions)
+  // One store read, gated on the switch (see `useEnabledExtensions`).
+  const extensions = useEnabledExtensions()
   const entries = useMemo(
-    () => (enabled ? selectStatusBarItems(extensions) : []),
-    [enabled, extensions]
+    () => (extensions ? selectStatusBarItems(extensions) : []),
+    [extensions]
   )
   if (entries.length === 0) return null
   return (

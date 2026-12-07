@@ -173,9 +173,15 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 }
 
 /** Owns the palette's open state and its shortcut, and the extension
- *  commands' keybindings; renders the palette. */
+ *  commands' keybindings; renders the palette. While the switch is off it
+ *  follows the switch alone: the shortcut settings, the contributions and
+ *  the key listener all live below it (and the open state goes with them). */
 export function CommandPaletteHost() {
   const enabled = useExtensionUiEnabled()
+  return enabled ? <EnabledCommandPaletteHost /> : null
+}
+
+function EnabledCommandPaletteHost() {
   const [open, setOpen] = useState(false)
   const t = useTranslations("extensions.U3")
   const nameOf = useExtensionName()
@@ -183,22 +189,17 @@ export function CommandPaletteHost() {
   const extensions = useExtensionsStore((state) => state.extensions)
 
   const resolution = useMemo(
-    () =>
-      enabled
-        ? resolveExtensionShortcuts(selectCommands(extensions), shortcuts)
-        : null,
-    [enabled, extensions, shortcuts]
+    () => resolveExtensionShortcuts(selectCommands(extensions), shortcuts),
+    [extensions, shortcuts]
   )
 
   // The registry's dynamic entries: what takes effect, built-ins excluded.
   useEffect(() => {
-    if (!resolution) return
     setDynamicShortcuts(resolution.shortcuts)
     return () => setDynamicShortcuts([])
   }, [resolution])
 
   useEffect(() => {
-    if (!resolution) return
     for (const clash of resolution.clashes) {
       console.warn(
         "[Extensions] keybinding left out, it clashes:",
@@ -219,7 +220,6 @@ export function CommandPaletteHost() {
   })
 
   useEffect(() => {
-    if (!enabled) return
     function handleKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || isShortcutRecorderArmed()) return
       // A Ctrl chord belongs to a focused terminal (as in
@@ -257,12 +257,7 @@ export function CommandPaletteHost() {
     }
     document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [enabled])
+  }, [])
 
-  if (!enabled) {
-    // Closed for when extensions come back on (state from this render).
-    if (open) setOpen(false)
-    return null
-  }
   return <CommandPalette open={open} onOpenChange={setOpen} />
 }
