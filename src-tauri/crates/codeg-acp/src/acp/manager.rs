@@ -3421,6 +3421,51 @@ impl ConnectionManager {
         Ok(crate::acp::ext_permission::PendingSettlement::new(settlement))
     }
 
+    /// Answer the open permission request `request_id` on `conn_id` with the
+    /// option of that request `decision` picks (`select_option` over the
+    /// request's own options), as `origin`; settled by the one settle path
+    /// like [`Self::respond_permission_from`]. The connection finds the
+    /// request anywhere in its permission queue — on screen, queued behind the
+    /// card, or still being decided by an extension chain — and picks the
+    /// option under the queue's lock; `reason` goes with a rejection, for the
+    /// person. Returns the settlement and, when an option was picked, its id.
+    /// Same waiting rules as `respond_permission_from`: hold no lock the
+    /// connection's loop could need while awaiting it.
+    ///
+    /// A thin forward (CCR M1-1, the extensions' `permissions/respond`): the
+    /// lookup, the option choice and the settlement are the connection's
+    /// (X1).
+    pub async fn respond_permission_decision(
+        &self,
+        conn_id: &str,
+        request_id: &str,
+        decision: codeg_extension::hooks::PermissionDecision,
+        reason: Option<String>,
+        origin: PermissionAnswerOrigin,
+    ) -> Result<(crate::acp::ext_permission::PermissionSettlement, Option<String>), AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            let conn = connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            conn.cmd_tx.clone()
+        };
+        let (reply, settlement) = tokio::sync::oneshot::channel();
+        // CCR(M1-1): the command and its handling in both connection loops
+        // are X1's; the variant is the one the CCR proposes.
+        cmd_tx
+            .send(ConnectionCommand::RespondPermissionDecision {
+                request_id: request_id.into(),
+                decision,
+                reason,
+                origin,
+                reply,
+            })
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        settlement.await.map_err(|_| AcpError::ProcessExited)
+    }
+
     /// Fork the agent's session and persist the resulting two-row layout in
     /// one backend call: the current row gets re-pointed at S2 (the forked
     /// session) with a `[Fork]` title prefix, and a freshly-created sibling
