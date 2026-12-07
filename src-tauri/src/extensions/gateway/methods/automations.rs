@@ -235,8 +235,10 @@ fn check_branch_name(branch: &str) -> ExtResult<()> {
 }
 
 /// `invalid_params` unless the repository at `path` (folder `folder_id`)
-/// has exactly the local branch `refs/heads/<branch>` (not a tag, not a
-/// short name git would resolve some other way).
+/// has exactly the local branch `refs/heads/<branch>`, compared byte for byte
+/// with the refs git lists (not a tag, not a short name git would resolve
+/// some other way, not another case of the name on a case-insensitive
+/// disk). A failing git query is `internal`.
 async fn ensure_local_branch(path: &str, folder_id: i32, branch: &str) -> ExtResult<()> {
     match ensure_git_repo(path) {
         Ok(()) => {}
@@ -250,36 +252,40 @@ async fn ensure_local_branch(path: &str, folder_id: i32, branch: &str) -> ExtRes
                 "branch {branch:?} needs a git repository: folder {folder_id} is not one"
             )));
         }
-        Err(err) => {
-            tracing::warn!(
-                target: "codeg_lib::extensions::gateway",
-                "automations/create: could not open folder {folder_id} as a repository: {err}"
-            );
-            return Err(ExtError::internal(format!(
-                "could not open folder {folder_id} as a repository: {err}"
-            )));
-        }
+        Err(err) => return Err(branch_query_failed(folder_id, &err.to_string())),
     }
     let output = crate::process::tokio_command("git")
-        .args(["show-ref", "--verify", "--quiet"])
-        .arg(format!("refs/heads/{branch}"))
+        .args(["for-each-ref", "--format=%(refname)", "refs/heads/"])
         .current_dir(path)
         .output()
         .await
-        .map_err(|err| {
-            tracing::warn!(
-                target: "codeg_lib::extensions::gateway",
-                "automations/create: could not run git in folder {folder_id}: {err}"
-            );
-            ExtError::internal(format!("could not run git in folder {folder_id}: {err}"))
-        })?;
-    if output.status.success() {
+        .map_err(|err| branch_query_failed(folder_id, &err.to_string()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(branch_query_failed(folder_id, stderr.trim()));
+    }
+    let wanted = format!("refs/heads/{branch}");
+    let found = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line == wanted);
+    if found {
         Ok(())
     } else {
         Err(ExtError::invalid_params(format!(
             "folder {folder_id} has no local branch {branch:?}"
         )))
     }
+}
+
+/// `internal` for a branch lookup git could not answer.
+fn branch_query_failed(folder_id: i32, why: &str) -> ExtError {
+    tracing::warn!(
+        target: "codeg_lib::extensions::gateway",
+        "automations/create: could not list the branches of folder {folder_id}: {why}"
+    );
+    ExtError::internal(format!(
+        "could not list the branches of folder {folder_id}: {why}"
+    ))
 }
 
 /// The text prompt as the one block the composer makes of plain text.
