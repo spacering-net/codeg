@@ -1060,6 +1060,12 @@ impl CliRunService {
                     let mut inner = run.inner.lock().await;
                     inner.conversation_id = None;
                     inner.keeps_worktree = true;
+                    // A run that already settled meanwhile (its agent went
+                    // away while the hook ran) keeps its result without it.
+                    if let Some(result) = inner.result.as_mut() {
+                        result.conversation_id = None;
+                        result.link = None;
+                    }
                 }
             }
             return Err(CliError::execution("prompt_failed", e.to_string()));

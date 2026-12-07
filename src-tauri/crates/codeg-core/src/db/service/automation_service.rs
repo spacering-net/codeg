@@ -516,10 +516,8 @@ pub async fn detach_run_conversation(
 ) -> Result<bool, DbError> {
     use sea_orm::TransactionTrait;
     let txn = conn.begin().await?;
-    let Some(run) = automation_run::Entity::find_by_id(run_id).one(&txn).await? else {
-        txn.rollback().await?;
-        return Ok(false);
-    };
+    // The write comes first, so the transaction holds the write lock before
+    // it reads anything (no stale snapshot to upgrade).
     let res = automation_run::Entity::update_many()
         .col_expr(
             automation_run::Column::ConversationId,
@@ -529,6 +527,10 @@ pub async fn detach_run_conversation(
         .filter(automation_run::Column::ConversationId.eq(conversation_id))
         .exec(&txn)
         .await?;
+    let Some(run) = automation_run::Entity::find_by_id(run_id).one(&txn).await? else {
+        txn.rollback().await?;
+        return Ok(false);
+    };
     automation::Entity::update_many()
         .col_expr(
             automation::Column::LastRunConversationId,

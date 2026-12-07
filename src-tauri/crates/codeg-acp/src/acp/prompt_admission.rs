@@ -1309,6 +1309,20 @@ pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy
         }
     }
 
+    /// The raw bytes a hydrated image block carries (its base64, decoded
+    /// length).
+    fn payload_bytes(block: &PromptInputBlock) -> u64 {
+        let encoded = match block {
+            PromptInputBlock::Image { data, .. } => data.as_str(),
+            PromptInputBlock::Resource {
+                blob: Some(blob), ..
+            } => blob.as_str(),
+            _ => return 0,
+        };
+        let padding = encoded.bytes().rev().take_while(|b| *b == b'=').count();
+        ((encoded.len() / 4 * 3).saturating_sub(padding)) as u64
+    }
+
     let root = crate::paths::codeg_uploads_root();
     let mut blocks = original.to_vec();
     if let Err(e) = hydrate_prompt_blocks(&mut blocks, &root).await {
@@ -1335,8 +1349,14 @@ pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy
             if hydrate_prompt_blocks(&mut one, &root).await.is_err() {
                 continue;
             }
-            total = total.saturating_add(meta.len());
             let [filled] = one;
+            // Charged what was actually read (the file may have changed since
+            // it was looked at); one that no longer fits is left out.
+            let read = payload_bytes(&filled);
+            if total.saturating_add(read) > HYDRATION_TOTAL_MAX_BYTES {
+                continue;
+            }
+            total = total.saturating_add(read);
             *block = filled;
         }
     }
