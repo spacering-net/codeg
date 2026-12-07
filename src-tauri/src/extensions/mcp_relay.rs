@@ -519,41 +519,41 @@ impl McpRelay {
         let pid = child.id();
         let group = child.group();
         // `OwnedChild::shutdown`'s sequence, kept here so the child stays
-        // waitable whatever fails: the item is released only once the root
-        // is confirmed gone.
-        match stop_tree(&mut child, &group, self.stop_budget).await {
-            Ok(status) => {
-                tracing::info!(
-                    target: "codeg_lib::extensions::mcp_relay",
-                    ext_id = %server.instance,
-                    server = %server.server_id,
-                    pid = ?pid,
-                    %status,
-                    "extension MCP server ended: {why}"
-                );
-                self.lock_groups().remove(&serial);
-            }
+        // waitable whatever fails. The root is not reaped until it is
+        // confirmed gone, so its process (group) id cannot be reused while
+        // it is registered for `kill_all`; the item and the registration are
+        // released only after that.
+        let status = match stop_tree(&mut child, &group, self.stop_budget).await {
+            Ok(status) => status,
             Err(error) => {
-                // Not confirmed gone: it stays registered, so the exit path's
-                // `kill_all` tries again.
                 tracing::warn!(
                     target: "codeg_lib::extensions::mcp_relay",
                     ext_id = %server.instance,
                     server = %server.server_id,
                     pid = ?pid,
-                    "extension MCP server could not be confirmed ended ({why}): {error}"
+                    "extension MCP server not confirmed ended ({why}): {error}; killing it until it is"
                 );
                 self.deps.logs.append(
                     &server.instance,
                     LogLevel::Warn,
                     LogSource::Host,
                     &format!(
-                        "MCP server {:?} could not be confirmed ended: {error}",
+                        "MCP server {:?} not confirmed ended yet: {error}",
                         server.server_id
                     ),
                 );
+                confirm_exit(&mut child, &group, self.stop_budget).await
             }
-        }
+        };
+        tracing::info!(
+            target: "codeg_lib::extensions::mcp_relay",
+            ext_id = %server.instance,
+            server = %server.server_id,
+            pid = ?pid,
+            %status,
+            "extension MCP server ended: {why}"
+        );
+        self.lock_groups().remove(&serial);
         self.deps.logs.append(
             &server.instance,
             LogLevel::Info,
@@ -926,10 +926,12 @@ enum RelayEnd {
 }
 
 /// Ends `child`'s whole tree: terminate, up to `grace` for the root to exit,
-/// then kill and wait (again up to `grace`); what the root left in its group
-/// is killed after it. Returns the root's exit status once it is confirmed
-/// gone; an error when it could not be (a kill that failed and a root still
-/// running after the second `grace`, or a wait that failed).
+/// then kill and wait (again up to `grace`); the group is killed afterwards
+/// on every path, success or failure (what the root left behind, or a root
+/// that could not be confirmed gone). Returns the root's exit status once it
+/// is confirmed gone; an error when it is not (a wait that failed, or a root
+/// still running after the second `grace`). The root is never reaped on the
+/// error path, so the caller can keep waiting on it.
 async fn stop_tree(
     child: &mut OwnedChild,
     group: &OwnedGroup,
@@ -937,32 +939,45 @@ async fn stop_tree(
 ) -> std::io::Result<std::process::ExitStatus> {
     // A process waiting for its input to end may leave on that alone.
     drop(child.stdin.take());
-    let status = match child.try_wait()? {
-        Some(status) => status,
-        None => {
-            // A failed polite request is not fatal: the kill below follows.
-            let _ = group.terminate();
-            match tokio::time::timeout(grace, child.wait()).await {
-                Ok(waited) => waited?,
-                Err(_elapsed) => {
-                    let killed = group.kill();
-                    match tokio::time::timeout(grace, child.wait()).await {
-                        Ok(waited) => waited?,
-                        Err(_elapsed) => {
-                            return Err(match killed {
-                                Err(error) => error,
-                                Ok(()) => std::io::Error::other(
-                                    "the server was still running after it was killed",
-                                ),
-                            });
-                        }
-                    }
-                }
-            }
+    let result = async {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
         }
-    };
+        // A failed polite request is not fatal: the kill below follows.
+        let _ = group.terminate();
+        if let Ok(waited) = tokio::time::timeout(grace, child.wait()).await {
+            return waited;
+        }
+        let killed = group.kill();
+        match tokio::time::timeout(grace, child.wait()).await {
+            Ok(waited) => waited,
+            Err(_elapsed) => Err(match killed {
+                Err(error) => error,
+                Ok(()) => std::io::Error::other("the server was still running after it was killed"),
+            }),
+        }
+    }
+    .await;
     let _ = group.kill();
-    Ok(status)
+    result
+}
+
+/// After [`stop_tree`] failed: kills `child`'s group and waits for the root,
+/// again and again (every `retry`), until its exit is confirmed. The
+/// revocation waiting on the item bounds its own wait.
+async fn confirm_exit(
+    child: &mut OwnedChild,
+    group: &OwnedGroup,
+    retry: Duration,
+) -> std::process::ExitStatus {
+    loop {
+        let _ = group.kill();
+        match tokio::time::timeout(retry, child.wait()).await {
+            Ok(Ok(status)) => return status,
+            Ok(Err(_)) => tokio::time::sleep(retry).await,
+            Err(_elapsed) => {}
+        }
+    }
 }
 
 /// Writes some of `pending` to `to`, or with nothing pending flushes it:
