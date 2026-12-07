@@ -536,6 +536,87 @@ mod tests {
         .await;
     }
 
+    /// A zip the way macOS "Compress" writes one: directory entries, and the
+    /// resource forks under a top-level `__MACOSX/` (D88).
+    fn macos_zip(files: &[(&str, &[u8])], dirs: &[&str]) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut out);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .unix_permissions(0o644);
+            for dir in dirs {
+                zip.add_directory(*dir, options).expect("add directory");
+            }
+            for (name, bytes) in files {
+                zip.start_file(*name, options).expect("start file");
+                zip.write_all(bytes).expect("write");
+            }
+            zip.finish().expect("finish zip");
+        }
+        out.into_inner()
+    }
+
+    #[tokio::test]
+    async fn archive_macos_metadata_folder_is_skipped() {
+        on_loopback(async {
+            let manifest = manifest_bytes("acme.board");
+            let readme: &[u8] = b"# Board\n";
+            let fork: &[u8] = b"\0\x05\x16\x07apple double";
+            // A compressed folder: the wrapper is entered, `__MACOSX/` is
+            // skipped, a `._*` file outside it is kept.
+            let wrapped = macos_zip(
+                &[
+                    ("acme-board/codeg-extension.json", manifest.as_slice()),
+                    ("acme-board/README.md", readme),
+                    ("acme-board/._kept", fork),
+                    ("__MACOSX/acme-board/._README.md", fork),
+                    ("__MACOSX/._acme-board", fork),
+                ],
+                &["acme-board/", "__MACOSX/", "__MACOSX/acme-board/"],
+            );
+            // Compressed files: no wrapper, `__MACOSX/` still skipped.
+            let flat = macos_zip(
+                &[
+                    ("codeg-extension.json", manifest.as_slice()),
+                    ("README.md", readme),
+                    ("__MACOSX/._README.md", fork),
+                ],
+                &["__MACOSX/"],
+            );
+            let base = tempfile::tempdir().expect("tempdir");
+            for (label, bytes) in [("wrapped", wrapped), ("flat", flat)] {
+                let server = TestServer::serving(bytes).await;
+                let staging = staging_in(&base.path().join(label));
+                let staged = install(&server.url("/Archive.zip"), None, &staging)
+                    .await
+                    .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+                assert_eq!(staged.manifest.id.to_string(), "acme.board", "{label}");
+                assert!(
+                    staged.root.join("codeg-extension.json").is_file(),
+                    "{label}"
+                );
+                assert!(staged.root.join("README.md").is_file(), "{label}");
+                assert!(!staged.root.join("__MACOSX").exists(), "{label}");
+                assert!(!staged.root.join("acme-board").exists(), "{label}");
+                // The tree hash covers what landed, `._kept` included.
+                assert_eq!(
+                    hash_tree(&staged.root).expect("hash of the staged tree"),
+                    staged.content_sha256,
+                    "{label}"
+                );
+                assert_eq!(listing(&staging), vec![PACKAGE_DIR.to_owned()], "{label}");
+                if label == "wrapped" {
+                    assert_eq!(
+                        std::fs::read(staged.root.join("._kept")).expect("._kept"),
+                        fork
+                    );
+                }
+            }
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn archive_http_urls_are_allowed() {
         on_loopback(async {
