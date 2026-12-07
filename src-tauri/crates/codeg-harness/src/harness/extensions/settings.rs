@@ -43,7 +43,7 @@ use codeg_extension::settings::{
     SettingsGeneration, SettingsIssue, SettingsProblem, SettingsSnapshot, SettingsTarget,
     SettingsView,
 };
-use codeg_extension::ExtError;
+use codeg_extension::{ExtError, ExtErrorCode};
 use serde_json::{Map, Value};
 
 use super::secrets_index::{self, SecretBackend};
@@ -1046,6 +1046,17 @@ async fn deliver_settings(
             // Replaced already: a closed connection is a process that is
             // gone, and whatever starts next reads the new values.
             Err(_) if !handle.is_open() => Some(None),
+            // Anything but a full queue will not pass on a retry either
+            // (the settings do not fit in a message, say): the caller
+            // renews the activation, whose start carries them.
+            Err(error) if !error.is(ExtErrorCode::RateLimited) => {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::settings",
+                    %activation,
+                    "[extensions] settings/changed refused, restarting the extension: {error}"
+                );
+                None
+            }
             // Its queue is full: kept for a retry, which a later delivery
             // supersedes. The activation keeps running.
             Err(error) => {
@@ -1064,7 +1075,7 @@ async fn deliver_settings(
             }
         }
     });
-    match delivered {
+    match delivered.flatten() {
         Some(Some(pending)) => {
             retry_settings_changed(ctx, pending);
             true
@@ -1124,7 +1135,9 @@ fn try_pending_settings(ctx: &Arc<ExtensionsCtx>, pending: &PendingSettings) -> 
         .notify(SETTINGS_CHANGED, pending.params.clone())
     {
         Ok(()) => false,
-        Err(_) => pending.handle.is_open(),
+        // Still a full queue: try again. Anything else will not pass on a
+        // later try either; the next start carries the values.
+        Err(error) => error.is(ExtErrorCode::RateLimited) && pending.handle.is_open(),
     }
 }
 

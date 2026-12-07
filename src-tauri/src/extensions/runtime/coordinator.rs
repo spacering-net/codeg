@@ -103,14 +103,6 @@ const KILL_SETTLE: Duration = Duration::from_secs(1);
 /// before `ensure_running` kills it.
 const STALE_EXIT_WAIT: Duration = Duration::from_secs(1);
 
-/// The first wait before a starting process's settings catch-up, refused
-/// by its full outbound queue, is tried again (doubling up to
-/// [`CATCH_UP_RETRY_MAX`], within [`STOP_BUDGET`]).
-const CATCH_UP_RETRY: Duration = Duration::from_millis(50);
-
-/// The longest wait between two tries of a refused settings catch-up.
-const CATCH_UP_RETRY_MAX: Duration = Duration::from_millis(800);
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -350,6 +342,17 @@ enum StartDecision {
     },
     /// Nothing runs: start a process for this spec.
     Start(Arc<ActivationSpec>),
+}
+
+/// Why [`Coordinator::install_running`] did not record a process.
+enum NotInstalled {
+    /// The start failed (or the activation is no longer current); the
+    /// process was ended.
+    Failed(LifecycleError),
+    /// Its settings were replaced while it started and its open connection
+    /// refused the catch-up (a full queue): it was ended, and a process
+    /// launched from the current spec is to take its place (once).
+    Relaunch,
 }
 
 /// Why a start stopped waiting for its handshake.
@@ -989,18 +992,19 @@ impl Coordinator {
     /// `replace_settings` takes). So either a replacement returned this
     /// process's handle (its caller tells it, after every catch-up queued
     /// here) or this tells it, never neither and never out of order.
+    /// Synchronous: nothing can drop it halfway.
     ///
-    /// A catch-up the open connection refuses (its outbound queue is full)
-    /// is retried, with the latest values, while the process stays
-    /// unrecorded (its handle is handed to nobody meanwhile), for at most
-    /// [`STOP_BUDGET`]; a process that still has not read anything by then is
-    /// ended and the start fails with [`LifecycleError::StartFailed`] (the
-    /// callers count it like a start that did not come up).
-    async fn install_running(
+    /// A catch-up the connection does not take ends the process: a closed
+    /// connection fails the start ([`LifecycleError::StartFailed`], like a
+    /// process that exited during its handshake); an open one that refused
+    /// it (a full queue) or any other refusal asks the caller to launch
+    /// again from the current spec ([`NotInstalled::Relaunch`]), which needs
+    /// no catch-up.
+    fn install_running(
         &self,
         activation: &ActivationRef,
         launched: Launched,
-    ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
+    ) -> Result<Arc<dyn RuntimeHandle>, NotInstalled> {
         let Launched {
             spec,
             serial,
@@ -1012,8 +1016,6 @@ impl Coordinator {
         // The spec whose settings the process has (its start, then each
         // catch-up queued below).
         let mut told = spec;
-        let give_up_at = Instant::now() + STOP_BUDGET;
-        let mut backoff = CATCH_UP_RETRY;
         let installed = loop {
             let newer = {
                 let mut state = self.state();
@@ -1042,29 +1044,34 @@ impl Coordinator {
             // Outside the state lock (the transport is never called under
             // it); the loop records the process only if nothing newer came
             // meanwhile.
-            if self.send_settings_changed(activation, &*handle, newer.settings.values.clone()) {
-                told = newer;
-                continue;
-            }
-            // Refused while open: try again shortly, with whatever is
-            // current then.
-            if Instant::now() >= give_up_at || self.is_closing() {
+            if let Err(error) =
+                self.send_settings_changed(activation, &*handle, newer.settings.values.clone())
+            {
                 self.deps.processes.kill_serial(serial);
                 // Its handshake was reported; it never ran.
                 self.deps.observer.detached(activation);
-                return Err(LifecycleError::StartFailed {
-                    instance: activation.instance.clone(),
-                    message: "the process did not read its new settings".to_owned(),
-                });
+                if !self.deps.gate.is_valid(activation) {
+                    return Err(NotInstalled::Failed(LifecycleError::NotActive {
+                        activation: activation.clone(),
+                    }));
+                }
+                if !handle.is_open() {
+                    return Err(NotInstalled::Failed(LifecycleError::StartFailed {
+                        instance: activation.instance.clone(),
+                        message: format!(
+                            "the process closed its connection while starting ({error})"
+                        ),
+                    }));
+                }
+                return Err(NotInstalled::Relaunch);
             }
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(CATCH_UP_RETRY_MAX);
+            told = newer;
         };
         if !installed || !self.deps.gate.is_valid(activation) {
             self.deps.processes.kill_serial(serial);
-            return Err(LifecycleError::NotActive {
+            return Err(NotInstalled::Failed(LifecycleError::NotActive {
                 activation: activation.clone(),
-            });
+            }));
         }
         self.emit_changed(&activation.instance);
         let started_line = match pid {
@@ -1083,28 +1090,23 @@ impl Coordinator {
 
     /// Sends `settings/changed` (every value, secrets included, as
     /// `initialize.settings` carries them) to a process that started with
-    /// settings replaced meanwhile. `false` only when its connection is
-    /// open and refused it (a full queue). A closed connection needs
-    /// nothing: whatever starts next reads the new spec.
+    /// settings replaced meanwhile.
     fn send_settings_changed(
         &self,
         activation: &ActivationRef,
         handle: &dyn RuntimeHandle,
         values: Map<String, Value>,
-    ) -> bool {
+    ) -> Result<(), ExtError> {
         let sent = serde_json::to_value(SettingsValues { values })
             .map_err(|error| ExtError::internal(error.to_string()))
             .and_then(|params| handle.notify(SETTINGS_CHANGED, params));
-        match sent {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::debug!(
-                    target: "codeg_lib::extensions::runtime",
-                    "[extensions] {activation}: settings/changed not sent after the start: {error}"
-                );
-                !handle.is_open()
-            }
+        if let Err(error) = &sent {
+            tracing::debug!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] {activation}: settings/changed not sent after the start: {error}"
+            );
         }
+        sent
     }
 
     /// [`ExtensionLifecycle::replace_settings`] (D91): swaps the spec of the
@@ -1299,26 +1301,48 @@ impl Coordinator {
                         .then(|| Arc::clone(&current.spec))
                 })
         };
-        let Some(spec) = spec else {
+        let Some(mut spec) = spec else {
             return;
         };
         if self.is_closing() || !self.deps.gate.is_valid(activation) {
             return;
         }
         self.host_line(&activation.instance, LogLevel::Info, "restarting");
-        let launched = self
-            .launch(Launch {
-                spec: &spec,
-                activation,
-                mode: SpawnMode::Gated,
-                token: None,
-                publish: false,
-                observe: true,
-            })
-            .await;
-        let installed = match launched {
-            Ok(launched) => self.install_running(activation, launched).await.map(|_| ()),
-            Err(error) => Err(error),
+        let mut relaunched = false;
+        let installed = loop {
+            let launched = self
+                .launch(Launch {
+                    spec: &spec,
+                    activation,
+                    mode: SpawnMode::Gated,
+                    token: None,
+                    publish: false,
+                    observe: true,
+                })
+                .await;
+            let launched = match launched {
+                Ok(launched) => launched,
+                Err(error) => break Err(error),
+            };
+            match self.install_running(activation, launched) {
+                Ok(_) => break Ok(()),
+                Err(NotInstalled::Failed(error)) => break Err(error),
+                // Its settings changed while it started and it did not take
+                // them: once more, from the current spec, before anything
+                // is charged.
+                Err(NotInstalled::Relaunch) if !relaunched => {
+                    relaunched = true;
+                    match self.current_spec(activation) {
+                        Some(current) => spec = current,
+                        None => {
+                            break Err(LifecycleError::NotActive {
+                                activation: activation.clone(),
+                            })
+                        }
+                    }
+                }
+                Err(NotInstalled::Relaunch) => break Err(not_taken(activation)),
+            }
         };
         match installed {
             Ok(()) => {}
@@ -1332,6 +1356,18 @@ impl Coordinator {
                 self.after_exit(activation, &exit);
             }
         }
+    }
+
+    /// The spec of `activation` while it is the current one and nothing
+    /// runs for it (a relaunch's input).
+    fn current_spec(&self, activation: &ActivationRef) -> Option<Arc<ActivationSpec>> {
+        let state = self.state();
+        state
+            .instances
+            .get(&activation.instance)
+            .and_then(|entry| entry.current.as_ref())
+            .filter(|current| current.activation == *activation && current.running.is_none())
+            .map(|current| Arc::clone(&current.spec))
     }
 
     /// Marks `activation` used now (the idle reaper's clock).
@@ -1631,7 +1667,16 @@ impl Coordinator {
                     return Err(error);
                 }
             };
-            match self.install_running(&activation, launched).await {
+            let installed = self
+                .install_running(&activation, launched)
+                .map_err(|not_installed| match not_installed {
+                    NotInstalled::Failed(error) => error,
+                    // A resident start runs under its switch's ownership,
+                    // which settings writes wait for: not expected, but
+                    // never left half done.
+                    NotInstalled::Relaunch => not_taken(&activation),
+                });
+            match installed {
                 Ok(_) => {}
                 // Published, but the process never took its settings (it was
                 // ended): the activation goes too.
@@ -1716,36 +1761,49 @@ impl Coordinator {
         // the process the previous one started.
         let turn = self.turn(&activation.instance);
         let _turn = turn.lock().await;
-        // Every decision about this start is taken under one lock (running,
-        // stale, backoff, budget), and taken again after a stale process was
-        // retired: the exit notice may have counted it meanwhile.
-        let spec = loop {
-            match self.start_decision(activation)? {
-                StartDecision::Running(handle) => return Ok(handle),
-                StartDecision::Stale { serial, exit } => {
-                    // Its connection closed, yet the process may live on: it
-                    // must be gone before another starts (never two for one
-                    // activation).
-                    let exit = self.retire_stale(serial, exit).await?;
-                    self.charge_stale_exit(activation, serial, &exit);
+        let mut relaunched = false;
+        let installed = loop {
+            // Every decision about this start is taken under one lock
+            // (running, stale, backoff, budget), and taken again after a
+            // stale process was retired: the exit notice may have counted it
+            // meanwhile.
+            let spec = loop {
+                match self.start_decision(activation)? {
+                    StartDecision::Running(handle) => return Ok(handle),
+                    StartDecision::Stale { serial, exit } => {
+                        // Its connection closed, yet the process may live on:
+                        // it must be gone before another starts (never two
+                        // for one activation).
+                        let exit = self.retire_stale(serial, exit).await?;
+                        self.charge_stale_exit(activation, serial, &exit);
+                    }
+                    StartDecision::Start(spec) => break spec,
                 }
-                StartDecision::Start(spec) => break spec,
+            };
+            self.set_runtime(&activation.instance, RuntimeState::Starting);
+            let launched = self
+                .launch(Launch {
+                    spec: &spec,
+                    activation,
+                    mode: SpawnMode::Gated,
+                    token: None,
+                    publish: false,
+                    observe: true,
+                })
+                .await;
+            let launched = match launched {
+                Ok(launched) => launched,
+                Err(error) => break Err(error),
+            };
+            match self.install_running(activation, launched) {
+                Ok(handle) => break Ok(handle),
+                Err(NotInstalled::Failed(error)) => break Err(error),
+                // Its settings changed while it started and it did not take
+                // them: once more, from the current spec (the decision above
+                // reads it), before anything is charged.
+                Err(NotInstalled::Relaunch) if !relaunched => relaunched = true,
+                Err(NotInstalled::Relaunch) => break Err(not_taken(activation)),
             }
-        };
-        self.set_runtime(&activation.instance, RuntimeState::Starting);
-        let launched = self
-            .launch(Launch {
-                spec: &spec,
-                activation,
-                mode: SpawnMode::Gated,
-                token: None,
-                publish: false,
-                observe: true,
-            })
-            .await;
-        let installed = match launched {
-            Ok(launched) => self.install_running(activation, launched).await,
-            Err(error) => Err(error),
         };
         match installed {
             Ok(handle) => Ok(handle),
@@ -2114,6 +2172,15 @@ fn process_error(instance: &InstanceId, error: ProcessError) -> LifecycleError {
         },
         ProcessError::Revoked(activation) => LifecycleError::NotActive { activation },
         ProcessError::Ext(error) => LifecycleError::Ext(error),
+    }
+}
+
+/// A start whose process twice did not take the settings replaced while it
+/// started.
+fn not_taken(activation: &ActivationRef) -> LifecycleError {
+    LifecycleError::StartFailed {
+        instance: activation.instance.clone(),
+        message: "the process did not take its new settings".to_owned(),
     }
 }
 
