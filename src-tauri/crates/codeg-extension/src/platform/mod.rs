@@ -27,7 +27,7 @@ use unix as imp;
 #[cfg(windows)]
 use windows as imp;
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -100,26 +100,69 @@ pub fn verify_private(path: &Path) -> Result<(), PlatformError> {
     imp::verify_private(path)
 }
 
+/// Creates every missing level of `path`, top-down, each with `create_one`.
+/// Levels that exist are left alone; one that appears in the meantime
+/// (another process made it) is accepted when it is a directory, as
+/// `fs::create_dir_all` does.
+fn create_missing_levels(
+    path: &Path,
+    create_one: impl Fn(&Path) -> Result<(), PlatformError>,
+) -> Result<(), PlatformError> {
+    let mut missing = Vec::new();
+    for level in path.ancestors() {
+        if level.as_os_str().is_empty() || fs::symlink_metadata(level).is_ok() {
+            break;
+        }
+        missing.push(level);
+    }
+    if missing.is_empty() {
+        if path.as_os_str().is_empty() || path.is_dir() {
+            return Ok(());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} exists and is not a directory", path.display()),
+        )
+        .into());
+    }
+    for level in missing.into_iter().rev() {
+        match create_one(level) {
+            Ok(()) => {}
+            Err(PlatformError::Io(error))
+                if error.kind() == io::ErrorKind::AlreadyExists && level.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "PF: pending"]
     fn platform_private_file_is_owner_only_from_creation() {
         // create_private_file makes a new file the current user alone can read
         // and write (Unix: mode 0600 whatever the umask; Windows: protected
         // DACL, current user's SID as owner and only grantee) and returns it
         // open for writing; verify_private accepts it.
+        use std::io::Write;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("secrets.json");
-        let file = create_private_file(&path).expect("create");
+        let mut file = create_private_file(&path).expect("create");
+        // Already private before a single byte goes in.
+        verify_private(&path).expect("private while still empty");
+        file.write_all(b"{\"token\":\"s3cret\"}").expect("write");
+        file.sync_all().expect("sync");
         drop(file);
         verify_private(&path).expect("private");
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            b"{\"token\":\"s3cret\"}"
+        );
     }
 
     #[test]
-    #[ignore = "PF: pending"]
     fn platform_create_private_file_refuses_an_existing_file() {
         // An existing file (even a private one) is never reopened or
         // truncated: the call fails with AlreadyExists and the content stays.
@@ -128,10 +171,20 @@ mod tests {
         std::fs::write(&path, b"keep").expect("write");
         assert!(create_private_file(&path).is_err());
         assert_eq!(std::fs::read(&path).expect("read"), b"keep");
+
+        let private = dir.path().join("private.json");
+        drop(create_private_file(&private).expect("create"));
+        std::fs::write(&private, b"keep too").expect("write");
+        match create_private_file(&private) {
+            Err(PlatformError::Io(error)) => {
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists)
+            }
+            other => panic!("expected AlreadyExists, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&private).expect("read"), b"keep too");
     }
 
     #[test]
-    #[ignore = "PF: pending"]
     fn platform_private_dir_all_creates_each_missing_level_private() {
         // create_private_dir_all creates every missing directory owner-only
         // (Unix 0700, Windows protected DACL) and leaves existing ones alone;
@@ -141,11 +194,20 @@ mod tests {
         create_private_dir_all(&deep).expect("create");
         verify_private(&deep).expect("private");
         verify_private(&dir.path().join("data/acme.board")).expect("private");
+        verify_private(&dir.path().join("data")).expect("private");
         assert!(create_private_dir(&deep).is_err());
+        // Running it again over existing levels is fine and changes nothing.
+        create_private_dir_all(&deep).expect("again");
+        verify_private(&deep).expect("still private");
+        // A missing parent is not created by the one-level call.
+        assert!(create_private_dir(&dir.path().join("absent/child")).is_err());
+        // An existing file where the directory should be is an error.
+        let file = dir.path().join("plain");
+        std::fs::write(&file, b"x").expect("write");
+        assert!(create_private_dir_all(&file).is_err());
     }
 
     #[test]
-    #[ignore = "PF: pending"]
     fn platform_verify_private_rejects_a_shared_file() {
         // A file others can read (Unix 0644; Windows inherited DACL) is
         // reported NotPrivate.
@@ -161,14 +223,150 @@ mod tests {
             verify_private(&path),
             Err(PlatformError::NotPrivate { .. })
         ));
+        // A missing path is an I/O error, not "private".
+        assert!(matches!(
+            verify_private(&dir.path().join("missing")),
+            Err(PlatformError::Io(_))
+        ));
     }
 
     #[test]
-    #[ignore = "PF: pending"]
     fn platform_volume_acl_check_answers() {
         // Unix always answers true; Windows asks GetVolumeInformationW for
         // FILE_PERSISTENT_ACLS of the path's volume (true on NTFS).
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(volume_supports_persistent_acls(dir.path()).expect("answer"));
+        // A path that does not exist yet is answered for its volume.
+        assert!(
+            volume_supports_persistent_acls(&dir.path().join("not/yet/there"))
+                .expect("answer for a missing path")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn platform_private_file_ignores_a_permissive_umask() {
+        // The umask is per process, and libtest runs tests on parallel
+        // threads of one process: setting it here would also widen whatever
+        // the other tests create meanwhile. So the umask part runs in a child
+        // copy of this test binary that runs this one test only (`--exact`),
+        // and the child leaves a marker so a filter that matched nothing
+        // cannot pass silently.
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD_DIR: &str = "CODEG_EXT_PF_UMASK_CHILD_DIR";
+        const TEST_PATH: &str = "platform::tests::platform_private_file_ignores_a_permissive_umask";
+
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let dir = PathBuf::from(dir);
+            let file_path = dir.join("secrets.json");
+            let dir_path = dir.join("private");
+            // SAFETY: umask has no preconditions and cannot fail; this
+            // process runs this single test, so nothing else sees the change.
+            let previous = unsafe { libc::umask(0) };
+            let file = create_private_file(&file_path);
+            let made = create_private_dir(&dir_path);
+            // SAFETY: as above; restores the value read back.
+            unsafe { libc::umask(previous) };
+            drop(file.expect("create file"));
+            made.expect("create dir");
+            let file_mode = std::fs::metadata(&file_path)
+                .expect("stat")
+                .permissions()
+                .mode();
+            let dir_mode = std::fs::metadata(&dir_path)
+                .expect("stat")
+                .permissions()
+                .mode();
+            assert_eq!(file_mode & 0o777, 0o600);
+            assert_eq!(dir_mode & 0o777, 0o700);
+            std::fs::write(dir.join("child-ran"), b"ok").expect("marker");
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = std::env::current_exe().expect("test binary");
+        let status = std::process::Command::new(exe)
+            .args([TEST_PATH, "--exact", "--test-threads=1"])
+            .env(CHILD_DIR, dir.path())
+            .status()
+            .expect("run the child");
+        assert!(status.success(), "the child test failed: {status}");
+        assert!(
+            dir.path().join("child-ran").is_file(),
+            "the child ran no test (filter {TEST_PATH})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn platform_verify_private_rejects_a_symlink() {
+        // A link is judged as itself, never followed: one pointing at a
+        // private file is still NotPrivate.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("secrets.json");
+        drop(create_private_file(&target).expect("create"));
+        verify_private(&target).expect("target is private");
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert!(matches!(
+            verify_private(&link),
+            Err(PlatformError::NotPrivate { .. })
+        ));
+        // Nor is a new private file created through a link.
+        let dangling = dir.path().join("dangling.json");
+        std::os::unix::fs::symlink(dir.path().join("nowhere.json"), &dangling).expect("symlink");
+        assert!(create_private_file(&dangling).is_err());
+        assert!(!dir.path().join("nowhere.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn platform_unix_modes_are_exact() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("secrets.json");
+        drop(create_private_file(&file).expect("create file"));
+        let one = dir.path().join("one");
+        create_private_dir(&one).expect("create dir");
+        let deep = dir.path().join("a/b");
+        create_private_dir_all(&deep).expect("create dirs");
+        let mode = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&one), 0o700);
+        assert_eq!(mode(&dir.path().join("a")), 0o700);
+        assert_eq!(mode(&deep), 0o700);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn platform_windows_owner_is_the_current_user() {
+        // The descriptor read back from a new file and a new directory:
+        // owner is the TokenUser SID, the DACL is protected and holds exactly
+        // one entry, an allow entry for that SID.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("secrets.json");
+        drop(create_private_file(&file).expect("create file"));
+        let folder = dir.path().join("data");
+        create_private_dir(&folder).expect("create dir");
+        for path in [&file, &folder] {
+            let facts = super::windows::facts(path).expect("read back");
+            assert!(facts.owner_is_user, "{}: owner", path.display());
+            assert!(facts.dacl_present, "{}: DACL", path.display());
+            assert!(facts.dacl_protected, "{}: protected", path.display());
+            assert_eq!(facts.ace_count, 1, "{}: entries", path.display());
+            assert!(facts.sole_ace_allows_user, "{}: grantee", path.display());
+        }
+        // A file made the ordinary way inherits its DACL from the temp
+        // directory and is not private.
+        let shared = dir.path().join("shared.json");
+        std::fs::write(&shared, b"{}").expect("write");
+        let facts = super::windows::facts(&shared).expect("read back");
+        assert!(!facts.dacl_protected || facts.ace_count != 1 || !facts.sole_ace_allows_user);
     }
 }
